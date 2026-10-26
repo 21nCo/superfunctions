@@ -1,5 +1,8 @@
+import { descriptorOperation, descriptorHeaders, descriptorBody, descriptorIdentity, validateDescriptor, type DescriptorBounds } from "./download-descriptor.js";
 import type {
   ArtifactDescriptor,
+  DownloadDescriptor,
+  DownloadDescriptorOptions,
   ClientArtifactKind,
   RenderDescriptor,
   FileFnClientConfig,
@@ -229,6 +232,7 @@ export const uploadSchemas = {
 } as const;
 
 export interface HttpClient {
+  downloadDescriptor(fileId: string, options?: DownloadDescriptorOptions): Promise<DownloadDescriptor>;
   initUpload(
     params: {
       policy: string;
@@ -667,7 +671,58 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
     );
   }
 
+  /**
+   * One bounded GET for a download descriptor: no retry, redirects refused,
+   * auth header resolution and the whole body inside the caller's deadline,
+   * and the body read up to `bounds.maxResponseBytes`.
+   */
+  async function descriptorRequest(path: string, bounds: DescriptorBounds): Promise<unknown> {
+    bounds.signal.throwIfAborted();
+    const headers = mergeHeaders(await descriptorHeaders(readAuthHeaders(), bounds.signal));
+    bounds.signal.throwIfAborted();
+    await httpOptions.beforeSend?.();
+    bounds.signal.throwIfAborted();
+    const response = await transport.send(`${baseUrl}${path}`, {
+      method: "GET",
+      headers,
+      credentials: transport.credentials,
+      signal: bounds.signal,
+      redirect: "error",
+    });
+    const raw = await descriptorBody(response, bounds);
+    if (!response.ok) throw new FileFnHttpError(`Download descriptor HTTP ${response.status}`, response.status);
+    if (response.redirected === true) throw new Error("Download descriptor request failed");
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error("Invalid download descriptor JSON");
+    }
+    if (isObject(parsed) && ("ok" in parsed || "error" in parsed)) {
+      if (parsed.ok !== true || "error" in parsed || !("data" in parsed)) throw new Error("Download descriptor request failed");
+      return parsed.data;
+    }
+    return parsed;
+  }
+
   return {
+    async downloadDescriptor(fileId, options = {}) {
+      const id = descriptorIdentity(fileId);
+      const version = options.versionId === undefined ? undefined : descriptorIdentity(options.versionId);
+      const path = version ? `/${id}/versions/${version}/download` : `/${id}/download`;
+      return descriptorOperation(options, async (bounds) => {
+        try {
+          return validateDescriptor(await descriptorRequest(path, bounds));
+        } catch (error) {
+          if (error instanceof FileFnHttpError && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599) {
+            throw new FileFnHttpError(`Download descriptor HTTP ${error.status}`, error.status);
+          }
+          if (bounds.signal.aborted) throw bounds.signal.reason;
+          // Do not expose fetch URLs, authentication callback errors or provider payloads.
+          throw new Error("Download descriptor request failed");
+        }
+      });
+    },
     async initUpload(params, signal) {
       // The key travels in the x-idempotency-key header, the server's contract.
       // (0.4 and earlier sent it in the body, which servers before 0.8 ignored.)

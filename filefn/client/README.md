@@ -72,3 +72,31 @@ In a browser, `baseUrl` and the part URL are resolved against the document base 
 ### Offline replay
 
 With `offline: { enabled: true }`, uploads staged while offline are replayed by the client that runs the sync, using that client's `fetch`, `credentials` and current `getAuthHeaders` result. Auth headers are never written to OPFS, so an upload staged before a page reload is sent with the fresh token of the client created after it.
+
+## Bounded download descriptors
+
+`downloadDescriptor` returns a file's download URL and the headers the download needs, without downloading the file:
+
+```ts
+const controller = new AbortController();
+const descriptor = await files.downloadDescriptor('file_123', {
+  versionId: 'version_456', // optional; without it FileFn picks the current version
+  signal: controller.signal,
+  timeoutMs: 10_000,
+  maxResponseBytes: 65_536,
+});
+// descriptor: { url: string; headers?: Record<string, string> }
+```
+
+The URL may be a relative proxy path. The method only returns instructions and never fetches the destination: resolve a relative URL against your FileFn service and apply your own destination and credential policy before downloading bytes. Treat returned headers and signed URLs as secrets.
+
+Limits and behavior:
+
+- One request, no retries. Redirects are refused, not followed.
+- A deadline (default 10 seconds, at most 2,147,483,647 ms) covers `getAuthHeaders`, the response headers and the body. On timeout or abort the request is cancelled and the response reader is released before the promise settles. A `getAuthHeaders` callback cannot be forcibly stopped, but if it finishes after the deadline no request is sent. A custom `fetch` must honor `AbortSignal` for the deadline to cancel it.
+- The response body is limited to 64 KiB by default (at most 16 MiB).
+- Descriptor headers are limited to 64 entries and 16 KiB of UTF-8 names and values; the URL to 16,384 characters.
+- File and version IDs must be non-empty path segments of at most 4,096 characters that the URL parser keeps unchanged. Custom IDs such as `report:2026+final` are sent as they are; separators, control characters and dot segments are refused. Server routes do not percent-decode IDs, so an ID that would need URL encoding is refused rather than rewritten.
+- Errors keep the HTTP status (`FileFnHttpError`) but never include provider bodies, authentication errors or descriptor values.
+
+`downloadUrl` and `downloadArtifact` keep their behavior and do not take these bounds.
