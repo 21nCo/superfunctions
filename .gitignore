@@ -83,13 +83,13 @@ __pycache__
 venv
 
 # AI tool configs
-.claude/*
-!.claude/settings.json
+**/.claude/*
+!/.claude/settings.json
 .entire/*
 !.entire/.gitignore
 !.entire/settings.json
-.cursor/*
-!.cursor/hooks.json
+**/.cursor/*
+!/.cursor/hooks.json
 .gemini/
 
 # Python build artifacts
