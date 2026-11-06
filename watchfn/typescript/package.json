@@ -1,6 +1,6 @@
 {
   "name": "@watchfn/core",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Comprehensive self-hosted monitoring and observability platform",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
