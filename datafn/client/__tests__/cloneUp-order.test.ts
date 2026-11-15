@@ -37,6 +37,22 @@ const schema: DatafnSchema = {
       ],
     },
     {
+      name: "alphas",
+      version: 1,
+      fields: [
+        { name: "label", type: "string", required: true },
+        { name: "betaId", type: "string", required: false, nullable: true },
+      ],
+    },
+    {
+      name: "betas",
+      version: 1,
+      fields: [
+        { name: "label", type: "string", required: true },
+        { name: "alphaId", type: "string", required: true, nullable: false },
+      ],
+    },
+    {
       name: "nodes",
       version: 1,
       fields: [
@@ -49,6 +65,8 @@ const schema: DatafnSchema = {
     { from: "folders", to: "folders", type: "htree", relation: "children", inverse: "parent", fkField: "parentId", pathField: "parentPath" },
     { from: "files", to: "folders", type: "many-one", relation: "folder", inverse: "files", fkField: "folderId" },
     { from: "links", to: "links", type: "many-one", relation: "peer", inverse: "peers", fkField: "peerId" },
+    { from: "alphas", to: "betas", type: "many-one", relation: "beta", inverse: "alphas", fkField: "betaId" },
+    { from: "betas", to: "alphas", type: "many-one", relation: "alpha", inverse: "betas", fkField: "alphaId" },
     { from: "nodes", to: "nodes", type: "many-one", relation: "peer", inverse: "peers", fkField: "peerId" },
   ],
 };
@@ -58,6 +76,8 @@ const REFERENCES: Record<string, string> = {
   folders: "parentId",
   links: "peerId",
   nodes: "peerId",
+  alphas: "betaId",
+  betas: "alphaId",
 };
 
 afterEach(() => {
@@ -98,7 +118,7 @@ function client(storage: MemoryStorageAdapter) {
 
 describe("DATA-15: cloneUp ordering", () => {
   it("pushes a folder tree and files whose ids sort child-first", async () => {
-    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes"]);
+    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes", "alphas", "betas"]);
     await storage.upsertRecord("folders", { id: "folders:a", name: "Leaf", parentId: "folders:m", parentPath: "folders:z-folders:m" });
     await storage.upsertRecord("folders", { id: "folders:m", name: "Middle", parentId: "folders:z", parentPath: "folders:z" });
     await storage.upsertRecord("folders", { id: "folders:z", name: "Root", parentId: null, parentPath: "" });
@@ -114,7 +134,7 @@ describe("DATA-15: cloneUp ordering", () => {
   });
 
   it("pushes a two-record reference cycle by setting one reference afterwards", async () => {
-    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes"]);
+    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes", "alphas", "betas"]);
     await storage.upsertRecord("links", { id: "links:a", label: "A", peerId: "links:b" });
     await storage.upsertRecord("links", { id: "links:b", label: "B", peerId: "links:a" });
     const { held, sent } = strictRemote();
@@ -131,7 +151,7 @@ describe("DATA-15: cloneUp ordering", () => {
   });
 
   it("reports a whole-batch rejection as a failure", async () => {
-    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes"]);
+    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes", "alphas", "betas"]);
     await storage.upsertRecord("files", { id: "files:x", title: "Orphan", folderId: "folders:missing" });
     strictRemote();
     const result = await client(storage).sync.cloneUp({ pullAfter: false });
@@ -140,7 +160,7 @@ describe("DATA-15: cloneUp ordering", () => {
   });
 
   it("pushes a record that references itself as it is", async () => {
-    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes"]);
+    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes", "alphas", "betas"]);
     await storage.upsertRecord("nodes", { id: "nodes:1", label: "One", peerId: "nodes:1" });
     const { sent } = strictRemote();
     const result = await client(storage).sync.cloneUp({ pullAfter: false });
@@ -149,7 +169,7 @@ describe("DATA-15: cloneUp ordering", () => {
   });
 
   it("never unsets a non-nullable reference in a cycle", async () => {
-    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes"]);
+    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes", "alphas", "betas"]);
     await storage.upsertRecord("nodes", { id: "nodes:a", label: "A", peerId: "nodes:b" });
     await storage.upsertRecord("nodes", { id: "nodes:b", label: "B", peerId: "nodes:a" });
     const { held, sent } = strictRemote();
@@ -164,7 +184,7 @@ describe("DATA-15: cloneUp ordering", () => {
   });
 
   it("reports a rejected new non-nullable cycle with the reference it could not break", async () => {
-    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes"]);
+    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes", "alphas", "betas"]);
     await storage.upsertRecord("nodes", { id: "nodes:a", label: "A", peerId: "nodes:b" });
     await storage.upsertRecord("nodes", { id: "nodes:b", label: "B", peerId: "nodes:a" });
     const { sent } = strictRemote();
@@ -174,5 +194,20 @@ describe("DATA-15: cloneUp ordering", () => {
       expect.objectContaining({ code: "REFERENCE_CYCLE", path: "record.peerId" }),
     );
     expect(sent.every((m) => m.record?.peerId !== null)).toBe(true);
+  });
+
+  it("breaks a cycle across resources at its nullable reference", async () => {
+    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes", "alphas", "betas"]);
+    await storage.upsertRecord("alphas", { id: "alphas:1", label: "A", betaId: "betas:1" });
+    await storage.upsertRecord("betas", { id: "betas:1", label: "B", alphaId: "alphas:1" });
+    const { held, sent } = strictRemote();
+    const result = await client(storage).sync.cloneUp({ pullAfter: false });
+    expect(result.ok).toBe(true);
+    expect(sent.map((m) => [m.id, m.record])).toEqual([
+      ["alphas:1", { label: "A", betaId: null }],
+      ["betas:1", { label: "B", alphaId: "alphas:1" }],
+      ["alphas:1", { betaId: "betas:1" }],
+    ]);
+    expect(held.get("alphas:1")).toMatchObject({ betaId: "betas:1" });
   });
 });
