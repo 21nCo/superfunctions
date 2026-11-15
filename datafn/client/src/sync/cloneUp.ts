@@ -711,6 +711,8 @@ function enumerateJoinStores(
   return entries;
 }
 
+type PushError = CloneUpResult["errors"][number];
+
 type PushBatchResult = {
   cursor: string | null;
   errors: Array<{ mutationId: string; code: string; message: string; path: string }>;
