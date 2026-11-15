@@ -36,15 +36,29 @@ const schema: DatafnSchema = {
         { name: "peerId", type: "string", required: false, nullable: true },
       ],
     },
+    {
+      name: "nodes",
+      version: 1,
+      fields: [
+        { name: "label", type: "string", required: true },
+        { name: "peerId", type: "string", required: true, nullable: false },
+      ],
+    },
   ],
   relations: [
     { from: "folders", to: "folders", type: "htree", relation: "children", inverse: "parent", fkField: "parentId", pathField: "parentPath" },
     { from: "files", to: "folders", type: "many-one", relation: "folder", inverse: "files", fkField: "folderId" },
     { from: "links", to: "links", type: "many-one", relation: "peer", inverse: "peers", fkField: "peerId" },
+    { from: "nodes", to: "nodes", type: "many-one", relation: "peer", inverse: "peers", fkField: "peerId" },
   ],
 };
 
-const REFERENCES: Record<string, string> = { files: "folderId", folders: "parentId", links: "peerId" };
+const REFERENCES: Record<string, string> = {
+  files: "folderId",
+  folders: "parentId",
+  links: "peerId",
+  nodes: "peerId",
+};
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -60,7 +74,7 @@ function strictRemote() {
       sent.push(mutation);
       const field = REFERENCES[mutation.resource];
       const target = mutation.record?.[field];
-      if (typeof target === "string" && !held.has(target)) {
+      if (typeof target === "string" && target !== mutation.id && !held.has(target)) {
         return {
           ok: false,
           error: { code: "INTERNAL", message: "FOREIGN KEY constraint failed" },
@@ -84,7 +98,7 @@ function client(storage: MemoryStorageAdapter) {
 
 describe("DATA-15: cloneUp ordering", () => {
   it("pushes a folder tree and files whose ids sort child-first", async () => {
-    const storage = new MemoryStorageAdapter(["files", "folders", "links"]);
+    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes"]);
     await storage.upsertRecord("folders", { id: "folders:a", name: "Leaf", parentId: "folders:m", parentPath: "folders:z-folders:m" });
     await storage.upsertRecord("folders", { id: "folders:m", name: "Middle", parentId: "folders:z", parentPath: "folders:z" });
     await storage.upsertRecord("folders", { id: "folders:z", name: "Root", parentId: null, parentPath: "" });
@@ -100,7 +114,7 @@ describe("DATA-15: cloneUp ordering", () => {
   });
 
   it("pushes a two-record reference cycle by setting one reference afterwards", async () => {
-    const storage = new MemoryStorageAdapter(["files", "folders", "links"]);
+    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes"]);
     await storage.upsertRecord("links", { id: "links:a", label: "A", peerId: "links:b" });
     await storage.upsertRecord("links", { id: "links:b", label: "B", peerId: "links:a" });
     const { held, sent } = strictRemote();
@@ -117,11 +131,48 @@ describe("DATA-15: cloneUp ordering", () => {
   });
 
   it("reports a whole-batch rejection as a failure", async () => {
-    const storage = new MemoryStorageAdapter(["files", "folders", "links"]);
+    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes"]);
     await storage.upsertRecord("files", { id: "files:x", title: "Orphan", folderId: "folders:missing" });
     strictRemote();
     const result = await client(storage).sync.cloneUp({ pullAfter: false });
     expect(result.ok).toBe(false);
     expect(result.errors[0]).toMatchObject({ message: "FOREIGN KEY constraint failed" });
+  });
+
+  it("pushes a record that references itself as it is", async () => {
+    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes"]);
+    await storage.upsertRecord("nodes", { id: "nodes:1", label: "One", peerId: "nodes:1" });
+    const { sent } = strictRemote();
+    const result = await client(storage).sync.cloneUp({ pullAfter: false });
+    expect(result.ok).toBe(true);
+    expect(sent.map((m) => [m.id, m.record])).toEqual([["nodes:1", { label: "One", peerId: "nodes:1" }]]);
+  });
+
+  it("never unsets a non-nullable reference in a cycle", async () => {
+    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes"]);
+    await storage.upsertRecord("nodes", { id: "nodes:a", label: "A", peerId: "nodes:b" });
+    await storage.upsertRecord("nodes", { id: "nodes:b", label: "B", peerId: "nodes:a" });
+    const { held, sent } = strictRemote();
+    // Both records already exist on the server.
+    held.set("nodes:a", { label: "A", peerId: "nodes:a" });
+    held.set("nodes:b", { label: "B", peerId: "nodes:b" });
+
+    const result = await client(storage).sync.cloneUp({ pullAfter: false });
+    expect(result.ok).toBe(true);
+    expect(sent.every((m) => typeof m.record.peerId === "string")).toBe(true);
+    expect(held.get("nodes:a")).toMatchObject({ peerId: "nodes:b" });
+  });
+
+  it("reports a rejected new non-nullable cycle with the reference it could not break", async () => {
+    const storage = new MemoryStorageAdapter(["files", "folders", "links", "nodes"]);
+    await storage.upsertRecord("nodes", { id: "nodes:a", label: "A", peerId: "nodes:b" });
+    await storage.upsertRecord("nodes", { id: "nodes:b", label: "B", peerId: "nodes:a" });
+    const { sent } = strictRemote();
+    const result = await client(storage).sync.cloneUp({ pullAfter: false });
+    expect(result.ok).toBe(false);
+    expect(result.errors).toContainEqual(
+      expect.objectContaining({ code: "REFERENCE_CYCLE", path: "record.peerId" }),
+    );
+    expect(sent.every((m) => m.record?.peerId !== null)).toBe(true);
   });
 });
