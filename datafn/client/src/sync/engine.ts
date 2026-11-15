@@ -9,7 +9,7 @@
  * Implements HOOK-001 and EVT-003: beforeSync/afterSync hooks and sync lifecycle events
  */
 
-import { indexStoredRecords, recordIds, runSearchIndexUpdate } from "../searchIndexQueue.js";
+import { indexStoredRecords, recordIds } from "../searchIndexQueue.js";
 import type { DatafnStorageAdapter } from "../storage.js";
 import type { DatafnRemoteAdapter, DatafnSyncConfig } from "../client.js";
 import type { EventBus } from "../events/bus.js";
@@ -1252,16 +1252,15 @@ export class SyncEngine {
             }
             if (lastResult.deleted) {
               for (const [resource, ids] of Object.entries(lastResult.deleted as Record<string, string[]>)) {
-                for (const id of ids as string[]) {
-                  try {
-                    const provider = this.searchProvider;
-                    await runSearchIndexUpdate(provider, resource, () =>
-                      provider.updateIndices({ resource, records: [{ id }], operation: "delete" }),
-                    );
-                  } catch {
-                    await this.clearSearchIndexComplete(resource);
-                    // fail-soft
-                  }
+                try {
+                  // In its turn: removed if still deleted, re-indexed if a
+                  // later write recreated it.
+                  await indexStoredRecords(this.searchProvider, this.storage, resource, recordIds(
+                    (ids as unknown[]).map((id) => ({ id })),
+                  ));
+                } catch {
+                  await this.clearSearchIndexComplete(resource);
+                  // fail-soft
                 }
               }
             }
