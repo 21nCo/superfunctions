@@ -27,6 +27,8 @@ const schema: DatafnSchema = {
         { name: "title", type: "string", required: false },
         { name: "folderId", type: "string", required: false, nullable: true },
         { name: "status", type: "string", required: false },
+        // 0.1.0 requires dependents of an inheritsInactive relation to declare it.
+        { name: "isAncestorInactive", type: "boolean", required: false },
       ],
       indices: { base: ["status"] },
     },
