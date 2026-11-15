@@ -9,7 +9,7 @@
  * Implements HOOK-001 and EVT-003: beforeSync/afterSync hooks and sync lifecycle events
  */
 
-import { runSearchIndexUpdate } from "../searchIndexQueue.js";
+import { indexStoredRecords, recordIds, runSearchIndexUpdate } from "../searchIndexQueue.js";
 import type { DatafnStorageAdapter } from "../storage.js";
 import type { DatafnRemoteAdapter, DatafnSyncConfig } from "../client.js";
 import type { EventBus } from "../events/bus.js";
@@ -835,9 +835,7 @@ export class SyncEngine {
               for (const [resource, records] of Object.entries(result.data)) {
                 if (records.length > 0) {
                   try {
-                    await runSearchIndexUpdate(searchProvider, resource, () =>
-                      searchProvider.updateIndices({ resource, records, operation: "upsert" }),
-                    );
+                    await indexStoredRecords(searchProvider, this.storage, resource, recordIds(records));
                   } catch {
                     failedSearchIndexResources.add(resource);
                     await this.clearSearchIndexComplete(resource);
@@ -971,14 +969,7 @@ export class SyncEngine {
           const records = cloneResult.data?.[table] ?? [];
           if (records.length > 0) {
             try {
-              const provider = this.searchProvider;
-              await runSearchIndexUpdate(provider, table, () =>
-                provider.updateIndices({
-                  resource: table,
-                  records,
-                  operation: "upsert",
-                }),
-              );
+              await indexStoredRecords(this.searchProvider, this.storage, table, recordIds(records));
             } catch {
               searchIndexComplete = false;
               await this.clearSearchIndexComplete(table);
@@ -1251,10 +1242,7 @@ export class SyncEngine {
               for (const [resource, records] of Object.entries(lastResult.records as Record<string, unknown[]>)) {
                 if ((records as unknown[]).length > 0) {
                   try {
-                    const provider = this.searchProvider;
-                    await runSearchIndexUpdate(provider, resource, () =>
-                      provider.updateIndices({ resource, records: records as Record<string, unknown>[], operation: "upsert" }),
-                    );
+                    await indexStoredRecords(this.searchProvider, this.storage, resource, recordIds(records as unknown[]));
                   } catch {
                     await this.clearSearchIndexComplete(resource);
                     // fail-soft
