@@ -10,9 +10,9 @@ import { PortRegistryError } from "./types.js";
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const heldRoutingLocks = new AsyncLocalStorage<ReadonlySet<string>>();
 
+// A verified-dead holder is recovered after the default window, so a command
+// killed while routing never holds up another for long.
 const ROUTING_LOCK_TIMEOUT_MS = 180_000;
-// A verified-dead holder's lock is recovered well within a waiter's budget.
-const ROUTING_LOCK_STALE_MS = 60_000;
 
 /** Serialize lease and route mutations, including a replacement's teardown. */
 export async function withRoutingLock<T>(stateDir: string, action: () => Promise<T>): Promise<T> {
@@ -22,7 +22,7 @@ export async function withRoutingLock<T>(stateDir: string, action: () => Promise
   if (heldRoutingLocks.getStore()?.has(lockPath)) return await action();
   return await withFileLock(lockPath, async () =>
     await heldRoutingLocks.run(new Set([...(heldRoutingLocks.getStore() ?? []), lockPath]), action),
-  { timeoutMs: ROUTING_LOCK_TIMEOUT_MS, staleMs: ROUTING_LOCK_STALE_MS });
+  { timeoutMs: ROUTING_LOCK_TIMEOUT_MS });
 }
 
 // An ownerless lock may be one whose creator, of this or an earlier release,
@@ -30,6 +30,19 @@ export async function withRoutingLock<T>(stateDir: string, action: () => Promise
 // releases also wait; a creator stalled even longer cannot then publish
 // itself over the next holder (publishOwner).
 const OWNERLESS_LOCK_STALE_MS = 300_000;
+
+const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
+/**
+ * A recorded holder verified dead (exited, or its PID reused) is taken over
+ * once its record is this old, well within every waiter's timeout, so a
+ * command killed while holding a lock never blocks the next one. The window
+ * is a floor against clock skew between the record and the check, not a
+ * liveness guess: a live or unverifiable holder is never taken over.
+ */
+const DEAD_HOLDER_LOCK_STALE_MS = 5_000;
+
+/** What a lock timeout reports about the holder it waited for. */
+export type LockHolderState = "live" | "unverified" | "dead";
 
 type LockOwner = { token: string; pid: number; birthSignature?: string; createdAt: string };
 
@@ -58,8 +71,8 @@ function parseOwnerRecord(text: string): LockOwner | undefined {
  * and only a lock recording this holder is removed.
  */
 export async function withFileLock<T>(lockPath: string, action: () => Promise<T>, options: { timeoutMs?: number; staleMs?: number; signal?: AbortSignal } = {}): Promise<T> {
-  const timeoutMs = options.timeoutMs ?? 10_000;
-  const staleMs = options.staleMs ?? 300_000;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+  const staleMs = options.staleMs ?? DEAD_HOLDER_LOCK_STALE_MS;
   const token = randomUUID();
   const ownerRecord = JSON.stringify({ token, pid: process.pid, birthSignature: await processBirthSignature(process.pid), createdAt: new Date().toISOString() });
   const deadline = Date.now() + timeoutMs;
@@ -71,7 +84,7 @@ export async function withFileLock<T>(lockPath: string, action: () => Promise<T>
       throw error;
     });
     if (await recoverable(lockPath, observed, staleMs) && await recoverLock(lockPath, observed, token, ownerRecord, deadline)) break;
-    if (Date.now() >= deadline) throw new PortRegistryError("DEVFN_REGISTRY_LOCK_TIMEOUT", `Timed out acquiring registry lock ${lockPath}.`);
+    if (Date.now() >= deadline) throw await lockTimeout(lockPath, observed);
     options.signal?.throwIfAborted();
     await delay(20 + Math.floor(Math.random() * 20));
   }
@@ -116,6 +129,26 @@ async function publishOwner(lockPath: string, token: string, ownerRecord: string
 async function ownerDead(owner: LockOwner): Promise<boolean> {
   const status = await processIdentityStatus(owner.pid, owner.birthSignature, owner.createdAt);
   return status === "exited" || status === "identity-mismatch";
+}
+
+/**
+ * The timeout keeps its historical code and names only the lock file and its
+ * last observed holder: its PID and whether it is live, unverifiable, or dead
+ * but not yet recoverable. A lock without a well-formed owner record has no
+ * verifiable holder.
+ */
+async function lockTimeout(lockPath: string, observed: string | undefined): Promise<PortRegistryError> {
+  const lock = path.basename(lockPath);
+  const owner = observed === undefined ? undefined : parseOwnerRecord(observed);
+  const holderState: LockHolderState = owner === undefined ? "unverified" : await holderStateOf(owner);
+  const holder = owner === undefined ? "a holder that recorded no verifiable owner" : `process ${owner.pid} (${holderState})`;
+  return new PortRegistryError("DEVFN_REGISTRY_LOCK_TIMEOUT", `Timed out acquiring DevFn lock ${lock}, held by ${holder}.`, { lock, holderPid: owner?.pid ?? null, holderState });
+}
+
+async function holderStateOf(owner: LockOwner): Promise<LockHolderState> {
+  const status = await processIdentityStatus(owner.pid, owner.birthSignature, owner.createdAt).catch(() => "unverified" as const);
+  if (status === "running") return "live";
+  return status === "exited" || status === "identity-mismatch" ? "dead" : "unverified";
 }
 
 /** Only a well-formed record of a holder verified dead, or no record for long enough, is recovered. */

@@ -35,8 +35,20 @@ async function readTicket(filePath: string): Promise<TrustLockTicket | undefined
   }
 }
 
-async function staleTicket(filePath: string, ticket: TrustLockTicket | undefined, staleMs: number): Promise<boolean> {
+/**
+ * A ticket recording its holder's PID is stale once that holder is verified
+ * dead (exited, or its PID reused) and the ticket is older than a floor
+ * against clock skew, well within a waiter's deadline, so a command killed
+ * while holding the trust lock never fails the next one. A live or
+ * unverifiable holder keeps its ticket however old it is. A ticket without a
+ * PID, or one that cannot be read, has no holder to verify and is stale only
+ * after the window earlier releases also use.
+ */
+export const TRUST_LOCK_TIMING = { deadlineMs: 10_000, deadHolderStaleMs: 5_000, holderlessStaleMs: 300_000 } as const;
+
+async function staleTicket(filePath: string, ticket: TrustLockTicket | undefined): Promise<boolean> {
   const createdAt = ticket?.createdAt ? Date.parse(ticket.createdAt) : await stat(filePath).then((value) => value.mtimeMs).catch(() => Date.now());
+  const staleMs = ticket?.pid ? TRUST_LOCK_TIMING.deadHolderStaleMs : TRUST_LOCK_TIMING.holderlessStaleMs;
   if (!Number.isFinite(createdAt) || Date.now() - createdAt <= staleMs) return false;
   if (!ticket?.pid) return true;
   const owner = await processIdentityStatus(ticket.pid, ticket.birthSignature, ticket.createdAt);
@@ -47,16 +59,16 @@ async function ticketPaths(lockPath: string): Promise<string[]> {
   return (await readdir(lockPath)).filter((name) => name.endsWith(".choosing") || name.endsWith(".ticket")).map((name) => path.join(lockPath, name));
 }
 
-async function cleanStaleTickets(lockPath: string, ownPaths: Set<string>, staleMs: number): Promise<void> {
+async function cleanStaleTickets(lockPath: string, ownPaths: Set<string>): Promise<void> {
   for (const filePath of await ticketPaths(lockPath)) {
     if (ownPaths.has(filePath)) continue;
     let ticket: TrustLockTicket | undefined;
     try { ticket = await readTicket(filePath); }
     catch (error) {
-      if (await staleTicket(filePath, undefined, staleMs)) { await rm(filePath, { force: true }); continue; }
+      if (await staleTicket(filePath, undefined)) { await rm(filePath, { force: true }); continue; }
       throw error;
     }
-    if (ticket && await staleTicket(filePath, ticket, staleMs)) await rm(filePath, { force: true });
+    if (ticket && await staleTicket(filePath, ticket)) await rm(filePath, { force: true });
   }
 }
 
@@ -75,18 +87,17 @@ async function withTrustLock<T>(stateDir: string, action: () => Promise<T>): Pro
   const choosingPath = path.join(lockPath, `${token}.choosing`);
   const ticketPath = path.join(lockPath, `${token}.ticket`);
   const ownPaths = new Set([choosingPath, ticketPath]);
-  const staleMs = 300_000;
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + TRUST_LOCK_TIMING.deadlineMs;
   const baseTicket: TrustLockTicket = { token, pid: process.pid, ...(await processBirthSignature(process.pid).then((birthSignature) => birthSignature ? { birthSignature } : {})), createdAt: new Date().toISOString() };
   await writeTicket(choosingPath, baseTicket);
   try {
-    await cleanStaleTickets(lockPath, ownPaths, staleMs);
+    await cleanStaleTickets(lockPath, ownPaths);
     const tickets = await Promise.all((await ticketPaths(lockPath)).filter((filePath) => filePath.endsWith(".ticket")).map(readTicket));
     const number = Math.max(0, ...tickets.map((ticket) => Number.isInteger(ticket?.number) ? ticket!.number! : 0)) + 1;
     await writeTicket(ticketPath, { ...baseTicket, number });
     await rm(choosingPath, { force: true });
     while (true) {
-      await cleanStaleTickets(lockPath, ownPaths, staleMs);
+      await cleanStaleTickets(lockPath, ownPaths);
       const others = (await ticketPaths(lockPath)).filter((filePath) => !ownPaths.has(filePath));
       let blocked = others.some((filePath) => filePath.endsWith(".choosing"));
       if (!blocked) {

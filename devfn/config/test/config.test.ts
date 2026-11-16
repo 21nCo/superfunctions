@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -510,4 +510,33 @@ describe("DevFn configuration", () => {
     await writeFile(configPath, "reused");
     await expect(trustProject(root, configPath, stateDir)).resolves.toBeUndefined();
   });
+
+  /** A trust lock holding one ticket from another command, and a manifest to trust. */
+  async function heldTrustLock(prefix: string, ticket: Record<string, unknown>) {
+    const root = tempDir(prefix);
+    const stateDir = path.join(root, "state");
+    const configPath = path.join(root, "devfn.config.json");
+    await mkdir(path.join(stateDir, "trust.lock"), { recursive: true });
+    await writeFile(path.join(stateDir, "trust.lock", "held.ticket"), JSON.stringify({ token: "held", number: 1, ...ticket }));
+    await writeFile(configPath, prefix);
+    return { root, stateDir, configPath };
+  }
+
+  it("takes a killed holder's trust ticket over once it is five seconds old, within the trust deadline", async () => {
+    // Recorded four seconds ago by a process that has since exited.
+    const { root, stateDir, configPath } = await heldTrustLock("devfn-dead-ticket-", { pid: spawnSync(process.execPath, ["-e", ""]).pid, createdAt: new Date(Date.now() - 4_000).toISOString() });
+    const started = Date.now();
+    await expect(trustProject(root, configPath, stateDir)).resolves.toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 15_000);
+
+  it("keeps a live holder's ticket however old it is, and a ticket without a PID for five minutes", async () => {
+    const live = await heldTrustLock("devfn-live-ticket-", { pid: process.pid, birthSignature: await processBirthSignature(process.pid), createdAt: "2000-01-01T00:00:00.000Z" });
+    // Older than the dead-holder window, but no holder can be verified.
+    const holderless = await heldTrustLock("devfn-holderless-ticket-", { createdAt: new Date(Date.now() - 60_000).toISOString() });
+    await Promise.all([live, holderless].map(async ({ root, stateDir, configPath }) => {
+      await expect(trustProject(root, configPath, stateDir)).rejects.toThrow(/Timed out acquiring trust-state lock/);
+      expect(await readFile(path.join(stateDir, "trust.lock", "held.ticket"), "utf8")).toContain("\"held\"");
+    }));
+  }, 30_000);
 });
