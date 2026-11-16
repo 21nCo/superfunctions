@@ -45,10 +45,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   private bindRaw(): void {
     try {
       this.raw = this.factory();
-      this.rawUnsub = this.raw.subscribe((value) => {
-        this.lastValue = value;
-        this.subscribers.forEach((fn) => fn(value));
-      });
+      this.attachRaw();
     } catch (err: any) {
       this.currentError = {
         code: "INTERNAL",
@@ -58,6 +55,18 @@ export class LiveSignal<T> implements DatafnSignal<T> {
       this.raw = null;
       this.rawUnsub = null;
     }
+  }
+
+  /**
+   * Follows the raw signal. While no one subscribes the raw signal is left
+   * unfollowed, so writes don't re-run its query (it re-reads on return).
+   */
+  private attachRaw(): void {
+    if (!this.raw || this.rawUnsub) return;
+    this.rawUnsub = this.raw.subscribe((value) => {
+      this.lastValue = value;
+      this.subscribers.forEach((fn) => fn(value));
+    });
   }
 
   private unbindRaw(): void {
@@ -107,14 +116,23 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     }
     if (wasIdle && this.lastValue !== undefined) {
       queueMicrotask(() => {
-        if (!this.disposed && this.subscribers.size > 0) {
-          void (this.raw as any)?.refresh?.();
+        // Skip when returning already started a re-read (a write arrived
+        // while idle).
+        const raw = this.raw as any;
+        if (!this.disposed && this.subscribers.size > 0 && !raw?.refreshing && !raw?.loading) {
+          void raw?.refresh?.();
         }
       });
     }
+    if (wasIdle) this.attachRaw();
     return () => {
       if (this.subscribers.delete(handler)) {
         this.touch();
+        if (this.subscribers.size === 0 && this.lastValue !== undefined) {
+          // Keep the raw signal (and its cached result) but stop following it.
+          this.rawUnsub?.();
+          this.rawUnsub = null;
+        }
         this.onSubscriberChange?.(this);
       }
     };
