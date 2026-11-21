@@ -264,16 +264,19 @@ function isJoinChangeKey(schema: DatafnSchema, resource: string): boolean {
  * relation the record takes part in, its join rows whose other endpoint the
  * actor can also read are emitted as synthetic upserts.
  */
+const JOIN_BACKFILL_CHUNK = 200;
+
 async function materializeJoinBackfill(
   db: Adapter,
   schema: DatafnSchema,
   actorId: string,
   namespace: string,
   resourceType: string,
-  recordId: string,
+  recordIds: readonly string[],
   serverSeq: number,
   wantKey: (key: string) => boolean = () => true,
 ): Promise<VisibilityChange[]> {
+  if (recordIds.length === 0) return [];
   const out: VisibilityChange[] = [];
   const visible = createJoinRowVisibility({ db, schema, namespace, actorId });
   for (const relation of schema.relations ?? []) {
@@ -293,13 +296,19 @@ async function materializeJoinBackfill(
     if (tos.includes(resourceType) && keysFor(false).some(wantKey)) sides.push({ column: toCol, isFrom: false });
     for (const side of sides) {
       const tableName = getRelationJoinTableName(relation, side.isFrom ? resourceType : froms[0]);
-      // A failed read fails the pull, so the client retries from its cursor
-      // instead of moving past the grant without these rows.
-      const rows = (await db.findMany({
-        model: tableName,
-        where: [{ field: side.column, operator: "eq", value: recordId }],
-        namespace,
-      })) as Array<Record<string, unknown>>;
+      // Batched by id (a resource-wide grant can cover many records). A failed
+      // read fails the pull, so the client retries from its cursor instead of
+      // moving past the grant without these rows.
+      const rows: Array<Record<string, unknown>> = [];
+      for (let i = 0; i < recordIds.length; i += JOIN_BACKFILL_CHUNK) {
+        const chunk = recordIds.slice(i, i + JOIN_BACKFILL_CHUNK);
+        const found = (await db.findMany({
+          model: tableName,
+          where: [{ field: side.column, operator: "in", value: chunk }],
+          namespace,
+        })) as Array<Record<string, unknown>>;
+        for (const row of found) rows.push(row);
+      }
       for (const row of rows) {
         // Read both ids before renaming, so custom columns named "from"/"to"
         // (e.g. joinColumns { from: "note_id", to: "from" }) are not overwritten.
@@ -491,10 +500,10 @@ async function materializeGrantBackfill(
 
   const out: VisibilityChange[] = [];
   const grantNamespace = grant.resourceNs;
-  const joinBackfill = async (recordId: string) => {
+  const joinBackfill = async (recordIds: readonly string[]) => {
     if (!wantJoins) return;
     const wanted = (key: string) => !requestedResources || requestedResources.has(key);
-    const joins = await materializeJoinBackfill(db, schema, actorId, grantNamespace, grant.resourceType, recordId, serverSeq, wanted);
+    const joins = await materializeJoinBackfill(db, schema, actorId, grantNamespace, grant.resourceType, recordIds, serverSeq, wanted);
     // Appended one by one: a high fan-out grant can exceed the argument limit of push(...).
     for (const join of joins) {
       if (wanted(join.resource)) out.push(join);
@@ -518,7 +527,7 @@ async function materializeGrantBackfill(
           reason: "grant_backfill",
         });
       }
-      await joinBackfill(grant.resourceId);
+      await joinBackfill([grant.resourceId]);
     }
     return out;
   }
@@ -530,6 +539,7 @@ async function materializeGrantBackfill(
     namespace: grantNamespace,
   });
 
+  const visibleIds: string[] = [];
   for (const row of rows) {
     const recordId = normalizeNonEmptyString(row.id);
     if (!recordId) {
@@ -538,6 +548,7 @@ async function materializeGrantBackfill(
     if (!await hasActorRecordAccess(db, schema, grant.resourceType, recordId, actorId, grantNamespace)) {
       continue;
     }
+    visibleIds.push(recordId);
     if (wantRecord) {
       out.push({
         serverSeq,
@@ -548,8 +559,9 @@ async function materializeGrantBackfill(
         reason: "grant_backfill",
       });
     }
-    await joinBackfill(recordId);
   }
+  // One batched join read for every record the grant made readable.
+  await joinBackfill(visibleIds);
 
   return out;
 }
