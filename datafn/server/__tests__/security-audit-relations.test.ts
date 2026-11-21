@@ -64,6 +64,11 @@ const schema: any = {
       version: 1,
       fields: [{ name: "name", type: "string", required: true }],
     },
+    {
+      name: "__datafn_reports",
+      version: 1,
+      fields: [{ name: "name", type: "string", required: true }],
+    },
   ],
   relations: [
     { from: "folders", to: "folders", type: "htree", relation: "children", inverse: "parent", fkField: "parentId" },
@@ -395,6 +400,41 @@ describe("DFN-17 follow-ups", () => {
     const onlyNotes = await call("pull", { clientId: "c-b", cursors: { notes: cursors.notes, __datafn_actor_feed__: cursors.__datafn_actor_feed__ ?? "0" } }, "bob");
     expect(onlyNotes.body.result.joins?.join_notes_labels_labels).toBeUndefined();
     expect(onlyNotes.body.result.records.notes.map((r: any) => r.id)).toEqual(["n1"]);
+    await server.close();
+  });
+
+  it("canonical pull sends a join once when the page holds both the relate and a later grant", async () => {
+    const { call, mutate, server } = await harness();
+    await mutate("alice", { resource: "labels", operation: "insert", id: "l1", record: { name: "l" } });
+    await mutate("alice", { resource: "labels", operation: "share", id: "l1", shareWith: { principalId: "user:bob", level: "viewer" } });
+    await mutate("alice", { resource: "notes", operation: "insert", id: "n1", record: { title: "t" } });
+    await mutate("alice", { resource: "notes", operation: "relate", id: "n1", relations: { labels: ["l1"] } });
+    await mutate("alice", { resource: "notes", operation: "share", id: "n1", shareWith: { principalId: "user:bob", level: "viewer" } });
+    const c = await call("pull", { clientId: "c-b", cursors: { notes: "0", labels: "0", join_notes_labels_labels: "0" }, includeJoins: true }, "bob");
+    expect(c.body.result.joins.join_notes_labels_labels.upsert.map((r: any) => [r.from, r.to])).toEqual([["n1", "l1"]]);
+    await server.close();
+  });
+
+  it("canonical pull without includeJoins does no join backfill", async () => {
+    const { call, mutate, server } = await harness();
+    await mutate("alice", { resource: "notes", operation: "insert", id: "n1", record: { title: "t" } });
+    await mutate("alice", { resource: "labels", operation: "insert", id: "l1", record: { name: "l" } });
+    await mutate("alice", { resource: "notes", operation: "relate", id: "n1", relations: { labels: ["l1"] } });
+    await mutate("alice", { resource: "labels", operation: "share", id: "l1", shareWith: { principalId: "user:bob", level: "viewer" } });
+    await mutate("alice", { resource: "notes", operation: "share", id: "n1", shareWith: { principalId: "user:bob", level: "viewer" } });
+    const c = await call("pull", { clientId: "c-b", cursors: { notes: "0", join_notes_labels_labels: "0" } }, "bob");
+    expect(c.body.result.joins).toBeUndefined();
+    expect(c.body.result.records.notes.map((r: any) => r.id)).toEqual(["n1"]);
+    await server.close();
+  });
+
+  it("canonical pull handles a declared resource whose name starts with __datafn_", async () => {
+    const { call, mutate, server } = await harness();
+    const ins = await mutate("alice", { resource: "__datafn_reports", operation: "insert", id: "r1", record: { name: "q3" } });
+    expect(ins.body.result.ok).toBe(true);
+    const c = await call("pull", { clientId: "c-b", cursors: { __datafn_reports: "0" } }, "bob");
+    expect(c.status).toBe(200);
+    expect(c.body.result.records.__datafn_reports.map((r: any) => r.id)).toEqual(["r1"]);
     await server.close();
   });
 });
