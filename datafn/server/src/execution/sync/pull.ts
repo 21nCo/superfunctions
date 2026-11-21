@@ -264,7 +264,9 @@ function isJoinChangeKey(schema: DatafnSchema, resource: string): boolean {
  * relation the record takes part in, its join rows whose other endpoint the
  * actor can also read are emitted as synthetic upserts.
  */
-const JOIN_BACKFILL_CHUNK = 200;
+// The same chunk size clone uses: an "in" list plus the namespace stays under
+// D1's 100 bound parameters.
+const JOIN_BACKFILL_CHUNK = 90;
 
 async function materializeJoinBackfill(
   db: Adapter,
