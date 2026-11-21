@@ -19,6 +19,8 @@ import {
 export interface QueryRouteValidationOpts extends QueryValidationLimits {
   maxLimit: number;
   hasSearchProvider: boolean;
+  /** DFN-08: maximum queries in one batch. Default: 100. */
+  maxBatchQueries?: number;
 }
 
 function getResourceFieldNames(

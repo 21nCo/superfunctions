@@ -13,7 +13,7 @@ Don't ship DataFn to production without ticking every item below. They're indepe
 
 - [ ] Resource gating in `authorize` uses `extractStructuralResourceSelectors` rather than reading `payload.resource` or recursively searching JSON.
 - [ ] `allowUnknownResources` is `false` (the default — do not override).
-- [ ] `debug` is `false` (set explicitly or rely on `NODE_ENV=production`).
+- [ ] `debug` is `false` (the default unless `NODE_ENV` is `development` or `test`).
 - [ ] `limits.maxPayloadBytes` is set to a value appropriate for your records (default 5 MB is conservative).
 - [ ] `limits.maxBatchSize` and `limits.maxTransactSteps` are reviewed against your client's behavior.
 - [ ] `rateLimit.enabled` is `true` with per-endpoint caps; `keyExtractor` returns a user-id (not just IP) for authenticated apps.

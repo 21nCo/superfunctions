@@ -90,23 +90,19 @@ export function createTransactHandler(
         } else if (step.query) {
             // Wrapped query
             validationResult = validateQuery(step.query, schemaIndex, `steps[${i}].query`);
-        } else if (typeof step.resource === "string" && typeof step.id === "string") {
-            // Bare mutation (has id) — validate fully so unknown fields/resources are caught
-            // at the route level. Invalid operation *names* are allowed through so they
-            // surface as per-step DFQL_UNSUPPORTED rather than a whole-transact rejection.
-            if (typeof step.operation === "string") {
-              validationResult = validateMutation(step, schemaIndex, `steps[${i}]`);
-              // If the only problem is an unsupported operation name, let it through to
-              // execution where it returns a per-step error (TV-TRX-002).
-              if (
-                !validationResult.ok &&
-                validationResult.error.code === "DFQL_UNSUPPORTED" &&
-                validationResult.error.path.endsWith(".operation")
-              ) {
-                validationResult = { ok: true, result: undefined as any };
-              }
-            } else {
-              validationResult = validateQuery(step, schemaIndex, `steps[${i}]`);
+        } else if (typeof step.operation === "string") {
+            // DFN-11: a bare step is a mutation exactly when it has a string
+            // `operation` — the same rule authorization and execution use — so
+            // a mutation is never validated as a query (e.g. with a non-string id).
+            // Invalid operation *names* are allowed through so they surface as
+            // per-step DFQL_UNSUPPORTED rather than a whole-transact rejection.
+            validationResult = validateMutation(step, schemaIndex, `steps[${i}]`);
+            if (
+              !validationResult.ok &&
+              validationResult.error.code === "DFQL_UNSUPPORTED" &&
+              validationResult.error.path.endsWith(".operation")
+            ) {
+              validationResult = { ok: true, result: undefined as any };
             }
         } else if (step.resource) {
             // Bare query (has resource but no id)

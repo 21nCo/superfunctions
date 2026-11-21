@@ -1,3 +1,4 @@
+import { getJoinStoreKey } from "@datafn/core";
 /**
  * Pull implementation - incremental updates since cursor using change tracking
  */
@@ -715,6 +716,18 @@ export function mergeCanonicalChangeStreamsBounded(
   };
 }
 
+function knownCursorKeys(schema: DatafnSchema): Set<string> {
+  const keys = new Set<string>(schema.resources.map((resource) => resource.name));
+  for (const relation of schema.relations ?? []) {
+    if (relation.type !== "many-many") continue;
+    const froms = Array.isArray(relation.from) ? relation.from : [relation.from];
+    const tos = Array.isArray(relation.to) ? relation.to : [relation.to];
+    const name = relation.relation ?? relation.inverse ?? tos[0];
+    for (const from of froms) for (const to of tos) keys.add(getJoinStoreKey(from, name, to));
+  }
+  return keys;
+}
+
 export async function executePull(
   request: PullRequest,
   schema: DatafnSchema,
@@ -738,7 +751,7 @@ export async function executePull(
   }
 
   if (isGlobalCursorPull(request)) {
-    return executePullGlobalCursor(request, schema, db, namespace, sequenceStore);
+    return executePullGlobalCursor(request, schema, db, namespace, sequenceStore, maxPullLimit);
   }
   return executePullCanonical(
     request as PullRequestCanonical,
@@ -756,6 +769,7 @@ async function executePullGlobalCursor(
   db: Adapter,
   namespace: string,
   sequenceStore?: SequenceStore,
+  maxPullLimit?: number,
 ): Promise<PullResultGlobalCursor> {
   if (typeof request.cursor !== "string" || !validateCursor(request.cursor)) {
     return {
@@ -770,8 +784,8 @@ async function executePullGlobalCursor(
     };
   }
 
-  const limit = request.limit ?? 100;
-  if (!Number.isInteger(limit) || limit <= 0) {
+  const requestLimit = request.limit ?? 100;
+  if (!Number.isInteger(requestLimit) || requestLimit <= 0) {
     return {
       ok: false,
       changes: [],
@@ -783,6 +797,9 @@ async function executePullGlobalCursor(
       },
     };
   }
+
+  // DFN-08: limits.maxPullLimit applies to global-cursor pulls too.
+  const limit = Math.min(requestLimit, maxPullLimit && maxPullLimit > 0 ? maxPullLimit : 1000);
 
   const changeTracking = new ChangeTrackingService(db, namespace, sequenceStore);
   const sinceSeq = parseInt(request.cursor, 10);
@@ -958,8 +975,11 @@ async function executePullCanonical(
   const changeTracking = new ChangeTrackingService(db, namespace, sequenceStore);
   const actorId = normalizeNonEmptyString((request as { actorId?: string }).actorId) ?? undefined;
 
+  // DFN-08: only schema resources and join keys are read; unknown cursor keys
+  // are ignored instead of each costing a change-log query.
+  const knownKeys = knownCursorKeys(schema);
   const requestedResourceKeys = Object.keys(request.cursors).filter(
-    (resource) => resource !== ACTOR_FEED_CURSOR_KEY,
+    (resource) => resource !== ACTOR_FEED_CURSOR_KEY && knownKeys.has(resource),
   );
 
   const records: Record<string, Array<Record<string, unknown>>> = Object.create(null);

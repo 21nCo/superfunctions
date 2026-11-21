@@ -39,7 +39,7 @@ A few production-shaped details:
 - **Multi-stage**: keeps the final image lean (no devDependencies, no source).
 - **`USER node`**: don't run as root.
 - **`HEALTHCHECK`**: targets the DataFn status route. Add `authorize: async (ctx, action) => action === "status" || ...` so the health check doesn't require auth.
-- **`ENV NODE_ENV=production`**: turns on `debug: false` automatically.
+- **`ENV NODE_ENV=production`**: production mode for Node and dependencies. DataFn's `debug` is off unless set or `NODE_ENV` is `development` or `test`.
 
 Build:
 

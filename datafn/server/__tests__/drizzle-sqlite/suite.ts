@@ -269,9 +269,18 @@ export function describeDrizzleSqliteConformance(
           expect(pushed.status).toBe(200);
           expect(pushed.body.result.ok).toBe(true);
         }
-        const all = await app.call("POST", "/datafn/query", { resource: "task", version: 1, select: ["*", "projectId"] });
+        // Queries are bounded by the default limit, so read every task page by page.
         const records: Record<string, Json> = {};
-        for (const row of all.body.result.data) records[row.id] = row;
+        let after: unknown = null;
+        do {
+          const page = await app.call("POST", "/datafn/query", {
+            resource: "task", version: 1, select: ["*", "projectId"], sort: ["id:asc"], limit: 100,
+            ...(after ? { cursor: { after } } : {}),
+          });
+          expect(page.status).toBe(200);
+          for (const row of page.body.result.data) records[row.id] = row;
+          after = page.body.result.nextCursor;
+        } while (after);
         const store = new MemoryStore({
           records: { task: records, [TIMEZONE_CHANGE_RESOURCE_NAME]: { [timezoneChange.id]: timezoneChange } },
           joins: {},

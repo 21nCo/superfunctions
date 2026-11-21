@@ -18,6 +18,8 @@ Enforced in two phases:
 1. **`Content-Length` check** — if the header is present and exceeds the cap, the body isn't read.
 2. **Actual byte length** for chunked uploads — measured with `Buffer.byteLength(body, "utf8")` to correctly count multibyte characters.
 
+The body is read as a stream and reading stops at the limit, so a request without `Content-Length` is never buffered whole. Plugin routes (for example `POST /datafn/public-links/resolve`) get the same payload limit and rate limit as the core routes.
+
 Rejections return `413 Payload Too Large` with envelope `{ ok: false, error: { code: "LIMIT_EXCEEDED" } }`.
 
 ## Complexity caps
@@ -25,8 +27,10 @@ Rejections return `413 Payload Too Large` with envelope `{ ok: false, error: { c
 | Limit | Default | Purpose |
 | --- | --- | --- |
 | `maxLimit` | 100 | Max rows per query (`limit` in DFQL). |
+| `defaultLimit` | `maxLimit` | Rows returned by a query that sends no `limit` (aggregate and temporal queries excluded). Read further with the returned cursor. |
+| `maxBatchQueries` | 100 | Max queries in one batch `/datafn/query` request. |
 | `maxTransactSteps` | 100 | Max steps in a `/datafn/transact` call. |
-| `maxPullLimit` | 1000 | Max changes per `/datafn/pull`. |
+| `maxPullLimit` | 1000 | Max changes per `/datafn/pull` (global-cursor and per-table). Canonical pulls ignore cursor keys that are not resources or join keys. |
 | `maxSelectTokens` | 50 | Max select tokens per query. |
 | `maxFilterKeysPerLevel` | 20 | Max filter keys at any nesting level. |
 | `maxSortFields` | 10 | Max sort fields per query. |

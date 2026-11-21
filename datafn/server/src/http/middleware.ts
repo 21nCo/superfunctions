@@ -36,21 +36,42 @@ export async function readBodyWithLimit(
     return { ok: false, response: headerCheck };
   }
 
-  // For requests without Content-Length, enforce limit on actual body
+  const tooLarge = (): { ok: false; response: Response } => ({
+    ok: false,
+    response: errorResponse({
+      code: "LIMIT_EXCEEDED",
+      message: "Request payload exceeds maximum size",
+      details: { path: "$", max: maxBytes },
+    }, 413),
+  });
+
+  // DFN-08: read the body as a stream and stop at maxBytes, so a request
+  // without (or with a false) Content-Length is never buffered whole.
   try {
-    const body = await req.text();
-    // SEC-007: Use Buffer.byteLength for correct multi-byte character measurement
-    if (Buffer.byteLength(body, 'utf8') > maxBytes) {
-      return {
-        ok: false,
-        response: errorResponse({
-          code: "LIMIT_EXCEEDED",
-          message: "Request payload exceeds maximum size",
-          details: { path: "$", max: maxBytes },
-        }, 413),
-      };
+    if (!req.body) {
+      return { ok: true, body: "" };
     }
-    return { ok: true, body };
+    const reader = req.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return tooLarge();
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { ok: true, body: new TextDecoder().decode(bytes) };
   } catch (error) {
     logger?.warn("Failed to read request body", { error: String(error), operation: "readBody" });
     return {

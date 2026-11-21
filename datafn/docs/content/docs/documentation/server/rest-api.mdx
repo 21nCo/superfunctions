@@ -29,7 +29,7 @@ Query a resource. Pass DFQL query parameters as URL-encoded JSON in the `q` quer
 GET /datafn/resources/tasks?q={"filters":{"status":{"$eq":"active"}},"limit":10}
 ```
 
-If `q` is omitted, all records are returned (subject to `maxLimit`). Invalid JSON in `q` returns `DFQL_INVALID` with `path: "q"`.
+If `q` is omitted, records are returned up to `defaultLimit` (by default `maxLimit`). Invalid JSON in `q` returns `DFQL_INVALID` with `path: "q"`.
 
 **Response:**
 
@@ -122,6 +122,8 @@ REST endpoints are subject to the same authorization as their underlying DFQL op
 
 - `GET` requests are authorized as `"query"` actions.
 - `POST`, `PATCH`, and `DELETE` requests are authorized as `"mutation"` actions.
+
+`authorize` (and plugin authorizers) run twice for a REST request: first with `{ resource }` from the URL, before the body is read, then with the DFQL query or mutation built from the request, so a policy that inspects `operation`, filters or the record applies to REST as it does to `/datafn/query` and `/datafn/mutation`.
 
 Permissions policies on resources apply to REST requests identically to direct DFQL requests.
 

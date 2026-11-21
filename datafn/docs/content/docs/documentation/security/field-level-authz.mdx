@@ -110,7 +110,7 @@ In production (`debug: false`), `FORBIDDEN` errors return a generic message with
 { "ok": false, "error": { "code": "FORBIDDEN", "message": "Authorization denied",        "details": { "path": "$" } } }
 ```
 
-Set `debug: false` (or rely on `NODE_ENV=production`) for the production behavior.
+Detailed messages are on only when `debug: true` is set or `NODE_ENV` is `development` or `test`; otherwise (including an unset `NODE_ENV`, common on edge runtimes) errors are generic.
 
 ## When policy-only isn't enough
 

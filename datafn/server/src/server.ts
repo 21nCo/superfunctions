@@ -142,6 +142,8 @@ export interface DatafnPluginRoutePlacement<TContext = any> {
   ): void | Promise<void>;
 }
 
+const REST_REQUEST = Symbol("datafn.restRequest");
+
 export type DatafnComposableRoute<TContext = any> = Route<TContext> & {
   meta?: Route<TContext>["meta"] & {
     datafnPlacement?: "none" | DatafnPluginRoutePlacement<TContext>;
@@ -279,6 +281,13 @@ export interface DatafnServerConfig<TContext = any> {
   limits?: {
     /** Maximum number of records a query may request unless a route applies a stricter limit. */
     maxLimit?: number;
+    /**
+     * Limit applied to a query that sends no `limit`. Default: `maxLimit`.
+     * Results past it are reached with the returned cursor.
+     */
+    defaultLimit?: number;
+    /** Maximum number of queries in one batch query request. Default: 100. */
+    maxBatchQueries?: number;
     /** Maximum number of steps accepted in a single transact request. */
     maxTransactSteps?: number;
     /** Maximum request body size in bytes before DataFn rejects the payload. */
@@ -493,7 +502,11 @@ export async function createDatafnServer<TContext = any>(
   const validatedSchema = excludeInternalResources(schemaWithBuiltins, internalResourceNames);
 
   // VAL-009: Debug mode — default to true in non-production
-  const debugMode = config.debug ?? (process.env.NODE_ENV !== "production");
+  // DFN-18: detailed validation messages (field and schema names) are on only
+  // when asked for or when NODE_ENV is "development" or "test". An unset
+  // NODE_ENV (common on edge runtimes) no longer turns them on.
+  const nodeEnv = typeof process !== "undefined" ? process.env?.NODE_ENV : undefined;
+  const debugMode = config.debug ?? (nodeEnv === "development" || nodeEnv === "test");
 
   const observabilityScope = normalizeObservability<DataFnEvent>(
     config.observability as ObservabilityInput<DataFnEvent>,
@@ -674,6 +687,7 @@ export async function createDatafnServer<TContext = any>(
   // Compute limits with defaults
   const limits = {
     maxLimit: config.limits?.maxLimit ?? 100,
+    maxBatchQueries: config.limits?.maxBatchQueries ?? 100,
     maxTransactSteps: config.limits?.maxTransactSteps,
     maxPayloadBytes: config.limits?.maxPayloadBytes ?? 5_242_880, // VAL-010
     maxPullLimit: config.limits?.maxPullLimit ?? 1000,
@@ -848,6 +862,8 @@ export async function createDatafnServer<TContext = any>(
       maxSortFields: limits.maxSortFields,
       maxAggregations: limits.maxAggregations,
       maxBatchQueryConcurrency: limits.maxBatchQueryConcurrency,
+      maxBatchQueries: limits.maxBatchQueries,
+      defaultLimit: Math.min(config.limits?.defaultLimit ?? limits.maxLimit, limits.maxLimit),
       allowUnknownResources,
       debug: debugMode,
       hasSearchProviderFallback: hasDbNativeSearchSupport(db),
@@ -1149,6 +1165,10 @@ export async function createDatafnServer<TContext = any>(
   ): ((req: Request, ctx: TContext) => Promise<Response>) => {
     return async (req: Request, ctx: TContext): Promise<Response> => {
       const enrichedCtx = createEnrichedContext(ctx);
+      if (rest) {
+        // DFN-16: kept so the REST helpers can authorize the DFQL they build.
+        (enrichedCtx as Record<PropertyKey, unknown>)[REST_REQUEST] = req;
+      }
       // Body parsing consumes the original Request. Preserve one clone so a
       // signed routing assertion can bind the exact forwarded body.
       const placementRequest = multiRegionRuntime?.placement && origin === "http" ? req.clone() : undefined;
@@ -1630,6 +1650,26 @@ export async function createDatafnServer<TContext = any>(
     },
   ];
 
+  // DFN-08: plugin routes (for example the unauthenticated public-link
+  // resolve endpoint) get the same rate limit and payload limit as the core
+  // routes. The body size is checked with a byte cap before the handler runs.
+  const withRouteLimits = (route: DatafnComposableRoute<TContext>): DatafnComposableRoute<TContext> => ({
+    ...route,
+    handler: async (req: Request, ctx: Parameters<DatafnComposableRoute<TContext>["handler"]>[1]) => {
+      if (rateLimitMiddleware) {
+        const limited = await rateLimitMiddleware(route.path, ctx);
+        if (limited) return limited;
+      }
+      if (limits.maxPayloadBytes && req.body) {
+        // Measured on a clone, so the handler keeps the original Request
+        // (wrappers key per-request state on it); reading stops at the limit.
+        const bodyResult = await readBodyWithLimit(req.clone(), limits.maxPayloadBytes, logger);
+        if (!bodyResult.ok) return bodyResult.response;
+      }
+      return route.handler(req, ctx);
+    },
+  });
+
   if (configuredDatabase) {
     for (const plugin of plugins) {
       if (!plugin.routes) {
@@ -1640,7 +1680,8 @@ export async function createDatafnServer<TContext = any>(
         crossNamespaceDatabase: crossNamespaceDb,
         schema: validatedSchema,
       }) as DatafnComposableRoute<TContext>[];
-      for (const route of pluginRoutes) {
+      for (const unlimitedRoute of pluginRoutes) {
+        const route = withRouteLimits(unlimitedRoute);
         if (!multiRegionRuntime?.placement || route.meta?.datafnPlacement === "none") {
           routes.push(route);
           continue;
@@ -1660,10 +1701,30 @@ export async function createDatafnServer<TContext = any>(
   if (config.rest) {
     // FIX-SRV-001: Direct internal execution helpers — no synthetic Request construction.
     // Handlers use ctx.parsedBody exclusively; the Request parameter is never read in this path.
+    // DFN-16: REST routes are authorized on the URL's resource before the body
+    // is read; once the query or mutation is built, plugin authorizers and
+    // config.authorize see it too, so a policy that inspects the operation,
+    // filters or record cannot be bypassed through REST.
+    const authorizeRestDfql = async (
+      action: DataFnAction,
+      dfql: unknown,
+      ctx?: TContext & { parsedBody?: unknown },
+    ): Promise<void> => {
+      const context = (ctx ?? {}) as TContext & { parsedBody?: unknown };
+      const request = (context as Record<PropertyKey, unknown>)[REST_REQUEST] as Request | undefined;
+      if (request) {
+        const plugin = await authorizePlugins({ action, request, context, payload: dfql });
+        if (!plugin.ok) throw plugin.error;
+      }
+      if (config.authorize && !(await config.authorize(context, action, dfql))) {
+        throw { code: "FORBIDDEN", message: "Authorization denied", details: { path: "$" } };
+      }
+    };
     const internalMutate = async (
       m: unknown,
       ctx?: TContext & { parsedBody?: unknown },
     ): Promise<unknown> => {
+      await authorizeRestDfql("mutation", m, ctx);
       const res = await mutationHandler(undefined as any, {
         ...(ctx ?? {} as TContext),
         parsedBody: m,
@@ -1676,6 +1737,7 @@ export async function createDatafnServer<TContext = any>(
       q: unknown,
       ctx?: TContext & { parsedBody?: unknown },
     ): Promise<unknown> => {
+      await authorizeRestDfql("query", q, ctx);
       const res = await queryHandler(undefined as any, {
         ...(ctx ?? {} as TContext),
         parsedBody: q,

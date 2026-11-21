@@ -1,3 +1,4 @@
+import { getTemporalClauses } from "@datafn/core";
 /**
  * POST /datafn/query endpoint
  *
@@ -58,6 +59,10 @@ export interface QueryHandlerOpts {
   maxAggregations?: number;
   /** FIX-SRV-003: Max in-flight query concurrency for batch queries (default 20) */
   maxBatchQueryConcurrency?: number;
+  /** DFN-08: maximum queries in one batch. Default: 100. */
+  maxBatchQueries?: number;
+  /** DFN-08: limit applied when a query sends none. Default: maxLimit. */
+  defaultLimit?: number;
   allowUnknownResources?: boolean;
   debug?: boolean;
   hasSearchProviderFallback?: boolean;
@@ -90,7 +95,6 @@ export function createQueryHandler(
   const globalPermissionsTable = "__datafn_permissions_global";
   const principalMembershipsTable = "__datafn_principal_memberships";
   const principalHierarchyTable = "__datafn_principal_hierarchy";
-  const principalResolverCache = createAuthResolverCache();
 
   const resolveShareableAccessIds = async (
     resource: string,
@@ -235,7 +239,10 @@ export function createQueryHandler(
     const result = await resolveEffectivePrincipals({
       namespace,
       actorId,
-      cache: principalResolverCache,
+      // DFN-07: a fresh cache per resolution. A server-lifetime cache had no
+      // expiry or invalidation, so removed memberships kept granting access
+      // on /datafn/query until restart, and it grew with every actor.
+      cache: createAuthResolverCache(),
       store: {
         getDirectMemberships: async ({ namespace: actorNamespace, actorId: actor }) => {
           const rows = await db.findMany({
@@ -663,6 +670,7 @@ export function createQueryHandler(
           maxFilterKeysPerLevel: handlerOpts?.maxFilterKeysPerLevel,
           maxSortFields: handlerOpts?.maxSortFields,
           maxAggregations: handlerOpts?.maxAggregations,
+          maxBatchQueries: handlerOpts?.maxBatchQueries,
           debug: handlerOpts?.debug,
         });
         if (!validationResult.ok) {
@@ -677,6 +685,26 @@ export function createQueryHandler(
         }
 
         const { isBatch, queries: transformedQueries } = validationResult.result;
+
+        // DFN-08: a query without a limit is bounded by defaultLimit (maxLimit
+        // unless configured); later results are reached with the cursor.
+        // Aggregate and grouped queries are left as they are: their limit
+        // applies to groups. The query is copied, so the payload hooks and
+        // authorize() saw is not changed.
+        const defaultLimit = handlerOpts?.defaultLimit ?? maxLimit;
+        for (let i = 0; i < transformedQueries.length; i++) {
+          const query = transformedQueries[i] as Record<string, unknown>;
+          if (
+            query.limit === undefined &&
+            query.operation !== "getPermissions" &&
+            query.aggregations === undefined &&
+            query.groupBy === undefined &&
+            query.temporal === undefined &&
+            getTemporalClauses(query).length === 0
+          ) {
+            transformedQueries[i] = { ...query, limit: defaultLimit };
+          }
+        }
 
         // PHASE_11: Enforce read permissions for each query (VAL-001: deny-by-default)
         for (let i = 0; i < transformedQueries.length; i++) {

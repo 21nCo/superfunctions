@@ -130,7 +130,7 @@ export function createRestRoutes<TContext>(
             return errorResponse(err, 400);
           }
           logger?.error("REST GET failed", { error: String(err), resource, operation: "rest-get" });
-          return errorResponse(err);
+          return errorResponse(err, err?.code === "FORBIDDEN" ? 403 : 400);
         }
       },
     },
@@ -205,7 +205,7 @@ export function createRestRoutes<TContext>(
             return errorResponse(err, 400);
           }
           logger?.error("REST POST failed", { error: String(err), resource, operation: "rest-post" });
-          return errorResponse(err);
+          return errorResponse(err, err?.code === "FORBIDDEN" ? 403 : 400);
         }
       },
     },
@@ -280,7 +280,7 @@ export function createRestRoutes<TContext>(
             return errorResponse(err, 400);
           }
           logger?.error("REST PATCH failed", { error: String(err), resource, operation: "rest-patch" });
-          return errorResponse(err);
+          return errorResponse(err, err?.code === "FORBIDDEN" ? 403 : 400);
         }
       },
     },
@@ -348,7 +348,7 @@ export function createRestRoutes<TContext>(
             return errorResponse(err, 400);
           }
           logger?.error("REST DELETE failed", { error: String(err), resource, operation: "rest-delete" });
-          return errorResponse(err);
+          return errorResponse(err, err?.code === "FORBIDDEN" ? 403 : 400);
         }
       },
     },

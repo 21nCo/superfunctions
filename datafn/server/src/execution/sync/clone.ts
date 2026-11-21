@@ -196,7 +196,19 @@ export async function executeClone(
       };
     }
 
-    // Enforce maximum page size (default 1000)
+    // DFN-08: page.limit must be a positive integer; the page size is capped at 1000.
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit <= 0) {
+      return {
+        ok: false,
+        data: {},
+        cursors: {},
+        error: {
+          code: "DFQL_INVALID",
+          message: "Invalid DFQL: page.limit must be a positive integer",
+          details: { path: "page.limit" },
+        },
+      };
+    }
     const effectiveLimit = Math.min(limit, 1000);
 
     try {

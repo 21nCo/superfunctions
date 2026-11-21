@@ -1102,6 +1102,8 @@ export function validateQueryBody(
     maxAggregations?: number;
     /** VAL-009 */
     debug?: boolean;
+    /** DFN-08: maximum queries in one batch. Default: 100. */
+    maxBatchQueries?: number;
   },
 ): ValidationResult<{ isBatch: boolean; queries: Record<string, unknown>[] }> {
   if (typeof body !== "object" || body === null) {
@@ -1110,6 +1112,10 @@ export function validateQueryBody(
 
   const isBatch = Array.isArray(body);
   const queries = isBatch ? (body as unknown[]) : [body];
+  const maxBatchQueries = opts.maxBatchQueries ?? 100;
+  if (queries.length > maxBatchQueries) {
+    return vErr("LIMIT_EXCEEDED", `Batch exceeds maximum of ${maxBatchQueries} queries`, "$");
+  }
 
   for (let i = 0; i < queries.length; i++) {
     const q = queries[i];
@@ -1141,7 +1147,13 @@ export function validateQueryBody(
       );
     }
 
-    // Validate limits
+    // Validate limits (DFN-08: a limit must be a non-negative integer)
+    if (
+      query.limit !== undefined &&
+      (typeof query.limit !== "number" || !Number.isInteger(query.limit) || query.limit < 0)
+    ) {
+      return vErr("DFQL_INVALID", "Invalid DFQL: limit must be a non-negative integer", "limit");
+    }
     if (typeof query.limit === "number" && query.limit > opts.maxLimit) {
       return vErr("LIMIT_EXCEEDED", `Limit exceeded: limit>${opts.maxLimit}`, "limit");
     }
