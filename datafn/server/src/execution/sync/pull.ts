@@ -163,6 +163,8 @@ function createJoinRowVisibility(input: {
   schema: DatafnSchema;
   namespace: string;
   actorId: string | undefined;
+  /** Records already known to be readable, as [resource, id]. */
+  knownReadable?: Iterable<[string, string]>;
 }): (joinKey: string, record: Record<string, unknown> | null) => Promise<boolean> {
   // A key can map to more than one endpoint pair when relation and resource
   // names collide (join_<from>_<relation>_<to> is not unambiguous). A change
@@ -186,6 +188,7 @@ function createJoinRowVisibility(input: {
   }
   const owner = isNamespaceOwnerActor(input.actorId, input.namespace);
   const cache = new Map<string, boolean>();
+  for (const [resource, id] of input.knownReadable ?? []) cache.set(`${resource}\u0000${id}`, true);
   const endpointVisible = async (resource: string | undefined, id: unknown): Promise<boolean> => {
     if (owner) return true;
     if (!resource || !isPrivateShareableResource(input.schema, resource)) return true;
@@ -280,7 +283,14 @@ async function materializeJoinBackfill(
 ): Promise<VisibilityChange[]> {
   if (recordIds.length === 0) return [];
   const out: VisibilityChange[] = [];
-  const visible = createJoinRowVisibility({ db, schema, namespace, actorId });
+  // The granted records were already checked by the caller.
+  const visible = createJoinRowVisibility({
+    db,
+    schema,
+    namespace,
+    actorId,
+    knownReadable: recordIds.map((id) => [resourceType, id] as [string, string]),
+  });
   for (const relation of schema.relations ?? []) {
     if (relation.type !== "many-many") continue;
     const froms = Array.isArray(relation.from) ? relation.from : [relation.from];
