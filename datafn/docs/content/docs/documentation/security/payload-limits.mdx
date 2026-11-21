@@ -30,7 +30,7 @@ Rejections return `413 Payload Too Large` with envelope `{ ok: false, error: { c
 | `defaultLimit` | `maxLimit` | Rows returned by a row query that sends no `limit` (grouped, `sharedWithMe` and relation queries excluded). Read further with the returned cursor; to follow a cursor with a custom sort, end the sort with `id`. |
 | `maxBatchQueries` | 100 | Max queries in one batch `/datafn/query` request. |
 | `maxTransactSteps` | 100 | Max steps in a `/datafn/transact` call. |
-| `maxPullLimit` | 1000 | Max change-log entries read per `/datafn/pull` (global-cursor and per-table); records backfilled for a new grant come in addition. Canonical pulls ignore cursor keys that are not resources or join keys. |
+| `maxPullLimit` | 1000 | Page size cap for `/datafn/pull` (global-cursor and per-table): at most this many change-log entries are returned per page. A per-table pull reads a small look-ahead from each requested stream (and the actor feed) to merge the page, and records backfilled for a new grant come in addition. Canonical pulls ignore cursor keys that are not resources or join keys. |
 | `maxSelectTokens` | 50 | Max select tokens per query. |
 | `maxFilterKeysPerLevel` | 20 | Max filter keys at any nesting level. |
 | `maxSortFields` | 10 | Max sort fields per query. |
