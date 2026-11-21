@@ -27,7 +27,7 @@ Rejections return `413 Payload Too Large` with envelope `{ ok: false, error: { c
 | Limit | Default | Purpose |
 | --- | --- | --- |
 | `maxLimit` | 100 | Max rows per query (`limit` in DFQL). |
-| `defaultLimit` | `maxLimit` | Rows returned by a row query that sends no `limit` (grouped, `sharedWithMe` and relation queries excluded). Read further with the returned cursor; to follow a cursor with a custom sort, include `id` in the sort. |
+| `defaultLimit` | `maxLimit` | Rows returned by a row query that sends no `limit` (grouped, `sharedWithMe` and relation queries excluded). Read further with the returned cursor; to follow a cursor with a custom sort, end the sort with `id`. |
 | `maxBatchQueries` | 100 | Max queries in one batch `/datafn/query` request. |
 | `maxTransactSteps` | 100 | Max steps in a `/datafn/transact` call. |
 | `maxPullLimit` | 1000 | Max changes per `/datafn/pull` (global-cursor and per-table). Canonical pulls ignore cursor keys that are not resources or join keys. |

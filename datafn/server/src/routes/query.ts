@@ -676,13 +676,14 @@ export function createQueryHandler(
         const withIdTieBreaker = (query: Record<string, unknown>) => {
           if (query.sort !== undefined && !Array.isArray(query.sort)) return query; // left to validation
           const sort = (query.sort as unknown[] | undefined) ?? [];
-          const hasId = sort.some((term) => {
-            try {
-              return parseSortTerm(term as any).field === "id";
-            } catch {
-              return false;
-            }
-          });
+          // The cursor rule wants id as the last sort term.
+          const last = sort[sort.length - 1];
+          let hasId = false;
+          try {
+            hasId = last !== undefined && parseSortTerm(last as any).field === "id";
+          } catch {
+            hasId = false;
+          }
           // Never push the client's sort over the sort-field limit.
           if (hasId || sort.length >= maxSortFields) return query;
           return { ...query, sort: [...sort, "id:asc"] };

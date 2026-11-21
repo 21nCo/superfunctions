@@ -451,7 +451,11 @@ export async function createDatafnServer<TContext = any>(
 ): Promise<DatafnServer<TContext>> {
   // Configuration is checked before any database work (startup pruning,
   // outbox draining) or timers.
-  const configuredDefaultLimit = config.limits?.defaultLimit ?? config.limits?.maxLimit ?? 100;
+  const configuredMaxLimit = config.limits?.maxLimit ?? 100;
+  if (!Number.isSafeInteger(configuredMaxLimit) || configuredMaxLimit < 1) {
+    throw new Error("DATAFN_CONFIG_INVALID: limits.maxLimit must be a positive integer");
+  }
+  const configuredDefaultLimit = config.limits?.defaultLimit ?? configuredMaxLimit;
   if (!Number.isSafeInteger(configuredDefaultLimit) || configuredDefaultLimit < 1) {
     throw new Error("DATAFN_CONFIG_INVALID: limits.defaultLimit must be a positive integer");
   }
@@ -1677,7 +1681,11 @@ export async function createDatafnServer<TContext = any>(
       const lengthError = checkPayloadLimit(req, limits.maxPayloadBytes);
       if (lengthError) return lengthError;
       const bodyResult = await readBodyWithLimit(req.clone(), limits.maxPayloadBytes, logger);
-      if (!bodyResult.ok) return bodyResult.response;
+      if (!bodyResult.ok) {
+        // Release the original branch too (not awaited), so the source stream closes.
+        void req.body?.cancel().catch(() => {});
+        return bodyResult.response;
+      }
     }
     return next();
   };
