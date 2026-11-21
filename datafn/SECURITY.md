@@ -221,6 +221,8 @@ const server = await createDatafnServer({
 | Mutation `if` guards | `permissions.read.fields` |
 | `/datafn/search` per-resource `filters` | each resource's `permissions.read.fields` |
 | Returned records: query (incl. no `select`, `*`, `rel.*`), transact query steps, clone, pull, search | unreadable fields are removed; nested relations use their own policy |
+
+Clone and pull still deliver relation foreign-key columns that are not declared fields, so clients can resolve relations offline; the related record itself is protected by its own policy and record access.
 | `record` keys (mutations) | `permissions.write.fields` |
 | Relation mutation names | `permissions.write.fields` |
 
