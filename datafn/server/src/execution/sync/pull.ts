@@ -235,7 +235,7 @@ function createJoinRowVisibility(input: {
       principals ??= resolveActorPrincipals(input.db, input.namespace, input.actorId!);
       return principals;
     });
-    for (const id of pending) cache.set(`${resource}\u0000${id}`, readable === "all" || readable.has(id));
+    for (const id of pending) cache.set(`${resource}\u0000${id}`, readable.has(id));
   };
   let principals: Promise<string[]> | undefined;
   return { visible, prefetch };
@@ -252,7 +252,7 @@ const SHARE_LEVELS = new Set(["viewer", "editor", "owner"]);
  * The ids among `ids` (records of one private shareable resource) the actor
  * can read, by the access resolver's rules: owner by createdBy, an active
  * legacy grant (per-resource table) or an active SPV2 grant (global table)
- * with a valid level; a grant without resourceId covers the whole resource.
+ * with a valid level; a grant without resourceId covers every existing record.
  */
 async function batchReadableIds(
   db: Adapter,
@@ -261,8 +261,10 @@ async function batchReadableIds(
   actorId: string,
   namespace: string,
   principals: () => Promise<string[]>,
-): Promise<Set<string> | "all"> {
+): Promise<Set<string>> {
   const readable = new Set<string>();
+  // Only records that still exist can be readable (a grant can outlive them).
+  const existing = new Set<string>();
   const actorPrincipal = canonicalizeActorPrincipal(actorId);
   const active = (row: Record<string, unknown>) => row.revokedAt === undefined || row.revokedAt === null;
   const validLevel = (row: Record<string, unknown>) => typeof row.level === "string" && SHARE_LEVELS.has(row.level);
@@ -273,6 +275,7 @@ async function batchReadableIds(
       namespace,
     })) as Array<Record<string, unknown>>;
     for (const row of rows) {
+      if (typeof row.id === "string") existing.add(row.id);
       const createdBy = normalizeNonEmptyString(row.createdBy);
       if (typeof row.id === "string" && createdBy &&
         (createdBy === actorId || canonicalizeActorPrincipal(createdBy) === actorPrincipal)) {
@@ -290,9 +293,12 @@ async function batchReadableIds(
       // The legacy table may not exist in SPV2-only deployments.
     }
     for (const row of legacy) {
-      if (!active(row) || !validLevel(row) || typeof row.userId !== "string" || !subjects.has(row.userId)) continue;
-      if (row.resourceId === null || row.resourceId === undefined) return "all";
-      if (typeof row.resourceId === "string") readable.add(row.resourceId);
+      // Same normalization as resolveAccessLevelFromLegacyV1.
+      const userId = normalizeNonEmptyString(row.userId);
+      if (!active(row) || !validLevel(row) || !userId || !subjects.has(userId)) continue;
+      if (row.resourceId === null || row.resourceId === undefined) return existing;
+      const resourceId = normalizeNonEmptyString(row.resourceId);
+      if (resourceId) readable.add(resourceId);
     }
   }
   if (readMode !== "v1") {
@@ -308,12 +314,14 @@ async function batchReadableIds(
       })) as Array<Record<string, unknown>>;
       for (const grant of grants) {
         if (!active(grant) || !validLevel(grant)) continue;
-        if (grant.resourceId === null || grant.resourceId === undefined || grant.grantKind === "scope") return "all";
+        // As the resolver: a row without resourceId covers the resource;
+        // any other row only its own record.
+        if (grant.resourceId === null || grant.resourceId === undefined) return existing;
         if (typeof grant.resourceId === "string") readable.add(grant.resourceId);
       }
     }
   }
-  return readable;
+  return new Set([...readable].filter((id) => existing.has(id)));
 }
 
 /** Every join store key a resource can take part in. */
