@@ -378,4 +378,26 @@ describe("DATA-38 read policy follow-ups", () => {
     expect(res.status).toBe(200);
     await server.close();
   });
+
+  it("a relation query whose select mixes # and * is projected as records", async () => {
+    const { call, seed, server } = await harness();
+    await seed();
+    const res = await call("query", { resource: "people", version: 1, id: "p1", relation: "employer", select: ["#", "*"] });
+    expect(res.status).toBe(200);
+    for (const row of res.body.result.data) expect(row.taxId).toBeUndefined();
+    await server.close();
+  });
+
+  it("search filters for resources outside the requested scope are not checked", async () => {
+    const provider = {
+      name: "noop",
+      async searchAll() { return []; },
+      async search() { return []; },
+      async updateIndices() {},
+    };
+    const { call, server } = await harness({ searchProvider: provider });
+    const res = await call("search", { query: "x", resources: ["employers"], filters: { people: { ssn: { $like: "1%" } } } });
+    expect(res.status).toBe(200);
+    await server.close();
+  });
 });

@@ -396,6 +396,7 @@ export function createSearchHandler(
         normalizedFilters as Record<string, unknown> | undefined,
         validatedSchema,
         readPolicy,
+        Array.isArray(raw.resources) ? (raw.resources as string[]) : undefined,
       );
       if (!filterAuthz.ok) {
         return errorResponse({

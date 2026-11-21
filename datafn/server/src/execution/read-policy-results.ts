@@ -61,7 +61,9 @@ export class ReadPolicy {
 
   /** A sync key: a schema resource or a join key. */
   canReadKey(key: string): boolean {
-    return this.joinEndpoints.has(key) ? this.canReadJoin(key) : this.canRead(key);
+    // A resource may share its name with a generated join key: both apply.
+    if (this.joinEndpoints.has(key)) return this.canReadJoin(key) && this.canRead(key);
+    return this.canRead(key);
   }
 
   /** False for a schema resource the caller may not read at all. */
@@ -101,9 +103,10 @@ export class ReadPolicy {
       const match = findRelationMatch(this.schema as any, q.resource, q.relation);
       if (!match) return result;
       const targets = endpointList(relationTargetEndpoint(match.relation, match.direction));
-      // select ["#"] returns the relation's join rows (endpoint ids and
-      // metadata), not target records: kept when every target is readable.
-      if (Array.isArray(q.select) && q.select.includes("#")) {
+      // select exactly ["#"] returns the relation's join rows (endpoint ids
+      // and metadata), not target records: kept when every target is readable.
+      // Any other select (including "#" followed by "*") returns records.
+      if (Array.isArray(q.select) && q.select.length === 1 && q.select[0] === "#") {
         return targets.every((target) => this.canRead(target))
           ? result
           : ({ ...(result as object), data: [] } as T);
@@ -111,12 +114,16 @@ export class ReadPolicy {
       rowResource = (row) =>
         (targets.length > 1 ? resolveEndpointResource(targets, row.id, this.schema as any) : undefined) ?? targets[0];
     }
-    const joinRowKeys = new Set<string>();
+    // What each top-level relation key holds, from the select: the last
+    // token for a key wins, as in materialization.
+    const projections = new Map<string, "join" | "expand">();
     if (Array.isArray(q.select)) {
       for (const token of q.select) {
-        if (typeof token === "string" && token.endsWith(".#") && !token.slice(0, -2).includes(".")) {
-          joinRowKeys.add(token.slice(0, -2));
-        }
+        if (typeof token !== "string") continue;
+        const dot = token.indexOf(".");
+        if (dot <= 0) continue;
+        const base = token.slice(0, dot);
+        projections.set(base, token.slice(dot + 1) === "#" ? "join" : "expand");
       }
     }
     const rows: Row[] = [];
@@ -125,7 +132,7 @@ export class ReadPolicy {
       if (!resource || !this.canRead(resource)) continue;
       rows.push(
         this.resourceNames.has(resource)
-          ? this.redactor.redactRecord(resource, row, joinRowKeys)
+          ? this.redactor.redactRecord(resource, row, projections)
           : row,
       );
     }

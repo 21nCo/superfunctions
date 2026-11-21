@@ -523,7 +523,12 @@ function extractFieldsFromFilter(
     const isRelationQuantifier =
       typeof value === "object" && value !== null && !Array.isArray(value) &&
       ("$any" in value || "$all" in value || "$none" in value);
-    if (schema && (!isField || parts.length > 1 || isRelationQuantifier)) {
+    // A declared json/object field filtered by path ("profile.city") is a
+    // stored-value filter: its own field policy applies (checked above).
+    const isStoredObjectField = resource.fields.some(
+      (f) => f.name === baseField && ((f as { type?: string }).type === "json" || (f as { type?: string }).type === "object"),
+    );
+    if (schema && !isStoredObjectField && (!isField || parts.length > 1 || isRelationQuantifier)) {
       const targets = resolveRelationTargetResources(schema, resource.name, baseField);
       if (targets.length > 0) {
         const denied: AuthzError = { ok: false, code: "FORBIDDEN", message: "Authorization denied", path: `filters.${key}` };
@@ -1134,13 +1139,14 @@ export interface ReadPolicyRedactor {
   isResourceReadable(resourceName: string): boolean;
   isFieldReadable(resourceName: string, field: string): boolean;
   /**
-   * `joinRowKeys`: relation keys of the top-level record that hold join rows
-   * ("rel.#" selects): endpoint ids and relation metadata, not target records.
+   * `projections`: for keys of the top-level record, what the query's select
+   * put there ("join" for "rel.#": endpoint ids and relation metadata;
+   * "expand" for "rel.*", "rel.field" and similar: target records).
    */
   redactRecord(
     resourceName: string,
     record: Record<string, unknown>,
-    joinRowKeys?: ReadonlySet<string>,
+    projections?: ReadonlyMap<string, "join" | "expand">,
   ): Record<string, unknown>;
 }
 
@@ -1225,7 +1231,7 @@ export function createReadPolicyRedactor(
     resourceName: string,
     record: Record<string, unknown>,
     depth: number,
-    joinRowKeys?: ReadonlySet<string>,
+    projections?: ReadonlyMap<string, "join" | "expand">,
   ): Record<string, unknown> => {
     if (!record || typeof record !== "object" || Array.isArray(record)) return record;
     const info = infoFor(resourceName);
@@ -1244,6 +1250,9 @@ export function createReadPolicyRedactor(
       // FK-named relation ("parent" stored under its own name) holding an
       // object is an expansion ("parent.*"): it also needs the field to be
       // readable, then the target's policy applies.
+      // The select's projection, when known, decides between a stored value
+      // and an expansion; otherwise a declared json/object field is stored.
+      const projection = projections?.get(key);
       let targets: string[] | undefined;
       if (info.schemaFields.has(key)) {
         if (!info.allReadable && !info.readable.has(key)) {
@@ -1251,13 +1260,14 @@ export function createReadPolicyRedactor(
           continue;
         }
         const fieldTargets = info.fieldRelations.get(key);
-        if (!fieldTargets || info.objectFields.has(key)) continue;
+        if (!fieldTargets) continue;
+        if (info.objectFields.has(key) && projection === undefined) continue;
         targets = fieldTargets;
       } else {
         targets = info.relationKeys.get(key);
       }
       if (!targets || value === null || typeof value !== "object") continue;
-      if (joinRowKeys?.has(key)) {
+      if (projection === "join") {
         // Join rows: keep them unless a target resource is unreadable.
         if (!targets.every((target) => isResourceReadable(target))) drop(key);
         continue;
@@ -1294,7 +1304,7 @@ export function createReadPolicyRedactor(
       const info = infoFor(resourceName);
       return !info || !info.schemaFields.has(field) || info.readable.has(field);
     },
-    redactRecord: (resourceName, record, joinRowKeys) => redact(resourceName, record, 0, joinRowKeys),
+    redactRecord: (resourceName, record, projections) => redact(resourceName, record, 0, projections),
   };
 }
 
@@ -1328,10 +1338,13 @@ export function validateSearchFiltersAuthz(
   filters: Record<string, unknown> | undefined,
   schema: DatafnSchema,
   opts?: AuthzOptions,
+  resources?: readonly string[],
 ): { ok: true } | AuthzError {
   if (!filters || typeof filters !== "object") return { ok: true };
   for (const [resource, filter] of Object.entries(filters)) {
     if (!filter || typeof filter !== "object" || Array.isArray(filter)) continue;
+    // Filters for resources outside the requested scope are never evaluated.
+    if (resources && !resources.includes(resource)) continue;
     // Search skips resources the caller cannot read at all (deny-by-default),
     // so their filters (e.g. ones generated from a top-level temporal filter)
     // are never evaluated.

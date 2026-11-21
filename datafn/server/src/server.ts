@@ -1840,6 +1840,7 @@ export async function createDatafnServer<TContext = any>(
       params.filters as Record<string, unknown> | undefined,
       validatedSchema,
       searchReadPolicy,
+      params.resources,
     );
     if (!filterAuthz.ok) {
       throw new DatafnExecutionError("FORBIDDEN", filterAuthz.message, filterAuthz.path);

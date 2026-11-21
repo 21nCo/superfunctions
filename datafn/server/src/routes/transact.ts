@@ -226,7 +226,12 @@ export function createTransactHandler(
         if (txResult && Array.isArray(txResult.results)) {
           txResult.results = txResult.results.map((stepResult, i) => {
             const step = normalizedSteps[i] as { query?: unknown } | undefined;
-            return step?.query ? readPolicy.redactQueryResult(step.query, stepResult) : stepResult;
+            if (!step?.query) return stepResult;
+            // The transaction executor runs a step's query against its own
+            // resource (a relation field is not followed), so rows are of
+            // that resource.
+            const { relation: _relation, ...sourceQuery } = step.query as Record<string, unknown>;
+            return readPolicy.redactQueryResult(sourceQuery, stepResult);
           });
         }
 

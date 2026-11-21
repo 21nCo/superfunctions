@@ -38,6 +38,9 @@ export interface SearchAccess {
 }
 
 const isActive = (row: Row): boolean => row.revokedAt === undefined || row.revokedAt === null;
+const LEVELS = new Set(["viewer", "editor", "owner"]);
+/** A grant row with a valid share level, as the access resolvers require. */
+const hasValidLevel = (row: Row): boolean => typeof row.level === "string" && LEVELS.has(row.level);
 
 export function createSearchAccess(input: {
   schema: DatafnSchema;
@@ -130,7 +133,7 @@ export function createSearchAccess(input: {
         // The legacy table may not exist in SPV2-only deployments.
       }
       for (const row of legacy) {
-        if (!isActive(row) || typeof row.userId !== "string" || !subjects.has(row.userId)) continue;
+        if (!isActive(row) || !hasValidLevel(row) || typeof row.userId !== "string" || !subjects.has(row.userId)) continue;
         if (row.resourceId === null || row.resourceId === undefined) return "all";
         if (typeof row.resourceId === "string") ids.add(row.resourceId);
       }
@@ -147,7 +150,7 @@ export function createSearchAccess(input: {
           namespace,
         })) as Row[];
         for (const grant of grants) {
-          if (!isActive(grant)) continue;
+          if (!isActive(grant) || !hasValidLevel(grant)) continue;
           if (grant.resourceId === null || grant.grantKind === "scope") return "all";
           if (typeof grant.resourceId === "string") ids.add(grant.resourceId);
         }
