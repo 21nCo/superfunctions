@@ -205,9 +205,23 @@ export function createPullHandler(
         const actorId = extractActorId ? await extractActorId(ctx) : undefined;
 
         timer?.startPhase("fetchChanges");
+        // DFN-05: unreadable resource and join streams are left out before
+        // the page is built, so they never use up a page (a canonical cursor
+        // for them would otherwise never advance).
+        const pullPayload = beforeHookResult.payload as Record<string, unknown>;
+        const requestedCursors = pullPayload?.cursors;
+        const readableCursors =
+          requestedCursors && typeof requestedCursors === "object" && !Array.isArray(requestedCursors)
+            ? Object.fromEntries(
+                Object.entries(requestedCursors as Record<string, unknown>).filter(
+                  ([key]) => key.startsWith("__datafn_") || readPolicy.canReadKey(key),
+                ),
+              )
+            : requestedCursors;
         const result = await executePull(
         {
           ...(beforeHookResult.payload as any),
+          ...(readableCursors !== requestedCursors ? { cursors: readableCursors } : {}),
           ...(actorId !== undefined ? { actorId } : {}),
         },
         validatedSchema,

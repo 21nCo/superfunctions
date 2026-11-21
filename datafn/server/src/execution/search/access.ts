@@ -17,9 +17,9 @@ import { createAuthResolverCache } from "../auth/cache.js";
 import { canonicalizeActorPrincipal, resolveEffectivePrincipals } from "../auth/principal-resolver.js";
 import {
   canonicalizePrincipalFromLegacyUserId,
+  getLegacyPermissionsTable,
   getSpv2MigrationRuntimeConfig,
 } from "../migration/spv2.js";
-import { getPermissionsTable } from "../mutation/share.js";
 
 const GLOBAL_PERMISSIONS_TABLE = "__datafn_permissions_global";
 const PRINCIPAL_MEMBERSHIPS_TABLE = "__datafn_principal_memberships";
@@ -119,20 +119,20 @@ export function createSearchAccess(input: {
 
     const readMode = getSpv2MigrationRuntimeConfig().readMode;
     if (readMode !== "v2") {
-      for (const subject of new Set([actorId!, canonicalizePrincipalFromLegacyUserId(actorId!)])) {
-        try {
-          const legacy = (await db.findMany({
-            model: getPermissionsTable(resource),
-            where: [
-              { field: "userId", operator: "eq", value: subject },
-              { field: "resourceId", operator: "in", value: pending },
-            ],
-            namespace,
-          })) as Row[];
-          for (const row of legacy) if (typeof row.resourceId === "string") ids.add(row.resourceId);
-        } catch {
-          // The legacy table may not exist in SPV2-only deployments.
-        }
+      // Same rules as resolveAccessLevelFromLegacyV1: active rows of the
+      // per-resource legacy table, for the actor or its canonical principal;
+      // a row without resourceId grants the whole resource.
+      const subjects = new Set([actorId!, canonicalizePrincipalFromLegacyUserId(actorId!)]);
+      let legacy: Row[] = [];
+      try {
+        legacy = (await db.findMany({ model: getLegacyPermissionsTable(resource), where: [], namespace })) as Row[];
+      } catch {
+        // The legacy table may not exist in SPV2-only deployments.
+      }
+      for (const row of legacy) {
+        if (!isActive(row) || typeof row.userId !== "string" || !subjects.has(row.userId)) continue;
+        if (row.resourceId === null || row.resourceId === undefined) return "all";
+        if (typeof row.resourceId === "string") ids.add(row.resourceId);
       }
     }
     if (readMode !== "v1") {

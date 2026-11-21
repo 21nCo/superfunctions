@@ -122,67 +122,65 @@ export async function executeCrossResourceSearch(
   ];
 
   // Only resources the caller may read are searched, so unreadable ones do
-  // not take result slots. A resource is searched together with the others
-  // when every field it would be matched on (the requested fields, else its
-  // indexed search fields) is readable; otherwise it is searched on its own
-  // with only its readable fields, so a hit never reveals an unreadable value.
-  const indexedFields = (name: string): readonly string[] => {
-    const indices = schema.resources.find((r: DatafnSchema["resources"][number]) => r.name === name)?.indices;
-    return indices && typeof indices === "object" && !Array.isArray(indices)
-      ? ((indices as { search?: readonly string[] }).search ?? [])
+  // not take result slots, and the provider always gets an explicit list of
+  // readable fields: the requested fields, else the resource's indexed search
+  // fields, else its declared string fields (as the native fallback does).
+  // Names that are not declared fields are never passed on, so no provider
+  // default or wildcard can widen the match to unreadable fields. Resources
+  // with the same field list share one searchAll call, keeping the
+  // provider's scoring and field boosts.
+  const fieldsFor = (name: string): string[] => {
+    const resource = schema.resources.find((r: DatafnSchema["resources"][number]) => r.name === name);
+    if (!resource) return [];
+    const declared = new Set(resource.fields.map((f) => f.name));
+    const indices = resource.indices && typeof resource.indices === "object" && !Array.isArray(resource.indices)
+      ? ((resource.indices as { search?: readonly string[] }).search ?? [])
       : [];
+    const base = params.fields
+      ? params.fields
+      : indices.length > 0
+        ? [...indices]
+        : resource.fields.filter((f) => f.type === "string").map((f) => f.name);
+    return access.readableFields(name, base.filter((field) => declared.has(field)));
   };
   const scope = (params.resources ?? schema.resources.map((r: DatafnSchema["resources"][number]) => r.name))
     .filter((resource) => access.canSearchResource(resource));
-  const together: string[] = [];
-  const separately: Array<{ resource: string; fields: string[] }> = [];
+  const groups = new Map<string, { resources: string[]; fields: string[] }>();
   for (const resource of scope) {
-    const fields = params.fields ?? indexedFields(resource);
-    if (access.allReadable(resource, fields)) {
-      together.push(resource);
-    } else {
-      const readable = access.readableFields(resource, [...fields]);
-      if (readable.length > 0) separately.push({ resource, fields: readable });
-    }
+    const fields = fieldsFor(resource);
+    if (fields.length === 0) continue;
+    const key = JSON.stringify([...fields].sort());
+    const group = groups.get(key) ?? { resources: [], fields };
+    group.resources.push(resource);
+    groups.set(key, group);
   }
   const allowed = new Set(scope);
   const regionFilter = multiRegionRuntime?.regionId ? { regionFilter: [multiRegionRuntime.regionId] } : {};
   const candidates: Array<{ resource: string; id: string; score: number }> = [];
-  if (together.length > 0) {
+  for (const group of groups.values()) {
+    assertNotAborted(params.signal);
+    const fieldBoosts = params.fieldBoosts
+      ? Object.fromEntries(Object.entries(params.fieldBoosts).filter(([field]) => group.fields.includes(field)))
+      : undefined;
     const found = await searchProvider.searchAll({
       query: params.query,
-      resources: together,
-      fields: params.fields,
+      resources: group.resources,
+      fields: group.fields,
       limit,
       limitPerResource,
       prefix: params.prefix,
       fuzzy: params.fuzzy,
-      fieldBoosts: params.fieldBoosts,
+      fieldBoosts,
       namespaceFilter,
       ...regionFilter,
       signal: params.signal,
     });
     for (const candidate of found) {
-      if (allowed.has(candidate.resource)) candidates.push(candidate);
+      if (allowed.has(candidate.resource) && group.resources.includes(candidate.resource)) {
+        candidates.push(candidate);
+      }
     }
   }
-  for (const { resource, fields } of separately) {
-    assertNotAborted(params.signal);
-    const ids = await searchProvider.search({
-      resource,
-      query: params.query,
-      fields,
-      limit: limitPerResource ?? limit,
-      prefix: params.prefix,
-      fuzzy: params.fuzzy,
-      namespaceFilter,
-      ...regionFilter,
-      signal: params.signal,
-    });
-    // search() returns ids in rank order without scores.
-    ids.forEach((id, index) => candidates.push({ resource, id, score: 1 / (index + 1) }));
-  }
-
   assertNotAborted(params.signal);
   if (candidates.length === 0) {
     return { results: [] };

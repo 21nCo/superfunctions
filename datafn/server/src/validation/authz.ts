@@ -1155,6 +1155,10 @@ type ResourceReadInfo = {
   allReadable: boolean;
   /** Relation names of the resource that are not also declared fields. */
   relationKeys: Map<string, string[]>;
+  /** Declared fields that are also FK-named relations: name -> targets. */
+  fieldRelations: Map<string, string[]>;
+  /** Declared json/object fields: their object values are stored data. */
+  objectFields: Set<string>;
 };
 
 export function createReadPolicyRedactor(
@@ -1190,18 +1194,27 @@ export function createReadPolicyRedactor(
         ? new Set<string>(["id", ...capabilityFields, ...getReadFields(policy)])
         : new Set<string>(schemaFields); // no policy: only reached with allowUnknownResources
       const relationKeys = new Map<string, string[]>();
+      const fieldRelations = new Map<string, string[]>();
       for (const relation of schema.relations ?? []) {
         for (const name of [relation.relation, relation.inverse]) {
-          if (typeof name !== "string" || schemaFields.has(name) || relationKeys.has(name)) continue;
+          if (typeof name !== "string" || relationKeys.has(name) || fieldRelations.has(name)) continue;
           const targets = resolveRelationTargetResources(schema, resourceName, name);
-          if (targets.length > 0) relationKeys.set(name, targets);
+          if (targets.length === 0) continue;
+          (schemaFields.has(name) ? fieldRelations : relationKeys).set(name, targets);
         }
       }
+      const objectFields = new Set(
+        resource.fields
+          .filter((f) => (f as { type?: string }).type === "json" || (f as { type?: string }).type === "object")
+          .map((f) => f.name),
+      );
       info = {
         schemaFields,
         readable,
         allReadable: [...schemaFields].every((field) => readable.has(field)),
         relationKeys,
+        fieldRelations,
+        objectFields,
       };
     }
     infoCache.set(resourceName, info);
@@ -1227,13 +1240,22 @@ export function createReadPolicyRedactor(
       out[key] = value;
     };
     for (const [key, value] of Object.entries(record)) {
-      // Declared and capability fields follow the field policy, even when a
-      // relation shares the name (a stored value, never an expansion).
+      // Declared and capability fields follow the field policy. A declared
+      // FK-named relation ("parent" stored under its own name) holding an
+      // object is an expansion ("parent.*"): it also needs the field to be
+      // readable, then the target's policy applies.
+      let targets: string[] | undefined;
       if (info.schemaFields.has(key)) {
-        if (!info.allReadable && !info.readable.has(key)) drop(key);
-        continue;
+        if (!info.allReadable && !info.readable.has(key)) {
+          drop(key);
+          continue;
+        }
+        const fieldTargets = info.fieldRelations.get(key);
+        if (!fieldTargets || info.objectFields.has(key)) continue;
+        targets = fieldTargets;
+      } else {
+        targets = info.relationKeys.get(key);
       }
-      const targets = info.relationKeys.get(key);
       if (!targets || value === null || typeof value !== "object") continue;
       if (joinRowKeys?.has(key)) {
         // Join rows: keep them unless a target resource is unreadable.
@@ -1310,6 +1332,11 @@ export function validateSearchFiltersAuthz(
   if (!filters || typeof filters !== "object") return { ok: true };
   for (const [resource, filter] of Object.entries(filters)) {
     if (!filter || typeof filter !== "object" || Array.isArray(filter)) continue;
+    // Search skips resources the caller cannot read at all (deny-by-default),
+    // so their filters (e.g. ones generated from a top-level temporal filter)
+    // are never evaluated.
+    const resourceSchema = getResourceSchema(schema, resource);
+    if (resourceSchema && !resolvePermissions(schema, resourceSchema) && !opts?.allowUnknownResources) continue;
     const result = validateQueryAuthz({ resource, filters: filter }, schema, opts);
     if (!result.ok) {
       return { ...result, path: result.path.replace(/^filters/, `filters.${resource}`) };

@@ -35,13 +35,18 @@ export class ReadPolicy {
       if (relation.type !== "many-many") continue;
       const froms = endpointList(relation.from);
       const tos = endpointList(relation.to);
-      const name = relation.relation ?? relation.inverse ?? tos[0];
-      for (const from of froms) {
-        for (const to of tos) {
-          const key = getJoinStoreKey(from, name, to);
-          const pairs = this.joinEndpoints.get(key) ?? [];
-          pairs.push({ from, to });
-          this.joinEndpoints.set(key, pairs);
+      // Both key forms in use: the mutation path names a join after
+      // relation ?? inverse ?? first target; clone and reconcile use
+      // relation.relation as is (so "undefined" for an inverse-only relation).
+      const names = new Set([relation.relation ?? relation.inverse ?? tos[0], String(relation.relation)]);
+      for (const name of names) {
+        for (const from of froms) {
+          for (const to of tos) {
+            const key = getJoinStoreKey(from, name, to);
+            const pairs = this.joinEndpoints.get(key) ?? [];
+            pairs.push({ from, to });
+            this.joinEndpoints.set(key, pairs);
+          }
         }
       }
     }
@@ -55,7 +60,7 @@ export class ReadPolicy {
   }
 
   /** A sync key: a schema resource or a join key. */
-  private canReadKey(key: string): boolean {
+  canReadKey(key: string): boolean {
     return this.joinEndpoints.has(key) ? this.canReadJoin(key) : this.canRead(key);
   }
 
@@ -96,6 +101,13 @@ export class ReadPolicy {
       const match = findRelationMatch(this.schema as any, q.resource, q.relation);
       if (!match) return result;
       const targets = endpointList(relationTargetEndpoint(match.relation, match.direction));
+      // select ["#"] returns the relation's join rows (endpoint ids and
+      // metadata), not target records: kept when every target is readable.
+      if (Array.isArray(q.select) && q.select.includes("#")) {
+        return targets.every((target) => this.canRead(target))
+          ? result
+          : ({ ...(result as object), data: [] } as T);
+      }
       rowResource = (row) =>
         (targets.length > 1 ? resolveEndpointResource(targets, row.id, this.schema as any) : undefined) ?? targets[0];
     }

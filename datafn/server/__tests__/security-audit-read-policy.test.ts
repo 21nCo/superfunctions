@@ -278,9 +278,12 @@ describe("DFN-03: search returns only what a query would", () => {
     const { call, seed, server } = await harness({ searchProvider: provider });
     await seed();
     await call("search", { query: "123-45" });
-    // people indexes ssn, which is unreadable: searched on its own with readable fields only.
-    expect(calls.searchAll.every((p) => !p.resources.includes("people") && !p.resources.includes("secrets"))).toBe(true);
-    expect(calls.search).toEqual([expect.objectContaining({ resource: "people", fields: ["name"] })]);
+    // people indexes ssn, which is unreadable: it is searched with ["name"] only;
+    // secrets (no policy) is never searched.
+    const peopleCalls = calls.searchAll.filter((p) => p.resources.includes("people"));
+    expect(peopleCalls.length).toBeGreaterThan(0);
+    for (const p of peopleCalls) expect(p.fields).toEqual(["name"]);
+    expect(calls.searchAll.some((p) => p.resources.includes("secrets"))).toBe(false);
     await server.close();
   });
 });
@@ -319,6 +322,60 @@ describe("DATA-38 read policy follow-ups", () => {
     expect(Object.keys(clone.body.result.joins ?? {})).not.toContain("join_people_secrets_secrets");
     const pull = await call("pull", { clientId: "c1", cursor: "0", limit: 100 });
     expect(pull.body.result.changes.filter((c: any) => c.resource === "join_people_secrets_secrets")).toEqual([]);
+    await server.close();
+  });
+
+  it("expanding a declared FK-named relation applies the target's policy (parent.*)", async () => {
+    const { call, db, server } = await harness();
+    await db.create({ model: "folders", data: { __ns: NS, id: "f1", label: "root", secret: "abc" } } as any);
+    await db.create({ model: "folders", data: { __ns: NS, id: "f2", label: "child", parent: "f1" } } as any);
+    const res = await call("query", { resource: "folders", version: 1, select: ["id", "parent.*"], filters: { id: "f2" } });
+    expect(res.status).toBe(200);
+    const parent = res.body.result.data[0].parent;
+    expect(parent.label).toBe("root");
+    expect(parent.secret).toBeUndefined();
+    await server.close();
+  });
+
+  it("provider search always passes explicit readable fields, also without indices.search", async () => {
+    const seen: any[] = [];
+    const provider = {
+      name: "spy",
+      async searchAll(params: any) { seen.push(params); return []; },
+      async search() { return []; },
+      async updateIndices() {},
+    };
+    const { call, server } = await harness({ searchProvider: provider });
+    await call("search", { query: "x", resources: ["employers"] });
+    await call("search", { query: "x", resources: ["employers"], fields: ["taxId", "*"] });
+    // employers declares no indices.search: its readable string fields are sent.
+    expect(seen[0].fields).toEqual(["name"]);
+    // Unreadable and undeclared names are never passed on; nothing readable is left here.
+    expect(seen.length).toBe(1);
+    await server.close();
+  });
+
+  it("canonical pull leaves out unreadable streams before paging", async () => {
+    const { call, seed, server } = await harness();
+    await seed();
+    await call("mutation", { resource: "people", version: 1, operation: "insert", id: "p9", record: { name: "Zed" } });
+    const res = await call("pull", { clientId: "c1", cursors: { secrets: "0", people: "0" }, limit: 1 });
+    expect(res.status).toBe(200);
+    expect(res.body.result.records.people.map((r: any) => r.id)).toEqual(["p9"]);
+    expect(res.body.result.cursors.secrets).toBeUndefined();
+    await server.close();
+  });
+
+  it("search filters for resources search skips do not reject the request", async () => {
+    const provider = {
+      name: "noop",
+      async searchAll() { return []; },
+      async search() { return []; },
+      async updateIndices() {},
+    };
+    const { call, server } = await harness({ searchProvider: provider });
+    const res = await call("search", { query: "x", filters: { secrets: { value: "x" } } });
+    expect(res.status).toBe(200);
     await server.close();
   });
 });
