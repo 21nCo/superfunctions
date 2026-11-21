@@ -1332,7 +1332,18 @@ export async function executeMutation(
   // DFN-02: a foreign key set by insert/merge/replace links records like a
   // relate does, so it gets the same access check on the linked record.
   if (mutation.record) {
-    const fkAccess = await authorizeRelationFkWrites(db, schema, mutation, namespace, actorId);
+    let fkAccess: Awaited<ReturnType<typeof authorizeRelationFkWrites>>;
+    try {
+      fkAccess = await authorizeRelationFkWrites(db, schema, mutation, namespace, actorId);
+    } catch (error) {
+      // A lookup failure fails this mutation only; a batch continues.
+      logger?.error("Mutation FK authorization failed", {
+        error: String(error),
+        operation: mutation.operation,
+        resource: mutation.resource,
+      });
+      fkAccess = { ok: false, code: "INTERNAL", message: "Internal error", path: "$" };
+    }
     if (!fkAccess.ok) {
       const result: MutationResult = {
         ok: false,
@@ -1343,7 +1354,7 @@ export async function executeMutation(
             code: fkAccess.code,
             message: fkAccess.message,
             path: fkAccess.path,
-            retryable: fkAccess.code === "FORBIDDEN",
+            retryable: fkAccess.code === "FORBIDDEN" || fkAccess.code === "INTERNAL",
           },
         ],
         deduped: false,
