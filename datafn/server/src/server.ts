@@ -1259,6 +1259,8 @@ export async function createDatafnServer<TContext = any>(
           if (limits.maxPayloadBytes) {
             const bodyResult = await readBodyWithLimit(req, limits.maxPayloadBytes, logger);
             if (!bodyResult.ok) {
+              // Release the placement clone too (not awaited), so the source closes.
+              void placementRequest?.body?.cancel().catch(() => {});
               return completeDatafnResponse({
                 action,
                 request: req,
@@ -1679,7 +1681,10 @@ export async function createDatafnServer<TContext = any>(
     }
     if (limits.maxPayloadBytes && req.body) {
       const lengthError = checkPayloadLimit(req, limits.maxPayloadBytes);
-      if (lengthError) return lengthError;
+      if (lengthError) {
+        void req.body?.cancel().catch(() => {});
+        return lengthError;
+      }
       const bodyResult = await readBodyWithLimit(req.clone(), limits.maxPayloadBytes, logger);
       if (!bodyResult.ok) {
         // Release the original branch too (not awaited), so the source stream closes.
