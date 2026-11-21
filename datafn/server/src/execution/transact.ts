@@ -391,13 +391,19 @@ export async function executeTransaction(
         resource: step.mutation?.resource ?? step.query?.resource ?? "?",
         error: String(e?.message || e),
       });
-      // Map to an error result
-      const errorCode =
-        typeof e?.code === "string" && e.code.length > 0 ? e.code : "INTERNAL";
+      // Map to an error result. DFN-18: only DataFn's own error codes keep
+      // their message; anything else (e.g. a driver error with its own code
+      // such as "23505" or "SQLITE_CONSTRAINT") is reported as INTERNAL and
+      // its text stays in the log above.
+      const rawCode = typeof e?.code === "string" ? e.code : "";
+      const datafnCode =
+        rawCode.startsWith("DFQL_") ||
+        ["FORBIDDEN", "NOT_FOUND", "CONFLICT", "LIMIT_EXCEEDED"].includes(rawCode);
       results.push({
         ok: false,
-        // DFN-18: an unexpected (INTERNAL) error's text is logged above, not returned.
-        error: { code: errorCode, message: errorCode === "INTERNAL" ? "Internal error" : (e?.message || String(e)) }
+        error: datafnCode
+          ? { code: rawCode, message: e?.message || String(e) }
+          : { code: "INTERNAL", message: "Internal error" },
       });
       if (isAtomic) {
         await drainPrequeuedUnshareTasks();
