@@ -301,15 +301,15 @@ async function materializeJoinBackfill(
         namespace,
       })) as Array<Record<string, unknown>>;
       for (const row of rows) {
+        // Read both ids before renaming, so custom columns named "from"/"to"
+        // (e.g. joinColumns { from: "note_id", to: "from" }) are not overwritten.
+        const fromId = row[fromCol];
+        const toId = row[toCol];
         const record: Record<string, unknown> = { ...row };
-        if (fromCol !== "from") {
-          record.from = record[fromCol];
-          delete record[fromCol];
-        }
-        if (toCol !== "to") {
-          record.to = record[toCol];
-          delete record[toCol];
-        }
+        delete record[fromCol];
+        delete record[toCol];
+        record.from = fromId;
+        record.to = toId;
         // Polymorphic joins may store their endpoint types; prefer those.
         const storedFrom = typeof record.fromResource === "string" && froms.includes(record.fromResource)
           ? record.fromResource
@@ -476,7 +476,9 @@ async function materializeGrantBackfill(
   serverSeq: number,
 ): Promise<VisibilityChange[]> {
   // Records and join rows are scoped independently to what was requested.
-  const wantRecord = !requestedResources || requestedResources.has(grant.resourceType);
+  const wantRecord =
+    isDataResourceKey(grant.resourceType, schema) &&
+    (!requestedResources || requestedResources.has(grant.resourceType));
   const wantJoins =
     !requestedResources ||
     joinKeysForResource(schema, grant.resourceType).some((key) => requestedResources.has(key));
