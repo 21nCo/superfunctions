@@ -106,7 +106,10 @@ export class ReadPolicy {
       // select exactly ["#"] returns the relation's join rows (endpoint ids
       // and metadata), not target records: kept when every target is readable.
       // Any other select (including "#" followed by "*") returns records.
-      if (Array.isArray(q.select) && q.select.length === 1 && q.select[0] === "#") {
+      if (
+        match.relation.type === "many-many" &&
+        Array.isArray(q.select) && q.select.length === 1 && q.select[0] === "#"
+      ) {
         return targets.every((target) => this.canRead(target))
           ? result
           : ({ ...(result as object), data: [] } as T);
@@ -123,7 +126,14 @@ export class ReadPolicy {
         const dot = token.indexOf(".");
         if (dot <= 0) continue;
         const base = token.slice(0, dot);
-        projections.set(base, token.slice(dot + 1) === "#" ? "join" : "expand");
+        // "#" yields join rows only for many-many relations; for others the
+        // executor ignores it and an earlier token's value stays.
+        if (token.slice(dot + 1) === "#") {
+          const match = findRelationMatch(this.schema as any, q.resource, base);
+          if (match?.relation.type === "many-many") projections.set(base, "join");
+        } else {
+          projections.set(base, "expand");
+        }
       }
     }
     const rows: Row[] = [];

@@ -36,6 +36,26 @@ const schema: any = {
       permissions: { read: { fields: ["name"] }, write: { fields: ["name"] } },
     },
     {
+      name: "teams",
+      version: 1,
+      fields: [
+        { name: "title", type: "string", required: true },
+        { name: "secret", type: "string", required: false },
+      ],
+      permissions: { read: { fields: ["title"] }, write: { fields: ["title"] } },
+    },
+    {
+      // "team" is a readable stored JSON field and also a relation to teams.
+      name: "members",
+      version: 1,
+      fields: [
+        { name: "label", type: "string", required: true },
+        { name: "team", type: "json", required: false },
+        { name: "teamId", type: "string", required: false, nullable: true },
+      ],
+      permissions: { read: { fields: ["label", "team", "teamId"] }, write: { fields: ["label"] } },
+    },
+    {
       // "parent" is both a declared, readable field and an FK-named relation.
       name: "folders",
       version: 1,
@@ -64,6 +84,7 @@ const schema: any = {
     { from: "people", to: "employers", type: "many-one", relation: "employer", inverse: "staff", fkField: "employerId" },
     { from: "people", to: "secrets", type: "many-many", relation: "secrets", inverse: "people" },
     { from: "folders", to: "folders", type: "many-one", relation: "parent", inverse: "children", fkField: "parent" },
+    { from: "members", to: "teams", type: "many-one", relation: "team", inverse: "members", fkField: "teamId" },
   ],
 };
 
@@ -398,6 +419,21 @@ describe("DATA-38 read policy follow-ups", () => {
     const { call, server } = await harness({ searchProvider: provider });
     const res = await call("search", { query: "x", resources: ["employers"], filters: { people: { ssn: { $like: "1%" } } } });
     expect(res.status).toBe(200);
+    await server.close();
+  });
+
+  it("a JSON field named like a relation cannot be used to read the target's unreadable fields", async () => {
+    const { call, db, server } = await harness();
+    await db.create({ model: "teams", data: { __ns: NS, id: "t1", title: "Core", secret: "s3cr3t" } } as any);
+    await db.create({ model: "members", data: { __ns: NS, id: "m1", label: "Ann", teamId: "t1" } } as any);
+    const quant = await call("query", { resource: "members", version: 1, select: ["id"], filters: { team: { $any: { secret: { $like: "s%" } } } } });
+    expect(quant.status).toBe(403);
+    const dot = await call("query", { resource: "members", version: 1, select: ["id"], filters: { "team.secret": { $like: "s%" } } });
+    expect(dot.status).toBe(403);
+    const expanded = await call("query", { resource: "members", version: 1, select: ["id", "team.*"] });
+    if (expanded.status === 200) {
+      for (const row of expanded.body.result.data) expect(row.team?.secret).toBeUndefined();
+    }
     await server.close();
   });
 });

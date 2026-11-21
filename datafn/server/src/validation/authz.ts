@@ -523,12 +523,10 @@ function extractFieldsFromFilter(
     const isRelationQuantifier =
       typeof value === "object" && value !== null && !Array.isArray(value) &&
       ("$any" in value || "$all" in value || "$none" in value);
-    // A declared json/object field filtered by path ("profile.city") is a
-    // stored-value filter: its own field policy applies (checked above).
-    const isStoredObjectField = resource.fields.some(
-      (f) => f.name === baseField && ((f as { type?: string }).type === "json" || (f as { type?: string }).type === "object"),
-    );
-    if (schema && !isStoredObjectField && (!isField || parts.length > 1 || isRelationQuantifier)) {
+    // When the name is also a relation, the evaluator can follow it (always
+    // for quantifiers; for a dot path when the stored value is missing), so
+    // the target's policy applies too, even for a declared json/object field.
+    if (schema && (!isField || parts.length > 1 || isRelationQuantifier)) {
       const targets = resolveRelationTargetResources(schema, resource.name, baseField);
       if (targets.length > 0) {
         const denied: AuthzError = { ok: false, code: "FORBIDDEN", message: "Authorization denied", path: `filters.${key}` };
@@ -1163,8 +1161,6 @@ type ResourceReadInfo = {
   relationKeys: Map<string, string[]>;
   /** Declared fields that are also FK-named relations: name -> targets. */
   fieldRelations: Map<string, string[]>;
-  /** Declared json/object fields: their object values are stored data. */
-  objectFields: Set<string>;
 };
 
 export function createReadPolicyRedactor(
@@ -1209,18 +1205,12 @@ export function createReadPolicyRedactor(
           (schemaFields.has(name) ? fieldRelations : relationKeys).set(name, targets);
         }
       }
-      const objectFields = new Set(
-        resource.fields
-          .filter((f) => (f as { type?: string }).type === "json" || (f as { type?: string }).type === "object")
-          .map((f) => f.name),
-      );
       info = {
         schemaFields,
         readable,
         allReadable: [...schemaFields].every((field) => readable.has(field)),
         relationKeys,
         fieldRelations,
-        objectFields,
       };
     }
     infoCache.set(resourceName, info);
@@ -1250,8 +1240,8 @@ export function createReadPolicyRedactor(
       // FK-named relation ("parent" stored under its own name) holding an
       // object is an expansion ("parent.*"): it also needs the field to be
       // readable, then the target's policy applies.
-      // The select's projection, when known, decides between a stored value
-      // and an expansion; otherwise a declared json/object field is stored.
+      // "join" (a many-many "rel.#" select) keeps join rows; anything else
+      // under a relation name is projected through the target's policy.
       const projection = projections?.get(key);
       let targets: string[] | undefined;
       if (info.schemaFields.has(key)) {
@@ -1261,7 +1251,9 @@ export function createReadPolicyRedactor(
         }
         const fieldTargets = info.fieldRelations.get(key);
         if (!fieldTargets) continue;
-        if (info.objectFields.has(key) && projection === undefined) continue;
+        // An object under a declared field that is also a relation may be an
+        // expansion or stored JSON; it is projected through the target's
+        // policy either way (at worst removing same-named keys of the JSON).
         targets = fieldTargets;
       } else {
         targets = info.relationKeys.get(key);
