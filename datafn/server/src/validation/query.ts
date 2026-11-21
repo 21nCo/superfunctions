@@ -1113,7 +1113,7 @@ export function validateQueryBody(
   const isBatch = Array.isArray(body);
   const queries = isBatch ? (body as unknown[]) : [body];
   const maxBatchQueries = opts.maxBatchQueries ?? 100;
-  if (queries.length > maxBatchQueries) {
+  if (isBatch && queries.length > maxBatchQueries) {
     return vErr("LIMIT_EXCEEDED", `Batch exceeds maximum of ${maxBatchQueries} queries`, "$");
   }
 

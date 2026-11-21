@@ -449,6 +449,12 @@ export interface DatafnServer<TContext = any> {
 export async function createDatafnServer<TContext = any>(
   config: DatafnServerConfig<TContext>,
 ): Promise<DatafnServer<TContext>> {
+  // Configuration is checked before any database work (startup pruning,
+  // outbox draining) or timers.
+  const configuredDefaultLimit = config.limits?.defaultLimit ?? config.limits?.maxLimit ?? 100;
+  if (!Number.isSafeInteger(configuredDefaultLimit) || configuredDefaultLimit < 1) {
+    throw new Error("DATAFN_CONFIG_INVALID: limits.defaultLimit must be a positive integer");
+  }
   const plugins = [...(config.plugins ?? [])] as DatafnServerComposablePlugin[];
   if (config.publicLinks && !plugins.includes(config.publicLinks)) {
     plugins.push(config.publicLinks);
@@ -701,11 +707,7 @@ export async function createDatafnServer<TContext = any>(
     maxBatchSize: config.limits?.maxBatchSize ?? 500,
     maxBatchQueryConcurrency: config.limits?.maxBatchQueryConcurrency ?? 20,
   };
-  // Validated before any startup work (pruning, timers) runs.
   const resolvedDefaultLimit = limits.defaultLimit ?? limits.maxLimit;
-  if (!Number.isSafeInteger(resolvedDefaultLimit) || resolvedDefaultLimit < 1) {
-    throw new Error("DATAFN_CONFIG_INVALID: limits.defaultLimit must be a positive integer");
-  }
 
   // Observability: create timing emitter (OBS-004)
   const timingEmitter = createTimingEmitter(readTimingConfig(config.observability), logger);
@@ -1727,19 +1729,33 @@ export async function createDatafnServer<TContext = any>(
       const request = (context as Record<PropertyKey, unknown>)[REST_REQUEST] as Request | undefined;
       const denied = { code: "FORBIDDEN", message: "Authorization denied", details: { path: "$" } };
       let allowed: boolean;
+      let deniedBy: "plugin-authorize" | "authorize-callback" = "plugin-authorize";
       try {
         // Any plugin denial is a 403, whatever code the plugin reported.
         allowed = request
           ? (await authorizePlugins({ action, request, context, payload: dfql })).ok
           : true;
         if (allowed && config.authorize) {
+          deniedBy = "authorize-callback";
           allowed = await config.authorize(context, action, dfql);
         }
       } catch (error) {
         logger.error("REST authorization failed", { error: String(error), operation: "rest-authorize" });
         throw { code: "INTERNAL", message: "Internal error", details: { path: "$" } };
       }
-      if (!allowed) throw denied;
+      if (!allowed) {
+        if (request) {
+          await emitDataFnEvent({
+            domain: "datafn",
+            type: "datafn.authorization.denied",
+            severity: "warn",
+            requestId: requestId(request),
+            outcome: "denied",
+            metadata: dataFnAuthorizationDeniedMetadata(request, action, deniedBy),
+          });
+        }
+        throw denied;
+      }
     };
     const internalMutate = async (
       m: unknown,
