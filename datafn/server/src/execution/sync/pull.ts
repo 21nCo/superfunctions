@@ -125,6 +125,11 @@ type VisibilityChange = {
   reason: "revoked" | "grant_backfill";
 };
 
+/** Append without spreading, so large arrays cannot exceed the argument limit. */
+function appendAll<T>(target: T[], items: readonly T[]): void {
+  for (const item of items) target.push(item);
+}
+
 function normalizeNonEmptyString(value: unknown): string | null {
   if (typeof value !== "string") {
     return null;
@@ -225,8 +230,31 @@ function joinKeysForResource(schema: DatafnSchema, resourceType: string): string
   return keys;
 }
 
-/** A many-many join change key, as opposed to a schema resource named join_*. */
+const generatedJoinKeysBySchema = new WeakMap<DatafnSchema, Set<string>>();
+
+function generatedJoinKeys(schema: DatafnSchema): Set<string> {
+  let keys = generatedJoinKeysBySchema.get(schema);
+  if (!keys) {
+    keys = new Set<string>();
+    for (const relation of schema.relations ?? []) {
+      if (relation.type !== "many-many") continue;
+      const froms = Array.isArray(relation.from) ? relation.from : [relation.from];
+      const tos = Array.isArray(relation.to) ? relation.to : [relation.to];
+      const name = relation.relation ?? relation.inverse ?? tos[0];
+      for (const from of froms) for (const to of tos) keys.add(getJoinStoreKey(from, name, to));
+    }
+    generatedJoinKeysBySchema.set(schema, keys);
+  }
+  return keys;
+}
+
+/**
+ * A many-many join change key. A key the schema's relations generate is a
+ * join even if a resource has the same name (as before); any other join_*
+ * name that is a declared resource is a resource.
+ */
 function isJoinChangeKey(schema: DatafnSchema, resource: string): boolean {
+  if (generatedJoinKeys(schema).has(resource)) return true;
   return resource.startsWith("join_") && !schema.resources.some((r) => r.name === resource);
 }
 
@@ -293,6 +321,8 @@ async function materializeJoinBackfill(
         const toResource = storedTo ?? resolveEndpointResource(relation.to, record.to, schema as any);
         if (!fromResource || !toResource) continue;
         const key = getJoinStoreKey(fromResource, name, toResource);
+        // Unrequested keys are skipped before any endpoint lookup.
+        if (!wantKey(key)) continue;
         if (!(await visible(key, record))) continue;
         out.push({
           serverSeq,
@@ -309,6 +339,7 @@ async function materializeJoinBackfill(
 }
 
 function isDataResourceKey(resource: string, schema?: DatafnSchema): boolean {
+  if (schema && generatedJoinKeys(schema).has(resource)) return false;
   if (schema?.resources.some((r) => r.name === resource)) return true;
   return !resource.startsWith("join_") && !resource.startsWith("__datafn_");
 }
@@ -459,7 +490,10 @@ async function materializeGrantBackfill(
     if (!wantJoins) return;
     const wanted = (key: string) => !requestedResources || requestedResources.has(key);
     const joins = await materializeJoinBackfill(db, schema, actorId, grantNamespace, grant.resourceType, recordId, serverSeq, wanted);
-    out.push(...joins.filter((join) => wanted(join.resource)));
+    // Appended one by one: a high fan-out grant can exceed the argument limit of push(...).
+    for (const join of joins) {
+      if (wanted(join.resource)) out.push(join);
+    }
   };
 
   if (grant.resourceId) {
@@ -726,26 +760,28 @@ async function buildActorFeedEffects(params: {
       });
 
       if (change.op === "delete") {
-        visibilityChanges.push(
-          ...(await materializeRevokeTombstones(
+        appendAll(
+          visibilityChanges,
+          await materializeRevokeTombstones(
             params.db,
             params.schema,
             params.actorId,
             permission,
             params.requestedResources,
             change.serverSeq,
-          )),
+          ),
         );
       } else {
-        visibilityChanges.push(
-          ...(await materializeGrantBackfill(
+        appendAll(
+          visibilityChanges,
+          await materializeGrantBackfill(
             params.db,
             params.schema,
             params.actorId,
             permission,
             params.requestedResources,
             change.serverSeq,
-          )),
+          ),
         );
       }
       continue;
@@ -774,26 +810,28 @@ async function buildActorFeedEffects(params: {
 
       for (const grant of grants) {
         if (change.op === "delete") {
-          visibilityChanges.push(
-            ...(await materializeRevokeTombstones(
+          appendAll(
+            visibilityChanges,
+            await materializeRevokeTombstones(
               params.db,
               params.schema,
               params.actorId,
               grant,
               params.requestedResources,
               change.serverSeq,
-            )),
+            ),
           );
         } else {
-          visibilityChanges.push(
-            ...(await materializeGrantBackfill(
+          appendAll(
+            visibilityChanges,
+            await materializeGrantBackfill(
               params.db,
               params.schema,
               params.actorId,
               grant,
               params.requestedResources,
               change.serverSeq,
-            )),
+            ),
           );
         }
       }
