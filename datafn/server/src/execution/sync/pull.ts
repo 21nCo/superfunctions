@@ -237,13 +237,32 @@ function createJoinRowVisibility(input: {
     });
     for (const id of pending) cache.set(`${resource}\u0000${id}`, readable.has(id));
   };
+  /** Batch-resolves every endpoint of a page of join rows before filtering. */
+  const prefetchRows = async (
+    rows: Iterable<{ key: string; record: Record<string, unknown> | null }>,
+  ): Promise<void> => {
+    if (owner) return;
+    const idsByResource = new Map<string, string[]>();
+    for (const { key, record } of rows) {
+      for (const pair of endpoints.get(key) ?? []) {
+        for (const [resource, id] of [[pair.from, record?.from], [pair.to, record?.to]] as Array<[string, unknown]>) {
+          if (typeof id !== "string") continue;
+          const list = idsByResource.get(resource) ?? [];
+          list.push(id);
+          idsByResource.set(resource, list);
+        }
+      }
+    }
+    for (const [resource, ids] of idsByResource) await prefetch(resource, ids);
+  };
   let principals: Promise<string[]> | undefined;
-  return { visible, prefetch };
+  return { visible, prefetch, prefetchRows };
 }
 
 type JoinRowVisibility = {
   visible(joinKey: string, record: Record<string, unknown> | null): Promise<boolean>;
   prefetch(resource: string, ids: readonly string[]): Promise<void>;
+  prefetchRows(rows: Iterable<{ key: string; record: Record<string, unknown> | null }>): Promise<void>;
 };
 
 const SHARE_LEVELS = new Set(["viewer", "editor", "owner"]);
@@ -1195,6 +1214,12 @@ async function executePullGlobalCursor(
 
   const feedChanges: ChangeEntry[] = [];
   const joinRowVisible = createJoinRowVisibility({ db, schema, namespace, actorId });
+  // One batched access check per endpoint resource for the whole page.
+  await joinRowVisible.prefetchRows(
+    rawChanges
+      .filter((change) => isJoinChangeKey(schema, change.resource) && change.op !== "delete")
+      .map((change) => ({ key: change.resource, record: change.record })),
+  );
   for (const change of rawChanges) {
     if (isFeedResource(change.resource)) {
       feedChanges.push(change);
@@ -1414,6 +1439,14 @@ async function executePullCanonical(
   } = mergeCanonicalChangeStreamsBounded(allResourceChanges, limit);
 
   const joinRowVisible = createJoinRowVisibility({ db, schema, namespace, actorId });
+  if (request.includeJoins) {
+    // One batched access check per endpoint resource for the whole page.
+    await joinRowVisible.prefetchRows(
+      limitedChanges
+        .filter(({ resource, change }) => isJoinChangeKey(schema, resource) && change.op !== "delete")
+        .map(({ resource, change }) => ({ key: resource, record: change.record })),
+    );
+  }
   // Join change ids already in this page, so grant backfill does not repeat them.
   const sentJoinIds = new Set<string>();
   for (const { resource, change } of limitedChanges) {
