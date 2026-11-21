@@ -1146,6 +1146,11 @@ export interface ReadPolicyRedactor {
     record: Record<string, unknown>,
     projections?: ReadonlyMap<string, "join" | "expand">,
   ): Record<string, unknown>;
+  /**
+   * A stored row (clone, pull, search): it holds no relation expansions, so
+   * only the field policy applies.
+   */
+  redactStoredRow(resourceName: string, record: Record<string, unknown>): Record<string, unknown>;
 }
 
 const MAX_REDACT_DEPTH = 8;
@@ -1272,10 +1277,18 @@ export function createReadPolicyRedactor(
         if (!item || typeof item !== "object" || Array.isArray(item)) return item;
         const row = item as Record<string, unknown>;
         const target =
-          (targets.length > 1 ? resolveEndpointResource(targets, row.id, schema as any) : undefined) ??
-          targets[0];
-        if (!target || !isResourceReadable(target)) return undefined;
-        return redact(target, row, depth + 1);
+          targets.length > 1 ? resolveEndpointResource(targets, row.id, schema as any) : targets[0];
+        if (target) {
+          if (!isResourceReadable(target)) return undefined;
+          return redact(target, row, depth + 1);
+        }
+        // A polymorphic row whose resource cannot be told from its id: it
+        // must be readable under every candidate, and is projected through
+        // each candidate's policy.
+        if (!targets.every((candidate) => isResourceReadable(candidate))) return undefined;
+        let projected = row;
+        for (const candidate of targets) projected = redact(candidate, projected, depth + 1);
+        return projected;
       };
       if (Array.isArray(value)) {
         const next = value.map(redactTarget).filter((item) => item !== undefined);
@@ -1297,6 +1310,18 @@ export function createReadPolicyRedactor(
       return !info || !info.schemaFields.has(field) || info.readable.has(field);
     },
     redactRecord: (resourceName, record, projections) => redact(resourceName, record, 0, projections),
+    redactStoredRow: (resourceName, record) => {
+      const info = infoFor(resourceName);
+      if (!info || info.allReadable || !record || typeof record !== "object") return record;
+      let out: Record<string, unknown> | undefined;
+      for (const key of Object.keys(record)) {
+        if (info.schemaFields.has(key) && !info.readable.has(key)) {
+          out ??= { ...record };
+          delete out[key];
+        }
+      }
+      return out ?? record;
+    },
   };
 }
 

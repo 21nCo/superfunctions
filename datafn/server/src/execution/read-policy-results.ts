@@ -79,7 +79,8 @@ export class ReadPolicy {
 
   redact(resource: string, row: Row): Row {
     if (!this.resourceNames.has(resource)) return row;
-    return this.redactor.redactRecord(resource, row);
+    // Rows from clone, pull and search are stored rows: field policy only.
+    return this.redactor.redactStoredRow(resource, row);
   }
 
   redactRows(resource: string, rows: Row[]): Row[] {
@@ -99,8 +100,9 @@ export class ReadPolicy {
     if (!Array.isArray(data)) return result;
 
     let rowResource: (row: Row) => string | undefined = () => q.resource as string;
-    if (typeof q.relation === "string" && typeof q.id === "string") {
-      const match = findRelationMatch(this.schema as any, q.resource, q.relation);
+    const relationQuery = typeof q.relation === "string" && typeof q.id === "string";
+    if (relationQuery) {
+      const match = findRelationMatch(this.schema as any, q.resource, q.relation as string);
       if (!match) return result;
       const targets = endpointList(relationTargetEndpoint(match.relation, match.direction));
       // select exactly ["#"] returns the relation's join rows (endpoint ids
@@ -120,7 +122,9 @@ export class ReadPolicy {
     // What each top-level relation key holds, from the select: the last
     // token for a key wins, as in materialization.
     const projections = new Map<string, "join" | "expand">();
-    if (Array.isArray(q.select)) {
+    // Relation-query rows are target records; a "rel.#" token there applies to
+    // the target's relations, so no key is ever treated as join rows.
+    if (Array.isArray(q.select) && !relationQuery) {
       for (const token of q.select) {
         if (typeof token !== "string") continue;
         const dot = token.indexOf(".");
