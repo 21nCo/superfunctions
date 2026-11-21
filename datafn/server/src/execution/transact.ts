@@ -137,11 +137,13 @@ export async function executeTransaction(
         }
       });
     }
+    logger?.error("Transaction setup failed", { error: String(error), operation: "transact" });
     return {
       ok: false,
       error: {
         code: "INTERNAL",
-        message: `Transaction setup failed: ${error?.message || String(error)}`,
+        // DFN-18: the cause is logged, not returned.
+        message: "Transaction setup failed",
         details: { path: "$" },
       },
     };
@@ -328,13 +330,14 @@ export async function executeTransaction(
         // Fall through to sequential execution below
       } else {
         await reconcilePermissionDirectoryAfterSettlement();
+        logger?.error("Transaction failed", { error: String(error), operation: "transact" });
         // DB-level error (serialization, timeout, constraint) → INTERNAL error
         // NEVER fall through to sequential execution when adapter HAS transaction support
         return {
           ok: false,
           error: {
             code: "INTERNAL",
-            message: `Transaction failed: ${msg || "unknown error"}`,
+            message: "Transaction failed",
             details: { path: "$" },
           },
         };
@@ -393,7 +396,8 @@ export async function executeTransaction(
         typeof e?.code === "string" && e.code.length > 0 ? e.code : "INTERNAL";
       results.push({
         ok: false,
-        error: { code: errorCode, message: e?.message || String(e) }
+        // DFN-18: an unexpected (INTERNAL) error's text is logged above, not returned.
+        error: { code: errorCode, message: errorCode === "INTERNAL" ? "Internal error" : (e?.message || String(e)) }
       });
       if (isAtomic) {
         await drainPrequeuedUnshareTasks();

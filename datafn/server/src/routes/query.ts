@@ -663,7 +663,51 @@ export function createQueryHandler(
         const transformedBody = beforeHookResult.query;
 
         // Validate queries against schema using validation module
-        const validationResult = validateQueryBody(transformedBody, schemaIndex, {
+        // DFN-08: a row query without a limit is bounded by defaultLimit
+        // (maxLimit unless configured), and continues with the returned cursor.
+        // An id tie-breaker is added to the sort of such queries so the page
+        // ends at a stable point (cursor queries must still name id in their
+        // sort). Queries that return no cursor are left as they are:
+        // aggregates and temporal groupings (their limit applies to groups),
+        // sharedWithMe and relation queries (bounded by grants or the
+        // relation). Queries are copied: hooks and authorize() keep seeing
+        // the payload as sent.
+        const defaultLimit = handlerOpts?.defaultLimit ?? maxLimit;
+        const nonEmpty = (value: unknown) =>
+          value !== undefined && value !== null &&
+          (Array.isArray(value) ? value.length > 0 : typeof value !== "object" || Object.keys(value as object).length > 0);
+        const withIdTieBreaker = (query: Record<string, unknown>) => {
+          const sort = Array.isArray(query.sort) ? (query.sort as unknown[]) : [];
+          const hasId = sort.some((term) => term === "id" || term === "id:asc" || term === "id:desc");
+          return hasId ? query : { ...query, sort: [...sort, "id:asc"] };
+        };
+        const normalizeLimits = (raw: unknown): unknown => {
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+          const query = raw as Record<string, unknown>;
+          const metadata = query.metadata as { accessMode?: unknown } | undefined;
+          if (
+            query.limit === undefined &&
+            query.operation !== "getPermissions" &&
+            !nonEmpty(query.aggregations) &&
+            !nonEmpty(query.groupBy) &&
+            query.temporal === undefined &&
+            getTemporalClauses(query).length === 0 &&
+            metadata?.accessMode !== "sharedWithMe" &&
+            typeof query.relation !== "string"
+          ) {
+            const cursor = query.cursor as { after?: unknown; before?: unknown } | undefined;
+            const followsCursor = !!cursor && typeof cursor === "object" && !!(cursor.after || cursor.before);
+            const limited = { ...query, limit: defaultLimit };
+            // A cursor query must name id in its sort itself (validated below).
+            return followsCursor ? limited : withIdTieBreaker(limited);
+          }
+          return query;
+        };
+        const boundedBody = Array.isArray(transformedBody)
+          ? transformedBody.map(normalizeLimits)
+          : normalizeLimits(transformedBody);
+
+        const validationResult = validateQueryBody(boundedBody, schemaIndex, {
           maxLimit,
           hasSearchProvider: !!searchProvider || !!handlerOpts?.hasSearchProviderFallback,
           maxSelectTokens: handlerOpts?.maxSelectTokens,
@@ -685,26 +729,6 @@ export function createQueryHandler(
         }
 
         const { isBatch, queries: transformedQueries } = validationResult.result;
-
-        // DFN-08: a query without a limit is bounded by defaultLimit (maxLimit
-        // unless configured); later results are reached with the cursor.
-        // Aggregate and grouped queries are left as they are: their limit
-        // applies to groups. The query is copied, so the payload hooks and
-        // authorize() saw is not changed.
-        const defaultLimit = handlerOpts?.defaultLimit ?? maxLimit;
-        for (let i = 0; i < transformedQueries.length; i++) {
-          const query = transformedQueries[i] as Record<string, unknown>;
-          if (
-            query.limit === undefined &&
-            query.operation !== "getPermissions" &&
-            query.aggregations === undefined &&
-            query.groupBy === undefined &&
-            query.temporal === undefined &&
-            getTemporalClauses(query).length === 0
-          ) {
-            transformedQueries[i] = { ...query, limit: defaultLimit };
-          }
-        }
 
         // PHASE_11: Enforce read permissions for each query (VAL-001: deny-by-default)
         for (let i = 0; i < transformedQueries.length; i++) {

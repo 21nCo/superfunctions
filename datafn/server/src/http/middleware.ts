@@ -60,7 +60,9 @@ export async function readBodyWithLimit(
       if (!value) continue;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
+        // Not awaited: with a tee'd body (Request.clone) cancellation can wait
+        // on the other branch.
+        void reader.cancel().catch(() => {});
         return tooLarge();
       }
       chunks.push(value);

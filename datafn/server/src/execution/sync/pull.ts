@@ -1,4 +1,4 @@
-import { getJoinStoreKey } from "@datafn/core";
+import { enumerateJoinStoreKeys, getJoinStoreKey } from "@datafn/core";
 /**
  * Pull implementation - incremental updates since cursor using change tracking
  */
@@ -718,6 +718,8 @@ export function mergeCanonicalChangeStreamsBounded(
 
 function knownCursorKeys(schema: DatafnSchema): Set<string> {
   const keys = new Set<string>(schema.resources.map((resource) => resource.name));
+  // The client's join key forms (relation, inverse, joinTable or to_<to>).
+  for (const key of enumerateJoinStoreKeys(schema.relations ?? [])) keys.add(key);
   for (const relation of schema.relations ?? []) {
     if (relation.type !== "many-many") continue;
     const froms = Array.isArray(relation.from) ? relation.from : [relation.from];

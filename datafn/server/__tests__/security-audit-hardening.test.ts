@@ -85,6 +85,51 @@ describe("DFN-08: requests are bounded", () => {
     await server.close();
   });
 
+  it("a custom sort gets an id tie-breaker, and the cursor is followed with id in the sort", async () => {
+    const { db, call, server } = await harness({ limits: { defaultLimit: 3 } });
+    for (let i = 0; i < 5; i++) {
+      await db.create({ model: "people", data: { __ns: NS, id: `p${i}`, name: "same" } } as any);
+    }
+    const first = await call("query", { resource: "people", version: 1, sort: ["name:asc"] });
+    expect(first.body.result.data).toHaveLength(3);
+    const next = await call("query", { resource: "people", version: 1, sort: ["name:asc", "id:asc"], cursor: { after: first.body.result.nextCursor } });
+    expect(next.status).toBe(200);
+    expect(next.body.result.data.map((r: any) => r.id)).toEqual(["p3", "p4"]);
+    await server.close();
+  });
+
+  it("an invalid limits.defaultLimit is a configuration error", async () => {
+    for (const defaultLimit of [0, -1, 2.5]) {
+      await expect(harness({ limits: { defaultLimit } })).rejects.toThrow(/defaultLimit/);
+    }
+  });
+
+  it("plugin routes get the payload limit before their handler runs", async () => {
+    let reached = false;
+    const plugin = {
+      name: "probe",
+      runsOn: ["server"],
+      routes: () => [{
+        method: "POST",
+        path: "/datafn/probe",
+        handler: async (req: Request) => {
+          reached = true;
+          await req.text();
+          return new Response("{}", { headers: { "content-type": "application/json" } });
+        },
+      }],
+    };
+    const { server } = await harness({ plugins: [plugin], limits: { maxPayloadBytes: 64 } });
+    const res = await server.router.handle(new Request("http://localhost/datafn/probe", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ blob: "x".repeat(500) }),
+    }));
+    expect(res.status).toBe(413);
+    expect(reached).toBe(false);
+    await server.close();
+  });
+
   it("limits.defaultLimit sets the bound for queries without a limit", async () => {
     const { db, call, server } = await harness({ limits: { defaultLimit: 5 } });
     for (let i = 0; i < 8; i++) {
@@ -97,7 +142,7 @@ describe("DFN-08: requests are bounded", () => {
 
   it("a non-integer or negative limit is rejected", async () => {
     const { call, server } = await harness();
-    for (const limit of ["10", 1.5, -1]) {
+    for (const limit of ["10", 1.5, -1, 0]) {
       const res = await call("query", { resource: "people", version: 1, limit });
       expect(res.status).toBe(400);
     }

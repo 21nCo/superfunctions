@@ -1150,9 +1150,10 @@ export function validateQueryBody(
     // Validate limits (DFN-08: a limit must be a non-negative integer)
     if (
       query.limit !== undefined &&
-      (typeof query.limit !== "number" || !Number.isInteger(query.limit) || query.limit < 0)
+      (typeof query.limit !== "number" || !Number.isInteger(query.limit) || query.limit < 1)
     ) {
-      return vErr("DFQL_INVALID", "Invalid DFQL: limit must be a non-negative integer", "limit");
+      // 0 is refused too: the executors treat it as "no limit".
+      return vErr("DFQL_INVALID", "Invalid DFQL: limit must be a positive integer", "limit");
     }
     if (typeof query.limit === "number" && query.limit > opts.maxLimit) {
       return vErr("LIMIT_EXCEEDED", `Limit exceeded: limit>${opts.maxLimit}`, "limit");
