@@ -476,9 +476,12 @@ async function materializeGrantBackfill(
   serverSeq: number,
 ): Promise<VisibilityChange[]> {
   // Records and join rows are scoped independently to what was requested.
-  const wantRecord =
-    isDataResourceKey(grant.resourceType, schema) &&
-    (!requestedResources || requestedResources.has(grant.resourceType));
+  // Canonical requests keep a generated join key's precedence over a resource
+  // of the same name; global-cursor pulls (no requested set) backfill records
+  // as before.
+  const wantRecord = requestedResources
+    ? isDataResourceKey(grant.resourceType, schema) && requestedResources.has(grant.resourceType)
+    : true;
   const wantJoins =
     !requestedResources ||
     joinKeysForResource(schema, grant.resourceType).some((key) => requestedResources.has(key));
