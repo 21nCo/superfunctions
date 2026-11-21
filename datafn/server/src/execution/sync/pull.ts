@@ -159,7 +159,11 @@ function createJoinRowVisibility(input: {
   namespace: string;
   actorId: string | undefined;
 }): (joinKey: string, record: Record<string, unknown> | null) => Promise<boolean> {
-  const endpoints = new Map<string, { from: string; to: string }>();
+  // A key can map to more than one endpoint pair when relation and resource
+  // names collide (join_<from>_<relation>_<to> is not unambiguous). A change
+  // carries no relation, so such a row is sent only if it is readable under
+  // every pair it could belong to.
+  const endpoints = new Map<string, Array<{ from: string; to: string }>>();
   for (const relation of input.schema.relations ?? []) {
     if (relation.type !== "many-many") continue;
     const froms = Array.isArray(relation.from) ? relation.from : [relation.from];
@@ -168,7 +172,10 @@ function createJoinRowVisibility(input: {
     const name = relation.relation ?? relation.inverse ?? tos[0];
     for (const from of froms) {
       for (const to of tos) {
-        endpoints.set(getJoinStoreKey(from, name, to), { from, to });
+        const key = getJoinStoreKey(from, name, to);
+        const pairs = endpoints.get(key) ?? [];
+        pairs.push({ from, to });
+        endpoints.set(key, pairs);
       }
     }
   }
@@ -188,18 +195,34 @@ function createJoinRowVisibility(input: {
   };
   return async (joinKey, record) => {
     if (owner) return true;
-    const pair = endpoints.get(joinKey);
-    if (!pair) {
+    const pairs = endpoints.get(joinKey);
+    if (!pairs) {
       // Unknown join key: only the namespace owner may see it.
       return false;
     }
     const fromId = record?.from;
     const toId = record?.to;
-    return (
-      (await endpointVisible(resolveEndpointResource(pair.from, fromId, input.schema as any) ?? pair.from, fromId)) &&
-      (await endpointVisible(resolveEndpointResource(pair.to, toId, input.schema as any) ?? pair.to, toId))
-    );
+    for (const pair of pairs) {
+      const visible =
+        (await endpointVisible(pair.from, fromId)) && (await endpointVisible(pair.to, toId));
+      if (!visible) return false;
+    }
+    return true;
   };
+}
+
+/** Every join store key a resource can take part in. */
+function joinKeysForResource(schema: DatafnSchema, resourceType: string): string[] {
+  const keys: string[] = [];
+  for (const relation of schema.relations ?? []) {
+    if (relation.type !== "many-many") continue;
+    const froms = Array.isArray(relation.from) ? relation.from : [relation.from];
+    const tos = Array.isArray(relation.to) ? relation.to : [relation.to];
+    const name = relation.relation ?? relation.inverse ?? tos[0];
+    if (froms.includes(resourceType)) for (const to of tos) keys.push(getJoinStoreKey(resourceType, name, to));
+    if (tos.includes(resourceType)) for (const from of froms) keys.push(getJoinStoreKey(from, name, resourceType));
+  }
+  return keys;
 }
 
 /** A many-many join change key, as opposed to a schema resource named join_*. */
@@ -424,7 +447,8 @@ async function materializeGrantBackfill(
   // Records and join rows are scoped independently to what was requested.
   const wantRecord = !requestedResources || requestedResources.has(grant.resourceType);
   const wantJoins =
-    !requestedResources || [...requestedResources].some((key) => isJoinChangeKey(schema, key));
+    !requestedResources ||
+    joinKeysForResource(schema, grant.resourceType).some((key) => requestedResources.has(key));
   if (!wantRecord && !wantJoins) {
     return [];
   }
@@ -1193,6 +1217,8 @@ async function executePullCanonical(
         joins[resource] = { upsert: [], delete: [] };
       }
       if ((change.op === "upsert" || change.op === "insert" || change.op === "replace") && change.record) {
+        // Joins are only returned with includeJoins; skip the lookups otherwise.
+        if (!request.includeJoins) continue;
         if (!(await joinRowVisible(resource, change.record))) continue;
         joins[resource].upsert.push(change.record);
         sentJoinIds.add(`${resource}\u0000${change.id}`);
