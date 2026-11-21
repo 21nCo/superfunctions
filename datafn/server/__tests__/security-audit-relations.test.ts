@@ -44,8 +44,30 @@ const schema: any = {
       capabilities: ["timestamps", "audit", { shareable: { levels, default: "private" } }],
       fields: [{ name: "name", type: "string", required: true }],
     },
+    {
+      name: "folders",
+      version: 1,
+      capabilities: ["timestamps", "audit", { shareable: { levels, default: "private" } }],
+      fields: [
+        { name: "name", type: "string", required: true },
+        { name: "parentId", type: "string", required: false, nullable: true },
+      ],
+    },
+    {
+      name: "boards",
+      version: 1,
+      capabilities: ["timestamps", "audit", { shareable: { levels, default: "shared" } }],
+      fields: [{ name: "name", type: "string", required: true }],
+    },
+    {
+      name: "join_events",
+      version: 1,
+      fields: [{ name: "name", type: "string", required: true }],
+    },
   ],
   relations: [
+    { from: "folders", to: "folders", type: "htree", relation: "children", inverse: "parent", fkField: "parentId" },
+    { from: "notes", to: "boards", type: "many-many", relation: "boards", inverse: "notes" },
     {
       from: "collections",
       to: "notes",
@@ -229,6 +251,113 @@ describe("DFN-17: pull hides join rows whose endpoints the caller cannot read", 
     await mutate("alice", { resource: "labels", operation: "share", id: "l1", shareWith: { principalId: "user:bob", level: "viewer" } });
     const both = await call("pull", { clientId: "c-b", cursor: "0", limit: 100 }, "bob");
     expect(both.body.result.changes.filter((c: any) => c.resource.startsWith("join_")).map((c: any) => c.id)).toEqual(["n1:l1"]);
+    await server.close();
+  });
+});
+
+describe("DFN-02 follow-ups", () => {
+  it("an editor of a child cannot link it to an inheriting parent from the child's side", async () => {
+    const { mutate, server } = await harness();
+    await mutate("alice", { resource: "notes", operation: "insert", id: "note-a", record: { title: "a" } });
+    await mutate("alice", { resource: "notes", operation: "share", id: "note-a", shareWith: { principalId: "user:bob", level: "editor" } });
+    await mutate("bob", { resource: "collections", operation: "insert", id: "col-b", record: { title: "bob" } });
+    const relate = await mutate("bob", { resource: "notes", operation: "relate", id: "note-a", relations: { collection: "col-b" } });
+    expect(relate.body.result?.ok ?? relate.body.ok).toBe(false);
+    await server.close();
+  });
+
+  it("merge cannot set an FK to a parent or child the actor may not link", async () => {
+    const { db, mutate, server } = await harness();
+    await mutate("alice", { resource: "notes", operation: "insert", id: "note-a", record: { title: "a" } });
+    await mutate("alice", { resource: "notes", operation: "share", id: "note-a", shareWith: { principalId: "user:bob", level: "editor" } });
+    await mutate("bob", { resource: "collections", operation: "insert", id: "col-b", record: { title: "bob" } });
+    // Bob edits alice's note but does not own it: he cannot move it under his inheriting collection.
+    const merge = await mutate("bob", { resource: "notes", operation: "merge", id: "note-a", record: { collectionId: "col-b" } });
+    expect(merge.body.result?.ok ?? merge.body.ok).toBe(false);
+    // Mallory cannot point her own note at alice's private collection.
+    await mutate("alice", { resource: "collections", operation: "insert", id: "col-a", record: { title: "alice" } });
+    const insert = await mutate("mallory", { resource: "notes", operation: "insert", id: "note-m", record: { title: "m", collectionId: "col-a" } });
+    expect(insert.body.ok === false || insert.body.result?.ok === false).toBe(true);
+    const row = await db.findOne({ model: "notes", where: [{ field: "id", operator: "eq", value: "note-a" }], namespace: NS } as any);
+    expect((row as any).collectionId ?? null).toBeNull();
+    // Unchanged FK values in a full replace are not re-checked.
+    const own = await mutate("alice", { resource: "notes", operation: "merge", id: "note-a", record: { collectionId: "col-a" } });
+    expect(own.body.result.ok).toBe(true);
+    await mutate("alice", { resource: "notes", operation: "share", id: "note-a", shareWith: { principalId: "user:carol", level: "editor" } });
+    const carol = await mutate("carol", { resource: "notes", operation: "replace", id: "note-a", record: { title: "c", collectionId: "col-a" } });
+    expect(carol.body.result.ok).toBe(true);
+    await server.close();
+  });
+
+  it("unrelate of a target that no longer exists is not rejected by the access check", async () => {
+    const { mutate, server } = await harness();
+    await mutate("alice", { resource: "collections", operation: "insert", id: "col-a", record: { title: "a" } });
+    const res = await mutate("alice", { resource: "collections", operation: "unrelate", id: "col-a", relations: { items: ["note-gone"] } });
+    // Whatever the adapter reports for the missing row (unchanged from before),
+    // it is not an authorization failure.
+    const codes = [res.body.error?.code, ...(res.body.result?.errors ?? []).map((e: any) => e.code)];
+    expect(codes).not.toContain("FORBIDDEN");
+    expect(codes).not.toContain("NOT_FOUND");
+    await server.close();
+  });
+
+  it("a child can leave a tree parent it cannot edit", async () => {
+    const { mutate, server } = await harness();
+    await mutate("alice", { resource: "folders", operation: "insert", id: "f-root", record: { name: "root" } });
+    await mutate("alice", { resource: "folders", operation: "insert", id: "f-child", record: { name: "child" } });
+    await mutate("alice", { resource: "folders", operation: "relate", id: "f-child", relations: { parent: "f-root" } });
+    await mutate("alice", { resource: "folders", operation: "share", id: "f-child", shareWith: { principalId: "user:bob", level: "editor" } });
+    const res = await mutate("bob", { resource: "folders", operation: "unrelate", id: "f-child", relations: { parent: "f-root" } });
+    expect(res.body.result.ok).toBe(true);
+    await server.close();
+  });
+
+  it("nothing is written when a later relation entry is denied", async () => {
+    const { call, mutate, server } = await harness();
+    await mutate("bob", { resource: "notes", operation: "insert", id: "note-b", record: { title: "b" } });
+    await mutate("bob", { resource: "labels", operation: "insert", id: "label-b", record: { name: "b" } });
+    await mutate("alice", { resource: "boards", operation: "insert", id: "board-a", record: { name: "a" } });
+    await mutate("alice", { resource: "boards", operation: "share", id: "board-a", shareWith: { principalId: "user:bob", level: "viewer" } });
+    const res = await mutate("bob", { resource: "notes", operation: "relate", id: "note-b", relations: { labels: ["label-b"], boards: ["board-a"] } });
+    expect(res.body.result?.ok ?? res.body.ok).toBe(false);
+    const pulled = await call("pull", { clientId: "c-b", cursor: "0", limit: 100 }, "bob");
+    expect(pulled.body.result.changes.filter((c: any) => c.resource.startsWith("join_notes"))).toEqual([]);
+    await server.close();
+  });
+
+  it("a missing target in a non-private shareable resource is NOT_FOUND, not FORBIDDEN", async () => {
+    const { mutate, server } = await harness();
+    await mutate("bob", { resource: "notes", operation: "insert", id: "note-b", record: { title: "b" } });
+    const res = await mutate("bob", { resource: "notes", operation: "relate", id: "note-b", relations: { boards: ["board-nope"] } });
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe("NOT_FOUND");
+    await server.close();
+  });
+});
+
+describe("DFN-17 follow-ups", () => {
+  it("an incremental pull receives existing join rows once a grant makes both endpoints readable", async () => {
+    const { call, mutate, server } = await harness();
+    await mutate("alice", { resource: "notes", operation: "insert", id: "n1", record: { title: "t" } });
+    await mutate("alice", { resource: "labels", operation: "insert", id: "l1", record: { name: "l" } });
+    await mutate("alice", { resource: "notes", operation: "relate", id: "n1", relations: { labels: ["l1"] } });
+    await mutate("alice", { resource: "labels", operation: "share", id: "l1", shareWith: { principalId: "user:bob", level: "viewer" } });
+    const first = await call("pull", { clientId: "c-b", cursor: "0", limit: 100 }, "bob");
+    expect(first.body.result.changes.filter((c: any) => c.resource.startsWith("join_"))).toEqual([]);
+    const cursor = first.body.result.nextCursor;
+
+    await mutate("alice", { resource: "notes", operation: "share", id: "n1", shareWith: { principalId: "user:bob", level: "viewer" } });
+    const next = await call("pull", { clientId: "c-b", cursor, limit: 100 }, "bob");
+    const joins = next.body.result.changes.filter((c: any) => c.resource === "join_notes_labels_labels");
+    expect(joins.map((c: any) => [c.op, c.record.from, c.record.to])).toEqual([["upsert", "n1", "l1"]]);
+    await server.close();
+  });
+
+  it("a schema resource named join_* is pulled as a normal resource", async () => {
+    const { call, mutate, server } = await harness();
+    await mutate("alice", { resource: "join_events", operation: "insert", id: "je1", record: { name: "launch" } });
+    const g = await call("pull", { clientId: "c-b", cursor: "0", limit: 100 }, "bob");
+    expect(g.body.result.changes.filter((c: any) => c.resource === "join_events").map((c: any) => c.id)).toEqual(["je1"]);
     await server.close();
   });
 });

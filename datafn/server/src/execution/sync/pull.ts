@@ -6,7 +6,7 @@ import type { DatafnErrorCode, DatafnSchema } from "../../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import type { SequenceStore } from "./sequence-store.js";
 import { ChangeTrackingService, type ChangeEntry } from "./change-tracking.js";
-import { getJoinStoreKey, resolveEndpointResource } from "@datafn/core";
+import { getJoinStoreKey, getRelationJoinTableName, resolveEndpointResource } from "@datafn/core";
 import {
   isNamespaceOwnerActor,
   isPrivateShareableResource,
@@ -202,6 +202,79 @@ function createJoinRowVisibility(input: {
   };
 }
 
+/** A many-many join change key, as opposed to a schema resource named join_*. */
+function isJoinChangeKey(schema: DatafnSchema, resource: string): boolean {
+  return resource.startsWith("join_") && !schema.resources.some((r) => r.name === resource);
+}
+
+/**
+ * DFN-17 follow-up: join rows withheld while the actor could not read an
+ * endpoint are sent when a grant makes a record readable. For each many-many
+ * relation the record takes part in, its join rows whose other endpoint the
+ * actor can also read are emitted as synthetic upserts.
+ */
+async function materializeJoinBackfill(
+  db: Adapter,
+  schema: DatafnSchema,
+  actorId: string,
+  namespace: string,
+  resourceType: string,
+  recordId: string,
+  serverSeq: number,
+): Promise<VisibilityChange[]> {
+  const out: VisibilityChange[] = [];
+  const visible = createJoinRowVisibility({ db, schema, namespace, actorId });
+  for (const relation of schema.relations ?? []) {
+    if (relation.type !== "many-many") continue;
+    const froms = Array.isArray(relation.from) ? relation.from : [relation.from];
+    const tos = Array.isArray(relation.to) ? relation.to : [relation.to];
+    const name = relation.relation ?? relation.inverse ?? tos[0];
+    const fromCol = relation.joinColumns?.from || "from";
+    const toCol = relation.joinColumns?.to || "to";
+    const sides: Array<{ column: string; isFrom: boolean }> = [];
+    if (froms.includes(resourceType)) sides.push({ column: fromCol, isFrom: true });
+    if (tos.includes(resourceType)) sides.push({ column: toCol, isFrom: false });
+    for (const side of sides) {
+      const tableName = getRelationJoinTableName(relation, side.isFrom ? resourceType : froms[0]);
+      let rows: Array<Record<string, unknown>>;
+      try {
+        rows = (await db.findMany({
+          model: tableName,
+          where: [{ field: side.column, operator: "eq", value: recordId }],
+          namespace,
+        })) as Array<Record<string, unknown>>;
+      } catch {
+        continue;
+      }
+      for (const row of rows) {
+        const record: Record<string, unknown> = { ...row };
+        if (fromCol !== "from") {
+          record.from = record[fromCol];
+          delete record[fromCol];
+        }
+        if (toCol !== "to") {
+          record.to = record[toCol];
+          delete record[toCol];
+        }
+        const fromResource = resolveEndpointResource(relation.from, record.from, schema as any);
+        const toResource = resolveEndpointResource(relation.to, record.to, schema as any);
+        if (!fromResource || !toResource) continue;
+        const key = getJoinStoreKey(fromResource, name, toResource);
+        if (!(await visible(key, record))) continue;
+        out.push({
+          serverSeq,
+          resource: key,
+          id: typeof record.id === "string" ? record.id : `${String(record.from)}:${String(record.to)}`,
+          op: "upsert",
+          record,
+          reason: "grant_backfill",
+        });
+      }
+    }
+  }
+  return out;
+}
+
 function isDataResourceKey(resource: string): boolean {
   return !resource.startsWith("join_") && !resource.startsWith("__datafn_");
 }
@@ -359,6 +432,7 @@ async function materializeGrantBackfill(
         record: record as Record<string, unknown>,
         reason: "grant_backfill",
       });
+      out.push(...await materializeJoinBackfill(db, schema, actorId, grantNamespace, grant.resourceType, grant.resourceId, serverSeq));
     }
     return out;
   }
@@ -386,6 +460,7 @@ async function materializeGrantBackfill(
       record: row as Record<string, unknown>,
       reason: "grant_backfill",
     });
+    out.push(...await materializeJoinBackfill(db, schema, actorId, grantNamespace, grant.resourceType, recordId, serverSeq));
   }
 
   return out;
@@ -873,7 +948,7 @@ async function executePullGlobalCursor(
     }
 
     if (
-      change.resource.startsWith("join_") &&
+      isJoinChangeKey(schema, change.resource) &&
       change.op !== "delete" &&
       !(await joinRowVisible(change.resource, change.record))
     ) {
@@ -934,7 +1009,20 @@ async function executePullGlobalCursor(
     if (feedEffects.actorFeed.length > 0) {
       actorFeed = feedEffects.actorFeed;
     }
+    const alreadySent = new Set(
+      visibleChanges
+        .filter((change) => change.op === "upsert" && isJoinChangeKey(schema, change.resource))
+        .map((change) => `${change.resource}\u0000${change.id}`),
+    );
     for (const synthetic of feedEffects.visibilityChanges) {
+      // A join row already in this page needs no backfill copy.
+      if (
+        synthetic.op === "upsert" &&
+        isJoinChangeKey(schema, synthetic.resource) &&
+        alreadySent.has(`${synthetic.resource}\u0000${synthetic.id}`)
+      ) {
+        continue;
+      }
       visibleChanges.push({
         serverSeq: synthetic.serverSeq,
         resource: synthetic.resource,
@@ -1174,6 +1262,19 @@ async function executePullCanonical(
     }
 
     for (const synthetic of feedEffects.visibilityChanges) {
+      if (isJoinChangeKey(schema, synthetic.resource)) {
+        if (synthetic.op === "upsert" && synthetic.record) {
+          if (!joins[synthetic.resource]) {
+            joins[synthetic.resource] = { upsert: [], delete: [] };
+          }
+          const rows = joins[synthetic.resource].upsert;
+          const duplicate = rows.some(
+            (row) => row.from === synthetic.record!.from && row.to === synthetic.record!.to,
+          );
+          if (!duplicate) rows.push(synthetic.record);
+        }
+        continue;
+      }
       if (!records[synthetic.resource]) {
         records[synthetic.resource] = [];
       }

@@ -27,6 +27,7 @@ import {
   extractJoinDeltas,
   extractJoinDeltasFromDB,
   extractRelationRecordDeltasFromDB,
+  authorizeRelationFkWrites,
 } from "../mutation/relations.js";
 import { executeSchemaAwareMerge } from "../mutation/merge-decision.js";
 import {
@@ -1162,6 +1163,14 @@ export async function executePush(
         shareableAuthz.message,
         shareableAuthz.path,
       );
+      continue;
+    }
+
+    // DFN-02: a foreign key set by insert/merge/replace links records like a
+    // relate does, so it gets the same access check on the linked record.
+    const fkAccess = await authorizeRelationFkWrites(db, schema, mut, namespace, actorId);
+    if (!fkAccess.ok) {
+      await recordMutationFailure(mut, fkAccess.code, fkAccess.message, fkAccess.path);
       continue;
     }
 

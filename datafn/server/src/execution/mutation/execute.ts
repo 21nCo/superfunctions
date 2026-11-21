@@ -17,6 +17,7 @@ import {
   executeUnrelate,
   extractJoinDeltas,
   extractRelationRecordDeltasFromDB,
+  authorizeRelationFkWrites,
 } from "./relations.js";
 import { executeSchemaAwareMerge } from "./merge-decision.js";
 import {
@@ -1317,6 +1318,32 @@ export async function executeMutation(
             message: authzResult.message,
             path: authzResult.path,
             retryable: authzResult.code === "FORBIDDEN",
+          },
+        ],
+        deduped: false,
+      };
+      if (mutation.clientId && mutation.mutationId) {
+        await idempotencyStore.set(mutation.clientId, mutation.mutationId, result);
+      }
+      return result;
+    }
+  }
+
+  // DFN-02: a foreign key set by insert/merge/replace links records like a
+  // relate does, so it gets the same access check on the linked record.
+  if (mutation.record) {
+    const fkAccess = await authorizeRelationFkWrites(db, schema, mutation, namespace, actorId);
+    if (!fkAccess.ok) {
+      const result: MutationResult = {
+        ok: false,
+        mutationId: effectiveMutationId,
+        affectedIds: [],
+        errors: [
+          {
+            code: fkAccess.code,
+            message: fkAccess.message,
+            path: fkAccess.path,
+            retryable: fkAccess.code === "FORBIDDEN",
           },
         ],
         deduped: false,
