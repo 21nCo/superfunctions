@@ -66,6 +66,9 @@ export function describeDrizzleSqliteConformance(
         authorize: async () => true,
         allowUnknownResources: true,
         rest: true,
+        // Above every row count here, so queries without a limit (bounded by
+        // the default limit, maxLimit) still compare against the full result.
+        limits: { maxLimit: 10_000 },
       });
       const app = new Hono();
       app.route("/", toHono(server.router));

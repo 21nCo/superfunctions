@@ -689,6 +689,7 @@ export async function createDatafnServer<TContext = any>(
   const limits = {
     maxLimit: config.limits?.maxLimit ?? 100,
     maxBatchQueries: config.limits?.maxBatchQueries ?? 100,
+    defaultLimit: config.limits?.defaultLimit,
     maxTransactSteps: config.limits?.maxTransactSteps,
     maxPayloadBytes: config.limits?.maxPayloadBytes ?? 5_242_880, // VAL-010
     maxPullLimit: config.limits?.maxPullLimit ?? 1000,
@@ -700,6 +701,11 @@ export async function createDatafnServer<TContext = any>(
     maxBatchSize: config.limits?.maxBatchSize ?? 500,
     maxBatchQueryConcurrency: config.limits?.maxBatchQueryConcurrency ?? 20,
   };
+  // Validated before any startup work (pruning, timers) runs.
+  const resolvedDefaultLimit = limits.defaultLimit ?? limits.maxLimit;
+  if (!Number.isSafeInteger(resolvedDefaultLimit) || resolvedDefaultLimit < 1) {
+    throw new Error("DATAFN_CONFIG_INVALID: limits.defaultLimit must be a positive integer");
+  }
 
   // Observability: create timing emitter (OBS-004)
   const timingEmitter = createTimingEmitter(readTimingConfig(config.observability), logger);
@@ -847,11 +853,6 @@ export async function createDatafnServer<TContext = any>(
     config.getServerTime,
     db,
   );
-
-  const resolvedDefaultLimit = config.limits?.defaultLimit ?? limits.maxLimit;
-  if (!Number.isSafeInteger(resolvedDefaultLimit) || resolvedDefaultLimit < 1) {
-    throw new Error("DATAFN_CONFIG_INVALID: limits.defaultLimit must be a positive integer");
-  }
 
   const queryHandler = createQueryHandler(
     validatedSchema,
@@ -1663,9 +1664,11 @@ export async function createDatafnServer<TContext = any>(
   // has a per-caller rateLimit.keyExtractor; the default key (the namespace,
   // else one shared "anonymous" bucket) would let one caller exhaust an
   // unauthenticated route for everyone.
-  const pluginRouteLimits: Middleware<TContext> = async (req, ctx, next) => {
+  const pluginRouteLimits = (route: DatafnComposableRoute<TContext>): Middleware<TContext> => async (req, ctx, next) => {
     if (rateLimitMiddleware && config.rateLimit?.keyExtractor) {
-      const limited = await rateLimitMiddleware(new URL(req.url).pathname, ctx as TContext);
+      // Keyed on the registered route, not the raw path, so trailing slashes
+      // and path parameters share one budget.
+      const limited = await rateLimitMiddleware(`${route.method} ${route.path}`, ctx as TContext);
       if (limited) return limited;
     }
     if (limits.maxPayloadBytes && req.body) {
@@ -1678,7 +1681,7 @@ export async function createDatafnServer<TContext = any>(
   };
   const withRouteLimits = (route: DatafnComposableRoute<TContext>): DatafnComposableRoute<TContext> => ({
     ...route,
-    middleware: [pluginRouteLimits, ...(route.middleware ?? [])],
+    middleware: [pluginRouteLimits(route), ...(route.middleware ?? [])],
   });
 
   if (configuredDatabase) {

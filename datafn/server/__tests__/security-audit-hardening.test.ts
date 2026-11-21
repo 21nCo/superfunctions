@@ -98,6 +98,15 @@ describe("DFN-08: requests are bounded", () => {
     await server.close();
   });
 
+  it("the injected tie-breaker never exceeds maxSortFields or repeats id", async () => {
+    const { call, server } = await harness({ limits: { maxSortFields: 2 } });
+    const twoTerms = await call("query", { resource: "people", version: 1, sort: ["name:asc", "age:desc"] });
+    expect(twoTerms.status).toBe(200);
+    const minusId = await call("query", { resource: "people", version: 1, sort: ["-id"] });
+    expect(minusId.status).toBe(200);
+    await server.close();
+  });
+
   it("an invalid limits.defaultLimit is a configuration error", async () => {
     for (const defaultLimit of [0, -1, 2.5]) {
       await expect(harness({ limits: { defaultLimit } })).rejects.toThrow(/defaultLimit/);

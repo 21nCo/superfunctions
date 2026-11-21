@@ -718,8 +718,15 @@ export function mergeCanonicalChangeStreamsBounded(
 
 function knownCursorKeys(schema: DatafnSchema): Set<string> {
   const keys = new Set<string>(schema.resources.map((resource) => resource.name));
-  // The client's join key forms (relation, inverse, joinTable or to_<to>).
+  // The client's join key forms (relation, inverse, joinTable or to_<to>),
+  // plus the legacy "undefined" form of unnamed relations the protocol accepts.
   for (const key of enumerateJoinStoreKeys(schema.relations ?? [])) keys.add(key);
+  for (const relation of schema.relations ?? []) {
+    if (relation.type !== "many-many" || relation.relation !== undefined) continue;
+    const froms = Array.isArray(relation.from) ? relation.from : [relation.from];
+    const tos = Array.isArray(relation.to) ? relation.to : [relation.to];
+    for (const from of froms) for (const to of tos) keys.add(getJoinStoreKey(from, String(relation.relation), to));
+  }
   for (const relation of schema.relations ?? []) {
     if (relation.type !== "many-many") continue;
     const froms = Array.isArray(relation.from) ? relation.from : [relation.from];

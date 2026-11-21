@@ -123,7 +123,7 @@ REST endpoints are subject to the same authorization as their underlying DFQL op
 - `GET` requests are authorized as `"query"` actions.
 - `POST`, `PATCH`, and `DELETE` requests are authorized as `"mutation"` actions.
 
-`authorize` (and plugin authorizers) run twice for a REST request: first with `{ resource }` from the URL, before the body is read, then with the DFQL query or mutation built from the request, so a policy that inspects `operation`, filters or the record applies to REST as it does to `/datafn/query` and `/datafn/mutation`.
+`authorize` (and plugin authorizers) run twice for a REST request. After the body is parsed (a malformed body is rejected with 400 first), they run with `{ resource }` from the URL; once the route has built its DFQL query or mutation, they run again with it, so a policy that inspects `operation`, filters or the record applies to REST as it does to `/datafn/query` and `/datafn/mutation`.
 
 Permissions policies on resources apply to REST requests identically to direct DFQL requests.
 

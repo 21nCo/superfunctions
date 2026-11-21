@@ -1,4 +1,3 @@
-import { getTemporalClauses } from "@datafn/core";
 /**
  * POST /datafn/query endpoint
  *
@@ -38,7 +37,7 @@ import {
   canonicalizePrincipalFromLegacyUserId,
   getSpv2MigrationRuntimeConfig,
 } from "../execution/migration/spv2.js";
-import { hasTemporalGrouping } from "@datafn/core";
+import { hasTemporalGrouping, parseSortTerm } from "@datafn/core";
 import {
   getDatafnMultiRegionRuntimeConfig,
   queryDatafnPermissionGrants,
@@ -673,25 +672,37 @@ export function createQueryHandler(
         // relation). Queries are copied: hooks and authorize() keep seeing
         // the payload as sent.
         const defaultLimit = handlerOpts?.defaultLimit ?? maxLimit;
-        const nonEmpty = (value: unknown) =>
-          value !== undefined && value !== null &&
-          (Array.isArray(value) ? value.length > 0 : typeof value !== "object" || Object.keys(value as object).length > 0);
+        const maxSortFields = handlerOpts?.maxSortFields ?? 10;
         const withIdTieBreaker = (query: Record<string, unknown>) => {
-          const sort = Array.isArray(query.sort) ? (query.sort as unknown[]) : [];
-          const hasId = sort.some((term) => term === "id" || term === "id:asc" || term === "id:desc");
-          return hasId ? query : { ...query, sort: [...sort, "id:asc"] };
+          if (query.sort !== undefined && !Array.isArray(query.sort)) return query; // left to validation
+          const sort = (query.sort as unknown[] | undefined) ?? [];
+          const hasId = sort.some((term) => {
+            try {
+              return parseSortTerm(term as any).field === "id";
+            } catch {
+              return false;
+            }
+          });
+          // Never push the client's sort over the sort-field limit.
+          if (hasId || sort.length >= maxSortFields) return query;
+          return { ...query, sort: [...sort, "id:asc"] };
         };
         const normalizeLimits = (raw: unknown): unknown => {
           if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
           const query = raw as Record<string, unknown>;
           const metadata = query.metadata as { accessMode?: unknown } | undefined;
+          // Grouped queries take the aggregate path exactly when the executor
+          // does (execute.ts: groupBy or a temporal grouping).
+          let grouped = false;
+          try {
+            grouped = !!query.groupBy || hasTemporalGrouping(query as any);
+          } catch {
+            grouped = false; // malformed temporal input is left to validation
+          }
           if (
             query.limit === undefined &&
             query.operation !== "getPermissions" &&
-            !nonEmpty(query.aggregations) &&
-            !nonEmpty(query.groupBy) &&
-            query.temporal === undefined &&
-            getTemporalClauses(query).length === 0 &&
+            !grouped &&
             metadata?.accessMode !== "sharedWithMe" &&
             typeof query.relation !== "string"
           ) {
