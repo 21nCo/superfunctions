@@ -16,6 +16,7 @@ import {
 import type { DatafnSchema } from "../core-types.js";
 import {
   createReadPolicyRedactor,
+  strictEndpointResource,
   type AuthzOptions,
   type ReadPolicyRedactor,
 } from "../validation/authz.js";
@@ -120,33 +121,33 @@ export class ReadPolicy {
       }
       rowCandidates = targets;
     }
-    // What each top-level relation key holds, from the select: the last
-    // token for a key wins, as in materialization.
+    // Which paths the select traverses ("a", "a.b" for "a.b.*" or
+    // "a.b.field"; bare tokens too, as an htree "parent" expands), so stored
+    // JSON is told apart from expansions at every level. A final many-many
+    // "rel.#" at the top level marks join rows (last token wins); never for
+    // relation queries, whose tokens apply to the target rows.
     const projections = new Map<string, "join" | "expand">();
-    // Relation-query rows are target records; a "rel.#" token there applies to
-    // the target's relations, so it is never treated as join rows.
     if (Array.isArray(q.select)) {
       for (const token of q.select) {
         if (typeof token !== "string") continue;
-        const dot = token.indexOf(".");
-        if (dot <= 0) continue;
-        const base = token.slice(0, dot);
-        // "#" yields join rows only for many-many relations; for others the
-        // executor ignores it and an earlier token's value stays.
-        if (token.slice(dot + 1) === "#") {
-          if (relationQuery) continue;
-          const match = findRelationMatch(this.schema as any, q.resource, base);
-          if (match?.relation.type === "many-many") projections.set(base, "join");
-        } else {
-          projections.set(base, "expand");
+        const segments = token.split(".");
+        const directive = segments.findIndex((segment) => segment === "*" || segment === "#" || segment === "*#" || segment === "**");
+        const named = directive === -1 ? segments : segments.slice(0, directive);
+        for (let i = 1; i <= named.length; i++) projections.set(named.slice(0, i).join("."), "expand");
+        if (!relationQuery && named.length === 1 && segments.length === 2 && segments[1] === "#") {
+          const match = findRelationMatch(this.schema as any, q.resource, named[0]);
+          if (match?.relation.type === "many-many") projections.set(named[0], "join");
         }
       }
     }
     const rows: Row[] = [];
     for (const row of data as Row[]) {
-      if (!rowCandidates.every((resource) => this.canRead(resource))) continue;
+      // A polymorphic row whose id proves its resource uses that resource only.
+      const proven = rowCandidates.length > 1 ? strictEndpointResource(this.schema, rowCandidates, row.id) : undefined;
+      const candidates = proven ? [proven] : rowCandidates;
+      if (!candidates.every((resource) => this.canRead(resource))) continue;
       let projected = row;
-      for (const resource of rowCandidates) {
+      for (const resource of candidates) {
         if (this.resourceNames.has(resource)) {
           projected = this.redactor.redactRecord(resource, projected, projections);
         }

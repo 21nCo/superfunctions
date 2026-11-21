@@ -1165,6 +1165,8 @@ type ResourceReadInfo = {
   relationKeys: Map<string, string[]>;
   /** Declared fields that are also FK-named relations: name -> targets. */
   fieldRelations: Map<string, string[]>;
+  /** Declared json/object fields: an object there may be stored data. */
+  objectFields: Set<string>;
 };
 
 export function createReadPolicyRedactor(
@@ -1215,6 +1217,11 @@ export function createReadPolicyRedactor(
         allReadable: [...schemaFields].every((field) => readable.has(field)),
         relationKeys,
         fieldRelations,
+        objectFields: new Set(
+          resource.fields
+            .filter((f) => (f as { type?: string }).type === "json" || (f as { type?: string }).type === "object")
+            .map((f) => f.name),
+        ),
       };
     }
     infoCache.set(resourceName, info);
@@ -1226,6 +1233,7 @@ export function createReadPolicyRedactor(
     record: Record<string, unknown>,
     depth: number,
     projections?: ReadonlyMap<string, "join" | "expand">,
+    path = "",
   ): Record<string, unknown> => {
     if (!record || typeof record !== "object" || Array.isArray(record)) return record;
     const info = infoFor(resourceName);
@@ -1246,7 +1254,8 @@ export function createReadPolicyRedactor(
       // readable, then the target's policy applies.
       // "join" (a many-many "rel.#" select) keeps join rows; anything else
       // under a relation name is projected through the target's policy.
-      const projection = projections?.get(key);
+      const keyPath = path ? `${path}.${key}` : key;
+      const projection = projections?.get(keyPath);
       let targets: string[] | undefined;
       if (info.schemaFields.has(key)) {
         if (!info.allReadable && !info.readable.has(key)) {
@@ -1255,11 +1264,11 @@ export function createReadPolicyRedactor(
         }
         const fieldTargets = info.fieldRelations.get(key);
         if (!fieldTargets) continue;
-        // At the top level of a query result the select says whether the key
-        // was expanded: no token for it means the stored value. Elsewhere an
-        // object under a declared field that is also a relation is projected
-        // through the target's policy (at worst removing same-named JSON keys).
-        if (depth === 0 && projections && projection === undefined) continue;
+        // An object under a non-JSON declared field (e.g. a string FK named
+        // like its relation, or an htree "parent") can only be an expansion.
+        // Under a json/object field it is stored data unless the select
+        // traverses that path (projection set for it).
+        if (info.objectFields.has(key) && projection === undefined) continue;
         targets = fieldTargets;
       } else {
         targets = info.relationKeys.get(key);
@@ -1277,16 +1286,16 @@ export function createReadPolicyRedactor(
       const redactTarget = (item: unknown): unknown => {
         if (!item || typeof item !== "object" || Array.isArray(item)) return item;
         const row = item as Record<string, unknown>;
-        if (targets.length === 1) {
-          if (!isResourceReadable(targets[0])) return undefined;
-          return redact(targets[0], row, depth + 1);
+        const known = targets.length === 1 ? targets[0] : strictEndpointResource(schema, targets, row.id);
+        if (known) {
+          if (!isResourceReadable(known)) return undefined;
+          return redact(known, row, depth + 1, projections, keyPath);
         }
-        // A polymorphic value: ids do not reliably identify the resource, so
-        // it must be readable under every candidate and is projected through
-        // each candidate's policy.
+        // A polymorphic value whose resource the id does not prove: it must
+        // be readable under every candidate and is projected through each.
         if (!targets.every((candidate) => isResourceReadable(candidate))) return undefined;
         let projected = row;
-        for (const candidate of targets) projected = redact(candidate, projected, depth + 1);
+        for (const candidate of targets) projected = redact(candidate, projected, depth + 1, projections, keyPath);
         return projected;
       };
       if (Array.isArray(value)) {
@@ -1322,6 +1331,27 @@ export function createReadPolicyRedactor(
       return out ?? record;
     },
   };
+}
+
+/**
+ * The resource of a polymorphic record, only when its id proves it: every
+ * candidate declares an explicit idPrefix and exactly one matches.
+ * Otherwise undefined (the caller treats every candidate as possible).
+ */
+export function strictEndpointResource(
+  schema: DatafnSchema,
+  candidates: readonly string[],
+  id: unknown,
+): string | undefined {
+  if (typeof id !== "string") return undefined;
+  const prefixes: Array<[string, string]> = [];
+  for (const name of candidates) {
+    const prefix = (getResourceSchema(schema, name) as { idPrefix?: unknown } | undefined)?.idPrefix;
+    if (typeof prefix !== "string" || prefix.length === 0) return undefined;
+    prefixes.push([name, prefix]);
+  }
+  const matches = prefixes.filter(([, prefix]) => id.startsWith(prefix));
+  return matches.length === 1 ? matches[0][0] : undefined;
 }
 
 /**
