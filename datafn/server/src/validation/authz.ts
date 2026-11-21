@@ -518,7 +518,12 @@ function extractFieldsFromFilter(
     // DFN-09: a filter through a relation ("employer.taxId", or a quantifier
     // { employer: { $any: {...} } }) is checked against the read policy of the
     // resource it reaches, so it cannot test fields the caller cannot read.
-    if (!isField && schema) {
+    // A declared field that is also an FK-named relation is filtered as a
+    // relation when the key is a dot path or the value is a quantifier.
+    const isRelationQuantifier =
+      typeof value === "object" && value !== null && !Array.isArray(value) &&
+      ("$any" in value || "$all" in value || "$none" in value);
+    if (schema && (!isField || parts.length > 1 || isRelationQuantifier)) {
       const targets = resolveRelationTargetResources(schema, resource.name, baseField);
       if (targets.length > 0) {
         const denied: AuthzError = { ok: false, code: "FORBIDDEN", message: "Authorization denied", path: `filters.${key}` };
@@ -1128,17 +1133,36 @@ export async function validateShareableOperationAccess(input: {
 export interface ReadPolicyRedactor {
   isResourceReadable(resourceName: string): boolean;
   isFieldReadable(resourceName: string, field: string): boolean;
-  redactRecord(resourceName: string, record: Record<string, unknown>): Record<string, unknown>;
+  /**
+   * `joinRowKeys`: relation keys of the top-level record that hold join rows
+   * ("rel.#" selects): endpoint ids and relation metadata, not target records.
+   */
+  redactRecord(
+    resourceName: string,
+    record: Record<string, unknown>,
+    joinRowKeys?: ReadonlySet<string>,
+  ): Record<string, unknown>;
 }
 
 const MAX_REDACT_DEPTH = 8;
+
+type ResourceReadInfo = {
+  /** Declared and capability fields: the keys the policy governs. */
+  schemaFields: Set<string>;
+  /** id, capability fields and read.fields. */
+  readable: Set<string>;
+  /** Every governed field is readable: nothing to remove at this level. */
+  allReadable: boolean;
+  /** Relation names of the resource that are not also declared fields. */
+  relationKeys: Map<string, string[]>;
+};
 
 export function createReadPolicyRedactor(
   schema: DatafnSchema,
   opts?: AuthzOptions,
 ): ReadPolicyRedactor {
   const readableCache = new Map<string, boolean>();
-  const fieldCache = new Map<string, { schemaFields: Set<string>; readable: (field: string) => boolean } | null>();
+  const infoCache = new Map<string, ResourceReadInfo | null>();
 
   const isResourceReadable = (resourceName: string): boolean => {
     let cached = readableCache.get(resourceName);
@@ -1152,17 +1176,35 @@ export function createReadPolicyRedactor(
     return cached;
   };
 
-  // null: every field readable (no policy with allowUnknownResources).
-  const fieldInfo = (resourceName: string) => {
-    if (fieldCache.has(resourceName)) return fieldCache.get(resourceName)!;
+  // Computed once per resource. null: unknown resource.
+  const infoFor = (resourceName: string): ResourceReadInfo | null => {
+    if (infoCache.has(resourceName)) return infoCache.get(resourceName)!;
     const resource = getResourceSchema(schema, resourceName);
-    let info: { schemaFields: Set<string>; readable: (field: string) => boolean } | null = null;
-    if (resource && resolvePermissions(schema, resource)) {
+    let info: ResourceReadInfo | null = null;
+    if (resource) {
       const { capabilityFields } = getCapabilityFieldSets(schema, resource);
-      const schemaFields = new Set<string>([...resource.fields.map((f) => f.name), ...capabilityFields]);
-      info = { schemaFields, readable: (field) => canReadField(schema, resource, field) };
+      const declared = resource.fields.map((f) => f.name);
+      const schemaFields = new Set<string>([...declared, ...capabilityFields]);
+      const policy = resolvePermissions(schema, resource);
+      const readable = policy
+        ? new Set<string>(["id", ...capabilityFields, ...getReadFields(policy)])
+        : new Set<string>(schemaFields); // no policy: only reached with allowUnknownResources
+      const relationKeys = new Map<string, string[]>();
+      for (const relation of schema.relations ?? []) {
+        for (const name of [relation.relation, relation.inverse]) {
+          if (typeof name !== "string" || schemaFields.has(name) || relationKeys.has(name)) continue;
+          const targets = resolveRelationTargetResources(schema, resourceName, name);
+          if (targets.length > 0) relationKeys.set(name, targets);
+        }
+      }
+      info = {
+        schemaFields,
+        readable,
+        allReadable: [...schemaFields].every((field) => readable.has(field)),
+        relationKeys,
+      };
     }
-    fieldCache.set(resourceName, info);
+    infoCache.set(resourceName, info);
     return info;
   };
 
@@ -1170,9 +1212,11 @@ export function createReadPolicyRedactor(
     resourceName: string,
     record: Record<string, unknown>,
     depth: number,
+    joinRowKeys?: ReadonlySet<string>,
   ): Record<string, unknown> => {
     if (!record || typeof record !== "object" || Array.isArray(record)) return record;
-    const info = fieldInfo(resourceName);
+    const info = infoFor(resourceName);
+    if (!info) return record;
     let out: Record<string, unknown> | undefined;
     const drop = (key: string) => {
       out ??= { ...record };
@@ -1183,36 +1227,39 @@ export function createReadPolicyRedactor(
       out[key] = value;
     };
     for (const [key, value] of Object.entries(record)) {
-      const isExpandedRelation =
-        value !== null && typeof value === "object" &&
-        !!findRelationMatch(schema as any, resourceName, key);
-      if (isExpandedRelation) {
-        if (depth >= MAX_REDACT_DEPTH) {
-          drop(key);
-          continue;
-        }
-        const targets = resolveRelationTargetResources(schema, resourceName, key);
-        const redactTarget = (item: unknown): unknown => {
-          if (!item || typeof item !== "object" || Array.isArray(item)) return item;
-          const row = item as Record<string, unknown>;
-          const target =
-            (targets.length > 1 ? resolveEndpointResource(targets, row.id, schema as any) : undefined) ??
-            targets[0];
-          if (!target || !isResourceReadable(target)) return undefined;
-          return redact(target, row, depth + 1);
-        };
-        if (Array.isArray(value)) {
-          const next = value.map(redactTarget).filter((item) => item !== undefined);
-          replace(key, next);
-        } else {
-          const next = redactTarget(value);
-          if (next === undefined) drop(key);
-          else if (next !== value) replace(key, next);
-        }
+      // Declared and capability fields follow the field policy, even when a
+      // relation shares the name (a stored value, never an expansion).
+      if (info.schemaFields.has(key)) {
+        if (!info.allReadable && !info.readable.has(key)) drop(key);
         continue;
       }
-      if (info && info.schemaFields.has(key) && !info.readable(key)) {
+      const targets = info.relationKeys.get(key);
+      if (!targets || value === null || typeof value !== "object") continue;
+      if (joinRowKeys?.has(key)) {
+        // Join rows: keep them unless a target resource is unreadable.
+        if (!targets.every((target) => isResourceReadable(target))) drop(key);
+        continue;
+      }
+      if (depth >= MAX_REDACT_DEPTH) {
         drop(key);
+        continue;
+      }
+      const redactTarget = (item: unknown): unknown => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+        const row = item as Record<string, unknown>;
+        const target =
+          (targets.length > 1 ? resolveEndpointResource(targets, row.id, schema as any) : undefined) ??
+          targets[0];
+        if (!target || !isResourceReadable(target)) return undefined;
+        return redact(target, row, depth + 1);
+      };
+      if (Array.isArray(value)) {
+        const next = value.map(redactTarget).filter((item) => item !== undefined);
+        replace(key, next);
+      } else {
+        const next = redactTarget(value);
+        if (next === undefined) drop(key);
+        else if (next !== value) replace(key, next);
       }
     }
     return out ?? record;
@@ -1222,10 +1269,10 @@ export function createReadPolicyRedactor(
     isResourceReadable,
     isFieldReadable: (resourceName, field) => {
       if (!isResourceReadable(resourceName)) return false;
-      const info = fieldInfo(resourceName);
-      return !info || !info.schemaFields.has(field) || info.readable(field);
+      const info = infoFor(resourceName);
+      return !info || !info.schemaFields.has(field) || info.readable.has(field);
     },
-    redactRecord: (resourceName, record) => redact(resourceName, record, 0),
+    redactRecord: (resourceName, record, joinRowKeys) => redact(resourceName, record, 0, joinRowKeys),
   };
 }
 

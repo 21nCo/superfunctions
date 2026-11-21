@@ -225,8 +225,8 @@ export function createTransactHandler(
         const txResult = result.result as { results?: unknown[] } | undefined;
         if (txResult && Array.isArray(txResult.results)) {
           txResult.results = txResult.results.map((stepResult, i) => {
-            const step = normalizedSteps[i] as { query?: { resource?: unknown } } | undefined;
-            return step?.query ? readPolicy.redactQueryResult(step.query.resource, stepResult) : stepResult;
+            const step = normalizedSteps[i] as { query?: unknown } | undefined;
+            return step?.query ? readPolicy.redactQueryResult(step.query, stepResult) : stepResult;
           });
         }
 

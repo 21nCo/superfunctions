@@ -3,10 +3,17 @@
  * deny-by-default for resources without a policy) to the results of every
  * read path: query, transact query steps, clone, pull, reconcile and search.
  *
- * Only schema resources are filtered. Join keys (`join_*`) and other
- * non-resource keys pass through unchanged; join rows carry only ids, and
- * their visibility is handled by the sync executors.
+ * Schema resources are filtered by their policy. Join data (`join_*` keys,
+ * reconcile join counts) is dropped when either endpoint resource is
+ * unreadable; per-record join visibility is handled by the sync executors.
  */
+import {
+  endpointList,
+  findRelationMatch,
+  getJoinStoreKey,
+  relationTargetEndpoint,
+  resolveEndpointResource,
+} from "@datafn/core";
 import type { DatafnSchema } from "../core-types.js";
 import {
   createReadPolicyRedactor,
@@ -19,10 +26,37 @@ type Row = Record<string, unknown>;
 export class ReadPolicy {
   private readonly redactor: ReadPolicyRedactor;
   private readonly resourceNames: Set<string>;
+  private readonly joinEndpoints = new Map<string, Array<{ from: string; to: string }>>();
 
-  constructor(schema: DatafnSchema, opts?: AuthzOptions) {
+  constructor(private readonly schema: DatafnSchema, opts?: AuthzOptions) {
     this.redactor = createReadPolicyRedactor(schema, opts);
     this.resourceNames = new Set(schema.resources.map((resource) => resource.name));
+    for (const relation of schema.relations ?? []) {
+      if (relation.type !== "many-many") continue;
+      const froms = endpointList(relation.from);
+      const tos = endpointList(relation.to);
+      const name = relation.relation ?? relation.inverse ?? tos[0];
+      for (const from of froms) {
+        for (const to of tos) {
+          const key = getJoinStoreKey(from, name, to);
+          const pairs = this.joinEndpoints.get(key) ?? [];
+          pairs.push({ from, to });
+          this.joinEndpoints.set(key, pairs);
+        }
+      }
+    }
+  }
+
+  /** False for join data whose endpoint resources the caller may not read. */
+  canReadJoin(key: string): boolean {
+    const pairs = this.joinEndpoints.get(key);
+    if (!pairs) return true;
+    return pairs.every((pair) => this.canRead(pair.from) && this.canRead(pair.to));
+  }
+
+  /** A sync key: a schema resource or a join key. */
+  private canReadKey(key: string): boolean {
+    return this.joinEndpoints.has(key) ? this.canReadJoin(key) : this.canRead(key);
   }
 
   /** False for a schema resource the caller may not read at all. */
@@ -45,23 +79,76 @@ export class ReadPolicy {
     return rows.map((row) => this.redact(resource, row));
   }
 
-  /** A query result: `{ data: [...] }` is redacted; aggregate groups are left as is. */
-  redactQueryResult<T>(resource: unknown, result: T): T {
-    if (typeof resource !== "string" || !result || typeof result !== "object") return result;
+  /**
+   * A query result: `{ data: [...] }` is redacted; aggregate groups are left
+   * as is. Rows of a relation query (`{ resource, id, relation }`) are records
+   * of the relation's target, and "rel.#" selects hold join rows.
+   */
+  redactQueryResult<T>(query: unknown, result: T): T {
+    if (!query || typeof query !== "object" || !result || typeof result !== "object") return result;
+    const q = query as Record<string, unknown>;
+    if (typeof q.resource !== "string") return result;
     const data = (result as { data?: unknown }).data;
     if (!Array.isArray(data)) return result;
-    return { ...(result as object), data: this.redactRows(resource, data as Row[]) } as T;
+
+    let rowResource: (row: Row) => string | undefined = () => q.resource as string;
+    if (typeof q.relation === "string" && typeof q.id === "string") {
+      const match = findRelationMatch(this.schema as any, q.resource, q.relation);
+      if (!match) return result;
+      const targets = endpointList(relationTargetEndpoint(match.relation, match.direction));
+      rowResource = (row) =>
+        (targets.length > 1 ? resolveEndpointResource(targets, row.id, this.schema as any) : undefined) ?? targets[0];
+    }
+    const joinRowKeys = new Set<string>();
+    if (Array.isArray(q.select)) {
+      for (const token of q.select) {
+        if (typeof token === "string" && token.endsWith(".#") && !token.slice(0, -2).includes(".")) {
+          joinRowKeys.add(token.slice(0, -2));
+        }
+      }
+    }
+    const rows: Row[] = [];
+    for (const row of data as Row[]) {
+      const resource = rowResource(row);
+      if (!resource || !this.canRead(resource)) continue;
+      rows.push(
+        this.resourceNames.has(resource)
+          ? this.redactor.redactRecord(resource, row, joinRowKeys)
+          : row,
+      );
+    }
+    return { ...(result as object), data: rows } as T;
   }
 
-  /** Clone: drop unreadable tables, redact the rest. */
-  redactClone<T extends { data?: Record<string, Row[]> }>(result: T): T {
-    if (!result.data) return result;
-    const data: Record<string, Row[]> = Object.create(null);
-    for (const [table, rows] of Object.entries(result.data)) {
-      if (!this.canRead(table)) continue;
-      data[table] = this.redactRows(table, rows);
+  /**
+   * Clone: drop unreadable tables, with their page markers and cursors, and
+   * join tables with an unreadable endpoint; redact the rest.
+   */
+  redactClone<T extends {
+    data?: Record<string, Row[]>;
+    joins?: Record<string, Row[]>;
+    next?: Record<string, string | null>;
+    cursors?: Record<string, string>;
+  }>(result: T): T {
+    const out: T = { ...result };
+    if (result.data) {
+      const data: Record<string, Row[]> = Object.create(null);
+      for (const [table, rows] of Object.entries(result.data)) {
+        if (!this.canRead(table)) continue;
+        data[table] = this.redactRows(table, rows);
+      }
+      out.data = data;
     }
-    return { ...result, data };
+    for (const key of ["joins", "next", "cursors"] as const) {
+      const byKey = result[key] as Record<string, unknown> | undefined;
+      if (!byKey || typeof byKey !== "object") continue;
+      const kept: Record<string, unknown> = Object.create(null);
+      for (const [name, value] of Object.entries(byKey)) {
+        if (this.canReadKey(name)) kept[name] = value;
+      }
+      (out as Record<string, unknown>)[key] = kept;
+    }
+    return out;
   }
 
   /** Pull, global-cursor or canonical shape. */
@@ -69,7 +156,7 @@ export class ReadPolicy {
     const out: Record<string, unknown> = { ...result };
     if (Array.isArray(result.changes)) {
       out.changes = (result.changes as Array<{ resource: string; record: Row | null }>)
-        .filter((change) => this.canRead(change.resource))
+        .filter((change) => this.canReadKey(change.resource))
         .map((change) =>
           change.record ? { ...change, record: this.redact(change.resource, change.record) } : change,
         );
@@ -84,6 +171,15 @@ export class ReadPolicy {
       }
       out[key] = next;
     }
+    for (const key of ["joins", "cursors"] as const) {
+      const byKey = result[key] as Record<string, unknown> | undefined;
+      if (!byKey || typeof byKey !== "object") continue;
+      const kept: Record<string, unknown> = Object.create(null);
+      for (const [name, value] of Object.entries(byKey)) {
+        if (this.canReadKey(name)) kept[name] = value;
+      }
+      out[key] = kept;
+    }
     const deleted = result.deleted as Record<string, string[]> | undefined;
     if (deleted && typeof deleted === "object") {
       const next: Record<string, string[]> = Object.create(null);
@@ -95,13 +191,23 @@ export class ReadPolicy {
     return out as T;
   }
 
-  /** Reconcile: drop counts of unreadable resources. */
-  redactReconcile<T extends { counts?: Record<string, number> }>(result: T): T {
-    if (!result.counts) return result;
-    const counts: Record<string, number> = Object.create(null);
-    for (const [resource, count] of Object.entries(result.counts)) {
-      if (this.canRead(resource)) counts[resource] = count;
+  /** Reconcile: drop counts of unreadable resources and their join tables. */
+  redactReconcile<T extends { counts?: Record<string, number>; joinCounts?: Record<string, number> }>(result: T): T {
+    const out: T = { ...result };
+    if (result.counts) {
+      const counts: Record<string, number> = Object.create(null);
+      for (const [resource, count] of Object.entries(result.counts)) {
+        if (this.canRead(resource)) counts[resource] = count;
+      }
+      out.counts = counts;
     }
-    return { ...result, counts };
+    if (result.joinCounts) {
+      const joinCounts: Record<string, number> = Object.create(null);
+      for (const [key, count] of Object.entries(result.joinCounts)) {
+        if (this.canReadKey(key)) joinCounts[key] = count;
+      }
+      out.joinCounts = joinCounts;
+    }
+    return out;
   }
 }

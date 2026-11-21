@@ -1,4 +1,3 @@
-import { ReadPolicy } from "../execution/read-policy-results.js";
 /**
  * POST /datafn/query endpoint
  *
@@ -8,6 +7,7 @@ import { ReadPolicy } from "../execution/read-policy-results.js";
  *   - query/execute.ts    — strategy classification + execution bridge
  */
 
+import { ReadPolicy } from "../execution/read-policy-results.js";
 import type { DatafnSchema, DatafnPlugin } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import type { SearchProvider } from "../search-provider.js";
@@ -901,7 +901,7 @@ export function createQueryHandler(
             debug: handlerOpts?.debug,
           });
           results = results.map((r, i) =>
-            readPolicy.redactQueryResult((transformedQueries[i] as Record<string, unknown>)?.resource, r),
+            readPolicy.redactQueryResult(transformedQueries[i], r),
           );
           let result = isBatch ? results : results[0];
 

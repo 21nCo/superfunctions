@@ -1,9 +1,9 @@
-import { validateSearchFiltersAuthz } from "./validation/authz.js";
 /**
  * DataFn Server Factory
  * Creates a Router with datafn endpoints
  */
 
+import { validateSearchFiltersAuthz } from "./validation/authz.js";
 import type { DatafnError, RetentionConfig, RateLimitConfig, ObservabilityConfig } from "./core-types.js";
 import type {
   DatafnPlugin,

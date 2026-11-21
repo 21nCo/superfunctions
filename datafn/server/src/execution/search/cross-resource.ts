@@ -121,22 +121,67 @@ export async function executeCrossResourceSearch(
     ...Array.from(sharedAccess.namespaces).sort((a, b) => a.localeCompare(b)),
   ];
 
-  const requestedResources = params.resources
-    ? new Set(params.resources)
-    : undefined;
-  const candidates = (await searchProvider.searchAll({
-    query: params.query,
-    resources: params.resources,
-    fields: params.fields,
-    limit,
-    limitPerResource,
-    prefix: params.prefix,
-    fuzzy: params.fuzzy,
-    fieldBoosts: params.fieldBoosts,
-    namespaceFilter,
-    ...(multiRegionRuntime?.regionId ? { regionFilter: [multiRegionRuntime.regionId] } : {}),
-    signal: params.signal,
-  })).filter((candidate) => !requestedResources || requestedResources.has(candidate.resource));
+  // Only resources the caller may read are searched, so unreadable ones do
+  // not take result slots. A resource is searched together with the others
+  // when every field it would be matched on (the requested fields, else its
+  // indexed search fields) is readable; otherwise it is searched on its own
+  // with only its readable fields, so a hit never reveals an unreadable value.
+  const indexedFields = (name: string): readonly string[] => {
+    const indices = schema.resources.find((r: DatafnSchema["resources"][number]) => r.name === name)?.indices;
+    return indices && typeof indices === "object" && !Array.isArray(indices)
+      ? ((indices as { search?: readonly string[] }).search ?? [])
+      : [];
+  };
+  const scope = (params.resources ?? schema.resources.map((r: DatafnSchema["resources"][number]) => r.name))
+    .filter((resource) => access.canSearchResource(resource));
+  const together: string[] = [];
+  const separately: Array<{ resource: string; fields: string[] }> = [];
+  for (const resource of scope) {
+    const fields = params.fields ?? indexedFields(resource);
+    if (access.allReadable(resource, fields)) {
+      together.push(resource);
+    } else {
+      const readable = access.readableFields(resource, [...fields]);
+      if (readable.length > 0) separately.push({ resource, fields: readable });
+    }
+  }
+  const allowed = new Set(scope);
+  const regionFilter = multiRegionRuntime?.regionId ? { regionFilter: [multiRegionRuntime.regionId] } : {};
+  const candidates: Array<{ resource: string; id: string; score: number }> = [];
+  if (together.length > 0) {
+    const found = await searchProvider.searchAll({
+      query: params.query,
+      resources: together,
+      fields: params.fields,
+      limit,
+      limitPerResource,
+      prefix: params.prefix,
+      fuzzy: params.fuzzy,
+      fieldBoosts: params.fieldBoosts,
+      namespaceFilter,
+      ...regionFilter,
+      signal: params.signal,
+    });
+    for (const candidate of found) {
+      if (allowed.has(candidate.resource)) candidates.push(candidate);
+    }
+  }
+  for (const { resource, fields } of separately) {
+    assertNotAborted(params.signal);
+    const ids = await searchProvider.search({
+      resource,
+      query: params.query,
+      fields,
+      limit: limitPerResource ?? limit,
+      prefix: params.prefix,
+      fuzzy: params.fuzzy,
+      namespaceFilter,
+      ...regionFilter,
+      signal: params.signal,
+    });
+    // search() returns ids in rank order without scores.
+    ids.forEach((id, index) => candidates.push({ resource, id, score: 1 / (index + 1) }));
+  }
 
   assertNotAborted(params.signal);
   if (candidates.length === 0) {

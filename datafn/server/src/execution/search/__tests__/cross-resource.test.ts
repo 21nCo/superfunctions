@@ -284,6 +284,7 @@ describe("TV-ABRT-001: executeCrossResourceSearch — abort support", () => {
         { query: "test", signal: controller.signal },
         provider, db, schema,
         "datafn",
+        undefined, null, MECHANICS_ONLY,
       ),
     ).rejects.toMatchObject({
       code: "DFQL_ABORTED",
@@ -309,6 +310,7 @@ describe("TV-ABRT-001: executeCrossResourceSearch — abort support", () => {
         { query: "task", signal: controller.signal },
         provider, db, schema,
         "datafn",
+        undefined, null, MECHANICS_ONLY,
       ),
     ).rejects.toMatchObject({
       code: "DFQL_ABORTED",

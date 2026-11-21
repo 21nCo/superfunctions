@@ -23,7 +23,8 @@ const schema: any = {
         { name: "employerId", type: "string", required: false, nullable: true },
       ],
       // ssn is writable but not readable (e.g. write-only intake).
-      permissions: { read: { fields: ["name", "employerId"] }, write: { fields: ["name", "ssn"] } },
+      permissions: { read: { fields: ["name", "employerId"] }, write: { fields: ["name", "ssn", "secrets"] } },
+      indices: { search: ["name", "ssn"] },
     },
     {
       name: "employers",
@@ -33,6 +34,17 @@ const schema: any = {
         { name: "taxId", type: "string", required: false },
       ],
       permissions: { read: { fields: ["name"] }, write: { fields: ["name"] } },
+    },
+    {
+      // "parent" is both a declared, readable field and an FK-named relation.
+      name: "folders",
+      version: 1,
+      fields: [
+        { name: "label", type: "string", required: true },
+        { name: "secret", type: "string", required: false },
+        { name: "parent", type: "string", required: false, nullable: true },
+      ],
+      permissions: { read: { fields: ["label", "parent"] }, write: { fields: ["label"] } },
     },
     {
       // No permissions at all: forbidden by default.
@@ -50,6 +62,8 @@ const schema: any = {
   ],
   relations: [
     { from: "people", to: "employers", type: "many-one", relation: "employer", inverse: "staff", fkField: "employerId" },
+    { from: "people", to: "secrets", type: "many-many", relation: "secrets", inverse: "people" },
+    { from: "folders", to: "folders", type: "many-one", relation: "parent", inverse: "children", fkField: "parent" },
   ],
 };
 
@@ -189,16 +203,21 @@ describe("DFN-09: filters and guards cannot test unreadable fields", () => {
 });
 
 describe("DFN-03: search returns only what a query would", () => {
+  const calls: { searchAll: any[]; search: any[] } = { searchAll: [], search: [] };
   const provider = {
     name: "fake",
-    async searchAll() {
+    async searchAll(params: any) {
+      calls.searchAll.push(params);
       return [
         { resource: "notes", id: "n1", score: 1 },
         { resource: "people", id: "p1", score: 0.5 },
         { resource: "secrets", id: "s1", score: 0.4 },
-      ];
+      ].filter((c) => !params.resources || params.resources.includes(c.resource));
     },
-    async search() { return []; },
+    async search(params: any) {
+      calls.search.push(params);
+      return params.resource === "people" ? ["p1"] : [];
+    },
     async updateIndices() {},
   };
 
@@ -250,6 +269,56 @@ describe("DFN-03: search returns only what a query would", () => {
     expect(ids).not.toContain("n1");
     expect(ids).not.toContain("s1");
     expect(result.results.find((r) => r.id === "p1")?.data.ssn).toBeUndefined();
+    await server.close();
+  });
+
+  it("provider search never matches unreadable fields or searches unreadable resources", async () => {
+    calls.searchAll.length = 0;
+    calls.search.length = 0;
+    const { call, seed, server } = await harness({ searchProvider: provider });
+    await seed();
+    await call("search", { query: "123-45" });
+    // people indexes ssn, which is unreadable: searched on its own with readable fields only.
+    expect(calls.searchAll.every((p) => !p.resources.includes("people") && !p.resources.includes("secrets"))).toBe(true);
+    expect(calls.search).toEqual([expect.objectContaining({ resource: "people", fields: ["name"] })]);
+    await server.close();
+  });
+});
+
+describe("DATA-38 read policy follow-ups", () => {
+  it("quantifier and dot-path filters through a declared FK-named relation check the target policy", async () => {
+    const { call, db, server } = await harness();
+    await db.create({ model: "folders", data: { __ns: NS, id: "f1", label: "root", secret: "abc" } } as any);
+    await db.create({ model: "folders", data: { __ns: NS, id: "f2", label: "child", parent: "f1" } } as any);
+    const quant = await call("query", { resource: "folders", version: 1, select: ["id"], filters: { parent: { $any: { secret: { $like: "a%" } } } } });
+    expect(quant.status).toBe(403);
+    const dot = await call("query", { resource: "folders", version: 1, select: ["id"], filters: { "parent.secret": { $like: "a%" } } });
+    expect(dot.status).toBe(403);
+    const scalar = await call("query", { resource: "folders", version: 1, select: ["id"], filters: { parent: "f1" } });
+    expect(scalar.status).toBe(200);
+    await server.close();
+  });
+
+  it("a relation query returns target rows under the target's policy", async () => {
+    const { call, seed, server } = await harness();
+    await seed();
+    const res = await call("query", { resource: "people", version: 1, id: "p1", relation: "employer" });
+    expect(res.status).toBe(200);
+    expect(res.body.result.data).toHaveLength(1);
+    expect(res.body.result.data[0].name).toBe("Acme");
+    expect(res.body.result.data[0].taxId).toBeUndefined();
+    await server.close();
+  });
+
+  it("clone drops join tables whose other endpoint has no policy", async () => {
+    const { call, seed, server } = await harness();
+    await seed();
+    const related = await call("mutation", { resource: "people", version: 1, operation: "relate", id: "p1", relations: { secrets: ["s1"] } });
+    expect(related.body.result.ok).toBe(true);
+    const clone = await call("clone", { clientId: "c1", tables: ["people"] });
+    expect(Object.keys(clone.body.result.joins ?? {})).not.toContain("join_people_secrets_secrets");
+    const pull = await call("pull", { clientId: "c1", cursor: "0", limit: 100 });
+    expect(pull.body.result.changes.filter((c: any) => c.resource === "join_people_secrets_secrets")).toEqual([]);
     await server.close();
   });
 });
