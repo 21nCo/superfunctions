@@ -16,6 +16,11 @@ import {
   canonicalizeActorPrincipal,
   resolveEffectivePrincipals,
 } from "../auth/principal-resolver.js";
+import {
+  canonicalizePrincipalFromLegacyUserId,
+  getLegacyPermissionsTable,
+  getSpv2MigrationRuntimeConfig,
+} from "../migration/spv2.js";
 
 const GLOBAL_PERMISSIONS_RESOURCE = "__datafn_permissions_global";
 const PRINCIPAL_MEMBERSHIPS_RESOURCE = "__datafn_principal_memberships";
@@ -165,7 +170,7 @@ function createJoinRowVisibility(input: {
   actorId: string | undefined;
   /** Records already known to be readable, as [resource, id]. */
   knownReadable?: Iterable<[string, string]>;
-}): (joinKey: string, record: Record<string, unknown> | null) => Promise<boolean> {
+}): JoinRowVisibility {
   // A key can map to more than one endpoint pair when relation and resource
   // names collide (join_<from>_<relation>_<to> is not unambiguous). A change
   // carries no relation, so such a row is sent only if it is readable under
@@ -201,7 +206,7 @@ function createJoinRowVisibility(input: {
     }
     return visible;
   };
-  return async (joinKey, record) => {
+  const visible = async (joinKey: string, record: Record<string, unknown> | null): Promise<boolean> => {
     if (owner) return true;
     const pairs = endpoints.get(joinKey);
     if (!pairs) {
@@ -217,6 +222,98 @@ function createJoinRowVisibility(input: {
     }
     return true;
   };
+  /**
+   * Resolves many endpoints of one resource in a batch (owned rows, legacy
+   * and SPV2 grants with principals resolved once), so a resource-wide grant
+   * does not cost a full access lookup per related record.
+   */
+  const prefetch = async (resource: string, ids: readonly string[]): Promise<void> => {
+    if (owner || !input.actorId || !isPrivateShareableResource(input.schema, resource)) return;
+    const pending = [...new Set(ids)].filter((id) => !cache.has(`${resource}\u0000${id}`));
+    if (pending.length === 0) return;
+    const readable = await batchReadableIds(input.db, resource, pending, input.actorId, input.namespace, () => {
+      principals ??= resolveActorPrincipals(input.db, input.namespace, input.actorId!);
+      return principals;
+    });
+    for (const id of pending) cache.set(`${resource}\u0000${id}`, readable === "all" || readable.has(id));
+  };
+  let principals: Promise<string[]> | undefined;
+  return { visible, prefetch };
+}
+
+type JoinRowVisibility = {
+  visible(joinKey: string, record: Record<string, unknown> | null): Promise<boolean>;
+  prefetch(resource: string, ids: readonly string[]): Promise<void>;
+};
+
+const SHARE_LEVELS = new Set(["viewer", "editor", "owner"]);
+
+/**
+ * The ids among `ids` (records of one private shareable resource) the actor
+ * can read, by the access resolver's rules: owner by createdBy, an active
+ * legacy grant (per-resource table) or an active SPV2 grant (global table)
+ * with a valid level; a grant without resourceId covers the whole resource.
+ */
+async function batchReadableIds(
+  db: Adapter,
+  resource: string,
+  ids: readonly string[],
+  actorId: string,
+  namespace: string,
+  principals: () => Promise<string[]>,
+): Promise<Set<string> | "all"> {
+  const readable = new Set<string>();
+  const actorPrincipal = canonicalizeActorPrincipal(actorId);
+  const active = (row: Record<string, unknown>) => row.revokedAt === undefined || row.revokedAt === null;
+  const validLevel = (row: Record<string, unknown>) => typeof row.level === "string" && SHARE_LEVELS.has(row.level);
+  for (let i = 0; i < ids.length; i += JOIN_BACKFILL_CHUNK) {
+    const rows = (await db.findMany({
+      model: resource,
+      where: [{ field: "id", operator: "in", value: ids.slice(i, i + JOIN_BACKFILL_CHUNK) }],
+      namespace,
+    })) as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      const createdBy = normalizeNonEmptyString(row.createdBy);
+      if (typeof row.id === "string" && createdBy &&
+        (createdBy === actorId || canonicalizeActorPrincipal(createdBy) === actorPrincipal)) {
+        readable.add(row.id);
+      }
+    }
+  }
+  const readMode = getSpv2MigrationRuntimeConfig().readMode;
+  if (readMode !== "v2") {
+    const subjects = new Set([actorId, canonicalizePrincipalFromLegacyUserId(actorId)]);
+    let legacy: Array<Record<string, unknown>> = [];
+    try {
+      legacy = (await db.findMany({ model: getLegacyPermissionsTable(resource), where: [], namespace })) as Array<Record<string, unknown>>;
+    } catch {
+      // The legacy table may not exist in SPV2-only deployments.
+    }
+    for (const row of legacy) {
+      if (!active(row) || !validLevel(row) || typeof row.userId !== "string" || !subjects.has(row.userId)) continue;
+      if (row.resourceId === null || row.resourceId === undefined) return "all";
+      if (typeof row.resourceId === "string") readable.add(row.resourceId);
+    }
+  }
+  if (readMode !== "v1") {
+    for (const principalId of await principals()) {
+      const grants = (await db.findMany({
+        model: GLOBAL_PERMISSIONS_RESOURCE,
+        where: [
+          { field: "resourceType", operator: "eq", value: resource },
+          { field: "resourceNs", operator: "eq", value: namespace },
+          { field: "principalId", operator: "eq", value: principalId },
+        ],
+        namespace,
+      })) as Array<Record<string, unknown>>;
+      for (const grant of grants) {
+        if (!active(grant) || !validLevel(grant)) continue;
+        if (grant.resourceId === null || grant.resourceId === undefined || grant.grantKind === "scope") return "all";
+        if (typeof grant.resourceId === "string") readable.add(grant.resourceId);
+      }
+    }
+  }
+  return readable;
 }
 
 /** Every join store key a resource can take part in. */
@@ -284,7 +381,13 @@ async function materializeJoinBackfill(
   if (recordIds.length === 0) return [];
   const out: VisibilityChange[] = [];
   // The granted records were already checked by the caller.
-  const visible = createJoinRowVisibility({
+  const candidates: Array<{
+    key: string;
+    record: Record<string, unknown>;
+    fromResource: string;
+    toResource: string;
+  }> = [];
+  const visibility = createJoinRowVisibility({
     db,
     schema,
     namespace,
@@ -344,17 +447,36 @@ async function materializeJoinBackfill(
         const key = getJoinStoreKey(fromResource, name, toResource);
         // Unrequested keys are skipped before any endpoint lookup.
         if (!wantKey(key)) continue;
-        if (!(await visible(key, record))) continue;
-        out.push({
-          serverSeq,
-          resource: key,
-          id: typeof record.id === "string" ? record.id : `${String(record.from)}:${String(record.to)}`,
-          op: "upsert",
-          record,
-          reason: "grant_backfill",
-        });
+        candidates.push({ key, record, fromResource, toResource });
       }
     }
+  }
+
+  // Endpoints are resolved in one batch per resource before filtering.
+  const idsByResource = new Map<string, string[]>();
+  for (const candidate of candidates) {
+    for (const [resource, id] of [
+      [candidate.fromResource, candidate.record.from],
+      [candidate.toResource, candidate.record.to],
+    ] as Array<[string, unknown]>) {
+      if (typeof id !== "string") continue;
+      const list = idsByResource.get(resource) ?? [];
+      list.push(id);
+      idsByResource.set(resource, list);
+    }
+  }
+  for (const [resource, ids] of idsByResource) await visibility.prefetch(resource, ids);
+
+  for (const { key, record } of candidates) {
+    if (!(await visibility.visible(key, record))) continue;
+    out.push({
+      serverSeq,
+      resource: key,
+      id: typeof record.id === "string" ? record.id : `${String(record.from)}:${String(record.to)}`,
+      op: "upsert",
+      record,
+      reason: "grant_backfill",
+    });
   }
   return out;
 }
@@ -1066,7 +1188,7 @@ async function executePullGlobalCursor(
     if (
       isJoinChangeKey(schema, change.resource) &&
       change.op !== "delete" &&
-      !(await joinRowVisible(change.resource, change.record))
+      !(await joinRowVisible.visible(change.resource, change.record))
     ) {
       continue;
     }
@@ -1286,7 +1408,7 @@ async function executePullCanonical(
       if ((change.op === "upsert" || change.op === "insert" || change.op === "replace") && change.record) {
         // Joins are only returned with includeJoins; skip the lookups otherwise.
         if (!request.includeJoins) continue;
-        if (!(await joinRowVisible(resource, change.record))) continue;
+        if (!(await joinRowVisible.visible(resource, change.record))) continue;
         joins[resource].upsert.push(change.record);
         sentJoinIds.add(`${resource}\u0000${change.id}`);
       } else if (change.op === "delete") {
