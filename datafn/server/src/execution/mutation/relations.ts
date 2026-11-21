@@ -15,12 +15,15 @@ import {
   relationTargetEndpoint,
   relationFkFieldForManyOne,
   resolveEndpointResource,
+  resolveCapabilities,
   resourceRequiresAncestorInactive,
   type DatafnRelationDirection,
   type DatafnRelationMatch,
 } from "@datafn/core";
 import type { Adapter, TransactionAdapter } from "@superfunctions/db";
 import type { DFQLMutation } from "./dfql.js";
+import { resolveAccessLevel } from "../../validation/authz.js";
+import { relationInheritsGrants } from "../relations/inheritance.js";
 
 // Local alias — avoids TS2709 ("Cannot use namespace as type") for the @datafn/core re-export.
 type RelationSimpleCapability = "timestamps" | "audit";
@@ -90,6 +93,54 @@ async function validateRelationTargets(
     }
   }
 
+  return { ok: true };
+}
+
+type RelationAuthzFailure = { ok: false; code: string; message: string; path: string };
+
+function shareableMode(schema: DatafnSchema, resourceName: string): { shareable: boolean; private: boolean } {
+  const resource = schema.resources.find((r) => r.name === resourceName);
+  if (!resource) return { shareable: false, private: false };
+  const resolved = resolveCapabilities(schema.capabilities as any, resource.capabilities as any) as unknown[];
+  const entry = resolved.find(
+    (c): c is { shareable: { default?: string } } =>
+      typeof c === "object" && c !== null && "shareable" in (c as Record<string, unknown>),
+  );
+  return { shareable: !!entry, private: entry?.shareable.default === "private" };
+}
+
+/**
+ * DFN-02: a relation write touches the target records too (it links them,
+ * may write their FK, and with relation inheritance copies the parent's
+ * grants to them). For every target in a shareable resource the actor must
+ * be an editor, or the owner when `requireOwner` is set. A private target the
+ * actor cannot see is reported exactly like a missing one, so the error does
+ * not reveal that the id exists.
+ */
+async function authorizeRelationTargets(
+  adapter: Adapter,
+  schema: DatafnSchema,
+  endpoint: string | readonly string[],
+  items: NormalizedRelation[],
+  namespace: string,
+  actorId: string | undefined,
+  path: string,
+  requireOwner: boolean,
+): Promise<{ ok: true } | RelationAuthzFailure> {
+  for (const item of items) {
+    const resource = resourceNameForId(schema, endpoint, item.toId);
+    if (!resource) continue; // invalid targets are reported by the operation itself
+    const mode = shareableMode(schema, resource);
+    if (!mode.shareable) continue;
+    const level = await resolveAccessLevel(adapter, schema, resource, item.toId, actorId, namespace);
+    if (!level && mode.private) {
+      return { ok: false, code: "NOT_FOUND", message: `Related record not found: ${item.toId}`, path };
+    }
+    const allowed = requireOwner ? level === "owner" : level === "owner" || level === "editor";
+    if (!allowed) {
+      return { ok: false, code: "FORBIDDEN", message: "Authorization denied", path };
+    }
+  }
   return { ok: true };
 }
 
@@ -1128,6 +1179,17 @@ export async function executeRelate(
     const items = normalizeRelationPayload(payload);
 
     if (items.length > 0) {
+      const access = await authorizeRelationTargets(
+        adapter,
+        schema,
+        relationTargetEndpoint(relation, direction),
+        items,
+        namespace,
+        actorId,
+        `relations.${relName}`,
+        direction === "forward" && relationInheritsGrants(schema, mutation.resource, relName),
+      );
+      if (!access.ok) return access;
       const validation = await validateRelationTargets(
         adapter,
         schema,
@@ -1376,6 +1438,17 @@ export async function executeModifyRelation(
     }
 
     const items = normalizeRelationPayload(payload);
+    const access = await authorizeRelationTargets(
+      adapter,
+      schema,
+      relationTargetEndpoint(relation, direction),
+      items,
+      namespace,
+      actorId,
+      `relations.${relName}`,
+      false,
+    );
+    if (!access.ok) return access;
     const fromCol = relation.joinColumns?.from || "from";
     const toCol = relation.joinColumns?.to || "to";
 
@@ -1886,6 +1959,7 @@ export async function executeUnrelate(
     schema: DatafnSchema,
     mutation: DFQLMutation,
     namespace: string,
+    actorId?: string,
   ): Promise<{ ok: true; affectedIds: string[] } | { ok: false; code: string; message: string; path: string }> {
     if (!mutation.relations) {
       return { ok: true, affectedIds: [mutation.id] };
@@ -1905,7 +1979,27 @@ export async function executeUnrelate(
       const direction = match.direction;
   
       const items = normalizeRelationPayload(payload);
-  
+
+      // DFN-02: unrelating writes the target row when the FK lives there
+      // (one-many forward, many-one inverse, htree children).
+      const writesTarget =
+        (relation.type === "one-many" && direction === "forward") ||
+        (relation.type === "many-one" && direction === "inverse") ||
+        relation.type === "htree";
+      if (writesTarget && items.length > 0) {
+        const access = await authorizeRelationTargets(
+          adapter,
+          schema,
+          relationTargetEndpoint(relation, direction),
+          items,
+          namespace,
+          actorId,
+          `relations.${relName}`,
+          false,
+        );
+        if (!access.ok) return access;
+      }
+
       if (relation.type === "many-one" && direction === "forward") {
         // Clear FK on source
         const fkField = relation.fkField || relation.foreignKey || `${relName}Id`;

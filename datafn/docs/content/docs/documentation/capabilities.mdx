@@ -147,7 +147,9 @@ await client.table("todos").query({
 | --- | --- | --- | --- |
 | `enabled` | `boolean` | **(required)** | Whether child records inherit parent access. |
 | `relations` | `string[]` | `undefined` | Restrict inheritance to specific relation names. If omitted, all relations are eligible. |
-| `requireRelateConsent` | `boolean` | `true` | When `true`, creating a relation that would inherit permissions requires the actor to have share-level access on the parent. |
+| `requireRelateConsent` | `boolean` | `true` | When `true` and the parent already has active grants, each related item must carry `consent: true` to confirm that the parent's grants will be copied to it. |
+
+Relation writes are also checked against the **target** records. To `relate` or `modifyRelation`, the actor must be an editor (or owner) of every shareable target record; to `relate` through a relation that inherits grants, the actor must own each child, since relating extends the parent's grants to it. `unrelate` requires editor access on targets whose foreign key it clears. A private target the actor cannot see is reported as `NOT_FOUND`, the same as a missing record.
 
 ### Minimal Example
 

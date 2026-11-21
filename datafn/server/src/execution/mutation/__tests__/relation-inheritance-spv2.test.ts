@@ -227,6 +227,24 @@ describe("relation inheritance SPV2", () => {
       path: "relations.items[0].consent",
     });
 
+    // DFN-02: an editor of the parent cannot link a child they cannot
+    // access, even with consent; inheritance would otherwise grant them the
+    // child. The child is reported as not found.
+    const editorConsented = await callEndpoint(server, "mutation", {
+      resource: "collections",
+      version: 1,
+      operation: "relate",
+      clientId: "c-rel2",
+      mutationId: "m-rel2-relate-editor-consented",
+      id: "col_2",
+      relations: { items: [{ $ref: "note_2", consent: true }] },
+    });
+    expect(editorConsented.status).toBe(404);
+    expect(editorConsented.body.ok).toBe(false);
+    expect(editorConsented.body.error.code).toBe("NOT_FOUND");
+
+    // The owner of both records links them.
+    actorId = "alice";
     const consented = await callEndpoint(server, "mutation", {
       resource: "collections",
       version: 1,
@@ -238,6 +256,7 @@ describe("relation inheritance SPV2", () => {
     });
     expect(consented.status).toBe(200);
     expect(consented.body.result.ok).toBe(true);
+    actorId = "bob";
 
     const visibleAfterRelate = await callEndpoint(server, "query", {
       resource: "notes",
@@ -281,7 +300,8 @@ describe("relation inheritance SPV2", () => {
       shareWith: { principalId: "user:bob", level: "editor" },
     });
 
-    actorId = "bob";
+    // The owner links the child (DFN-02: only the child's owner may extend
+    // the parent's grants to it); bob then sees it through inheritance.
     await callEndpoint(server, "mutation", {
       resource: "collections",
       version: 1,
@@ -292,6 +312,7 @@ describe("relation inheritance SPV2", () => {
       relations: { items: [{ $ref: "note_3", consent: true }] },
     });
 
+    actorId = "bob";
     const visibleAfterRelate = await callEndpoint(server, "query", {
       resource: "notes",
       version: 1,

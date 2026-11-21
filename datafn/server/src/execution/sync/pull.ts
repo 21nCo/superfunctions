@@ -6,7 +6,12 @@ import type { DatafnErrorCode, DatafnSchema } from "../../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import type { SequenceStore } from "./sequence-store.js";
 import { ChangeTrackingService, type ChangeEntry } from "./change-tracking.js";
-import { isPrivateShareableResource, resolveAccessLevel } from "../../validation/authz.js";
+import { getJoinStoreKey, resolveEndpointResource } from "@datafn/core";
+import {
+  isNamespaceOwnerActor,
+  isPrivateShareableResource,
+  resolveAccessLevel,
+} from "../../validation/authz.js";
 import {
   canonicalizeActorPrincipal,
   resolveEffectivePrincipals,
@@ -138,6 +143,63 @@ function isGlobalCursorPull(request: PullRequest): request is PullRequestGlobalC
 
 function isFeedResource(resource: string): boolean {
   return ACTOR_FEED_RESOURCES.includes(resource as (typeof ACTOR_FEED_RESOURCES)[number]);
+}
+
+/**
+ * DFN-17: decides whether a join-row upsert may be sent to the actor. A row
+ * is hidden when either endpoint is a private shareable record the actor
+ * cannot access, so pull never reveals the ids of records the actor cannot
+ * read (clone applies the same rule). Join deletes and record tombstones are
+ * still sent: their records no longer exist or are being unlinked, and
+ * clients need them to clear local state.
+ */
+function createJoinRowVisibility(input: {
+  db: Adapter;
+  schema: DatafnSchema;
+  namespace: string;
+  actorId: string | undefined;
+}): (joinKey: string, record: Record<string, unknown> | null) => Promise<boolean> {
+  const endpoints = new Map<string, { from: string; to: string }>();
+  for (const relation of input.schema.relations ?? []) {
+    if (relation.type !== "many-many") continue;
+    const froms = Array.isArray(relation.from) ? relation.from : [relation.from];
+    const tos = Array.isArray(relation.to) ? relation.to : [relation.to];
+    // Same naming as the mutation path's relationNameFor().
+    const name = relation.relation ?? relation.inverse ?? tos[0];
+    for (const from of froms) {
+      for (const to of tos) {
+        endpoints.set(getJoinStoreKey(from, name, to), { from, to });
+      }
+    }
+  }
+  const owner = isNamespaceOwnerActor(input.actorId, input.namespace);
+  const cache = new Map<string, boolean>();
+  const endpointVisible = async (resource: string | undefined, id: unknown): Promise<boolean> => {
+    if (owner) return true;
+    if (!resource || !isPrivateShareableResource(input.schema, resource)) return true;
+    if (typeof id !== "string" || !input.actorId) return false;
+    const key = `${resource}\u0000${id}`;
+    let visible = cache.get(key);
+    if (visible === undefined) {
+      visible = !!(await resolveAccessLevel(input.db, input.schema, resource, id, input.actorId, input.namespace));
+      cache.set(key, visible);
+    }
+    return visible;
+  };
+  return async (joinKey, record) => {
+    if (owner) return true;
+    const pair = endpoints.get(joinKey);
+    if (!pair) {
+      // Unknown join key: only the namespace owner may see it.
+      return false;
+    }
+    const fromId = record?.from;
+    const toId = record?.to;
+    return (
+      (await endpointVisible(resolveEndpointResource(pair.from, fromId, input.schema as any) ?? pair.from, fromId)) &&
+      (await endpointVisible(resolveEndpointResource(pair.to, toId, input.schema as any) ?? pair.to, toId))
+    );
+  };
 }
 
 function isDataResourceKey(resource: string): boolean {
@@ -803,9 +865,18 @@ async function executePullGlobalCursor(
   }> = [];
 
   const feedChanges: ChangeEntry[] = [];
+  const joinRowVisible = createJoinRowVisibility({ db, schema, namespace, actorId });
   for (const change of rawChanges) {
     if (isFeedResource(change.resource)) {
       feedChanges.push(change);
+      continue;
+    }
+
+    if (
+      change.resource.startsWith("join_") &&
+      change.op !== "delete" &&
+      !(await joinRowVisible(change.resource, change.record))
+    ) {
       continue;
     }
 
@@ -1000,12 +1071,14 @@ async function executePullCanonical(
     hasMore: baseHasMore,
   } = mergeCanonicalChangeStreamsBounded(allResourceChanges, limit);
 
+  const joinRowVisible = createJoinRowVisibility({ db, schema, namespace, actorId });
   for (const { resource, change } of limitedChanges) {
     if (resource.startsWith("join_")) {
       if (!joins[resource]) {
         joins[resource] = { upsert: [], delete: [] };
       }
       if ((change.op === "upsert" || change.op === "insert" || change.op === "replace") && change.record) {
+        if (!(await joinRowVisible(resource, change.record))) continue;
         joins[resource].upsert.push(change.record);
       } else if (change.op === "delete") {
         const from = normalizeNonEmptyString((change.record as Record<string, unknown> | null)?.from)

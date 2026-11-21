@@ -922,7 +922,7 @@ async function executeMutationCore(
             namespace,
             mutation,
           });
-          opResult = await executeUnrelate(db, schema, mutation, namespace);
+          opResult = await executeUnrelate(db, schema, mutation, namespace, actorId);
           if (opResult.ok) {
             const inheritanceUnrelateResult = await applyRelationInheritanceForUnrelate({
               db,

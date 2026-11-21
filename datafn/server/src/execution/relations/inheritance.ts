@@ -137,6 +137,19 @@ function getInheritanceConfig(schema: DatafnSchema, resourceName: string): {
   };
 }
 
+/**
+ * True when relating a record through `relationName` on `parentResource`
+ * copies the parent's grants to the related child (relation inheritance).
+ */
+export function relationInheritsGrants(
+  schema: DatafnSchema,
+  parentResource: string,
+  relationName: string,
+): boolean {
+  const config = getInheritanceConfig(schema, parentResource);
+  return !!config && config.relations.some((relation) => relation.relationName === relationName);
+}
+
 function buildSourceRef(parentResource: string, parentId: string, relationName: string): string {
   return `${parentResource}:${parentId}:${relationName}`;
 }

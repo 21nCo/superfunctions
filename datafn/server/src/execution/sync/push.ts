@@ -994,7 +994,7 @@ export async function executePush(
         return { ok: true, changes };
       }
       case "unrelate": {
-        const result = await executeUnrelate(targetDb, schema, mut, namespace);
+        const result = await executeUnrelate(targetDb, schema, mut, namespace, actorId);
         if (!result.ok) {
           return { ok: false, code: result.code, message: result.message, path: result.path };
         }
