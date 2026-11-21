@@ -22,7 +22,6 @@ import {
   relationFkFieldForManyOne,
   relationTargetEndpoint,
   resolveCapabilities,
-  resolveEndpointResource,
 } from "@datafn/core";
 import type { CapabilityEntry, ShareableCapability } from "@datafn/core";
 import { canonicalizeActorPrincipal, resolveEffectivePrincipals } from "../execution/auth/principal-resolver.js";
@@ -1256,9 +1255,11 @@ export function createReadPolicyRedactor(
         }
         const fieldTargets = info.fieldRelations.get(key);
         if (!fieldTargets) continue;
-        // An object under a declared field that is also a relation may be an
-        // expansion or stored JSON; it is projected through the target's
-        // policy either way (at worst removing same-named keys of the JSON).
+        // At the top level of a query result the select says whether the key
+        // was expanded: no token for it means the stored value. Elsewhere an
+        // object under a declared field that is also a relation is projected
+        // through the target's policy (at worst removing same-named JSON keys).
+        if (depth === 0 && projections && projection === undefined) continue;
         targets = fieldTargets;
       } else {
         targets = info.relationKeys.get(key);
@@ -1276,14 +1277,12 @@ export function createReadPolicyRedactor(
       const redactTarget = (item: unknown): unknown => {
         if (!item || typeof item !== "object" || Array.isArray(item)) return item;
         const row = item as Record<string, unknown>;
-        const target =
-          targets.length > 1 ? resolveEndpointResource(targets, row.id, schema as any) : targets[0];
-        if (target) {
-          if (!isResourceReadable(target)) return undefined;
-          return redact(target, row, depth + 1);
+        if (targets.length === 1) {
+          if (!isResourceReadable(targets[0])) return undefined;
+          return redact(targets[0], row, depth + 1);
         }
-        // A polymorphic row whose resource cannot be told from its id: it
-        // must be readable under every candidate, and is projected through
+        // A polymorphic value: ids do not reliably identify the resource, so
+        // it must be readable under every candidate and is projected through
         // each candidate's policy.
         if (!targets.every((candidate) => isResourceReadable(candidate))) return undefined;
         let projected = row;

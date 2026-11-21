@@ -12,7 +12,6 @@ import {
   findRelationMatch,
   getJoinStoreKey,
   relationTargetEndpoint,
-  resolveEndpointResource,
 } from "@datafn/core";
 import type { DatafnSchema } from "../core-types.js";
 import {
@@ -99,7 +98,10 @@ export class ReadPolicy {
     const data = (result as { data?: unknown }).data;
     if (!Array.isArray(data)) return result;
 
-    let rowResource: (row: Row) => string | undefined = () => q.resource as string;
+    // Candidate resources of each row: one for an ordinary query; for a
+    // relation query, every target endpoint (ids do not reliably identify the
+    // resource, so a polymorphic row must pass every candidate's policy).
+    let rowCandidates: string[] = [q.resource as string];
     const relationQuery = typeof q.relation === "string" && typeof q.id === "string";
     if (relationQuery) {
       const match = findRelationMatch(this.schema as any, q.resource, q.relation as string);
@@ -116,15 +118,14 @@ export class ReadPolicy {
           ? result
           : ({ ...(result as object), data: [] } as T);
       }
-      rowResource = (row) =>
-        (targets.length > 1 ? resolveEndpointResource(targets, row.id, this.schema as any) : undefined) ?? targets[0];
+      rowCandidates = targets;
     }
     // What each top-level relation key holds, from the select: the last
     // token for a key wins, as in materialization.
     const projections = new Map<string, "join" | "expand">();
     // Relation-query rows are target records; a "rel.#" token there applies to
-    // the target's relations, so no key is ever treated as join rows.
-    if (Array.isArray(q.select) && !relationQuery) {
+    // the target's relations, so it is never treated as join rows.
+    if (Array.isArray(q.select)) {
       for (const token of q.select) {
         if (typeof token !== "string") continue;
         const dot = token.indexOf(".");
@@ -133,6 +134,7 @@ export class ReadPolicy {
         // "#" yields join rows only for many-many relations; for others the
         // executor ignores it and an earlier token's value stays.
         if (token.slice(dot + 1) === "#") {
+          if (relationQuery) continue;
           const match = findRelationMatch(this.schema as any, q.resource, base);
           if (match?.relation.type === "many-many") projections.set(base, "join");
         } else {
@@ -142,12 +144,15 @@ export class ReadPolicy {
     }
     const rows: Row[] = [];
     for (const row of data as Row[]) {
-      const resource = rowResource(row);
-      if (!resource || !this.canRead(resource)) continue;
+      if (!rowCandidates.every((resource) => this.canRead(resource))) continue;
+      let projected = row;
+      for (const resource of rowCandidates) {
+        if (this.resourceNames.has(resource)) {
+          projected = this.redactor.redactRecord(resource, projected, projections);
+        }
+      }
       rows.push(
-        this.resourceNames.has(resource)
-          ? this.redactor.redactRecord(resource, row, projections)
-          : row,
+        projected,
       );
     }
     return { ...(result as object), data: rows } as T;

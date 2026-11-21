@@ -436,4 +436,13 @@ describe("DATA-38 read policy follow-ups", () => {
     }
     await server.close();
   });
+
+  it("a stored JSON field named like a relation is kept whole when the select does not expand it", async () => {
+    const { call, db, server } = await harness();
+    await db.create({ model: "members", data: { __ns: NS, id: "m2", label: "Bo", team: { title: "cached", secret: "note" } } } as any);
+    const res = await call("query", { resource: "members", version: 1, filters: { id: "m2" } });
+    expect(res.status).toBe(200);
+    expect(res.body.result.data[0].team).toEqual({ title: "cached", secret: "note" });
+    await server.close();
+  });
 });
