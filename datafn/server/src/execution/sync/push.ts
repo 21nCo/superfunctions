@@ -1168,7 +1168,19 @@ export async function executePush(
 
     // DFN-02: a foreign key set by insert/merge/replace links records like a
     // relate does, so it gets the same access check on the linked record.
-    const fkAccess = await authorizeRelationFkWrites(db, schema, mut, namespace, actorId);
+    let fkAccess: Awaited<ReturnType<typeof authorizeRelationFkWrites>>;
+    try {
+      fkAccess = await authorizeRelationFkWrites(db, schema, mut, namespace, actorId);
+    } catch (error) {
+      // A lookup failure fails this mutation only; the batch continues.
+      logger?.error("Push FK authorization failed", {
+        error: String(error),
+        operation: mut.operation,
+        resource: mut.resource,
+      });
+      await recordMutationFailure(mut, "INTERNAL", "Internal error", "$");
+      continue;
+    }
     if (!fkAccess.ok) {
       await recordMutationFailure(mut, fkAccess.code, fkAccess.message, fkAccess.path);
       continue;
