@@ -296,9 +296,11 @@ async function batchReadableIds(
       // Same normalization as resolveAccessLevelFromLegacyV1.
       const userId = normalizeNonEmptyString(row.userId);
       if (!active(row) || !validLevel(row) || !userId || !subjects.has(userId)) continue;
-      if (row.resourceId === null || row.resourceId === undefined) return existing;
-      const resourceId = normalizeNonEmptyString(row.resourceId);
-      if (resourceId) readable.add(resourceId);
+      // As resolveAccessLevelFromLegacyV1: a missing or blank id is resource-wide.
+      const resourceId =
+        row.resourceId === null || row.resourceId === undefined ? null : normalizeNonEmptyString(row.resourceId);
+      if (resourceId === null) return existing;
+      readable.add(resourceId);
     }
   }
   if (readMode !== "v1") {
@@ -314,10 +316,16 @@ async function batchReadableIds(
       })) as Array<Record<string, unknown>>;
       for (const grant of grants) {
         if (!active(grant) || !validLevel(grant)) continue;
-        // As the resolver: a row without resourceId covers the resource;
-        // any other row only its own record.
-        if (grant.resourceId === null || grant.resourceId === undefined) return existing;
-        if (typeof grant.resourceId === "string") readable.add(grant.resourceId);
+        // As resolveAccessLevelFromV2 + resolveEffectiveLevel: a scope row
+        // (grantKind "scope" or resourceId null) counts only without a record
+        // id; any other row only for the record id it names.
+        const resourceId = typeof grant.resourceId === "string" ? grant.resourceId : null;
+        const scope = grant.grantKind === "scope" || grant.resourceId === null;
+        if (scope) {
+          if (resourceId === null) return existing;
+          continue;
+        }
+        if (resourceId !== null) readable.add(resourceId);
       }
     }
   }
