@@ -236,16 +236,13 @@ async function materializeJoinBackfill(
     if (tos.includes(resourceType)) sides.push({ column: toCol, isFrom: false });
     for (const side of sides) {
       const tableName = getRelationJoinTableName(relation, side.isFrom ? resourceType : froms[0]);
-      let rows: Array<Record<string, unknown>>;
-      try {
-        rows = (await db.findMany({
-          model: tableName,
-          where: [{ field: side.column, operator: "eq", value: recordId }],
-          namespace,
-        })) as Array<Record<string, unknown>>;
-      } catch {
-        continue;
-      }
+      // A failed read fails the pull, so the client retries from its cursor
+      // instead of moving past the grant without these rows.
+      const rows = (await db.findMany({
+        model: tableName,
+        where: [{ field: side.column, operator: "eq", value: recordId }],
+        namespace,
+      })) as Array<Record<string, unknown>>;
       for (const row of rows) {
         const record: Record<string, unknown> = { ...row };
         if (fromCol !== "from") {
@@ -256,8 +253,15 @@ async function materializeJoinBackfill(
           record.to = record[toCol];
           delete record[toCol];
         }
-        const fromResource = resolveEndpointResource(relation.from, record.from, schema as any);
-        const toResource = resolveEndpointResource(relation.to, record.to, schema as any);
+        // Polymorphic joins may store their endpoint types; prefer those.
+        const storedFrom = typeof record.fromResource === "string" && froms.includes(record.fromResource)
+          ? record.fromResource
+          : undefined;
+        const storedTo = typeof record.toResource === "string" && tos.includes(record.toResource)
+          ? record.toResource
+          : undefined;
+        const fromResource = storedFrom ?? resolveEndpointResource(relation.from, record.from, schema as any);
+        const toResource = storedTo ?? resolveEndpointResource(relation.to, record.to, schema as any);
         if (!fromResource || !toResource) continue;
         const key = getJoinStoreKey(fromResource, name, toResource);
         if (!(await visible(key, record))) continue;
@@ -275,7 +279,8 @@ async function materializeJoinBackfill(
   return out;
 }
 
-function isDataResourceKey(resource: string): boolean {
+function isDataResourceKey(resource: string, schema?: DatafnSchema): boolean {
+  if (schema?.resources.some((r) => r.name === resource)) return true;
   return !resource.startsWith("join_") && !resource.startsWith("__datafn_");
 }
 
@@ -410,12 +415,21 @@ async function materializeGrantBackfill(
   requestedResources: Set<string> | null,
   serverSeq: number,
 ): Promise<VisibilityChange[]> {
-  if (requestedResources && !requestedResources.has(grant.resourceType)) {
+  // Records and join rows are scoped independently to what was requested.
+  const wantRecord = !requestedResources || requestedResources.has(grant.resourceType);
+  const wantJoins =
+    !requestedResources || [...requestedResources].some((key) => isJoinChangeKey(schema, key));
+  if (!wantRecord && !wantJoins) {
     return [];
   }
 
   const out: VisibilityChange[] = [];
   const grantNamespace = grant.resourceNs;
+  const joinBackfill = async (recordId: string) => {
+    if (!wantJoins) return;
+    const joins = await materializeJoinBackfill(db, schema, actorId, grantNamespace, grant.resourceType, recordId, serverSeq);
+    out.push(...joins.filter((join) => !requestedResources || requestedResources.has(join.resource)));
+  };
 
   if (grant.resourceId) {
     const record = await db.findOne({
@@ -424,15 +438,17 @@ async function materializeGrantBackfill(
       namespace: grantNamespace,
     });
     if (record && await hasActorRecordAccess(db, schema, grant.resourceType, grant.resourceId, actorId, grantNamespace)) {
-      out.push({
-        serverSeq,
-        resource: grant.resourceType,
-        id: grant.resourceId,
-        op: "upsert",
-        record: record as Record<string, unknown>,
-        reason: "grant_backfill",
-      });
-      out.push(...await materializeJoinBackfill(db, schema, actorId, grantNamespace, grant.resourceType, grant.resourceId, serverSeq));
+      if (wantRecord) {
+        out.push({
+          serverSeq,
+          resource: grant.resourceType,
+          id: grant.resourceId,
+          op: "upsert",
+          record: record as Record<string, unknown>,
+          reason: "grant_backfill",
+        });
+      }
+      await joinBackfill(grant.resourceId);
     }
     return out;
   }
@@ -452,15 +468,17 @@ async function materializeGrantBackfill(
     if (!await hasActorRecordAccess(db, schema, grant.resourceType, recordId, actorId, grantNamespace)) {
       continue;
     }
-    out.push({
-      serverSeq,
-      resource: grant.resourceType,
-      id: recordId,
-      op: "upsert",
-      record: row as Record<string, unknown>,
-      reason: "grant_backfill",
-    });
-    out.push(...await materializeJoinBackfill(db, schema, actorId, grantNamespace, grant.resourceType, recordId, serverSeq));
+    if (wantRecord) {
+      out.push({
+        serverSeq,
+        resource: grant.resourceType,
+        id: recordId,
+        op: "upsert",
+        record: row as Record<string, unknown>,
+        reason: "grant_backfill",
+      });
+    }
+    await joinBackfill(recordId);
   }
 
   return out;
@@ -956,7 +974,7 @@ async function executePullGlobalCursor(
     }
 
     if (
-      isDataResourceKey(change.resource) &&
+      isDataResourceKey(change.resource, schema) &&
       isPrivateShareableResource(schema, change.resource)
     ) {
       if (!actorId) {
@@ -1128,7 +1146,7 @@ async function executePullCanonical(
   const cursors: Record<string, string> = Object.create(null);
 
   for (const resource of requestedResourceKeys) {
-    if (!resource.startsWith("join_") && !resource.startsWith("__datafn_")) {
+    if (!isJoinChangeKey(schema, resource) && !resource.startsWith("__datafn_")) {
       records[resource] = [];
       deleted[resource] = [];
     }
@@ -1161,7 +1179,7 @@ async function executePullCanonical(
 
   const joinRowVisible = createJoinRowVisibility({ db, schema, namespace, actorId });
   for (const { resource, change } of limitedChanges) {
-    if (resource.startsWith("join_")) {
+    if (isJoinChangeKey(schema, resource)) {
       if (!joins[resource]) {
         joins[resource] = { upsert: [], delete: [] };
       }
@@ -1178,7 +1196,7 @@ async function executePullCanonical(
       continue;
     }
 
-    if (!isDataResourceKey(resource)) {
+    if (!isDataResourceKey(resource, schema)) {
       continue;
     }
 
@@ -1234,8 +1252,11 @@ async function executePullCanonical(
   let actorFeed: ActorFeedEntry[] | undefined;
   let feedHasMore = false;
   if (actorId) {
+    // Record keys and join keys: grant backfill returns each only when requested.
     const requestedResources = new Set(
-      requestedResourceKeys.filter((resource) => isDataResourceKey(resource)),
+      requestedResourceKeys.filter(
+        (resource) => isDataResourceKey(resource, schema) || isJoinChangeKey(schema, resource),
+      ),
     );
     const actorFeedCursor = request.cursors[ACTOR_FEED_CURSOR_KEY]
       ?? Object.values(request.cursors).sort((a, b) => Number(a) - Number(b))[0]
@@ -1268,8 +1289,13 @@ async function executePullCanonical(
             joins[synthetic.resource] = { upsert: [], delete: [] };
           }
           const rows = joins[synthetic.resource].upsert;
-          const duplicate = rows.some(
-            (row) => row.from === synthetic.record!.from && row.to === synthetic.record!.to,
+          const candidate = synthetic.record;
+          // Same identity as the mutation path: the join row id when present
+          // (it includes identity metadata), otherwise the endpoint pair.
+          const duplicate = rows.some((row) =>
+            row.id !== undefined || candidate.id !== undefined
+              ? row.id === candidate.id
+              : row.from === candidate.from && row.to === candidate.to,
           );
           if (!duplicate) rows.push(synthetic.record);
         }

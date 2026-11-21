@@ -22,7 +22,7 @@ import {
 } from "@datafn/core";
 import type { Adapter, TransactionAdapter } from "@superfunctions/db";
 import type { DFQLMutation } from "./dfql.js";
-import { resolveAccessLevel } from "../../validation/authz.js";
+import { isNamespaceOwnerActor, resolveAccessLevel } from "../../validation/authz.js";
 import { relationInheritsGrants } from "../relations/inheritance.js";
 
 // Local alias — avoids TS2709 ("Cannot use namespace as type") for the @datafn/core re-export.
@@ -109,32 +109,73 @@ function shareableMode(schema: DatafnSchema, resourceName: string): { shareable:
   return { shareable: !!entry, private: entry?.shareable.default === "private" };
 }
 
-/** The access level an actor has on a record of a shareable resource. */
-async function recordAccess(
+type TargetDecision = { ok: true; level: string | null; exists: boolean } | RelationAuthzFailure;
+
+/**
+ * Decide whether `actorId` may link (or unlink) the target record `id`.
+ *
+ * Private shareable targets: the namespace owner may always; anyone else
+ * needs an access level, and without one gets NOT_FOUND whether or not the
+ * record exists, so the answer never reveals that a private id exists.
+ * Other shareable targets: a missing record is reported as `exists: false`
+ * (the caller decides), an existing one needs editor (owner when
+ * `requireOwner`). Non-shareable targets are not checked here.
+ */
+async function decideTarget(
   adapter: Adapter,
   schema: DatafnSchema,
   resource: string,
   id: string,
   actorId: string | undefined,
   namespace: string,
-): Promise<{ exists: boolean; level: string | null }> {
+  requireOwner: boolean,
+  path: string,
+): Promise<TargetDecision> {
+  const mode = shareableMode(schema, resource);
+  if (!mode.shareable) return { ok: true, level: null, exists: true };
+  if (isNamespaceOwnerActor(actorId, namespace)) return { ok: true, level: "owner", exists: true };
   const level = await resolveAccessLevel(adapter, schema, resource, id, actorId, namespace);
-  if (level) return { exists: true, level };
+  if (!level) {
+    if (mode.private) {
+      return { ok: false, code: "NOT_FOUND", message: `Related record not found: ${id}`, path };
+    }
+    const row = await adapter.findOne({
+      model: resource,
+      where: [{ field: "id", operator: "eq", value: id }],
+      namespace,
+    });
+    if (!row) return { ok: true, level: null, exists: false };
+    return { ok: false, code: "FORBIDDEN", message: "Authorization denied", path };
+  }
+  const allowed = requireOwner ? level === "owner" : level === "owner" || level === "editor";
+  if (!allowed) {
+    return { ok: false, code: "FORBIDDEN", message: "Authorization denied", path };
+  }
+  return { ok: true, level, exists: true };
+}
+
+/** Owner check on the record being written (the child of an inheriting link). */
+async function requireSourceOwner(
+  adapter: Adapter,
+  schema: DatafnSchema,
+  resource: string,
+  id: string,
+  actorId: string | undefined,
+  namespace: string,
+  path: string,
+): Promise<{ ok: true } | RelationAuthzFailure> {
+  if (!shareableMode(schema, resource).shareable) return { ok: true };
+  if (isNamespaceOwnerActor(actorId, namespace)) return { ok: true };
   const row = await adapter.findOne({
     model: resource,
     where: [{ field: "id", operator: "eq", value: id }],
     namespace,
   });
-  return { exists: !!row, level: null };
-}
-
-function inheritsFromParentSide(schema: DatafnSchema, relation: DatafnRelationSchema): boolean {
-  return (
-    typeof relation.relation === "string" &&
-    endpointList(relation.from).some((parent) =>
-      relationInheritsGrants(schema, parent, relation.relation as string),
-    )
-  );
+  if (!row) return { ok: true }; // insert: the actor becomes the owner
+  const level = await resolveAccessLevel(adapter, schema, resource, id, actorId, namespace);
+  return level === "owner"
+    ? { ok: true }
+    : { ok: false, code: "FORBIDDEN", message: "Authorization denied", path };
 }
 
 /**
@@ -144,13 +185,13 @@ function inheritsFromParentSide(schema: DatafnSchema, relation: DatafnRelationSc
  *   target; owner when relating from a parent through a relation that
  *   inherits grants (the parent's grants are copied to the child).
  * - relate from the child's side of an inheriting relation needs owner on
- *   the child (the source record), for the same reason.
+ *   the child (the source record), for the same reason; inheritance is read
+ *   from each concrete parent resource.
  * - unrelate needs editor on targets whose row it writes (one-many forward,
- *   many-one inverse, htree children); targets that no longer exist are
- *   skipped, since there is nothing to unlink.
- * A private target the actor cannot see is NOT_FOUND, the same answer as a
- * missing target gets from relate; a visible target with too little access is
- * FORBIDDEN.
+ *   many-one inverse, htree children).
+ * Private targets are decided by access alone (see decideTarget). A missing
+ * non-private target is NOT_FOUND for relate and left to the operation
+ * otherwise.
  */
 async function authorizeRelationMutation(
   adapter: Adapter,
@@ -167,13 +208,15 @@ async function authorizeRelationMutation(
     const { relation, direction } = match;
     const path = `relations.${relName}`;
     const items = normalizeRelationPayload(payload);
+    const endpoint = relationTargetEndpoint(relation, direction);
 
-    if (op === "relate" && direction === "inverse" && inheritsFromParentSide(schema, relation)) {
-      const source = shareableMode(schema, mutation.resource);
-      if (source.shareable) {
-        const access = await recordAccess(adapter, schema, mutation.resource, mutation.id, actorId, namespace);
-        if (access.exists && access.level !== "owner") {
-          return { ok: false, code: "FORBIDDEN", message: "Authorization denied", path };
+    if (op === "relate" && direction === "inverse" && typeof relation.relation === "string") {
+      for (const item of items) {
+        const parent = resourceNameForId(schema, endpoint, item.toId);
+        if (parent && relationInheritsGrants(schema, parent, relation.relation)) {
+          const owner = await requireSourceOwner(adapter, schema, mutation.resource, mutation.id, actorId, namespace, path);
+          if (!owner.ok) return owner;
+          break;
         }
       }
     }
@@ -188,27 +231,13 @@ async function authorizeRelationMutation(
 
     const requireOwner =
       op === "relate" && direction === "forward" && relationInheritsGrants(schema, mutation.resource, relName);
-    const endpoint = relationTargetEndpoint(relation, direction);
     for (const item of items) {
       const resource = resourceNameForId(schema, endpoint, item.toId);
       if (!resource) continue; // invalid targets are reported by the operation itself
-      const mode = shareableMode(schema, resource);
-      if (!mode.shareable) continue;
-      const access = await recordAccess(adapter, schema, resource, item.toId, actorId, namespace);
-      if (!access.exists) {
-        if (op === "relate") {
-          return { ok: false, code: "NOT_FOUND", message: `Related record not found: ${item.toId}`, path };
-        }
-        continue;
-      }
-      if (!access.level && mode.private) {
+      const decision = await decideTarget(adapter, schema, resource, item.toId, actorId, namespace, requireOwner, path);
+      if (!decision.ok) return decision;
+      if (!decision.exists && op === "relate") {
         return { ok: false, code: "NOT_FOUND", message: `Related record not found: ${item.toId}`, path };
-      }
-      const allowed = requireOwner
-        ? access.level === "owner"
-        : access.level === "owner" || access.level === "editor";
-      if (!allowed) {
-        return { ok: false, code: "FORBIDDEN", message: "Authorization denied", path };
       }
     }
   }
@@ -218,9 +247,9 @@ async function authorizeRelationMutation(
 /**
  * DFN-02: insert, merge and replace can link records by writing a relation's
  * foreign key field directly. Each FK value the write sets or changes gets
- * the same check as a relate: editor (owner for a child of an inheriting
- * relation) on the record it points to, and, when this record is the child
- * of an inheriting relation, owner on this record for merge/replace.
+ * the same check as a relate: editor on the record it points to (owner when
+ * that record is the child of an inheriting relation), and owner on this
+ * record when it becomes the child of an inheriting parent.
  */
 export async function authorizeRelationFkWrites(
   adapter: Adapter,
@@ -237,25 +266,36 @@ export async function authorizeRelationFkWrites(
   const resource = mutation.resource;
   const id = typeof mutation.id === "string" ? mutation.id : undefined;
 
-  type Link = { fk: string; endpoint: string | readonly string[]; targetIsChild: boolean; sourceIsChild: boolean };
+  type Link = {
+    fk: string;
+    endpoint: string | readonly string[];
+    /** The record this FK points to is the child of an inheriting relation. */
+    targetIsChild: (target: string) => boolean;
+    /** This record becomes the child of an inheriting relation. */
+    sourceIsChild: (target: string) => boolean;
+  };
+  const never = () => false;
   const links: Link[] = [];
   for (const relation of schema.relations ?? []) {
     if (relation.type === "many-one" && endpointIncludes(relation.from, resource)) {
+      const name = relation.relation;
       links.push({
         fk: relationFkFieldForManyOne(relation),
         endpoint: relation.to,
-        targetIsChild: typeof relation.relation === "string" && relationInheritsGrants(schema, resource, relation.relation),
-        sourceIsChild: false,
+        targetIsChild: () => typeof name === "string" && relationInheritsGrants(schema, resource, name),
+        sourceIsChild: never,
       });
     } else if (relation.type === "one-many" && endpointIncludes(relation.to, resource)) {
+      const name = relation.relation;
       links.push({
         fk: fkFieldForOneMany(relation),
         endpoint: relation.from,
-        targetIsChild: false,
-        sourceIsChild: inheritsFromParentSide(schema, relation),
+        targetIsChild: never,
+        sourceIsChild: (parent) => typeof name === "string" && relationInheritsGrants(schema, parent, name),
       });
-    } else if (relation.type === "htree" && endpointIncludes(relation.from, resource)) {
-      links.push({ fk: htreeFkField(relation), endpoint: relation.to, targetIsChild: false, sourceIsChild: false });
+    } else if (relation.type === "htree" && endpointIncludes(relation.to, resource)) {
+      // htree: the child (relation.to) stores the FK to its parent (relation.from).
+      links.push({ fk: htreeFkField(relation), endpoint: relation.from, targetIsChild: never, sourceIsChild: never });
     }
   }
   const present = links.filter((link) => typeof values[link.fk] === "string" && values[link.fk] !== "");
@@ -274,27 +314,15 @@ export async function authorizeRelationFkWrites(
     const value = values[link.fk] as string;
     if (existing && existing[link.fk] === value) continue; // unchanged link
     const path = `record.${link.fk}`;
-    if (link.sourceIsChild && existing && id && shareableMode(schema, resource).shareable) {
-      const access = await recordAccess(adapter, schema, resource, id, actorId, namespace);
-      if (access.level !== "owner") {
-        return { ok: false, code: "FORBIDDEN", message: "Authorization denied", path };
-      }
-    }
     const target = resourceNameForId(schema, link.endpoint, value);
     if (!target) continue;
-    const mode = shareableMode(schema, target);
-    if (!mode.shareable) continue;
-    const access = await recordAccess(adapter, schema, target, value, actorId, namespace);
-    if (!access.exists) continue; // dangling FKs are handled by relation integrity, as before
-    if (!access.level && mode.private) {
-      return { ok: false, code: "NOT_FOUND", message: `Related record not found: ${value}`, path };
+    if (id && link.sourceIsChild(target)) {
+      const owner = await requireSourceOwner(adapter, schema, resource, id, actorId, namespace, path);
+      if (!owner.ok) return owner;
     }
-    const allowed = link.targetIsChild
-      ? access.level === "owner"
-      : access.level === "owner" || access.level === "editor";
-    if (!allowed) {
-      return { ok: false, code: "FORBIDDEN", message: "Authorization denied", path };
-    }
+    const decision = await decideTarget(adapter, schema, target, value, actorId, namespace, link.targetIsChild(target), path);
+    if (!decision.ok) return decision;
+    // A missing non-private target is left to relation integrity, as before.
   }
   return { ok: true };
 }

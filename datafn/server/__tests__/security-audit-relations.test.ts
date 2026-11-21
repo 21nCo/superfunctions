@@ -289,11 +289,29 @@ describe("DFN-02 follow-ups", () => {
     await server.close();
   });
 
-  it("unrelate of a target that no longer exists is not rejected by the access check", async () => {
+  it("a missing and a hidden private target get the same answer (no existence oracle)", async () => {
     const { mutate, server } = await harness();
+    await mutate("mallory", { resource: "collections", operation: "insert", id: "col-m", record: { title: "m" } });
+    await mutate("alice", { resource: "notes", operation: "insert", id: "note-a", record: { title: "a" } });
+    const codesOf = (res: any) => [res.status, res.body.error?.code ?? res.body.result?.errors?.[0]?.code];
+    const unrelHidden = await mutate("mallory", { resource: "collections", operation: "unrelate", id: "col-m", relations: { items: ["note-a"] } });
+    const unrelMissing = await mutate("mallory", { resource: "collections", operation: "unrelate", id: "col-m", relations: { items: ["note-gone"] } });
+    expect(codesOf(unrelHidden)).toEqual(codesOf(unrelMissing));
+    expect(codesOf(unrelHidden)[1]).toBe("NOT_FOUND");
+
     await mutate("alice", { resource: "collections", operation: "insert", id: "col-a", record: { title: "a" } });
-    const res = await mutate("alice", { resource: "collections", operation: "unrelate", id: "col-a", relations: { items: ["note-gone"] } });
-    // Whatever the adapter reports for the missing row (unchanged from before),
+    const fkHidden = await mutate("mallory", { resource: "notes", operation: "insert", id: "note-m1", record: { title: "m", collectionId: "col-a" } });
+    const fkMissing = await mutate("mallory", { resource: "notes", operation: "insert", id: "note-m2", record: { title: "m", collectionId: "col-gone" } });
+    expect(codesOf(fkHidden)).toEqual(codesOf(fkMissing));
+    expect(codesOf(fkHidden)[1]).toBe("NOT_FOUND");
+    await server.close();
+  });
+
+  it("the namespace owner can unrelate a target that no longer exists without an access error", async () => {
+    const { mutate, server } = await harness();
+    await mutate(NS, { resource: "collections", operation: "insert", id: "col-o", record: { title: "o" } });
+    const res = await mutate(NS, { resource: "collections", operation: "unrelate", id: "col-o", relations: { items: ["note-gone"] } });
+    // Whatever the adapter reports for the missing row is unchanged from before;
     // it is not an authorization failure.
     const codes = [res.body.error?.code, ...(res.body.result?.errors ?? []).map((e: any) => e.code)];
     expect(codes).not.toContain("FORBIDDEN");
@@ -358,6 +376,25 @@ describe("DFN-17 follow-ups", () => {
     await mutate("alice", { resource: "join_events", operation: "insert", id: "je1", record: { name: "launch" } });
     const g = await call("pull", { clientId: "c-b", cursor: "0", limit: 100 }, "bob");
     expect(g.body.result.changes.filter((c: any) => c.resource === "join_events").map((c: any) => c.id)).toEqual(["je1"]);
+    const c = await call("pull", { clientId: "c-b", cursors: { join_events: "0" } }, "bob");
+    expect(c.body.result.records.join_events.map((r: any) => r.id)).toEqual(["je1"]);
+    await server.close();
+  });
+
+  it("canonical pull backfills join rows only for requested join keys", async () => {
+    const { call, mutate, server } = await harness();
+    await mutate("alice", { resource: "notes", operation: "insert", id: "n1", record: { title: "t" } });
+    await mutate("alice", { resource: "labels", operation: "insert", id: "l1", record: { name: "l" } });
+    await mutate("alice", { resource: "notes", operation: "relate", id: "n1", relations: { labels: ["l1"] } });
+    await mutate("alice", { resource: "labels", operation: "share", id: "l1", shareWith: { principalId: "user:bob", level: "viewer" } });
+    const first = await call("pull", { clientId: "c-b", cursors: { notes: "0", labels: "0", join_notes_labels_labels: "0" }, includeJoins: true }, "bob");
+    const cursors = first.body.result.cursors;
+    await mutate("alice", { resource: "notes", operation: "share", id: "n1", shareWith: { principalId: "user:bob", level: "viewer" } });
+    const onlyJoins = await call("pull", { clientId: "c-b", cursors: { join_notes_labels_labels: cursors.join_notes_labels_labels, __datafn_actor_feed__: cursors.__datafn_actor_feed__ ?? "0" }, includeJoins: true }, "bob");
+    expect(onlyJoins.body.result.joins?.join_notes_labels_labels?.upsert?.map((r: any) => [r.from, r.to])).toEqual([["n1", "l1"]]);
+    const onlyNotes = await call("pull", { clientId: "c-b", cursors: { notes: cursors.notes, __datafn_actor_feed__: cursors.__datafn_actor_feed__ ?? "0" } }, "bob");
+    expect(onlyNotes.body.result.joins?.join_notes_labels_labels).toBeUndefined();
+    expect(onlyNotes.body.result.records.notes.map((r: any) => r.id)).toEqual(["n1"]);
     await server.close();
   });
 });
