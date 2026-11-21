@@ -3,6 +3,9 @@ import { executeCrossResourceSearch } from "../cross-resource.js";
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import type { DatafnSchema } from "../../../core-types.js";
 import type { SearchProvider } from "../../../search-provider.js";
+// These tests cover search mechanics; the read policy is covered by
+// __tests__/security-audit-read-policy.test.ts.
+const MECHANICS_ONLY = { allowUnknownResources: true };
 
 const schema: DatafnSchema = {
   version: 1,
@@ -51,6 +54,7 @@ describe("TV-XSRV-001: executeCrossResourceSearch — basic cross-resource searc
       { query: "alpha" },
       provider, db, schema,
       "datafn",
+      undefined, null, MECHANICS_ONLY,
     );
 
     expect(result.results).toHaveLength(2);
@@ -70,6 +74,7 @@ describe("TV-XSRV-001: executeCrossResourceSearch — basic cross-resource searc
       { query: "nothing" },
       provider, db, schema,
       "datafn",
+      undefined, null, MECHANICS_ONLY,
     );
 
     expect(result.results).toHaveLength(0);
@@ -94,6 +99,7 @@ describe("TV-XSRV-001: executeCrossResourceSearch — basic cross-resource searc
       },
       provider, db, schema,
       "datafn",
+      undefined, null, MECHANICS_ONLY,
     );
 
     expect(provider.searchAll).toHaveBeenCalledWith(
@@ -123,6 +129,7 @@ describe("TV-XSRV-002: executeCrossResourceSearch — deleted records silently e
       { query: "ghost" },
       provider, db, schema,
       "datafn",
+      undefined, null, MECHANICS_ONLY,
     );
 
     expect(result.results).toHaveLength(0);
@@ -144,6 +151,7 @@ describe("TV-XSRV-002: executeCrossResourceSearch — deleted records silently e
       { query: "task" },
       provider, db, schema,
       "datafn",
+      undefined, null, MECHANICS_ONLY,
     );
 
     expect(result.results).toHaveLength(1);
@@ -167,6 +175,7 @@ describe("TV-XSRV-003: executeCrossResourceSearch — select projection", () => 
       { query: "hello", select: ["id", "title"] },
       provider, db, schema,
       "datafn",
+      undefined, null, MECHANICS_ONLY,
     );
 
     expect(result.results[0].data).toHaveProperty("id");
@@ -189,6 +198,7 @@ describe("TV-XSRV-003: executeCrossResourceSearch — select projection", () => 
       { query: "hello" },
       provider, db, schema,
       "datafn",
+      undefined, null, MECHANICS_ONLY,
     );
 
     expect(result.results[0].data).toHaveProperty("title");
@@ -216,6 +226,7 @@ describe("TV-DET-001: executeCrossResourceSearch — deterministic sort", () => 
       { query: "x" },
       provider, db, schema,
       "datafn",
+      undefined, null, MECHANICS_ONLY,
     );
 
     expect(result.results[0]).toMatchObject({ resource: "notes", id: "c" });
@@ -240,6 +251,7 @@ describe("TV-DET-001: executeCrossResourceSearch — deterministic sort", () => 
       { query: "score" },
       provider, db, schema,
       "datafn",
+      undefined, null, MECHANICS_ONLY,
     );
 
     expect(result.results[0].id).toBe("high");
@@ -323,6 +335,7 @@ describe("executeCrossResourceSearch — limit enforcement", () => {
       { query: "task", limit: 3 },
       provider, db, schema,
       "datafn",
+      undefined, null, MECHANICS_ONLY,
     );
 
     expect(result.results).toHaveLength(3);

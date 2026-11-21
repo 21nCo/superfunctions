@@ -1,3 +1,4 @@
+import { validateSearchFiltersAuthz } from "./validation/authz.js";
 /**
  * DataFn Server Factory
  * Creates a Router with datafn endpoints
@@ -904,6 +905,7 @@ export async function createDatafnServer<TContext = any>(
     plugins,
     sequenceStore,
     logger,
+    { allowUnknownResources, debug: debugMode },
   );
   const pullHandler = createPullHandler(
     validatedSchema,
@@ -915,6 +917,7 @@ export async function createDatafnServer<TContext = any>(
     limits.maxPullLimit,
     timingEmitter,
     logger,
+    { allowUnknownResources, debug: debugMode },
   );
   const reconcileHandler = createReconcileHandler(
     validatedSchema,
@@ -924,6 +927,7 @@ export async function createDatafnServer<TContext = any>(
     plugins,
     sequenceStore,
     logger,
+    { allowUnknownResources, debug: debugMode },
   );
 
   // WebSocket Manager (SCA-005 limits, REL-007 heartbeat)
@@ -957,6 +961,7 @@ export async function createDatafnServer<TContext = any>(
     plugins,
     config.searchProvider,
     logger,
+    { allowUnknownResources, debug: debugMode },
   );
 
   // Initialize search provider if configured
@@ -1830,6 +1835,15 @@ export async function createDatafnServer<TContext = any>(
       limitPerResource,
       actorId,
     };
+    const searchReadPolicy = { allowUnknownResources, debug: debugMode };
+    const filterAuthz = validateSearchFiltersAuthz(
+      params.filters as Record<string, unknown> | undefined,
+      validatedSchema,
+      searchReadPolicy,
+    );
+    if (!filterAuthz.ok) {
+      throw new DatafnExecutionError("FORBIDDEN", filterAuthz.message, filterAuthz.path);
+    }
 
     if (config.searchProvider) {
       return executeCrossResourceSearch(
@@ -1840,6 +1854,7 @@ export async function createDatafnServer<TContext = any>(
         namespace,
         logger,
         multiRegionRuntime,
+        searchReadPolicy,
       );
     }
     if (!hasDbNativeSearchSupport(db)) {
@@ -1854,6 +1869,7 @@ export async function createDatafnServer<TContext = any>(
       validatedSchema,
       namespace,
       logger,
+      searchReadPolicy,
     );
   };
 

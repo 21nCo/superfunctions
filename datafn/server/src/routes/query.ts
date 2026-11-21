@@ -1,3 +1,4 @@
+import { ReadPolicy } from "../execution/read-policy-results.js";
 /**
  * POST /datafn/query endpoint
  *
@@ -893,6 +894,15 @@ export function createQueryHandler(
           }
 
           timer?.startPhase("materialize");
+          // DFN-05: project every result through the read policy, so
+          // "*", an omitted select and "rel.*" return only readable fields.
+          const readPolicy = new ReadPolicy(validatedSchema, {
+            allowUnknownResources: handlerOpts?.allowUnknownResources,
+            debug: handlerOpts?.debug,
+          });
+          results = results.map((r, i) =>
+            readPolicy.redactQueryResult((transformedQueries[i] as Record<string, unknown>)?.resource, r),
+          );
           let result = isBatch ? results : results[0];
 
           // Run afterQuery hooks (fail-open)

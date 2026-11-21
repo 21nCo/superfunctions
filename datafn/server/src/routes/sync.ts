@@ -1,3 +1,5 @@
+import { ReadPolicy } from "../execution/read-policy-results.js";
+import type { AuthzOptions } from "../validation/authz.js";
 /**
  * Sync endpoints: /datafn/clone, /datafn/pull, /datafn/push
  */
@@ -43,7 +45,10 @@ export function createCloneHandler(
   plugins: DatafnPlugin[] = [],
   sequenceStore?: SequenceStore,
   logger?: DatafnLogger,
+  readPolicyOpts?: AuthzOptions,
 ) {
+  // DFN-05: clone returns only what the read policy lets the caller read.
+  const readPolicy = new ReadPolicy(validatedSchema, readPolicyOpts);
   return async (req: Request, ctx?: { parsedBody?: unknown }): Promise<Response> => {
     const startTime = Date.now();
     let body: any;
@@ -107,16 +112,18 @@ export function createCloneHandler(
         );
         }
 
+        const visibleResult = readPolicy.redactClone(result);
+
         // Run afterSync hooks
         await runAfterSync(
         "clone",
         beforeHookResult.payload,
-        result.data,
+        visibleResult.data,
         hookCtx,
         plugins,
         );
 
-        return new Response(JSON.stringify({ ok: true, result }), {
+        return new Response(JSON.stringify({ ok: true, result: visibleResult }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
         });
@@ -152,7 +159,10 @@ export function createPullHandler(
   maxPullLimit?: number,
   timingEmitter?: TimingEmitter | null,
   logger?: DatafnLogger,
+  readPolicyOpts?: AuthzOptions,
 ) {
+  // DFN-05: pull returns only what the read policy lets the caller read.
+  const readPolicy = new ReadPolicy(validatedSchema, readPolicyOpts);
   return async (req: Request, ctx?: { parsedBody?: unknown }): Promise<Response> => {
     const startTime = Date.now();
     let body: any;
@@ -210,12 +220,13 @@ export function createPullHandler(
         timer?.startPhase("buildResult");
         // Always return result (even if result.ok is false)
         // Pull errors are returned wrapped in a successful HTTP response
+        const visibleResult = readPolicy.redactPull(result as unknown as Record<string, unknown>);
 
         // Run afterSync hooks
         await runAfterSync(
         "pull",
         beforeHookResult.payload,
-        result,
+        visibleResult,
         hookCtx,
         plugins,
         );
@@ -224,7 +235,7 @@ export function createPullHandler(
           timingEmitter(timer.build("/datafn/pull", undefined, "pull"));
         }
 
-        return new Response(JSON.stringify({ ok: true, result }), {
+        return new Response(JSON.stringify({ ok: true, result: visibleResult }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
         });
@@ -524,7 +535,10 @@ export function createReconcileHandler(
   plugins: DatafnPlugin[] = [],
   sequenceStore?: SequenceStore,
   logger?: DatafnLogger,
+  readPolicyOpts?: AuthzOptions,
 ) {
+  // DFN-05: reconcile reports counts only for resources the caller may read.
+  const readPolicy = new ReadPolicy(validatedSchema, readPolicyOpts);
   return async (req: Request, ctx?: { parsedBody?: unknown }): Promise<Response> => {
     const startTime = Date.now();
     let body: any;
@@ -587,16 +601,18 @@ export function createReconcileHandler(
         );
         }
 
+        const visibleResult = readPolicy.redactReconcile(result);
+
         // Run afterSync hooks
         await runAfterSync(
         "reconcile",
         beforeHookResult.payload,
-        result,
+        visibleResult,
         hookCtx,
         plugins,
         );
 
-        return new Response(JSON.stringify({ ok: true, result }), {
+        return new Response(JSON.stringify({ ok: true, result: visibleResult }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
         });

@@ -8,6 +8,8 @@ import type {
 } from "./cross-resource.js";
 import { DatafnExecutionError } from "../errors.js";
 import { evaluateFilter } from "../query/filters.js";
+import type { AuthzOptions } from "../../validation/authz.js";
+import { createSearchAccess } from "./access.js";
 
 export const NO_PROVIDER_NATIVE_UNSUPPORTED_MESSAGE =
   "No search provider configured and DB adapter has no native search support";
@@ -108,7 +110,17 @@ export async function executeDbNativeCrossResourceSearch(
   schema: DatafnSchema,
   namespace: string,
   logger?: DatafnLogger,
+  readPolicy?: AuthzOptions,
+  options?: { recordVisibility?: boolean },
 ): Promise<SearchResult> {
+  const access = createSearchAccess({
+    schema,
+    db,
+    namespace,
+    actorId: params.actorId,
+    readPolicy,
+    recordVisibility: options?.recordVisibility,
+  });
   if (!hasDbNativeSearchSupport(db)) {
     throw new DatafnExecutionError(
       "DFQL_UNSUPPORTED",
@@ -133,8 +145,10 @@ export async function executeDbNativeCrossResourceSearch(
     assertNotAborted(params.signal);
     const resource = schema.resources.find((r) => r.name === resourceName);
     if (!resource) continue;
+    if (!access.canSearchResource(resourceName)) continue;
 
-    const searchFields = resolveSearchFields(resource, params.fields);
+    // Only readable fields are matched, so a hit cannot reveal an unreadable value.
+    const searchFields = access.readableFields(resourceName, resolveSearchFields(resource, params.fields));
     if (searchFields.length === 0) continue;
 
     const bestById = new Map<string, { row: Record<string, unknown>; score: number }>();
@@ -174,7 +188,12 @@ export async function executeDbNativeCrossResourceSearch(
       }
     }
 
+    const visibleIds = new Set(
+      (await access.visibleOwnRows(resourceName, Array.from(bestById.values()).map((entry) => entry.row)))
+        .map((row) => String(row.id)),
+    );
     const resourceRows = Array.from(bestById.values())
+      .filter((entry) => visibleIds.has(String(entry.row.id)))
       .sort((a, b) => {
         if (b.score !== a.score) return b.score - a.score;
         const aId = String(a.row.id);
@@ -222,7 +241,7 @@ export async function executeDbNativeCrossResourceSearch(
         id: String(entry.row.id),
         resource,
         score: entry.score,
-        data: applyFieldSelect(entry.row, params.select),
+        data: applyFieldSelect(access.project(resource, entry.row), params.select),
       });
     }
   }
@@ -260,6 +279,11 @@ export async function executeDbNativeResourceSearch(
     db,
     schema,
     namespace,
+    undefined,
+    // The query path authorizes the resource and filters records itself; this
+    // only keeps the search from matching fields the caller cannot read.
+    { allowUnknownResources: true },
+    { recordVisibility: false },
   );
   return result.results.map((item) => item.id);
 }

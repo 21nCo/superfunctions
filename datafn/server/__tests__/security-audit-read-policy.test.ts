@@ -1,0 +1,255 @@
+/**
+ * Regression tests for the 2026-11-21 DataFn security audit (DATA-38):
+ * DFN-05 (field-level read policy and deny-by-default bypassable through
+ * "*", an omitted select, "rel.*", clone, pull and search), DFN-03 (search
+ * ignored record- and field-level access) and DFN-09 (oracles through
+ * relation filters and mutation guards).
+ */
+import { describe, expect, it } from "vitest";
+import { memoryAdapter } from "@superfunctions/db/adapters";
+import { createDatafnServer } from "../src/server.js";
+
+type Ctx = { ns: string; actor?: string };
+const shareable = { shareable: { levels: ["viewer", "editor", "owner"], default: "private" } };
+
+const schema: any = {
+  resources: [
+    {
+      name: "people",
+      version: 1,
+      fields: [
+        { name: "name", type: "string", required: true },
+        { name: "ssn", type: "string", required: false },
+        { name: "employerId", type: "string", required: false, nullable: true },
+      ],
+      // ssn is writable but not readable (e.g. write-only intake).
+      permissions: { read: { fields: ["name", "employerId"] }, write: { fields: ["name", "ssn"] } },
+    },
+    {
+      name: "employers",
+      version: 1,
+      fields: [
+        { name: "name", type: "string", required: true },
+        { name: "taxId", type: "string", required: false },
+      ],
+      permissions: { read: { fields: ["name"] }, write: { fields: ["name"] } },
+    },
+    {
+      // No permissions at all: forbidden by default.
+      name: "secrets",
+      version: 1,
+      fields: [{ name: "value", type: "string", required: true }],
+    },
+    {
+      name: "notes",
+      version: 1,
+      capabilities: ["timestamps", "audit", shareable],
+      fields: [{ name: "title", type: "string", required: true }],
+      permissions: { read: { fields: ["title"] }, write: { fields: ["title"] } },
+    },
+  ],
+  relations: [
+    { from: "people", to: "employers", type: "many-one", relation: "employer", inverse: "staff", fkField: "employerId" },
+  ],
+};
+
+const NS = "tenant:a";
+
+async function harness(opts: { searchProvider?: any; allowUnknownResources?: boolean; nativeSearch?: boolean } = {}) {
+  const db = memoryAdapter();
+  await db.initialize?.();
+  if (opts.nativeSearch) {
+    (db as any).capabilities = {
+      ...(db as any).capabilities,
+      operations: { ...((db as any).capabilities?.operations ?? {}), fulltext: true },
+    };
+  }
+  const server = await createDatafnServer<Ctx>({
+    schema,
+    database: db,
+    searchProvider: opts.searchProvider,
+    allowUnknownResources: opts.allowUnknownResources,
+    context: (request: Request) => ({
+      ns: request.headers.get("x-ns") ?? NS,
+      actor: request.headers.get("x-actor") ?? undefined,
+    }),
+    authorize: () => true,
+    namespaceProvider: { getNamespace: (ctx) => ctx.ns, getActorId: (ctx) => ctx.actor },
+  });
+  const call = async (path: string, body: unknown, actor = "alice") => {
+    const res = await server.router.handle(
+      new Request(`http://localhost/datafn/${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-actor": actor },
+        body: JSON.stringify(body),
+      }),
+    );
+    return { status: res.status, body: (await res.json()) as any };
+  };
+  const seed = async () => {
+    await db.create({ model: "employers", data: { __ns: NS, id: "e1", name: "Acme", taxId: "TAX-777" } } as any);
+    await db.create({ model: "people", data: { __ns: NS, id: "p1", name: "Ann", ssn: "123-45-6789", employerId: "e1" } } as any);
+    await db.create({ model: "secrets", data: { __ns: NS, id: "s1", value: "top-secret" } } as any);
+  };
+  return { db, server, call, seed };
+}
+
+describe("DFN-05: the read policy applies to every result", () => {
+  it("query: no select, '*' and 'rel.*' return only readable fields (audit F-02, F-09)", async () => {
+    const { call, seed, server } = await harness();
+    await seed();
+    const denied = await call("query", { resource: "people", version: 1, select: ["ssn"] });
+    expect(denied.status).toBe(403);
+
+    const noSelect = await call("query", { resource: "people", version: 1 });
+    expect(noSelect.body.result.data[0]).toMatchObject({ id: "p1", name: "Ann" });
+    expect(noSelect.body.result.data[0].ssn).toBeUndefined();
+
+    const star = await call("query", { resource: "people", version: 1, select: ["*"] });
+    expect(star.body.result.data[0].name).toBe("Ann");
+    expect(star.body.result.data[0].ssn).toBeUndefined();
+
+    const rel = await call("query", { resource: "people", version: 1, select: ["id", "employer.*"] });
+    expect(rel.body.result.data[0].employer.name).toBe("Acme");
+    expect(rel.body.result.data[0].employer.taxId).toBeUndefined();
+    await server.close();
+  });
+
+  it("transact query steps are projected too", async () => {
+    const { call, seed, server } = await harness();
+    await seed();
+    const tx = await call("transact", { atomic: false, steps: [{ query: { resource: "people", version: 1 } }] });
+    expect(tx.status).toBe(200);
+    const step = tx.body.result.results[0];
+    expect(step.data[0].name).toBe("Ann");
+    expect(step.data[0].ssn).toBeUndefined();
+    await server.close();
+  });
+
+  it("clone drops resources without a policy and unreadable fields (audit F-02)", async () => {
+    const { call, seed, server } = await harness();
+    await seed();
+    const q = await call("query", { resource: "secrets", version: 1 });
+    expect(q.status).toBe(403);
+    const clone = await call("clone", { clientId: "c1", tables: ["secrets", "people"] });
+    expect(clone.body.result.data.secrets).toBeUndefined();
+    expect(clone.body.result.data.people[0].name).toBe("Ann");
+    expect(clone.body.result.data.people[0].ssn).toBeUndefined();
+    await server.close();
+  });
+
+  it("pull and reconcile apply the same policy", async () => {
+    const { call, server } = await harness();
+    const ins = await call("mutation", { resource: "people", version: 1, operation: "insert", id: "p2", record: { name: "Bo", ssn: "999-00-1111" } });
+    expect(ins.body.result.ok).toBe(true);
+    const g = await call("pull", { clientId: "c1", cursor: "0", limit: 100 });
+    const p2 = g.body.result.changes.find((c: any) => c.id === "p2");
+    expect(p2.record.name).toBe("Bo");
+    expect(p2.record.ssn).toBeUndefined();
+    const c = await call("pull", { clientId: "c1", cursors: { people: "0" } });
+    expect(c.body.result.records.people[0].name).toBe("Bo");
+    expect(c.body.result.records.people[0].ssn).toBeUndefined();
+    const reconcile = await call("reconcile", { clientId: "c1", resources: ["people", "secrets"] });
+    expect(reconcile.body.result.counts.secrets).toBeUndefined();
+    await server.close();
+  });
+
+  it("allowUnknownResources keeps resources without a policy readable everywhere", async () => {
+    const { call, seed, server } = await harness({ allowUnknownResources: true });
+    await seed();
+    const clone = await call("clone", { clientId: "c1", tables: ["secrets"] });
+    expect(clone.body.result.data.secrets[0].value).toBe("top-secret");
+    await server.close();
+  });
+});
+
+describe("DFN-09: filters and guards cannot test unreadable fields", () => {
+  it("a dot-path or quantifier filter through a relation is checked against the target policy (audit F-09)", async () => {
+    const { call, seed, server } = await harness();
+    await seed();
+    const dot = await call("query", { resource: "people", version: 1, select: ["id"], filters: { "employer.taxId": { $like: "TAX-7%" } } });
+    expect(dot.status).toBe(403);
+    const quant = await call("query", { resource: "people", version: 1, select: ["id"], filters: { employer: { $any: { taxId: { $like: "TAX-7%" } } } } });
+    expect(quant.status).toBe(403);
+    const ok = await call("query", { resource: "people", version: 1, select: ["id"], filters: { "employer.name": "Acme" } });
+    expect(ok.status).toBe(200);
+    expect(ok.body.result.data).toHaveLength(1);
+    await server.close();
+  });
+
+  it("a mutation if-guard on an unreadable field is denied (audit F-02 value oracle)", async () => {
+    const { call, seed, server } = await harness();
+    await seed();
+    const guard = await call("mutation", { resource: "people", version: 1, operation: "merge", id: "p1", record: { name: "Ann" }, if: { ssn: { $like: "1%" } } });
+    expect(guard.status).toBe(403);
+    const readable = await call("mutation", { resource: "people", version: 1, operation: "merge", id: "p1", record: { name: "Ann" }, if: { name: "Ann" } });
+    expect(readable.status).toBe(200);
+    await server.close();
+  });
+});
+
+describe("DFN-03: search returns only what a query would", () => {
+  const provider = {
+    name: "fake",
+    async searchAll() {
+      return [
+        { resource: "notes", id: "n1", score: 1 },
+        { resource: "people", id: "p1", score: 0.5 },
+        { resource: "secrets", id: "s1", score: 0.4 },
+      ];
+    },
+    async search() { return []; },
+    async updateIndices() {},
+  };
+
+  it("provider search drops other users' private records, unreadable fields and unreadable resources (audit F-05)", async () => {
+    const { call, db, seed, server } = await harness({ searchProvider: provider });
+    await seed();
+    await db.create({ model: "notes", data: { __ns: NS, id: "n1", title: "alice private", createdBy: "alice" } } as any);
+
+    const q = await call("query", { resource: "notes", version: 1 }, "bob");
+    expect(q.body.result.data).toHaveLength(0);
+
+    const s = await call("search", { query: "private" }, "bob");
+    const byId = Object.fromEntries(s.body.result.results.map((r: any) => [r.id, r.data]));
+    expect(byId.n1).toBeUndefined();
+    expect(byId.s1).toBeUndefined();
+    expect(byId.p1.name).toBe("Ann");
+    expect(byId.p1.ssn).toBeUndefined();
+
+    const own = await call("search", { query: "private" }, "alice");
+    expect(own.body.result.results.map((r: any) => r.id)).toContain("n1");
+    await server.close();
+  });
+
+  it("search filters on unreadable fields are rejected", async () => {
+    const { call, seed, server } = await harness({ searchProvider: provider });
+    await seed();
+    const s = await call("search", { query: "x", filters: { people: { ssn: { $like: "1%" } } } });
+    expect(s.status).toBe(403);
+    await server.close();
+  });
+
+  it("native search does not match unreadable fields", async () => {
+    const { call, seed, server } = await harness({ nativeSearch: true });
+    await seed();
+    const bySsn = await call("search", { query: "123-45" });
+    expect(bySsn.body.result.results).toEqual([]);
+    const byName = await call("search", { query: "Ann" });
+    expect(byName.body.result.results.map((r: any) => r.id)).toEqual(["p1"]);
+    expect(byName.body.result.results[0].data.ssn).toBeUndefined();
+    await server.close();
+  });
+
+  it("server.search() applies the same rules", async () => {
+    const { seed, server, db } = await harness({ searchProvider: provider });
+    await seed();
+    await db.create({ model: "notes", data: { __ns: NS, id: "n1", title: "alice private", createdBy: "alice" } } as any);
+    const result = await server.search({ query: "private", namespace: NS }, { ns: NS, actor: "bob" });
+    const ids = result.results.map((r) => r.id);
+    expect(ids).not.toContain("n1");
+    expect(ids).not.toContain("s1");
+    expect(result.results.find((r) => r.id === "p1")?.data.ssn).toBeUndefined();
+    await server.close();
+  });
+});

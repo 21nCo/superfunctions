@@ -1,3 +1,4 @@
+import { validateSearchFiltersAuthz, type AuthzOptions } from "../validation/authz.js";
 import type { DatafnPlugin, DatafnSchema } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import {
@@ -178,6 +179,7 @@ export function createSearchHandler(
   plugins: DatafnPlugin[] = [],
   searchProvider?: SearchProvider,
   logger?: DatafnLogger,
+  readPolicy?: AuthzOptions,
 ) {
   const multiRegionRuntime = getDatafnMultiRegionRuntimeConfig(plugins);
   return async (req: Request, ctx?: { parsedBody?: unknown }): Promise<Response> => {
@@ -389,6 +391,19 @@ export function createSearchHandler(
         namespace,
         schema: validatedSchema,
       });
+      // DFN-03/DFN-09: per-resource filters may only test readable fields.
+      const filterAuthz = validateSearchFiltersAuthz(
+        normalizedFilters as Record<string, unknown> | undefined,
+        validatedSchema,
+        readPolicy,
+      );
+      if (!filterAuthz.ok) {
+        return errorResponse({
+          code: filterAuthz.code,
+          message: filterAuthz.message,
+          details: { path: filterAuthz.path },
+        }, 403);
+      }
       const searchParams = {
         query,
         resources: Array.isArray(raw.resources) ? (raw.resources as string[]) : undefined,
@@ -413,6 +428,7 @@ export function createSearchHandler(
             namespace,
             logger,
             multiRegionRuntime,
+            readPolicy,
           )
         : await executeDbNativeCrossResourceSearch(
             searchParams,
@@ -420,6 +436,7 @@ export function createSearchHandler(
             validatedSchema,
             namespace,
             logger,
+            readPolicy,
           );
 
       return okResponse(results);

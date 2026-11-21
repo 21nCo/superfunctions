@@ -183,13 +183,13 @@ defineSchema({
 ```
 
 With this policy:
-- **Queries:** can select/filter/sort/aggregate on `id`, `name`, `email`. Attempting to select `ssn` → `403 FORBIDDEN`.
+- **Queries:** can select/filter/sort/aggregate on `id`, `name`, `email`. Attempting to select `ssn` → `403 FORBIDDEN`. A query without `select`, or with `*` or `rel.*`, returns only readable fields; `ssn` is left out.
 - **Mutations:** can write `name` and `email`. `id` is always auto-allowed for identity. Attempting to write `ssn` → `403 FORBIDDEN`.
 - System fields (`createdAt`, `updatedAt`, etc.) respect the policy — they must be listed in `read.fields` to be selectable.
 
 ### Deny-by-Default (VAL-001)
 
-Resources **without** a `permissions` property are **forbidden by default**. Every query and mutation against them returns `403 FORBIDDEN`.
+Resources **without** a `permissions` property (and no applicable `defaultPermissions`) are **forbidden by default**. Every query and mutation against them returns `403 FORBIDDEN`, and clone, pull, reconcile and search leave them out of their results.
 
 ```typescript
 // This resource has NO permissions → all access blocked
@@ -217,6 +217,10 @@ const server = await createDatafnServer({
 | `groupBy` fields | `permissions.read.fields` |
 | `having` clause fields | `permissions.read.fields` |
 | `search.fields` | `permissions.read.fields` |
+| Filters through a relation (`"employer.taxId"`, `{ employer: { $any: {...} } }`) | the target resource's `permissions.read.fields` |
+| Mutation `if` guards | `permissions.read.fields` |
+| `/datafn/search` per-resource `filters` | each resource's `permissions.read.fields` |
+| Returned records: query (incl. no `select`, `*`, `rel.*`), transact query steps, clone, pull, search | unreadable fields are removed; nested relations use their own policy |
 | `record` keys (mutations) | `permissions.write.fields` |
 | Relation mutation names | `permissions.write.fields` |
 

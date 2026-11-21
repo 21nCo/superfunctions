@@ -1,3 +1,4 @@
+import { ReadPolicy } from "../execution/read-policy-results.js";
 import type { DatafnSchema, DatafnPlugin } from "../core-types.js";
 import type { Adapter } from "@superfunctions/db";
 import type { IdempotencyStore } from "../execution/idempotency.js";
@@ -214,6 +215,19 @@ export function createTransactHandler(
                 message: result.error.message,
                 details: result.error.details,
             });
+        }
+
+        // DFN-05: query steps return only readable fields.
+        const readPolicy = new ReadPolicy(validatedSchema, {
+          allowUnknownResources: handlerOpts?.allowUnknownResources,
+          debug: handlerOpts?.debug,
+        });
+        const txResult = result.result as { results?: unknown[] } | undefined;
+        if (txResult && Array.isArray(txResult.results)) {
+          txResult.results = txResult.results.map((stepResult, i) => {
+            const step = normalizedSteps[i] as { query?: { resource?: unknown } } | undefined;
+            return step?.query ? readPolicy.redactQueryResult(step.query.resource, stepResult) : stepResult;
+          });
         }
 
         // Success (200 OK), result contains { ok: true/false, results: [...] }

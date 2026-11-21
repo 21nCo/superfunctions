@@ -22,6 +22,7 @@ import {
   relationFkFieldForManyOne,
   relationTargetEndpoint,
   resolveCapabilities,
+  resolveEndpointResource,
 } from "@datafn/core";
 import type { CapabilityEntry, ShareableCapability } from "@datafn/core";
 import { canonicalizeActorPrincipal, resolveEffectivePrincipals } from "../execution/auth/principal-resolver.js";
@@ -317,6 +318,7 @@ export function validateQueryAuthz(
       policy,
       capabilityFields,
       schema,
+      opts,
     );
     if (!filterFieldsResult.ok) {
       return filterFieldsResult;
@@ -456,6 +458,8 @@ function extractFieldsFromFilter(
   policy: DatafnPermissionsPolicy,
   capabilityFields: Set<string>,
   schema?: DatafnSchema,
+  opts?: AuthzOptions,
+  depth = 0,
 ): { ok: true } | AuthzError {
   const readFields = policy.read?.fields || [];
 
@@ -471,6 +475,8 @@ function extractFieldsFromFilter(
               policy,
               capabilityFields,
               schema,
+              opts,
+              depth,
             );
             if (!result.ok) return result;
           }
@@ -507,6 +513,50 @@ function extractFieldsFromFilter(
         message: "Authorization denied",
         path: `filters.${key}`,
       };
+    }
+
+    // DFN-09: a filter through a relation ("employer.taxId", or a quantifier
+    // { employer: { $any: {...} } }) is checked against the read policy of the
+    // resource it reaches, so it cannot test fields the caller cannot read.
+    if (!isField && schema) {
+      const targets = resolveRelationTargetResources(schema, resource.name, baseField);
+      if (targets.length > 0) {
+        const denied: AuthzError = { ok: false, code: "FORBIDDEN", message: "Authorization denied", path: `filters.${key}` };
+        if (depth >= 8) return denied;
+        for (const targetName of targets) {
+          const target = getResourceSchema(schema, targetName);
+          if (!target) continue;
+          const targetPolicy = resolvePermissions(schema, target);
+          if (!targetPolicy) {
+            if (opts?.allowUnknownResources) continue;
+            return denied;
+          }
+          const targetCapabilities = getCapabilityFieldSets(schema, target).capabilityFields;
+          let subFilters: Record<string, unknown>[] = [];
+          if (parts.length > 1) {
+            subFilters = [{ [parts.slice(1).join(".")]: value }];
+          } else if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+            for (const quantifier of ["$any", "$all", "$none"]) {
+              const sub = (value as Record<string, unknown>)[quantifier];
+              if (sub && typeof sub === "object" && !Array.isArray(sub)) {
+                subFilters.push(sub as Record<string, unknown>);
+              }
+            }
+          }
+          for (const subFilter of subFilters) {
+            const result = extractFieldsFromFilter(
+              subFilter,
+              target,
+              targetPolicy,
+              targetCapabilities,
+              schema,
+              opts,
+              depth + 1,
+            );
+            if (!result.ok) return { ...result, path: `filters.${key}` };
+          }
+        }
+      }
     }
   }
 
@@ -566,6 +616,14 @@ export function validateMutationAuthz(
           path: `record.${fieldName}`,
         };
       }
+    }
+  }
+
+  // DFN-09: a mutation `if` guard may only test fields the caller can read.
+  if (mutation.if && typeof mutation.if === "object") {
+    const guardResult = validateMutationGuardAuthz(mutation, schema, opts);
+    if (!guardResult.ok) {
+      return guardResult;
     }
   }
 
@@ -1055,5 +1113,160 @@ export async function validateShareableOperationAccess(input: {
     };
   }
 
+  return { ok: true };
+}
+
+/**
+ * DFN-05: the read policy applied to results. `isResourceReadable` is false
+ * for a resource with no policy unless `allowUnknownResources` is set
+ * (deny-by-default). `redactRecord` removes the schema fields of a record
+ * that the policy does not let the caller read, recursing into expanded
+ * relations; id and capability fields are always readable, and keys that are
+ * not schema fields (computed values) are kept. Policies that grant every
+ * field leave records unchanged.
+ */
+export interface ReadPolicyRedactor {
+  isResourceReadable(resourceName: string): boolean;
+  isFieldReadable(resourceName: string, field: string): boolean;
+  redactRecord(resourceName: string, record: Record<string, unknown>): Record<string, unknown>;
+}
+
+const MAX_REDACT_DEPTH = 8;
+
+export function createReadPolicyRedactor(
+  schema: DatafnSchema,
+  opts?: AuthzOptions,
+): ReadPolicyRedactor {
+  const readableCache = new Map<string, boolean>();
+  const fieldCache = new Map<string, { schemaFields: Set<string>; readable: (field: string) => boolean } | null>();
+
+  const isResourceReadable = (resourceName: string): boolean => {
+    let cached = readableCache.get(resourceName);
+    if (cached === undefined) {
+      const resource = getResourceSchema(schema, resourceName);
+      cached = !resource
+        ? !!opts?.allowUnknownResources
+        : !!resolvePermissions(schema, resource) || !!opts?.allowUnknownResources;
+      readableCache.set(resourceName, cached);
+    }
+    return cached;
+  };
+
+  // null: every field readable (no policy with allowUnknownResources).
+  const fieldInfo = (resourceName: string) => {
+    if (fieldCache.has(resourceName)) return fieldCache.get(resourceName)!;
+    const resource = getResourceSchema(schema, resourceName);
+    let info: { schemaFields: Set<string>; readable: (field: string) => boolean } | null = null;
+    if (resource && resolvePermissions(schema, resource)) {
+      const { capabilityFields } = getCapabilityFieldSets(schema, resource);
+      const schemaFields = new Set<string>([...resource.fields.map((f) => f.name), ...capabilityFields]);
+      info = { schemaFields, readable: (field) => canReadField(schema, resource, field) };
+    }
+    fieldCache.set(resourceName, info);
+    return info;
+  };
+
+  const redact = (
+    resourceName: string,
+    record: Record<string, unknown>,
+    depth: number,
+  ): Record<string, unknown> => {
+    if (!record || typeof record !== "object" || Array.isArray(record)) return record;
+    const info = fieldInfo(resourceName);
+    let out: Record<string, unknown> | undefined;
+    const drop = (key: string) => {
+      out ??= { ...record };
+      delete out[key];
+    };
+    const replace = (key: string, value: unknown) => {
+      out ??= { ...record };
+      out[key] = value;
+    };
+    for (const [key, value] of Object.entries(record)) {
+      const isExpandedRelation =
+        value !== null && typeof value === "object" &&
+        !!findRelationMatch(schema as any, resourceName, key);
+      if (isExpandedRelation) {
+        if (depth >= MAX_REDACT_DEPTH) {
+          drop(key);
+          continue;
+        }
+        const targets = resolveRelationTargetResources(schema, resourceName, key);
+        const redactTarget = (item: unknown): unknown => {
+          if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+          const row = item as Record<string, unknown>;
+          const target =
+            (targets.length > 1 ? resolveEndpointResource(targets, row.id, schema as any) : undefined) ??
+            targets[0];
+          if (!target || !isResourceReadable(target)) return undefined;
+          return redact(target, row, depth + 1);
+        };
+        if (Array.isArray(value)) {
+          const next = value.map(redactTarget).filter((item) => item !== undefined);
+          replace(key, next);
+        } else {
+          const next = redactTarget(value);
+          if (next === undefined) drop(key);
+          else if (next !== value) replace(key, next);
+        }
+        continue;
+      }
+      if (info && info.schemaFields.has(key) && !info.readable(key)) {
+        drop(key);
+      }
+    }
+    return out ?? record;
+  };
+
+  return {
+    isResourceReadable,
+    isFieldReadable: (resourceName, field) => {
+      if (!isResourceReadable(resourceName)) return false;
+      const info = fieldInfo(resourceName);
+      return !info || !info.schemaFields.has(field) || info.readable(field);
+    },
+    redactRecord: (resourceName, record) => redact(resourceName, record, 0),
+  };
+}
+
+/**
+ * Validate the filter paths of a mutation `if` guard against the read policy
+ * (DFN-09): a guard must not test fields the caller cannot read.
+ */
+export function validateMutationGuardAuthz(
+  mutation: Record<string, unknown>,
+  schema: DatafnSchema,
+  opts?: AuthzOptions,
+): { ok: true } | AuthzError {
+  const guard = mutation.if;
+  if (!guard || typeof guard !== "object" || Array.isArray(guard)) return { ok: true };
+  const result = validateQueryAuthz(
+    { resource: mutation.resource, filters: guard },
+    schema,
+    opts,
+  );
+  if (!result.ok) {
+    return { ...result, path: result.path.replace(/^filters/, "if") };
+  }
+  return { ok: true };
+}
+
+/**
+ * Validate the per-resource filters of a search request against each
+ * resource's read policy (DFN-03/DFN-09).
+ */
+export function validateSearchFiltersAuthz(
+  filters: Record<string, unknown> | undefined,
+  schema: DatafnSchema,
+  opts?: AuthzOptions,
+): { ok: true } | AuthzError {
+  if (!filters || typeof filters !== "object") return { ok: true };
+  for (const [resource, filter] of Object.entries(filters)) {
+    if (!filter || typeof filter !== "object" || Array.isArray(filter)) continue;
+    const result = validateQueryAuthz({ resource, filters: filter }, schema, opts);
+    if (!result.ok) {
+      return { ...result, path: result.path.replace(/^filters/, `filters.${resource}`) };
+    }
+  }
   return { ok: true };
 }

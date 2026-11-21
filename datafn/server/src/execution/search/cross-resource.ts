@@ -7,6 +7,8 @@ import { evaluateFilter } from "../query/filters.js";
 import { queryDatafnPermissionGrants } from "../../plugins/multi-region.js";
 import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import { canonicalizePrincipalFromLegacyUserId } from "../migration/spv2.js";
+import type { AuthzOptions } from "../../validation/authz.js";
+import { createSearchAccess } from "./access.js";
 
 export interface SearchResultItem {
   id: string;
@@ -90,8 +92,10 @@ export async function executeCrossResourceSearch(
   namespace: string,
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
+  readPolicy?: AuthzOptions,
 ): Promise<SearchResult> {
   assertNotAborted(params.signal);
+  const access = createSearchAccess({ schema, db, namespace, actorId: params.actorId, readPolicy });
   if (!searchProvider.searchAll) {
     throw new DatafnExecutionError(
       "DFQL_UNSUPPORTED",
@@ -152,14 +156,18 @@ export async function executeCrossResourceSearch(
       assertNotAborted(params.signal);
       const resourceSchema = schema.resources.find((r: DatafnSchema["resources"][number]) => r.name === resource);
       if (!resourceSchema) return;
+      if (!access.canSearchResource(resource)) return;
       const ids = resourceCandidates.map((c) => c.id);
       const rows: Record<string, unknown>[] = [];
       try {
-        rows.push(...await db.findMany({
+        const ownRows = await db.findMany({
           model: resource,
           where: [{ field: "id", operator: "in", value: ids }],
           namespace,
-        }) as Record<string, unknown>[]);
+        }) as Record<string, unknown>[];
+        // Private records in the caller's namespace need the caller's access;
+        // records from other namespaces below are already limited by grants.
+        rows.push(...await access.visibleOwnRows(resource, ownRows));
       } catch (err) {
         logger?.warn("Cross-resource search: failed to fetch records", {
           resource,
@@ -222,7 +230,7 @@ export async function executeCrossResourceSearch(
       if (!passes) continue;
     }
 
-    const data = applyFieldSelect(row, params.select);
+    const data = applyFieldSelect(access.project(c.resource, row), params.select);
     allResults.push({ id: c.id, resource: c.resource, score: c.score, data });
   }
 
