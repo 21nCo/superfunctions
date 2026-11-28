@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4
+
+- Library discovery keeps one package per init function. When a product's unscoped front-door package (such as `filefn`, which re-exports `@filefn/server` with the same `superfunctions` metadata) and its scoped package are both installed, the scoped package wins, so a direct dependency on another version of the scoped package decides the generated schema. Otherwise the package in the nearest `node_modules` wins (before, the last one scanned did). Released with `superfunctions` 0.2.4.
+
 ## 0.2.3
 
 - Released with the bare `superfunctions` package, the Superfunctions front door: `npx superfunctions` runs this CLI at the same version (and so does the `sfs` alias once `superfunctions` is installed). A project that adds `superfunctions` should drop a direct `@superfunctions/cli` dependency or keep it at the same version, since both provide the `superfunctions` and `sfs` commands.
