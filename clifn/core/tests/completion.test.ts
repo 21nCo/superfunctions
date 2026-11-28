@@ -496,6 +496,13 @@ describe("completion adapters", () => {
     expect(renderCompletion(spec, "bash")).toEqual({ script: readFileSync(goldenPath("bash"), "utf8"), skipped: [] });
   });
 
+  it("validates a hidden command's subtree and a hidden option, then leaves both out", () => {
+    const child = { _hidden: false, name: () => "child", aliases: () => [], description: () => "", options: [commanderOption()], commands: [] };
+    const program = programWithHidden({ options: [commanderOption({ long: "--secret", hidden: true })], commands: [child] }) as { options: unknown[] };
+    program.options = [commanderOption({ long: "--quiet", hidden: true }), commanderOption({ long: "--shown" })];
+    expect(fromCommander(program)).toEqual({ name: "x", commands: [], options: [{ long: "--shown", takesValue: false }] });
+  });
+
   it("reads the same spec from a structural commander 15 program", () => {
     expect(fromCommander(commander15Program())).toEqual(GOLDEN_SPEC);
     expect(renderCompletion(fromCommander(commander15Program()), "bash").script).toBe(readFileSync(goldenPath("bash"), "utf8"));
@@ -676,6 +683,11 @@ describe("completion adapters", () => {
     ["a throwing method", () => fromCommander({ name: throwing, options: [], commands: [] })],
     ["a sparse option list", () => fromCommander({ name: () => "x", options: new Array(1), commands: [] })],
     ["a revoked proxy as the option list", () => fromCommander({ name: () => "x", options: revokedArray(), commands: [] })],
+    ["an option list whose iterator skips an entry", () => fromCommander({ name: () => "x", options: skippingArray([commanderOption(), {}]), commands: [] })],
+    ["a hidden option with neither spelling", () => fromCommander({ name: () => "x", options: [commanderOption({ long: undefined, hidden: true })], commands: [] })],
+    ["a hidden command whose commands getter throws", () => fromCommander(programWithHidden({ get commands(): unknown[] { return throwing(); } }))],
+    ["a hidden command with a sparse command list", () => fromCommander(programWithHidden({ commands: new Array(1) }))],
+    ["a hidden command with a malformed subcommand", () => fromCommander(programWithHidden({ commands: [{ name: () => "z" }] }))],
   ])("fromCommander rejects %s with CLIFN_COMPLETION_UNSUPPORTED_PARSER", (_label, run) => {
     expectCode(run, "CLIFN_COMPLETION_UNSUPPORTED_PARSER");
   });
@@ -689,10 +701,36 @@ describe("completion adapters", () => {
     ["an option description that is not a string", () => fromCac({ name: "x", commands: [], globalCommand: { options: [{ rawName: "--a", description: 1 }] } })],
     ["a throwing getter", () => fromCac({ get name(): string { return throwing(); }, commands: [], globalCommand: { options: [] } })],
     ["a sparse option list", () => fromCac({ name: "x", commands: [], globalCommand: { options: new Array(1) } })],
+    [
+      "an option list whose iterator skips an entry",
+      () => fromCac({ name: "x", commands: [], globalCommand: { options: skippingArray([{ rawName: "--a", description: "" }, {}]) } }),
+    ],
   ])("fromCac rejects %s with CLIFN_COMPLETION_UNSUPPORTED_PARSER", (_label, run) => {
     expectCode(run, "CLIFN_COMPLETION_UNSUPPORTED_PARSER");
   });
 });
+
+/** A commander option shape with every field the adapter reads; `overrides` replaces some of them. */
+function commanderOption(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return { long: "--a", short: undefined, description: "", required: false, optional: false, hidden: false, argChoices: undefined, ...overrides };
+}
+
+/** A commander program shape with one well-formed hidden command, whose own fields `command` adds to or replaces. */
+function programWithHidden(command: object): unknown {
+  const hidden = { _hidden: true, name: () => "secret", aliases: () => [], description: () => "", options: [] };
+  return { name: () => "x", options: [], commands: [Object.defineProperties(hidden, Object.getOwnPropertyDescriptors(command))] };
+}
+
+/** A dense array whose `Symbol.iterator` yields only its first entry, so a reader that iterates it misses the rest. */
+function skippingArray(items: unknown[]): unknown[] {
+  const array = [...items];
+  Object.defineProperty(array, Symbol.iterator, {
+    value: function* first(this: unknown[]) {
+      yield this[0];
+    },
+  });
+  return array;
+}
 
 /** An array proxy whose revocation makes `Array.isArray` throw. */
 function revokedArray(): unknown[] {

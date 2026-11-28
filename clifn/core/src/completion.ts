@@ -169,15 +169,22 @@ function parserReader(parser: string): ParserReader {
       }
     },
     array(value, where) {
-      let items: unknown[] | undefined;
+      // Read by index rather than through `Symbol.iterator`, which an object can override to skip or invent entries.
+      const items: unknown[] = [];
       try {
-        // Holes are read as `undefined`, so a sparse slot fails the shape check like any other malformed entry.
-        items = Array.isArray(value) ? Array.from(value as unknown[]) : undefined;
-      } catch {
-        throw unsupported(parser, where, "readable");
-      }
-      if (items === undefined) {
-        throw unsupported(parser, where, "an array");
+        // `Array.isArray` throws for a revoked proxy, so it sits inside the guarded read.
+        if (!Array.isArray(value)) {
+          throw unsupported(parser, where, "an array");
+        }
+        const length = (value as unknown[]).length;
+        for (let index = 0; index < length; index += 1) {
+          if (!Object.prototype.hasOwnProperty.call(value, index)) {
+            throw unsupported(parser, `${where}[${index}]`, "present (the array is sparse)");
+          }
+          items.push((value as unknown[])[index]);
+        }
+      } catch (error) {
+        throw error instanceof CompletionError ? error : unsupported(parser, where, "readable");
       }
       return items;
     },
@@ -257,12 +264,13 @@ export function fromCommander(program: unknown): CompletionSpec {
       const hidden = reader.boolean(read(option, "hidden", at), `${at}.hidden`);
       const argChoices = read(option, "argChoices", at);
       const choices = argChoices === undefined ? undefined : reader.strings(argChoices, `${at}.argChoices`);
-      if (hidden) {
-        return [];
-      }
       const { longs, shorts } = commanderSpellings(long, short);
       if (longs.length === 0 && shorts.length === 0) {
         throw unsupported("commander", at, "an option with a long or short flag");
+      }
+      // A hidden option is validated like any other and then left out.
+      if (hidden) {
+        return [];
       }
       return spellingEntries(longs, shorts, {
         ...(description === "" ? {} : { description }),
@@ -292,7 +300,9 @@ export function fromCommander(program: unknown): CompletionSpec {
       const description = reader.string(call(command, "description", at), `${at}.description()`);
       const options = readOptions(command, at);
       if (hidden) {
+        // Its subcommands are read so a malformed subtree throws, then the whole subtree is left out.
         seen.set(command, null);
+        readCommands(command, at, depth + 1);
         return [];
       }
       const entry: Entry = {
