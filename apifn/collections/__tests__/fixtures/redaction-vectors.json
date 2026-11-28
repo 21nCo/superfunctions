@@ -1136,7 +1136,7 @@
     ]
   },
   "structured": {
-    "description": "Structured shapes (review round 7): each input goes through the Layer 1 function its kind names (url: redactUrl against base; form: redactBody as a form body; json: redactBody as JSON; header: redactHeaders against base). {V} must not survive, and a second pass must change nothing.",
+    "description": "Structured shapes (review rounds 7 and 8): each input goes through the Layer 1 function its kind names (url: redactUrl against base; form: redactBody as a form body; json: redactBody as JSON; header: redactHeaders against base). {V} must not survive, and a second pass must change nothing.",
     "base": "https://app.example.test/dir/",
     "cases": [
       {"kind": "form", "input": "grant_type=x&client_secret=ab;{V}"},
@@ -1164,7 +1164,22 @@
       {"kind": "json", "input": "{\"name\":\"key\",\"value\":\"{V}\"}"},
       {"kind": "json", "input": "{\"key\":\"{V}\"}"},
       {"kind": "json", "input": "[[\"key\",\"{V}\"]]"},
-      {"kind": "json", "input": "{\"headers\":[{\"value\":\"{V}\",\"name\":\"state\"}]}"}
+      {"kind": "json", "input": "{\"headers\":[{\"value\":\"{V}\",\"name\":\"state\"}]}"},
+      {"kind": "url", "input": "https://h.example.test/x?pwd={V}"},
+      {"kind": "url", "input": "https://h.example.test/x?oauth_verifier={V}&oauth_token=t"},
+      {"kind": "json", "input": "{\"id_token_hint\":\"{V}\",\"login_hint\":\"user\"}"},
+      {"kind": "json", "input": "{\"name\":\"oauth_verifier\",\"value\":\"{V}\"}"},
+      {"kind": "form", "input": "pwd={V}&user=a"},
+      {"kind": "url", "input": "https://h.example.test/x?next=access_token%3Dab%3B{V}"},
+      {"kind": "url", "input": "https://h.example.test/x?next=%2Fcb%3Faccess_token%3D{V}%ZZ"},
+      {"kind": "url", "input": "https://app.example.test/#https://user:{V}{AT}host.example.test/"},
+      {"kind": "url", "input": "https://app.example.test/?=%2Fcb%3Fcode%3D{V}"},
+      {"kind": "url", "input": " \thttps://u:{V}{AT}[bad/x"},
+      {"kind": "header", "name": "Set-Cookie", "input": "sid=abc; Path=/; Domain={V}; Path=/"},
+      {"kind": "header", "name": "Set-Cookie", "input": "sid=abc; Path=\"/x; Secure; sid2={V}"},
+      {"kind": "header", "name": "Set-Cookie", "input": "sid=abc; Path=/\nPath={V}; Secure"},
+      {"kind": "header", "name": "Cookie", "input": "a b{V}=1; c=2"},
+      {"kind": "header", "name": "Cookie", "input": "={V}; c=2"}
     ]
   }
 }

@@ -172,21 +172,23 @@ function readNumber(read: () => unknown): number | undefined {
 const INCOMPLETE = "the response body and values derived from it are withheld from the report.";
 
 /**
- * Copies what the report needs from a client response without letting a
- * throwing or malformed field reject the run or resend the request. When a
- * header, the header map or the redirects cannot be read, the response's
- * credential provenance is incomplete (credentials they carried could not be
- * collected for scrubbing), so the report withholds every value derived from
- * the response; scripts and assertion outcomes still see what could be read.
+ * Copies what the report needs from a client response (read once) without letting a throwing or malformed field
+ * reject the run or resend the request. When the header map is not an object, a header cannot be read, or the
+ * redirects are not a list of hops with text url and location, the response's credential provenance is
+ * incomplete (credentials they carried could not be collected for scrubbing), so the report withholds every
+ * value derived from the response. Scripts get the raw header object, as on the base.
  */
 function captureResponse(response: HttpClientResponse) {
   const warnings: string[] = [];
   const headers: Record<string, string> = {};
   let incomplete = false;
+  let raw: unknown;
   try {
-    for (const name of Object.keys(response.headers ?? {})) {
+    raw = response.headers;
+    if (raw === null || typeof raw !== "object") throw new Error("not an object");
+    for (const name of Object.keys(raw)) {
       try {
-        headers[name] = String(response.headers[name]);
+        headers[name] = String((raw as Record<string, unknown>)[name]);
       } catch {
         headers[name] = WITHHELD;
         incomplete = true;
@@ -199,17 +201,53 @@ function captureResponse(response: HttpClientResponse) {
   }
   let redirects: HttpRedirectRecord[] | undefined;
   try {
-    redirects = response.redirects?.map((record) => ({
-      status: record.status,
-      url: String(record.url),
-      location: String(record.location),
-      duration: record.duration,
-    }));
+    const list: unknown = response.redirects;
+    if (list !== undefined && !Array.isArray(list)) throw new Error("not a list");
+    redirects = (list as HttpRedirectRecord[] | undefined)?.map((record) => {
+      if (typeof record.url !== "string" || typeof record.location !== "string") throw new Error("hop without url or location");
+      return { status: record.status, url: record.url, location: record.location, duration: record.duration };
+    });
   } catch {
+    redirects = undefined;
     incomplete = true;
     warnings.push(`Response redirects could not be read; ${INCOMPLETE}`);
   }
-  return { headers, redirects, incomplete, warnings, size: readNumber(() => response.size), duration: readNumber(() => response.duration) };
+  return {
+    raw: raw as Record<string, string>,
+    headers,
+    redirects,
+    incomplete,
+    warnings,
+    size: readNumber(() => response.size),
+    duration: readNumber(() => response.duration),
+    responseTime: (() => {
+      try {
+        return response.duration;
+      } catch {
+        return undefined;
+      }
+    })(),
+  };
+}
+
+/** Status and body of a resolved response, read once; an unreadable or invalid one is an error result, never a resend. */
+function readResolved(response: HttpClientResponse): { statusCode?: number; body?: string; error?: string } {
+  let statusCode: unknown;
+  try {
+    statusCode = response.status;
+  } catch {
+    return { error: "HTTP client returned a response whose status could not be read" };
+  }
+  if (!Number.isInteger(statusCode) || (statusCode as number) < 100 || (statusCode as number) > 599) {
+    return { error: "HTTP client returned an invalid status code" };
+  }
+  try {
+    const body: unknown = response.body;
+    if (typeof body !== "string") return { statusCode: statusCode as number, error: "HTTP client returned a response body that is not a string" };
+    return { statusCode: statusCode as number, body };
+  } catch (error) {
+    return { statusCode: statusCode as number, error: `HTTP client response body could not be read: ${error instanceof Error ? error.message : String(error)}` };
+  }
 }
 
 function withheldResult(result: RequestResult): RequestResult {
@@ -235,6 +273,13 @@ function sanitizeResult(result: RequestResult, redactHeaders: string[], registry
   }
 }
 
+/** A finished request: the raw result (kept for the final report), whether its provenance is incomplete, and its sanitized form. */
+interface Finished {
+  raw: RequestResult;
+  incomplete: boolean;
+  result: RequestResult;
+}
+
 async function executeRequest(
   entry: RequestEntry,
   options: {
@@ -247,12 +292,14 @@ async function executeRequest(
     cookieJar?: CookieJar;
     redactHeaders: string[];
     registry: CredentialRegistry;
+    metadata: (text: string) => string;
     reporter?: RunReporter;
     isolateContext?: boolean;
     scripts: RequestScripts;
   }
-): Promise<RequestResult> {
-  options.reporter?.onRequestStart?.(entry.item);
+): Promise<Finished> {
+  const { scripts, registry, metadata } = options;
+  options.reporter?.onRequestStart?.({ ...entry.item, name: metadata(entry.item.name), path: metadata(entry.item.path) });
 
   const requestContext = options.isolateContext ? { ...options.context } : options.context;
   const interpolated = interpolateRequest(entry.request, requestContext, options.processEnv);
@@ -263,14 +310,19 @@ async function executeRequest(
     body: interpolated.body,
   };
   const assertionResults: RequestResult["assertions"] = [];
-  const { scripts, registry } = options;
-  // Results leave the runner (reporters, the returned report) only through this boundary, after the registry
-  // has collected the variables scripts set (a failing script's message may echo one).
-  const finish = (result: RequestResult, provenanceIncomplete = false): RequestResult => {
+  // Scripts may set variables and cookies; the registry records them after every script, before any result is built.
+  const collectState = (): void => {
     remember(() => registry.collectNamed(requestContext));
-    const sanitized = sanitizeResult(result, options.redactHeaders, registry, provenanceIncomplete);
+    remember(() => {
+      for (const cookie of options.cookieJar?.toJSON() ?? []) registry.collectRequest({ headers: { cookie: `${cookie.name}=${cookie.value}` } });
+    });
+  };
+  // Results leave the runner (reporters, the returned report) only through this boundary.
+  const finish = (result: RequestResult, incomplete = false): Finished => {
+    collectState();
+    const sanitized = sanitizeResult(result, options.redactHeaders, registry, incomplete);
     options.reporter?.onRequestComplete?.(sanitized);
-    return sanitized;
+    return { raw: result, incomplete, result: sanitized };
   };
   const snapshot = (): RequestResult["request"] => ({
     method: mutableRequest.method,
@@ -290,9 +342,10 @@ async function executeRequest(
       env: requestContext,
       cookies: options.cookieJar,
     });
+    collectState();
 
     if (preRequestResult.error) {
-      const result: RequestResult = {
+      return finish({
         name: entry.request.info.name,
         path: entry.item.path,
         method: mutableRequest.method,
@@ -303,8 +356,7 @@ async function executeRequest(
         warnings: interpolated.warnings.length ? interpolated.warnings : undefined,
         error: preRequestResult.error.message,
         request: snapshot(),
-      };
-      return finish(result);
+      });
     }
   }
 
@@ -312,16 +364,16 @@ async function executeRequest(
   let lastError: string | undefined;
   // The request as the runner sends it; scripts that run later cannot change what the report shows.
   const sent = snapshot();
-  remember(() => registry.collectNamed(requestContext));
   remember(() => registry.collectRequest(sent));
+  // Sticky across attempts: a retried response whose provenance was incomplete taints the item's report.
+  let incomplete = false;
+  const responseWarnings: string[] = [];
 
   for (let attempt = 0; attempt <= options.retries; attempt += 1) {
     const attemptNumber = attempt + 1;
     const startedAt = Date.now();
     let sentHeaders: Record<string, string> | undefined;
     let response: HttpClientResponse;
-    let statusCode: number;
-    let responseBody: string;
 
     try {
       response = await withTimeout(
@@ -341,14 +393,6 @@ async function executeRequest(
         }),
         options.timeout
       );
-      statusCode = response.status;
-      responseBody = response.body;
-      if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) {
-        throw new Error("HTTP client returned an invalid status code");
-      }
-      if (typeof responseBody !== "string") {
-        throw new Error("HTTP client returned a response body that is not a string");
-      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       lastError = message;
@@ -360,19 +404,39 @@ async function executeRequest(
       continue;
     }
 
+    // The response resolved: it is never resent, whatever its fields hold.
+    const resolved = readResolved(response);
     const captured = captureResponse(response);
+    incomplete ||= captured.incomplete;
     attempts.push({
       attempt: attemptNumber,
-      statusCode,
+      statusCode: resolved.statusCode,
       duration: captured.duration ?? Date.now() - startedAt,
     });
-    remember(() => registry.collectResponse({ url: sent.url, headers: captured.headers, redirects: captured.redirects, body: responseBody }));
+    remember(() => registry.collectResponse({ url: sent.url, headers: captured.headers, redirects: captured.redirects, body: resolved.body }));
+    responseWarnings.push(...captured.warnings);
+    const warnings = [...interpolated.warnings, ...responseWarnings];
+    const base = {
+      name: entry.request.info.name,
+      path: entry.item.path,
+      method: sent.method,
+      url: sent.url,
+      statusCode: resolved.statusCode,
+      assertions: assertionResults,
+      warnings: warnings.length ? warnings : undefined,
+      attempts,
+      request: { ...sent, headers: sentHeaders ?? sent.headers },
+    };
 
+    if (resolved.error !== undefined || resolved.statusCode === undefined || resolved.body === undefined) {
+      return finish({ ...base, status: "error", duration: Date.now() - startedAt, error: resolved.error }, incomplete);
+    }
+    const statusCode = resolved.statusCode;
+    const responseBody = resolved.body;
     if (statusCode >= 500 && attempt < options.retries) {
       continue;
     }
 
-    const warnings = [...interpolated.warnings, ...captured.warnings];
     let result: RequestResult;
     try {
       const parsedResponseBody = (() => {
@@ -382,11 +446,12 @@ async function executeRequest(
           return responseBody;
         }
       })();
+      // Scripts see the response as the client returned it (its own header object), as on the base.
       const responseForScripts: ScriptResponseContext = {
         status: statusCode,
-        headers: { ...captured.headers },
+        headers: captured.raw,
         body: parsedResponseBody,
-        responseTime: captured.duration ?? 0,
+        responseTime: captured.responseTime as number,
       };
 
       for (const script of scripts) {
@@ -402,27 +467,19 @@ async function executeRequest(
           cookies: options.cookieJar,
           assertionResults,
         });
+        collectState();
 
         if (testResult.error) {
           break;
         }
       }
-      remember(() => registry.collectNamed(requestContext));
 
       const hasFailedAssertions = assertionResults.some((assertion) => !assertion.passed);
       const hasExpectedStatus = statusMatchesExpected(statusCode, entry.request.settings?.expectedStatus);
       result = {
-        name: entry.request.info.name,
-        path: entry.item.path,
-        method: sent.method,
-        url: sent.url,
+        ...base,
         status: !hasExpectedStatus || hasFailedAssertions ? "failed" : "passed",
-        statusCode,
         duration: Date.now() - startedAt,
-        assertions: assertionResults,
-        warnings: warnings.length ? warnings : undefined,
-        attempts,
-        request: { ...sent, headers: sentHeaders ?? sent.headers },
         response: {
           status: statusCode,
           headers: captured.headers,
@@ -433,36 +490,31 @@ async function executeRequest(
       };
     } catch (error) {
       result = {
-        name: entry.request.info.name,
-        path: entry.item.path,
-        method: sent.method,
-        url: sent.url,
+        ...base,
         status: "error",
-        statusCode,
         duration: Date.now() - startedAt,
-        assertions: assertionResults,
-        warnings: warnings.length ? warnings : undefined,
-        attempts,
         error: error instanceof Error ? error.message : String(error),
-        request: { ...sent, headers: sentHeaders ?? sent.headers },
       };
     }
-    return finish(result, captured.incomplete);
+    return finish(result, incomplete);
   }
 
-  return finish({
-    name: entry.request.info.name,
-    path: entry.item.path,
-    method: sent.method,
-    url: sent.url,
-    status: "error",
-    duration: attempts[attempts.length - 1]?.duration ?? 0,
-    assertions: assertionResults,
-    warnings: interpolated.warnings.length ? interpolated.warnings : undefined,
-    attempts,
-    error: lastError ?? "Request failed",
-    request: sent,
-  });
+  return finish(
+    {
+      name: entry.request.info.name,
+      path: entry.item.path,
+      method: sent.method,
+      url: sent.url,
+      status: "error",
+      duration: attempts[attempts.length - 1]?.duration ?? 0,
+      assertions: assertionResults,
+      warnings: interpolated.warnings.length + responseWarnings.length ? [...interpolated.warnings, ...responseWarnings] : undefined,
+      attempts,
+      error: lastError ?? "Request failed",
+      request: sent,
+    },
+    incomplete
+  );
 }
 
 function skippedResult(entry: RequestEntry): RequestResult {
@@ -530,6 +582,14 @@ function statusMatchesExpected(status: number, expected: number | number[] | und
   return Array.isArray(expected) ? expected.includes(status) : status === expected;
 }
 
+/** Results of runCollection reports, mapped to the collection item each one ran (correlation by identity, not by reported path). */
+const resultItems = new WeakMap<object, CollectionItem>();
+
+/** The collection item a result of a runCollection report ran, or undefined for any other object. */
+export function resultItemOf(result: RequestResult): CollectionItem | undefined {
+  return resultItems.get(result);
+}
+
 export async function runCollection(
   collection: Collection,
   options: RunOptions
@@ -563,24 +623,59 @@ export async function runCollection(
     selected.set(entry, [...scripts]);
   }
   const reporter = options.reporter;
-  reporter?.onStart?.(collection, options);
-
   const timeout = options.timeout ?? DEFAULT_TIMEOUT_MS;
   const retries = options.retries ?? 0;
   const cookieJar = options.cookieJar ?? createCookieJar();
   const httpClient = options.httpClient ?? createFetchHttpClient({ cookieJar });
   const redactList = [...(options.redactHeaders ?? [])];
-  // One registry per run, seeded before the first send, so a credential is scrubbed wherever it appears later.
+  // One registry per run, seeded before the first reporter callback and the first send, so a credential is
+  // scrubbed wherever it appears later, reporter metadata included.
   const registry = createCredentialRegistry(redactList);
   remember(() => registry.collectNamed(context));
   remember(() => registry.collectNamed(processEnv));
   remember(() => {
     for (const cookie of cookieJar.toJSON()) registry.collectRequest({ headers: { cookie: `${cookie.name}=${cookie.value}` } });
   });
-  const skip = (entry: RequestEntry): RequestResult => sanitizeResult(skippedResult(entry), redactList, registry);
+  const metadata = (text: string): string => {
+    try {
+      return redactText(String(text), { redactHeaders: redactList, registry });
+    } catch {
+      return WITHHELD;
+    }
+  };
+  const environmentOption =
+    typeof options.environment === "string" ? metadata(options.environment) : { ...options.environment, name: metadata(options.environment.name) };
+  reporter?.onStart?.({ ...collection, info: { ...collection.info, name: metadata(collection.info.name) } }, { ...options, environment: environmentOption });
 
-  const results: Array<RequestResult | undefined> = new Array(entries.length);
+  const skip = (entry: RequestEntry): Finished => {
+    const raw = skippedResult(entry);
+    return { raw, incomplete: false, result: sanitizeResult(raw, redactList, registry) };
+  };
+  const skipAndReport = (index: number): void => {
+    const skipped = skip(entries[index]);
+    results[index] = skipped;
+    reporter?.onRequestComplete?.(skipped.result);
+  };
+
+  const results: Array<Finished | undefined> = new Array(entries.length);
   let bailTriggered = false;
+  const run = (entry: RequestEntry, scripts: RequestScripts, isolateContext: boolean): Promise<Finished> =>
+    executeRequest(entry, {
+      collection,
+      context,
+      processEnv,
+      timeout: entry.request.settings?.timeout ?? timeout,
+      retries,
+      httpClient,
+      cookieJar,
+      redactHeaders: redactList,
+      registry,
+      metadata,
+      reporter,
+      isolateContext,
+      scripts,
+    });
+  const failed = (finished: Finished): boolean => finished.raw.status === "failed" || finished.raw.status === "error";
 
   if (options.parallel) {
     const concurrency = Math.max(1, options.concurrency ?? 4);
@@ -595,32 +690,15 @@ export async function runCollection(
           continue;
         }
 
-        const entry = entries[index];
-        const scripts = selected.get(entry);
+        const scripts = selected.get(entries[index]);
         if (!scripts) {
-          const skipped = skip(entry);
-          results[index] = skipped;
-          reporter?.onRequestComplete?.(skipped);
+          skipAndReport(index);
           continue;
         }
 
-        const result = await executeRequest(entry, {
-          collection,
-          context,
-          processEnv,
-          timeout: entry.request.settings?.timeout ?? timeout,
-          retries,
-          httpClient,
-          cookieJar,
-          redactHeaders: redactList,
-          registry,
-          reporter,
-          isolateContext: true,
-          scripts,
-        });
-
-        results[index] = result;
-        if (options.bail && (result.status === "failed" || result.status === "error")) {
+        const finished = await run(entries[index], scripts, true);
+        results[index] = finished;
+        if (options.bail && failed(finished)) {
           bailTriggered = true;
         }
       }
@@ -638,29 +716,14 @@ export async function runCollection(
 
       const scripts = selected.get(entry);
       if (!scripts) {
-        const skipped = skip(entry);
-        results[index] = skipped;
-        reporter?.onRequestComplete?.(skipped);
+        skipAndReport(index);
         continue;
       }
 
-      const result = await executeRequest(entry, {
-        collection,
-        context,
-        processEnv,
-        timeout: entry.request.settings?.timeout ?? timeout,
-        retries,
-        httpClient,
-        cookieJar,
-        redactHeaders: redactList,
-        registry,
-        reporter,
-        scripts,
-      });
+      const finished = await run(entry, scripts, false);
+      results[index] = finished;
 
-      results[index] = result;
-
-      if (options.bail && (result.status === "failed" || result.status === "error")) {
+      if (options.bail && failed(finished)) {
         bailTriggered = true;
       }
 
@@ -672,26 +735,25 @@ export async function runCollection(
 
   for (let index = 0; index < entries.length; index += 1) {
     if (!results[index]) {
-      const skipped = skip(entries[index]);
-      results[index] = skipped;
-      reporter?.onRequestComplete?.(skipped);
+      skipAndReport(index);
     }
   }
 
+  // The report is built from the raw results with the registry as it stands at completion, so a value a later
+  // (or parallel) request revealed is scrubbed from every earlier result too.
+  const reported = results.map((finished, index) => {
+    const { raw, incomplete } = finished!;
+    const sanitized = sanitizeResult(raw, redactList, registry, incomplete);
+    resultItems.set(sanitized, entries[index].item);
+    return sanitized;
+  });
   const completedAt = new Date();
-  const metadata = (text: string): string => {
-    try {
-      return redactText(text, { redactHeaders: redactList, registry });
-    } catch {
-      return WITHHELD;
-    }
-  };
   const report = buildRunReport({
     collectionName: metadata(collection.info.name),
     environment: metadata(environment.name),
     startedAt: startedAt.toISOString(),
     completedAt: completedAt.toISOString(),
-    results: results as RequestResult[],
+    results: reported,
   });
 
   reporter?.onComplete?.(report);

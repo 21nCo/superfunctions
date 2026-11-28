@@ -4,6 +4,7 @@ import {
   createConsoleReporter,
   createJsonReporter,
   reportToJUnitXml,
+  resultItemOf,
   runCollection,
 } from "../src/index.js";
 import {
@@ -14,6 +15,7 @@ import {
   redactText,
   redactUrl,
   sanitizeRequestResult,
+  truncateUtf8,
 } from "@apifn/core";
 import { createCookieJar, createFetchHttpClient } from "../src/runner/http-client.js";
 import type { Collection, CollectionItem, CookieJar, HttpClient, HttpClientResponse, RunReport } from "../src/types.js";
@@ -209,7 +211,8 @@ describe("report redaction", () => {
     expect(xml).toContain("<error ");
     const [failed, errored] = report.results;
     expect(failed?.attempts?.map((attempt) => attempt.error ?? attempt.statusCode)).toEqual([
-      "socket hang up for https://api.example.test/oauth/token?api_key=[REDACTED]",
+      // The URL's structured redaction owns its query: the safe page=2 after the redacted key stays.
+      "socket hang up for https://api.example.test/oauth/token?api_key=[REDACTED]&page=2",
       503,
       400,
     ]);
@@ -425,6 +428,11 @@ describe("shared credential vectors", () => {
       (k: string, v: string) => `?next=${encodeURIComponent(`https://h.example.test/x?${k}=${v}`)}`,
       (k: string, v: string) => `?state=${encodeURIComponent(`x&${k}=${v}`)}`,
       (k: string, v: string) => `?next=${encodeURIComponent(`/a?next=${encodeURIComponent(`/b?${k}=${v}`)}`)}`,
+      // Round 8: a nested list holding ; (URLSearchParams splits on & only), a malformed escape, an empty key, a fragment URL.
+      (k: string, v: string) => `?next=${k}%3Dab%3B${v}`,
+      (k: string, v: string) => `?next=${encodeURIComponent(`/cb?${k}=${v}`)}%ZZ`,
+      (k: string, v: string) => `?=${encodeURIComponent(`/cb?${k}=${v}`)}&b=2`,
+      (k: string, v: string) => `#https://u:${v}@h.example.test/cb?${k}=1`,
     ];
     const readable = (href: string): string[] => {
       const url = new URL(href, base);
@@ -564,17 +572,20 @@ describe("runner capture and the run registry", () => {
     expectNoFakes(all);
   });
 
-  it("records an invalid status or a non-string body as a failed attempt, retried, without rejecting the run", async () => {
-    const replies = [{ status: Number.NaN, body: "x" }, { status: 200, body: 42 }, { status: 200, body: "{}" }];
+  it.each([
+    ["an invalid status", { status: Number.NaN, body: "x" }, "HTTP client returned an invalid status code"],
+    ["a non-string body", { status: 200, body: 42 }, "HTTP client returned a response body that is not a string"],
+    ["a throwing body getter", { status: 200, get body(): string { throw new Error("stream reset"); } }, "HTTP client response body could not be read: stream reset"],
+  ])("records a resolved response with %s as an error, never resending it", async (_label, reply, error) => {
     let sends = 0;
-    const httpClient = { send: async () => ({ headers: {}, size: 1, duration: 1, ...replies[sends++] }) } as unknown as HttpClient;
+    const httpClient = {
+      send: async () => ((sends += 1), Object.defineProperties({ headers: {}, size: 1, duration: 1 }, Object.getOwnPropertyDescriptors(reply))),
+    } as unknown as HttpClient;
     const report = await runCollection(collection([request("flaky", { method: "GET", url: "{{baseUrl}}/x" })]), { environment: "test", retries: 2, httpClient });
-    expect(sends).toBe(3);
-    expect(report.results[0]?.attempts?.map((attempt) => attempt.error ?? attempt.statusCode)).toEqual([
-      "HTTP client returned an invalid status code",
-      "HTTP client returned a response body that is not a string",
-      200,
-    ]);
+    expect(sends).toBe(1);
+    expect(report.results[0]?.status).toBe("error");
+    expect(report.results[0]?.error).toBe(error);
+    expect(report.results[0]?.attempts).toHaveLength(1);
   });
 
   it("does not resend a request when a reporter throws", async () => {
@@ -824,11 +835,15 @@ describe("redaction work stays bounded", () => {
   it("keeps each Layer 2 pass linear on hostile text", () => {
     const keywordShapes = ["token=a ", 'name="X-Api-Key"\n', '{"name":"X-Api-Key","a":', "password: {\"a\": [", "(x-api-key ", "\\u0022access_token\\u0022:", "<password a=b "];
     for (const shape of keywordShapes) linear(shape, (scale) => redactText(shape.repeat(Math.floor((50_000 * scale) / shape.length))));
-    const urlShapes = ["https://a b", "//u:p@h ", "x:y?z ", "https://a\t"];
+    const urlShapes = ["https://a b", ["//u", "p@h "].join(":"), "x:y?z ", "https://a\t"];
     for (const shape of urlShapes) linear(shape, (scale) => redactText(shape.repeat(Math.floor((50_000 * scale) / shape.length))));
     // One URL token followed by many closers, which the token trim walks back over.
     linear("closers", (scale) => redactText(`see https://h.example.test/x?a=1${")".repeat(5_000 * scale)}`));
     linear("nested params", (scale) => redactUrl(`https://h.example.test/?${"next=%2Fcb%3Fa%3D1%3Bb%3D2&".repeat(5_000 * scale)}`));
+    // Backslash runs: escape detection and \\uXXXX decoding step over a run once, in text and in JSON member names.
+    linear("backslashes", (scale) => redactText(`token ${"\\".repeat(4_000 * scale)} x`));
+    linear("backslash key", (scale) => redactBody(JSON.stringify({ ["\\".repeat(4_000 * scale)]: 1 }), { contentType: "application/json" }));
+    linear("long word key", (scale) => redactText(`${"a".repeat(20_000 * scale)}token=x`));
     linear("cookie parts", (scale) => redactHeaders({ "set-cookie": `a="b; ${"c=1, d=2; ".repeat(5_000 * scale)}`, cookie: "x=1; ".repeat(5_000 * scale) }));
     const registry = createCredentialRegistry();
     for (let index = 0; index < 2000; index += 1) registry.add(`credentialvalue${index}`);
@@ -845,5 +860,205 @@ describe("redaction work stays bounded", () => {
     const result = sanitizeRequestResult({ name: "n", response: { status: 200, headers: { "x-trace": "kept" }, body } }, { registry });
     expect(result.response.headers).toEqual({ "x-trace": "kept" });
     expect(JSON.parse(result.response.body).items).toHaveLength(2000);
+  });
+});
+
+describe("round 8 boundary families", () => {
+  const reply = (status: number, body: string, headers: Record<string, string> = {}): HttpClientResponse => ({ status, headers, body, size: body.length, duration: 1 });
+  const echoing = (respond: (req: Request) => Response | Promise<Response>): typeof fetch =>
+    (async (input: RequestInfo | URL, init?: RequestInit) => respond(new Request(input, init))) as typeof fetch;
+
+  it("keeps a safe suffix after a redacted URL value, also when the text is redacted again", () => {
+    const secret = fake("suffix-token");
+    const once = redactText(`see https://h.example.test/x?token=${secret}#frag and https://h.example.test/y?api_key=${secret}&page=2`);
+    expect(once).toBe("see https://h.example.test/x?token=[REDACTED]#frag and https://h.example.test/y?api_key=[REDACTED]&page=2");
+    expect(redactText(once)).toBe(once);
+    // Metadata members are not credentials: token_type and a JSON state member stay.
+    expect(JSON.parse(redactBody(JSON.stringify({ token_type: "Bearer", state: "completed", id_token_hint: secret }), { contentType: "application/json" })!)).toEqual({ token_type: "Bearer", state: "completed", id_token_hint: "[REDACTED]" });
+  });
+
+  it("redacts a key= value inside a word of any length, as the base body rule did", () => {
+    const secret = fake("long-word-token");
+    for (const text of [`${"a".repeat(300)}token=${secret}`, `xtoken=${secret}`, `barcode=${secret}&page=2`]) expect(redactText(text), text.slice(-40)).not.toContain(secret);
+  });
+
+  it("redacts each Set-Cookie field from the fetch client on its own, a second cookie named Path or Domain included", async () => {
+    const cookies = { path: fake("path-cookie"), domain: fake("domain-cookie") };
+    const httpClient = createFetchHttpClient({
+      fetchImpl: echoing(() => {
+        const headers = new Headers({ "content-type": "text/plain" });
+        headers.append("set-cookie", "sid=abc; Path=/; HttpOnly");
+        headers.append("set-cookie", `Path=${cookies.path}; Secure`);
+        headers.append("set-cookie", `Domain=${cookies.domain}`);
+        return new Response(`denied ${cookies.path} ${cookies.domain}`, { status: 400, headers });
+      }),
+    });
+    const { report, all } = await runAndReport([request("cookies", { method: "GET", url: "{{baseUrl}}/c" })], { environment: "test", httpClient });
+    expect(report.results[0]?.status).toBe("failed");
+    expect(report.results[0]?.response?.body).toBe("denied [REDACTED] [REDACTED]");
+    for (const cookie of Object.values(cookies)) expect(all).not.toContain(cookie);
+  });
+
+  it("builds the report with the registry at completion: a parallel sibling's later reveal is scrubbed from an earlier echo", async () => {
+    const revealed = fake("sibling-access");
+    const httpClient: HttpClient = {
+      async send(req) {
+        if (req.url.endsWith("/echo")) return reply(400, `upstream said ${revealed}`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return reply(200, JSON.stringify({ access_token: revealed }), { "content-type": "application/json" });
+      },
+    };
+    const items = [request("1-echo", { method: "GET", url: "{{baseUrl}}/echo" }), request("2-token", { method: "GET", url: "{{baseUrl}}/token" })];
+    const { report, outputs } = await runAndReport(items, { environment: "test", httpClient, parallel: true, concurrency: 2 });
+    expect(report.results[0]?.response?.body).toBe("upstream said [REDACTED]");
+    for (const output of [outputs.report, outputs.json, outputs.junit]) expect(output).not.toContain(revealed);
+  });
+
+  it("updates the registry after every script and cookie change, and matches decoded spellings in URL fields", async () => {
+    const rotated = { first: fake("first-session-token"), second: fake("second-session-token") };
+    const cookie = fake("script-cookie");
+    const spaced = fake("spaced bot");
+    const percent = `%${spaced.charCodeAt(0).toString(16)}${encodeURIComponent(spaced.slice(1))}`;
+    const pre = (code: string) => ({ type: "pre-request" as const, code });
+    const items = [
+      request("1-rotate", { method: "GET", url: "{{baseUrl}}/rotate" }, { runtime: { scripts: [pre(`env.set("session_token", ${JSON.stringify(rotated.first)});`), pre(`env.set("session_token", ${JSON.stringify(rotated.second)});`)] } }),
+      request("2-cookie", { method: "GET", url: "{{baseUrl}}/never" }, { runtime: { scripts: [pre(`cookies.set("sid", ${JSON.stringify(cookie)}, "https://api.example.test/"); throw new Error("rejected " + cookies.get("sid", "https://api.example.test/"));`)] } }),
+      request("3-spellings", { method: "GET", url: `{{baseUrl}}/p/${percent}?q=${encodeURIComponent(spaced).replace(/%20/g, "+")}&r=${percent}` }),
+    ];
+    const httpClient: HttpClient = { send: async (req) => reply(400, req.url.endsWith("/rotate") ? `old ${rotated.first} new ${rotated.second}` : "{}") };
+    const environment = { name: "test", variables: { baseUrl: "https://api.example.test", bot_token: spaced } };
+    const logs = logCollector();
+    const report = await runCollection({ ...collection(items), environments: { test: environment } }, { environment: "test", allowScripts: true, httpClient, reporter: logs.reporter as never });
+    const all = [JSON.stringify(report), reportToJUnitXml(report), JSON.stringify(logs.records)].join("\n");
+    expect(report.results[0]?.response?.body).toBe("old [REDACTED] new [REDACTED]");
+    expect(report.results[1]).toMatchObject({ status: "error", error: "Pre-request script failed: Error: rejected [REDACTED]" });
+    expect(report.results[2]?.url).toBe("https://api.example.test/p/[REDACTED]?q=[REDACTED]&r=[REDACTED]");
+    for (const secret of [rotated.first, rotated.second, cookie, spaced, encodeURIComponent(spaced), percent]) expect(all).not.toContain(secret);
+  });
+
+  it("registers short structured values and applies a custom registry after the keyword pass", async () => {
+    const short = ["fa", "ke5"].join("");
+    const body = JSON.stringify({ pairs: [["access_token", short]], echo: short });
+    const httpClient: HttpClient = { send: async () => reply(200, body, { "content-type": "application/json" }) };
+    const item = request("short", { method: "GET", url: "{{baseUrl}}/s" }, testScript(`test("echo", function() { expect(res.body.echo).to.equal("other"); });`));
+    const { report, all } = await runAndReport([item], { environment: "test", allowScripts: true, httpClient });
+    expect(report.results[0]?.assertions[0]).toMatchObject({ passed: false, actual: "[REDACTED]" });
+    expect(all).not.toMatch(new RegExp(`\\b${short}\\b`));
+    // A registry implementation that knows the key word "token" must not hide the key from the keyword pass.
+    const secret = fake("custom-registry-token");
+    const inner = createCredentialRegistry();
+    inner.add("token");
+    expect(redactText(`token=${secret}`, { registry: { ...inner, scrub: (text: string) => inner.scrub(text), has: (v: unknown) => inner.has(v) } as never })).not.toContain(secret);
+  });
+
+  it("never resends a resolved response, keeps incomplete provenance across retries, and gives scripts the raw response", async () => {
+    const echo = fake("retried-echo");
+    let sends = 0;
+    const throwing = (): Record<string, string> => {
+      const headers = { "content-type": "application/json" } as Record<string, string>;
+      Object.defineProperty(headers, "x-refresh-token", { enumerable: true, get: () => { throw new Error("header unavailable"); } });
+      return headers;
+    };
+    const retried: HttpClient = { send: async () => ((sends += 1), sends === 1 ? reply(503, "{}", throwing()) : reply(200, JSON.stringify({ echo }), { "content-type": "application/json" })) };
+    const named = testScript(`test("echo is " + res.body.echo, function() { expect(res.body.echo).to.equal("other"); });`);
+    const { report, all } = await runAndReport([request("retried", { method: "GET", url: "{{baseUrl}}/r" }, named)], { environment: "test", retries: 1, allowScripts: true, httpClient: retried });
+    expect(sends).toBe(2);
+    expect(report.results[0]).toMatchObject({ status: "failed", response: { body: WITHHELD }, assertions: [{ name: WITHHELD, actual: WITHHELD, expected: WITHHELD }] });
+    expect(all).not.toContain(echo);
+
+    const malformed: Array<[string, Partial<HttpClientResponse>]> = [
+      ["null header map", { headers: null as never }],
+      ["redirect without location", { headers: {}, redirects: [{ status: 302, url: "https://api.example.test/r", location: undefined as never, duration: 1 }] }],
+    ];
+    for (const [label, fields] of malformed) {
+      const client: HttpClient = { send: async () => ({ ...reply(200, JSON.stringify({ echo })), ...fields }) };
+      const result = (await runCollection(collection([request(label, { method: "GET", url: "{{baseUrl}}/m" })]), { environment: "test", httpClient: client })).results[0]!;
+      expect(result.response?.body, label).toBe(WITHHELD);
+    }
+
+    // A script that catches an unreadable header sees the client's own header object and keeps its base outcome.
+    const catching = testScript(`let caught = false; try { res.headers["x-refresh-token"]; } catch (error) { caught = true; } test("caught", function() { expect(caught).to.equal(true); });`);
+    const raw: HttpClient = { send: async () => reply(200, "{}", throwing()) };
+    const outcome = (await runCollection(collection([request("catching", { method: "GET", url: "{{baseUrl}}/c" }, catching)]), { environment: "test", allowScripts: true, httpClient: raw })).results[0]!;
+    expect(outcome.status).toBe("passed");
+    // The header could not be read, so the script-computed name is withheld; the outcome is the base one.
+    expect(outcome.assertions[0]).toMatchObject({ name: WITHHELD, passed: true });
+  });
+
+  it("gives reporters start metadata sanitized with the run registry, and maps each result to its item", async () => {
+    const secret = fake("environment-session-token");
+    const records: Array<{ event: string; payload: unknown }> = [];
+    const client = (): LogFnClient => ({
+      info: (event, payload) => records.push({ event, payload }),
+      warn: (event, payload) => records.push({ event, payload }),
+      debug: (event, payload) => records.push({ event, payload }),
+      error: (event, _error, payload) => records.push({ event, payload }),
+      child: () => client(),
+    });
+    const logfn = logfnReporter(client());
+    const banner: string[] = [];
+    const consoleReporter = createConsoleReporter({ write: (text) => banner.push(text), color: false });
+    const json: string[] = [];
+    const item = { ...request(`get ${secret}`, { method: "GET", url: "{{baseUrl}}/x" }), path: `dir/${secret}.yml` };
+    const named: Collection = { ...collection([item]), info: { name: `Prod ${secret}`, type: "collection" }, environments: { test: { name: `env ${secret}`, variables: { baseUrl: "https://api.example.test", session_token: secret } } } };
+    const httpClient: HttpClient = { send: async () => reply(500, "{}") };
+    const report = await runCollection(named, {
+      environment: "test",
+      httpClient,
+      reporter: {
+        onStart: (c, o) => (logfn.onStart?.(c, o), consoleReporter.onStart?.(c, o)),
+        onRequestStart: (entry) => logfn.onRequestStart?.(entry),
+        onRequestComplete: (result) => logfn.onRequestComplete?.(result),
+        onComplete: (done) => createJsonReporter({ write: (text) => json.push(text) }).onComplete?.(done),
+      },
+    });
+    for (const output of [JSON.stringify(records), banner.join(""), JSON.stringify(report), json.join(""), reportToJUnitXml(report)]) expect(output).not.toContain(secret);
+    expect(report.results[0]?.path).toBe("dir/[REDACTED].yml");
+    expect(resultItemOf(report.results[0]!)?.path).toBe(item.path);
+  });
+
+  it("collects no code from variables or from a grant_type= inside a JSON string", async () => {
+    const items = [
+      request("1-returns VALIDATION_ERROR", { method: "GET", url: "{{baseUrl}}/a" }),
+      request("2-note", { method: "GET", url: "{{baseUrl}}/b" }),
+    ];
+    const bodies: Record<string, string> = {
+      "/a": `status VALIDATION_ERROR`,
+      "/b": JSON.stringify({ note: "send grant_type=x next time", code: "FORMAT_ERROR", detail: "FORMAT_ERROR" }),
+    };
+    const httpClient: HttpClient = { send: async (req) => reply(400, bodies[new URL(req.url).pathname] ?? "{}") };
+    const environment = { name: "test", variables: { baseUrl: "https://api.example.test", code: "VALIDATION_ERROR" } };
+    const report = await runCollection({ ...collection(items), environments: { test: environment } }, { environment: "test", httpClient });
+    expect(report.results[0]).toMatchObject({ name: "1-returns VALIDATION_ERROR", response: { body: "status VALIDATION_ERROR" } });
+    expect(JSON.parse(report.results[1]!.response!.body)).toMatchObject({ code: "[REDACTED]", detail: "FORMAT_ERROR" });
+  });
+
+  it("emits plain data: a toJSON hook or function in a result never runs in JSON or JUnit output", () => {
+    const secret = fake("hook-token");
+    const registry = createCredentialRegistry();
+    registry.collectRequest({ headers: { "x-api-key": secret } });
+    const raw = {
+      name: "n", path: "p", method: "GET", url: "https://h.example.test/", status: "failed", duration: 1,
+      request: { method: "GET", url: "https://h.example.test/", headers: {}, toJSON: () => secret },
+      assertions: [{ name: "a", passed: false, actual: { toJSON: () => secret }, expected: Object.assign(() => secret, { toJSON: () => secret }) }],
+      extra: { toJSON: () => secret },
+      toJSON: () => ({ leaked: secret }),
+    };
+    const sanitized = sanitizeRequestResult(raw as never, { registry });
+    const report: RunReport = { id: "r", collectionName: "c", environment: "e", startedAt: "s", completedAt: "c", duration: 1, summary: { total: 1, passed: 0, failed: 1, skipped: 0, errors: 0, duration: 1 }, results: [sanitized as never] };
+    expect(JSON.stringify(sanitized)).not.toContain(secret);
+    expect(reportToJUnitXml(report)).not.toContain(secret);
+  });
+
+  it("truncates at the same byte count Buffer.byteLength gives, lone surrogates as 3 bytes", () => {
+    const samples = ["\ud800界", "a\udc00b", "😀x", "\ud800𐀀", "ab\ud800"];
+    for (const sample of samples) {
+      for (let limit = 0; limit <= 8; limit += 1) {
+        const cut = truncateUtf8(sample, limit);
+        expect(Buffer.byteLength(cut, "utf8"), `${JSON.stringify(sample)} ${limit}`).toBeLessThanOrEqual(limit);
+        expect(sample.startsWith(cut)).toBe(true);
+      }
+    }
+    expect(truncateUtf8("\ud800界", 4)).toBe("\ud800");
   });
 });

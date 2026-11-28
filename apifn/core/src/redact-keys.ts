@@ -1,0 +1,186 @@
+/**
+ * The credential key vocabulary of the ApiFn redaction engine (API-41): one
+ * classifier (isParamName) for every structured position (query, fragment and
+ * form keys, cookie and header names, JSON members, name/value names), the
+ * collection rule for the run registry and the Layer 2 keyword rule. Split
+ * from redact.ts, which owns the engine. Every function is linear.
+ */
+
+export const DEFAULT_REDACT_HEADERS = [
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "set-cookie",
+  "x-api-key",
+  "x-auth-token",
+  "x-access-token",
+  "x-refresh-token",
+  "x-csrf-token",
+  "x-xsrf-token",
+  "x-amz-security-token",
+  "x-goog-api-key",
+  "dpop",
+];
+const DEFAULT_HEADER_SET = new Set(DEFAULT_REDACT_HEADERS);
+/** Exact credential keys, OAuth 1.0a and OIDC request keys included (pwd, oauth_verifier, id_token_hint, SAMLResponse). */
+const EXACT_KEYS = new Set([
+  "bearer", "code", "devicecode", "handoffcode", "otp", "session", "sid", "usercode", "key", "auth", "sig", "pwd",
+  "idtokenhint", "logintokenhint", "samlresponse",
+]);
+/** Names redacted as credentials whose values are collected only when token-shaped (they also name plain data). */
+const WEAK_KEYS = new Set(["key", "auth", "sig", "state", "nonce"]);
+/** Request body parameters that make it an OAuth token-endpoint exchange, where a code member is an authorization code. */
+export const OAUTH_EXCHANGE_KEYS = new Set(["grant_type", "code_verifier", "redirect_uri"]);
+const KEY_SUFFIXES = [
+  "accesskey", "apikey", "assertion", "authorization", "backupcode", "codeverifier", "cookie", "credential",
+  "credentials", "jwt", "passphrase", "passwd", "password", "privatekey", "recoverycode", "secret", "secretkey",
+  "sessionid", "sessionkey", "signature", "signingkey", "token", "verifier",
+];
+const HEADER_WORDS = ["authorization", "cert", "cookie", "credential", "hmac", "jwt", "passwd", "password", "secret", "session", "signature", "token"];
+const HEADER_PARTS = new Set(["auth", "csrf", "otp", "sig", "xsrf"]);
+const PARAM_ONLY_KEYS = new Set(["state", "nonce"]);
+const TEXT_WORDS = [
+  "token", "secret", "passw", "passphrase", "apikey", "authoriz", "credential", "cookie", "session", "signature",
+  "privatekey", "accesskey", "jwt", "assertion", "csrf", "xsrf", "bearer",
+];
+const TEXT_EXACT = new Set(["code", "codes", "sid", "state", "auth", "pwd"]);
+/** The base runner's body keys: key= anywhere in a word (xtoken=V) stays a keyword, as it was on the base. */
+const BASE_TEXT_KEYS = /(?:apikey|api_key|authorization|bearer|code|handoffcode|otp|password|refreshtoken|sessiontoken|token)$/i;
+/** Prose words that are credential keys but do not mark a quoted name in value position. */
+export const BARE_WORDS = new Set(["token", "tokens", "secret", "secrets", "key", "keys", "code", "codes", "state", "auth", "bearer"]);
+export const NAME_KEYS = new Set(["name", "key", "header", "field", "param", "parameter"]);
+export const VALUE_KEYS = new Set(["value", "values", "val", "content"]);
+export const URL_HEADERS = new Set(["location", "content-location", "referer"]);
+/** Set-Cookie attributes and the values each keeps; any other value is redacted (a cookie joined into the field may carry that name). */
+const COOKIE_ATTRIBUTES = new Map<string, RegExp>([
+  ["path", /^\/\S*$/],
+  ["domain", /^\.?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/],
+  ["expires", /^[A-Za-z]{3},? [\w :-]+$/],
+  ["max-age", /^-?\d{1,12}$/],
+  ["samesite", /^(?:strict|lax|none)$/i],
+  ["priority", /^(?:low|medium|high)$/i],
+  ["secure", /^$/],
+  ["httponly", /^$/],
+  ["partitioned", /^$/],
+]);
+
+/** A Set-Cookie part (after the first pair) that is an attribute with a well-formed value. */
+export function isCookieAttribute(part: string): boolean {
+  const eq = part.indexOf("=");
+  const name = (eq < 0 ? part : part.slice(0, eq)).trim().toLowerCase();
+  return COOKIE_ATTRIBUTES.get(name)?.test(eq < 0 ? "" : part.slice(eq + 1).trim()) ?? false;
+}
+
+const utf8 = new TextDecoder();
+
+/** Percent-decodes as WHATWG URL and URLSearchParams do: valid %XX runs as UTF-8 (U+FFFD for bad bytes), others kept. */
+export const percentDecode = (text: string): string =>
+  text.includes("%")
+    ? text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => utf8.decode(Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16))))
+    : text;
+
+/** Decodes a query, fragment or form component exactly as URLSearchParams does (+ is a space). */
+export const formDecode = (text: string): string => percentDecode(text.replace(/\+/g, " "));
+
+/** Decodes \uXXXX escapes (any backslash run, found without backtracking) and runs of %XX escapes. */
+export function decodeEscapes(text: string): string {
+  const unescaped = text.includes("\\")
+    ? text.replace(/(?<!\\)\\+u([0-9a-f]{4})/gi, (_match, unicode: string) => String.fromCharCode(Number.parseInt(unicode, 16)))
+    : text;
+  return percentDecode(unescaped);
+}
+
+export const normalize = (key: string): string => key.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** The decoded key and, for bracketed form keys such as user[password], its last segment. */
+function keyCandidates(key: string): string[] {
+  const decoded = decodeEscapes(key).replace(/\\/g, "");
+  const segment = /\[([^[\]]*)\]\s*$/.exec(decoded)?.[1];
+  return segment === undefined ? [decoded] : [decoded, segment];
+}
+
+export function isSensitiveKey(key: string): boolean {
+  return keyCandidates(key).some((candidate) => {
+    const n = normalize(candidate);
+    const singular = n.endsWith("s") ? n.slice(0, -1) : n;
+    return [n, singular].some((form) => EXACT_KEYS.has(form) || KEY_SUFFIXES.some((suffix) => form.endsWith(suffix)));
+  });
+}
+
+/** A plural of "token" (max_tokens): a number under it is a count, kept and never collected. */
+const isCountKey = (key: string): boolean => normalize(decodeEscapes(key)).endsWith("tokens");
+
+export const isCount = (key: string, value: unknown): boolean => (typeof value === "number" || typeof value === "bigint") && isCountKey(key);
+
+function headerWordMatch(name: string): boolean {
+  const n = normalize(name);
+  const lower = name.trim().toLowerCase();
+  return (
+    DEFAULT_HEADER_SET.has(lower) ||
+    HEADER_WORDS.some((word) => n.includes(word)) ||
+    (n.endsWith("key") && lower.includes("-")) ||
+    lower.split(/[-_\s]+/).some((part) => HEADER_PARTS.has(part))
+  );
+}
+
+/** A name whose value is a credential by name alone (configured, a credential key, or a header-shaped credential name). */
+export function isCredentialName(name: string, names: ReadonlySet<string>): boolean {
+  return names.has(name.trim().toLowerCase()) || isSensitiveKey(name) || keyCandidates(name).some((candidate) => candidate.includes("-") && headerWordMatch(candidate));
+}
+
+/** Metadata about a credential, not one (token_type, token_endpoint, session_expires_in): exempt from the header-word rules only. */
+const METADATA_SUFFIX = /(?:type|endpoint|uri|url|expiresin|expiresat|expires|ttl|count|length|lifetime|method|methods|supported|format|policy|enabled|required)$/;
+
+function isCredentialHeader(name: string, names: ReadonlySet<string>): boolean {
+  if (isCredentialName(name, names)) return true;
+  const n = normalize(name);
+  return !METADATA_SUFFIX.test(n) && (headerWordMatch(name) || (n.endsWith("key") && n.length > 3));
+}
+
+/**
+ * The one classifier for every structured position: query, fragment and form keys, cookie and header names, JSON
+ * members and the names of name/value objects and [name, value] pairs (also the part after a nested ? or ;). The
+ * OAuth redirect parameters state and nonce are credentials everywhere except as JSON members ({"state":"completed"}).
+ */
+export function isParamName(key: string, names: ReadonlySet<string>, member = false): boolean {
+  const nested = /[?;]([^?;]*)$/.exec(key)?.[1];
+  return [key, ...(nested ? [nested] : [])].some(
+    (form) => isCredentialHeader(form, names) || (!member && keyCandidates(form).some((candidate) => PARAM_ONLY_KEYS.has(normalize(candidate)))),
+  );
+}
+
+const lastForm = (key: string): string => {
+  const candidates = keyCandidates(/[?;]([^?;]*)$/.exec(key)?.[1] ?? key);
+  const n = normalize(candidates[candidates.length - 1]);
+  return n.endsWith("s") && n.length > 3 ? n.slice(0, -1) : n;
+};
+
+/**
+ * Whether the registry collects the value of a credential-classified name: never a count, a code only from an
+ * OAuth exchange or a URL, a weak or header-word-only name's only when token-shaped; any other one whatever its length.
+ */
+export function collectable(key: string, value: unknown, names: ReadonlySet<string>, oauth: boolean): boolean {
+  if (isCount(key, value)) return false;
+  const form = lastForm(key);
+  if (form === "code") return oauth;
+  if (names.has(key.trim().toLowerCase()) || (isCredentialName(key, names) && !WEAK_KEYS.has(form))) return true;
+  return typeof value === "string" && value.length >= 8 && isTokenShaped(value);
+}
+
+/** Layer 2: a word that, followed by a separator, starts a credential value (followed by =, a base body key too). */
+export function isTextKeyword(token: string, names: ReadonlySet<string>, equals = false): boolean {
+  if (equals && BASE_TEXT_KEYS.test(token)) return true;
+  const trimmed = token.replace(/^[!#$*+^`|~.]+|[!#$*+^`|~.]+$/g, "");
+  return [token, trimmed].some((form) => {
+    if (form === "") return false;
+    if (isCredentialName(form, names)) return true;
+    return keyCandidates(form).some((candidate) => {
+      const n = normalize(candidate);
+      return TEXT_WORDS.some((word) => n.includes(word)) || TEXT_EXACT.has(n) || n.endsWith("key") || n.endsWith("otp") || n.endsWith("otps");
+    });
+  });
+}
+
+/** A value shaped like a token: 8+ token68 characters, not a plain word. */
+export const isTokenShaped = (value: string): boolean =>
+  /^[A-Za-z0-9\-._~+/]{8,}=*$/.test(value) && (/[^A-Za-z]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)));

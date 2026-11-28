@@ -328,7 +328,7 @@ export function createFetchHttpClient(
       notify(request.onReceived, {
         url,
         status: response.status,
-        headers: { ...toHeadersRecord(response.headers), ...(setCookieHeaders.length > 0 ? { "set-cookie": setCookieHeaders.join("; ") } : {}) },
+        headers: { ...toHeadersRecord(response.headers), ...(setCookieHeaders.length > 0 ? { "set-cookie": setCookieHeaders.join("\n") } : {}) },
       });
       if (setCookieHeaders.length > 0) {
         cookieJar.storeFromResponse(url, setCookieHeaders);
