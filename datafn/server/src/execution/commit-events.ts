@@ -16,7 +16,7 @@
  * external object, the reference check and the external call all stay with
  * the application.
  */
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import type { Adapter } from "@superfunctions/db";
 
 import type { DatafnPlugin } from "../core-types.js";
@@ -34,6 +34,21 @@ const DEFAULT_RETRY_BASE_MS = 1_000;
 const DEFAULT_RETRY_MAX_MS = 5 * 60 * 1000;
 const MAX_EVENT_TYPE_LENGTH = 200;
 const MAX_ERROR_LENGTH = 1_000;
+/** The longest lease, retry delay or defer DataFn schedules: ten years, well inside the Date range. */
+export const MAX_COMMIT_EVENT_DELAY_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+
+/**
+ * The exact key of a namespace in the commit-event tables: the lowercase hex
+ * SHA-256 of its UTF-8 bytes. The outbox's `namespace_key` column and the
+ * fence rows' `id` hold it, and every scan, claim and fence compares it, so
+ * no database collation (case, accent, width or trailing-space folding) can
+ * match one namespace's rows for another. The `namespace` columns keep the
+ * text for callbacks and diagnostics. An application taking fences or
+ * cleaning up rows with raw SQL uses this key.
+ */
+export function commitEventNamespaceKey(namespace: string): string {
+  return createHash("sha256").update(namespace, "utf8").digest("hex");
+}
 
 export type CommitEventJson =
   | null
@@ -61,7 +76,8 @@ export interface CommitDeleteContext {
   /**
    * Persists `event` in the deleting write's transaction and returns its
    * stable id. A rolled-back write discards it. Usable only until the hook
-   * returns.
+   * returns (for an async hook, until its promise settles); a later call
+   * rejects.
    */
   enqueueCommitEvent(event: CommitEventInput): Promise<string>;
 }
@@ -190,7 +206,7 @@ export function supportsCommitEventTransactions(db: Adapter): boolean {
 /** The message for an adapter whose internal rows commit events cannot read. */
 export const COMMIT_EVENTS_UNSUPPORTED_ADAPTER_MESSAGE =
   "Commit events do not support Drizzle on MySQL: its internal reads return the driver's [rows, fields] result, " +
-  "so events could be written but never claimed. Use the Kysely or Prisma adapter on MySQL";
+  "so events could be written but never claimed. Use the Kysely adapter on MySQL";
 
 /**
  * Throws DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER for an adapter commit events
@@ -246,13 +262,14 @@ async function ensureTablesAndFenceRow(db: Adapter, namespace?: string): Promise
   }
   await ready;
   if (namespace === undefined) return;
-  let namespaces = FENCE_ROWS_READY.get(key);
-  if (namespaces?.has(namespace)) return;
-  const where = [{ field: "id", op: "eq" as const, value: namespace }];
+  const fenceId = commitEventNamespaceKey(namespace);
+  let fenceIds = FENCE_ROWS_READY.get(key);
+  if (fenceIds?.has(fenceId)) return;
+  const where = [{ field: "id", op: "eq" as const, value: fenceId }];
   if (!(await db.internal.findOne(COMMIT_EVENT_FENCE_TABLE, where))) {
     try {
       await db.internal.create(COMMIT_EVENT_FENCE_TABLE, {
-        id: namespace,
+        id: fenceId,
         namespace,
         token: randomUUID(),
         updated_at: new Date().toISOString(),
@@ -262,11 +279,11 @@ async function ensureTablesAndFenceRow(db: Adapter, namespace?: string): Promise
       if (!(await db.internal.findOne(COMMIT_EVENT_FENCE_TABLE, where))) throw error;
     }
   }
-  if (!namespaces) {
-    namespaces = new Set();
-    FENCE_ROWS_READY.set(key, namespaces);
+  if (!fenceIds) {
+    fenceIds = new Set();
+    FENCE_ROWS_READY.set(key, fenceIds);
   }
-  namespaces.add(namespace);
+  fenceIds.add(fenceId);
 }
 
 /**
@@ -290,33 +307,34 @@ export async function takeCommitEventFence(tx: Adapter, namespace: string): Prom
 
 async function holdOrCreateFence(tx: Adapter, namespace: string): Promise<void> {
   const now = new Date().toISOString();
-  if (await updateCommitEventFence(tx, namespace, now)) return;
+  const fenceId = commitEventNamespaceKey(namespace);
+  if (await updateCommitEventFence(tx, fenceId, now)) return;
   // Inserting the row holds it as well; a concurrent insert fails the write.
   // Some adapters read the inserted row back (Kysely and Prisma on MySQL),
   // which is fine for one fence but not between several: the drainer, which
   // takes several, never inserts here (see holdFences in drainCommitEvents).
   await tx.internal.create(COMMIT_EVENT_FENCE_TABLE, {
-    id: namespace,
+    id: fenceId,
     namespace,
     token: randomUUID(),
     updated_at: now,
   });
 }
 
-/** Updates the namespace's fence row with a fresh token; false when it has none. */
-async function updateCommitEventFence(tx: Adapter, namespace: string, now: string): Promise<boolean> {
+/** Updates the fence row `fenceId` (a namespace key) with a fresh token; false when there is none. */
+async function updateCommitEventFence(tx: Adapter, fenceId: string, now: string): Promise<boolean> {
   // A fresh token, so drivers that count only changed rows (MySQL) report it.
   const updated = await tx.internal.update(
     COMMIT_EVENT_FENCE_TABLE,
-    [{ field: "id", op: "eq", value: namespace }],
+    [{ field: "id", op: "eq", value: fenceId }],
     { token: randomUUID(), updated_at: now },
   );
   return updated > 0;
 }
 
-/** Forgets that `namespace`'s fence row exists, so the next ensure checks again. */
-function forgetFenceRow(db: Adapter, namespace: string): void {
-  FENCE_ROWS_READY.get(adapterIdentity(db))?.delete(namespace);
+/** Forgets that the fence row `fenceId` exists, so the next ensure checks again. */
+function forgetFenceRow(db: Adapter, fenceId: string): void {
+  FENCE_ROWS_READY.get(adapterIdentity(db))?.delete(fenceId);
 }
 
 function validateEventInput(event: CommitEventInput): { type: string; payload: string } {
@@ -347,6 +365,7 @@ async function insertCommitEvent(
   await tx.internal.create(COMMIT_EVENT_OUTBOX_TABLE, {
     id,
     namespace,
+    namespace_key: commitEventNamespaceKey(namespace),
     type,
     resource,
     record_id: recordId,
@@ -639,9 +658,12 @@ function positiveInteger(value: number | undefined, fallback: number, name: stri
   return value;
 }
 
-function positive(value: number | undefined, fallback: number, name: string): number {
+/** A positive delay of at most MAX_COMMIT_EVENT_DELAY_MS, so every scheduled time is a valid Date. */
+function positiveDelay(value: number | undefined, fallback: number, name: string): number {
   if (value === undefined) return fallback;
-  if (!Number.isFinite(value) || value <= 0) invalid(`${name} must be a positive number`);
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > MAX_COMMIT_EVENT_DELAY_MS) {
+    invalid(`${name} must be a positive number of milliseconds, at most ${MAX_COMMIT_EVENT_DELAY_MS}`);
+  }
   return value;
 }
 
@@ -663,10 +685,11 @@ function normalizeDecision(decision: DatafnCommitEventDecision): NormalizedDecis
   }
   if (action === "defer") {
     const delayMs = (decision as { delayMs?: number }).delayMs;
-    if (delayMs !== undefined && (!Number.isFinite(delayMs) || delayMs < 0)) {
+    if (delayMs !== undefined && (typeof delayMs !== "number" || Number.isNaN(delayMs) || delayMs < 0)) {
       invalid("a defer decision's delayMs must be a non-negative number");
     }
-    return { action, delayMs };
+    // A longer defer (Infinity included) waits the longest delay DataFn schedules.
+    return { action, delayMs: delayMs === undefined ? undefined : Math.min(delayMs, MAX_COMMIT_EVENT_DELAY_MS) };
   }
   return invalid(`resolve returned an unknown decision: ${JSON.stringify(decision)}`);
 }
@@ -700,9 +723,9 @@ export async function drainCommitEvents(
     invalid("fenceNamespaces must be a function");
   }
   const limit = positiveInteger(options.limit, DEFAULT_DRAIN_LIMIT, "limit");
-  const leaseMs = positive(options.leaseMs, DEFAULT_LEASE_MS, "leaseMs");
-  const baseMs = positive(options.retry?.baseMs, DEFAULT_RETRY_BASE_MS, "retry.baseMs");
-  const maxMs = positive(options.retry?.maxMs, DEFAULT_RETRY_MAX_MS, "retry.maxMs");
+  const leaseMs = positiveDelay(options.leaseMs, DEFAULT_LEASE_MS, "leaseMs");
+  const baseMs = positiveDelay(options.retry?.baseMs, DEFAULT_RETRY_BASE_MS, "retry.baseMs");
+  const maxMs = positiveDelay(options.retry?.maxMs, DEFAULT_RETRY_MAX_MS, "retry.maxMs");
   const clock = options.now ?? Date.now;
   const at = (offsetMs = 0) => new Date(clock() + offsetMs).toISOString();
   const backoff = (attempts: number) => Math.min(baseMs * 2 ** Math.min(Math.max(attempts - 1, 0), 30), maxMs);
@@ -741,8 +764,21 @@ export async function drainCommitEvents(
     }
   };
 
-  for await (const row of dueEvents()) {
-    const claimed = await claim(row);
+  for (const row of await dueEvents()) {
+    let claimed: ClaimedEvent | null;
+    try {
+      claimed = await claim(row);
+    } catch (error) {
+      // A contested claim can fail (a serialization failure or lock timeout
+      // when another drainer updates the row first). Nothing was taken, so
+      // the event is left for its next drain.
+      options.logger?.error("Commit event could not be claimed", {
+        error: String(error),
+        operation: "commit-events.drain",
+        eventId: String(row.id),
+      });
+      continue;
+    }
     if (!claimed) continue;
     result.claimed += 1;
     try {
@@ -771,51 +807,32 @@ export async function drainCommitEvents(
   return result;
 
   /**
-   * Due events, oldest first, at most `limit`. The database may compare
-   * namespaces loosely (MySQL PAD SPACE or a case-insensitive collation), so
-   * a scoped scan can return look-alike namespaces: those are skipped, and
-   * the scan pages on past them (a cursor on next_attempt_at, excluding the
-   * ids already seen at the cursor's value) until it has `limit` events of
-   * the exact namespace or no due event is left, so look-alikes never
-   * starve the namespace asked for.
+   * Due events, oldest first, at most `limit`: one query. A scoped drain
+   * compares `namespace_key`, an exact key no collation folds, so the
+   * database returns only the namespace's own events and a backlog of other
+   * namespaces cannot starve it.
    */
-  async function* dueEvents(): AsyncGenerator<Record<string, unknown>> {
-    const dueBy = at();
-    const seen = new Set<string>();
-    let cursor: unknown;
-    let atCursor: string[] = [];
-    let found = 0;
-    for (;;) {
-      const page = await db.internal.findMany(
-        COMMIT_EVENT_OUTBOX_TABLE,
-        [
-          { field: "next_attempt_at", op: "lte", value: dueBy },
-          ...(cursor === undefined ? [] : [{ field: "next_attempt_at", op: "gte" as const, value: cursor }]),
-          ...(atCursor.length === 0 ? [] : [{ field: "id", op: "not_in" as const, value: [...atCursor] }]),
-          ...(options.namespace !== undefined
-            ? [{ field: "namespace", op: "eq" as const, value: options.namespace }]
-            : []),
-        ],
-        { orderBy: "next_attempt_at", limit },
-      );
-      for (const row of page) {
-        const id = String(row.id);
-        if (cursor === undefined || String(row.next_attempt_at) !== String(cursor)) {
-          cursor = row.next_attempt_at;
-          atCursor = [];
-        }
-        atCursor.push(id);
-        // An event settled earlier in this call and due again (a defer with
-        // no delay under a fixed clock) waits for the next call.
-        if (seen.has(id)) continue;
-        seen.add(id);
-        if (options.namespace !== undefined && row.namespace !== options.namespace) continue;
-        yield row;
-        if (++found >= limit) return;
-      }
-      // An empty or short page is the end of the due events.
-      if (page.length === 0 || page.length < limit) return;
-    }
+  async function dueEvents(): Promise<Array<Record<string, unknown>>> {
+    const rows = await db.internal.findMany(
+      COMMIT_EVENT_OUTBOX_TABLE,
+      [
+        { field: "next_attempt_at", op: "lte", value: at() },
+        ...(options.namespace !== undefined
+          ? [{ field: "namespace_key", op: "eq" as const, value: commitEventNamespaceKey(options.namespace) }]
+          : []),
+      ],
+      { orderBy: "next_attempt_at", limit },
+    );
+    return rows.filter((row) => {
+      if (options.namespace === undefined || row.namespace === options.namespace) return true;
+      // Only a row written with a wrong key (by hand, say) lands here; it is
+      // never claimed for this namespace.
+      options.logger?.error("Commit event namespace does not match its namespace_key", {
+        operation: "commit-events.drain",
+        eventId: String(row.id),
+      });
+      return false;
+    });
   }
 
   async function claim(row: Record<string, unknown>): Promise<ClaimedEvent | null> {
@@ -855,7 +872,10 @@ export async function drainCommitEvents(
     };
   }
 
-  /** The event's namespace and the extra ones, sorted so drainers lock in one order. */
+  /**
+   * The event's namespace and the extra ones, deduplicated and sorted by
+   * their keys, so every drainer takes the fences in one order.
+   */
   function fencesFor(claimed: ClaimedEvent): string[] {
     // A configured callback must name its namespaces: anything but an array
     // (null included) retries the event rather than resolving it unfenced.
@@ -864,7 +884,11 @@ export async function drainCommitEvents(
     for (const namespace of extra) {
       if (typeof namespace !== "string" || namespace.length === 0) invalid("fenceNamespaces must return non-empty strings");
     }
-    return [...new Set([claimed.event.namespace, ...extra])].sort();
+    const byKey = new Map<string, string>();
+    for (const namespace of [claimed.event.namespace, ...(extra as string[])]) {
+      byKey.set(commitEventNamespaceKey(namespace), namespace);
+    }
+    return [...byKey.keys()].sort().map((fenceId) => byKey.get(fenceId)!);
   }
 
   /**
@@ -877,8 +901,9 @@ export async function drainCommitEvents(
   async function holdFences(tx: Adapter, namespaces: readonly string[]): Promise<void> {
     const now = at();
     for (const namespace of namespaces) {
-      if (await updateCommitEventFence(tx, namespace, now)) continue;
-      forgetFenceRow(db, namespace);
+      const fenceId = commitEventNamespaceKey(namespace);
+      if (await updateCommitEventFence(tx, fenceId, now)) continue;
+      forgetFenceRow(db, fenceId);
       throw new MissingFenceError(`The commit-event fence row of namespace "${namespace}" is missing; it is recreated on retry`);
     }
   }

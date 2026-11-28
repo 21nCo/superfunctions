@@ -14,11 +14,14 @@ import { describe, expect, it } from "vitest";
 import {
   COMMIT_EVENT_FENCE_TABLE,
   COMMIT_EVENT_OUTBOX_TABLE,
+  commitEventNamespaceKey,
   DatafnCommitEventsError,
   datafnCommitEventsPlugin,
   drainCommitEvents,
   ensureCommitEventTables,
   getDatafnCommitEventsConfig,
+  MAX_COMMIT_EVENT_DELAY_MS,
+  takeCommitEventFence,
   type DatafnCommitEvent,
 } from "../src/execution/commit-events.js";
 import {
@@ -146,7 +149,13 @@ function mysqlLike(db: Adapter, transactions: string[][]): Adapter {
   }) as Adapter;
 }
 
-type InternalCall = (method: string, table: string, args: any[], call: (...args: any[]) => Promise<any>) => Promise<any>;
+type InternalCall = (
+  method: string,
+  table: string,
+  args: any[],
+  call: (...args: any[]) => Promise<any>,
+  internal: Adapter["internal"],
+) => Promise<any>;
 
 /** `db` with every internal-table call, in and out of transactions, passed through `hook`. */
 function interceptInternal(db: Adapter, hook: InternalCall): Adapter {
@@ -156,7 +165,7 @@ function interceptInternal(db: Adapter, hook: InternalCall): Adapter {
         const value = Reflect.get(internal, method, internal);
         if (typeof value !== "function") return value;
         return (table: string, ...args: any[]) =>
-          hook(String(method), table, args, (...next: any[]) => value.call(internal, table, ...next));
+          hook(String(method), table, args, (...next: any[]) => value.call(internal, table, ...next), internal);
       },
     });
   const wrap = (target: any): Adapter =>
@@ -174,23 +183,54 @@ function interceptInternal(db: Adapter, hook: InternalCall): Adapter {
   return wrap(db);
 }
 
-/** `db` comparing outbox namespaces as a MySQL collation that ignores trailing spaces and case does. */
-function foldingNamespaces(db: Adapter): Adapter {
-  const fold = (value: unknown) => String(value).trimEnd().toLowerCase();
-  return interceptInternal(db, async (method, table, args, call) => {
-    const [where, ...rest] = args;
-    if (method !== "findMany" || table !== COMMIT_EVENT_OUTBOX_TABLE) return call(...args);
-    const byNamespace = where.find((clause: any) => clause.field === "namespace");
-    const rows = await call(where.filter((clause: any) => clause !== byNamespace), ...rest);
-    return byNamespace ? rows.filter((row: any) => fold(row.namespace) === fold(byNamespace.value)) : rows;
+/**
+ * `db` comparing every string in the commit-event tables as a loose MySQL
+ * collation does (utf8mb4_general_ci: case, accents and trailing spaces
+ * folded): reads, updates and deletes match folded values, and a create
+ * whose id folds to an existing one is a duplicate key.
+ */
+function foldingCollation(db: Adapter, seen?: { scans: any[][] }): Adapter {
+  const fold = (value: unknown) => String(value).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trimEnd();
+  const tables = new Set([COMMIT_EVENT_OUTBOX_TABLE, COMMIT_EVENT_FENCE_TABLE]);
+  return interceptInternal(db, async (method, table, args, call, internal) => {
+    if (!tables.has(table)) return call(...args);
+    if (method === "create") {
+      const existing = await internal.findMany(table, []);
+      if (existing.some((row: any) => fold(row.id) === fold(args[0].id))) throw new Error(`Duplicate entry for key '${table}.PRIMARY'`);
+      return call(...args);
+    }
+    if (!["findMany", "findOne", "update", "delete"].includes(method)) return call(...args);
+    const [where = [], ...rest] = args;
+    if (method === "findMany" && table === COMMIT_EVENT_OUTBOX_TABLE) seen?.scans.push(where);
+    const loose = where.filter((clause: any) => clause.op === "eq" && typeof clause.value === "string");
+    const exact = where.filter((clause: any) => !loose.includes(clause));
+    const matches = (row: any) => loose.every((clause: any) => fold(row[clause.field]) === fold(clause.value));
+    if (method === "findMany") {
+      const [options] = rest;
+      const rows = (await call(exact, { ...options, limit: undefined })).filter(matches);
+      return options?.limit === undefined ? rows : rows.slice(0, options.limit);
+    }
+    const rows = (await internal.findMany(table, exact)).filter(matches);
+    if (method === "findOne") return rows[0] ?? null;
+    let count = 0;
+    for (const row of rows) count += await call([{ field: "id", op: "eq", value: row.id }], ...rest);
+    return count;
   });
 }
 
 /** A queued outbox row as an enqueue stores it, written directly. */
-async function insertQueuedEvent(db: Adapter, id: string, namespace: string, objectId: string, at: string): Promise<void> {
+async function insertQueuedEvent(
+  db: Adapter,
+  id: string,
+  namespace: string,
+  objectId: string,
+  at: string,
+  namespaceKey = commitEventNamespaceKey(namespace),
+): Promise<void> {
   await db.internal.create(COMMIT_EVENT_OUTBOX_TABLE, {
     id,
     namespace,
+    namespace_key: namespaceKey,
     type: EVENT_TYPE,
     resource: "attachment",
     record_id: `att:${objectId}`,
@@ -207,12 +247,15 @@ async function insertQueuedEvent(db: Adapter, id: string, namespace: string, obj
   });
 }
 
+/** Namespaces a loose collation folds to "tenant-a": trailing space, case, accent. */
+const LOOK_ALIKES = ["tenant-a ", "Tenant-A", "tenant-\u00e1"];
+
 /** Due outbox rows of look-alike namespaces, all at one instant before any real event. */
 async function insertLookAlikes(db: Adapter, count: number, at: string): Promise<void> {
   await ensureCommitEventTables(db);
   for (let i = 0; i < count; i++) {
-    const id = `look-alike-${String(i).padStart(3, "0")}`;
-    await insertQueuedEvent(db, id, i % 2 === 0 ? "tenant-a " : "Tenant-A", `obj:${id}`, at);
+    const id = `look-alike-${String(i).padStart(5, "0")}`;
+    await insertQueuedEvent(db, id, LOOK_ALIKES[i % LOOK_ALIKES.length], `obj:${id}`, at);
   }
 }
 
@@ -696,7 +739,7 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
     expect((await app.remove("att:2")).body.result.ok).toBe(true);
     expect(objectIdsOf(await events(db))).toEqual(["obj-2"]);
     expect(await db.internal.findMany(COMMIT_EVENT_FENCE_TABLE, [])).toEqual([
-      expect.objectContaining({ id: "datafn", namespace: "datafn" }),
+      expect.objectContaining({ id: commitEventNamespaceKey("datafn"), namespace: "datafn" }),
     ]);
   });
 
@@ -705,7 +748,7 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
     const app = await serveCleanup(db);
     await app.attach("att:1", "obj-1");
     // A namespace restored without its fence row (the cache still says ready).
-    await db.internal.delete(COMMIT_EVENT_FENCE_TABLE, [{ field: "id", op: "eq", value: "datafn" }]);
+    await db.internal.delete(COMMIT_EVENT_FENCE_TABLE, [{ field: "id", op: "eq", value: commitEventNamespaceKey("datafn") }]);
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
     expect(await db.internal.findMany(COMMIT_EVENT_FENCE_TABLE, [])).toHaveLength(1);
     expect(objectIdsOf(await events(db))).toEqual(["obj-1"]);
@@ -908,9 +951,9 @@ describe("DATA-54 commit event contract", () => {
     expect(beforeRead.filter((step) => step === `update ${COMMIT_EVENT_FENCE_TABLE}`)).toHaveLength(3);
     expect(resolveTx.some((step) => step.startsWith("create "))).toBe(false);
     expect(resolveTx.slice(firstRead).some((step) => step.includes(COMMIT_EVENT_FENCE_TABLE))).toBe(false);
-    expect((await db.internal.findMany(COMMIT_EVENT_FENCE_TABLE, [])).map((row) => row.id).sort()).toEqual([
-      "aa-shared", "datafn", "zz-shared",
-    ]);
+    const fenceRows = await db.internal.findMany(COMMIT_EVENT_FENCE_TABLE, []);
+    expect(fenceRows.map((row) => row.namespace).sort()).toEqual(["aa-shared", "datafn", "zz-shared"]);
+    expect(fenceRows.every((row) => row.id === commitEventNamespaceKey(String(row.namespace)))).toBe(true);
   });
 
   it("never creates a fence row inside the decision: a row removed after it was ensured retries the event", async () => {
@@ -922,7 +965,7 @@ describe("DATA-54 commit event contract", () => {
     const traced = mysqlLike(db, transactions);
     // Ensured earlier (the cache says it exists), then removed.
     await ensureCommitEventTables(traced, "aa-shared");
-    await db.internal.delete(COMMIT_EVENT_FENCE_TABLE, [{ field: "id", op: "eq", value: "aa-shared" }]);
+    await db.internal.delete(COMMIT_EVENT_FENCE_TABLE, [{ field: "id", op: "eq", value: commitEventNamespaceKey("aa-shared") }]);
     const store = new FakeObjectStore(["obj-1"]);
     let now = Date.now() + 1_000;
     const options = {
@@ -939,7 +982,7 @@ describe("DATA-54 commit event contract", () => {
     now += 1_000;
     expect(await drainCommitEvents(traced, options)).toMatchObject({ claimed: 1, delivered: 1 });
     expect(transactions[1].some((step) => step.startsWith("create "))).toBe(false);
-    expect((await db.internal.findMany(COMMIT_EVENT_FENCE_TABLE, [])).map((row) => row.id).sort()).toEqual([
+    expect((await db.internal.findMany(COMMIT_EVENT_FENCE_TABLE, [])).map((row) => row.namespace).sort()).toEqual([
       "aa-shared", "datafn",
     ]);
     expect(store.logicalDeletions).toEqual(["obj-1"]);
@@ -1038,12 +1081,12 @@ describe("DATA-54 commit event contract", () => {
 
   it("drains only the exact namespace asked for, even when the database matches others", async () => {
     const base = memoryAdapter() as Adapter;
-    for (const tenant of ["tenant-a", "tenant-a ", "Tenant-A"]) {
+    for (const tenant of ["tenant-a", ...LOOK_ALIKES]) {
       const app = await serveCleanup(base, undefined, { tenant });
       await app.attach(`att:${tenant}`, `obj:${tenant}`);
       expect((await app.remove(`att:${tenant}`)).body.result.ok).toBe(true);
     }
-    const folding = foldingNamespaces(base);
+    const folding = foldingCollation(base);
     const store = new FakeObjectStore();
     const resolved: string[] = [];
     const result = await drainCommitEvents(folding, {
@@ -1058,7 +1101,7 @@ describe("DATA-54 commit event contract", () => {
     expect(result).toMatchObject({ claimed: 1, delivered: 1 });
     expect(resolved).toEqual(["tenant-a"]);
     expect(store.logicalDeletions).toEqual(["obj:tenant-a"]);
-    expect((await events(base)).map((row) => row.namespace).sort()).toEqual(["Tenant-A", "tenant-a "]);
+    expect((await events(base)).map((row) => row.namespace).sort()).toEqual([...LOOK_ALIKES].sort());
   });
 
   it("converges when another process creates the commit-event tables at the same moment", async () => {
@@ -1166,7 +1209,7 @@ describe("DATA-54 commit event contract", () => {
     expect((await app.remove("att:a")).body.result.ok).toBe(true);
     await insertLookAlikes(base, lookAlikes, new Date(Date.now() - 60_000).toISOString());
     const store = new FakeObjectStore();
-    const result = await drainCommitEvents(foldingNamespaces(base), {
+    const result = await drainCommitEvents(foldingCollation(base), {
       namespace: "tenant-a",
       limit,
       now: () => Date.now() + 1_000,
@@ -1181,7 +1224,7 @@ describe("DATA-54 commit event contract", () => {
     expect(left.every((row) => Number(row.generation) === 0)).toBe(true);
   });
 
-  it("still claims at most limit events of the exact namespace when it pages past look-alikes", async () => {
+  it("claims at most limit events of the exact namespace among look-alikes", async () => {
     const base = memoryAdapter() as Adapter;
     const app = await serveCleanup(base, undefined, { tenant: "tenant-a" });
     for (const i of [1, 2, 3]) {
@@ -1189,7 +1232,7 @@ describe("DATA-54 commit event contract", () => {
       expect((await app.remove(`att:${i}`)).body.result.ok).toBe(true);
     }
     await insertLookAlikes(base, 5, new Date(Date.now() - 60_000).toISOString());
-    const result = await drainCommitEvents(foldingNamespaces(base), {
+    const result = await drainCommitEvents(foldingCollation(base), {
       namespace: "tenant-a",
       limit: 2,
       now: () => Date.now() + 1_000,
@@ -1198,6 +1241,133 @@ describe("DATA-54 commit event contract", () => {
     });
     expect(result).toMatchObject({ claimed: 2, delivered: 2 });
     expect((await events(base)).filter((row) => row.namespace === "tenant-a")).toHaveLength(1);
+  });
+
+  it("scans a namespace in one bounded query, whatever the backlog of look-alikes at the same deadline", async () => {
+    const base = memoryAdapter() as Adapter;
+    const app = await serveCleanup(base, undefined, { tenant: "tenant-a" });
+    await app.attach("att:a", "obj:a");
+    expect((await app.remove("att:a")).body.result.ok).toBe(true);
+    // Thousands of look-alikes, all due at one instant before the real event.
+    await insertLookAlikes(base, 3_000, new Date(Date.now() - 60_000).toISOString());
+    const seen = { scans: [] as any[][] };
+    const result = await drainCommitEvents(foldingCollation(base, seen), {
+      namespace: "tenant-a",
+      now: () => Date.now() + 1_000,
+      resolve: resolveByReferences,
+      deliver: async () => {},
+    });
+    expect(result).toMatchObject({ claimed: 1, delivered: 1 });
+    // One scan, with a fixed number of scalar parameters.
+    expect(seen.scans).toHaveLength(1);
+    expect(seen.scans[0]).toEqual([
+      { field: "next_attempt_at", op: "lte", value: expect.any(String) },
+      { field: "namespace_key", op: "eq", value: commitEventNamespaceKey("tenant-a") },
+    ]);
+    const left = await events(base);
+    expect(left).toHaveLength(3_000);
+    expect(left.every((row) => Number(row.generation) === 0 && Number(row.attempts) === 0)).toBe(true);
+  });
+
+  it("keeps look-alike namespaces' fences apart: each has its own row, and a fence locks only its own", async () => {
+    const base = memoryAdapter() as Adapter;
+    const db = foldingCollation(base);
+    for (const namespace of ["tenant-a", ...LOOK_ALIKES]) await ensureCommitEventTables(db, namespace);
+    const rows = await base.internal.findMany(COMMIT_EVENT_FENCE_TABLE, []);
+    expect(rows.map((row) => row.namespace).sort()).toEqual(["tenant-a", ...LOOK_ALIKES].sort());
+    const tokens = new Map(rows.map((row) => [String(row.namespace), String(row.token)]));
+    await db.transaction(async (tx) => takeCommitEventFence(tx as unknown as Adapter, "Tenant-A"));
+    const changed = (await base.internal.findMany(COMMIT_EVENT_FENCE_TABLE, []))
+      .filter((row) => tokens.get(String(row.namespace)) !== String(row.token))
+      .map((row) => row.namespace);
+    expect(changed).toEqual(["Tenant-A"]);
+  });
+
+  it("never claims a row whose namespace does not match its key", async () => {
+    const db = memoryAdapter() as Adapter;
+    await ensureCommitEventTables(db);
+    const at = new Date(Date.now() - 1_000).toISOString();
+    await insertQueuedEvent(db, "forged", "tenant-b", "obj-b", at, commitEventNamespaceKey("tenant-a"));
+    const resolved: string[] = [];
+    const errors: string[] = [];
+    const result = await drainCommitEvents(db, {
+      namespace: "tenant-a",
+      logger: { error: (message: string) => errors.push(message) } as any,
+      resolve: async (event) => {
+        resolved.push(event.id);
+        return { action: "skip" };
+      },
+      deliver: async () => {},
+    });
+    expect(result).toMatchObject({ claimed: 0 });
+    expect(resolved).toEqual([]);
+    expect(errors).toEqual(["Commit event namespace does not match its namespace_key"]);
+    expect((await events(db))[0]).toMatchObject({ id: "forged", generation: 0 });
+  });
+
+  it("leaves an event whose claim failed for a later drain and settles the others", async () => {
+    const base = memoryAdapter() as Adapter;
+    const app = await serveCleanup(base);
+    for (const i of [1, 2]) {
+      await app.attach(`att:${i}`, `obj-${i}`);
+      expect((await app.remove(`att:${i}`)).body.result.ok).toBe(true);
+    }
+    let failClaims = 1;
+    const db = interceptInternal(base, async (method, table, args, call) => {
+      const isClaim = method === "update" && table === COMMIT_EVENT_OUTBOX_TABLE &&
+        args[0].some((clause: any) => clause.field === "state");
+      if (isClaim && failClaims > 0) {
+        failClaims -= 1;
+        throw new Error("could not serialize access due to concurrent update");
+      }
+      return call(...args);
+    });
+    const errors: string[] = [];
+    const store = new FakeObjectStore(["obj-1", "obj-2"]);
+    const options = {
+      now: () => Date.now() + 1_000,
+      logger: { error: (message: string) => errors.push(message) } as any,
+      resolve: resolveByReferences,
+      deliver: deliverTo(store),
+    };
+    expect(await drainCommitEvents(db, options)).toMatchObject({ claimed: 1, delivered: 1 });
+    expect(errors).toEqual(["Commit event could not be claimed"]);
+    expect(await events(base)).toHaveLength(1);
+    expect(await drainCommitEvents(db, options)).toMatchObject({ claimed: 1, delivered: 1 });
+    expect([...store.logicalDeletions].sort()).toEqual(["obj-1", "obj-2"]);
+  });
+
+  it.each([
+    ["leaseMs", { leaseMs: 1e20 }],
+    ["retry.baseMs", { retry: { baseMs: MAX_COMMIT_EVENT_DELAY_MS + 1 } }],
+    ["retry.maxMs", { retry: { maxMs: Infinity } }],
+  ])("refuses a %s beyond the longest delay before claiming", async (_name, extra) => {
+    const db = memoryAdapter() as Adapter;
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    await expect(drainCommitEvents(db, {
+      ...extra,
+      now: () => Date.now() + 1_000,
+      resolve: resolveByReferences,
+      deliver: async () => {},
+    })).rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
+    expect((await events(db))[0]).toMatchObject({ generation: 0 });
+  });
+
+  it("defers an event asked to wait longer than the longest delay by that delay", async () => {
+    const db = memoryAdapter() as Adapter;
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    const now = Date.now() + 1_000;
+    const result = await drainCommitEvents(db, {
+      now: () => now,
+      resolve: async () => ({ action: "defer", delayMs: Infinity }),
+      deliver: async () => {},
+    });
+    expect(result).toMatchObject({ claimed: 1, deferred: 1, retried: 0 });
+    expect((await events(db))[0].next_attempt_at).toBe(new Date(now + MAX_COMMIT_EVENT_DELAY_MS).toISOString());
   });
 
   it.each([

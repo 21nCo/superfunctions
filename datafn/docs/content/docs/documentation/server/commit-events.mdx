@@ -11,7 +11,7 @@ Commit events let an application clean up things DataFn does not store, such as 
 
 DataFn knows nothing about files or objects. The mapping from a record to an external object, the reference check and the external call stay in your application. Recovering a failed object delete inside the storage service (FileFn) is the sink's concern.
 
-Commit events need an adapter with transactions: Kysely or Prisma on PostgreSQL or MySQL, or Drizzle on PostgreSQL. See [Adapters without transactions](#adapters-without-transactions) and [Drizzle on MySQL](#drizzle-on-mysql).
+Commit events need an adapter with transactions. Kysely on PostgreSQL or MySQL and Drizzle on PostgreSQL are supported and tested; Prisma has transactions but is not yet tested with commit events, so verify it against your database before relying on it. See [Adapters without transactions](#adapters-without-transactions) and [Drizzle on MySQL](#drizzle-on-mysql).
 
 ## Enqueue events with the delete
 
@@ -100,7 +100,7 @@ Every callback gets its own copy of the event, parsed from the stored row, and `
 
 ### Retries, leases and idempotency
 
-- **Scanning.** A drainer reads due events oldest first. With `namespace`, it skips any event whose namespace is not exactly that string, even if the database matched it, and reads on past the skipped ones until it has `limit` events of its namespace or none is left, so events of look-alike namespaces never hold its own back.
+- **Scanning.** A drainer reads at most `limit` due events, oldest first, in one query. With `namespace`, the query compares the event's `namespace_key`, an exact key of the namespace (see [Tables](#tables)), so the database returns only that namespace's events whatever its collation, and a backlog in other namespaces never holds them back.
 - **Claims.** A drainer claims an event by raising its `generation` and setting a lease. Two drainers never hold one event at once: the claim is a compare-and-swap on the event row, conditional on the generation, due time and state the drainer read, so a drainer that read the event as unresolved claims nothing once another drainer's decision has committed. Every later state change (the decision, a retry, the acknowledgment) is conditional on the claim's generation, so a drainer whose lease expired cannot overwrite or acknowledge an event another drainer has claimed since; its call reports it under `lost`.
 - **Failures.** If `resolve` or `deliver` throws, the event is retried after an exponential backoff, and `attempts` and `last_error` are recorded on the row. If the drainer dies, the event is retried when its lease expires.
 - **Ambiguous delivery.** `deliver` can run more than once for one event: after a timeout or a reply the sink sent but the drainer never received, after a lost acknowledgment, or when the lease expires during a slow delivery and another drainer takes over. Every call for an event passes the same `idempotencyKey` (the event id). The sink must treat a repeated key as already done, so the external deletion happens once. `ctx.generation` is the claim's fencing token if the sink can use one.
@@ -145,29 +145,32 @@ On an adapter that declares no transactions (Drizzle on SQLite, Cloudflare D1), 
 
 ## Drizzle on MySQL
 
-Drizzle's MySQL driver returns its `[rows, fields]` result from DataFn's internal reads, so a drainer could never claim an event. With the plugin installed, `createDatafnServer` refuses a Drizzle adapter on MySQL, and `drainCommitEvents` refuses one, with a `DatafnCommitEventsError` whose code is `DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER`. Use the Kysely or Prisma adapter on MySQL.
+Drizzle's MySQL driver returns its `[rows, fields]` result from DataFn's internal reads, so a drainer could never claim an event. With the plugin installed, `createDatafnServer` refuses a Drizzle adapter on MySQL, and `drainCommitEvents` refuses one, with a `DatafnCommitEventsError` whose code is `DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER`. Use the Kysely adapter on MySQL.
 
 ## Tables
 
 | Table | Purpose |
 | --- | --- |
-| `__datafn_commit_events` | One row per event until it is acknowledged or skipped: `id`, `namespace`, `type`, `resource`, `record_id`, `payload`, `state` (`queued` or `authorized`), `decision`, `generation`, `fence_token`, `attempts`, `next_attempt_at`, `last_error`, `created_at`, `updated_at` |
-| `__datafn_commit_event_fences` | One row per namespace (`id` is the namespace): `id`, `namespace`, `token`, `updated_at` |
+| `__datafn_commit_events` | One row per event until it is acknowledged or skipped: `id`, `namespace`, `namespace_key`, `type`, `resource`, `record_id`, `payload`, `state` (`queued` or `authorized`), `decision`, `generation`, `fence_token`, `attempts`, `next_attempt_at`, `last_error`, `created_at`, `updated_at` |
+| `__datafn_commit_event_fences` | One row per namespace (`id` is the namespace key): `id`, `namespace`, `token`, `updated_at` |
+
+A namespace's key is `commitEventNamespaceKey(namespace)`: the lowercase hex SHA-256 of its UTF-8 bytes. DataFn selects, claims and fences commit-event rows only by that key, never by the namespace text, so namespaces a collation would fold together (letter case, accents, width, trailing spaces) never share events or a fence row. The `namespace` columns keep the text for your callbacks and diagnostics. Use the key in raw SQL that takes a fence or cleans up a namespace's rows.
 
 DataFn creates both with `CREATE TABLE IF NOT EXISTS` before the first write that needs them (if two processes create a table at once and the database fails one of them, DataFn checks again and finds it), and creates a namespace's fence row on its first write (inside the write if it went missing) or before the first decision that needs it. Enabling the plugin on an existing database needs no migration, except on MySQL, which rejects DataFn's `TEXT` primary keys. To create them in a migration step instead (on PostgreSQL, SQLite and D1, use `TEXT` for `id`):
 
 ```sql
 CREATE TABLE IF NOT EXISTS `__datafn_commit_events` (
   `id` VARCHAR(191) NOT NULL PRIMARY KEY,
-  `namespace` TEXT, `type` TEXT, `resource` TEXT, `record_id` TEXT,
+  `namespace` TEXT, `namespace_key` VARCHAR(64), `type` TEXT, `resource` TEXT, `record_id` TEXT,
   `payload` LONGTEXT, `state` TEXT, `decision` LONGTEXT,
   `generation` INTEGER, `fence_token` TEXT, `attempts` INTEGER,
-  `next_attempt_at` TEXT, `last_error` LONGTEXT, `created_at` TEXT, `updated_at` TEXT
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin;
+  `next_attempt_at` VARCHAR(32), `last_error` LONGTEXT, `created_at` TEXT, `updated_at` TEXT,
+  KEY `__datafn_commit_events_due` (`namespace_key`, `next_attempt_at`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
 CREATE TABLE IF NOT EXISTS `__datafn_commit_event_fences` (
-  `id` VARCHAR(191) NOT NULL PRIMARY KEY,
+  `id` VARCHAR(64) NOT NULL PRIMARY KEY,
   `namespace` TEXT, `token` TEXT, `updated_at` TEXT
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin;
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
 ```
 
-Both tables must use a transactional engine (InnoDB): the event commits with its delete, and the fence is a row lock. `LONGTEXT` keeps large payloads and decisions whole. The binary collation keeps namespaces that differ only in case apart, as DataFn compares them; it still ignores trailing spaces, and an existing table with a case-insensitive collation folds case too. A drainer given `namespace` claims only events whose namespace is exactly that string, even when the database matches others. Two namespaces the collation treats as equal share one fence row, which only makes their writes and decisions wait for each other. These collation notes cover DataFn's own tables only: your application tables that carry the namespace column need an exact comparison too, or namespace ids that no collation rule folds together (case, accents, width, trailing spaces) (see the namespace note under [Drain events in a worker](#drain-events-in-a-worker)). On MySQL a fence row's `id` is the namespace, so namespaces longer than 191 characters need a longer key. Grant the roles that write and drain `SELECT`, `INSERT`, `UPDATE` and `DELETE` on both tables. DataFn still runs `CREATE TABLE IF NOT EXISTS` once per process, and PostgreSQL checks the `CREATE` privilege on the schema even when the table exists, so on PostgreSQL those roles also need `CREATE` on the schema. Both are namespace tables in the [namespace storage manifest](/docs/reference/core/namespace-storage) (roles `commit_events` and `commit_event_fences`): they are copied, verified, fenced, backed up and cleaned up with the namespace. Stop the namespace's drainers during a move; events copied to the target are delivered there.
+Both tables must use a transactional engine (InnoDB): the event commits with its delete, and the fence is a row lock. `LONGTEXT` keeps large payloads and decisions whole. The index serves a drainer's scan; it is optional. Any collation works for DataFn's own tables, since DataFn compares only namespace keys there. Your application tables that carry the namespace column still need an exact comparison, or namespace ids that no collation rule folds together (case, accents, width, trailing spaces) (see the namespace note under [Drain events in a worker](#drain-events-in-a-worker)). A table created before `namespace_key` existed (by an unreleased build) has to be recreated: DataFn then fails every write and drain that needs the column rather than reading without it. Grant the roles that write and drain `SELECT`, `INSERT`, `UPDATE` and `DELETE` on both tables. DataFn still runs `CREATE TABLE IF NOT EXISTS` once per process, and PostgreSQL checks the `CREATE` privilege on the schema even when the table exists, so on PostgreSQL those roles also need `CREATE` on the schema. Both are namespace tables in the [namespace storage manifest](/docs/reference/core/namespace-storage) (roles `commit_events` and `commit_event_fences`): they are copied, verified, fenced, backed up and cleaned up with the namespace. Stop the namespace's drainers during a move; events copied to the target are delivered there.

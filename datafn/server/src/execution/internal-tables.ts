@@ -79,6 +79,8 @@ const PERMISSION_DIRECTORY_OUTBOX_COLUMNS: InternalColumnDef[] = [
 const COMMIT_EVENTS_COLUMNS: InternalColumnDef[] = [
   { name: "id", type: "text", primaryKey: true },
   { name: "namespace", type: "text" },
+  // commitEventNamespaceKey(namespace): scans compare it, never the text.
+  { name: "namespace_key", type: "text" },
   { name: "type", type: "text" },
   { name: "resource", type: "text" },
   { name: "record_id", type: "text" },
@@ -100,6 +102,7 @@ const COMMIT_EVENTS_COLUMNS: InternalColumnDef[] = [
 
 /** DATA-54: one row per namespace, updated to serialize writes with commit-event decisions. */
 const COMMIT_EVENT_FENCES_COLUMNS: InternalColumnDef[] = [
+  // commitEventNamespaceKey(namespace), so look-alike namespaces never share a row.
   { name: "id", type: "text", primaryKey: true },
   { name: "namespace", type: "text" },
   { name: "token", type: "text" },
@@ -117,8 +120,8 @@ const COMMIT_EVENT_FENCES_COLUMNS: InternalColumnDef[] = [
  * - __datafn_revisions: PK on (id), a digest of (namespace, resource, record id).
  *   Per-record revisions; never pruned.
  * - __datafn_commit_events: PK on (id). Durable commit events (DATA-54),
- *   claimed by `next_attempt_at` and fenced by `generation`.
- * - __datafn_commit_event_fences: PK on (id), the namespace. Commit-event fence rows.
+ *   claimed by `next_attempt_at` (scoped by `namespace_key`) and fenced by `generation`.
+ * - __datafn_commit_event_fences: PK on (id), the namespace key. Commit-event fence rows.
  */
 export const INTERNAL_TABLE_SCHEMAS: Record<string, InternalColumnDef[]> = {
   __datafn_meta: META_COLUMNS,

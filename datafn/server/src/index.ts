@@ -164,6 +164,7 @@ export { drainNamespacePermissionDirectoryOutbox } from "./execution/mutation/pe
 // DATA-54: durable commit events for application cleanup
 export {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+  commitEventNamespaceKey,
   DATAFN_COMMIT_EVENTS_CAPABILITY,
   DatafnCommitEventsError,
   datafnCommitEventsPlugin,

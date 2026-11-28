@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   COMMIT_EVENT_FENCE_TABLE,
   COMMIT_EVENT_OUTBOX_TABLE,
+  commitEventNamespaceKey,
   datafnCommitEventsPlugin,
   drainCommitEvents,
   ensureCommitEventTables,
@@ -100,7 +101,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
       await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS "${noteTable}"`));
       await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS "${attachmentTable}"`));
       await attempt(() => admin?.rawSql?.query(`DELETE FROM "${COMMIT_EVENT_OUTBOX_TABLE}" WHERE "namespace" = ?`, [NS]));
-      await attempt(() => admin?.rawSql?.query(`DELETE FROM "${COMMIT_EVENT_FENCE_TABLE}" WHERE "id" = ?`, [NS]));
+      await attempt(() => admin?.rawSql?.query(`DELETE FROM "${COMMIT_EVENT_FENCE_TABLE}" WHERE "id" = ?`, [commitEventNamespaceKey(NS)]));
     } finally {
       await Promise.all([...processes.values()].map((kysely) => kysely.destroy()));
     }
@@ -171,10 +172,12 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     };
     const drained = drain(drainer, { ...options, now: () => start });
     // The resolver waits for the fence: it has not been asked to decide.
-    expect(await stillPending(drained)).toBe(true);
-    expect(resolveCalled).toBe(false);
-
+    // Released before asserting, so a failure never leaves the write open.
+    const waited = await stillPending(drained);
+    const resolvedWhileHeld = resolveCalled;
     holdRelease.resolve();
+    expect(waited).toBe(true);
+    expect(resolvedWhileHeld).toBe(false);
     expect((await reattach).body.result.ok).toBe(true);
     if (isolation) {
       // The drainer's snapshot predates the write, so PostgreSQL fails its
@@ -217,8 +220,9 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     const writer = await serve(startProcess(4, "repeatable read"));
     const request = writer.mutation({ resource: "attachment", operation: "delete", id: "att:1" });
     const waiting = writer.send("mutation", request);
-    expect(await stillPending(waiting)).toBe(true);
+    const waited = await stillPending(waiting);
     holdRelease.resolve();
+    expect(waited).toBe(true);
     expect((await holding).body.result.ok).toBe(true);
     // Its snapshot predates the holder's commit: PostgreSQL fails the fence update.
     const failed = (await waiting).body.result;
@@ -253,8 +257,9 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     await decided.promise;
 
     const write = app.attach("att:2", "obj-other");
-    expect(await stillPending(write)).toBe(true);
+    const waited = await stillPending(write);
     finish.resolve();
+    expect(waited).toBe(true);
     await drained;
     await write;
     // The decision committed first; the write was ordered after it.
@@ -366,8 +371,9 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
       },
       deliver: deliverTo(store),
     });
-    expect(await stillPending(next)).toBe(true);
+    const waited = await stillPending(next);
     finish.resolve();
+    expect(waited).toBe(true);
 
     expect(await next).toMatchObject({ claimed: 0, delivered: 0, skipped: 0 });
     expect(resolvedAgain).toBe(false);
