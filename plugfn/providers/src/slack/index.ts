@@ -10,7 +10,7 @@ import {
   type OAuth2Config,
   type Provider,
   type WebhookVerificationContext,
-} from 'plugfn';
+} from '@plugfn/core';
 
 /**
  * Slack provider

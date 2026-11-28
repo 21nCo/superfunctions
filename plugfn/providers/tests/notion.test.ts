@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { notionProvider } from '../src/notion/index.js';
-import { AuthType } from 'plugfn';
+import { AuthType } from '@plugfn/core';
 
 describe('notionProvider', () => {
   it('declares OAuth and core read/write actions', () => {

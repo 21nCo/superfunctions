@@ -1,7 +1,7 @@
 import { applySelectedResources } from '../shared/selected-resources.js';
 import { graphPageUrl } from "../shared/graph-pagination.js";
 import { z } from "zod";
-import { AuthType, type Provider, type ActionContext } from "plugfn";
+import { AuthType, type Provider, type ActionContext } from "@plugfn/core";
 import {
   restAction,
   remoteId,

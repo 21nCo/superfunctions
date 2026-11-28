@@ -1,0 +1,1273 @@
+/**
+ * Shell completion scripts (CLI-15): bash from a spec written by hand or read from a commander or cac program (CLI-40).
+ *
+ * A `CompletionSpec` describes a program's subcommands and flags. `fromCommander` and `fromCac` read one from the
+ * parser's own objects (D6: ask the tool) without importing either library, and `renderCompletion` turns it into a
+ * script for one shell. Nothing here writes files (D11): the caller prints the script and the lines from
+ * `completionInstructions`.
+ */
+
+export type CompletionShell = "bash";
+
+export interface CompletionOption {
+  /** The long flag with its dashes, such as `--format`. */
+  long?: string;
+  /** The short flag with its dash, such as `-f`. */
+  short?: string;
+  description?: string;
+  /** Whether the flag reads a value (`--format json`, `--format=json`). */
+  takesValue: boolean;
+  /** The values offered after the flag. */
+  choices?: readonly string[];
+  /**
+   * The value may be left out (commander `[value]`, cac `[value]`): a following word that starts with `-` is
+   * another flag, not the value. Defaults to `false`.
+   */
+  valueOptional?: boolean;
+  /** Whether subcommands accept the flag too. Defaults to `true`; `false` offers it only at its own level. */
+  inherited?: boolean;
+}
+
+export interface CompletionCommand {
+  name: string;
+  description?: string;
+  aliases?: readonly string[];
+  options: readonly CompletionOption[];
+  /** Nested subcommands; up to three levels of commands are completed. */
+  commands?: readonly CompletionCommand[];
+}
+
+export interface CompletionSpec {
+  /** The program name the shell completes, such as `my-cli`. */
+  name: string;
+  commands: readonly CompletionCommand[];
+  /** Flags of the program itself, offered at every level. */
+  options: readonly CompletionOption[];
+}
+
+export type CompletionSkipKind = "command" | "alias" | "option" | "choice";
+export type CompletionSkipReason = "invalid-name" | "duplicate" | "too-deep";
+
+/**
+ * A name left out of the script. A command left out takes its aliases, flags and subcommands with it, and each of
+ * those names is reported too, with the command's reason (or `invalid-name` for a name outside the grammar, and
+ * `duplicate` for a flag spelling repeated at its level), at each place a reused command object appears; inside a
+ * command left out, one already on the path above it (kept levels included) is cut where it repeats. A command whose
+ * own name is outside the grammar stays in the script under its first usable alias, and one with no usable alias is
+ * left out the same way. A spec nested more than 32 commands deep once repeats are cut, or that would list
+ * more than 100,000 entries, throws `CLIFN_COMPLETION_INVALID_SPEC`: these bounds keep listing a reused command object
+ * at each place finite in time and memory.
+ */
+export interface CompletionSkip {
+  kind: CompletionSkipKind;
+  name: string;
+  /** The command path it belongs to (the program itself is `[]`). */
+  path: string[];
+  reason: CompletionSkipReason;
+}
+
+export interface CompletionResult {
+  script: string;
+  skipped: CompletionSkip[];
+}
+
+export interface CompletionInstructionsOptions {
+  /** The command that prints the script; defaults to `<name> completion <shell>`. */
+  command?: string;
+}
+
+export type CompletionErrorCode =
+  | "CLIFN_COMPLETION_UNSUPPORTED_PARSER"
+  | "CLIFN_COMPLETION_INVALID_SPEC"
+  | "CLIFN_COMPLETION_UNSUPPORTED_SHELL";
+
+export class CompletionError extends Error {
+  readonly code: CompletionErrorCode;
+
+  constructor(code: CompletionErrorCode, message: string) {
+    super(message);
+    this.name = "CompletionError";
+    this.code = code;
+  }
+}
+
+/** Closed name grammar for commands, aliases, flags (without their dashes) and choices. */
+const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9:_-]*$/;
+const LONG_FLAG_PATTERN = /^--[A-Za-z0-9][A-Za-z0-9:_-]*$/;
+const SHORT_FLAG_PATTERN = /^-[A-Za-z0-9][A-Za-z0-9:_-]*$/;
+/** Commands below this many levels are left out. */
+const MAX_DEPTH = 3;
+/**
+ * A spec with commands nested deeper than this, counting from the program once repeats are cut, is invalid.
+ * With `MAX_SKIPPED` it bounds the time, stack and memory of reporting commands left out, which lists a reused command
+ * object at each place it appears, so a small object graph could otherwise name exponentially many places.
+ */
+const MAX_SPEC_DEPTH = 32;
+/** A spec that would list more names than this in `skipped` is invalid. */
+const MAX_SKIPPED = 100_000;
+const MAX_DESCRIPTION_LENGTH = 80;
+const SHELLS: readonly CompletionShell[] = ["bash"];
+
+function isShell(value: unknown): value is CompletionShell {
+  return typeof value === "string" && (SHELLS as readonly string[]).includes(value);
+}
+
+function assertShell(shell: unknown): asserts shell is CompletionShell {
+  if (!isShell(shell)) {
+    const shown = typeof shell === "string" ? JSON.stringify(shell) : `a value of type ${typeof shell}`;
+    throw new CompletionError("CLIFN_COMPLETION_UNSUPPORTED_SHELL", `Unsupported shell ${shown}: expected bash`);
+  }
+}
+
+function assertProgramName(name: unknown): asserts name is string {
+  if (typeof name !== "string" || !NAME_PATTERN.test(name)) {
+    const shown = typeof name === "string" ? JSON.stringify(name) : `a value of type ${typeof name}`;
+    throw new CompletionError("CLIFN_COMPLETION_INVALID_SPEC", `Invalid program name ${shown}: expected ${NAME_PATTERN.source}`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Parser adapters: structural reads of commander 11 to 15 and cac 6 objects.
+
+/** The largest length a JavaScript array can have; a proxy claiming more is not an array the adapters read. */
+const MAX_ARRAY_LENGTH = 2 ** 32 - 1;
+
+function unsupported(parser: string, where: string, expected: string): CompletionError {
+  return new CompletionError("CLIFN_COMPLETION_UNSUPPORTED_PARSER", `Unsupported ${parser} object: ${where} is not ${expected}`);
+}
+
+interface ParserReader {
+  /** A property of an object, or `CLIFN_COMPLETION_UNSUPPORTED_PARSER` when it is not an object or the read throws. */
+  read(target: unknown, key: string, where: string): unknown;
+  /** The result of calling a method without arguments, failing like `read`. */
+  call(target: unknown, key: string, where: string): unknown;
+  array(value: unknown, where: string): readonly unknown[];
+  string(value: unknown, where: string): string;
+  optionalString(value: unknown, where: string): string | undefined;
+  boolean(value: unknown, where: string): boolean;
+  strings(value: unknown, where: string): string[];
+}
+
+function parserReader(parser: string): ParserReader {
+  const reader: ParserReader = {
+    read(target, key, where) {
+      if ((typeof target !== "object" && typeof target !== "function") || target === null) {
+        throw unsupported(parser, where, "an object");
+      }
+      try {
+        return (target as Record<string, unknown>)[key];
+      } catch {
+        throw unsupported(parser, `${where}.${key}`, "readable");
+      }
+    },
+    call(target, key, where) {
+      const method = reader.read(target, key, where);
+      if (typeof method !== "function") {
+        throw unsupported(parser, `${where}.${key}`, "a function");
+      }
+      try {
+        // `Reflect.apply` rather than `method.call`, which the parser's function object could replace with its own.
+        return Reflect.apply(method as () => unknown, target, []);
+      } catch {
+        throw unsupported(parser, `${where}.${key}()`, "callable without arguments");
+      }
+    },
+    array(value, where) {
+      // Read by index rather than through `Symbol.iterator`, which an object can override to skip or invent entries.
+      // Every step that can run parser code sits in its own `try`, and whatever that code throws is replaced, never
+      // rethrown or inspected; the errors this reader raises are thrown outside those blocks.
+      let isArray: boolean;
+      try {
+        // `Array.isArray` throws for a revoked proxy.
+        isArray = Array.isArray(value);
+      } catch {
+        throw unsupported(parser, where, "readable");
+      }
+      if (!isArray) {
+        throw unsupported(parser, where, "an array");
+      }
+      const length = reader.read(value, "length", where);
+      if (typeof length !== "number" || !Number.isInteger(length) || length < 0 || length > MAX_ARRAY_LENGTH) {
+        throw unsupported(parser, `${where}.length`, "an array length");
+      }
+      const items: unknown[] = [];
+      for (let index = 0; index < length; index += 1) {
+        let present: boolean;
+        try {
+          present = Reflect.getOwnPropertyDescriptor(value as object, index) !== undefined;
+        } catch {
+          throw unsupported(parser, `${where}[${index}]`, "readable");
+        }
+        if (!present) {
+          throw unsupported(parser, `${where}[${index}]`, "present (the array is sparse)");
+        }
+        items.push(reader.read(value, String(index), where));
+      }
+      return items;
+    },
+    string(value, where) {
+      if (typeof value !== "string") {
+        throw unsupported(parser, where, "a string");
+      }
+      return value;
+    },
+    optionalString(value, where) {
+      return value === undefined ? undefined : reader.string(value, where);
+    },
+    boolean(value, where) {
+      if (typeof value !== "boolean") {
+        throw unsupported(parser, where, "a boolean");
+      }
+      return value;
+    },
+    strings(value, where) {
+      return reader.array(value, where).map((item, index) => reader.string(item, `${where}[${index}]`));
+    },
+  };
+  return reader;
+}
+
+/** One entry per spelling: the first long and short share one, and each further spelling gets its own. */
+function spellingEntries(longs: string[], shorts: string[], base: Omit<CompletionOption, "long" | "short">): CompletionOption[] {
+  const entries: CompletionOption[] = [];
+  for (let i = 0; i < Math.max(longs.length, shorts.length); i += 1) {
+    entries.push({
+      ...(longs[i] === undefined ? {} : { long: longs[i] }),
+      ...(shorts[i] === undefined ? {} : { short: shorts[i] }),
+      ...base,
+    });
+  }
+  return entries;
+}
+
+/**
+ * Sorts a commander option's `long` and `short` fields by their dashes rather than by the field that holds them:
+ * commander 11 and 12 store `--verbose, -v` as long `-v` and short `--verbose` (and a lone `-port` as long), and
+ * commander 13 to 15 store the dual long `--ws, --workspace` as short `--ws` and long `--workspace`. A `--name`
+ * spelling is a long and any other spelling that starts with one dash (`-c`, `-port`) a short, the field named for it
+ * first. A spelling without a leading dash stays in its field, so the renderer reports it.
+ */
+function commanderSpellings(long: string | undefined, short: string | undefined): { longs: string[]; shorts: string[] } {
+  const isLong = (flag: string | undefined): flag is string => flag?.startsWith("--") === true;
+  const isShort = (flag: string | undefined): flag is string => flag !== undefined && /^-(?!-)/.test(flag);
+  const other = (flag: string | undefined): flag is string => flag !== undefined && !flag.startsWith("-");
+  return {
+    longs: [...[long, short].filter(isLong), ...[long].filter(other)],
+    shorts: [...[short, long].filter(isShort), ...[short].filter(other)],
+  };
+}
+
+/**
+ * Whether commander lets an ancestor that declares `spellings` parse `flag`. Under commander's default parsing each
+ * command reads its own options anywhere in the words that follow it, before its subcommand sees them: the exact
+ * spelling, or for a single-dash word longer than two characters (`-port`) the one-letter short it starts with (`-p`).
+ */
+function commanderParsedAbove(flag: string, spellings: ReadonlySet<string>): boolean {
+  return spellings.has(flag) || (/^-[^-]./.test(flag) && spellings.has(flag.slice(0, 2)));
+}
+
+/** One commander option as read: its spellings sorted by their dashes, and the entry fields they share. */
+interface CommanderOption {
+  longs: string[];
+  shorts: string[];
+  hidden: boolean;
+  base: Omit<CompletionOption, "long" | "short">;
+}
+
+/** The parser objects a commander program may list, at most; reading more throws `CLIFN_COMPLETION_INVALID_SPEC`. */
+const MAX_PARSER_COMMANDS = 100_000;
+
+/**
+ * Reads a commander 11 to 15 program: `commands`, `options[].long/short/description/required/optional/argChoices/hidden`,
+ * `name()`, `aliases()`, `description()` and `_hidden`. Hidden commands and hidden flags are left out, and an optional
+ * `[value]` sets `valueOptional`. Each flag spelling is a long or a short by its dashes, whichever field holds it, and
+ * a second long or short spelling gets its own entry with the same value, choices and description.
+ *
+ * The spec follows commander's default parsing, where a command parses its own flags in every word after it, so the
+ * outermost command that declares a spelling (in a hidden flag too) parses it at every level below: a subcommand's
+ * entry for that spelling is left out, and the ancestor's inherited entry applies there (none when the ancestor's flag
+ * is hidden). A single-dash spelling longer than two characters, such as `-port`, is left out below an ancestor that
+ * declares the one-letter `-p` it starts with, which commander tries first. `enablePositionalOptions()` and
+ * `passThroughOptions()`, under which a subcommand parses its own flags, are not read. Two more parts of commander's
+ * parsing are outside the fields read: a default command (`isDefault`), whose flags commander also accepts at the
+ * program level, offers its flags under its own name only; and a variadic `<value...>` is described as taking one
+ * value, so the words after its first value are completed as commands and flags, although commander reads them as
+ * further values.
+ *
+ * A command object that appears more than once (a cycle included) becomes one spec command for each set of spellings
+ * its ancestors declare, which `renderCompletion` bounds like any spec; a program nested more than 32 commands deep or
+ * listing more than 100,000 commands that way throws `CLIFN_COMPLETION_INVALID_SPEC` as `renderCompletion` would. An
+ * object of any other shape throws `CLIFN_COMPLETION_UNSUPPORTED_PARSER`.
+ */
+export function fromCommander(program: unknown): CompletionSpec {
+  const reader = parserReader("commander");
+  const { read, call } = reader;
+
+  const readOptions = (command: unknown, where: string): CommanderOption[] =>
+    reader.array(read(command, "options", where), `${where}.options`).map((option, index) => {
+      const at = `${where}.options[${index}]`;
+      const long = reader.optionalString(read(option, "long", at), `${at}.long`);
+      const short = reader.optionalString(read(option, "short", at), `${at}.short`);
+      const description = reader.string(read(option, "description", at), `${at}.description`);
+      const required = reader.boolean(read(option, "required", at), `${at}.required`);
+      const optional = reader.boolean(read(option, "optional", at), `${at}.optional`);
+      const hidden = reader.boolean(read(option, "hidden", at), `${at}.hidden`);
+      const argChoices = read(option, "argChoices", at);
+      const choices = argChoices === undefined ? undefined : reader.strings(argChoices, `${at}.argChoices`);
+      const { longs, shorts } = commanderSpellings(long, short);
+      if (longs.length === 0 && shorts.length === 0) {
+        throw unsupported("commander", at, "an option with a long or short flag");
+      }
+      return {
+        longs,
+        shorts,
+        hidden,
+        base: {
+          ...(description === "" ? {} : { description }),
+          takesValue: required || optional,
+          ...(choices === undefined ? {} : { choices }),
+          ...(optional && !required ? { valueOptional: true } : {}),
+        },
+      };
+    });
+
+  /** The entries a command offers: hidden flags and the spellings an ancestor parses are left out. */
+  const entries = (options: CommanderOption[], above: ReadonlySet<string>): CompletionOption[] => {
+    const kept = (flag: string): boolean => !commanderParsedAbove(flag, above);
+    return options.flatMap((option) => (option.hidden ? [] : spellingEntries(option.longs.filter(kept), option.shorts.filter(kept), option.base)));
+  };
+  /** `above` with every spelling `options` declare, hidden flags included. */
+  const withSpellings = (above: ReadonlySet<string>, options: CommanderOption[]): ReadonlySet<string> =>
+    new Set([...above, ...options.flatMap((option) => [...option.longs, ...option.shorts])]);
+
+  type Entry = { -readonly [K in keyof CompletionCommand]: CompletionCommand[K] };
+  /**
+   * The spec command read for each commander command object under each set of ancestor spellings (`null` for a hidden
+   * one), since what it offers depends on what its ancestors parse.
+   */
+  const seen = new Map<unknown, Map<string, Entry | null>>();
+  let listed = 0;
+  const readCommands = (parent: unknown, where: string, depth: number, above: ReadonlySet<string>): CompletionCommand[] => {
+    // A JSON array keeps a spelling that holds a newline or comma apart from a set of several spellings.
+    const aboveKey = JSON.stringify([...above].sort(compareCodeUnits));
+    return reader.array(read(parent, "commands", where), `${where}.commands`).flatMap((command, index) => {
+      const known = seen.get(command)?.get(aboveKey);
+      if (known !== undefined) {
+        return known === null ? [] : [known];
+      }
+      const at = `${where}.commands[${index}]`;
+      if (depth > MAX_SPEC_DEPTH) {
+        // renderCompletion rejects such a spec too; stopping here keeps the read's stack bounded.
+        throw invalidSpec(at, `nested at most ${MAX_SPEC_DEPTH} commands deep`);
+      }
+      listed += 1;
+      if (listed > MAX_PARSER_COMMANDS) {
+        throw invalidSpec(at, `one of at most ${MAX_PARSER_COMMANDS} commands`);
+      }
+      const hidden = reader.boolean(read(command, "_hidden", at), `${at}._hidden`);
+      const name = reader.string(call(command, "name", at), `${at}.name()`);
+      const aliases = reader.strings(call(command, "aliases", at), `${at}.aliases()`);
+      const description = reader.string(call(command, "description", at), `${at}.description()`);
+      const options = readOptions(command, at);
+      const below = withSpellings(above, options);
+      const byAbove = seen.get(command) ?? new Map<string, Entry | null>();
+      seen.set(command, byAbove);
+      if (hidden) {
+        // Its subcommands are read so a malformed subtree throws, then the whole subtree is left out.
+        byAbove.set(aboveKey, null);
+        readCommands(command, at, depth + 1, below);
+        return [];
+      }
+      const entry: Entry = {
+        name,
+        ...(description === "" ? {} : { description }),
+        ...(aliases.length === 0 ? {} : { aliases }),
+        options: entries(options, above),
+      };
+      // Recorded before its subcommands are read, so a command reached again through them is this same entry.
+      byAbove.set(aboveKey, entry);
+      const children = readCommands(command, at, depth + 1, below);
+      if (children.length > 0) {
+        entry.commands = children;
+      }
+      return [entry];
+    });
+  };
+
+  const name = reader.string(call(program, "name", "program"), "program.name()");
+  const options = readOptions(program, "program");
+  const commands = readCommands(program, "program", 1, withSpellings(new Set(), options));
+  return { name, commands, options: entries(options, new Set()) };
+}
+
+/** One cac option declaration, read from its `rawName` the way cac 6's `Option` constructor reads it. */
+interface CacDeclaration {
+  rawName: string;
+  /** The flags as declared; a name written without dashes gets the dashes cac matches it with. */
+  flags: string[];
+  /** cac's option names: dashes and a `no-` prefix stripped, camelcased, shortest first. */
+  names: string[];
+  negated: boolean;
+  /** `true` for a `<value>` anywhere in the name, `false` for a `[value]`, `undefined` for a boolean flag. */
+  required: boolean | undefined;
+  description: string;
+}
+
+/** cac's `camelcaseOptionName`: `out-path` becomes `outPath`, and only the part before the first `.` changes. */
+function cacCamelcase(name: string): string {
+  return name
+    .split(".")
+    .map((part, index) => (index === 0 ? part.replace(/([a-z])-([a-z])/g, (_, a: string, b: string) => a + b.toUpperCase()) : part))
+    .join(".");
+}
+
+/** Orders strings by their UTF-16 code units, as `Array.prototype.sort` does without a comparator. */
+function compareCodeUnits(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  return a > b ? 1 : 0;
+}
+
+/** Whether `char` ends a line for a regular expression's `.`, which matches any other character. */
+function isLineTerminator(char: string): boolean {
+  return char === "\n" || char === "\r" || char === "\u2028" || char === "\u2029";
+}
+
+/**
+ * cac's `removeBrackets` (`name.replace(/[<[].+/, "")`): the first `<` or `[` followed by a character on its line is
+ * cut out together with the rest of that line, and the following lines stay.
+ */
+function cacRemoveBrackets(name: string): string {
+  for (let start = 0; start < name.length - 1; start += 1) {
+    if ((name[start] === "<" || name[start] === "[") && !isLineTerminator(name[start + 1])) {
+      let end = start + 2;
+      while (end < name.length && !isLineTerminator(name[end])) {
+        end += 1;
+      }
+      return name.slice(0, start) + name.slice(end);
+    }
+  }
+  return name;
+}
+
+/** The dashes cac matches a declared flag name with: as written, or `-x` for one letter and `--name` otherwise. */
+function cacFlag(part: string): string {
+  if (part.startsWith("-")) {
+    return part;
+  }
+  return part.length === 1 ? `-${part}` : `--${part}`;
+}
+
+/** cac's `Option.required`: `true` for a `<` anywhere in the name, `false` for a `[`, `undefined` for a boolean. */
+function cacRequired(raw: string): boolean | undefined {
+  if (raw.includes("<")) {
+    return true;
+  }
+  return raw.includes("[") ? false : undefined;
+}
+
+function cacDeclaration(rawName: string, description: string): CacDeclaration {
+  const raw = rawName.replaceAll(".*", "");
+  const parts = cacRemoveBrackets(raw)
+    .trim()
+    .split(",")
+    .map((part) => part.trim());
+  let negated = false;
+  const names = parts
+    .map((part) => {
+      let name = part.replace(/^-{1,2}/, "");
+      if (name.startsWith("no-")) {
+        negated = true;
+        name = name.slice(3);
+      }
+      return cacCamelcase(name);
+    })
+    // cac's own comparator, so names of equal length keep cac's order in this engine.
+    .sort((a, b) => (a.length > b.length ? 1 : -1));
+  const flags = parts.filter((part) => part !== "").map(cacFlag);
+  return { rawName, flags, names, negated, required: cacRequired(raw), description };
+}
+
+type CacValue = "none" | "optional" | "required";
+
+/**
+ * How cac 6 parses each flag spelling in one parse context (the global declarations followed by one command's): mri
+ * keeps the next word as the value unless the flag's name is in its boolean list, which cac builds from the first name
+ * of each boolean declaration and mri widens through its alias map; after the parse, `Command.checkOptionValue`
+ * rejects a flag left without a value when a declaration of an option it sets requires one.
+ */
+function cacValues(context: readonly CacDeclaration[]): (flag: string) => CacValue {
+  // mri's alias map: cac links the names of each declaration, and mri then links every name back to the others.
+  const alias: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
+  for (const declaration of context) {
+    if (declaration.names.length > 1) {
+      alias[declaration.names[0]] = declaration.names.slice(1);
+    }
+  }
+  for (const key of Object.keys(alias)) {
+    const names = alias[key];
+    names.forEach((name, index) => {
+      const linked = names.concat(key);
+      linked.splice(index, 1);
+      alias[name] = linked;
+    });
+  }
+  // cac's `getMriOptions`, then mri's widening of the boolean list through the alias map.
+  const booleans: string[] = [];
+  context.forEach((declaration, index) => {
+    if (declaration.required !== undefined) {
+      return;
+    }
+    const shadowed =
+      declaration.negated &&
+      context.some(
+        (other, at) => at !== index && other.required !== undefined && other.names.some((name) => declaration.names.includes(name)),
+      );
+    if (!shadowed) {
+      booleans.push(declaration.names[0]);
+    }
+  });
+  for (let index = booleans.length - 1; index >= 0; index -= 1) {
+    booleans.push(...[...(alias[booleans[index]] ?? [])].reverse());
+  }
+  return (flag) => {
+    const dashes = /^-*/.exec(flag)?.[0].length ?? 0;
+    if (flag.startsWith("no-", dashes)) {
+      // mri sets the option to `false` and never reads a value.
+      return "none";
+    }
+    const name = flag.replace(/^-{1,2}/, "");
+    // A bare flag sets its name and the names mri links to it, camelcased by cac.
+    const set = new Set([name, ...(alias[name] ?? [])].map(cacCamelcase));
+    const requires = (declaration: CacDeclaration): boolean =>
+      declaration.required === true && set.has(declaration.names.at(-1)?.split(".")[0] ?? "");
+    if (context.some(requires)) {
+      return "required";
+    }
+    return booleans.includes(name) ? "none" : "optional";
+  };
+}
+
+/**
+ * The completion entries for one declaration in one parse context: spellings that cac parses alike share entries,
+ * the first long and short together and each further spelling on its own.
+ */
+function cacEntries(
+  declaration: CacDeclaration,
+  valueOf: (flag: string) => CacValue,
+  offered: (flag: string) => boolean,
+): CompletionOption[] {
+  const about = declaration.description === "" ? {} : { description: declaration.description };
+  if (declaration.flags.length === 0) {
+    // Nothing usable in the name: keep it as written so the renderer reports it.
+    if (!offered(declaration.rawName)) {
+      return [];
+    }
+    const takesValue = declaration.required !== undefined;
+    return [{ long: declaration.rawName, ...about, takesValue, ...(declaration.required === false ? { valueOptional: true } : {}) }];
+  }
+  const groups = new Map<CacValue, string[]>();
+  for (const flag of declaration.flags.filter(offered)) {
+    const value = valueOf(flag);
+    groups.set(value, [...(groups.get(value) ?? []), flag]);
+  }
+  return [...groups].flatMap(([value, flags]) =>
+    spellingEntries(
+      flags.filter((flag) => flag.startsWith("--")),
+      flags.filter((flag) => !flag.startsWith("--")),
+      { ...about, takesValue: value !== "none", ...(value === "optional" ? { valueOptional: true } : {}) },
+    ),
+  );
+}
+
+/**
+ * Reads a cac 6 program: `name`, `commands[].name/aliasNames/description/options`, `options[].rawName/description` and
+ * `globalCommand`, describing each flag spelling as cac 6.7.14 parses it in each place:
+ *
+ * - Commands: cac runs the last declared command whose name or alias matches the word, so a name or alias several
+ *   commands declare belongs to the last of them (a command left with no name becomes its first remaining alias, and
+ *   one with none is left out). Each alias of a default command (a command whose name is empty) is a command with that
+ *   command's flags.
+ * - Program level: a bare invocation runs the last default command, so its flags are offered there with
+ *   `inherited: false`, since the named commands do not accept them.
+ * - Values: each place parses the global declarations together with the command's own (the last default command's at
+ *   the program level), and a spelling takes a value when cac keeps the next word as its value; the value is optional
+ *   unless cac then rejects the spelling without one. A global flag that parses differently in some command is offered
+ *   at the program level with `inherited: false` and given to each command as it parses there.
+ *
+ * Where cac's behaviour is not one a completion can follow, the spec takes the nearest one: a flag that cac rejects in
+ * every use (a value one declaration requires, a boolean in another) takes a value; a hyphenated boolean such as
+ * `--dry-run`, which cac 6.7.14 gives the next word as its value, takes an optional value; a single-dash name longer
+ * than one letter, which cac splits into one-letter flags, is described by its declaration; flags typed before the
+ * command word are described as the program level parses them; without a default command, where cac runs and checks
+ * nothing, program-level flags are described as the global declarations parse; and a command without an action, where
+ * cac checks nothing either, is described as if it had one. An option's `config` (`default`, `type`) is not read. An
+ * object of any other shape throws `CLIFN_COMPLETION_UNSUPPORTED_PARSER`.
+ */
+export function fromCac(cli: unknown): CompletionSpec {
+  const reader = parserReader("cac");
+  const { read } = reader;
+
+  const readOptions = (command: unknown, where: string): CacDeclaration[] =>
+    reader.array(read(command, "options", where), `${where}.options`).map((option, index) => {
+      const at = `${where}.options[${index}]`;
+      const rawName = reader.string(read(option, "rawName", at), `${at}.rawName`);
+      // cac keeps an omitted option description as `undefined`.
+      const description = reader.optionalString(read(option, "description", at), `${at}.description`) ?? "";
+      return cacDeclaration(rawName, description);
+    });
+
+  const name = reader.string(read(cli, "name", "cli"), "cli.name");
+  const globals = readOptions(read(cli, "globalCommand", "cli"), "cli.globalCommand");
+  const declared: { name: string; description: string; aliases: string[]; options: CacDeclaration[] }[] = [];
+  reader.array(read(cli, "commands", "cli"), "cli.commands").forEach((command, index) => {
+    const at = `cli.commands[${index}]`;
+    const commandName = reader.string(read(command, "name", at), `${at}.name`);
+    const aliases = reader.strings(read(command, "aliasNames", at), `${at}.aliasNames`);
+    const description = reader.string(read(command, "description", at), `${at}.description`);
+    declared.push({ name: commandName, description, aliases, options: readOptions(command, at) });
+  });
+
+  // cac's command-match and default-command loops have no `break`: the last match runs.
+  const owner = new Map<string, number>();
+  let rootDefault: CacDeclaration[] = [];
+  declared.forEach((command, index) => {
+    for (const word of [command.name, ...command.aliases]) {
+      owner.set(word, index);
+    }
+    if (command.name === "") {
+      rootDefault = command.options;
+    }
+  });
+  const places = declared.flatMap((command, index) => {
+    const words = command.aliases.filter((alias) => owner.get(alias) === index);
+    const values = cacValues([...globals, ...command.options]);
+    const own = new Set(command.options.flatMap((option) => option.flags));
+    const place = (word: string, aliases: string[]) => ({ word, aliases, command, values, own });
+    if (command.name === "") {
+      return words.map((alias) => place(alias, []));
+    }
+    const named = owner.get(command.name) === index ? [command.name, ...words] : words;
+    return named.length === 0 ? [] : [place(named[0], named.slice(1))];
+  });
+  const rootValues = cacValues([...globals, ...rootDefault]);
+
+  // A global flag stays inherited only when it parses the same way at the program level and in every command that
+  // does not declare the spelling itself.
+  const relocated = globals.filter((global) =>
+    global.flags.some((flag) => places.some((place) => !place.own.has(flag) && place.values(flag) !== rootValues(flag))),
+  );
+  const everywhere = (): boolean => true;
+  const globalFlags = new Set(globals.flatMap((global) => (global.flags.length === 0 ? [global.rawName] : global.flags)));
+  const options = [
+    ...globals.flatMap((global) =>
+      cacEntries(global, rootValues, everywhere).map((entry) => (relocated.includes(global) ? { ...entry, inherited: false } : entry)),
+    ),
+    ...rootDefault.flatMap((option) => cacEntries(option, rootValues, (flag) => !globalFlags.has(flag)).map((entry) => ({ ...entry, inherited: false }))),
+  ];
+  const commands: CompletionCommand[] = places.map(({ word, aliases, command, values, own }) => ({
+    name: word,
+    ...(command.description === "" ? {} : { description: command.description }),
+    ...(aliases.length === 0 ? {} : { aliases }),
+    options: [
+      ...command.options.flatMap((option) => cacEntries(option, values, everywhere)),
+      ...relocated.flatMap((global) => cacEntries(global, values, (flag) => !own.has(flag))),
+    ],
+  }));
+  return { name, commands, options };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Normalisation.
+
+interface Flag {
+  long?: string;
+  short?: string;
+  description: string;
+  /** `none`: a switch; `value`: always reads the next word; `optional`: reads it unless it starts with `-`. */
+  value: "none" | "value" | "optional";
+  choices: string[];
+  inherited: boolean;
+}
+
+interface Level {
+  /** Canonical command names from the program down to this level. */
+  path: string[];
+  /** `path` joined with `/`, which no name can contain. */
+  key: string;
+  name: string;
+  aliases: string[];
+  description: string;
+  /** Flags defined at this level. */
+  ownFlags: Flag[];
+  children: Level[];
+}
+
+function invalidSpec(where: string, expected: string): CompletionError {
+  return new CompletionError("CLIFN_COMPLETION_INVALID_SPEC", `Invalid completion spec: ${where} is not ${expected}`);
+}
+
+function specField(target: unknown, key: string, where: string): unknown {
+  if (typeof target !== "object" || target === null) {
+    throw invalidSpec(where, "an object");
+  }
+  return (target as Record<string, unknown>)[key];
+}
+
+function specStrings(value: unknown, where: string): string[] {
+  if (value === undefined) {
+    return [];
+  }
+  const items = Array.isArray(value) ? Array.from(value as unknown[]) : undefined;
+  if (items === undefined || items.some((item) => typeof item !== "string")) {
+    throw invalidSpec(where, "an array of strings");
+  }
+  return items as string[];
+}
+
+function specOptionalBoolean(value: unknown, where: string, fallback: boolean): boolean {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (typeof value !== "boolean") {
+    throw invalidSpec(where, "a boolean");
+  }
+  return value;
+}
+
+function specOptionalString(value: unknown, where: string): string {
+  if (value === undefined) {
+    return "";
+  }
+  if (typeof value !== "string") {
+    throw invalidSpec(where, "a string");
+  }
+  return value;
+}
+
+function specArray(value: unknown, where: string, optional = false): readonly unknown[] {
+  if (optional && value === undefined) {
+    return [];
+  }
+  if (!Array.isArray(value)) {
+    throw invalidSpec(where, "an array");
+  }
+  // Holes are read as `undefined`, so a sparse slot fails like any other malformed entry.
+  return Array.from(value as unknown[]);
+}
+
+/** First line, control characters as spaces, at most 80 characters. */
+function normalizeDescription(text: string): string {
+  const firstLine = text.split(/\r\n|[\n\r\u2028\u2029]/, 1)[0] ?? "";
+  // eslint-disable-next-line no-control-regex
+  const visible = firstLine.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim();
+  const characters = Array.from(visible);
+  return characters.length > MAX_DESCRIPTION_LENGTH
+    ? characters.slice(0, MAX_DESCRIPTION_LENGTH).join("").trimEnd()
+    : visible;
+}
+
+function normalizeFlags(options: unknown, where: string, path: string[], skipped: CompletionSkip[]): Flag[] {
+  const own: Flag[] = [];
+  const seen = new Set<string>();
+  specArray(options, where).forEach((option, index) => {
+    const at = `${where}[${index}]`;
+    const long = specField(option, "long", at);
+    const short = specField(option, "short", at);
+    if (long !== undefined && typeof long !== "string") throw invalidSpec(`${at}.long`, "a string");
+    if (short !== undefined && typeof short !== "string") throw invalidSpec(`${at}.short`, "a string");
+    const description = normalizeDescription(specOptionalString(specField(option, "description", at), `${at}.description`));
+    const takesValue = specField(option, "takesValue", at);
+    if (typeof takesValue !== "boolean") throw invalidSpec(`${at}.takesValue`, "a boolean");
+    const rawChoices = specStrings(specField(option, "choices", at), `${at}.choices`);
+    const valueOptional = specOptionalBoolean(specField(option, "valueOptional", at), `${at}.valueOptional`, false);
+    const inherited = specOptionalBoolean(specField(option, "inherited", at), `${at}.inherited`, true);
+
+    const accept = (flag: string | undefined, pattern: RegExp): string | undefined => {
+      if (flag === undefined) {
+        return undefined;
+      }
+      if (!pattern.test(flag)) {
+        skipped.push({ kind: "option", name: flag, path, reason: "invalid-name" });
+        return undefined;
+      }
+      if (seen.has(flag)) {
+        skipped.push({ kind: "option", name: flag, path, reason: "duplicate" });
+        return undefined;
+      }
+      seen.add(flag);
+      return flag;
+    };
+    const keptLong = accept(long, LONG_FLAG_PATTERN);
+    const keptShort = accept(short, SHORT_FLAG_PATTERN);
+    if (keptLong === undefined && keptShort === undefined) {
+      if (long === undefined && short === undefined) {
+        skipped.push({ kind: "option", name: "", path, reason: "invalid-name" });
+      }
+      return;
+    }
+    const choices: string[] = [];
+    for (const choice of takesValue ? rawChoices : []) {
+      if (!NAME_PATTERN.test(choice)) {
+        skipped.push({ kind: "choice", name: choice, path, reason: "invalid-name" });
+      } else if (!choices.includes(choice)) {
+        choices.push(choice);
+      }
+    }
+    own.push({
+      ...(keptLong === undefined ? {} : { long: keptLong }),
+      ...(keptShort === undefined ? {} : { short: keptShort }),
+      description,
+      value: !takesValue ? "none" : valueOptional ? "optional" : "value",
+      choices,
+      inherited,
+    });
+  });
+  return own;
+}
+
+/** The reason a name inside a command left out is reported with: the command's, unless the name is outside the grammar. */
+function droppedReason(name: string, reason: CompletionSkipReason): CompletionSkipReason {
+  return NAME_PATTERN.test(name) ? reason : "invalid-name";
+}
+
+/**
+ * Reports the flags and subcommands of a command left out of the script, none of which is emitted, so no grammar-valid
+ * name goes missing without a `skipped` entry. A command object reused at several places is reported at each of them,
+ * and one already on the path above it (kept levels included, given in `ancestors`) is cut where it repeats, before
+ * its depth is checked or anything is reported. A command nested more than `MAX_SPEC_DEPTH` levels deep, or more than
+ * `MAX_SKIPPED` entries in all, makes the spec invalid, so the walk's time, stack and memory stay bounded.
+ */
+function reportDropped(
+  command: unknown,
+  at: string,
+  path: string[],
+  reason: CompletionSkipReason,
+  skipped: CompletionSkip[],
+  ancestors: Set<unknown>,
+): void {
+  const added = !ancestors.has(command);
+  ancestors.add(command);
+  for (const flag of normalizeFlags(specField(command, "options", at), `${at}.options`, path, skipped)) {
+    for (const name of flagNames(flag)) {
+      skipped.push({ kind: "option", name, path, reason });
+    }
+  }
+  assertSkippedBound(skipped);
+  specArray(specField(command, "commands", at), `${at}.commands`, true).forEach((child, index) => {
+    if (ancestors.has(child)) {
+      return;
+    }
+    const childAt = `${at}.commands[${index}]`;
+    const name = specField(child, "name", childAt);
+    if (typeof name !== "string") throw invalidSpec(`${childAt}.name`, "a string");
+    const aliases = specStrings(specField(child, "aliases", childAt), `${childAt}.aliases`);
+    const childPath = [...path, name];
+    if (childPath.length > MAX_SPEC_DEPTH) {
+      throw invalidSpec(childAt, `nested at most ${MAX_SPEC_DEPTH} commands deep`);
+    }
+    skipped.push({ kind: "command", name, path, reason: droppedReason(name, reason) });
+    for (const alias of aliases) {
+      skipped.push({ kind: "alias", name: alias, path: childPath, reason: droppedReason(alias, reason) });
+    }
+    reportDropped(child, childAt, childPath, reason, skipped, ancestors);
+  });
+  if (added) {
+    ancestors.delete(command);
+  }
+}
+
+function assertSkippedBound(skipped: CompletionSkip[]): void {
+  if (skipped.length > MAX_SKIPPED) {
+    throw invalidSpec("the list of names left out", `at most ${MAX_SKIPPED} entries long`);
+  }
+}
+
+function normalizeCommands(
+  commands: unknown,
+  where: string,
+  parent: Level,
+  depth: number,
+  skipped: CompletionSkip[],
+  /** The command objects of the kept levels above, outermost first. */
+  keptPath: readonly unknown[],
+): Level[] {
+  const levels: Level[] = [];
+  const words = new Set<string>();
+  specArray(commands, where, true).forEach((command, index) => {
+    const at = `${where}[${index}]`;
+    const name = specField(command, "name", at);
+    if (typeof name !== "string") throw invalidSpec(`${at}.name`, "a string");
+    const rawAliases = specStrings(specField(command, "aliases", at), `${at}.aliases`);
+    const validName = NAME_PATTERN.test(name);
+    if (!validName) {
+      skipped.push({ kind: "command", name, path: parent.path, reason: "invalid-name" });
+    }
+    const dropped: CompletionSkipReason | undefined =
+      depth > MAX_DEPTH ? "too-deep" : validName && words.has(name) ? "duplicate" : undefined;
+    if (dropped !== undefined) {
+      // Each alias, flag and subcommand goes with its command and is reported with it.
+      if (validName) {
+        skipped.push({ kind: "command", name, path: parent.path, reason: dropped });
+      }
+      for (const alias of rawAliases) {
+        skipped.push({ kind: "alias", name: alias, path: [...parent.path, name], reason: droppedReason(alias, dropped) });
+      }
+      reportDropped(command, at, [...parent.path, name], dropped, skipped, new Set(keptPath));
+      return;
+    }
+    // A command whose own name is outside the grammar is completed under its first usable alias.
+    const word = validName ? name : rawAliases.find((alias) => NAME_PATTERN.test(alias) && !words.has(alias));
+    const path = [...parent.path, word ?? name];
+    const aliases: string[] = [];
+    if (word !== undefined) {
+      words.add(word);
+    }
+    // The alias that stands in for the command is used once; a repeat of it is a duplicate like any other.
+    let standIn = validName ? undefined : word;
+    for (const alias of rawAliases) {
+      if (alias === standIn) {
+        standIn = undefined;
+      } else if (!NAME_PATTERN.test(alias)) {
+        skipped.push({ kind: "alias", name: alias, path, reason: "invalid-name" });
+      } else if (words.has(alias)) {
+        skipped.push({ kind: "alias", name: alias, path, reason: "duplicate" });
+      } else {
+        words.add(alias);
+        aliases.push(alias);
+      }
+    }
+    if (word === undefined) {
+      // No name of the command can be completed, so its flags and subcommands are left out and reported with it.
+      reportDropped(command, at, path, "invalid-name", skipped, new Set(keptPath));
+      return;
+    }
+    const description = normalizeDescription(specOptionalString(specField(command, "description", at), `${at}.description`));
+    const own = normalizeFlags(specField(command, "options", at), `${at}.options`, path, skipped);
+    const level: Level = { path, key: path.join("/"), name: word, aliases, description, ownFlags: own, children: [] };
+    level.children = normalizeCommands(specField(command, "commands", at), `${at}.commands`, level, depth + 1, skipped, [
+      ...keptPath,
+      command,
+    ]);
+    levels.push(level);
+  });
+  return levels;
+}
+
+function normalizeSpec(spec: unknown): { root: Level; skipped: CompletionSkip[] } {
+  const name = specField(spec, "name", "spec");
+  assertProgramName(name);
+  const skipped: CompletionSkip[] = [];
+  const own = normalizeFlags(specField(spec, "options", "spec"), "spec.options", [], skipped);
+  const root: Level = { path: [], key: "", name, aliases: [], description: "", ownFlags: own, children: [] };
+  root.children = normalizeCommands(specField(spec, "commands", "spec"), "spec.commands", root, 1, skipped, []);
+  assertSkippedBound(skipped);
+  return { root, skipped };
+}
+
+function allLevels(root: Level): Level[] {
+  return [root, ...root.children.flatMap(allLevels)];
+}
+
+function flagNames(flag: Flag): string[] {
+  return [flag.long, flag.short].filter((name): name is string => name !== undefined);
+}
+
+/** A shell-safe identifier for a name: letters and digits as they are, any other character as `_` plus its hex code. */
+function identifier(name: string): string {
+  return name.replace(/[^A-Za-z0-9]/g, (character) => `_${character.charCodeAt(0).toString(16)}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// bash renderer.
+
+/** POSIX single quotes. */
+function posixQuote(text: string): string {
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+function casePatterns(patterns: string[]): string {
+  return patterns.map(posixQuote).join("|");
+}
+
+/**
+ * Each flag a level defines itself, split into those its subcommands inherit and those offered only at the level.
+ * bash's `_flag` looks a name up at the path's own level and then among the inherited definitions from the path
+ * upwards, so each flag name at a level follows one definition: the level's own, else the nearest ancestor's that
+ * passes down.
+ */
+function ownFlagsBy(levels: Level[], inherited: boolean): { level: Level; flag: Flag }[] {
+  return levels.flatMap((level) => level.ownFlags.filter((flag) => flag.inherited === inherited).map((flag) => ({ level, flag })));
+}
+
+/** `case` lines that set `kind` (and `choices`) for each flag, keyed `<path>|<flag>`. */
+function bashFlagCases(entries: { level: Level; flag: Flag }[], indent: string): string[] {
+  return entries.map(({ level, flag }) => {
+    const kind = flag.value === "none" ? "flag" : flag.value;
+    const choices = flag.choices.length > 0 ? `; choices=${posixQuote(flag.choices.join(" "))}` : "";
+    return `${indent}${casePatterns(flagNames(flag).map((name) => `${level.key}|${name}`))}) kind=${kind}${choices} ;;`;
+  });
+}
+
+/** `case` lines that set the bash variable `name` to the space-separated words of each level. */
+function bashWordCases(levels: Level[], words: (level: Level) => string[], name: string, indent: string): string[] {
+  return levels.flatMap((level) => {
+    const list = words(level);
+    return list.length === 0 ? [] : [`${indent}${posixQuote(level.key)}) ${name}=${posixQuote(list.join(" "))} ;;`];
+  });
+}
+
+/** `body` between `open` and `close`, or nothing when `body` is empty. */
+function wrapIfAny(body: string[], open: string, close: string): string[] {
+  return body.length === 0 ? [] : [open, ...body, close];
+}
+
+/** Moves the bash variable `p` from a path to its parent path. */
+function bashParentPath(indent: string): string[] {
+  return [`${indent}case "$p" in`, `${indent}  */*) p="\${p%/*}" ;;`, `${indent}  *) p='' ;;`, `${indent}esac`];
+}
+
+function renderBash(root: Level): string {
+  const fn = `_clifn_${identifier(root.name)}`;
+  const levels = allLevels(root);
+  const lines: string[] = [
+    `# bash completion for ${root.name}, generated by @clifn/core. Works with bash 3.2 and later.`,
+    ``,
+    `# Sets kind (none, flag, value or optional) and choices for the flag $2 as the subcommand path $1 defines it, or`,
+    `# else its nearest ancestor that passes the flag down.`,
+    `${fn}_flag() {`,
+    `  local p="$1"`,
+    `  kind=none`,
+    `  choices=''`,
+    ...wrapIfAny(bashFlagCases(ownFlagsBy(levels, false), "    "), `  case "$p|$2" in`, `  esac`),
+    `  while [ "$kind" = none ]; do`,
+    `    case "$p|$2" in`,
+    ...bashFlagCases(ownFlagsBy(levels, true), "      "),
+    `    esac`,
+    `    if [ -z "$p" ]; then`,
+    `      return 0`,
+    `    fi`,
+    ...bashParentPath("    "),
+    `  done`,
+    `}`,
+    ``,
+    `${fn}() {`,
+    `  local IFS=$' \\t\\n'`,
+    `  local brk line known gap join word path opt eq kind choices cur rest words more p n i`,
+    `  local -a w`,
+    `  COMPREPLY=()`,
+    `  # bash splits a word at ':' and '=' when COMP_WORDBREAKS holds them, and a run of them (as in 'a::b') is a part`,
+    `  # of its own; join the parts of one word back up. A part made only of those characters, or one that follows such`,
+    `  # a part, is joined when no blank comes before it on COMP_LINE (without COMP_LINE: always).`,
+    `  brk=''`,
+    `  case "$COMP_WORDBREAKS" in *:*) brk=':' ;; esac`,
+    `  case "$COMP_WORDBREAKS" in *=*) brk="$brk=" ;; esac`,
+    `  line="$COMP_LINE"`,
+    `  known=0`,
+    `  if [ -n "$line" ]; then`,
+    `    known=1`,
+    `  fi`,
+    `  n=0`,
+    `  i=0`,
+    `  while [ "$i" -le "$COMP_CWORD" ]; do`,
+    `    word="\${COMP_WORDS[i]}"`,
+    `    gap=0`,
+    `    if [ "$known" = 1 ]; then`,
+    `      rest="\${line%%[![:blank:]]*}"`,
+    `      line="\${line#"$rest"}"`,
+    `      if [ -n "$rest" ]; then`,
+    `        gap=1`,
+    `      fi`,
+    `      case "$line" in`,
+    `        "$word"*) line="\${line#"$word"}" ;;`,
+    `        *) known=0 ;;`,
+    `      esac`,
+    `    fi`,
+    `    join=0`,
+    `    if [ "$n" -ge 2 ] && [ "$gap" = 0 ] && [ -n "$brk" ]; then`,
+    `      case "$word" in`,
+    `        ''|*[!"$brk"]*) ;;`,
+    `        *) join=1 ;;`,
+    `      esac`,
+    `      case "\${w[n-1]}" in`,
+    `        *:) case "$brk" in *:*) join=1 ;; esac ;;`,
+    `        *=) case "$brk" in *=*) join=1 ;; esac ;;`,
+    `      esac`,
+    `    fi`,
+    `    if [ "$join" = 1 ]; then`,
+    `      w[n-1]="\${w[n-1]}$word"`,
+    `    else`,
+    `      w[n]="$word"`,
+    `      n=$((n + 1))`,
+    `    fi`,
+    `    i=$((i + 1))`,
+    `  done`,
+    `  cur="\${w[n-1]}"`,
+    `  # COMP_WORDS keeps the quotes and backslashes the user typed. No name can hold them, so the words before the`,
+    `  # cursor are compared with them removed; nothing is evaluated.`,
+    `  i=1`,
+    `  while [ "$i" -lt $((n - 1)) ]; do`,
+    `    word=\${w[i]//\\'/}`,
+    `    word=\${word//\\"/}`,
+    `    w[i]=\${word//\\\\/}`,
+    `    i=$((i + 1))`,
+    `  done`,
+    `  # Walk the words before the cursor: subcommands move the path, and a flag that reads a value skips it.`,
+    `  path=''`,
+    `  opt=''`,
+    `  eq=''`,
+    `  i=1`,
+    `  while [ "$i" -lt $((n - 1)) ]; do`,
+    `    word="\${w[i]}"`,
+    `    case "$word" in`,
+    `      --)`,
+    `        return 0`,
+    `        ;;`,
+    `      -*)`,
+    `        ${fn}_flag "$path" "$word"`,
+    `        case "$kind" in`,
+    `          value|optional)`,
+    `            if [ $((i + 1)) -eq $((n - 1)) ]; then`,
+    `              opt="$word"`,
+    `            fi`,
+    `            case "$kind|\${w[i+1]}" in`,
+    `              'optional|-'*) ;;`,
+    `              *) i=$((i + 1)) ;;`,
+    `            esac`,
+    `            ;;`,
+    `        esac`,
+    `        ;;`,
+    `      *)`,
+    `        case "$path|$word" in`,
+  ];
+  for (const level of levels) {
+    for (const child of level.children) {
+      lines.push(
+        `          ${casePatterns([child.name, ...child.aliases].map((word) => `${level.key}|${word}`))}) path=${posixQuote(child.key)} ;;`,
+      );
+    }
+  }
+  lines.push(
+    `        esac`,
+    `        ;;`,
+    `    esac`,
+    `    i=$((i + 1))`,
+    `  done`,
+    `  if [ -n "$opt" ]; then`,
+    `    ${fn}_flag "$path" "$opt"`,
+    `    # A flag whose value may be left out is followed by another flag here.`,
+    `    case "$kind|$cur" in`,
+    `      'optional|-'*) opt='' ;;`,
+    `    esac`,
+    `  fi`,
+    `  if [ -z "$opt" ]; then`,
+    `    case "$cur" in`,
+    `      -*=*)`,
+    `        opt="\${cur%%=*}"`,
+    `        eq="$opt="`,
+    `        ${fn}_flag "$path" "$opt"`,
+    `        ;;`,
+    `    esac`,
+    `  fi`,
+    `  words=''`,
+    `  if [ -n "$opt" ]; then`,
+    `    # A flag's value: its choices, or bash's default completion when it has none.`,
+    `    if [ "$kind" = none ] || [ "$kind" = flag ] || [ -z "$choices" ]; then`,
+    `      return 0`,
+    `    fi`,
+    `    for word in $choices; do`,
+    `      words="$words $eq$word"`,
+    `    done`,
+    `  else`,
+    `    case "$cur" in`,
+    `      -*)`,
+    `        # The flags of this path, then those its ancestors pass down, nearest first.`,
+    ...wrapIfAny(
+      bashWordCases(levels, (level) => level.ownFlags.filter((flag) => !flag.inherited).flatMap(flagNames), "words", "          "),
+      `        case "$path" in`,
+      `        esac`,
+    ),
+    `        p="$path"`,
+    `        while :; do`,
+    `          case "$p" in`,
+    ...bashWordCases(levels, (level) => level.ownFlags.filter((flag) => flag.inherited).flatMap(flagNames), "more", "            "),
+    `            *) more='' ;;`,
+    `          esac`,
+    `          for word in $more; do`,
+    `            case " $words " in`,
+    `              *" $word "*) ;;`,
+    `              *) words="$words $word" ;;`,
+    `            esac`,
+    `          done`,
+    `          if [ -z "$p" ]; then`,
+    `            break`,
+    `          fi`,
+    ...bashParentPath("          "),
+    `        done`,
+    `        ;;`,
+    `      *)`,
+    `        case "$path" in`,
+    ...bashWordCases(levels, (level) => level.children.flatMap((child) => [child.name, ...child.aliases]), "words", "          "),
+    `        esac`,
+    `        ;;`,
+    `    esac`,
+    `  fi`,
+    `  COMPREPLY=($(compgen -W "$words" -- "$cur"))`,
+    `  # Readline replaces only the text after the last ':' or '=' it split at, so drop what comes before it.`,
+    `  case "$brk" in`,
+    `    ':=') rest="\${cur##*[=:]}" ;;`,
+    `    ':') rest="\${cur##*:}" ;;`,
+    `    '=') rest="\${cur##*=}" ;;`,
+    `    *) rest="$cur" ;;`,
+    `  esac`,
+    `  if [ "$rest" != "$cur" ]; then`,
+    `    word="\${cur%"$rest"}"`,
+    `    i=0`,
+    `    while [ "$i" -lt \${#COMPREPLY[@]} ]; do`,
+    `      COMPREPLY[i]="\${COMPREPLY[i]#"$word"}"`,
+    `      i=$((i + 1))`,
+    `    done`,
+    `  fi`,
+    `  return 0`,
+    `}`,
+    ``,
+    `complete -o default -F ${fn} ${root.name}`,
+    ``,
+  );
+  return lines.join("\n");
+}
+
+/**
+ * Renders the completion script for one shell. Names outside the grammar, duplicates and commands below the third
+ * level are left out of the script and listed in `skipped`; a command whose name is outside the grammar is completed
+ * under its first usable alias. A spec nested more than 32 commands deep once repeats are cut, or that would
+ * list more than 100,000 `skipped` entries, throws `CLIFN_COMPLETION_INVALID_SPEC` (see `CompletionSkip`).
+ */
+export function renderCompletion(spec: CompletionSpec, shell: CompletionShell): CompletionResult {
+  assertShell(shell);
+  const { root, skipped } = normalizeSpec(spec);
+  const script = renderBash(root);
+  return { script, skipped };
+}
+
+/** The lines that tell a user where to put the script. Nothing is written. */
+export function completionInstructions(
+  name: string,
+  shell: CompletionShell,
+  options: CompletionInstructionsOptions = {},
+): string[] {
+  assertProgramName(name);
+  assertShell(shell);
+  const command = options.command ?? `${name} completion ${shell}`;
+  switch (shell) {
+    case "bash":
+      return [
+        `To load ${name} completions in every new bash shell (with bash-completion 2), save the script:`,
+        `  mkdir -p ~/.local/share/bash-completion/completions`,
+        `  ${command} > ~/.local/share/bash-completion/completions/${name}`,
+        `Or source it from ~/.bashrc:`,
+        `  eval "$(${command})"`,
+      ];
+  }
+}

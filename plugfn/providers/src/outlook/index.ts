@@ -9,7 +9,7 @@ import {
   type ActionContext,
   type HttpError,
   type Provider,
-} from 'plugfn';
+} from '@plugfn/core';
 import { secureStringEqual } from '../shared/signature.js';
 import {
   MemoryOutlookDeltaTokenStore,
