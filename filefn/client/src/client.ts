@@ -76,7 +76,7 @@ export function isWellFormedId(value: unknown): value is string {
   if (/[/\\?#]/.test(value)) return false;
   const path = `/s/${value}/x`;
   try {
-    return new PathURL(path, "http://filefn.invalid").pathname === path;
+    return new PathURL(path, "https://filefn.invalid").pathname === path;
   } catch {
     return false;
   }

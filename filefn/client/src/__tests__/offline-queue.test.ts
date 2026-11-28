@@ -124,6 +124,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('identifier randomness', () => {
+  it('mints identifiers and replay keys from crypto only, and fails closed without a secure generator', async () => {
+    const real = globalThis.crypto;
+    const random = vi.spyOn(Math, 'random');
+    vi.stubGlobal('crypto', { subtle: real.subtle, getRandomValues: real.getRandomValues.bind(real) });
+    const uploader = recordingUploader();
+    const a = tab('a', { uploader });
+    await stage(a);
+    expect(await a.process(FILE_ID)).toMatchObject({ status: 'published' });
+    expect(uploader.calls).toEqual([expect.objectContaining({ idempotencyKey: expect.stringMatching(/^idem_[0-9a-f]{32}$/) })]);
+    expect(random).not.toHaveBeenCalled();
+    a.dispose();
+
+    vi.stubGlobal('crypto', { subtle: real.subtle });
+    expect(() => tab('b')).toThrow(expect.objectContaining({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' }));
+    expect(random).not.toHaveBeenCalled();
+    random.mockRestore();
+  });
+});
+
 describe('two tabs sharing one storage and lock manager', () => {
   it('lets only one tab advance a generation and never lets a stale hold release a newer one', async () => {
     const a = tab('a');
@@ -1560,6 +1580,31 @@ describe('legacy migration admission', () => {
     await writeCommitted(legacy, 'data.bin', 'old bytes');
     await writeCommitted(legacy, 'metadata.json', JSON.stringify({ uploadSessionId: id, fileId, policy: 'p', fileName: 'old.txt', size: 9, mimeType: 'text/plain', createdAt: '2026-11-01T00:00:00.000Z', retryCount: 0, metadataVersion: 2, idempotencyKey: key }));
   }
+
+  it('frees a migrated entry’s bytes when it is cancelled out of storage, and never admits its legacy upload again', async () => {
+    const id = 'offline_1731000000000_legacy021';
+    await writeLegacy(id, 'test-legacy-key-0021');
+    const a = tab('a');
+    expect(await a.migrateLegacyUpload(id, { ownershipVerified: true })).toMatchObject({ status: 'staged' });
+    const queued = () => dataFiles().filter((path) => path.includes('filefn-offline-queue'));
+    expect(queued()).toHaveLength(1);
+    // The disk is full while the staged bytes are there, and has room once they are freed.
+    storage.storage.fault = (path, step) => {
+      if (step === 'write' && path.endsWith('partition.json') && queued().length > 0) throw quotaExceeded();
+    };
+    try {
+      expect(await a.cancel(FILE_ID)).toBe(true);
+    } finally {
+      storage.storage.fault = undefined;
+    }
+    expect(queued()).toEqual([]);
+    expect(await a.list()).toEqual([]);
+    // The same legacy upload, written again under its ID, is not admitted a second time.
+    await writeLegacy(id, 'test-legacy-key-0021');
+    expect(await a.migrateLegacyUpload(id, { ownershipVerified: true })).toEqual({ status: 'refused', reason: 'already-migrated' });
+    expect(await a.list()).toEqual([]);
+    a.dispose();
+  });
 
   it('keeps the legacy key for a retry after a staging that failed', async () => {
     await writeLegacy('offline_1731000000000_legacy011', 'test-legacy-key-0011');

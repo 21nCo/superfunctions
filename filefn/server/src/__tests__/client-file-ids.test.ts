@@ -180,7 +180,7 @@ function createUniqueEnforcingDb(hooks: {
   afterFindOne?: (model: string, result: unknown) => Promise<void>;
 }): Adapter {
   const base = memoryAdapter();
-  const uniqueColumns: Record<string, string> = { files: 'fileId', fileVersions: 'versionId' };
+  const uniqueColumns: Record<string, string> = { files: 'fileId', fileVersions: 'versionId', uploadSessions: 'idempotencyKey' };
   return {
     ...base,
     async findOne(params) {
@@ -191,7 +191,8 @@ function createUniqueEnforcingDb(hooks: {
     async create(params) {
       await hooks.before?.(params.model);
       const column = uniqueColumns[params.model];
-      if (column) {
+      // A unique index ignores NULLs (unkeyed upload sessions).
+      if (column && params.data[column] != null) {
         const existing = await base.findOne({
           model: params.model,
           where: [{ field: column, operator: 'eq', value: params.data[column] }],
@@ -3610,5 +3611,85 @@ describe('upload completion fencing (FILE-19)', () => {
         expect(await rawSession(database, staged.uploadSessionId)).toBeNull();
       });
     }
+  });
+});
+
+describe('idempotency key admission of overlapping inits', () => {
+  const KEY = { 'x-idempotency-key': 'test-overlapping-init-key' };
+  const bytes = Buffer.from('overlap');
+
+  async function keyedSessions(db: Adapter) {
+    const rows = await db.findMany<{ uploadSessionId: string; idempotencyKey: string | null }>({ model: 'uploadSessions', namespace: 'filefn' });
+    return rows.filter((row) => row.idempotencyKey);
+  }
+
+  it('admits one session for identical overlapping inits on the memory adapter', async () => {
+    const base = memoryAdapter();
+    // Every session insert yields, so both inits look the key up before either inserts.
+    const database = {
+      ...base,
+      async create(params) {
+        if (params.model === 'uploadSessions') await new Promise((resolve) => setTimeout(resolve, 20));
+        return base.create(params);
+      },
+    } as Adapter;
+    const app = createApp({ mode: 'multipart', database });
+    const [one, two] = await Promise.all([
+      app.init('alice', CLIENT_ID, bytes, KEY),
+      app.init('alice', CLIENT_ID, bytes, KEY),
+    ]);
+    expect([one.status, two.status]).toEqual([200, 200]);
+    expect(two.json.data.uploadSessionId).toBe(one.json.data.uploadSessionId);
+    expect(await keyedSessions(base)).toHaveLength(1);
+    // The loser's multipart upload was released.
+    expect(app.fixture.uploads.size).toBe(1);
+
+    const [same, other] = await Promise.all([
+      app.init('alice', CLIENT_ID, bytes, KEY),
+      app.init('alice', CLIENT_ID, Buffer.from('a different payload'), KEY),
+    ]);
+    expect(same.status).toBe(200);
+    expect(same.json.data.uploadSessionId).toBe(one.json.data.uploadSessionId);
+    expect(other.status).toBe(409);
+    expect(await keyedSessions(base)).toHaveLength(1);
+    expect(app.fixture.uploads.size).toBe(1);
+  });
+
+  it('gives the losing process the admitted session when the unique key decides', async () => {
+    let inserts = 0;
+    let firstArrived!: () => void;
+    const firstArrival = new Promise<void>((resolve) => { firstArrived = resolve; });
+    let secondArrived!: () => void;
+    const secondArrival = new Promise<void>((resolve) => { secondArrived = resolve; });
+    let firstInserted!: () => void;
+    const firstInsert = new Promise<void>((resolve) => { firstInserted = resolve; });
+    const database = createUniqueEnforcingDb({
+      async before(model) {
+        if (model !== 'uploadSessions') return;
+        inserts += 1;
+        if (inserts === 1) {
+          firstArrived();
+          await secondArrival;
+        } else if (inserts === 2) {
+          secondArrived();
+          await firstInsert;
+        }
+      },
+      after(model) {
+        if (model === 'uploadSessions') firstInserted();
+      },
+    });
+    const storageFixture = createStorage('multipart');
+    const one = createApp({ mode: 'multipart', database, storageFixture, createFileFn: await loadProcess() });
+    const two = createApp({ mode: 'multipart', database, storageFixture, createFileFn: await loadProcess() });
+    const first = one.init('alice', CLIENT_ID, bytes, KEY);
+    await firstArrival;
+    const second = await two.init('alice', CLIENT_ID, bytes, KEY);
+    const winner = await first;
+    expect([winner.status, second.status]).toEqual([200, 200]);
+    expect(second.json.data.uploadSessionId).toBe(winner.json.data.uploadSessionId);
+    expect(inserts).toBe(2);
+    expect(await keyedSessions(database)).toHaveLength(1);
+    expect(storageFixture.uploads.size).toBe(1);
   });
 });

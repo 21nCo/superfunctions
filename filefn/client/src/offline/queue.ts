@@ -685,12 +685,17 @@ async function sha256Hex(value: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// Mints operation, hold and idempotency identifiers, so only a
+// cryptographically secure generator is used; without one the queue fails
+// closed, as it does without crypto.subtle.
 function randomId(prefix: string): string {
   const cryptoApi = globalThis.crypto;
-  const raw = typeof cryptoApi?.randomUUID === 'function'
-    ? cryptoApi.randomUUID().replace(/-/g, '')
-    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
-  return `${prefix}_${raw}`;
+  if (typeof cryptoApi?.randomUUID === 'function') return `${prefix}_${cryptoApi.randomUUID().replaceAll('-', '')}`;
+  if (typeof cryptoApi?.getRandomValues === 'function') {
+    const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
+    return `${prefix}_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  }
+  throw new OfflineQueueError('FILEFN_QUEUE_STORAGE_UNAVAILABLE', 'A secure random generator (crypto) is required for the offline queue');
 }
 
 function webLocksCoordinator(): OfflineQueueLockCoordinator | undefined {
@@ -761,7 +766,8 @@ async function legacyIncarnation(upload: PendingUpload): Promise<string> {
     throw new OfflineQueueError('FILEFN_QUEUE_STORAGE_UNAVAILABLE', 'crypto.subtle is required for the offline queue');
   }
   const data = Array.from(new Uint8Array(await subtle.digest('SHA-256', fileData)), (b) => b.toString(16).padStart(2, '0')).join('');
-  const fields = Object.keys(metadata).sort().map((name) => [name, (metadata as Record<string, unknown>)[name]]);
+  // Code-unit order, as the fingerprint has always used (not locale order).
+  const fields = Object.keys(metadata).sort((x, y) => Number(x > y) - Number(x < y)).map((name) => [name, (metadata as Record<string, unknown>)[name]]);
   return sha256Hex(JSON.stringify([fields, data]));
 }
 
@@ -1809,7 +1815,18 @@ export class OfflineQueue {
         });
       }
       const partitionDir = await this.partitionDir(root);
-      await this.noteRemoval(partitionDir, [record]);
+      try {
+        await this.noteRemoval(partitionDir, [record]);
+      } catch (error) {
+        if (!isQuotaError(error)) throw error;
+        // Out of storage: the generation's bytes are freed first, and the
+        // removal is then recorded in the space they leave. The journal (with
+        // a migration's legacy source and key) stays until it is, so a full
+        // disk never strands the bytes and never lets the legacy upload or
+        // its key be admitted again; a cancel retried later finishes it.
+        await this.removePath(found.dir, record.current.dataFile);
+        await this.noteRemoval(partitionDir, [record]);
+      }
       const { tombstones, lastGeneration } = await this.loadMeta(partitionDir);
       await this.removePath(partitionDir, await this.entryKey(entryId), true);
       // Fenced after the removal: no waiter is settled with the partition's

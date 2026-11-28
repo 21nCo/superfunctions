@@ -1015,6 +1015,17 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     }
   }
 
+  // Releases the multipart upload an init created for a session it then did
+  // not insert (the key was admitted to another init). Best effort.
+  async function abortUnusedMultipart(uploadId: string | null, key: string, target: string | undefined): Promise<void> {
+    if (!uploadId || !storage.abortMultipartUpload) return;
+    try {
+      await storage.abortMultipartUpload({ key, target, uploadId });
+    } catch {
+      // An unused upload left behind is removed by the storage's own lifecycle.
+    }
+  }
+
   async function abortStorageUpload(session: UploadSession): Promise<void> {
     const policy = policies.get(session.policy);
     const storageTarget = policy ? resolveStorageTarget(policy) : undefined;
@@ -1622,11 +1633,16 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       let scopedIdempotencyKey = input.idempotencyKey && !isAnonymousContext(ctx)
         ? scopeIdempotencyKey(input.idempotencyKey, ctx)
         : null;
-      if (scopedIdempotencyKey && input.idempotencyKey) {
-        const expectedHash = hashPayload(input, { principalId: ctx.principalId, tenantId: ctx.tenantId }, checkedMetadataJson);
+      const expectedHash = hashPayload(input, { principalId: ctx.principalId, tenantId: ctx.tenantId }, checkedMetadataJson);
+      const requestKey = input.idempotencyKey;
+      // What the session holding the key gives this call: its replay, 'absent'
+      // when no session holds it, or 'unkeyed' when this call gets a fresh
+      // session without the key (a pre-0.5 client, see below). A different
+      // payload under the key is idempotencyConflict.
+      const replayOfKey = async (key: string) => {
         let existing = await db.findOne<UploadSession>({
           model: 'uploadSessions',
-          where: [{ field: 'idempotencyKey', operator: 'eq', value: scopedIdempotencyKey }],
+          where: [{ field: 'idempotencyKey', operator: 'eq', value: key }],
           namespace,
         });
         // A row found under the scoped value must be this caller's (a legacy
@@ -1634,19 +1650,19 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         if (existing && (existing.ownerId !== ctx.principalId || (existing.tenantId || null) !== (ctx.tenantId || null))) {
           throw errors.idempotencyConflict();
         }
-        if (!existing && !SCOPED_IDEMPOTENCY_KEY.test(input.idempotencyKey)) {
+        if (!existing && requestKey && !SCOPED_IDEMPOTENCY_KEY.test(requestKey)) {
           // A session created before keys were scoped stores the raw key; it is
           // this caller's only if owner and tenant match. A raw key shaped like
           // a scoped one is never treated as legacy.
           const legacy = await db.findOne<UploadSession>({
             model: 'uploadSessions',
-            where: [{ field: 'idempotencyKey', operator: 'eq', value: input.idempotencyKey }],
+            where: [{ field: 'idempotencyKey', operator: 'eq', value: requestKey }],
             namespace,
           });
           if (
             legacy &&
             // Exactly the key sent (a case-insensitive column could match another).
-            legacy.idempotencyKey === input.idempotencyKey &&
+            legacy.idempotencyKey === requestKey &&
             legacy.ownerId === ctx.principalId &&
             (legacy.tenantId || null) === (ctx.tenantId || null)
           ) {
@@ -1654,30 +1670,34 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           }
         }
 
-        if (existing) {
-          const sameRequest = existing.idempotencyPayloadHash === expectedHash;
-          if (!sameRequest && !options.legacyBodyKey) {
-            throw errors.idempotencyConflict();
-          }
-          const state = sameRequest ? await replayedSessionState(existing) : undefined;
-          // A pre-0.5 client (key in the body only) reads none of the replay
-          // fields and signs parts, so it is given back only a session it can
-          // still upload to. For anything else it gets a fresh session without
-          // the key, as before the body key was honored; the key's session is
-          // left as it is.
-          if (state && (!options.legacyBodyKey || resumableByLegacyClient(state))) {
-            return {
-              uploadSessionId: existing.uploadSessionId,
-              uploadMode: existing.uploadMode,
-              chunkSizeBytes: existing.chunkSizeBytes,
-              totalParts: existing.totalParts,
-              expiresAt: existing.expiresAt,
-              warnings: [],
-              ...state,
-            };
-          }
-          scopedIdempotencyKey = null;
+        if (!existing) return 'absent' as const;
+        const sameRequest = existing.idempotencyPayloadHash === expectedHash;
+        if (!sameRequest && !options.legacyBodyKey) {
+          throw errors.idempotencyConflict();
         }
+        const state = sameRequest ? await replayedSessionState(existing) : undefined;
+        // A pre-0.5 client (key in the body only) reads none of the replay
+        // fields and signs parts, so it is given back only a session it can
+        // still upload to. For anything else it gets a fresh session without
+        // the key, as before the body key was honored; the key's session is
+        // left as it is.
+        if (state && (!options.legacyBodyKey || resumableByLegacyClient(state))) {
+          return {
+            uploadSessionId: existing.uploadSessionId,
+            uploadMode: existing.uploadMode,
+            chunkSizeBytes: existing.chunkSizeBytes,
+            totalParts: existing.totalParts,
+            expiresAt: existing.expiresAt,
+            warnings: [] as string[],
+            ...state,
+          };
+        }
+        return 'unkeyed' as const;
+      };
+      if (scopedIdempotencyKey) {
+        const found = await replayOfKey(scopedIdempotencyKey);
+        if (typeof found === 'object') return found;
+        if (found === 'unkeyed') scopedIdempotencyKey = null;
       }
 
       // Validate policy
@@ -1815,7 +1835,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       }
 
       // Save session
-      await db.create({
+      const insertSession = (idempotencyKey: string | null) => db.create({
         model: 'uploadSessions',
         data: {
           uploadSessionId,
@@ -1837,8 +1857,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           ownerId: ctx.principalId || 'anonymous',
           tenantId: ctx.tenantId || null,
           metadata: input.metadata ?? {},
-          idempotencyKey: scopedIdempotencyKey,
-          idempotencyPayloadHash: scopedIdempotencyKey ? hashPayload(input, { principalId: ctx.principalId, tenantId: ctx.tenantId }, checkedMetadataJson) : null,
+          idempotencyKey,
+          idempotencyPayloadHash: idempotencyKey ? expectedHash : null,
           // Only the hash is kept; the token is returned once, below.
           uploadSessionToken: null,
           uploadSessionTokenHash,
@@ -1847,6 +1867,51 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         },
         namespace,
       });
+      if (!scopedIdempotencyKey) {
+        await insertSession(null);
+      } else {
+        // The key is admitted once. Overlapping inits of one key in this
+        // process take turns, and each checks the key again in its turn before
+        // inserting; across processes the unique key column decides, and the
+        // call that lost the insert reads the session that won. Either way an
+        // identical init gets the admitted session and a different payload
+        // idempotencyConflict.
+        const key = scopedIdempotencyKey;
+        let admitted: Awaited<ReturnType<typeof replayOfKey>> | 'inserted';
+        try {
+          admitted = await runSerialized(`init\u0000${fileCommitLock.scope}\u0000${key}`, async () => {
+            const found = await replayOfKey(key);
+            if (found === 'unkeyed') {
+              await insertSession(null);
+              return 'inserted' as const;
+            }
+            if (found !== 'absent') return found;
+            try {
+              await insertSession(key);
+              return 'inserted' as const;
+            } catch (error) {
+              const after = await replayOfKey(key);
+              if (after === 'absent') throw error;
+              if (after === 'unkeyed') {
+                await insertSession(null);
+                return 'inserted' as const;
+              }
+              // An insert that reported an error but committed is this call's own session.
+              return after.uploadSessionId === uploadSessionId ? 'inserted' as const : after;
+            }
+          }, { evictableAt: 0 });
+        } catch (error) {
+          // Only a session that lost the key to another payload is surely unused.
+          if (error instanceof errors.FileFnError && error.code === errors.ErrorCodes.IDEMPOTENCY_CONFLICT) {
+            await abortUnusedMultipart(storageUploadId, storageKey, storageTarget);
+          }
+          throw error;
+        }
+        if (admitted !== 'inserted') {
+          await abortUnusedMultipart(storageUploadId, storageKey, storageTarget);
+          return admitted;
+        }
+      }
 
       events.emit('upload.started', createUploadStartedEvent({
         uploadSessionId,
