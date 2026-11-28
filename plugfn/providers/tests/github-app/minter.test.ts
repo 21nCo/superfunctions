@@ -1384,6 +1384,107 @@ describe('GitHub App minter: an idempotency key never issues a second live token
     }
   });
 
+  it('gives a same-key mint the refusal whose 4xx status arrived, when the first request ends while its body is read', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let hold = 0;
+      let deliver!: () => void;
+      let sent!: () => void;
+      const posted = new Promise<void>((resolve) => (sent = resolve));
+      const body = controlledBody();
+      const github = statefulGitHub();
+      const fake = ((input: string, init?: RequestInit) => {
+        if (init!.method !== 'POST' || posts(github.calls) > 0) return github.fetch(input, init);
+        void github.fetch(input, init);
+        sent();
+        return new Promise<Response>((resolve) => (deliver = () => resolve(new Response(body.stream, { status: 422 }))));
+      }) as typeof fetch;
+      const { minter: m } = minter([], { fetch: fake, now: () => NOW_MS, monotonicNow: () => hold });
+      const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-refused-stalled-body' };
+      // The first request is cancelled: none of its timers fire, so its 422 body read never ends.
+      const dropTimers = vi.spyOn(globalThis, 'setTimeout').mockImplementation((() => 0) as never);
+      m.mint(request).catch(() => undefined);
+      await posted;
+      hold = POST_TIMEOUT_MS - 1_000;
+      deliver();
+      await body.pulled;
+      dropTimers.mockRestore();
+      let outcome: unknown;
+      m.mint(request).then(undefined, (error: unknown) => (outcome = error));
+      await vi.advanceTimersByTimeAsync(POST_TIMEOUT_MS - 1);
+      expect(outcome).toBeUndefined();
+      hold += POST_TIMEOUT_MS;
+      await vi.advanceTimersByTimeAsync(1);
+      expect([outcome instanceof ScopeNotGrantable, posts(github.calls)]).toEqual([true, 1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the key held after revoking a token found only at the start of a 201 body that never completes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const body = controlledBody();
+      let token = '';
+      const github = statefulGitHub({
+        onPost: (issued, n) => {
+          if (n > 1) return undefined;
+          token = issued;
+          return new Response(body.stream, { status: 201 });
+        },
+      });
+      const tasks: Promise<unknown>[] = [];
+      const { minter: m } = minter([], { fetch: github.fetch, waitUntil: (task) => tasks.push(task) });
+      const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-leading-only' };
+      const first = rejection(m.mint(request));
+      await body.pulled;
+      body.push(`{"token":"${token}"`, false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await first).code).toBe('mint_outcome_unknown');
+      await Promise.all(tasks);
+      expect([deletes(github.calls), github.live.size]).toEqual([1, 0]);
+      // The rest of the body might have named a different token: no second POST yet.
+      expect([(await rejection(m.mint(request))).code, posts(github.calls)]).toEqual(['mint_outcome_unknown', 1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hands same-key mints the revokeHandle when every cleanup DELETE of a late-body token gets no answer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const body = controlledBody();
+      let token = '';
+      const github = statefulGitHub({
+        onPost: (issued, n) => {
+          if (n > 1) return undefined;
+          token = issued;
+          return new Response(body.stream, { status: 201 });
+        },
+      });
+      const fake = ((input: string, init?: RequestInit) => {
+        if (init!.method !== 'DELETE') return github.fetch(input, init);
+        github.calls.push({ method: 'DELETE', url: String(input), headers: {}, body: undefined });
+        // GitHub never answers, and this fetch ignores the abort.
+        return new Promise<never>(() => undefined);
+      }) as typeof fetch;
+      const tasks: Promise<unknown>[] = [];
+      const { minter: m } = minter([], { fetch: fake, waitUntil: (task) => tasks.push(task) });
+      const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-stalled-delete' };
+      const first = rejection(m.mint(request));
+      await body.pulled;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await first).code).toBe('mint_outcome_unknown');
+      body.push(JSON.stringify(recordedAccessToken(token)));
+      await vi.advanceTimersByTimeAsync(3 * 10_000);
+      const retried = await rejection(m.mint(request));
+      expect([retried.code, retried.revokeHandle === undefined, deletes(github.calls), posts(github.calls)]).toEqual(['rejected_credential_not_revoked', false, 3, 1]);
+      await Promise.all(tasks);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   for (const revoked of [false, true]) {
     it(`${revoked ? 'frees the key once' : 'hands same-key mints the revokeHandle when'} a token in a 201 body after the read timeout ${revoked ? 'is revoked' : 'cannot be revoked'}`, async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
