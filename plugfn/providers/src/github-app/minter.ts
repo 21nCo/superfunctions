@@ -568,7 +568,9 @@ function permissionsProblem(granted: unknown, requested: Readonly<Record<string,
  * or until it expires. A 201 whose body cannot be read within 10 seconds, or
  * carries no usable token, rejects with the non-retryable
  * `mint_outcome_unknown`; a body that arrives later (within 20 seconds of the response) is
- * still read, and any token in it is revoked, never returned. On Workers that
+ * still read, and any token in it is revoked, never returned; for a keyed
+ * mint, a failed revocation hands same-key mints `rejected_credential_not_revoked`
+ * with its `revokeHandle`, and a confirmed one frees the key. On Workers that
  * late work outlives the request only through the `waitUntil` option. A 201
  * body too large or broken to read whole is searched for its leading token,
  * which is revoked as for a rejected grant.
@@ -587,7 +589,12 @@ function permissionsProblem(granted: unknown, requested: Readonly<Record<string,
  * the tolerance). A credential is returned again until it is revoked or
  * expires; from its `expires_at` until the tolerance has passed, the key
  * rejects with a retryable `provider_unavailable`. A keyed POST with no
- * response within 60 seconds is aborted as `mint_outcome_unknown`. A mint that
+ * response within 60 seconds is aborted as `mint_outcome_unknown`. A same-key
+ * mint that joins a pending one keeps its own deadline on `monotonicNow`, read
+ * from the shared key state rather than from the request that sent the POST:
+ * 60 seconds from that POST, or from its 201 once one arrives. At that deadline
+ * it rejects with `mint_outcome_unknown`, sends no second POST and leaves the
+ * key held, even when the first mint never settles. A mint that
  * never settles (on Workers, its request was cancelled) holds its key for those
  * 60 seconds plus the hour and tolerance from its POST, then frees it; if it
  * settles later, its token is revoked, never returned, and the key is held
@@ -816,10 +823,6 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     );
   }
 
-  /** Revokes, with bounded retries, a usable token in a 201 body that arrived after the minter gave up on it. */
-  function revokeLateToken(token: Promise<string | undefined>): Promise<unknown> {
-    return token.then((value) => (value === undefined ? undefined : deleteTokenWithRetry(value))).catch(() => undefined);
-  }
 
   /** Hooks a keyed mint gives a response that arrives after its POST deadline. */
   interface LateHooks {
@@ -829,6 +832,19 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     readonly onUncleaned: (error: CredentialMinterError) => void;
     /** A 4xx, or a 201 whose token was revoked: no token from this POST is live, so its key is freed. */
     readonly onNotIssued: () => void;
+  }
+
+  /**
+   * Revokes, through {@link rejectGrant}, a usable token in a 201 that
+   * arrived after the minter gave up on it. If that fails, a keyed mint's
+   * same-key callers get the failure with its `revokeHandle`
+   * (`onUncleaned`); a confirmed revocation frees the key (`onNotIssued`).
+   */
+  async function cleanUpLateToken(token: string | undefined, installationId: string, hooks: LateHooks): Promise<void> {
+    if (token === undefined) return;
+    const error = await rejectGrant(token, Number.NaN, 'GitHub answered the mint after the minter stopped waiting for it', 201, installationId);
+    if (keyHolds.has(error)) hooks.onUncleaned(error);
+    else hooks.onNotIssued();
   }
 
   /**
@@ -852,11 +868,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
       const body = startBodyRead(response, LATE_BODY_LIMIT_MS, MAX_GRANT_BODY_BYTES);
       const result = await Promise.race([body.result, limit]);
       if (result === TIMED_OUT) body.cancel();
-      const token = result === TIMED_OUT ? usableToken(LEADING_TOKEN.exec(body.peek())?.[1]) : bodyToken(result);
-      if (token === undefined) return;
-      const error = await rejectGrant(token, Number.NaN, 'GitHub answered the mint after the minter stopped waiting for it', 201, installationId);
-      if (keyHolds.has(error)) hooks.onUncleaned(error);
-      else hooks.onNotIssued();
+      await cleanUpLateToken(result === TIMED_OUT ? usableToken(LEADING_TOKEN.exec(body.peek())?.[1]) : bodyToken(result), installationId, hooks);
     };
     const lifetime = keepAlive();
     lifetime.extend(
@@ -956,11 +968,11 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
       throw fail('provider_unavailable', 'The mint was not sent: its idempotency key expired while it waited', { retryable: true });
     }
     const dispatchedAt = elapsed();
+    const none = (): void => undefined;
+    const hooks: LateHooks = { onResponse: onResponse ?? none, onUncleaned: onUncleaned ?? none, onNotIssued: onNotIssued ?? none };
     let response: Response;
     try {
       const url = `${baseUrl}/app/installations/${installationId}/access_tokens`;
-      const none = (): void => undefined;
-      const hooks: LateHooks = { onResponse: onResponse ?? none, onUncleaned: onUncleaned ?? none, onNotIssued: onNotIssued ?? none };
       const late = (sent: Promise<Response>): void => cleanUpLateResponse(sent, installationId, hooks);
       response = await send('POST', url, jwt, JSON.stringify(grant), [jwt], keyed ? { ms: MINT_REQUEST_TIMEOUT_MS, late } : undefined);
     } catch (error) {
@@ -980,7 +992,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     const lifetime = keepAlive();
     onResponse?.();
     try {
-      const credential = await readGrant(response, installationId, grant, dispatchedAt, lifetime.extend);
+      const credential = await readGrant(response, installationId, grant, dispatchedAt, lifetime.extend, hooks);
       if (accept?.(credential) === false) {
         // Settled after its key was freed: another mint may hold the key now, so this token is revoked, never returned.
         throw await rejectGrant(credential.secret, Number.NaN, 'The mint settled after its idempotency key expired', 201, installationId);
@@ -998,6 +1010,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     grant: GrantRequest,
     dispatchedAt: number,
     extend: (task: Promise<unknown>) => void,
+    hooks: LateHooks,
   ): Promise<MintedCredential<GitHubAppRevokeHandle>> {
     const status = response.status;
     const body = startBodyRead(response, LATE_BODY_LIMIT_MS, MAX_GRANT_BODY_BYTES);
@@ -1006,7 +1019,9 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
       // A token already read is revoked at once; otherwise the rest of the body is awaited.
       const early = usableToken(LEADING_TOKEN.exec(body.peek())?.[1]);
       if (early !== undefined) body.cancel();
-      extend(revokeLateToken(early === undefined ? body.result.then(bodyToken) : Promise.resolve(early)));
+      // Revoked as a late 201 is: if that fails, same-key mints get its handle; if it succeeds, the key is freed.
+      const token = early === undefined ? body.result.then(bodyToken) : Promise.resolve(early);
+      extend(token.then((value) => cleanUpLateToken(value, installationId, hooks)).catch(() => undefined));
       throw outcomeUnknown('GitHub reported a minted installation token but its response did not arrive in time', status);
     }
     const read = result.text === undefined ? undefined : readAccessToken(result.text, grant);
@@ -1054,8 +1069,39 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     pendingUntilMs: number;
     /** A token lifetime plus skew from the latest 201, which no hold frees the key before, unless its token is revoked. */
     issuedUntilMs: number;
+    /**
+     * Until the mint settles: when a same-key mint waiting on it gives up,
+     * {@link MINT_REQUEST_TIMEOUT_MS} after its POST or its 201 on the hold
+     * clock. Kept on the shared entry, so a waiter in another request decides
+     * it without the timers or I/O of the request that sent the POST.
+     */
+    joinDeadlineMs: number;
   }
   const keyedMints = new Map<string, KeyedMint>();
+
+  /**
+   * A same-key mint joining a pending one: the shared outcome, or at the
+   * entry's join deadline a `mint_outcome_unknown` that sends no POST and
+   * leaves the key held. Its timer is this caller's own, and is armed again
+   * while the deadline is ahead on the hold clock.
+   */
+  function joinPending(entry: KeyedMint): Promise<MintedCredential<GitHubAppRevokeHandle>> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<never>((_resolve, reject) => {
+      const check = (): void => {
+        const remaining = entry.joinDeadlineMs - elapsed();
+        if (remaining > 0 && entry.hold === undefined) {
+          timer = setTimeout(check, Math.max(1, Math.ceil(remaining)));
+          return;
+        }
+        // Settled meanwhile: the race already has the shared outcome.
+        if (entry.hold !== undefined) return;
+        reject(outcomeUnknown('The mint this idempotencyKey shares did not settle in time', undefined));
+      };
+      check();
+    });
+    return Promise.race([entry.promise, timedOut]).finally(() => clearTimeout(timer));
+  }
 
   /** Frees keys whose hold has ended: its token confirmed revoked, or past its private expiry, or a pending mint past its deadline. */
   function pruneKeyedMints(): void {
@@ -1111,7 +1157,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
             retryable: true,
           });
         }
-        return existing.promise;
+        return hold === undefined ? joinPending(existing) : existing.promise;
       }
       // The key is held from the POST until its token is confirmed revoked or
       // past its expiry (kept privately, never read from the returned Date), or
@@ -1137,6 +1183,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
             // A mint whose key was freed while it waited must not send a POST another mint may duplicate.
             if (keyedMints.get(key) !== entry) return false;
             entry.pendingUntilMs = elapsed() + MINT_REQUEST_TIMEOUT_MS + KEY_HOLD_MS;
+            entry.joinDeadlineMs = elapsed() + MINT_REQUEST_TIMEOUT_MS;
             return true;
           },
           () => {
@@ -1144,6 +1191,8 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
             if (!ownsKey()) return;
             entry.pendingUntilMs = Math.max(entry.pendingUntilMs, elapsed() + KEY_HOLD_MS);
             entry.issuedUntilMs = Math.max(entry.issuedUntilMs, elapsed() + KEY_HOLD_MS);
+            // A waiter allows the body read and any cleanup the same time again from the 201.
+            entry.joinDeadlineMs = Math.max(entry.joinDeadlineMs, elapsed() + MINT_REQUEST_TIMEOUT_MS);
           },
           (credential) => {
             // Decided inside the mint, so revoking a superseded token stays covered by waitUntil.
@@ -1174,6 +1223,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
         hold: undefined,
         pendingUntilMs: elapsed() + KEY_HOLD_MS,
         issuedUntilMs: 0,
+        joinDeadlineMs: elapsed() + MINT_REQUEST_TIMEOUT_MS,
       };
       keyedMints.set(key, entry);
       return entry.promise;

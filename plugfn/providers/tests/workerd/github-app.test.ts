@@ -1,4 +1,4 @@
-import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import { createExecutionContext, SELF, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CredentialMinterError, ScopeNotGrantable } from 'plugfn/credentials';
 import { createGitHubAppMinter, pemToPkcs8 } from '../../src/github-app/index.js';
@@ -70,6 +70,19 @@ describe('GitHub App minter on workerd', () => {
     expect(error).toBeInstanceOf(ScopeNotGrantable);
     expect(error).toBeInstanceOf(CredentialMinterError);
     expect(`${(error as Error).message} ${JSON.stringify(error)} ${String((error as Error).stack)}`).not.toContain(jwt);
+  });
+
+  it('rejects a same-key mint in a later HTTP invocation at its own POST deadline when the first invocation ended before headers', async () => {
+    expect(await (await SELF.fetch('https://worker.test/setup')).text()).toBe('ready');
+    // The first invocation sends the POST and returns before GitHub answers; its own deadline timer belongs to that request.
+    expect(await (await SELF.fetch('https://worker.test/mint?wait=dispatch')).text()).toBe('dispatched');
+    // Move the hold clock to a second before the POST deadline instead of waiting for it.
+    expect(await (await SELF.fetch('https://worker.test/advance?ms=59000')).text()).toBe('1');
+    const second = SELF.fetch('https://worker.test/mint').then((response) => response.text());
+    const outcome = await Promise.race([second, new Promise((resolve) => setTimeout(() => resolve('still pending'), 10_000))]);
+    expect(outcome).toBe('mint_outcome_unknown');
+    // No second POST for the key while a token from the first may be live.
+    expect(await (await SELF.fetch('https://worker.test/advance?ms=0')).text()).toBe('1');
   });
 
   describe('a 201 body that arrives after the handler returned', () => {

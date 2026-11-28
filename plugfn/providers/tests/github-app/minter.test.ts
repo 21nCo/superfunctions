@@ -878,11 +878,9 @@ describe('GitHub App minter: an idempotency key never issues a second live token
     const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-stuck' };
     const stuck = m.mint(request);
     await vi.waitFor(() => expect(posts(github.calls)).toBe(1));
-    // A second invocation later shares the pending mint: no second POST while the first token may be live.
+    // A second invocation later, past the POST deadline: no second POST while the first token may be live, and no endless wait.
     now = NOW_MS + POST_TIMEOUT_MS + 3600 * 1000 + SKEW_MS - 1;
-    const shared = m.mint(request);
-    const settled = await Promise.race([shared.then(() => 'settled'), new Promise((resolve) => setTimeout(() => resolve('pending'), 50))]);
-    expect([settled, posts(github.calls)]).toEqual(['pending', 1]);
+    expect([(await rejection(m.mint(request))).code, posts(github.calls)]).toEqual(['mint_outcome_unknown', 1]);
     // Past dispatch + POST timeout + token lifetime + skew, that token has expired and the key mints again.
     now += 1;
     const minted = await m.mint(request);
@@ -1015,12 +1013,12 @@ describe('GitHub App minter: an idempotency key never issues a second live token
     const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-slow-headers' };
     const first = rejection(m.mint(request));
     await vi.waitFor(() => expect(posts(github.calls)).toBe(1));
-    // The 201 headers arrive 61 minutes after dispatch; a retry inside the pending deadline joins the same mint.
+    // The 201 headers arrive 61 minutes after dispatch; a retry then is past the POST deadline and gets no token either.
     hold = 61 * 60 * 1000;
     const joined = rejection(m.mint(request));
     release();
     const errors = await Promise.all([first, joined]);
-    expect(errors.map((error) => error.code)).toEqual(['provider_error', 'provider_error']);
+    expect(errors.map((error) => error.code)).toEqual(['provider_error', 'mint_outcome_unknown']);
     expect([posts(github.calls), github.live.size]).toEqual([1, 0]);
   });
 
@@ -1045,11 +1043,10 @@ describe('GitHub App minter: an idempotency key never issues a second live token
     hold = 64 * 60 * 1000;
     releasePost();
     await vi.waitFor(() => expect(github.calls.map((call) => call.method)).toEqual(['POST', 'DELETE']));
-    // Past dispatch + POST timeout + hold, but within 201 + hold: a retry joins the same mint and sends no POST.
+    // Past dispatch + POST timeout + hold, but within 201 + hold: a retry is past its join deadline and sends no POST.
     for (const at of [66 * 60 * 1000, 64 * 60 * 1000 + 3600 * 1000 + SKEW_MS - 1]) {
       hold = at;
-      const retried = await Promise.race([m.mint(request).then(() => 'minted', () => 'failed'), new Promise((resolve) => setTimeout(() => resolve('joined'), 20))]);
-      expect([retried, posts(github.calls)]).toEqual(['joined', 1]);
+      expect([(await rejection(m.mint(request))).code, posts(github.calls)]).toEqual(['mint_outcome_unknown', 1]);
     }
     releaseDelete();
     expect((await first).code).toBe('provider_error');
@@ -1343,6 +1340,88 @@ describe('GitHub App minter: an idempotency key never issues a second live token
     await expect(m.mint(request)).resolves.toMatchObject({ secret: fakeInstallationToken(1) });
     expect(calls).toHaveLength(2);
   });
+
+  it('rejects a same-key mint at its own deadline when the mint it joined never settles, sending no second POST', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let hold = 0;
+      let sent!: () => void;
+      const posted = new Promise<void>((resolve) => (sent = resolve));
+      const github = statefulGitHub();
+      const fake = ((input: string, init?: RequestInit) => {
+        if (init!.method !== 'POST' || posts(github.calls) > 0) return github.fetch(input, init);
+        void github.fetch(input, init);
+        sent();
+        // GitHub never answers, and this fetch ignores the abort.
+        return new Promise<never>(() => undefined);
+      }) as typeof fetch;
+      const { minter: m } = minter([], { fetch: fake, now: () => NOW_MS, monotonicNow: () => hold });
+      const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-cancelled-first' };
+      // The first request is cancelled before headers: its timers never fire, so its mint never settles.
+      const dropTimers = vi.spyOn(globalThis, 'setTimeout').mockImplementation((() => 0) as never);
+      let firstSettled = false;
+      m.mint(request)
+        .finally(() => (firstSettled = true))
+        .catch(() => undefined);
+      await posted;
+      dropTimers.mockRestore();
+      hold = 1_000;
+      let outcome: CredentialMinterError | undefined;
+      void rejection(m.mint(request)).then((error) => (outcome = error));
+      await vi.advanceTimersByTimeAsync(POST_TIMEOUT_MS - 1_001);
+      expect(outcome).toBeUndefined();
+      hold = POST_TIMEOUT_MS;
+      await vi.advanceTimersByTimeAsync(1);
+      expect([outcome?.code, posts(github.calls), firstSettled]).toEqual(['mint_outcome_unknown', 1, false]);
+      // The key stays held from the POST: a later retry fails at once, still with no second POST.
+      hold = POST_TIMEOUT_MS + 3600 * 1000 + SKEW_MS - 1;
+      expect([(await rejection(m.mint(request))).code, posts(github.calls)]).toEqual(['mint_outcome_unknown', 1]);
+      hold += 1;
+      await m.mint(request);
+      expect(posts(github.calls)).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  for (const revoked of [false, true]) {
+    it(`${revoked ? 'frees the key once' : 'hands same-key mints the revokeHandle when'} a token in a 201 body after the read timeout ${revoked ? 'is revoked' : 'cannot be revoked'}`, async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const body = controlledBody();
+        let token = '';
+        const github = statefulGitHub({
+          onPost: (issued, n) => {
+            if (n > 1) return undefined;
+            token = issued;
+            return new Response(body.stream, { status: 201 });
+          },
+          onDelete: (n) => (!revoked && n <= 3 ? new Response(JSON.stringify({ message: 'Service unavailable' }), { status: 503 }) : undefined),
+        });
+        const tasks: Promise<unknown>[] = [];
+        const { minter: m } = minter([], { fetch: github.fetch, waitUntil: (task) => tasks.push(task) });
+        const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: `test-operation-late-body-${revoked}` };
+        const first = rejection(m.mint(request));
+        await body.pulled;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect((await first).code).toBe('mint_outcome_unknown');
+        body.push(JSON.stringify(recordedAccessToken(token)));
+        await vi.advanceTimersByTimeAsync(0);
+        await Promise.all(tasks);
+        expect([deletes(github.calls), github.live.size]).toEqual(revoked ? [1, 0] : [3, 1]);
+        if (!revoked) {
+          const retried = await rejection(m.mint(request));
+          expect([retried.code, retried.revokeHandle === undefined, posts(github.calls)]).toEqual(['rejected_credential_not_revoked', false, 1]);
+          await m.revoke(retried.revokeHandle as GitHubAppRevokeHandle);
+          expect(github.live.size).toBe(0);
+        }
+        await m.mint(request);
+        expect(posts(github.calls)).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  }
 });
 
 describe('GitHub App minter: slow response bodies', () => {

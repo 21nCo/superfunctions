@@ -14,6 +14,8 @@ export default defineWorkersConfig({
     poolOptions: {
       workers: {
         singleWorker: true,
+        // Real HTTP invocations (`SELF.fetch`) share this Worker's module-scope minter.
+        main: './tests/workerd/shared-minter-worker.ts',
         miniflare: {
           compatibilityDate: '2025-11-13',
         },
