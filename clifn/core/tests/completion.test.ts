@@ -25,7 +25,7 @@ import { createCommanderCanary } from "./fixtures/commander/index.js";
 import { Commander15Command, Commander15Option, commander15Program } from "./fixtures/completion/commander15.js";
 import { goldenProgram } from "./fixtures/completion/program.js";
 
-const SHELLS: readonly CompletionShell[] = ["bash"];
+const SHELLS: readonly CompletionShell[] = ["bash", "fish"];
 const goldenPath = (shell: CompletionShell): string =>
   fileURLToPath(new URL(`./fixtures/completion/demo.${shell}.golden`, import.meta.url));
 
@@ -400,6 +400,22 @@ describe("bash completion behaviour", () => {
       expect(sorted).toEqual(levels.flatMap(({ flags, format, f }) => [[...flags].sort(), [...format], [...f]]));
     });
 
+    it("fish gates each line on a name whose definition it holds", () => {
+      const fish = renderCompletion(spec, "fish").script;
+      expect(fish.split("\n").filter((line) => line.startsWith("complete ") && line.includes("_owns "))).toEqual([
+        // serve gives -f to another flag, so the program's pair is split into a line per name.
+        `complete -c tool -n '__clifn_tool_owns "" --format' -l 'format' -x -a 'text json'`,
+        `complete -c tool -n '__clifn_tool_owns "" -f' -s 'f' -x -a 'text json'`,
+        `complete -c tool -n '__clifn_tool_owns serve --force' -l 'force' -s 'f'`,
+        `complete -c tool -n '__clifn_tool_owns build --format' -l 'format' -s 's' -x -a 'a b'`,
+        `complete -c tool -n '__clifn_tool_owns lint --format' -l 'format' -s 'f' -x -a 'c d'`,
+      ]);
+      // The definer keeps lint's pair to lint and lets serve's -f pass down; fix falls back to the program's pair.
+      expect(fish).toContain(`    switch "$path|$argv[2]"\n        case 'lint|--format' 'lint|-f'\n            echo "$path|value"`);
+      expect(fish).toContain(
+        `            case 'serve|--force' 'serve|-f'\n                echo "$path|none"\n                return 0\n            case '|--format' '|-f' 'build|--format' 'build|-s'\n                echo "$path|value"`,
+      );
+    });
   });
 
   it("offers every commander flag spelling, whichever field holds it", () => {
@@ -899,6 +915,96 @@ describe("bash completion behaviour", () => {
       ]),
     ).toEqual([["--mode"], ["dev", "prod"], ["purge"], ["purge"], ["text", "json"], ["serve"], ["serve"], ["text", "json"]]);
     expect(existsSync(marker)).toBe(false);
+  });
+});
+
+describe("fish completion script", () => {
+  const golden = renderCompletion(GOLDEN_SPEC, "fish").script;
+  const lines = golden.split("\n");
+  /** The body of one function of the golden script, without its closing `end`. */
+  const fn = (name: string): string => {
+    const start = golden.indexOf(`function __clifn_demo_${name} `);
+    return golden.slice(start, golden.indexOf("\nend\n", start));
+  };
+
+  it("does not let a flag whose value may be left out swallow a following flag", () => {
+    // `demo serve start --open --m`: without -r (or -x, which is -r -f), fish completes the word at the cursor as a
+    // flag, so --mode is offered.
+    expect(lines.filter((line) => line.includes(" -l 'open' "))).toEqual([
+      `complete -c demo -n '__clifn_demo_owns serve/start --open' -l 'open' -s 'o' -f -a 'chrome firefox' -d 'Open a browser'`,
+    ]);
+    expect(lines).toContain(`complete -c demo -n '__clifn_demo_owns serve/start --mode' -l 'mode' -x -a 'dev prod' -d 'Run mode'`);
+    // `demo serve start --open `: the value line offers the choices after a separate --open or -o, and holds only while
+    // the word at the cursor does not start with -.
+    expect(lines).toContain(`complete -c demo -n '__clifn_demo_value serve/start --open -o' -f -a 'chrome firefox' -d 'Open a browser'`);
+    const value = fn("value").split("\n");
+    expect(value.slice(1)).toEqual([
+      "    set -l cur (commandline -ct)",
+      `    string match -q -- '-*' "$cur"; and return 1`,
+      "    set -l flag (__clifn_demo_path optional); or return 1",
+      `    contains -- "$flag" $argv[2..-1]; or return 1`,
+      `    __clifn_demo_owns $argv[1] "$flag"`,
+    ]);
+    // The path walk reads a word after --open as its value unless it starts with -, and reports --open as the flag
+    // whose value is at the cursor only when it is the last word before it.
+    const path = fn("path");
+    expect(path).toContain(`        if test $skip = value; or begin; test $skip = optional; and not string match -q -- '-*' "$word"; end\n            set skip none\n            continue\n        end\n        set skip none\n`);
+    expect(path).toContain(`    if set -q argv[1]\n        test $skip = optional; or return 1\n        echo $flag\n        return 0\n    end\n    echo $path`);
+    // So a subcommand is not offered where the walk would read it as the value.
+    expect(fn("at")).toContain(`    string match -q -- '-*' "$cur"; or not __clifn_demo_path optional >/dev/null`);
+  });
+
+  it("completes files after an optional flag without choices and leaves old-style names to fish", () => {
+    const { script } = renderCompletion(
+      {
+        name: "tool",
+        options: [
+          { long: "--log", takesValue: true, valueOptional: true },
+          { long: "--target", short: "-tg", takesValue: true, choices: ["web"], valueOptional: true },
+          { short: "-port", takesValue: true, choices: ["80", "443"], valueOptional: true },
+          { long: "--out", takesValue: true },
+        ],
+        commands: [],
+      },
+      "fish",
+    );
+    expect(script.split("\n").filter((line) => line.startsWith("complete "))).toEqual([
+      `complete -c tool -n '__clifn_tool_owns "" --log' -l 'log' -F`,
+      `complete -c tool -n '__clifn_tool_value "" --log' -F`,
+      // fish offers an old-style option's values after it without -r, so -tg and -port need no value line.
+      `complete -c tool -n '__clifn_tool_owns "" --target' -l 'target' -o 'tg' -f -a 'web'`,
+      `complete -c tool -n '__clifn_tool_value "" --target' -f -a 'web'`,
+      `complete -c tool -n '__clifn_tool_owns "" -port' -o 'port' -f -a '80 443'`,
+      `complete -c tool -n '__clifn_tool_owns "" --out' -l 'out' -r -F`,
+    ]);
+  });
+
+  it("keeps a redefined flag to its nearest definition", () => {
+    const spec: CompletionSpec = {
+      name: "tool",
+      options: [{ long: "--format", short: "-f", takesValue: true, choices: ["text", "json"] }],
+      commands: [
+        { name: "serve", options: [{ long: "--format", takesValue: true, choices: ["a", "b"] }] },
+        { name: "lint", options: [] },
+      ],
+    };
+    const fish = renderCompletion(spec, "fish").script;
+    // --format is split from -f because serve defines it alone; each line holds only where its level is the nearest definer.
+    expect(fish).toContain(`complete -c tool -n '__clifn_tool_owns "" --format' -l 'format' -x -a 'text json'\n`);
+    expect(fish).toContain(`complete -c tool -n '__clifn_tool_owns "" -f' -s 'f' -x -a 'text json'\n`);
+    expect(fish).toContain(`complete -c tool -n '__clifn_tool_owns serve --format' -l 'format' -x -a 'a b'\n`);
+    expect(fish).toContain(`            case '|--format' '|-f' 'serve|--format'\n                echo "$path|value"`);
+  });
+
+  it("completes nothing after a standalone --", () => {
+    expect(fn("path")).toContain(`        if test "$word" = '--'\n            return 1\n        end`);
+    for (const line of lines.filter((candidate) => candidate.startsWith("complete "))) {
+      expect(line).toMatch(/^complete -c demo -n '__clifn_demo_(at|owns|value) /);
+    }
+    // Every line's condition fails once the walk does.
+    expect(fn("at")).toContain("    set -l path (__clifn_demo_path); or return 1\n");
+    expect(fn("owns")).toContain("    set -l path (__clifn_demo_path); or return 1\n");
+    expect(fn("value")).toContain("    set -l flag (__clifn_demo_path optional); or return 1\n");
   });
 });
 
@@ -1587,6 +1693,43 @@ describe("completion names and descriptions", () => {
     expect(skipped).toEqual([{ kind: "command", name: "loop", path: ["loop", "loop", "loop"], reason: "too-deep" }]);
   });
 
+  it("shows the first line of a description in fish, at most 80 characters, without control characters", () => {
+    const spec: CompletionSpec = {
+      name: "tool",
+      options: [{ long: "--a", description: `${"x".repeat(79)}yz\nsecond`, takesValue: false }],
+      commands: [
+        { name: "run", description: "first\r\nsecond", options: [] },
+        { name: "ansi", description: "\u001b[31mred\u0007", options: [] },
+        { name: "wide", description: `${"é".repeat(81)}`, options: [] },
+      ],
+    };
+    const fish = renderCompletion(spec, "fish").script;
+    expect(fish).toContain(`-l 'a' -d '${"x".repeat(79)}y'\n`);
+    expect(fish).toContain(`-a 'run' -d 'first'\n`);
+    expect(fish).toContain(`-a 'ansi' -d '[31mred'\n`);
+    expect(fish).toContain(`-a 'wide' -d '${"é".repeat(80)}'\n`);
+    expect(fish).not.toMatch(/second|\u001b|\u0007|\r/);
+  });
+
+  it("escapes \\ and ' in fish single quotes", () => {
+    const spec: CompletionSpec = {
+      name: "tool",
+      options: [{ long: "--a", description: "it's a [b]: c\\d $HOME (x)", takesValue: true, choices: ["x:y"] }],
+      commands: [{ name: "run:all", description: "it's: [x]\\", options: [] }],
+    };
+    const fish = renderCompletion(spec, "fish").script;
+    expect(fish).toContain(`-l 'a' -x -a 'x:y' -d 'it\\'s a [b]: c\\\\d $HOME (x)'\n`);
+    expect(fish).toContain(`-a 'run:all' -d 'it\\'s: [x]\\\\'\n`);
+  });
+
+  it("names every fish function __clifn_<identifier(name)>_", () => {
+    const fish = renderCompletion({ ...GOLDEN_SPEC, name: "my-cli:x" } as CompletionSpec, "fish").script;
+    const defined = [...fish.matchAll(/^\s*function\s+(\S+)/gm)].map((match) => match[1]);
+    expect(defined).toEqual(["definer", "path", "at", "owns", "value"].map((part) => `__clifn_my_2dcli_3ax_${part}`));
+    expect(fish.match(/__clifn_\w+/g)?.every((name) => name.startsWith("__clifn_my_2dcli_3ax_"))).toBe(true);
+    expect(fish).toContain("complete -c my-cli:x ");
+  });
+
   it("validates descriptions but writes none into the bash script", () => {
     const spec: CompletionSpec = {
       name: "tool",
@@ -1612,7 +1755,7 @@ describe("completion names and descriptions", () => {
     expectCode(() => renderCompletion({ name: "x", options: new Array(1), commands: [] }, "bash"), "CLIFN_COMPLETION_INVALID_SPEC");
     expectCode(() => renderCompletion({ name: "x", options: [{ long: "--a", takesValue: true, valueOptional: "yes" }], commands: [] } as never, "bash"), "CLIFN_COMPLETION_INVALID_SPEC");
     expectCode(() => renderCompletion({ name: "x", options: [{ long: "--a", takesValue: false, inherited: 0 }], commands: [] } as never, "bash"), "CLIFN_COMPLETION_INVALID_SPEC");
-    for (const shell of ["zsh", "fish", "powershell"]) {
+    for (const shell of ["zsh", "powershell"]) {
       expectCode(() => renderCompletion(GOLDEN_SPEC, shell as CompletionShell), "CLIFN_COMPLETION_UNSUPPORTED_SHELL");
     }
   });
@@ -1630,10 +1773,20 @@ describe("completion instructions and the completion command", () => {
     expect(completionInstructions("demo", "bash", { command: "demo shell-completion bash" })[2]).toBe(
       "  demo shell-completion bash > ~/.local/share/bash-completion/completions/demo",
     );
-    for (const shell of ["zsh", "fish", "tcsh"]) {
+    for (const shell of ["zsh", "tcsh"]) {
       expectCode(() => completionInstructions("demo", shell as CompletionShell), "CLIFN_COMPLETION_UNSUPPORTED_SHELL");
     }
     expectCode(() => completionInstructions("de mo", "bash"), "CLIFN_COMPLETION_INVALID_SPEC");
+  });
+
+  it("tells the user where fish looks for the script", () => {
+    expect(completionInstructions("demo", "fish", { command: "demo shell-completion fish" })).toEqual([
+      "To load demo completions in fish, save the script:",
+      "  mkdir -p ~/.config/fish/completions",
+      "  demo shell-completion fish > ~/.config/fish/completions/demo.fish",
+    ]);
+    expect(completionInstructions("demo", "fish")[2]).toBe("  demo completion fish > ~/.config/fish/completions/demo.fish");
+    expectCode(() => completionInstructions("de mo", "fish"), "CLIFN_COMPLETION_INVALID_SPEC");
   });
 
   it("adds a completion <shell> command to a program in a few lines", async () => {
@@ -1652,6 +1805,12 @@ describe("completion instructions and the completion command", () => {
 
     expect(stdout.join("")).toBe(readFileSync(goldenPath("bash"), "utf8"));
     expect(stderr[0]).toBe("To load demo completions in every new bash shell (with bash-completion 2), save the script:\n");
+
+    stdout.length = 0;
+    stderr.length = 0;
+    await program.parseAsync(["completion", "fish"], { from: "user" });
+    expect(stdout.join("")).toBe(readFileSync(goldenPath("fish"), "utf8"));
+    expect(stderr[0]).toBe("To load demo completions in fish, save the script:\n");
   });
 
   it("is exported from the package root", () => {

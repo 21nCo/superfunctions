@@ -1,5 +1,6 @@
 /**
- * Shell completion scripts (CLI-15): bash from a spec written by hand or read from a commander or cac program (CLI-40).
+ * Shell completion scripts (CLI-15): bash (CLI-15) and fish (CLI-41) from a spec written by hand or read from a commander or
+ * cac program (CLI-40).
  *
  * A `CompletionSpec` describes a program's subcommands and flags. `fromCommander` and `fromCac` read one from the
  * parser's own objects (D6: ask the tool) without importing either library, and `renderCompletion` turns it into a
@@ -7,7 +8,7 @@
  * `completionInstructions`.
  */
 
-export type CompletionShell = "bash";
+export type CompletionShell = "bash" | "fish";
 
 export interface CompletionOption {
   /** The long flag with its dashes, such as `--format`. */
@@ -106,7 +107,7 @@ const MAX_SPEC_DEPTH = 32;
 /** A spec that would list more names than this in `skipped` is invalid. */
 const MAX_SKIPPED = 100_000;
 const MAX_DESCRIPTION_LENGTH = 80;
-const SHELLS: readonly CompletionShell[] = ["bash"];
+const SHELLS: readonly CompletionShell[] = ["bash", "fish"];
 
 function isShell(value: unknown): value is CompletionShell {
   return typeof value === "string" && (SHELLS as readonly string[]).includes(value);
@@ -115,7 +116,7 @@ function isShell(value: unknown): value is CompletionShell {
 function assertShell(shell: unknown): asserts shell is CompletionShell {
   if (!isShell(shell)) {
     const shown = typeof shell === "string" ? JSON.stringify(shell) : `a value of type ${typeof shell}`;
-    throw new CompletionError("CLIFN_COMPLETION_UNSUPPORTED_SHELL", `Unsupported shell ${shown}: expected bash`);
+    throw new CompletionError("CLIFN_COMPLETION_UNSUPPORTED_SHELL", `Unsupported shell ${shown}: expected bash or fish`);
   }
 }
 
@@ -993,9 +994,9 @@ function casePatterns(patterns: string[]): string {
 
 /**
  * Each flag a level defines itself, split into those its subcommands inherit and those offered only at the level.
- * bash's `_flag` looks a name up at the path's own level and then among the inherited definitions from the path
- * upwards, so each flag name at a level follows one definition: the level's own, else the nearest ancestor's that
- * passes down.
+ * bash's `_flag` and fish's `_definer` look a name up at the path's own level and then among the inherited
+ * definitions from the path upwards, so each flag name at a level follows one definition: the level's own, else the
+ * nearest ancestor's that passes down (the definition `activeFlags` resolves).
  */
 function ownFlagsBy(levels: Level[], inherited: boolean): { level: Level; flag: Flag }[] {
   return levels.flatMap((level) => level.ownFlags.filter((flag) => flag.inherited === inherited).map((flag) => ({ level, flag })));
@@ -1238,6 +1239,212 @@ function renderBash(root: Level): string {
   return lines.join("\n");
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// fish renderer.
+
+/** fish single quotes: only `\` and `'` are escaped. */
+function fishQuote(text: string): string {
+  return `'${text.replace(/[\\']/g, "\\$&")}'`;
+}
+
+interface ActiveFlag {
+  name: string;
+  flag: Flag;
+}
+
+/**
+ * The definition each flag name follows at each level: the level's own, else the one the nearest ancestor passes
+ * down. This is the lookup bash's `_flag` and fish's `_definer` make at completion time.
+ */
+function activeFlags(root: Level): Map<Level, ActiveFlag[]> {
+  const result = new Map<Level, ActiveFlag[]>();
+  const visit = (level: Level, passedDown: ReadonlyMap<string, Flag>): void => {
+    const active: ActiveFlag[] = level.ownFlags.flatMap((flag) => flagNames(flag).map((name) => ({ name, flag })));
+    const ownNames = new Set(active.map(({ name }) => name));
+    for (const [name, flag] of passedDown) {
+      if (!ownNames.has(name)) {
+        active.push({ name, flag });
+      }
+    }
+    result.set(level, active);
+    const passed = new Map(passedDown);
+    for (const flag of level.ownFlags.filter((candidate) => candidate.inherited)) {
+      for (const name of flagNames(flag)) {
+        passed.set(name, flag);
+      }
+    }
+    for (const child of level.children) {
+      visit(child, passed);
+    }
+  };
+  visit(root, new Map());
+  return result;
+}
+
+/** fish `case` lines printing `<path>|<kind>` for each flag, grouped by kind. */
+function fishFlagCases(entries: { level: Level; flag: Flag }[], indent: string): string[] {
+  return (["none", "value", "optional"] as const).flatMap((kind) => {
+    const patterns = entries
+      .filter(({ flag }) => flag.value === kind)
+      .flatMap(({ level, flag }) => flagNames(flag).map((name) => fishQuote(`${level.key}|${name}`)));
+    return patterns.length === 0
+      ? []
+      : [`${indent}case ${patterns.join(" ")}`, `${indent}    echo "$path|${kind}"`, `${indent}    return 0`];
+  });
+}
+
+/** A single-dash flag longer than one character, which fish calls an old-style option (`complete -o`). */
+function isOldStyle(name: string): boolean {
+  return !name.startsWith("--") && name.length > 2;
+}
+
+function renderFish(root: Level): string {
+  const prefix = `__clifn_${identifier(root.name)}`;
+  const levels = allLevels(root);
+  const active = activeFlags(root);
+  const lines: string[] = [
+    `# fish completion for ${root.name}, generated by @clifn/core.`,
+    ``,
+    `function ${prefix}_definer --description ${fishQuote("Print <path>|<kind> for the level that defines a flag at a subcommand path")}`,
+    `    set -l path $argv[1]`,
+    ...wrapIfAny(fishFlagCases(ownFlagsBy(levels, false), "        "), `    switch "$path|$argv[2]"`, `    end`),
+    `    while true`,
+    `        switch "$path|$argv[2]"`,
+    ...fishFlagCases(ownFlagsBy(levels, true), "            "),
+    `        end`,
+    `        if test -z "$path"`,
+    `            return 1`,
+    `        end`,
+    `        set path (string replace -r -- '/?[^/]*$' '' "$path")`,
+    `    end`,
+    `end`,
+    ``,
+    `function ${prefix}_path --description ${fishQuote(
+      `Print the ${root.name} subcommand path on the command line, or with an argument the flag whose optional value is at the cursor; fail after --`,
+    )}`,
+    `    set -l words (commandline -opc)`,
+    `    set -e words[1]`,
+    `    set -l path ''`,
+    `    set -l flag ''`,
+    `    set -l skip none`,
+    `    for word in $words`,
+    `        if test $skip = value; or begin; test $skip = optional; and not string match -q -- '-*' "$word"; end`,
+    `            set skip none`,
+    `            continue`,
+    `        end`,
+    `        set skip none`,
+    `        if test "$word" = '--'`,
+    `            return 1`,
+    `        end`,
+    `        if string match -q -- '-*' "$word"`,
+    `            set flag "$word"`,
+    `            set -l found (${prefix}_definer "$path" "$word")`,
+    `            string match -q -- '*|value' "$found"; and set skip value`,
+    `            string match -q -- '*|optional' "$found"; and set skip optional`,
+    `            continue`,
+    `        end`,
+    `        switch "$path|$word"`,
+  ];
+  for (const level of levels) {
+    for (const child of level.children) {
+      lines.push(
+        `            case ${[child.name, ...child.aliases].map((word) => fishQuote(`${level.key}|${word}`)).join(" ")}`,
+        `                set path ${fishQuote(child.key)}`,
+      );
+    }
+  }
+  lines.push(
+    `        end`,
+    `    end`,
+    `    if set -q argv[1]`,
+    `        test $skip = optional; or return 1`,
+    `        echo $flag`,
+    `        return 0`,
+    `    end`,
+    `    echo $path`,
+    `end`,
+    ``,
+    `function ${prefix}_at --description ${fishQuote(
+      "Test whether the command line is at this subcommand path and the word at the cursor is not a value a flag may leave out",
+    )}`,
+    `    set -l path (${prefix}_path); or return 1`,
+    `    test "$path" = "$argv[1]"; or return 1`,
+    `    set -l cur (commandline -ct)`,
+    `    string match -q -- '-*' "$cur"; or not ${prefix}_path optional >/dev/null`,
+    `end`,
+    ``,
+    `function ${prefix}_owns --description ${fishQuote("Test whether this subcommand path defines the flag at the command line's path")}`,
+    `    set -l path (${prefix}_path); or return 1`,
+    `    set -l found (${prefix}_definer "$path" "$argv[2]")`,
+    `    string match -q -- "$argv[1]|*" "$found"`,
+    `end`,
+    ``,
+    `function ${prefix}_value --description ${fishQuote(
+      "Test whether the word at the cursor is the value, which may be left out, of one of these flags this subcommand path defines",
+    )}`,
+    `    set -l cur (commandline -ct)`,
+    `    string match -q -- '-*' "$cur"; and return 1`,
+    `    set -l flag (${prefix}_path optional); or return 1`,
+    `    contains -- "$flag" $argv[2..-1]; or return 1`,
+    `    ${prefix}_owns $argv[1] "$flag"`,
+    `end`,
+    ``,
+  );
+
+  const complete = (condition: string, parts: string[], description: string): string =>
+    [
+      `complete -c ${root.name} -n ${fishQuote(condition)}`,
+      ...parts,
+      ...(description === "" ? [] : [`-d ${fishQuote(description)}`]),
+    ].join(" ");
+  const at = (level: Level): string => (level.key === "" ? '""' : level.key);
+
+  for (const level of levels) {
+    for (const child of level.children) {
+      for (const word of [child.name, ...child.aliases]) {
+        lines.push(complete(`${prefix}_at ${at(level)}`, ["-f", `-a ${fishQuote(word)}`], child.description));
+      }
+    }
+  }
+  // Whether a flag's names resolve to this definition at exactly the same levels, so one line gated on its first
+  // name completes both; otherwise each name gets its own line gated on that name.
+  const together = (flag: Flag): boolean =>
+    levels.every((level) => {
+      const owners = new Set((active.get(level) ?? []).filter((entry) => entry.flag === flag).map(({ name }) => name));
+      return owners.size === 0 || owners.size === flagNames(flag).length;
+    });
+  for (const level of levels) {
+    for (const flag of level.ownFlags) {
+      // A flag line holds while this level's definition is the one in effect at the command line's path.
+      const groups = together(flag) ? [flagNames(flag)] : flagNames(flag).map((name) => [name]);
+      const choices = flag.choices.length > 0 ? [`-a ${fishQuote(flag.choices.join(" "))}`] : [];
+      // The flag's choices, or files when it has none.
+      const values = choices.length > 0 ? ["-f", ...choices] : ["-F"];
+      for (const names of groups) {
+        const parts = names.map((name) =>
+          name.startsWith("--") ? `-l ${fishQuote(name.slice(2))}` : `${isOldStyle(name) ? "-o" : "-s"} ${fishQuote(name.slice(1))}`,
+        );
+        if (flag.value === "value") {
+          // -r reads the next word as the value (-x is -r -f).
+          parts.push(...(choices.length > 0 ? ["-x", ...choices] : ["-r", "-F"]));
+        } else if (flag.value === "optional") {
+          // No -r, so a following word that starts with - completes as a flag. Without -r fish offers the values only
+          // in --name=value and -nvalue form and after an old-style name; the line below adds them after a separate
+          // --name or -n while the word at the cursor does not start with -.
+          parts.push(...values);
+        }
+        lines.push(complete(`${prefix}_owns ${at(level)} ${names[0]}`, parts, flag.description));
+        const separate = names.filter((name) => !isOldStyle(name));
+        if (flag.value === "optional" && separate.length > 0) {
+          lines.push(complete(`${prefix}_value ${at(level)} ${separate.join(" ")}`, values, flag.description));
+        }
+      }
+    }
+  }
+  lines.push(``);
+  return lines.join("\n");
+}
+
 /**
  * Renders the completion script for one shell. Names outside the grammar, duplicates and commands below the third
  * level are left out of the script and listed in `skipped`; a command whose name is outside the grammar is completed
@@ -1247,7 +1454,7 @@ function renderBash(root: Level): string {
 export function renderCompletion(spec: CompletionSpec, shell: CompletionShell): CompletionResult {
   assertShell(shell);
   const { root, skipped } = normalizeSpec(spec);
-  const script = renderBash(root);
+  const script = shell === "bash" ? renderBash(root) : renderFish(root);
   return { script, skipped };
 }
 
@@ -1268,6 +1475,12 @@ export function completionInstructions(
         `  ${command} > ~/.local/share/bash-completion/completions/${name}`,
         `Or source it from ~/.bashrc:`,
         `  eval "$(${command})"`,
+      ];
+    case "fish":
+      return [
+        `To load ${name} completions in fish, save the script:`,
+        `  mkdir -p ~/.config/fish/completions`,
+        `  ${command} > ~/.config/fish/completions/${name}.fish`,
       ];
   }
 }
