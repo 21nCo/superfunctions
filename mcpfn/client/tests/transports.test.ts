@@ -100,11 +100,12 @@ describe("McpFn first-class transports", () => {
     });
   }, 15_000);
 
-  it("cleans pending OAuth material when callback validation fails", async () => {
-    const invalidatePendingAuthorization = vi.fn(async () => undefined);
+  it("abandons pending OAuth material only for the callback that took it", async () => {
+    const invalidatePendingAuthorization = vi.fn(async (_state?: string) => undefined);
+    let taken = false;
     const provider: OAuthClientProvider & {
       validateAuthorizationState(state: string | undefined): Promise<void>;
-      invalidatePendingAuthorization(): Promise<void>;
+      invalidatePendingAuthorization(state?: string): Promise<void>;
     } = {
       redirectUrl: "https://client.example.com/callback",
       clientMetadata: { redirect_uris: ["https://client.example.com/callback"] },
@@ -113,21 +114,30 @@ describe("McpFn first-class transports", () => {
       redirectToAuthorization: async () => undefined,
       saveCodeVerifier: async () => undefined,
       codeVerifier: async () => "v".repeat(43),
-      validateAuthorizationState: async () => { throw new Error("state mismatch"); },
+      // The first callback takes the authorization; a retried one finds it gone.
+      validateAuthorizationState: async () => {
+        if (taken) throw new Error("state mismatch");
+        taken = true;
+      },
       invalidatePendingAuthorization,
     };
     const target = streamableHttpTarget("https://mcp.example.com/mcp", {
       authProvider: provider,
+      fetch: async () => new Response("unavailable", { status: 503 }),
     });
     const handle = await target.open({
       requestId: "test",
       signal: new AbortController().signal,
       diagnostic: async () => undefined,
     });
-    await expect(handle.finishAuthorization!("code", "wrong")).rejects.toThrow(
-      "state mismatch",
-    );
-    expect(invalidatePendingAuthorization).toHaveBeenCalledOnce();
+    const [first, retried] = await Promise.allSettled([
+      handle.finishAuthorization!("code", "test-state"),
+      handle.finishAuthorization!("code", "test-state"),
+    ]);
+    // The exchange of the callback that took the authorization failed: it abandons it.
+    expect(first.status).toBe("rejected");
+    expect(retried).toMatchObject({ status: "rejected", reason: { message: "state mismatch" } });
+    expect(invalidatePendingAuthorization.mock.calls).toEqual([["test-state"]]);
     await handle.close?.();
   });
 

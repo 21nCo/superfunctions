@@ -155,35 +155,64 @@ Every worker that serves a session builds its own provider over the same
 store, for example `createEncryptedMcpFnOAuthSessionStore()` over a shared
 database table. Each `state()` call stores its own pending authorization,
 keyed by a hash of the state value; the authorization request then binds the
-PKCE verifier whose challenge it carries. Any worker can complete the
-callback, including after the worker that started it restarted, and starting
-another authorization does not replace it. A pending authorization expires
-after 10 minutes (`pendingAuthorizationTtlMs`) and is accepted once: an
-expired state fails with `MCPFN_STATE_EXPIRED`, and an unknown, already
-completed, or retried state with `MCPFN_STATE_UNKNOWN` (both
-`McpFnOAuthStateError`). A failed callback leaves the session's other pending
-authorizations in place; `invalidateCredentials("all")` (or `"state"` or
-`"verifier"`) retires all of them on every worker. The record store receives
-`retainUntil` as a put option, 24 hours
-(`MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS`) after the authorization
-expires, and may delete the record then; a callback later than that is
-reported as unknown. One provider instance completes one callback at a time.
+PKCE verifier whose challenge it carries. The first binding is final: opening
+the same request again is harmless, a different challenge for the same state
+fails with `MCPFN_PKCE_VERIFIER_CONFLICT`, and a binding never recreates an
+authorization a callback already took. Any worker can complete the callback,
+including after the worker that started it restarted, and starting another
+authorization does not replace it. A pending authorization expires after 10
+minutes (`pendingAuthorizationTtlMs`) and is accepted once: an expired state
+fails with `MCPFN_STATE_EXPIRED`, and an unknown, already completed, or
+retried state with `MCPFN_STATE_UNKNOWN` (both `McpFnOAuthStateError`;
+earlier versions reported a mismatched state as `MCPFN_STATE_MISMATCH`). A
+failed callback leaves the session's other pending authorizations in place,
+and a callback that did not take an authorization never abandons the one
+another callback took. `invalidateCredentials("all")` (or `"state"` or
+`"verifier"`) retires all pending authorizations on every worker; a callback
+that took its authorization before then neither exchanges its code nor stores
+tokens afterwards. The record store receives `retainUntil` as a put option,
+24 hours (`MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS`) after the
+authorization expires, and may delete the record then; a callback later than
+that is reported as unknown. One provider instance completes one callback at
+a time.
+
+An authorization still pending in the single state and verifier slots of a
+version before 0.2.0 when the upgrade is deployed is completed once, by the
+callback presenting its state; both slots are then emptied.
 
 Token refresh is single-flight per session. Token requests the MCP SDK sends
-through `provider.coordinateFetch()` are coordinated: concurrent refreshes of
-one refresh token on a provider share one request, and with a versioned store
-only the worker holding the session's refresh claim presents the refresh
-token. The other workers wait for its result and use the stored tokens, so
-their `auth()` also ends `AUTHORIZED` without a second rotation. Each refresh
-stores its tokens only over the token version it started from, so a response
-that arrives after a sign-out or a newer authorization is not stored. When the
-authorization server rejects a refresh token, the tokens holding it are
-removed and the client authorizes again; tokens stored meanwhile are kept.
+through `provider.coordinateFetch()` are coordinated: concurrent refreshes
+from one token version on a provider share one request, and with a versioned
+store only the worker holding the session's refresh claim presents the
+refresh token. The holder renews its claim while its request is outstanding
+and abandons the request if it can no longer renew it, so no other worker
+presents the same refresh token meanwhile. The other workers wait until the
+stored token version moves on and then use the stored tokens, whether or not
+the refresh token changed, so their `auth()` also ends `AUTHORIZED` without a
+second request. A response is checked against the OAuth token schema before
+anything is stored, and stored only over the token version its request
+started from; a response that arrives after a sign-out or a newer
+authorization is not stored, and the request is answered with the session's
+current tokens, or with `invalid_grant` when it holds none. When the
+authorization server rejects a refresh token, only the token version that
+presented it is removed; tokens stored meanwhile are kept. A rotation the
+server accepted replaces a removal caused by another worker's rejection of
+the same refresh token, but never a sign-out or a newer authorization.
 `streamableHttpTarget()` from `@mcpfn/client` uses `coordinateFetch()`
 automatically. When calling the SDK's `auth()` directly, pass
-`fetchFn: provider.coordinateFetch()`. A claim lasts 30 seconds
-(`refreshClaimTtlMs`); set it longer than a token request can take. A claim
-left by a stopped worker is taken over once it expires.
+`fetchFn: provider.coordinateFetch()`, or give the transport
+`fetch: provider.coordinateFetch()`. A claim lasts 30 seconds without renewal
+(`refreshClaimTtlMs`); a waiting worker gives up with
+`temporarily_unavailable` after twice that, and a claim left by a stopped
+worker is taken over once it expires.
+
+`invalidateCredentials("tokens")` is how the SDK reports a rejected grant. A
+rejection that came through `coordinateFetch()` removes the version it was
+rejected at. Otherwise it removes the tokens the provider handed out, when it
+handed out a single version since its last token write, or the stored tokens
+when it handed out none; when it handed out several, the newer tokens are
+kept. To remove tokens unconditionally, use `invalidateCredentials("all")` or
+the store's `clear("tokens")`.
 
 Make the record store versioned: set `versioned: true`, return each record's
 `version` from `get()`, and make `put(key, record, { expectedVersion })` write
@@ -195,22 +224,29 @@ process.
 > **Warning:** a record store without `versioned: true` is last-writer-wins.
 > Refreshes on different workers can each present the refresh token and
 > overwrite each other's rotation, and two workers can both accept one
-> callback. Use it for a single worker only. Without `coordinateFetch()`, a
-> refresh is bound to the tokens the provider last handed out and concurrent
-> refreshes are not merged.
+> callback. Use it for a single worker only.
 
-Authorizations pending in the single state and verifier slots of an earlier
-version when the upgrade is deployed are not completed: their callbacks fail
-with `MCPFN_STATE_UNKNOWN` and the user authorizes again.
+> **Warning:** without `coordinateFetch()`, refresh is not single-flight. A
+> refresh response is stored only when the provider can tell the token
+> version it started from: the version its unrotated refresh token was handed
+> out at, or the only version the provider handed out since its last token
+> write. When the session moved on while the request was outstanding, the
+> response is not stored (diagnostic `MCPFN_OAUTH_REFRESH_UNATTRIBUTED`), and
+> with a rotating authorization server the session may have to authorize
+> again.
 
 A custom `McpFnOAuthSessionStore` gets these guarantees by implementing the
 optional `savePendingAuthorization`, `getPendingAuthorization`,
-`takePendingAuthorization` and `deletePendingAuthorization` operations, and by
-declaring `consistency: "compare-and-set"` with `getTokenRecord()`,
-`compareAndSetTokens()`, `claimTokenRefresh()` and `releaseTokenRefresh()`.
-Without the pending-authorization operations it keeps one pending
-authorization per session in `setState()`/`setCodeVerifier()`, without
-expiry.
+`bindPendingAuthorization`, `takePendingAuthorization`,
+`deletePendingAuthorization` and `getPendingAuthorizationGeneration`
+operations (and `takeLegacyPendingAuthorization` to complete authorizations
+left by an earlier version), and by declaring `consistency:
+"compare-and-set"` with `getTokenRecord()`, `compareAndSetTokens()`,
+`claimTokenRefresh()` and `releaseTokenRefresh()`. Removing tokens must write
+a new version, and a removal written with `rejectedVersion` reports it from
+`getTokenRecord()`. Without the pending-authorization operations it keeps one
+pending authorization per session in `setState()`/`setCodeVerifier()`,
+without expiry.
 
 Native private-use redirects use RFC 8252's reverse-domain scheme policy by
 default, accepting values such as `com.example.app:/oauth/callback`. Hosts can

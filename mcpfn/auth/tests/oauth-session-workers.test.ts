@@ -1,5 +1,6 @@
 import { derivePkceS256Challenge } from "@superfunctions/oauth-core";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -408,6 +409,186 @@ describe("pending authorization lifecycle", () => {
   });
 });
 
+describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversioned"])(
+  "pending authorizations under invalidation (%s store)",
+  (kind) => {
+    it.each(["all", "state", "verifier"] as const)(
+      "never lets a callback taken before clear('%s') exchange its code or store tokens",
+      async (scope) => {
+        const session = sharedSession(kind);
+        await worker(session()).saveTokens(tokenSet("one"));
+        const start = async () => {
+          const starter = worker(session());
+          const state = await starter.state();
+          await starter.saveCodeVerifier("test-code-verifier");
+          await starter.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"));
+          const completing = worker(session());
+          await completing.validateAuthorizationState(state);
+          return completing;
+        };
+        const beforeExchange = await start();
+        const duringExchange = await start();
+        await expect(duringExchange.codeVerifier()).resolves.toBe("test-code-verifier");
+        await worker(session()).invalidateCredentials(scope);
+
+        await expect(beforeExchange.codeVerifier()).rejects.toMatchObject({ code: "MCPFN_STATE_UNKNOWN" });
+        await expect(duringExchange.saveTokens(tokenSet("late"))).rejects.toMatchObject({ code: "MCPFN_STATE_UNKNOWN" });
+        await expect(worker(session()).tokens()).resolves.toEqual(scope === "all" ? undefined : tokenSet("one"));
+      },
+    );
+
+    it("rejects a callback whose take landed before a clear but returned after it", async () => {
+      const session = sharedSession(kind);
+      const state = await worker(session()).state();
+      const store = session();
+      const racing = override(store, {
+        takePendingAuthorization: async (value) => {
+          const taken = await store.takePendingAuthorization!(value);
+          await worker(session()).invalidateCredentials("all");
+          return taken;
+        },
+      });
+      await expect(worker(racing).validateAuthorizationState(state)).rejects.toMatchObject({
+        code: "MCPFN_STATE_UNKNOWN",
+      });
+    });
+
+    it("never replaces a bound verifier with another challenge", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      const state = await provider.state();
+      await provider.saveCodeVerifier("test-code-verifier-first");
+      await provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier-first"));
+      // Opening the same request again is harmless; another challenge is refused.
+      await provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier-first"));
+      await provider.saveCodeVerifier("test-code-verifier-second");
+      await expect(provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier-second")))
+        .rejects.toMatchObject({ code: "MCPFN_PKCE_VERIFIER_CONFLICT" });
+      const completing = worker(session());
+      await completing.validateAuthorizationState(state);
+      await expect(completing.codeVerifier()).resolves.toBe("test-code-verifier-first");
+    });
+
+    it("completes once an authorization a previous version left in the single state slot", async () => {
+      const session = sharedSession(kind);
+      const store = session();
+      await store.setState("test-legacy-state");
+      await store.setCodeVerifier("test-legacy-verifier");
+      await expect(worker(session()).validateAuthorizationState("test-other-state")).rejects.toMatchObject({
+        code: "MCPFN_STATE_UNKNOWN",
+      });
+      const completing = worker(session());
+      await completing.validateAuthorizationState("test-legacy-state");
+      await expect(completing.codeVerifier()).resolves.toBe("test-legacy-verifier");
+      await expect(worker(session()).validateAuthorizationState("test-legacy-state")).rejects.toMatchObject({
+        code: "MCPFN_STATE_UNKNOWN",
+      });
+      await expect(store.getState()).resolves.toBeUndefined();
+      await expect(store.getCodeVerifier()).resolves.toBeUndefined();
+    });
+
+    it("abandons only the authorization of the callback that took it", async () => {
+      const session = sharedSession(kind);
+      const starter = worker(session());
+      const state = await starter.state();
+      await starter.saveCodeVerifier("test-code-verifier");
+      await starter.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"));
+      const completing = worker(session());
+      await completing.validateAuthorizationState(state);
+      await completing.invalidatePendingAuthorization("test-other-state");
+      await expect(completing.codeVerifier()).resolves.toBe("test-code-verifier");
+      await completing.invalidatePendingAuthorization(state);
+      await expect(completing.codeVerifier()).rejects.toThrow(/No PKCE verifier/);
+    });
+  },
+);
+
+describe.each([true, false])("encrypted pending records with slow writes (versioned: %s)", (versioned) => {
+  /** Pauses the next write of a pending record until `resume()`. */
+  function pausingSession() {
+    const backend = recordStore(versioned);
+    let pause: { reached: () => void; gate: Promise<void> } | undefined;
+    const put = backend.store.put.bind(backend.store);
+    backend.store.put = async (key, value, options) => {
+      if (pause && key.includes(":pending:")) {
+        const current = pause;
+        pause = undefined;
+        current.reached();
+        await current.gate;
+      }
+      return put(key, value, options);
+    };
+    const view = () => createEncryptedMcpFnOAuthSessionStore({
+      namespace: "session-1",
+      keyRef: "test-key-ref",
+      cipher,
+      store: backend.store,
+    });
+    return {
+      view,
+      /** Resolves once the next pending write is paused; call the result to let it land. */
+      async pauseNextPendingWrite(start: () => Promise<unknown>) {
+        let reached!: () => void;
+        let resume!: () => void;
+        const paused = new Promise<void>((resolve) => { reached = resolve; });
+        pause = { reached, gate: new Promise<void>((resolve) => { resume = resolve; }) };
+        const running = start();
+        await paused;
+        return { resume, running };
+      },
+    };
+  }
+
+  it("never revives an authorization when its verifier binding lands after clear('all')", async () => {
+    const session = pausingSession();
+    const provider = worker(session.view());
+    const state = await provider.state();
+    await provider.saveCodeVerifier("test-code-verifier");
+    const { resume, running } = await session.pauseNextPendingWrite(
+      () => provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier")).catch(() => undefined),
+    );
+    await worker(session.view()).invalidateCredentials("all");
+    resume();
+    await running;
+    await expect(worker(session.view()).validateAuthorizationState(state)).rejects.toMatchObject({
+      code: "MCPFN_STATE_UNKNOWN",
+    });
+  });
+
+  it.runIf(versioned)("never recreates an authorization a callback took while its binding was delayed", async () => {
+    const session = pausingSession();
+    const provider = worker(session.view());
+    const state = await provider.state();
+    await provider.saveCodeVerifier("test-code-verifier");
+    const { resume, running } = await session.pauseNextPendingWrite(
+      () => provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"))
+        .then(() => "opened", (error: unknown) => error),
+    );
+    await worker(session.view()).validateAuthorizationState(state);
+    resume();
+    await expect(running).resolves.toMatchObject({ code: "MCPFN_STATE_UNKNOWN" });
+    await expect(worker(session.view()).validateAuthorizationState(state)).rejects.toMatchObject({
+      code: "MCPFN_STATE_UNKNOWN",
+    });
+  });
+});
+
+describe("encrypted session store without a global Web Crypto", () => {
+  it("still clears credentials and retires pending authorizations", async () => {
+    const session = sharedSession("encrypted-versioned");
+    const state = await worker(session()).state();
+    vi.stubGlobal("crypto", undefined);
+    try {
+      await expect(worker(session()).invalidateCredentials("all")).resolves.toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    await expect(worker(session()).validateAuthorizationState(state)).rejects.toMatchObject({
+      code: "MCPFN_STATE_UNKNOWN",
+    });
+  });
+});
+
 describe("memory session store", () => {
   it("returns tokens and their version from the same moment", async () => {
     const store = new MemoryMcpFnOAuthSessionStore();
@@ -423,6 +604,7 @@ describe("memory session store", () => {
 });
 
 const TOKEN_URL = "https://login.example.com/token";
+const OTHER_ISSUER = "https://other-login.example.com/";
 
 function refreshRequest(refreshToken: string): RequestInit {
   return {
@@ -432,27 +614,43 @@ function refreshRequest(refreshToken: string): RequestInit {
   };
 }
 
-/** A token endpoint that rotates refresh tokens and rejects any reuse. */
-function authorizationServer() {
+function exchangeRequest(): RequestInit {
+  return {
+    method: "POST",
+    body: new URLSearchParams({ grant_type: "authorization_code", code: "test-code" }),
+  };
+}
+
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), {
+  status,
+  headers: { "content-type": "application/json" },
+});
+
+/**
+ * A token endpoint that rotates refresh tokens and rejects any reuse; with
+ * `rotate: false` it keeps the refresh token. Held requests honour their
+ * abort signal.
+ */
+function authorizationServer(options: { rotate?: boolean } = {}) {
   let issued = 1;
   const live = new Set(["test-refresh-one"]);
   const presented: string[] = [];
   let gate: Promise<void> | undefined;
   let arrived!: () => void;
   const firstArrival = new Promise<void>((resolve) => { arrived = resolve; });
-  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
   const fetchFn: FetchLike = async (_url, init) => {
     const form = init!.body as URLSearchParams;
     if (form.get("grant_type") === "authorization_code") return json(400, { error: "invalid_grant" });
     const refreshToken = form.get("refresh_token")!;
     presented.push(refreshToken);
     arrived();
-    if (gate) await gate;
-    if (!live.delete(refreshToken)) return json(400, { error: "invalid_grant" });
+    if (gate) await abortable(gate, init?.signal ?? undefined);
+    if (!live.has(refreshToken)) return json(400, { error: "invalid_grant" });
     issued += 1;
+    if (options.rotate === false) {
+      return json(200, { access_token: `test-access-r${issued}`, token_type: "Bearer" });
+    }
+    live.delete(refreshToken);
     live.add(`test-refresh-r${issued}`);
     return json(200, {
       access_token: `test-access-r${issued}`,
@@ -474,6 +672,15 @@ function authorizationServer() {
   };
 }
 
+function abortable(promise: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return promise;
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    promise.then(resolve, reject);
+  });
+}
+
 function rotated(n: number) {
   return {
     access_token: `test-access-r${n}`,
@@ -483,7 +690,12 @@ function rotated(n: number) {
   };
 }
 
-/** What the MCP SDK's auth() does to refresh: read, send, then save or invalidate. */
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * What the MCP SDK's auth() does to refresh: read, send, then save or
+ * invalidate. A save that throws sends the SDK to a new authorization.
+ */
 async function sdkRefresh(
   provider: ReturnType<typeof worker>,
   fetchFn: FetchLike,
@@ -499,22 +711,34 @@ async function sdkRefresh(
     }
     return body.error;
   }
-  await provider.saveTokens({ refresh_token: tokens.refresh_token, ...body, issuer: ISSUER } as never);
+  try {
+    await provider.saveTokens({ refresh_token: tokens.refresh_token, ...body, issuer: ISSUER } as never);
+  } catch {
+    return "REDIRECT";
+  }
   return "AUTHORIZED";
 }
 
 /** Calls `onLost` whenever this view of the store fails to take the refresh claim. */
 function watchClaims(store: McpFnOAuthSessionStore, onLost: () => void): McpFnOAuthSessionStore {
+  return override(store, {
+    claimTokenRefresh: async (claim, now) => {
+      const claimed = await store.claimTokenRefresh!(claim, now);
+      if (!claimed) onLost();
+      return claimed;
+    },
+  });
+}
+
+/** A view of `store` with some operations replaced. */
+function override(
+  store: McpFnOAuthSessionStore,
+  replaced: Partial<McpFnOAuthSessionStore>,
+): McpFnOAuthSessionStore {
   return new Proxy(store, {
     get(target, property) {
+      if (Object.hasOwn(replaced, property)) return replaced[property as keyof McpFnOAuthSessionStore];
       const value = Reflect.get(target, property, target) as unknown;
-      if (property === "claimTokenRefresh") {
-        return async (...args: Parameters<NonNullable<McpFnOAuthSessionStore["claimTokenRefresh"]>>) => {
-          const claimed = await target.claimTokenRefresh!(...args);
-          if (!claimed) onLost();
-          return claimed;
-        };
-      }
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
@@ -552,9 +776,80 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     const provider = worker(session());
     const refreshes = Promise.all([sdkRefresh(provider, server.fetchFn), sdkRefresh(provider, server.fetchFn)]);
     await server.firstArrival;
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await sleep(10);
     release();
     await expect(refreshes).resolves.toEqual(["AUTHORIZED", "AUTHORIZED"]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+  });
+
+  it("asks a server that keeps the refresh token once, and the waiting worker reuses the new version", async () => {
+    const session = await authorized();
+    const server = authorizationServer({ rotate: false });
+    const release = server.hold();
+    const a = worker(session());
+    const b = worker(watchClaims(session(), () => release()));
+    const first = sdkRefresh(a, server.fetchFn);
+    await server.firstArrival;
+    await expect(Promise.all([first, sdkRefresh(b, server.fetchFn)])).resolves.toEqual(["AUTHORIZED", "AUTHORIZED"]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+    await expect(worker(session()).tokens()).resolves.toEqual({
+      access_token: "test-access-r2",
+      refresh_token: "test-refresh-one",
+      token_type: "Bearer",
+      issuer: ISSUER,
+    });
+  });
+
+  it("keeps its claim while its request is outstanding, so no other worker presents the refresh token", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const release = server.hold();
+    const clock = () => new Date();
+    const a = worker(session(), { clock, refreshClaimTtlMs: 40 });
+    const b = worker(session(), { clock, refreshClaimTtlMs: 2_000 });
+    const first = sdkRefresh(a, server.fetchFn);
+    await server.firstArrival;
+    const second = sdkRefresh(b, server.fetchFn);
+    // Several claim lifetimes pass while A's request is outstanding.
+    await sleep(200);
+    release();
+    await expect(Promise.all([first, second])).resolves.toEqual(["AUTHORIZED", "AUTHORIZED"]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+  });
+
+  it("abandons its request once its claim can no longer be renewed", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    server.hold();
+    const store = session();
+    let claims = 0;
+    // After the first claim, another holder has it.
+    const losing = override(store, {
+      claimTokenRefresh: async (claim, now) => (claims++ === 0 ? store.claimTokenRefresh!(claim, now) : false),
+    });
+    const a = worker(losing, { clock: () => new Date(), refreshClaimTtlMs: 40 });
+    await expect(sdkRefresh(a, server.fetchFn)).resolves.toBe("temporarily_unavailable");
+    expect(server.presented).toEqual(["test-refresh-one"]);
+    await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("one"));
+  });
+
+  it("waits while another worker's claim is live and takes over an abandoned one", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const store = session();
+    const { version } = await store.getTokenRecord!();
+    await store.claimTokenRefresh!({ holder: "test-stopped-worker", tokenVersion: version!, expiresAt: START + 1_000 }, START);
+
+    // The waiting worker's clock advances; it gives up at twice the claim lifetime.
+    let ticks = 0;
+    const waiting = worker(session(), { refreshClaimTtlMs: 40, clock: () => new Date(START + 10 * ticks++) });
+    await expect(sdkRefresh(waiting, server.fetchFn)).resolves.toBe("temporarily_unavailable");
+    expect(server.presented).toEqual([]);
+
+    const later = worker(session(), { clock: () => new Date(START + 1_000) });
+    await expect(sdkRefresh(later, server.fetchFn)).resolves.toBe("AUTHORIZED");
     expect(server.presented).toEqual(["test-refresh-one"]);
     await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
   });
@@ -576,39 +871,39 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
   });
 
-  it("does not present a refresh token while another worker's claim is live, and takes over an abandoned one", async () => {
+  it("never presents a refresh token whose version moved on, even when the stored tokens cannot answer it", async () => {
     const session = await authorized();
     const server = authorizationServer();
-    const store = session();
-    const { version } = await store.getTokenRecord!();
-    await store.claimTokenRefresh!({ holder: "test-stopped-worker", tokenVersion: version!, expiresAt: START + 1_000 }, START);
+    const a = worker(session());
+    await a.tokens();
+    const elsewhere = { ...tokenSet("elsewhere"), issuer: OTHER_ISSUER };
+    await worker(session()).saveTokens(elsewhere);
 
-    await expect(sdkRefresh(worker(session(), { refreshClaimTtlMs: 40 }), server.fetchFn))
-      .resolves.toBe("temporarily_unavailable");
+    const response = await a.coordinateFetch(server.fetchFn)(TOKEN_URL, refreshRequest("test-refresh-one"));
+    await expect(response.json()).resolves.toMatchObject({ error: "invalid_grant" });
+    await a.invalidateCredentials("tokens");
     expect(server.presented).toEqual([]);
-
-    const later = worker(session(), { clock: () => new Date(START + 1_000) });
-    await expect(sdkRefresh(later, server.fetchFn)).resolves.toBe("AUTHORIZED");
-    expect(server.presented).toEqual(["test-refresh-one"]);
-    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+    await expect(worker(session()).tokens()).resolves.toEqual(elsewhere);
   });
 
-  it("never stores a refresh response over tokens stored while it was in flight", async () => {
+  it("answers with the tokens stored while its request was outstanding", async () => {
     const session = await authorized();
     const server = authorizationServer();
     const release = server.hold();
     const a = worker(session());
-    const refreshing = sdkRefresh(a, server.fetchFn);
-    await server.firstArrival;
-    // The session is authorized again elsewhere, and A reads the new tokens for a request.
-    await worker(session()).saveTokens(tokenSet("reauthorized"));
     await a.tokens();
+    const responding = a.coordinateFetch(server.fetchFn)(TOKEN_URL, refreshRequest("test-refresh-one"));
+    await server.firstArrival;
+    // The session is authorized again elsewhere.
+    await worker(session()).saveTokens(tokenSet("reauthorized"));
     release();
-    await expect(refreshing).resolves.toBe("AUTHORIZED");
+    const { issuer: _issuer, ...current } = tokenSet("reauthorized");
+    await expect((await responding).json()).resolves.toEqual(current);
+    await a.saveTokens({ ...current, issuer: ISSUER });
     await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("reauthorized"));
   });
 
-  it("does not recreate tokens that were removed while a refresh was in flight", async () => {
+  it("does not recreate tokens removed while its request was outstanding, and reports no authorization", async () => {
     const session = await authorized();
     const server = authorizationServer();
     const release = server.hold();
@@ -616,7 +911,37 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await server.firstArrival;
     await worker(session()).invalidateCredentials("all");
     release();
-    await refreshing;
+    await expect(refreshing).resolves.toBe("INVALID_GRANT");
+    await expect(worker(session()).tokens()).resolves.toBeUndefined();
+  });
+
+  it("keeps a rotation the server accepted when a worker without the coordinated fetch had the same refresh token rejected", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const release = server.hold();
+    const refreshing = sdkRefresh(worker(session()), server.fetchFn);
+    await server.firstArrival;
+    const uncoordinated = worker(session());
+    await uncoordinated.tokens();
+    await uncoordinated.invalidateCredentials("tokens");
+    await expect(worker(session()).tokens()).resolves.toBeUndefined();
+    release();
+    await expect(refreshing).resolves.toBe("AUTHORIZED");
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+  });
+
+  it("lets a sign-out after such a rejection win over the accepted rotation", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const release = server.hold();
+    const refreshing = sdkRefresh(worker(session()), server.fetchFn);
+    await server.firstArrival;
+    const uncoordinated = worker(session());
+    await uncoordinated.tokens();
+    await uncoordinated.invalidateCredentials("tokens");
+    await worker(session()).invalidateCredentials("all");
+    release();
+    await expect(refreshing).resolves.toBe("INVALID_GRANT");
     await expect(worker(session()).tokens()).resolves.toBeUndefined();
   });
 
@@ -638,7 +963,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     expect(server.presented).toEqual(["test-refresh-one"]);
   });
 
-  it("removes rejected tokens at once, whatever the time, and keeps tokens it did not see rejected", async () => {
+  it("removes the tokens whose refresh was rejected, bound to their version rather than their refresh token", async () => {
     const session = await authorized();
     const server = authorizationServer();
     server.live.clear();
@@ -646,43 +971,146 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(sdkRefresh(provider, server.fetchFn)).resolves.toBe("INVALID_GRANT");
     await expect(worker(session()).tokens()).resolves.toBeUndefined();
 
-    // A rejection the provider did not attribute to the stored tokens leaves them.
-    await worker(session()).saveTokens(tokenSet("two"));
+    // Rejected again; before the SDK reports it, the session stores a new
+    // version that happens to carry the same refresh token.
+    await worker(session()).saveTokens(tokenSet("one"));
     await provider.tokens();
+    const response = await provider.coordinateFetch(server.fetchFn)(TOKEN_URL, refreshRequest("test-refresh-one"));
+    expect(response.status).toBe(400);
+    await worker(session()).saveTokens(tokenSet("one"));
     await provider.invalidateCredentials("tokens");
-    await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("two"));
+    await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("one"));
   });
 
-  it("treats saves and rejections as refreshes again after a failed code exchange", async () => {
+  it("stores nothing from a malformed refresh response", async () => {
+    const session = await authorized();
+    const presented: string[] = [];
+    const malformed: FetchLike = async (_url, init) => {
+      presented.push((init!.body as URLSearchParams).get("refresh_token")!);
+      return json(200, { access_token: "test-access-malformed", refresh_token: 5, expires_in: "soon" });
+    };
+    const provider = worker(session());
+    await provider.tokens();
+    const response = await provider.coordinateFetch(malformed)(TOKEN_URL, refreshRequest("test-refresh-one"));
+    expect(response.status).toBe(200);
+    expect(presented).toEqual(["test-refresh-one"]);
+    await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("one"));
+  });
+
+  it("tells an exchange and a refresh apart by their whole response, not their access token", async () => {
+    const session = await authorized();
+    const fetchFn: FetchLike = async (_url, init) => {
+      const grant = (init!.body as URLSearchParams).get("grant_type");
+      return json(200, {
+        access_token: "test-access-shared",
+        refresh_token: grant === "refresh_token" ? "test-refresh-r2" : "test-refresh-exchanged",
+        token_type: "Bearer",
+      });
+    };
+    const provider = worker(session());
+    await provider.tokens();
+    const state = await provider.state();
+    await provider.saveCodeVerifier("test-code-verifier");
+    await provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"));
+    await provider.validateAuthorizationState(state);
+    await provider.codeVerifier();
+    await provider.coordinateFetch(fetchFn)(TOKEN_URL, exchangeRequest());
+    // A refresh answered with the same access token completes before the exchange is saved.
+    await provider.coordinateFetch(fetchFn)(TOKEN_URL, refreshRequest("test-refresh-one"));
+    const exchanged = {
+      access_token: "test-access-shared",
+      refresh_token: "test-refresh-exchanged",
+      token_type: "Bearer",
+      issuer: ISSUER,
+    };
+    await provider.saveTokens(exchanged);
+    await expect(worker(session()).tokens()).resolves.toEqual(exchanged);
+  });
+
+  it("clears tokens on an explicit invalidation after a coordinated refresh", async () => {
     const session = await authorized();
     const server = authorizationServer();
+    const provider = worker(session());
+    await expect(sdkRefresh(provider, server.fetchFn)).resolves.toBe("AUTHORIZED");
+    await provider.invalidateCredentials("tokens");
+    await expect(worker(session()).tokens()).resolves.toBeUndefined();
+  });
+
+  it("clears tokens rejected without the coordinated fetch after a coordinated code exchange", async () => {
+    const session = sharedSession(kind);
+    const exchangeOk: FetchLike = async () => json(200, {
+      access_token: "test-access-exchanged",
+      refresh_token: "test-refresh-exchanged",
+      token_type: "Bearer",
+    });
     const provider = worker(session());
     const state = await provider.state();
     await provider.saveCodeVerifier("test-code-verifier");
     await provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"));
+    await provider.validateAuthorizationState(state);
     await provider.codeVerifier();
-    const exchange = await provider.coordinateFetch(server.fetchFn)(TOKEN_URL, {
-      method: "POST",
-      body: new URLSearchParams({ grant_type: "authorization_code", code: "test-code" }),
-    });
-    expect(exchange.status).toBe(400);
+    const response = await provider.coordinateFetch(exchangeOk)(TOKEN_URL, exchangeRequest());
+    await provider.saveTokens({ ...(await response.json() as OAuthTokens), issuer: ISSUER } as OAuthTokens);
 
-    server.live.clear();
-    await expect(sdkRefresh(provider, server.fetchFn)).resolves.toBe("INVALID_GRANT");
+    // The SDK refreshes without the coordinated fetch and is told invalid_grant.
+    await provider.tokens();
+    await provider.invalidateCredentials("tokens");
     await expect(worker(session()).tokens()).resolves.toBeUndefined();
   });
 
-  it("keeps stored tokens when the authorization server rejects an authorization code", async () => {
+  it("keeps stored tokens when a code exchange is rejected, then removes tokens whose refresh is rejected", async () => {
+    for (const coordinated of [true, false]) {
+      const session = await authorized();
+      const server = authorizationServer();
+      const provider = worker(session());
+      const state = await provider.state();
+      await provider.saveCodeVerifier("test-code-verifier");
+      await provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"));
+      await provider.validateAuthorizationState(state);
+      await provider.codeVerifier();
+      if (coordinated) {
+        const exchange = await provider.coordinateFetch(server.fetchFn)(TOKEN_URL, exchangeRequest());
+        expect(exchange.status).toBe(400);
+      }
+      // The SDK reports the rejected authorization code.
+      await provider.invalidateCredentials("tokens");
+      await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("one"));
+
+      server.live.clear();
+      await expect(sdkRefresh(provider, server.fetchFn)).resolves.toBe("INVALID_GRANT");
+      await expect(worker(session()).tokens()).resolves.toBeUndefined();
+    }
+  });
+
+  it("without the coordinated fetch, never lets a later read authorize an older refresh response", async () => {
     const session = await authorized();
-    const starter = worker(session());
-    const state = await starter.state();
-    await starter.saveCodeVerifier("test-code-verifier");
-    await starter.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"));
-    const completing = worker(session());
-    await completing.validateAuthorizationState(state);
-    await completing.codeVerifier();
-    await expect(completing.invalidateCredentials("tokens")).resolves.toBeUndefined();
-    await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("one"));
+    const diagnostics: McpFnOAuthClientDiagnostic[] = [];
+    const a = worker(session(), { diagnostics: (event) => { diagnostics.push(event); } });
+    await a.tokens();
+    // Another worker stores newer tokens; A reads them for another request
+    // before its own refresh response arrives.
+    await worker(session()).saveTokens(tokenSet("two"));
+    await a.tokens();
+    await a.saveTokens(tokenSet("stale"));
+    await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("two"));
+    expect(diagnostics.at(-1)).toMatchObject({
+      phase: "token-refresh",
+      outcome: "succeeded",
+      code: "MCPFN_OAUTH_REFRESH_UNATTRIBUTED",
+    });
+
+    // From a single version, the response is stored.
+    await a.tokens();
+    await a.saveTokens(tokenSet("three"));
+    await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("three"));
+
+    // A rejection that could belong to either of two versions removes nothing.
+    const c = worker(session());
+    await c.tokens();
+    await worker(session()).saveTokens(tokenSet("four"));
+    await c.tokens();
+    await c.invalidateCredentials("tokens");
+    await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("four"));
   });
 
   it("without the coordinated fetch, never stores a refresh over newer or removed tokens", async () => {
@@ -699,10 +1127,11 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
       code: "MCPFN_OAUTH_REFRESH_SUPERSEDED",
     });
 
+    // After a sign-out the SDK must not report the late response as authorized.
     const b = worker(session());
     await b.tokens();
     await worker(session()).invalidateCredentials("all");
-    await b.saveTokens(tokenSet("late"));
+    await expect(b.saveTokens(tokenSet("late"))).rejects.toMatchObject({ code: "MCPFN_OAUTH_REFRESH_SUPERSEDED" });
     await expect(worker(session()).tokens()).resolves.toBeUndefined();
   });
 
@@ -742,7 +1171,7 @@ describe("stores without versioning", () => {
     const provider = worker(session());
     const refreshes = Promise.all([sdkRefresh(provider, server.fetchFn), sdkRefresh(provider, server.fetchFn)]);
     await server.firstArrival;
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await sleep(10);
     release();
     await expect(refreshes).resolves.toEqual(["AUTHORIZED", "AUTHORIZED"]);
     expect(server.presented).toEqual(["test-refresh-one"]);

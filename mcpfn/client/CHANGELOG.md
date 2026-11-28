@@ -8,6 +8,11 @@
   `coordinateFetch()` when the provider has one, as the `@mcpfn/auth` 0.2.0
   OAuth client provider does. Token refreshes of one session are then
   single-flight across the workers sharing its store.
+- `finishAuthorization()` completes one callback at a time per target, and a
+  callback whose state validation fails no longer calls the provider's
+  `invalidatePendingAuthorization()`: only a callback that took its
+  authorization abandons it (by its state) when the code exchange fails, so a
+  retried callback cannot clear the one in progress.
 
 ## 0.1.3
 

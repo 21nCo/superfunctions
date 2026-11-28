@@ -24,7 +24,7 @@ export interface McpFnStreamableHttpTargetOptions
 
 interface StateValidatingOAuthProvider extends OAuthClientProvider {
   validateAuthorizationState?(state: string | undefined): void | Promise<void>;
-  invalidatePendingAuthorization?(): void | Promise<void>;
+  invalidatePendingAuthorization?(state?: string): void | Promise<void>;
   /** Coordinates token requests sent through the returned fetch, such as concurrent refreshes. */
   coordinateFetch?(fetch?: FetchLike): FetchLike;
 }
@@ -116,16 +116,28 @@ export function streamableHttpTarget(
           ? { ...options, fetch: provider.coordinateFetch(options.fetch) }
           : options,
       );
+      // One callback at a time on this target: the provider exchanges the
+      // code of the authorization its last validated callback took.
+      let callbacks: Promise<unknown> = Promise.resolve();
+      const finish = async (authorizationCode: string, state: string | undefined) => {
+        let taken = false;
+        try {
+          await provider?.validateAuthorizationState?.(state);
+          taken = true;
+          await transport.finishAuth(authorizationCode);
+        } catch (error) {
+          // A callback that did not take the authorization (for example a
+          // retried one) leaves the callback that did take it alone.
+          if (taken) await provider?.invalidatePendingAuthorization?.(state);
+          throw error;
+        }
+      };
       return {
         transport,
-        finishAuthorization: async (authorizationCode, state) => {
-          try {
-            await provider?.validateAuthorizationState?.(state);
-            await transport.finishAuth(authorizationCode);
-          } catch (error) {
-            await provider?.invalidatePendingAuthorization?.();
-            throw error;
-          }
+        finishAuthorization: (authorizationCode, state) => {
+          const result = callbacks.then(() => finish(authorizationCode, state));
+          callbacks = result.catch(() => undefined);
+          return result;
         },
         terminateSession: () => transport.terminateSession(),
         close: () => transport.close(),
