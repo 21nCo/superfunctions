@@ -226,7 +226,6 @@ const STORE_ERROR: AuthFnErrorEnvelope['error'] = Object.freeze({
   retryable: true
 });
 /** Asks `runRefresh` to fetch once more over a record its first read missed. */
-const REFETCH = Symbol('refetch');
 /** How many writes this tab remembers per authority, for host transitions to supersede. */
 const MAX_OWN_WRITES = 16;
 
@@ -281,6 +280,12 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    * record only when its revision differs.
    */
   let adopted: number | null = null;
+  /**
+   * The authority of a host transition shown before any record was ordered
+   * against it (its write failed or was skipped). A record read then has no
+   * known order to the transition, so the authority decides instead.
+   */
+  let unsettled: string | null = null;
   /**
    * The session of a record another tab stored that this tab's authority then
    * answered differently for. Further records of it are not revalidated, so
@@ -379,6 +384,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
   const adoptRevision = (epoch: number, revision: number): void => {
     if (epoch === scopeEpoch) {
       adopted = revision;
+      unsettled = null;
     }
   };
   const approve = (hint: AuthFnSessionHint): boolean => {
@@ -472,6 +478,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    */
   const adoptRecord = (record: StoredRecord, mode: { revalidateHeld?: boolean } = {}): void => {
     adopted = record.revision;
+    unsettled = null;
     if (record.hint === undefined) {
       if (!controller) {
         void runRefresh();
@@ -545,9 +552,15 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       adoptRecord(record);
     });
   };
-  const follow = (): void => {
+  /**
+   * Subscribes to the store once. A transition calls it after reserving its
+   * fence and gets `false` when `subscribe` reported a later transition on
+   * the same authority, which replaces it untouched.
+   */
+  const follow = (transition?: { scope: string; seq: number }): boolean => {
+    const outranked = () => transition !== undefined && transitions.get(transition.scope) !== transition.seq;
     if (following || disposed || typeof store.subscribe !== 'function') {
-      return;
+      return !outranked();
     }
     following = true;
     try {
@@ -562,6 +575,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       following = false;
       report(error);
     }
+    return !outranked();
   };
 
   /** Publishes an authoritative refresh answer; a change of identity starts a new generation. */
@@ -605,7 +619,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     baseline: StoredRecord | null;
     revalidating: boolean;
     recovered: boolean;
-  }): Promise<AuthFnRestorableSessionState | typeof REFETCH> => {
+  }): Promise<AuthFnRestorableSessionState | { readonly refetch: StoredRecord }> => {
     const { current, scope, epoch, outcome, hint, baseline } = input;
     const publish = (): AuthFnRestorableSessionState => {
       if (current()) {
@@ -635,8 +649,8 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
         return publish();
       }
       if (!input.recovered) {
-        // A record the first read missed may be newer than the answer: ask again over it, once.
-        return REFETCH;
+        // A record the first read missed may be newer than the answer: apply it, then ask again over it, once.
+        return { refetch: stored };
       }
       if (stored.hint === null) {
         adoptRecord(stored);
@@ -781,6 +795,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     contradicted = null;
     const seq = ++transitionSeq;
     transitions.set(authority, seq);
+    unsettled = authority;
     const transition = {
       scope: authority, epoch: scopeEpoch, seq, gen, baseline, supersedes, ownBefore: new Map(ownWrites.get(authority))
     };
@@ -821,44 +836,111 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
   };
 
   /**
-   * Reads the record the answer will be compared against, then asks the
-   * authority. `restore` shows the record first; `revalidating` marks a
-   * refresh that revalidates a record another tab stored.
+   * Applies a record a refresh read before asking the authority, if it is not
+   * the one this tab reflects: a sign-out shows signed-out (kept through a
+   * failed revalidation), another session is shown as restored if approved
+   * and revalidated without overwriting it, and a newer hint of the held
+   * session updates an authenticated state. `false` when a host callback
+   * superseded the refresh; `'revalidate'` when the answer must not replace
+   * another tab's session.
+   */
+  const adoptBaseline = (record: StoredRecord): boolean | 'revalidate' => {
+    if (record.revision === adopted || (adopted === null && record.revision === 0) || record.hint === undefined) {
+      return true;
+    }
+    if (unsettled === authority || (adopted === null && state.status !== 'restoring' && state.status !== 'tentative')) {
+      // A host transition or an answer this tab shows has no known order to the record: the authority decides.
+      return true;
+    }
+    adopted = record.revision;
+    const held = heldHint();
+    if (record.hint === null) {
+      if (state.status === 'signed-out') {
+        return true;
+      }
+      // The refresh continues under the new generation: its answer is newer than the sign-out.
+      const gen = ++generation;
+      setState({ status: 'signed-out', ...base(), cause: 'storage' });
+      return !fenced(gen);
+    }
+    if (held && sameSession(record.hint, held)) {
+      if (state.status !== 'authenticated') {
+        return true;
+      }
+      const gen = generation;
+      setState({ ...state, hint: record.hint });
+      return !fenced(gen);
+    }
+    if (sessionKey(record.hint) === contradicted) {
+      return 'revalidate';
+    }
+    const gen = ++generation;
+    const approved = approve(record.hint);
+    if (fenced(gen)) {
+      return false;
+    }
+    setState(approved ? { status: 'tentative', ...base(), hint: record.hint } : { status: 'restoring', ...base() });
+    return fenced(gen) ? false : 'revalidate';
+  };
+
+  /** The refresh started last, so an operation that yields to it can return its result. */
+  let latestRefresh: { seq: number; run: Promise<AuthFnRestorableSessionState> } | null = null;
+  const yieldToLatest = (): Promise<AuthFnRestorableSessionState> =>
+    !disposed && latestRefresh && latestRefresh.seq === refreshSeq ? latestRefresh.run : Promise.resolve(state);
+
+  /**
+   * Reads the record the answer will be compared against, applies it if it
+   * is newer than what this tab reflects, then asks the authority. `restore`
+   * shows the record as restored; `revalidating` marks a refresh that
+   * revalidates a record another tab stored. Its sequence is reserved before
+   * any host callback runs, so a refresh, transition or dispose reported from
+   * one supersedes it, and it never cancels the work of a newer one.
    */
   const runRefresh = (
     input: { restore?: boolean; revalidating?: boolean; recovered?: boolean } = {}
   ): Promise<AuthFnRestorableSessionState> => {
     let gen = generation;
+    const seq = ++refreshSeq;
+    const current = () => !disposed && gen === generation && seq === refreshSeq;
     follow();
-    cancelRefresh();
-    if (fenced(gen)) {
-      // `subscribe` or the aborted refresh's listeners reported a transition or disposed.
-      return Promise.resolve(state);
+    if (!current()) {
+      // `subscribe` reported a refresh or transition, or disposed.
+      return yieldToLatest();
     }
-    const seq = refreshSeq;
-    const scope = authority;
-    const epoch = scopeEpoch;
+    const previous = controller;
     const ctl = new AbortController();
     controller = ctl;
-    const current = () => !disposed && gen === generation && seq === refreshSeq;
+    // The superseded refresh's abort listeners run after this one took over.
+    previous?.abort();
+    if (!current()) {
+      return yieldToLatest();
+    }
+    const scope = authority;
+    const epoch = scopeEpoch;
     if (state.status === 'idle') {
       setState({ status: 'restoring', ...base() });
     } else if (state.status === 'unverified') {
       setState(state.hint ? { status: 'tentative', ...base(), hint: state.hint } : { status: 'restoring', ...base() });
     }
     if (!current()) {
-      return Promise.resolve(state);
+      return yieldToLatest();
     }
-    return (async () => {
-      const baseline = await enqueue(() => readRecord(scope, epoch));
-      if (!current()) {
-        return state;
+    let revalidating = input.revalidating === true;
+    /** Applies a record read for this refresh; `false` when a host callback superseded it. */
+    const apply = (record: StoredRecord): boolean => {
+      const applied = input.restore ? applyRestored(record) : adoptBaseline(record);
+      if (applied === false || disposed || seq !== refreshSeq) {
+        return false;
       }
-      if (input.restore && baseline) {
-        if (!applyRestored(baseline) || seq !== refreshSeq) {
-          return state;
-        }
-        gen = generation;
+      // Applying it may start a new generation; this refresh answers for it.
+      gen = generation;
+      revalidating ||= applied === 'revalidate';
+      return true;
+    };
+    const run = (async () => {
+      const baseline = await enqueue(() => readRecord(scope, epoch));
+      if (!current() || (baseline && !apply(baseline))) {
+        return state;
       }
       let outcome: Outcome;
       try {
@@ -897,15 +979,17 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
         outcome,
         hint,
         baseline,
-        revalidating: input.revalidating === true,
+        revalidating,
         recovered: input.recovered === true
       }));
-      if (result !== REFETCH) {
+      if (!('refetch' in result)) {
         return result;
       }
-      // While restoring, the record recovered first is applied as restored before the refetch.
-      return current() ? runRefresh({ ...input, recovered: true }) : state;
+      // The record the first read missed is applied before asking again, so a second read failure cannot hide it.
+      return current() && apply(result.refetch) ? runRefresh({ ...input, revalidating, recovered: true }) : state;
     })();
+    latestRefresh = { seq, run };
+    return run;
   };
 
   return {
@@ -925,15 +1009,14 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       if (disposed) {
         return Promise.resolve(state);
       }
-      starting ??= (async () => {
-        const gen = generation;
-        follow();
-        if (state.status === 'idle') {
-          setState({ status: 'restoring', ...base() });
-        }
-        // A state listener or `subscribe` may have reported a transition: it replaces the restore.
-        return fenced(gen) ? state : runRefresh({ restore: true });
-      })();
+      if (!starting) {
+        // Assigned before the restore runs, so a `start()` from a host callback joins it.
+        let begin!: (run: Promise<AuthFnRestorableSessionState>) => void;
+        starting = new Promise((resolve) => {
+          begin = resolve;
+        });
+        begin(runRefresh({ restore: true }));
+      }
       return starting;
     },
     refresh: () => runRefresh(),
@@ -944,11 +1027,10 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       if (disposed) {
         return Promise.resolve(state);
       }
-      follow();
-      if (disposed) {
+      const transition = beginTransition();
+      if (!follow(transition)) {
         return Promise.resolve(state);
       }
-      const transition = beginTransition();
       const hint = buildHint(session, transition.scope);
       // The `persist` hook may have reported another transition or disposed the session.
       if (!disposed && transition.gen === generation) {
@@ -960,11 +1042,10 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       if (disposed) {
         return Promise.resolve(state);
       }
-      follow();
-      if (disposed) {
+      const transition = beginTransition();
+      if (!follow(transition)) {
         return Promise.resolve(state);
       }
-      const transition = beginTransition();
       // An abort listener may have reported a later transition or disposed the session.
       if (!fenced(transition.gen)) {
         setState({ status: 'signed-out', ...base(), cause: 'sign-out' });
@@ -984,10 +1065,16 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       scopeEpoch += 1;
       seen = null;
       adopted = null;
+      unsettled = null;
       contradicted = null;
       // The host's policy decides whether the previous authority's hint stays
       // shown until the new authority's record or answer replaces it.
-      return !fenced(advance()) && showRestored(held) ? runRefresh({ restore: true }) : Promise.resolve(state);
+      if (fenced(advance())) {
+        return yieldToLatest();
+      }
+      const seq = refreshSeq;
+      // A refresh a state listener started for the new authority replaces the restore.
+      return showRestored(held) && seq === refreshSeq ? runRefresh({ restore: true }) : yieldToLatest();
     },
     dispose() {
       if (disposed) {

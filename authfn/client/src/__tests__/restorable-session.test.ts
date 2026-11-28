@@ -1603,6 +1603,206 @@ describe('createRestorableSession: host callbacks reporting a transition', () =>
   });
 });
 
+describe('createRestorableSession: operations reported from store subscription and abort callbacks', () => {
+  /** A memory store whose `subscribe` runs `onSubscribe` synchronously, once. */
+  function subscribingStore(onSubscribe: () => void) {
+    const shared = createMemorySessionHintStore();
+    let armed = true;
+    const store: AuthFnSessionHintStore = {
+      read: (scope) => shared.read(scope),
+      compareAndSet: (write) => shared.compareAndSet(write),
+      subscribe: (listener) => {
+        const unsubscribe = shared.subscribe!(listener);
+        if (armed) {
+          armed = false;
+          onSubscribe();
+        }
+        return unsubscribe;
+      }
+    };
+    return { shared, store };
+  }
+
+  it('lets a sign-out reported from subscribe win over the first sign-in, and the converse', async () => {
+    let target: ReturnType<typeof createRestorableSession> | null = null;
+    const signOut = subscribingStore(() => void target!.signedOut());
+    const authority = fakeAuthority();
+    target = createRestorableSession({ authority: EU, now: () => NOW, fetchSession: authority.fetchSession, store: signOut.store });
+    await target.signedIn(userSession('user-a', 'session-a'));
+    await settle();
+    expect(target.getState()).toMatchObject({ status: 'signed-out', cause: 'sign-out' });
+    expect(await signOut.shared.read(EU)).toMatchObject({ revision: 1, hint: null });
+
+    const signIn = subscribingStore(() => void target!.signedIn(userSession('user-c', 'session-c')));
+    target = createRestorableSession({ authority: EU, now: () => NOW, fetchSession: authority.fetchSession, store: signIn.store });
+    await target.signedOut();
+    await settle();
+    expect(target.getState()).toMatchObject({ status: 'authenticated', session: { actorId: 'user-c' } });
+    expect(await signIn.shared.read(EU)).toMatchObject({ revision: 1, hint: { actorId: 'user-c' } });
+    expect(authority.calls).toHaveLength(0);
+  });
+
+  it('keeps the destination refresh of an authority change reported from subscribe during refresh()', async () => {
+    let target: ReturnType<typeof createRestorableSession> | null = null;
+    const { shared, store } = subscribingStore(() => void target!.setAuthority(US));
+    await seed(shared, 'user-b', 'session-b', US);
+    const authority = answeringAuthority((scope) => answer(scope === US ? userSession('user-b', 'session-b') : null));
+    target = createRestorableSession({ authority: EU, now: () => NOW, fetchSession: authority.fetchSession, store });
+    const result = await target.refresh();
+    expect(authority.calls).toEqual([US]);
+    expect(result).toMatchObject({ status: 'authenticated', authority: US, session: { actorId: 'user-b' } });
+    await settle();
+    expect(target.getState()).toMatchObject({ status: 'authenticated', authority: US });
+    expect(await shared.read(EU)).toBeNull();
+  });
+
+  it('lets only a refresh reported from an abort listener publish, and a later transition abort it', async () => {
+    const shared = createMemorySessionHintStore();
+    await seed(shared, 'user-a', 'session-a');
+    const authority = fakeAuthority();
+    const { session, statuses } = tab({ fetchSession: authority.fetchSession, store: shared });
+    void session.start();
+    await settle();
+    const first = authority.last();
+    first.signal.addEventListener('abort', () => void session.refresh(), { once: true });
+    const outer = session.refresh();
+    await settle();
+    // The outer refresh yielded to the nested one before asking: only one request is live.
+    expect(authority.calls).toHaveLength(2);
+    const nested = authority.last();
+    expect(nested.signal.aborted).toBe(false);
+    first.resolve(answer(userSession('user-b', 'session-b')));
+    await settle();
+    expect(statuses).not.toContain('authenticated:user-b');
+
+    nested.resolve(answer(userSession('user-a', 'session-a')));
+    expect(await outer).toMatchObject({ status: 'authenticated', session: { actorId: 'user-a' } });
+
+    void session.refresh();
+    await settle();
+    const later = authority.last();
+    await session.signedOut();
+    expect(later.signal.aborted).toBe(true);
+    later.resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    expect(session.getState()).toMatchObject({ status: 'signed-out', cause: 'sign-out' });
+  });
+});
+
+describe('createRestorableSession: records read before asking', () => {
+  it('shows a sign-out a refresh read before asking and keeps it through an offline answer', async () => {
+    for (const online of [false, true]) {
+      const shared = createMemorySessionHintStore();
+      await seed(shared, 'user-a', 'session-a');
+      const authority = fakeAuthority();
+      const { session, statuses } = tab({ fetchSession: authority.fetchSession, store: recordingStore(shared, false).store });
+      void session.start();
+      await settle();
+      authority.last().resolve(answer(userSession('user-a', 'session-a')));
+      await settle();
+      expect(session.getState().status).toBe('authenticated');
+
+      // Another tab signs out; this store sends no notification.
+      const validated = (await shared.read(EU))!.revision;
+      await put(shared, validated, null);
+      void session.refresh();
+      await settle();
+      expect(session.getState()).toMatchObject({ status: 'signed-out', cause: 'storage' });
+      if (online) {
+        authority.last().resolve(answer(userSession('user-a', 'session-a')));
+        await settle();
+        expect(session.getState()).toMatchObject({ status: 'authenticated', session: { actorId: 'user-a' } });
+        expect(await shared.read(EU)).toMatchObject({ revision: validated + 2, hint: { actorId: 'user-a' } });
+      } else {
+        authority.last().reject(new TypeError('Failed to fetch'));
+        await settle();
+        expect(session.getState()).toMatchObject({ status: 'signed-out', cause: 'storage' });
+        expect(statuses.filter((status) => status === 'authenticated:user-a')).toHaveLength(1);
+        expect(await shared.read(EU)).toEqual({ revision: validated + 1, hint: null });
+      }
+    }
+  });
+
+  it('keeps showing a host sign-in whose write failed over a record a later refresh reads', async () => {
+    const shared = createMemorySessionHintStore();
+    await seed(shared, 'user-a', 'session-a');
+    let failWrites = 0;
+    const store: AuthFnSessionHintStore = {
+      read: (scope) => shared.read(scope),
+      async compareAndSet(write) {
+        if (failWrites > 0) {
+          failWrites -= 1;
+          throw new Error('test write failure');
+        }
+        return shared.compareAndSet(write);
+      }
+    };
+    const authority = fakeAuthority();
+    const { session, statuses } = tab({ fetchSession: authority.fetchSession, store, onError: () => undefined });
+    void session.start();
+    await settle();
+    authority.last().resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    failWrites = 1;
+    await session.signedIn(userSession('user-c', 'session-c'));
+    // Another tab's record, in no known order to the sign-in this tab could not write.
+    await put(shared, (await shared.read(EU))!.revision, hintOf('user-b', 'session-b'));
+    void session.refresh();
+    await settle();
+    expect(label(session.getState())).toBe('authenticated:user-c');
+    authority.last().resolve(answer(userSession('user-c', 'session-c')));
+    await settle();
+    expect(statuses).not.toContain('tentative:user-b');
+    expect(session.getState()).toMatchObject({ status: 'authenticated', session: { actorId: 'user-c' } });
+    expect(await shared.read(EU)).toMatchObject({ hint: { actorId: 'user-c' } });
+  });
+
+  it('keeps a recovered sign-out when the read before asking again fails too and the authority is offline', async () => {
+    for (const move of [false, true]) {
+      const shared = createMemorySessionHintStore();
+      // Planned outcomes of the next reads: `false` fails one.
+      let plan: boolean[] = [];
+      const store: AuthFnSessionHintStore = {
+        async read(scope) {
+          if (plan.shift() === false) {
+            throw new Error('test read failure');
+          }
+          return shared.read(scope);
+        },
+        compareAndSet: (write) => shared.compareAndSet(write)
+      };
+      await seed(shared, 'user-a', 'session-a');
+      await seed(shared, 'user-b', 'session-b', US);
+      await put(shared, 1, null, move ? US : EU);
+      const authority = fakeAuthority();
+      const { session } = tab({ fetchSession: authority.fetchSession, store, restore: () => true, onError: () => undefined });
+      if (move) {
+        await put(shared, 1, null);
+        await put(shared, 2, hintOf('user-a', 'session-a'));
+        void session.start();
+        await settle();
+        authority.last().resolve(answer(userSession('user-a', 'session-a')));
+        await settle();
+        expect(session.getState().status).toBe('authenticated');
+        // The first read fails; the recovery read finds the sign-out; the read before asking again fails.
+        plan = [false, true, false];
+        void session.setAuthority(US);
+      } else {
+        plan = [false, true, false];
+        void session.start();
+      }
+      await settle();
+      const answered = authority.last();
+      answered.resolve(answer(userSession(move ? 'user-b' : 'user-a', move ? 'session-b' : 'session-a')));
+      await settle();
+      expect(session.getState(), `move=${move}`).toMatchObject({ status: 'signed-out', cause: 'storage' });
+      authority.last().reject(new TypeError('Failed to fetch'));
+      await settle();
+      expect(session.getState(), `move=${move}`).toMatchObject({ status: 'signed-out', cause: 'storage', authority: move ? US : EU });
+    }
+  });
+});
+
 describe('createRestorableSession: restoring a new authority', () => {
   it('starts a new generation when the destination record replaces the carried hint', async () => {
     for (const destination of [hintOf('user-b', 'session-b', US), null]) {
