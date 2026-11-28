@@ -125,7 +125,7 @@ afterEach(() => {
 });
 
 describe('identifier randomness', () => {
-  it('mints identifiers and replay keys from crypto only, and fails closed without a secure generator', async () => {
+  it('mints identifiers and replay keys from crypto only, and reports a queue without a secure generator as not durable', async () => {
     const real = globalThis.crypto;
     const random = vi.spyOn(Math, 'random');
     vi.stubGlobal('crypto', { subtle: real.subtle, getRandomValues: real.getRandomValues.bind(real) });
@@ -134,12 +134,20 @@ describe('identifier randomness', () => {
     await stage(a);
     expect(await a.process(FILE_ID)).toMatchObject({ status: 'published' });
     expect(uploader.calls).toEqual([expect.objectContaining({ idempotencyKey: expect.stringMatching(/^idem_[0-9a-f]{32}$/) })]);
-    expect(random).not.toHaveBeenCalled();
+    expect(await a.stage({ policy: 'p', file: new Blob(['kept']), entryId: 'kept', fileId: 'file_00000000entry02' })).toMatchObject({ status: 'staged' });
     a.dispose();
-
-    vi.stubGlobal('crypto', { subtle: real.subtle });
-    expect(() => tab('b')).toThrow(expect.objectContaining({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' }));
     expect(random).not.toHaveBeenCalled();
+
+    // No secure generator: the capability result says so, durable operations
+    // refuse with the typed result, and staged work is left as it is.
+    vi.stubGlobal('crypto', { subtle: real.subtle });
+    const b = tab('b');
+    expect(b.capabilities()).toMatchObject({ durable: false, reason: 'storage-unavailable' });
+    expect(await b.stage({ policy: 'p', file: new Blob(['new']), fileId: FILE_ID })).toEqual({ status: 'refused', reason: 'storage-unavailable' });
+    await expect(b.list()).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' });
+    expect(dataFiles()).toHaveLength(1);
+    expect(random).not.toHaveBeenCalled();
+    b.dispose();
     random.mockRestore();
   });
 });

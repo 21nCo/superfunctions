@@ -685,9 +685,14 @@ async function sha256Hex(value: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function hasSecureRandom(): boolean {
+  const cryptoApi = globalThis.crypto;
+  return typeof cryptoApi?.randomUUID === 'function' || typeof cryptoApi?.getRandomValues === 'function';
+}
+
 // Mints operation, hold and idempotency identifiers, so only a
-// cryptographically secure generator is used; without one the queue fails
-// closed, as it does without crypto.subtle.
+// cryptographically secure generator is used. Without one the queue reports
+// itself not durable (see `capabilities`) and its durable operations refuse.
 function randomId(prefix: string): string {
   const cryptoApi = globalThis.crypto;
   if (typeof cryptoApi?.randomUUID === 'function') return `${prefix}_${cryptoApi.randomUUID().replaceAll('-', '')}`;
@@ -1314,7 +1319,9 @@ interface Waiter {
 export class OfflineQueue {
   readonly partition: OfflineQueuePartition;
   private readonly identity: string;
-  private readonly instanceId = randomId('q');
+  // Only tells this instance's own broadcasts and claims apart; no durable
+  // operation runs without a secure generator (see `capabilities`).
+  private readonly instanceId = hasSecureRandom() ? randomId('q') : 'q_unidentified';
   private readonly rootDirName: string;
   private readonly legacyRootDirName: string;
   private readonly coordinator: OfflineQueueLockCoordinator | undefined;
@@ -1383,7 +1390,7 @@ export class OfflineQueue {
   /** What this environment supports. Durable operations fail closed when `durable` is false. */
   capabilities(): OfflineQueueCapabilities {
     const base = { storage: this.storageSource, locks: this.lockSource };
-    if (this.storageSource === 'unavailable') return { durable: false, ...base, reason: 'storage-unavailable' };
+    if (this.storageSource === 'unavailable' || !hasSecureRandom()) return { durable: false, ...base, reason: 'storage-unavailable' };
     if (this.lockSource === 'unavailable') return { durable: false, ...base, reason: 'locks-unavailable' };
     return { durable: true, ...base };
   }

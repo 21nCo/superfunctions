@@ -1774,8 +1774,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         throw sizeUnverified('Upload storage adapter does not implement statObject', ctx.requestId);
       }
       const uploadSessionId = generateId();
-      const now = new Date();
-      const expiresAt = new Date(now.getTime() + uploadSessionTtlSeconds * 1000).toISOString();
+      // Set again when the session is inserted, so time spent waiting for
+      // another init of the key never shortens this session's upload window.
+      let now = new Date();
+      let expiresAt = new Date(now.getTime() + uploadSessionTtlSeconds * 1000).toISOString();
       const fileId = requestedFileId ?? generateFileFnId('file');
       // The version this session will publish is fixed here, so its storage key is
       // the one object key no other session can write.
@@ -1830,7 +1832,12 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       };
 
       // Save session
-      const insertSession = (idempotencyKey: string | null) => db.create({
+      const insertSession = (idempotencyKey: string | null) => {
+        now = new Date();
+        expiresAt = new Date(now.getTime() + uploadSessionTtlSeconds * 1000).toISOString();
+        return insertRow(idempotencyKey);
+      };
+      const insertRow = (idempotencyKey: string | null) => db.create({
         model: 'uploadSessions',
         data: {
           uploadSessionId,

@@ -3746,4 +3746,41 @@ describe('idempotency key admission of overlapping inits', () => {
       vi.useRealTimers();
     }
   });
+
+  it('starts the upload window of a session inserted after waiting for the key when it is inserted', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const base = memoryAdapter();
+      let reached!: () => void;
+      const insertReached = new Promise<void>((resolve) => { reached = resolve; });
+      let fail!: () => void;
+      const failed = new Promise<void>((_, reject) => { fail = () => reject(new Error('insert failed')); });
+      let holdNext = true;
+      const database = {
+        ...base,
+        async create(params) {
+          if (params.model === 'uploadSessions' && holdNext) {
+            holdNext = false;
+            reached();
+            await failed;
+          }
+          return base.create(params);
+        },
+      } as Adapter;
+      const app = createApp({ mode: 'multipart', database });
+      const first = app.init('alice', CLIENT_ID, bytes, KEY);
+      await insertReached;
+      const second = app.init('alice', CLIENT_ID, bytes, KEY);
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(20_000);
+      const failedAt = Date.now();
+      fail();
+      expect(await first.then((response) => response.status, () => 'failed')).not.toBe(200);
+      const admitted = await second;
+      expect(admitted.status).toBe(200);
+      expect(Date.parse(admitted.json.data.expiresAt)).toBeGreaterThanOrEqual(failedAt + 86_400_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
