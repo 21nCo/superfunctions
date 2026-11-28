@@ -59,8 +59,8 @@ plug.providers.register(linearProvider);
 const router = createPlugFnRouter(plug);
 ```
 
-The PlugFn CLI loads this runtime from `plugfn.config.ts`: put the setup there and export it, as `export const plug` or
-as the default export.
+To use this runtime with the PlugFn CLI, put the setup in `plugfn.config.ts` and export it as `export const plug`
+or as the default export. Select the config with `--config ./plugfn.config.ts --trust-config` when you trust its code.
 
 ## Mounting routes
 
@@ -107,23 +107,31 @@ app.route('/api/plugfn', toHono(createPlugFnRouter(plug)));
 
 ## Command line
 
-Commands that inspect or exercise a runtime load it from the project's `plugfn.config.ts` (or `.js`, `.mjs`, `.cjs`),
-which exports the configured `plugFn(...)` runtime as `plug` or as its default export (the file `init` writes leaves the
-database and auth to fill in). Every inspection command takes `--json` for machine-readable output.
+Runtime commands discover only `plugfn.config.json` in the current directory. Use `--config <path>` to select
+another JSON file. JSON is read as data without a trust flag. Runtime commands report a configuration error
+if the selected JSON lacks PlugFn runtime methods.
+
+To run an existing TS, JS, MJS, or CJS config, use both `--config <path>` and `--trust-config`, including
+in scripts and CI. The flag authorizes code execution from the selected file and its imports. Discovery
+stays JSON-only. The config should export the configured `plugFn(...)` runtime as `plug` or as its default
+export. The file `init` writes leaves the database and auth to fill in. Every inspection command takes
+`--json` for machine-readable output.
 
 ```bash
 npx plugfn init                                          # project structure, plugfn.config.ts, .env.example, example code
 npx plugfn init --directory ./my-project
 npx plugfn add-provider --name shopify --auth api-key    # provider template in ./src/providers/shopify
-npx plugfn doctor                                        # validate the runtime wiring
-npx plugfn providers list
-npx plugfn providers inspect github
-npx plugfn connections list --user-id user-123 --provider github
-echo '{"owner":"acme","repo":"app"}' > params.json   # the action's input
-npx plugfn test --provider github --user-id user-123 --action issues.list --params-file ./params.json
-npx plugfn test --provider github --user-id user-123 --action issues.list --params-file ./params.json --connection-id conn-123
-npx plugfn sync backfill --provider gmail --connection gmail-conn-456 --resource messages
-npx plugfn webhooks replay --receipt receipt-123
+npx plugfn doctor --config ./plugfn.config.ts --trust-config
+npx plugfn providers list --config ./plugfn.config.ts --trust-config
+npx plugfn providers inspect github --config ./plugfn.config.ts --trust-config
+npx plugfn connections list --user-id test-user --provider github \
+  --config ./plugfn.config.ts --trust-config
+echo '{"owner":"example-owner","repo":"example-repo","issueNumber":1}' > params.json
+npx plugfn test --provider github --user-id test-user --action issues.get --params-file ./params.json \
+  --config ./plugfn.config.ts --trust-config
+npx plugfn sync backfill --provider gmail --connection gmail-conn-456 --resource messages \
+  --config ./plugfn.config.ts --trust-config
+npx plugfn webhooks replay --receipt receipt-123 --config ./plugfn.config.ts --trust-config
 ```
 
 | Command | What it does |
