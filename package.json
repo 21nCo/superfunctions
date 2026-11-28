@@ -50,6 +50,7 @@
     "sendfn/*",
     "langfn/docs",
     "memoryfn/docs",
+    "memoryfn/bare",
     "secfn/core",
     "secfn/keys",
     "secfn/server",
