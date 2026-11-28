@@ -15,19 +15,22 @@ import {
   DatafnCommitEventsError,
   datafnCommitEventsPlugin,
   drainCommitEvents,
+  ensureCommitEventTables,
   getDatafnCommitEventsConfig,
   type DatafnCommitEvent,
 } from "../src/execution/commit-events.js";
 import {
   attachmentCleanupPlugin,
-  attachUnlessRetired,
+  attachObject,
+  deliverObjectVersion,
   deliverTo,
   EVENT_TYPE,
   FakeObjectStore,
   namespaced,
-  resolveAndRetire,
   resolveByReferences,
+  resolveOwnedObject,
   serveCleanup,
+  uploadObject,
 } from "./helpers/commit-events-fixture.js";
 
 function pgliteAsPool(pg: PGlite): PostgresPool {
@@ -59,11 +62,13 @@ async function pgliteDb(): Promise<Adapter> {
   const db = kyselyAdapter({
     db: kysely,
     dialect: "postgres",
-    schema: { note: "note", attachment: "attachment", retiredObject: "retiredObject" },
+    schema: { note: "note", attachment: "attachment", storedObject: "storedObject" },
   }) as Adapter;
   await db.rawSql!.execute(`CREATE TABLE "note" (id text primary key, "__ns" text, title text)`);
-  await db.rawSql!.execute(`CREATE TABLE "attachment" (id text primary key, "__ns" text, "objectKey" text, "noteId" text)`);
-  await db.rawSql!.execute(`CREATE TABLE "retiredObject" (id text primary key, "__ns" text, "eventId" text)`);
+  await db.rawSql!.execute(`CREATE TABLE "attachment" (id text primary key, "__ns" text, "objectId" text, "noteId" text)`);
+  await db.rawSql!.execute(
+    `CREATE TABLE "storedObject" (id text primary key, "__ns" text, "storageKey" text, "version" text, "state" text)`,
+  );
   return db;
 }
 
@@ -83,7 +88,8 @@ function withoutTransactions(db: Adapter): Adapter {
 
 /**
  * `db` as a MySQL driver reports it: an update counts only rows whose values
- * changed. Each transaction's statements are logged to `transactions`.
+ * changed, and an internal create reads the inserted row back (Kysely and
+ * Prisma on MySQL). Each transaction's statements are logged to `transactions`.
  */
 function mysqlLike(db: Adapter, transactions: string[][]): Adapter {
   const internalOf = (source: Adapter, log?: string[]) =>
@@ -101,7 +107,9 @@ function mysqlLike(db: Adapter, transactions: string[][]): Adapter {
               Object.entries(data).some(([field, next]) => row[field] !== next)).length;
           }
           log?.push(`${method === "findOne" || method === "findMany" ? "read" : String(method)} ${table}`);
-          return value.call(internal, table, ...args);
+          const result = await value.call(internal, table, ...args);
+          if (method === "create") log?.push(`read ${table}`);
+          return result;
         };
       },
     });
@@ -144,8 +152,8 @@ const events = async (db: Adapter) => {
   }
 };
 
-const objectKeysOf = (rows: Array<Record<string, unknown>>) =>
-  rows.map((row) => (JSON.parse(String(row.payload)) as { objectKey: string }).objectKey).sort();
+const objectIdsOf = (rows: Array<Record<string, unknown>>) =>
+  rows.map((row) => (JSON.parse(String(row.payload)) as { objectId: string }).objectId).sort();
 
 const attachmentIds = async (db: Adapter) =>
   (await db.findMany({ model: "attachment", where: [], namespace: "datafn" } as any))
@@ -173,7 +181,7 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
     expect(pushed.body.result.ok, JSON.stringify(pushed.body)).toBe(true);
 
     const rows = await events(db);
-    expect(objectKeysOf(rows)).toEqual(["obj-1", "obj-2", "obj-3"]);
+    expect(objectIdsOf(rows)).toEqual(["obj-1", "obj-2", "obj-3"]);
     expect(new Set(rows.map((row) => row.id)).size).toBe(3);
     for (const row of rows) {
       expect(row).toMatchObject({ namespace: "datafn", type: EVENT_TYPE, resource: "attachment", state: "queued" });
@@ -192,7 +200,7 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
     const deleted = await app.remove("note:1", "note");
     expect(deleted.body.result.ok, JSON.stringify(deleted.body)).toBe(true);
     expect(await attachmentIds(db)).toEqual(["att:3"]);
-    expect(objectKeysOf(await events(db))).toEqual(["obj-1", "obj-2"]);
+    expect(objectIdsOf(await events(db))).toEqual(["obj-1", "obj-2"]);
   });
 
   it("leaves no event when the deleting write rolls back", async () => {
@@ -204,7 +212,7 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
     // /transact: the delete's step commits only with the failing insert after it.
     const rolledBack = await app.transact([
       { resource: "attachment", operation: "delete", id: "att:1" },
-      { resource: "attachment", operation: "insert", id: "att:2", record: { objectKey: "dup" } },
+      { resource: "attachment", operation: "insert", id: "att:2", record: { objectId: "dup" } },
     ]);
     expect(rolledBack.body.result?.ok, JSON.stringify(rolledBack.body)).toBe(false);
     expect(await attachmentIds(db)).toEqual(["att:1", "att:2"]);
@@ -305,7 +313,7 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
         return resolveByReferences(event, ctx);
       },
       deliver: async (event: any, ctx: { idempotencyKey: string }) => {
-        await store.delete(event.decision.objectKey, ctx.idempotencyKey);
+        await store.delete(event.decision.objectId, ctx.idempotencyKey);
         if (dropReply) throw new Error("socket hang up");
       },
     };
@@ -487,7 +495,7 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
     // The raw adapter ignores `namespace`: it would see tenant B's row.
     const unscoped = await db.findMany({
       model: "attachment",
-      where: [{ field: "objectKey", operator: "eq", value: "obj-shared" }],
+      where: [{ field: "objectId", operator: "eq", value: "obj-shared" }],
       namespace: "tenant-a",
     } as any);
     expect(unscoped.map((row: any) => row.id)).toEqual(["att:b"]);
@@ -497,36 +505,108 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
     const result = await drainCommitEvents(namespaced(db), {
       resolve: resolveByReferences,
       deliver: async (authorized, ctx) =>
-        store.delete(`${authorized.namespace}/${(authorized.decision as { objectKey: string }).objectKey}`, ctx.idempotencyKey),
+        store.delete(`${authorized.namespace}/${(authorized.decision as { objectId: string }).objectId}`, ctx.idempotencyKey),
     });
     expect(result).toMatchObject({ claimed: 1, delivered: 1, skipped: 0 });
     expect(store.logicalDeletions).toEqual(["tenant-a/obj-shared"]);
     expect(store.objects.has("tenant-b/obj-shared")).toBe(true);
   });
 
-  it("refuses a new reference to an object once its cleanup is decided, before and after delivery", async () => {
-    const db = await makeDb();
-    const app = await serveCleanup(db);
-    await app.attach("att:1", "obj-1");
-    expect((await app.remove("att:1")).body.result.ok).toBe(true);
-    const store = new FakeObjectStore(["obj-1"]);
-    const refusals: string[] = [];
-    const result = await drainCommitEvents(db, {
-      resolve: resolveAndRetire,
-      deliver: async (event, ctx) => {
+  describe("the guide's object protocol", () => {
+    const setup = async () => {
+      const db = await makeDb();
+      const store = new FakeObjectStore();
+      // The drainer, the upload path and the reference writer all use the
+      // server's row-level namespace isolation.
+      const scoped = namespaced(db);
+      const drain = (deliver = deliverObjectVersion(store)) =>
+        drainCommitEvents(scoped, { resolve: resolveOwnedObject, deliver });
+      return { db, store, scoped, drain };
+    };
+
+    it("retires the object with its cleanup decision and refuses a new reference before and after delivery", async () => {
+      const { db, store, scoped, drain } = await setup();
+      const app = await serveCleanup(db, undefined, { tenant: "tenant-a" });
+      await uploadObject(scoped, "tenant-a", store, "obj-1", "tenant-a/photo.png");
+      await app.attach("att:1", "obj-1");
+      expect((await app.remove("att:1")).body.result.ok).toBe(true);
+      const refusals: string[] = [];
+      const result = await drain(async (event, ctx) => {
         // Decided but not yet deleted: a reference now would outlive its object.
-        await attachUnlessRetired(db, "datafn", "att:2", "obj-1").catch((error) => refusals.push(String(error)));
-        await deliverTo(store)(event, ctx);
-      },
+        await attachObject(scoped, "tenant-a", "att:2", "obj-1").catch((error) => refusals.push(String(error)));
+        await deliverObjectVersion(store)(event, ctx);
+      });
+      expect(result).toMatchObject({ claimed: 1, delivered: 1 });
+      await expect(attachObject(scoped, "tenant-a", "att:3", "obj-1")).rejects.toThrow(/obj-1 is not available/);
+      expect(refusals).toEqual(["Error: object obj-1 is not available"]);
+      expect(store.logicalDeletions).toEqual(["tenant-a/photo.png@v1"]);
+      // A live object is still accepted.
+      await uploadObject(scoped, "tenant-a", store, "obj-2", "tenant-a/other.png");
+      await attachObject(scoped, "tenant-a", "att:4", "obj-2");
+      expect((await db.findMany({ model: "attachment", where: [] } as any)).map((row: any) => row.id)).toEqual(["att:4"]);
     });
-    expect(result).toMatchObject({ claimed: 1, delivered: 1 });
-    await expect(attachUnlessRetired(db, "datafn", "att:3", "obj-1")).rejects.toThrow(/obj-1 is retired/);
-    expect(refusals).toEqual(["Error: object obj-1 is retired"]);
-    expect(await attachmentIds(db)).toEqual([]);
-    expect(store.logicalDeletions).toEqual(["obj-1"]);
-    // A key that was never retired is still accepted.
-    await attachUnlessRetired(db, "datafn", "att:4", "obj-2");
-    expect(await attachmentIds(db)).toEqual(["att:4"]);
+
+    it("settles every event for one object, one by a cascade, with one logical deletion", async () => {
+      const { db, store, scoped, drain } = await setup();
+      const app = await serveCleanup(db, undefined, { tenant: "tenant-a" });
+      await uploadObject(scoped, "tenant-a", store, "obj-1", "tenant-a/photo.png");
+      expect((await app.send("mutation", app.mutation({ resource: "note", operation: "insert", id: "note:1", record: { title: "n" } }))).body.result.ok).toBe(true);
+      await app.attach("att:1", "obj-1", "note:1");
+      await app.attach("att:2", "obj-1");
+      expect((await app.remove("note:1", "note")).body.result.ok).toBe(true);
+      expect((await app.remove("att:2")).body.result.ok).toBe(true);
+      expect(objectIdsOf(await events(db))).toEqual(["obj-1", "obj-1"]);
+
+      // The first event retires the object; the second finds it retired.
+      expect(await drain()).toMatchObject({ claimed: 2, delivered: 1, skipped: 1, retried: 0 });
+      expect(store.logicalDeletions).toEqual(["tenant-a/photo.png@v1"]);
+      expect(await events(db)).toEqual([]);
+    });
+
+    it("scopes ownership, references and retirement to the event's namespace", async () => {
+      const { db, store, scoped, drain } = await setup();
+      const tenantA = await serveCleanup(db, undefined, { tenant: "tenant-a" });
+      const tenantB = await serveCleanup(db, undefined, { tenant: "tenant-b" });
+      await uploadObject(scoped, "tenant-a", store, "a:obj-1", "tenant-a/photo.png");
+      await uploadObject(scoped, "tenant-b", store, "b:obj-1", "tenant-b/photo.png");
+      await tenantA.attach("att:a1", "a:obj-1");
+      // A reference the writer creates is stamped with its namespace.
+      await attachObject(scoped, "tenant-a", "att:a2", "a:obj-1");
+      await tenantB.attach("att:b1", "b:obj-1");
+      // Tenant B does not own tenant A's object: the writer refuses it, and
+      // a client mutation naming it is not a reference tenant A's resolver sees.
+      await expect(attachObject(scoped, "tenant-b", "att:b2", "a:obj-1")).rejects.toThrow(/not available/);
+      await tenantB.attach("att:b-forged", "a:obj-1");
+
+      expect((await tenantA.remove("att:a1")).body.result.ok).toBe(true);
+      expect((await tenantB.remove("att:b1")).body.result.ok).toBe(true);
+      // att:a2 keeps tenant A's object; tenant B's own object is retired.
+      expect(await drain()).toMatchObject({ claimed: 2, delivered: 1, skipped: 1 });
+      expect(store.logicalDeletions).toEqual(["tenant-b/photo.png@v2"]);
+
+      expect((await tenantA.remove("att:a2")).body.result.ok).toBe(true);
+      expect(await drain()).toMatchObject({ claimed: 1, delivered: 1 });
+      expect(store.logicalDeletions).toEqual(["tenant-b/photo.png@v2", "tenant-a/photo.png@v1"]);
+      expect(await events(db)).toEqual([]);
+    });
+
+    it("deletes only the authorized upload: a new upload to the same storage key survives a delayed delivery", async () => {
+      const { db, store, scoped, drain } = await setup();
+      const app = await serveCleanup(db, undefined, { tenant: "tenant-a" });
+      await uploadObject(scoped, "tenant-a", store, "obj-1", "tenant-a/photo.png");
+      await app.attach("att:1", "obj-1");
+      expect((await app.remove("att:1")).body.result.ok).toBe(true);
+      const result = await drain(async (event, ctx) => {
+        // Between the decision and the delivery, the user uploads a new photo
+        // to the same path; it is a new object with a new version.
+        await uploadObject(scoped, "tenant-a", store, "obj-2", "tenant-a/photo.png");
+        await app.attach("att:2", "obj-2");
+        await deliverObjectVersion(store)(event, ctx);
+      });
+      expect(result).toMatchObject({ claimed: 1, delivered: 1 });
+      expect(store.logicalDeletions).toEqual([]);
+      expect(store.versions.get("tenant-a/photo.png")).toBe("v2");
+    });
   });
 
   it("enables on a database written before commit events, creating its tables on the first write", async () => {
@@ -539,7 +619,7 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
 
     const app = await serveCleanup(db);
     expect((await app.remove("att:2")).body.result.ok).toBe(true);
-    expect(objectKeysOf(await events(db))).toEqual(["obj-2"]);
+    expect(objectIdsOf(await events(db))).toEqual(["obj-2"]);
     expect(await db.internal.findMany(COMMIT_EVENT_FENCE_TABLE, [])).toEqual([
       expect.objectContaining({ id: "datafn", namespace: "datafn" }),
     ]);
@@ -553,7 +633,7 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
     await db.internal.delete(COMMIT_EVENT_FENCE_TABLE, [{ field: "id", op: "eq", value: "datafn" }]);
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
     expect(await db.internal.findMany(COMMIT_EVENT_FENCE_TABLE, [])).toHaveLength(1);
-    expect(objectKeysOf(await events(db))).toEqual(["obj-1"]);
+    expect(objectIdsOf(await events(db))).toEqual(["obj-1"]);
   });
 });
 
@@ -607,7 +687,7 @@ describe("DATA-54 commit events without transactions", () => {
     const replayedPush = await app.send("push", viaPush);
     expect(replayedPush.body.result, JSON.stringify(replayedPush.body)).toMatchObject({ ok: true });
     expect(await attachmentIds(base)).toEqual([]);
-    expect(objectKeysOf(await events(base))).toEqual(["obj-1", "obj-2", "obj-3"]);
+    expect(objectIdsOf(await events(base))).toEqual(["obj-1", "obj-2", "obj-3"]);
   });
 
   it("deletes as before when commit events are not installed", async () => {
@@ -679,12 +759,115 @@ describe("DATA-54 commit event contract", () => {
     expect(firstRead).toBeGreaterThan(0);
     const beforeRead = resolveTx.slice(0, firstRead);
     expect(beforeRead[0]).toBe(`update ${COMMIT_EVENT_OUTBOX_TABLE}`);
-    // The event's fence and the extra ones (created on first use), all before the snapshot.
+    // The event's fence and the extra ones, all before the snapshot. The
+    // extra ones had no row yet: it was created before the transaction, since
+    // an insert's read-back would fix the snapshot before the later fences.
     expect(beforeRead.filter((step) => step === `update ${COMMIT_EVENT_FENCE_TABLE}`)).toHaveLength(3);
+    expect(resolveTx.some((step) => step.startsWith("create "))).toBe(false);
     expect(resolveTx.slice(firstRead).some((step) => step.includes(COMMIT_EVENT_FENCE_TABLE))).toBe(false);
     expect((await db.internal.findMany(COMMIT_EVENT_FENCE_TABLE, [])).map((row) => row.id).sort()).toEqual([
       "aa-shared", "datafn", "zz-shared",
     ]);
+  });
+
+  it("never creates a fence row inside the decision: a row removed after it was ensured retries the event", async () => {
+    const db = memoryAdapter() as Adapter;
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    const transactions: string[][] = [];
+    const traced = mysqlLike(db, transactions);
+    // Ensured earlier (the cache says it exists), then removed.
+    await ensureCommitEventTables(traced, "aa-shared");
+    await db.internal.delete(COMMIT_EVENT_FENCE_TABLE, [{ field: "id", op: "eq", value: "aa-shared" }]);
+    const store = new FakeObjectStore(["obj-1"]);
+    let now = Date.now() + 1_000;
+    const options = {
+      now: () => now,
+      retry: { baseMs: 1_000, maxMs: 1_000 },
+      fenceNamespaces: () => ["aa-shared"],
+      resolve: resolveByReferences,
+      deliver: deliverTo(store),
+    };
+    expect(await drainCommitEvents(traced, options)).toMatchObject({ claimed: 1, retried: 1, delivered: 0 });
+    expect(transactions[0].some((step) => step.startsWith("create ") || step.startsWith("read "))).toBe(false);
+    expect((await events(db))[0].last_error).toMatch(/fence row of namespace "aa-shared" is missing/);
+    // The retry recreates the row before its transaction and settles the event.
+    now += 1_000;
+    expect(await drainCommitEvents(traced, options)).toMatchObject({ claimed: 1, delivered: 1 });
+    expect(transactions[1].some((step) => step.startsWith("create "))).toBe(false);
+    expect((await db.internal.findMany(COMMIT_EVENT_FENCE_TABLE, [])).map((row) => row.id).sort()).toEqual([
+      "aa-shared", "datafn",
+    ]);
+    expect(store.logicalDeletions).toEqual(["obj-1"]);
+  });
+
+  it("gives every attempt the stored event and decision, whatever a callback changed or returned", async () => {
+    const db = memoryAdapter() as Adapter;
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    let now = Date.now() + 1_000;
+    const seen: Array<{ payload: unknown; decision: unknown; idempotencyKey: string }> = [];
+    const options = {
+      now: () => now,
+      retry: { baseMs: 1_000, maxMs: 1_000 },
+      fenceNamespaces: (event: DatafnCommitEvent) => {
+        (event.payload as any).objectId = "changed-by-fenceNamespaces";
+        return [];
+      },
+      resolve: async (event: DatafnCommitEvent) => {
+        (event.payload as any).objectId = "changed-by-resolve";
+        // Not JSON as given: undefined fields and non-finite numbers.
+        return { action: "cleanup" as const, payload: { objectId: "obj-1", size: Infinity, etag: undefined } as any };
+      },
+      deliver: async (event: any, ctx: { idempotencyKey: string }) => {
+        seen.push({ payload: structuredClone(event.payload), decision: structuredClone(event.decision), idempotencyKey: ctx.idempotencyKey });
+        event.payload.objectId = "changed-by-deliver";
+        event.decision.objectId = "changed-by-deliver";
+        if (seen.length === 1) throw new Error("socket hang up");
+      },
+    };
+    expect(await drainCommitEvents(db, options)).toMatchObject({ claimed: 1, retried: 1 });
+    now += 1_000;
+    expect(await drainCommitEvents(db, options)).toMatchObject({ claimed: 1, delivered: 1 });
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toEqual(seen[1]);
+    expect(seen[0].payload).toEqual({ objectId: "obj-1" });
+    expect(seen[0].decision).toEqual({ objectId: "obj-1", size: null });
+  });
+
+  it("claims an event only in the state it scanned", async () => {
+    const db = memoryAdapter() as Adapter;
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    // A scan that saw a state the row does not have (a dirty read of a
+    // decision that later rolled back) claims nothing.
+    const dirty = new Proxy(db as any, {
+      get(target, key) {
+        if (key === "internal") {
+          return new Proxy(target.internal, {
+            get(internal, method) {
+              const value = Reflect.get(internal, method, internal);
+              if (method !== "findMany") return typeof value === "function" ? value.bind(internal) : value;
+              return async (...args: any[]) =>
+                (await value.apply(internal, args)).map((row: any) => ({ ...row, state: "authorized", decision: "{}" }));
+            },
+          });
+        }
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as Adapter;
+    const deliveries: unknown[] = [];
+    expect(await drainCommitEvents(dirty, {
+      now: () => Date.now() + 1_000,
+      resolve: resolveByReferences,
+      deliver: async (event) => void deliveries.push(event),
+    })).toMatchObject({ claimed: 0 });
+    expect(deliveries).toEqual([]);
+    expect((await events(db))[0]).toMatchObject({ state: "queued", generation: 0 });
   });
 
   it("refuses Drizzle on MySQL, whose internal reads it cannot use, when the server starts and when draining", async () => {

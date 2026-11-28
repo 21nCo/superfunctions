@@ -2,12 +2,27 @@
  * DATA-54 fixture: a made-up mapping from `attachment` records to objects in
  * an external store, and a fake store whose deletes are irreversible.
  *
- * Object keys belong to their namespace (each tenant has its own objects),
- * so a resolver reads only the event's namespace. Once a cleanup is
- * authorized the key is retired: `resolveAndRetire` records it in the
- * decision's transaction and `attachUnlessRetired`, a reference writer that
- * holds the commit-event fence, refuses it, so no reference can reach an
- * object between its cleanup decision and its deletion.
+ * The drain-mechanics tests use `resolveByReferences`, which only counts
+ * references. The application protocol the guide recommends is
+ * `resolveOwnedObject` with `attachObject` and `deliverObjectVersion`:
+ *
+ * - `storedObject` is the application's object registry, one row per upload.
+ *   The server mints its id for every upload and never reuses it; the row
+ *   holds where the object lives (`storageKey`), the store's version of that
+ *   upload and its state (`live` or `retired`). An attachment's `objectId`
+ *   names a registry row. Uploading to a storage key again makes a new row
+ *   with a new version.
+ * - The resolver reads the registry row through the namespace-scoped adapter
+ *   (ownership: the object belongs to the event's namespace and is still
+ *   live), counts references, and retires the row in the decision's
+ *   transaction. A second event for the same object finds it retired and
+ *   skips, so retiring is idempotent and scoped to the namespace.
+ * - The decision carries the exact version, and the sink deletes only that
+ *   version: a later upload to the same storage key survives.
+ * - `attachObject`, the reference writer, holds the namespace's commit-event
+ *   fence and refuses an object that is not live in its namespace, through
+ *   the same namespace-scoped adapter, so no reference reaches an object
+ *   between its cleanup decision and its deletion.
  */
 import { expect } from "vitest";
 import { wrapWithRowLevelNamespace, type Adapter } from "@superfunctions/db";
@@ -31,12 +46,20 @@ export const cleanupSchema = {
       name: "attachment",
       version: 1,
       fields: [
-        { name: "objectKey", type: "string", required: false },
+        { name: "objectId", type: "string", required: false },
         { name: "noteId", type: "string", required: false },
       ],
     },
-    // A retired object key (the record id); never referenced again.
-    { name: "retiredObject", version: 1, fields: [{ name: "eventId", type: "string", required: false }] },
+    // The application's object registry: one row per upload (see above).
+    {
+      name: "storedObject",
+      version: 1,
+      fields: [
+        { name: "storageKey", type: "string", required: false },
+        { name: "version", type: "string", required: false },
+        { name: "state", type: "string", required: false },
+      ],
+    },
   ],
   relations: [
     { from: "attachment", to: "note", type: "many-one", relation: "note", fkField: "noteId", onDelete: { to: "cascade" } },
@@ -47,19 +70,41 @@ export const cleanupSchema = {
 export class FakeObjectStore {
   readonly objects = new Set<string>();
   readonly logicalDeletions: string[] = [];
-  readonly calls: Array<{ objectKey: string; idempotencyKey: string }> = [];
+  readonly calls: Array<{ objectId: string; idempotencyKey: string }> = [];
+  /** The current version of each uploaded storage key. */
+  readonly versions = new Map<string, string>();
   private readonly applied = new Map<string, string>();
+  private uploads = 0;
 
   constructor(keys: string[] = []) {
     for (const key of keys) this.objects.add(key);
   }
 
-  async delete(objectKey: string, idempotencyKey: string): Promise<void> {
-    this.calls.push({ objectKey, idempotencyKey });
+  /** Stores a new version at `storageKey`, replacing the current one, and returns it. */
+  upload(storageKey: string): string {
+    const version = `v${++this.uploads}`;
+    this.objects.add(storageKey);
+    this.versions.set(storageKey, version);
+    return version;
+  }
+
+  async delete(objectId: string, idempotencyKey: string): Promise<void> {
+    this.calls.push({ objectId, idempotencyKey });
     if (this.applied.has(idempotencyKey)) return;
-    this.applied.set(idempotencyKey, objectKey);
-    this.objects.delete(objectKey);
-    this.logicalDeletions.push(objectKey);
+    this.applied.set(idempotencyKey, objectId);
+    this.objects.delete(objectId);
+    this.logicalDeletions.push(objectId);
+  }
+
+  /** Deletes `version` at `storageKey` only if it is still the stored one. */
+  async deleteVersion(storageKey: string, version: string, idempotencyKey: string): Promise<void> {
+    this.calls.push({ objectId: `${storageKey}@${version}`, idempotencyKey });
+    if (this.applied.has(idempotencyKey)) return;
+    this.applied.set(idempotencyKey, storageKey);
+    if (this.versions.get(storageKey) !== version) return;
+    this.objects.delete(storageKey);
+    this.versions.delete(storageKey);
+    this.logicalDeletions.push(`${storageKey}@${version}`);
   }
 }
 
@@ -69,9 +114,9 @@ export function attachmentCleanupPlugin(onDelete?: (record: Record<string, unkno
     resources: ["attachment"],
     async onDelete(ctx) {
       await onDelete?.(ctx.record);
-      const objectKey = ctx.record.objectKey;
-      if (typeof objectKey !== "string") return;
-      await ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: { objectKey } });
+      const objectId = ctx.record.objectId;
+      if (typeof objectId !== "string") return;
+      await ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: { objectId } });
     },
   });
 }
@@ -81,47 +126,109 @@ export async function resolveByReferences(
   event: DatafnCommitEvent,
   { db }: { db: Adapter },
 ): Promise<DatafnCommitEventDecision> {
-  const objectKey = (event.payload as { objectKey: string }).objectKey;
+  const objectId = (event.payload as { objectId: string }).objectId;
   const references = await db.findMany({
     model: "attachment",
-    where: [{ field: "objectKey", operator: "eq", value: objectKey }],
+    where: [{ field: "objectId", operator: "eq", value: objectId }],
     namespace: event.namespace,
   } as any);
-  return references.length > 0 ? { action: "skip" } : { action: "cleanup", payload: { objectKey } };
+  return references.length > 0 ? { action: "skip" } : { action: "cleanup", payload: { objectId } };
+}
+
+/** A registry row's fields. */
+interface StoredObject {
+  id: string;
+  storageKey: string;
+  version: string;
+  state: "live" | "retired";
+}
+
+/** The cleanup decision `resolveOwnedObject` records: the exact upload to delete. */
+export interface ObjectVersionDecision {
+  objectId: string;
+  storageKey: string;
+  version: string;
 }
 
 /**
- * `resolveByReferences`, and on a cleanup decision also retires the key in the
- * decision's transaction, so a fenced reference writer can refuse it.
+ * The server's upload path: stores a new version in `store` and registers it
+ * under a fresh `objectId` in `namespace`. `db` is namespace-scoped.
  */
-export async function resolveAndRetire(
+export async function uploadObject(
+  db: Adapter,
+  namespace: string,
+  store: FakeObjectStore,
+  objectId: string,
+  storageKey: string,
+): Promise<string> {
+  const version = store.upload(storageKey);
+  await db.create({
+    model: "storedObject",
+    data: { id: objectId, storageKey, version, state: "live" },
+    namespace,
+  } as any);
+  return version;
+}
+
+/**
+ * The application's resolver: checks that the event's namespace owns a live
+ * object, that nothing references it there, then retires it and authorizes
+ * deleting exactly its version. Runs in the decision's transaction, on the
+ * namespace-scoped adapter the drainer was given.
+ */
+export async function resolveOwnedObject(
   event: DatafnCommitEvent,
-  ctx: { db: Adapter },
+  { db }: { db: Adapter },
 ): Promise<DatafnCommitEventDecision> {
-  const decision = await resolveByReferences(event, ctx);
-  if (decision.action === "cleanup") {
-    const objectKey = (event.payload as { objectKey: string }).objectKey;
-    await ctx.db.create({ model: "retiredObject", data: { id: objectKey, eventId: event.id }, namespace: event.namespace } as any);
-  }
-  return decision;
+  const objectId = (event.payload as { objectId: string }).objectId;
+  const object = (await db.findOne({
+    model: "storedObject",
+    where: [{ field: "id", operator: "eq", value: objectId }],
+    namespace: event.namespace,
+  } as any)) as StoredObject | null;
+  // Not this namespace's object, or already retired by an earlier event.
+  if (!object || object.state !== "live") return { action: "skip" };
+  const references = await db.findMany({
+    model: "attachment",
+    where: [{ field: "objectId", operator: "eq", value: objectId }],
+    namespace: event.namespace,
+  } as any);
+  if (references.length > 0) return { action: "skip" };
+  await db.update({
+    model: "storedObject",
+    where: [{ field: "id", operator: "eq", value: objectId }],
+    data: { state: "retired" },
+    namespace: event.namespace,
+  } as any);
+  const decision: ObjectVersionDecision = { objectId, storageKey: object.storageKey, version: object.version };
+  return { action: "cleanup", payload: { ...decision } };
+}
+
+/** The sink for `resolveOwnedObject`: deletes exactly the authorized version. */
+export function deliverObjectVersion(store: FakeObjectStore) {
+  return async (event: DatafnAuthorizedCommitEvent, ctx: { idempotencyKey: string }) => {
+    const { storageKey, version } = event.decision as unknown as ObjectVersionDecision;
+    await store.deleteVersion(storageKey, version, ctx.idempotencyKey);
+  };
 }
 
 /**
- * The application's reference writer for a client-named object key: in one
- * transaction that holds the namespace's commit-event fence, it refuses a
- * retired key and otherwise creates the reference.
+ * The application's reference writer: in one transaction that holds the
+ * namespace's commit-event fence, it refuses an object that is not live in
+ * `namespace` and otherwise creates the reference. `db` is the same
+ * namespace-scoped adapter the drainer uses.
  */
-export async function attachUnlessRetired(db: Adapter, namespace: string, id: string, objectKey: string): Promise<void> {
+export async function attachObject(db: Adapter, namespace: string, id: string, objectId: string): Promise<void> {
   await db.transaction(async (trx) => {
     const tx = trx as unknown as Adapter;
     await takeCommitEventFence(tx, namespace);
-    const retired = await tx.findOne({
-      model: "retiredObject",
-      where: [{ field: "id", operator: "eq", value: objectKey }],
+    const object = (await tx.findOne({
+      model: "storedObject",
+      where: [{ field: "id", operator: "eq", value: objectId }],
       namespace,
-    } as any);
-    if (retired) throw new Error(`object ${objectKey} is retired`);
-    await tx.create({ model: "attachment", data: { id, objectKey }, namespace } as any);
+    } as any)) as StoredObject | null;
+    if (!object || object.state !== "live") throw new Error(`object ${objectId} is not available`);
+    await tx.create({ model: "attachment", data: { id, objectId }, namespace } as any);
   });
 }
 
@@ -131,7 +238,7 @@ export const namespaced = (db: Adapter): Adapter =>
 
 export function deliverTo(store: FakeObjectStore) {
   return async (event: DatafnAuthorizedCommitEvent, ctx: { idempotencyKey: string }) =>
-    store.delete((event.decision as { objectKey: string }).objectKey, ctx.idempotencyKey);
+    store.delete((event.decision as { objectId: string }).objectId, ctx.idempotencyKey);
 }
 
 let servers = 0;
@@ -166,12 +273,12 @@ export async function serveCleanup(
     return { status: res.status, body: (await res.json()) as Json };
   };
   const mutation = (fields: Json) => ({ version: 1, clientId: "c", mutationId: `${prefix}m${++seq}`, ...fields });
-  const attach = async (id: string, objectKey: string, noteId?: string) => {
+  const attach = async (id: string, objectId: string, noteId?: string) => {
     const res = await send("mutation", mutation({
       resource: "attachment",
       operation: "insert",
       id,
-      record: { objectKey, ...(noteId ? { noteId } : {}) },
+      record: { objectId, ...(noteId ? { noteId } : {}) },
     }));
     expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
   };

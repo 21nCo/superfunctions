@@ -217,20 +217,33 @@ export async function ensureCommitEventTables(db: Adapter, namespace?: string): 
  */
 export async function takeCommitEventFence(tx: Adapter, namespace: string): Promise<void> {
   const now = new Date().toISOString();
-  // A fresh token, so drivers that count only changed rows (MySQL) report it.
-  const updated = await tx.internal.update(
-    COMMIT_EVENT_FENCE_TABLE,
-    [{ field: "id", op: "eq", value: namespace }],
-    { token: randomUUID(), updated_at: now },
-  );
-  if (updated > 0) return;
+  if (await updateCommitEventFence(tx, namespace, now)) return;
   // Inserting the row holds it as well; a concurrent insert fails the write.
+  // Some adapters read the inserted row back (Kysely and Prisma on MySQL),
+  // which is fine for one fence but not between several: the drainer, which
+  // takes several, never inserts here (see holdFences in drainCommitEvents).
   await tx.internal.create(COMMIT_EVENT_FENCE_TABLE, {
     id: namespace,
     namespace,
     token: randomUUID(),
     updated_at: now,
   });
+}
+
+/** Updates the namespace's fence row with a fresh token; false when it has none. */
+async function updateCommitEventFence(tx: Adapter, namespace: string, now: string): Promise<boolean> {
+  // A fresh token, so drivers that count only changed rows (MySQL) report it.
+  const updated = await tx.internal.update(
+    COMMIT_EVENT_FENCE_TABLE,
+    [{ field: "id", op: "eq", value: namespace }],
+    { token: randomUUID(), updated_at: now },
+  );
+  return updated > 0;
+}
+
+/** Forgets that `namespace`'s fence row exists, so the next ensure checks again. */
+function forgetFenceRow(db: Adapter, namespace: string): void {
+  FENCE_ROWS_READY.get(adapterIdentity(db))?.delete(namespace);
 }
 
 function validateEventInput(event: CommitEventInput): { type: string; payload: string } {
@@ -436,9 +449,10 @@ export interface DrainCommitEventsOptions {
   ): Promise<void>;
   /**
    * Other namespaces whose references `resolve` reads for `event`. Their
-   * fences are taken with the event's own, before any read in the resolve
-   * transaction (all in sorted order); a fence taken inside `resolve` would
-   * come after the snapshot under MySQL REPEATABLE READ.
+   * fence rows are created before the resolve transaction if missing, and
+   * their fences are taken with the event's own, before any read in it (all
+   * in sorted order); a fence taken inside `resolve` would come after the
+   * snapshot under MySQL REPEATABLE READ.
    */
   fenceNamespaces?(event: DatafnCommitEvent): readonly string[];
   /** Only events of this namespace (default: every namespace). */
@@ -477,10 +491,26 @@ export interface DrainCommitEventsResult {
 interface ClaimedEvent {
   event: DatafnCommitEvent;
   state: string;
-  decision: CommitEventJson;
+  /** The payload as stored (canonical JSON text); every callback gets its own parse. */
+  payload: string;
+  /** The recorded cleanup decision as stored (canonical JSON text). */
+  decision: string;
 }
 
 class LostClaimError extends Error {}
+
+/** A fence row went missing after the drainer ensured it; recreated on the next attempt. */
+class MissingFenceError extends Error {}
+
+/** `text` parsed, then serialized again: the exact JSON a later attempt reads back. */
+function canonicalJson(text: unknown): string {
+  return JSON.stringify(parseJson(text));
+}
+
+/** A fresh copy of the claimed event for one callback, from the stored payload. */
+function eventFor(claimed: ClaimedEvent): DatafnCommitEvent {
+  return { ...claimed.event, payload: JSON.parse(claimed.payload) as CommitEventJson };
+}
 
 function parseJson(text: unknown): CommitEventJson {
   if (typeof text !== "string" || text.length === 0) return null;
@@ -497,12 +527,20 @@ function positive(value: number | undefined, fallback: number, name: string): nu
   return value;
 }
 
-function normalizeDecision(decision: DatafnCommitEventDecision): DatafnCommitEventDecision {
+type NormalizedDecision =
+  | { action: "cleanup"; payload: string }
+  | { action: "skip" }
+  | { action: "defer"; delayMs?: number };
+
+function normalizeDecision(decision: DatafnCommitEventDecision): NormalizedDecision {
   const action = (decision as { action?: unknown } | null | undefined)?.action;
   if (action === "skip") return { action };
   if (action === "cleanup") {
-    const payload = (decision as { payload?: CommitEventJson }).payload ?? null;
-    JSON.stringify(payload);
+    // Stored and delivered as JSON text, so the first delivery and every
+    // replay see the same value (JSON drops undefined fields and turns
+    // non-finite numbers into null).
+    const payload = JSON.stringify((decision as { payload?: CommitEventJson }).payload ?? null) as string | undefined;
+    if (payload === undefined) invalid("a cleanup decision's payload must be JSON");
     return { action, payload };
   }
   if (action === "defer") {
@@ -629,6 +667,8 @@ export async function drainCommitEvents(
       [
         ...owned(id, generation),
         { field: "next_attempt_at", op: "eq", value: row.next_attempt_at },
+        // The state this claim acts on must be the committed one.
+        { field: "state", op: "eq", value: row.state },
       ],
       {
         generation: generation + 1,
@@ -638,16 +678,18 @@ export async function drainCommitEvents(
       },
     );
     if (claimedCount === 0) return null;
+    const payload = canonicalJson(row.payload);
     return {
       state: String(row.state),
-      decision: parseJson(row.decision),
+      payload,
+      decision: canonicalJson(row.decision),
       event: {
         id,
         namespace: String(row.namespace),
         type: String(row.type),
         resource: String(row.resource),
         recordId: String(row.record_id),
-        payload: parseJson(row.payload),
+        payload: JSON.parse(payload) as CommitEventJson,
         createdAt: String(row.created_at),
         attempts,
         generation: generation + 1,
@@ -656,16 +698,36 @@ export async function drainCommitEvents(
   }
 
   /** The event's namespace and the extra ones, sorted so drainers lock in one order. */
-  function fencesFor(event: DatafnCommitEvent): string[] {
-    const extra = options.fenceNamespaces?.({ ...event }) ?? [];
+  function fencesFor(claimed: ClaimedEvent): string[] {
+    const extra = options.fenceNamespaces?.(eventFor(claimed)) ?? [];
+    if (!Array.isArray(extra)) invalid("fenceNamespaces must return an array of namespaces");
     for (const namespace of extra) {
       if (typeof namespace !== "string" || namespace.length === 0) invalid("fenceNamespaces must return non-empty strings");
     }
-    return [...new Set([event.namespace, ...extra])].sort();
+    return [...new Set([claimed.event.namespace, ...extra])].sort();
+  }
+
+  /**
+   * Takes every fence in `tx` by updating its row, never inserting one: an
+   * insert can read the row back (Kysely and Prisma on MySQL), and that
+   * plain read would fix an InnoDB REPEATABLE READ snapshot before the later
+   * fences are held. The rows were ensured before the transaction began; a
+   * row removed since then fails this attempt, and the retry recreates it.
+   */
+  async function holdFences(tx: Adapter, namespaces: readonly string[]): Promise<void> {
+    const now = at();
+    for (const namespace of namespaces) {
+      if (await updateCommitEventFence(tx, namespace, now)) continue;
+      forgetFenceRow(db, namespace);
+      throw new MissingFenceError(`The commit-event fence row of namespace "${namespace}" is missing; it is recreated on retry`);
+    }
   }
 
   async function resolveClaimed(claimed: ClaimedEvent): Promise<"authorized" | "skipped" | "deferred"> {
     const { event } = claimed;
+    const fences = fencesFor(claimed);
+    // Fence rows are created outside the decision's transaction.
+    for (const namespace of fences) await ensureCommitEventTables(db, namespace);
     return db.transaction(
       async (trx): Promise<"authorized" | "skipped" | "deferred"> => {
         const tx = trx as unknown as Adapter;
@@ -675,19 +737,19 @@ export async function drainCommitEvents(
         if ((await tx.internal.update(COMMIT_EVENT_OUTBOX_TABLE, where, touched())) === 0) {
           throw new LostClaimError();
         }
-        // Then the namespace fence, before any plain read: under MySQL
+        // Then the namespace fences, before any plain read: under MySQL
         // InnoDB REPEATABLE READ the first non-locking read fixes the
         // transaction's snapshot, so it must come after every write ordered
         // before this decision has committed.
-        for (const namespace of fencesFor(event)) await takeCommitEventFence(tx, namespace);
+        await holdFences(tx, fences);
         // A drainer whose lease expired while it resolved may have committed
         // a decision after this claim read the row: it is final, keep it.
         const current = await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, where);
         if (current && String(current.state) === "authorized") {
-          claimed.decision = parseJson(current.decision);
+          claimed.decision = canonicalJson(current.decision);
           return "authorized";
         }
-        const decision = normalizeDecision(await options.resolve({ ...event }, { db: tx }));
+        const decision = normalizeDecision(await options.resolve(eventFor(claimed), { db: tx }));
         if (decision.action === "skip") {
           if ((await tx.internal.delete(COMMIT_EVENT_OUTBOX_TABLE, where)) === 0) throw new LostClaimError();
           return "skipped";
@@ -700,10 +762,10 @@ export async function drainCommitEvents(
           })) === 0) throw new LostClaimError();
           return "deferred";
         }
-        claimed.decision = decision.payload ?? null;
+        claimed.decision = decision.payload;
         if ((await tx.internal.update(COMMIT_EVENT_OUTBOX_TABLE, where, {
           state: "authorized",
-          decision: JSON.stringify(claimed.decision),
+          decision: decision.payload,
           ...touched(),
         })) === 0) throw new LostClaimError();
         return "authorized";
@@ -713,8 +775,10 @@ export async function drainCommitEvents(
 
   async function deliverClaimed(claimed: ClaimedEvent): Promise<void> {
     const { event } = claimed;
+    // The stored representation, freshly parsed: a replay with the same
+    // idempotency key receives exactly the same event and decision.
     await options.deliver(
-      { ...event, decision: claimed.decision },
+      { ...eventFor(claimed), decision: JSON.parse(claimed.decision) as CommitEventJson },
       { idempotencyKey: event.id, generation: event.generation, attempt: event.attempts },
     );
     let acknowledged = 0;

@@ -79,7 +79,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
   beforeAll(async () => {
     admin = startProcess();
     await admin.rawSql!.execute(`CREATE TABLE "${noteTable}" (id text primary key, "__ns" text, title text)`);
-    await admin.rawSql!.execute(`CREATE TABLE "${attachmentTable}" (id text primary key, "__ns" text, "objectKey" text, "noteId" text)`);
+    await admin.rawSql!.execute(`CREATE TABLE "${attachmentTable}" (id text primary key, "__ns" text, "objectId" text, "noteId" text)`);
   });
 
   afterAll(async () => {
@@ -119,12 +119,12 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
       datafnCommitEventsPlugin({
         resources: ["attachment"],
         async onDelete(ctx) {
-          if (ctx.record.objectKey === "obj-hold") {
+          if (ctx.record.objectId === "obj-hold") {
             holdEntered.resolve();
             await holdRelease.promise;
             return;
           }
-          await ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: { objectKey: ctx.record.objectKey as string } });
+          await ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: { objectId: ctx.record.objectId as string } });
         },
       }),
     ]);
@@ -137,7 +137,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     // One write reattaches obj-1 and is held open, before it commits, by a
     // second step's delete hook. Its transaction holds the namespace fence.
     const reattach = app.transact([
-      { resource: "attachment", operation: "insert", id: "att:2", record: { objectKey: "obj-1" } },
+      { resource: "attachment", operation: "insert", id: "att:2", record: { objectId: "obj-1" } },
       { resource: "attachment", operation: "delete", id: "att:hold" },
     ]);
     await holdEntered.promise;
@@ -287,7 +287,9 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     await resolving.promise;
 
     // Past the lease: the next drainer reads the event as unresolved, and its
-    // claim waits on the row until the slow drainer's decision commits.
+    // claim waits on the row until the slow drainer's decision commits. The
+    // claim is conditional on the state it read, so it then claims nothing,
+    // and the slow drainer, whose claim is still the latest, delivers.
     let resolvedAgain = false;
     const next = drainCommitEvents(startProcess(), {
       now: () => start + 2_000,
@@ -300,9 +302,9 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     expect(await stillPending(next)).toBe(true);
     finish.resolve();
 
-    expect(await next).toMatchObject({ claimed: 1, delivered: 1, skipped: 0 });
+    expect(await next).toMatchObject({ claimed: 0, delivered: 0, skipped: 0 });
     expect(resolvedAgain).toBe(false);
-    expect(await slow).toMatchObject({ claimed: 1, delivered: 0, lost: 1 });
+    expect(await slow).toMatchObject({ claimed: 1, delivered: 1, lost: 0 });
     expect(store.logicalDeletions).toEqual(["obj-1"]);
     expect(await events()).toEqual([]);
   });
