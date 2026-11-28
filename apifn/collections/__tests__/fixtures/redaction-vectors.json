@@ -1134,5 +1134,37 @@
       "?next=/team{AT}east",
       "/a/b{AT}c?x#y"
     ]
+  },
+  "structured": {
+    "description": "Structured shapes (review round 7): each input goes through the Layer 1 function its kind names (url: redactUrl against base; form: redactBody as a form body; json: redactBody as JSON; header: redactHeaders against base). {V} must not survive, and a second pass must change nothing.",
+    "base": "https://app.example.test/dir/",
+    "cases": [
+      {"kind": "form", "input": "grant_type=x&client_secret=ab;{V}"},
+      {"kind": "form", "input": "next=https://u:{V}{AT}h.example.test/x"},
+      {"kind": "form", "input": "redirect=%2F%2Fu%3A{V}%40h.example.test%2Fx&page=2"},
+      {"kind": "form", "input": "next=%2Fcb%3Fcode%3D{V}%26state%3Ds"},
+      {"kind": "form", "input": "a=1;password={V}"},
+      {"kind": "url", "input": "https://app.example.test/#/callback?code={V}&state=s"},
+      {"kind": "url", "input": "https://app.example.test/?next=/cb?code={V}"},
+      {"kind": "url", "input": "https://app.example.test/?next=%2Fcb%3Fcode%3D{V}%26state%3Ds"},
+      {"kind": "url", "input": "https://app.example.test/?x=1;token={V}"},
+      {"kind": "url", "input": "https://app.example.test/?a;access_token={V}"},
+      {"kind": "url", "input": "https://app.example.test/?next=https%3A%2F%2Fu%3A{V}%40h.example.test%2F"},
+      {"kind": "url", "input": "https://app.example.test/cb#state=s&id_token={V}"},
+      {"kind": "url", "input": "/cb?key={V}"},
+      {"kind": "header", "name": "set-cookie", "input": "Path={V}; Secure"},
+      {"kind": "header", "name": "set-cookie", "input": "a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT, Path={V}; Secure"},
+      {"kind": "header", "name": "set-cookie", "input": "sid=\"{V}"},
+      {"kind": "header", "name": "cookie", "input": "{V}"},
+      {"kind": "header", "name": "cookie", "input": "sid=\"ab;{V}\""},
+      {"kind": "header", "name": "cookie", "input": "a=1; {V}"},
+      {"kind": "header", "name": "location", "input": "//u:{V}{AT}h2.example.test/x"},
+      {"kind": "header", "name": "location", "input": "?code={V}"},
+      {"kind": "header", "name": "key", "input": "{V}"},
+      {"kind": "json", "input": "{\"name\":\"key\",\"value\":\"{V}\"}"},
+      {"kind": "json", "input": "{\"key\":\"{V}\"}"},
+      {"kind": "json", "input": "[[\"key\",\"{V}\"]]"},
+      {"kind": "json", "input": "{\"headers\":[{\"value\":\"{V}\",\"name\":\"state\"}]}"}
+    ]
   }
 }

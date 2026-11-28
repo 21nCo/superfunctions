@@ -1,4 +1,4 @@
-import { createCredentialRegistry, sanitizeRequestResult, WITHHELD, type CredentialRegistry } from "@apifn/core";
+import { createCredentialRegistry, redactText, sanitizeRequestResult, WITHHELD, type CredentialRegistry } from "@apifn/core";
 import type {
   Collection,
   CollectionItem,
@@ -169,29 +169,33 @@ function readNumber(read: () => unknown): number | undefined {
   }
 }
 
+const INCOMPLETE = "the response body and values derived from it are withheld from the report.";
+
 /**
  * Copies what the report needs from a client response without letting a
- * throwing or malformed field reject the run or resend the request. A header
- * that cannot be read is withheld; when the header map or the redirects
- * cannot be read at all, the report withholds the body, because credentials
- * they carried could not be collected for scrubbing.
+ * throwing or malformed field reject the run or resend the request. When a
+ * header, the header map or the redirects cannot be read, the response's
+ * credential provenance is incomplete (credentials they carried could not be
+ * collected for scrubbing), so the report withholds every value derived from
+ * the response; scripts and assertion outcomes still see what could be read.
  */
 function captureResponse(response: HttpClientResponse) {
   const warnings: string[] = [];
   const headers: Record<string, string> = {};
-  let withheld = false;
+  let incomplete = false;
   try {
     for (const name of Object.keys(response.headers ?? {})) {
       try {
         headers[name] = String(response.headers[name]);
       } catch {
         headers[name] = WITHHELD;
-        warnings.push(`Response header '${name}' could not be read.`);
+        incomplete = true;
+        warnings.push(`Response header '${name}' could not be read; ${INCOMPLETE}`);
       }
     }
   } catch {
-    withheld = true;
-    warnings.push("Response headers could not be read; the response body is withheld from the report.");
+    incomplete = true;
+    warnings.push(`Response headers could not be read; ${INCOMPLETE}`);
   }
   let redirects: HttpRedirectRecord[] | undefined;
   try {
@@ -202,30 +206,30 @@ function captureResponse(response: HttpClientResponse) {
       duration: record.duration,
     }));
   } catch {
-    withheld = true;
-    warnings.push("Response redirects could not be read; the response body is withheld from the report.");
+    incomplete = true;
+    warnings.push(`Response redirects could not be read; ${INCOMPLETE}`);
   }
-  return { headers, redirects, withheld, warnings, size: readNumber(() => response.size), duration: readNumber(() => response.duration) };
+  return { headers, redirects, incomplete, warnings, size: readNumber(() => response.size), duration: readNumber(() => response.duration) };
 }
 
 function withheldResult(result: RequestResult): RequestResult {
   return {
     name: WITHHELD,
-    path: result.path,
-    method: result.method,
+    path: WITHHELD,
+    method: WITHHELD,
     url: WITHHELD,
     status: result.status,
     statusCode: result.statusCode,
     duration: result.duration,
     assertions: [],
     error: "Report redaction failed; request details were withheld.",
-    request: { method: result.request.method, url: WITHHELD, headers: {} },
+    request: { method: WITHHELD, url: WITHHELD, headers: {} },
   };
 }
 
-function sanitizeResult(result: RequestResult, redactHeaders: string[], registry: CredentialRegistry): RequestResult {
+function sanitizeResult(result: RequestResult, redactHeaders: string[], registry: CredentialRegistry, provenanceIncomplete = false): RequestResult {
   try {
-    return sanitizeRequestResult(result, { redactHeaders, registry });
+    return sanitizeRequestResult(result, { redactHeaders, registry, provenanceIncomplete });
   } catch {
     return withheldResult(result);
   }
@@ -260,9 +264,11 @@ async function executeRequest(
   };
   const assertionResults: RequestResult["assertions"] = [];
   const { scripts, registry } = options;
-  // Results leave the runner (reporters, the returned report) only through this boundary.
-  const finish = (result: RequestResult): RequestResult => {
-    const sanitized = sanitizeResult(result, options.redactHeaders, registry);
+  // Results leave the runner (reporters, the returned report) only through this boundary, after the registry
+  // has collected the variables scripts set (a failing script's message may echo one).
+  const finish = (result: RequestResult, provenanceIncomplete = false): RequestResult => {
+    remember(() => registry.collectNamed(requestContext));
+    const sanitized = sanitizeResult(result, options.redactHeaders, registry, provenanceIncomplete);
     options.reporter?.onRequestComplete?.(sanitized);
     return sanitized;
   };
@@ -306,6 +312,7 @@ async function executeRequest(
   let lastError: string | undefined;
   // The request as the runner sends it; scripts that run later cannot change what the report shows.
   const sent = snapshot();
+  remember(() => registry.collectNamed(requestContext));
   remember(() => registry.collectRequest(sent));
 
   for (let attempt = 0; attempt <= options.retries; attempt += 1) {
@@ -419,7 +426,7 @@ async function executeRequest(
         response: {
           status: statusCode,
           headers: captured.headers,
-          body: captured.withheld ? WITHHELD : responseBody,
+          body: responseBody,
           size: captured.size ?? responseBody.length,
           redirects: captured.redirects,
         },
@@ -440,7 +447,7 @@ async function executeRequest(
         request: { ...sent, headers: sentHeaders ?? sent.headers },
       };
     }
-    return finish(result);
+    return finish(result, captured.incomplete);
   }
 
   return finish({
@@ -672,9 +679,16 @@ export async function runCollection(
   }
 
   const completedAt = new Date();
+  const metadata = (text: string): string => {
+    try {
+      return redactText(text, { redactHeaders: redactList, registry });
+    } catch {
+      return WITHHELD;
+    }
+  };
   const report = buildRunReport({
-    collectionName: collection.info.name,
-    environment: environment.name,
+    collectionName: metadata(collection.info.name),
+    environment: metadata(environment.name),
     startedAt: startedAt.toISOString(),
     completedAt: completedAt.toISOString(),
     results: results as RequestResult[],

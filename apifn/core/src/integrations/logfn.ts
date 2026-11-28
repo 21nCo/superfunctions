@@ -1,4 +1,5 @@
-import { redactText, sanitizeRequestResult } from "../redact.js";
+import { redactText, WITHHELD } from "../redact.js";
+import { sanitizeRequestResult } from "../report-redaction.js";
 import type { LogFnClient } from "../types.js";
 
 // Duck-typed interfaces to avoid circular dependency with @apifn/collections
@@ -51,20 +52,25 @@ export interface LogfnRunReporter {
  * @param logfn The configured logfn client
  */
 export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
+    // Collection, environment, request names and paths come from the collection and may carry credentials.
+    const text = (value: unknown): unknown => {
+        try {
+            return typeof value === "string" ? redactText(value) : value;
+        } catch {
+            return WITHHELD;
+        }
+    };
     return {
         onStart(collection: LogfnCollection, options: LogfnRunOptions) {
             logfn.info("collection_run_start", {
-                collection: collection.info.name,
-                environment:
-                    typeof options.environment === "string"
-                        ? options.environment
-                        : options.environment.name,
+                collection: text(collection?.info?.name),
+                environment: text(typeof options?.environment === "string" ? options.environment : options?.environment?.name),
             });
         },
         onRequestStart(item: LogfnCollectionItem) {
             logfn.debug("collection_request_start", {
-                name: typeof item.name === "string" ? redactText(item.name) : item.name,
-                path: item.path,
+                name: text(item?.name),
+                path: text(item?.path),
             });
         },
         onRequestComplete(unsanitized: LogfnRequestResult) {

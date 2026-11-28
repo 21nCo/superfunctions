@@ -1,4 +1,4 @@
-import { sanitizeRequestResult } from "@apifn/core";
+import { sanitizeRunReport } from "@apifn/core";
 import type { RunReport, RunReporter } from "../../types.js";
 
 export interface JUnitReporterOptions {
@@ -14,11 +14,11 @@ function escapeXml(value: unknown): string {
     .replaceAll("'", "&apos;");
 }
 
-export function reportToJUnitXml(report: RunReport): string {
+export function reportToJUnitXml(unsanitized: RunReport): string {
+  const report = sanitizeRunReport(unsanitized);
   const failures = report.summary.failed;
   const errors = report.summary.errors;
-  const cases = report.results.map((unsanitized) => {
-    const result = sanitizeRequestResult(unsanitized);
+  const cases = report.results.map((result) => {
     const time = (result.duration / 1000).toFixed(3);
     const name = escapeXml(result.name);
     const classname = escapeXml(result.path);

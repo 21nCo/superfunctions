@@ -17,7 +17,7 @@ export const REDACTED = "[REDACTED]";
 export const WITHHELD = "[REDACTED: withheld because it could not be sanitized]";
 const TOO_DEEP = "[REDACTED: nesting too deep]";
 const MAX_JSON_DEPTH = 200;
-const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
+export const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
 /** Shortest value the registry collects; shorter ones are redacted only by key. */
 const MIN_VALUE_LENGTH = 4;
 const SCAN_BACK_LIMIT = 16_384;
@@ -39,7 +39,11 @@ export const DEFAULT_REDACT_HEADERS = [
   "dpop",
 ];
 const DEFAULT_HEADER_SET = new Set(DEFAULT_REDACT_HEADERS);
-const EXACT_KEYS = new Set(["bearer", "code", "devicecode", "handoffcode", "otp", "session", "sid", "usercode"]);
+const EXACT_KEYS = new Set(["bearer", "code", "devicecode", "handoffcode", "otp", "session", "sid", "usercode", "key", "auth", "sig"]);
+/** Names redacted as credentials whose values are collected only when token-shaped (they also name plain data). */
+const WEAK_KEYS = new Set(["key", "auth", "sig", "state", "nonce"]);
+/** Bodies and objects in which a code member is an OAuth authorization code (a token-endpoint exchange). */
+const OAUTH_EXCHANGE = /(?:^|[?&"'\s{,])(?:grant_type|code_verifier|redirect_uri)["']?\s*[=:]/;
 const KEY_SUFFIXES = [
   "accesskey", "apikey", "assertion", "authorization", "backupcode", "codeverifier", "cookie", "credential",
   "credentials", "jwt", "passphrase", "passwd", "password", "privatekey", "recoverycode", "secret", "secretkey",
@@ -47,7 +51,7 @@ const KEY_SUFFIXES = [
 ];
 const HEADER_WORDS = ["authorization", "cert", "cookie", "credential", "hmac", "jwt", "passwd", "password", "secret", "session", "signature", "token"];
 const HEADER_PARTS = new Set(["auth", "csrf", "otp", "sig", "xsrf"]);
-const URL_PARAM_EXTRA = new Set(["state", "key", "nonce", "sig", "auth"]);
+const PARAM_ONLY_KEYS = new Set(["state", "nonce"]);
 const TEXT_WORDS = [
   "token", "secret", "passw", "passphrase", "apikey", "authoriz", "credential", "cookie", "session", "signature",
   "privatekey", "accesskey", "jwt", "assertion", "csrf", "xsrf", "bearer",
@@ -67,12 +71,14 @@ export interface RedactionOptions {
   registry?: CredentialRegistry;
 }
 
-interface Context {
+/** @internal */
+export interface Context {
   names: ReadonlySet<string>;
   registry: CredentialRegistry;
 }
 
-function contextOf(options: RedactionOptions = {}): Context {
+/** @internal Shared with report-redaction.ts. */
+export function contextOf(options: RedactionOptions = {}): Context {
   const names = new Set((options.redactHeaders ?? []).map((name) => name.trim().toLowerCase()));
   return { names, registry: options.registry ?? createCredentialRegistry(options.redactHeaders) };
 }
@@ -129,8 +135,27 @@ function isCredentialName(name: string, names: ReadonlySet<string>): boolean {
   return names.has(name.trim().toLowerCase()) || isSensitiveKey(name) || keyCandidates(name).some((candidate) => candidate.includes("-") && headerWordMatch(candidate));
 }
 
-function isUrlParamKey(key: string, names: ReadonlySet<string>): boolean {
-  return isCredentialName(key, names) || keyCandidates(key).some((candidate) => URL_PARAM_EXTRA.has(normalize(candidate)));
+/** The one classifier for query, fragment and form keys, header names and name/value names (also after a nested ? or ;). */
+function isParamName(key: string, names: ReadonlySet<string>): boolean {
+  const nested = /[?;]([^?;]*)$/.exec(key)?.[1];
+  return [key, ...(nested ? [nested] : [])].some(
+    (form) => isCredentialHeader(form, names) || keyCandidates(form).some((candidate) => PARAM_ONLY_KEYS.has(normalize(candidate))),
+  );
+}
+
+const lastForm = (key: string): string => {
+  const candidates = keyCandidates(/[?;]([^?;]*)$/.exec(key)?.[1] ?? key);
+  const n = normalize(candidates[candidates.length - 1]);
+  return n.endsWith("s") && n.length > 3 ? n.slice(0, -1) : n;
+};
+
+/** Collects a credential-named value: never a count, a code only in an OAuth exchange, a weak name's only when token-shaped. */
+function collectable(key: string, value: unknown, names: ReadonlySet<string>, oauth: boolean): boolean {
+  if (isCount(key, value)) return false;
+  const form = lastForm(key);
+  if (form === "code") return oauth;
+  if (names.has(key.trim().toLowerCase()) || (isCredentialName(key, names) && !WEAK_KEYS.has(form))) return true;
+  return typeof value === "string" && value.length >= 8 && isTokenShaped(value);
 }
 
 /** Layer 2: a word that, followed by a separator, starts a credential value. */
@@ -191,7 +216,7 @@ class Registry implements CredentialRegistry {
   add(value: unknown): void {
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") return;
     const text = String(value);
-    if (text.length < MIN_VALUE_LENGTH || text.includes(REDACTED.slice(0, 9)) || text.length > 65_536) return;
+    if (text.length < MIN_VALUE_LENGTH || text.includes(REDACTED.slice(0, 9)) || WITHHELD.includes(text) || text.length > 65_536) return;
     const forms = [text, JSON.stringify(text).slice(1, -1), safe(() => encodeURIComponent(text), text)];
     for (const form of forms) {
       if (!this.values.has(form)) {
@@ -203,7 +228,7 @@ class Registry implements CredentialRegistry {
 
   collectNamed(values: Record<string, unknown> | undefined): void {
     for (const [key, value] of Object.entries(values ?? {})) {
-      if (isCredentialName(key, this.names) && !isCount(key, value)) this.add(value);
+      if (isCredentialName(key, this.names) && collectable(key, value, this.names, true)) this.add(value);
     }
   }
 
@@ -216,24 +241,33 @@ class Registry implements CredentialRegistry {
 
   collectResponse(response: { url?: unknown; headers?: unknown; body?: unknown; redirects?: unknown }): void {
     const headers = asHeaders(response.headers);
-    const url = typeof response.url === "string" ? response.url : undefined;
-    this.collectHeaders(headers, url);
-    if (Array.isArray(response.redirects)) {
-      for (const record of response.redirects as Array<Record<string, unknown>>) {
-        if (typeof record?.url === "string") this.collectUrl(record.url);
-        if (typeof record?.location === "string") this.collectUrl(record.location, typeof record.url === "string" ? record.url : undefined);
-      }
+    const redirects = Array.isArray(response.redirects) ? (response.redirects as Array<Record<string, unknown>>) : [];
+    for (const record of redirects) {
+      if (typeof record?.url === "string") this.collectUrl(record.url);
+      if (typeof record?.location === "string") this.collectUrl(record.location, typeof record.url === "string" ? record.url : undefined);
     }
+    this.collectHeaders(headers, finalUrl(response.url, redirects));
     if (typeof response.body === "string") this.collectBody(response.body, headerValue(headers, "content-type"));
   }
 
-  private collectUrl(ref: string, base?: string): void {
+  private collectUrl(ref: string, base?: string, depth = 0): void {
     const url = safe(() => new URL(ref, base ?? DUMMY_BASE), undefined);
     if (!url) return;
     this.add(safeDecode(url.username));
     this.add(safeDecode(url.password));
-    for (const part of [url.search.slice(1), url.hash.slice(1)]) {
-      for (const [key, value] of splitParams(part)) if (isUrlParamKey(key, this.names)) this.add(value);
+    this.collectParams(url.search.slice(1), true, depth);
+    this.collectParams(url.hash.slice(1), true, depth);
+  }
+
+  /** Collects credential values of a query, fragment or form body, and of parameter lists and URLs nested in values. */
+  private collectParams(raw: string, oauth: boolean, depth: number): void {
+    for (const [key, value] of splitParams(raw)) {
+      if (isParamName(key, this.names)) {
+        if (collectable(key, value, this.names, oauth)) this.add(value);
+      } else if (depth < MAX_NESTING && /[=@]/.test(value)) {
+        if (isUrlLike(value)) this.collectUrl(value, DUMMY_BASE, depth + 1);
+        else this.collectParams(value.replace(/;/g, "&"), oauth, depth + 1);
+      }
     }
   }
 
@@ -242,10 +276,13 @@ class Registry implements CredentialRegistry {
       const lower = name.toLowerCase();
       if (lower === "cookie" || lower === "set-cookie") {
         for (const [cookie, cookieValue] of cookiePairs(value, lower === "set-cookie")) {
-          if (isCredentialName(cookie, this.names) || (cookieValue.length >= 8 && /\d/.test(cookieValue))) this.add(cookieValue);
+          if (cookie === "" ? cookieValue.length >= 8 : isCredentialName(cookie, this.names) || (cookieValue.length >= 8 && /\d/.test(cookieValue))) {
+            this.add(cookieValue);
+            if (/^".*"$/.test(cookieValue)) this.add(cookieValue.slice(1, -1));
+          }
         }
-      } else if (isCredentialHeader(name, this.names)) {
-        this.add(value);
+      } else if (isParamName(name, this.names)) {
+        if (collectable(name, value, this.names, true) || /^\s*(?:Bearer|Basic|Token|Digest|DPoP)\s/i.test(value)) this.add(value);
         const scheme = /^\s*(?:Bearer|Basic|Token|Digest|DPoP)\s+(\S+)\s*$/i.exec(value);
         if (scheme) {
           this.add(scheme[1]);
@@ -260,46 +297,52 @@ class Registry implements CredentialRegistry {
 
   private collectBody(body: string, contentType: string | undefined): void {
     const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
+    const oauth = OAUTH_EXCHANGE.test(body.slice(0, 65_536));
     if (parsed) {
-      this.collectJson(parsed.value);
+      this.collectJson(parsed.value, oauth);
       // Members a JSON parser drops (earlier duplicates) are still on the wire.
-      for (const match of body.matchAll(/"((?:[^"\\]|\\.){1,256})"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+)/g)) {
+      for (const match of body.matchAll(/"((?:[^"\\]|\\.){1,256})"\s*:\s*/g)) {
         const key = safe(() => JSON.parse(`"${match[1]}"`) as string, match[1]);
-        if (isCredentialName(key, this.names) && !isCountKey(key)) this.add(safe(() => JSON.parse(match[2]) as unknown, undefined));
+        if (!isCredentialName(key, this.names)) continue;
+        const value = safe(() => JSON.parse(jsonScalarAt(body, match.index! + match[0].length)) as unknown, undefined);
+        if (collectable(key, value, this.names, oauth)) this.add(value);
       }
     } else if (isFormBody(body, contentType)) {
-      for (const [key, value] of splitParams(body)) if (isCredentialName(key, this.names)) this.add(value);
+      this.collectParams(body, oauth, 0);
     }
   }
 
-  private collectJson(root: unknown): void {
-    const pending: Array<{ value: unknown; credential: boolean }> = [{ value: root, credential: false }];
+  /** Collects credential-keyed leaves; a leaf nested deeper under a credential member only when token-shaped. */
+  private collectJson(root: unknown, oauth: boolean): void {
+    const pending: Array<{ value: unknown; key?: string; inherited?: boolean }> = [{ value: root }];
     while (pending.length > 0) {
-      const { value, credential } = pending.pop()!;
+      const { value, key, inherited } = pending.pop()!;
       if (value === null || typeof value !== "object") {
-        if (credential && (typeof value !== "string" || value.length >= 8 || isTokenShaped(value))) this.add(value);
+        if (key === undefined || !collectable(key, value, this.names, oauth)) continue;
+        if (typeof value === "string" ? (inherited ? isTokenShaped(value) : value.length >= 8) : !inherited) this.add(value);
         continue;
       }
       if (Array.isArray(value)) {
-        const pair = isCredentialPair(value, this.names);
-        value.forEach((item, index) => {
-          if (pair && index === 1 && (item === null || typeof item !== "object")) this.add(item);
-          else pending.push({ value: item, credential });
-        });
+        const pair = isCredentialPair(value, this.names) ? (value[0] as string) : undefined;
+        value.forEach((item, index) => pending.push(pair !== undefined && index === 1 ? { value: item, key: pair } : { value: item, key, inherited: key !== undefined }));
         continue;
       }
       const record = value as Record<string, unknown>;
-      const container = hasCredentialName(record, this.names);
-      for (const [key, item] of Object.entries(record)) {
-        const member = isCredentialMember(key, container, this.names);
-        if (member && !isCount(key, item) && (item === null || typeof item !== "object")) this.add(item);
-        else pending.push({ value: item, credential: credential || (member && !isCount(key, item)) });
+      const named = credentialNameOf(record, this.names);
+      for (const [member, item] of Object.entries(record)) {
+        const own = isCredentialName(member, this.names) ? member : named !== undefined && VALUE_KEYS.has(member.toLowerCase()) ? named : undefined;
+        pending.push(own !== undefined ? { value: item, key: own } : { value: item, key, inherited: key !== undefined });
       }
     }
   }
 
   scrub(text: string): string {
-    if (this.values.size === 0 || text.length < MIN_VALUE_LENGTH) return text;
+    return applySpans(text, this.spans(text));
+  }
+
+  /** The merged [start, end) ranges of known values in text. */
+  spans(text: string): Array<[number, number]> {
+    if (this.values.size === 0 || text.length < MIN_VALUE_LENGTH) return [];
     const automaton = (this.automaton ??= buildAutomaton(this.values));
     const intervals: Array<[number, number]> = [];
     let state = 0;
@@ -325,15 +368,18 @@ class Registry implements CredentialRegistry {
       }
       intervals.push([start, i]);
     }
-    if (intervals.length === 0) return text;
-    let out = "";
-    let last = 0;
-    for (const [start, end] of intervals) {
-      out += text.slice(last, start) + REDACTED;
-      last = end + 1;
-    }
-    return out + text.slice(last);
+    return intervals.map(([start, end]) => [start, end + 1]);
   }
+}
+
+/** The JSON string (up to 64 KiB) or integer starting at i, or "" (scanned without a backtracking regex). */
+function jsonScalarAt(text: string, i: number): string {
+  if (text[i] !== '"') return /^-?\d{1,64}/.exec(text.slice(i, i + 65))?.[0] ?? "";
+  for (let j = i + 1; j < text.length && j - i <= 65_536; j += 1) {
+    if (text[j] === "\\") j += 1;
+    else if (text[j] === '"') return text.slice(i, j + 1);
+  }
+  return "";
 }
 
 const isWordCode = (code: number): boolean =>
@@ -398,7 +444,8 @@ export function createCredentialRegistry(redactHeaders: readonly string[] = []):
 // Layer 1: URLs, headers, JSON and form bodies
 // ---------------------------------------------------------------------------
 
-function safe<T, F>(work: () => T, fallback: F): T | F {
+/** @internal Shared with report-redaction.ts. */
+export function safe<T, F>(work: () => T, fallback: F): T | F {
   try {
     return work();
   } catch {
@@ -408,21 +455,38 @@ function safe<T, F>(work: () => T, fallback: F): T | F {
 
 const safeDecode = (value: string): string => safe(() => decodeURIComponent(value.replace(/\+/g, " ")), value);
 
+/** Splits a query, fragment or form body on & only, as URLSearchParams does, into decoded pairs. */
 function splitParams(raw: string): Array<[string, string]> {
   if (!raw.includes("=")) return [];
-  return raw.split(/[&;]/).flatMap((part): Array<[string, string]> => {
+  return raw.split("&").flatMap((part): Array<[string, string]> => {
     const eq = part.indexOf("=");
     return eq <= 0 ? [] : [[safeDecode(part.slice(0, eq)), safeDecode(part.slice(eq + 1))]];
   });
 }
 
-function redactParams(raw: string, names: ReadonlySet<string>): string {
+const MAX_NESTING = 3;
+/** A decoded parameter value read as a URL reference: a scheme with slashes, a leading slash, or a ? # @ in it. */
+const isUrlLike = (value: string): boolean => /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/]|[?#@]/.test(value);
+
+/**
+ * Redacts parameters by key (split on & only). Another key's value holding a URL or parameter list (next=/cb?code=V,
+ * x=1;token=V, percent-encoded or not) goes through the same rules, up to MAX_NESTING levels, then fails closed.
+ */
+function redactParams(raw: string, names: ReadonlySet<string>, depth = 0, separators = /(&)/): string {
   return raw
-    .split(/([&;])/)
-    .map((part) => {
-      const eq = part.indexOf("=");
-      if (eq <= 0 || part.slice(eq + 1) === "" || part.slice(eq + 1) === REDACTED) return part;
-      return isUrlParamKey(safeDecode(part.slice(0, eq)), names) ? `${part.slice(0, eq)}=${REDACTED}` : part;
+    .split(separators)
+    .map((part, index) => {
+      const eq = index % 2 === 1 ? -1 : part.indexOf("=");
+      const value = part.slice(eq + 1);
+      if (eq <= 0 || value === "" || value === REDACTED) return part;
+      const key = part.slice(0, eq);
+      if (isParamName(safeDecode(key), names)) return `${key}=${REDACTED}`;
+      const decoded = safeDecode(value);
+      if (!/[=@;]/.test(decoded)) return part;
+      if (depth >= MAX_NESTING) return `${key}=${REDACTED}`;
+      const nested = isUrlLike(decoded) ? redactRef(decoded, names, depth + 1) : redactParams(decoded, names, depth + 1, /([&;])/);
+      if (nested === decoded) return part;
+      return `${key}=${decoded === value ? nested : encodeURIComponent(nested).split(encodeURIComponent(REDACTED)).join(REDACTED)}`;
     })
     .join("");
 }
@@ -435,14 +499,9 @@ function failClosedUrl(ref: string): string {
   return cut < 0 ? ref : ref.slice(0, cut) + REDACTED;
 }
 
-/**
- * Removes userinfo and credential query and fragment parameters from a URL,
- * resolved against base by the WHATWG parser. A URL with nothing to redact is
- * returned as written; otherwise the serialized absolute URL is returned.
- */
-export function redactUrl(ref: string, options: RedactionOptions & { base?: string } = {}): string {
-  const names = contextOf(options).names;
-  const url = safe(() => (options.base === undefined ? new URL(ref) : new URL(ref, options.base)), undefined);
+/** @internal Shared with report-redaction.ts. */
+export function urlIn(ref: string, names: ReadonlySet<string>, base: string | undefined, depth = 0): string {
+  const url = safe(() => (base === undefined ? new URL(ref) : new URL(ref, base)), undefined);
   if (!url) return failClosedUrl(ref);
   let changed = false;
   if (url.username || url.password) {
@@ -450,17 +509,45 @@ export function redactUrl(ref: string, options: RedactionOptions & { base?: stri
     url.password = "";
     changed = true;
   }
-  const search = redactParams(url.search.slice(1), names);
-  if (search !== url.search.slice(1)) {
-    url.search = search;
-    changed = true;
-  }
-  const hash = redactParams(url.hash.slice(1), names);
-  if (hash !== url.hash.slice(1)) {
-    url.hash = hash;
-    changed = true;
+  for (const part of ["search", "hash"] as const) {
+    const raw = url[part].slice(1);
+    const redacted = redactParams(raw, names, depth);
+    if (redacted !== raw) {
+      url[part] = redacted;
+      changed = true;
+    }
   }
   return changed ? url.href : ref;
+}
+
+/** A nested reference keeps its relative form when it has nothing to redact or was relative. */
+function redactRef(ref: string, names: ReadonlySet<string>, depth: number): string {
+  if (safe(() => new URL(ref), undefined)) return urlIn(ref, names, undefined, depth);
+  const redacted = urlIn(ref, names, DUMMY_BASE, depth);
+  if (redacted === ref || !redacted.startsWith(DUMMY_BASE)) return redacted;
+  return (/^[\\/]/.test(ref) ? "/" : "") + redacted.slice(DUMMY_BASE.length);
+}
+
+/**
+ * Removes userinfo and credential query and fragment parameters from a URL,
+ * resolved against base by the WHATWG parser. A URL with nothing to redact is
+ * returned as written; otherwise the serialized absolute URL is returned.
+ */
+export function redactUrl(ref: string, options: RedactionOptions & { base?: string } = {}): string {
+  const ctx = contextOf(options);
+  return ctx.registry.scrub(urlIn(ref, ctx.names, options.base));
+}
+
+/** The URL a response came from: the request URL resolved through each redirect hop's Location. */
+/** @internal Shared with report-redaction.ts. */
+export function finalUrl(requestUrl: unknown, redirects: readonly unknown[]): string | undefined {
+  let url = typeof requestUrl === "string" ? requestUrl : undefined;
+  for (const record of redirects as Array<Record<string, unknown> | undefined>) {
+    const hop = typeof record?.url === "string" ? record.url : url;
+    const next = typeof record?.location === "string" ? safe(() => new URL(record.location as string, hop).href, undefined) : undefined;
+    url = next ?? hop;
+  }
+  return url;
 }
 
 function asHeaders(headers: unknown): Array<[string, string]> {
@@ -468,7 +555,8 @@ function asHeaders(headers: unknown): Array<[string, string]> {
   return Object.entries(headers as Record<string, unknown>).map(([name, value]) => [name, String(value)]);
 }
 
-function headerValue(headers: Array<[string, string]>, name: string): string | undefined {
+/** @internal Shared with report-redaction.ts. */
+export function headerValue(headers: Array<[string, string]>, name: string): string | undefined {
   return headers.find(([key]) => key.toLowerCase() === name)?.[1];
 }
 
@@ -476,34 +564,62 @@ function isCredentialHeader(name: string, names: ReadonlySet<string>): boolean {
   return isCredentialName(name, names) || headerWordMatch(name) || (normalize(name).endsWith("key") && normalize(name).length > 3);
 }
 
-/** The name/value pairs of a Cookie or Set-Cookie value (Set-Cookie attributes are skipped). */
+/** A cookie part, the separator before it, and whether it is a cookie's first pair (Set-Cookie: Path=V names a cookie Path). */
+type CookiePart = { text: string; sep: string; first: boolean };
+
+/** Splits on ; outside double quotes (an unclosed one runs to the end), and Set-Cookie also on a comma before another name=value. */
+function cookieParts(value: string, setCookie: boolean): CookiePart[] {
+  const parts: CookiePart[] = [];
+  let start = 0;
+  let sep = "";
+  let first = true;
+  let quoted = false;
+  for (let i = 0; i <= value.length; i += 1) {
+    const c = value[i];
+    if (c === '"') quoted = !quoted;
+    if (i < value.length && (quoted || (c !== ";" && !(setCookie && c === ",")))) continue;
+    if (c === "," && !/^[^;,]*=/.test(value.slice(i + 1, i + 4097))) continue;
+    parts.push({ text: value.slice(start, i), sep, first });
+    first = c === ",";
+    sep = c ?? "";
+    start = i + 1;
+  }
+  return parts;
+}
+
+/** The name/value pairs of a Cookie or Set-Cookie value; a part without = is a value with an empty name. */
 function cookiePairs(value: string, setCookie: boolean): Array<[string, string]> {
-  return value.split(setCookie ? /[;,]/ : /;/).flatMap((part): Array<[string, string]> => {
-    const eq = part.indexOf("=");
-    const name = part.slice(0, eq).trim();
-    return eq <= 0 || (setCookie && COOKIE_ATTRIBUTES.has(name.toLowerCase())) ? [] : [[name, part.slice(eq + 1).trim()]];
+  return cookieParts(value, setCookie).flatMap(({ text, first }): Array<[string, string]> => {
+    const eq = text.indexOf("=");
+    const name = eq < 0 ? "" : text.slice(0, eq).trim();
+    if (text.trim() === "" || (setCookie && !first && COOKIE_ATTRIBUTES.has((eq < 0 ? text : name).trim().toLowerCase()))) return [];
+    return [[name, text.slice(eq + 1).trim()]];
   });
 }
 
+/** Redacts every cookie value; Set-Cookie attributes stay, and a part that does not parse is redacted whole. */
 function redactCookie(value: string, setCookie: boolean): string {
-  return value
-    .split(setCookie ? /([;,])/ : /(;)/)
-    .map((part) => {
-      const eq = part.indexOf("=");
-      if (eq <= 0 || (setCookie && COOKIE_ATTRIBUTES.has(part.slice(0, eq).trim().toLowerCase()))) return part;
-      return `${part.slice(0, eq)}=${REDACTED}`;
+  return cookieParts(value, setCookie)
+    .map(({ text, sep, first }) => {
+      const eq = text.indexOf("=");
+      const name = (eq < 0 ? text : text.slice(0, eq)).trim();
+      if (name === "" && eq < 0) return sep + text;
+      if (setCookie && !first && COOKIE_ATTRIBUTES.has(name.toLowerCase())) return sep + text;
+      if (eq < 0) return `${sep}${/^\s*/.exec(text)![0]}${REDACTED}`;
+      return text.slice(eq + 1) === REDACTED ? sep + text : `${sep}${text.slice(0, eq)}=${REDACTED}`;
     })
     .join("");
 }
 
-function redactHeaderMap(headers: unknown, ctx: Context, base: string | undefined): Record<string, string> {
+/** @internal Shared with report-redaction.ts. */
+export function redactHeaderMap(headers: unknown, ctx: Context, base: string | undefined): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [name, value] of asHeaders(headers)) {
     const lower = name.toLowerCase();
-    result[name] = safe(() => {
-      if (lower === "cookie" || lower === "set-cookie") return redactCookie(value, lower === "set-cookie");
-      if (isCredentialHeader(name, ctx.names)) return REDACTED;
-      if (URL_HEADERS.has(lower)) return redactUrl(value, { base, redactHeaders: [...ctx.names] });
+    result[ctx.registry.scrub(name)] = safe(() => {
+      if (lower === "cookie" || lower === "set-cookie") return ctx.registry.scrub(redactCookie(value, lower === "set-cookie"));
+      if (isParamName(name, ctx.names)) return REDACTED;
+      if (URL_HEADERS.has(lower)) return ctx.registry.scrub(urlIn(value, ctx.names, base));
       return redactTextIn(value, ctx);
     }, WITHHELD);
   }
@@ -514,12 +630,17 @@ export function redactHeaders(headers: Record<string, string>, options: Redactio
   return redactHeaderMap(headers, contextOf(options), options.base);
 }
 
-const hasCredentialName = (record: Record<string, unknown>, names: ReadonlySet<string>): boolean =>
-  Object.entries(record).some(([key, value]) => NAME_KEYS.has(key.toLowerCase()) && typeof value === "string" && isCredentialName(value, names));
+/** The credential name of a name/value object ({"name": "X-Api-Key", "value": ...} in any member order), if any. */
+function credentialNameOf(record: Record<string, unknown>, names: ReadonlySet<string>): string | undefined {
+  for (const [key, value] of Object.entries(record)) {
+    if (NAME_KEYS.has(key.toLowerCase()) && typeof value === "string" && isParamName(value, names)) return value;
+  }
+  return undefined;
+}
 
 /** A [name, value] pair (header lists, form tuples) whose name is a credential name. */
 const isCredentialPair = (items: unknown[], names: ReadonlySet<string>): boolean =>
-  items.length === 2 && typeof items[0] === "string" && isCredentialName(items[0], names);
+  items.length === 2 && typeof items[0] === "string" && isParamName(items[0], names);
 
 const isCredentialMember = (key: string, container: boolean, names: ReadonlySet<string>): boolean =>
   isCredentialName(key, names) || (container && VALUE_KEYS.has(key.toLowerCase()));
@@ -531,7 +652,8 @@ function setMember(target: Record<string, unknown>, key: string, value: unknown)
 }
 
 /** Redacts a parsed JSON value: credential members, value members of credential name/value objects, and text leaves. */
-function walkJson(root: unknown, ctx: Context): unknown {
+/** @internal Shared with report-redaction.ts. */
+export function walkJson(root: unknown, ctx: Context): unknown {
   const leaf = (value: unknown): unknown =>
     typeof value === "string" ? redactTextIn(value, ctx) : (typeof value === "number" || typeof value === "bigint") && ctx.registry.has(value) ? REDACTED : value;
   if (root === null || typeof root !== "object") return leaf(root);
@@ -540,7 +662,7 @@ function walkJson(root: unknown, ctx: Context): unknown {
   while (pending.length > 0) {
     const { source, target, depth } = pending.pop()!;
     const isArray = Array.isArray(source);
-    const container = isArray ? isCredentialPair(source as unknown[], ctx.names) : hasCredentialName(source as Record<string, unknown>, ctx.names);
+    const container = isArray ? isCredentialPair(source as unknown[], ctx.names) : credentialNameOf(source as Record<string, unknown>, ctx.names) !== undefined;
     const entries: Array<[string | number, unknown]> = isArray ? [...(source as unknown[]).entries()] : Object.entries(source);
     for (const [key, value] of entries) {
       let next: unknown;
@@ -568,7 +690,8 @@ function isFormBody(body: string, contentType: string | undefined): boolean {
   return /^[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*$/.test(body);
 }
 
-function redactBodyIn(body: string, ctx: Context, contentType: string | undefined): string {
+/** @internal Shared with report-redaction.ts. */
+export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined): string {
   const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
   if (parsed) return JSON.stringify(walkJson(parsed.value, ctx), null, 2) ?? REDACTED;
   if (isFormBody(body, contentType)) return ctx.registry.scrub(redactParams(body, ctx.names));
@@ -587,9 +710,63 @@ export function redactText(text: string, options: RedactionOptions = {}): string
   return redactTextIn(text, contextOf(options));
 }
 
-function redactTextIn(text: string, ctx: Context): string {
+/**
+ * Each pass computes its ranges on the original text, so none hides syntax another needs (a known value equal to
+ * a key word). A URL token takes its redacted form; a range starting inside it reruns the other passes on that
+ * form, and a range covering its start marks it whole.
+ */
+/** @internal Shared with report-redaction.ts. */
+export function redactTextIn(text: string, ctx: Context): string {
   if (text.length === 0) return text;
-  return redactUrlTokens(redactKeywords(ctx.registry.scrub(text), ctx.names), ctx.names);
+  const registry = ctx.registry instanceof Registry ? ctx.registry : undefined;
+  const source = registry ? text : ctx.registry.scrub(text);
+  const plain = (value: string): Array<[number, number]> => mergeSpans([...(registry?.spans(value) ?? []), ...keywordSpans(value, ctx.names)]);
+  const spans = plain(source);
+  const kept: Array<[number, number]> = [];
+  const edits: Array<[number, number, string]> = [];
+  let k = 0;
+  let absorbed = 0;
+  for (const [start, end, replacement] of urlTokenEdits(source, ctx.names)) {
+    if (start < absorbed) continue;
+    while (k < spans.length && spans[k][1] <= start) kept.push(spans[k++]);
+    if (k >= spans.length || spans[k][0] >= end) edits.push([start, end, replacement]);
+    else if (spans[k][0] <= start) kept.push([start, end]);
+    else {
+      const redacted = applySpans(replacement, plain(replacement));
+      let to = end;
+      // A range that started inside the token still applies after it: it joins a marker that ends the token.
+      for (; k < spans.length && spans[k][0] < end; k += 1) {
+        if (spans[k][1] <= end) continue;
+        if (redacted.endsWith(REDACTED)) [to, absorbed, k] = [spans[k][1], spans[k][1], k + 1];
+        else spans[k] = [end, spans[k][1]];
+        break;
+      }
+      edits.push([start, to, redacted]);
+    }
+  }
+  for (; k < spans.length; k += 1) if (spans[k][0] >= absorbed) kept.push(spans[k]);
+  const marked = mergeSpans(kept).map(([start, end]): [number, number, string] => [start, end, REDACTED]);
+  return applyEdits(source, [...marked, ...edits].sort((a, b) => a[0] - b[0]));
+}
+
+function mergeSpans(spans: Array<[number, number]>): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const [start, end] of spans.filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0])) {
+    const last = out[out.length - 1];
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else out.push([start, end]);
+  }
+  return out;
+}
+
+function applyEdits(text: string, edits: Array<[number, number, string]>): string {
+  let out = "";
+  let last = 0;
+  for (const [start, end, replacement] of edits) {
+    out += text.slice(last, start) + replacement;
+    last = end;
+  }
+  return out + text.slice(last);
 }
 
 function isKeyCode(c: number): boolean {
@@ -928,53 +1105,37 @@ function escapedQuoteBefore(text: string, i: number): number {
 }
 
 function applySpans(text: string, spans: Array<[number, number]>): string {
-  const sorted = spans.filter(([start, end]) => end > start).sort((a, b) => a[0] - b[0]);
-  if (sorted.length === 0) return text;
-  let out = "";
-  let last = 0;
-  let current: [number, number] | undefined;
-  const flush = (): void => {
-    if (!current) return;
-    out += text.slice(last, current[0]) + REDACTED;
-    last = current[1];
-  };
-  for (const span of sorted) {
-    if (current && span[0] <= current[1]) current[1] = Math.max(current[1], span[1]);
-    else {
-      flush();
-      current = [span[0], span[1]];
-    }
-  }
-  flush();
-  return out + text.slice(last);
-}
-
-function redactKeywords(text: string, names: ReadonlySet<string>): string {
-  return applySpans(text, keywordSpans(text, names));
+  return spans.length === 0 ? text : applyEdits(text, mergeSpans(spans).map(([start, end]) => [start, end, REDACTED]));
 }
 
 const isSchemeCode = (c: number): boolean => (isWordCode(c) && c !== 95) || c === 43 || c === 46 || c === 45;
 const isTokenStop = (c: number): boolean => c === 32 || isLineBreak(c);
 
-/** Drops trailing punctuation from a URL token; a closing bracket stays when the token opened one (such as a marker). */
+const BRACKETS: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+
+/** Drops trailing punctuation from a URL token; a closing bracket stays when the token opened more than it closed before it. */
 function trimUrlToken(token: string): string {
+  const depth: Record<string, number> = { "(": 0, "[": 0, "{": 0 };
+  for (const c of token) {
+    if (c in depth) depth[c] += 1;
+    else if (c in BRACKETS) depth[BRACKETS[c]] -= 1;
+  }
   let end = token.length;
-  for (;;) {
+  while (end > 0 && `"'<>)]},.;`.includes(token[end - 1])) {
     const c = token[end - 1];
-    const opener = c === "]" ? "[" : c === ")" ? "(" : c === "}" ? "{" : undefined;
-    if (!c || !`"'<>)]},.;`.includes(c)) break;
-    if (opener && token.slice(0, end - 1).split(opener).length > token.slice(0, end - 1).split(c).length) break;
+    const opener = BRACKETS[c];
+    // Counts over token[0, end - 1): add back the closer at end - 1 itself.
+    if (opener && depth[opener] + 1 > 0) break;
+    if (opener) depth[opener] += 1;
     end -= 1;
   }
   return token.slice(0, end);
 }
 
-/** Pass 3: URL tokens (from scheme: or a pair of slashes to a space or line break) through redactUrl. */
-function redactUrlTokens(text: string, names: ReadonlySet<string>): string {
-  if (!/[@?#]/.test(text)) return text;
-  const redactHeaders = [...names];
-  let out = "";
-  let last = 0;
+/** Pass 3: URL tokens (from scheme: or a pair of slashes to a space or line break) and their redacted forms. */
+function urlTokenEdits(text: string, names: ReadonlySet<string>): Array<[number, number, string]> {
+  const edits: Array<[number, number, string]> = [];
+  if (!/[@?#]/.test(text)) return edits;
   let termAt = -1;
   let lastAt = -1;
   let i = 0;
@@ -1021,126 +1182,16 @@ function redactUrlTokens(text: string, names: ReadonlySet<string>): string {
     // An authority that runs to the end of the line, with the next line starting at @, is userinfo cut by a line break.
     const slashes = schemeLess || /[\\/]/.test(text.slice(prefixEnd, authority));
     if (slashes && isLineBreak(text.charCodeAt(termAt)) && lastAt < authority && /^[\r\n\t ]*@/.test(text.slice(termAt, termAt + 64))) {
-      out += text.slice(last, i) + text.slice(i, authority) + REDACTED;
-      last = termAt;
+      edits.push([i, termAt, text.slice(i, authority) + REDACTED]);
       i = termAt;
       continue;
     }
-    let replacement = token;
     if (/[@?#]/.test(token)) {
-      replacement = redactUrl(token, schemeLess ? { base: DUMMY_BASE, redactHeaders } : { redactHeaders });
+      let replacement = urlIn(token, names, schemeLess ? DUMMY_BASE : undefined);
       if (schemeLess && replacement !== token && replacement.startsWith("https:")) replacement = replacement.slice("https:".length);
-    }
-    if (replacement !== token) {
-      out += text.slice(last, i) + replacement;
-      last = i + token.length;
+      if (replacement !== token) edits.push([i, i + token.length, replacement]);
     }
     i = Math.max(end, i + 1);
   }
-  return last === 0 ? text : out + text.slice(last);
-}
-
-// ---------------------------------------------------------------------------
-// Run results and reports
-// ---------------------------------------------------------------------------
-
-/** The longest prefix of text whose UTF-8 encoding fits in maxBytes, never splitting a character. */
-export function truncateUtf8(text: string, maxBytes: number): string {
-  let bytes = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    const pair = code >= 0xd800 && code <= 0xdbff && i + 1 < text.length;
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : pair ? 4 : 3;
-    if (bytes > maxBytes) return text.slice(0, i);
-    if (pair) i += 1;
-  }
-  return text;
-}
-
-export interface SanitizeOptions extends RedactionOptions {
-  /** Largest response body kept, in UTF-8 bytes, after redaction (default 10 MiB). */
-  bodyLimit?: number;
-}
-
-type Loose = Record<string, unknown>;
-
-function field<T>(work: () => T): T | string {
-  return safe(work, WITHHELD);
-}
-
-function sanitizeValue(value: unknown, ctx: Context): unknown {
-  if (typeof value === "string") return redactTextIn(value, ctx);
-  if (ctx.registry.has(value)) return REDACTED;
-  return value !== null && typeof value === "object" ? walkJson(value, ctx) : value;
-}
-
-/**
- * Sanitizes one run result for reporting: URLs, headers and bodies by
- * structure, every text field by the Layer 2 passes, and every credential
- * value the result or the run registry knows wherever it appears. A field that
- * cannot be sanitized is withheld; this never throws.
- */
-export function sanitizeRequestResult<T extends object>(result: T, options: SanitizeOptions = {}): T {
-  const ctx = contextOf(options);
-  const source = result as Loose;
-  const request = (source.request ?? undefined) as Loose | undefined;
-  const response = (source.response ?? undefined) as Loose | undefined;
-  safe(() => request && ctx.registry.collectRequest(request), undefined);
-  safe(() => response && ctx.registry.collectResponse({ ...response, url: request?.url }), undefined);
-  const text = (value: unknown): unknown => (typeof value === "string" ? field(() => redactTextIn(value, ctx)) : value);
-  const url = (value: unknown, base?: unknown): unknown =>
-    typeof value === "string" ? field(() => redactUrl(value, { base: typeof base === "string" ? base : undefined, redactHeaders: [...ctx.names] })) : value;
-  const out: Loose = { ...source };
-  if ("name" in source) out.name = text(source.name);
-  if ("url" in source) out.url = url(source.url);
-  if ("error" in source) out.error = text(source.error);
-  if (Array.isArray(source.warnings)) out.warnings = source.warnings.map(text);
-  if (Array.isArray(source.attempts)) {
-    out.attempts = source.attempts.map((attempt: Loose) =>
-      attempt && typeof attempt === "object" && "error" in attempt ? { ...attempt, error: text(attempt.error) } : attempt,
-    );
-  }
-  if (Array.isArray(source.assertions)) {
-    out.assertions = source.assertions.map((assertion: Loose) => {
-      if (!assertion || typeof assertion !== "object") return assertion;
-      const next: Loose = { ...assertion, name: text(assertion.name) };
-      for (const key of ["expected", "actual"] as const) if (key in assertion) next[key] = field(() => sanitizeValue(assertion[key], ctx));
-      if ("error" in assertion) next.error = text(assertion.error);
-      return next;
-    });
-  }
-  if (request && typeof request === "object") {
-    const headers = asHeaders(request.headers);
-    out.request = {
-      ...request,
-      url: url(request.url),
-      headers: field(() => redactHeaderMap(request.headers ?? {}, ctx, typeof request.url === "string" ? request.url : undefined)),
-      ...(request.body === undefined ? {} : { body: typeof request.body === "string" ? field(() => redactBodyIn(request.body as string, ctx, headerValue(headers, "content-type"))) : request.body }),
-    };
-  }
-  if (response && typeof response === "object") {
-    const headers = asHeaders(response.headers);
-    const base = typeof request?.url === "string" ? request.url : undefined;
-    const limit = options.bodyLimit ?? DEFAULT_BODY_LIMIT;
-    out.response = {
-      ...response,
-      headers: field(() => redactHeaderMap(response.headers ?? {}, ctx, base)),
-      body: typeof response.body === "string" ? field(() => truncateUtf8(redactBodyIn(response.body as string, ctx, headerValue(headers, "content-type")), limit)) : response.body,
-      ...(Array.isArray(response.redirects)
-        ? {
-            redirects: field(() =>
-              (response.redirects as Loose[]).map((record) => ({ ...record, url: url(record.url), location: url(record.location, record.url) })),
-            ),
-          }
-        : {}),
-    };
-  }
-  return out as T;
-}
-
-/** Sanitizes every result of a run report (idempotent; reporters may apply it to an already sanitized report). */
-export function sanitizeRunReport<T extends object>(report: T, options: SanitizeOptions = {}): T {
-  const source = report as Loose;
-  if (!Array.isArray(source.results)) return report;
-  return { ...source, results: source.results.map((result: object) => sanitizeRequestResult(result, options)) } as T;
+  return edits;
 }

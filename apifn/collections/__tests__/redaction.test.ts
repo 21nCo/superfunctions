@@ -396,6 +396,57 @@ describe("shared credential vectors", () => {
     expect(redactHeaders({ cookie: "region=us; sid=abc" })).toEqual({ cookie: "region=[REDACTED]; sid=[REDACTED]" });
   });
 
+  it("redacts the structured shapes through URL, form, cookie, header and JSON parsing, idempotently", () => {
+    const { base, cases } = vectors.structured as { base: string; cases: Array<{ kind: string; input: string; name?: string }> };
+    const apply = (kind: string, input: string, name = ""): string => {
+      if (kind === "url") return redactUrl(input, { base });
+      if (kind === "header") return redactHeaders({ [name]: input }, { base })[name];
+      return redactBody(input, { contentType: kind === "form" ? "application/x-www-form-urlencoded" : "application/json" }) ?? "";
+    };
+    for (const { kind, input, name } of cases) {
+      const once = apply(kind, fill(input), name);
+      expect(once.includes(value), `${kind} ${input}`).toBe(false);
+      expect(apply(kind, once, name), `${kind} ${input}`).toBe(once);
+    }
+  });
+
+  it("leaves no credential-keyed value that new URL or URLSearchParams can read in any nested position", () => {
+    const base = "https://app.example.test/";
+    const secret = fake("nested vector/value");
+    const keys = ["code", "access_token", "client_secret", "api_key", "key", "user[password]", "X-Api-Key"];
+    const templates = [
+      (k: string, v: string) => `?${k}=${v}`,
+      (k: string, v: string) => `?a=1&${k}=${v}&b=2`,
+      (k: string, v: string) => `#${k}=${v}`,
+      (k: string, v: string) => `#/cb?${k}=${v}&state=s`,
+      (k: string, v: string) => `?next=/cb?${k}=${v}`,
+      (k: string, v: string) => `?next=${encodeURIComponent(`/cb?${k}=${v}`)}`,
+      (k: string, v: string) => `?a=1;${k}=${v}`,
+      (k: string, v: string) => `?next=${encodeURIComponent(`https://h.example.test/x?${k}=${v}`)}`,
+      (k: string, v: string) => `?state=${encodeURIComponent(`x&${k}=${v}`)}`,
+      (k: string, v: string) => `?next=${encodeURIComponent(`/a?next=${encodeURIComponent(`/b?${k}=${v}`)}`)}`,
+    ];
+    const readable = (href: string): string[] => {
+      const url = new URL(href, base);
+      const params = [...url.searchParams.values(), ...new URLSearchParams(url.hash.slice(1).replace(/^[^?=]*\?/, "")).values()];
+      return [href, url.href, ...params, ...params.map((param) => { try { return decodeURIComponent(param); } catch { return param; } })];
+    };
+    const leaks: string[] = [];
+    for (const key of keys) {
+      for (const template of templates) {
+        const ref = template(encodeURIComponent(key), encodeURIComponent(secret));
+        const redacted = redactUrl(ref, { base });
+        if (readable(redacted).some((text) => text.includes(secret) || text.includes(encodeURIComponent(secret)))) leaks.push(`url ${ref} -> ${redacted}`);
+        const form = ref.replace(/^[?#]/, "");
+        const body = redactBody(form, { contentType: "application/x-www-form-urlencoded" }) ?? "";
+        if ([...new URLSearchParams(body).values()].some((param) => param.includes(secret)) || body.includes(encodeURIComponent(secret))) leaks.push(`form ${form} -> ${body}`);
+      }
+    }
+    expect(leaks).toEqual([]);
+    // Parameters of other keys, nested or not, are kept as written.
+    for (const kept of ["?next=/cb?status=completed&page=2", "#/cb?view=list", "?redirect_uri=https%3A%2F%2Fapp.example.test%2Fcb"]) expect(redactUrl(kept, { base })).toBe(kept);
+  });
+
   it("redacts r6 shapes: a URL line before a header line, multi-name objects, namespaced XML", () => {
     const shapes = [
       `GET https://api.example.test/items?page=1\nX-Api-Key: ${value}`,
@@ -509,7 +560,7 @@ describe("runner capture and the run registry", () => {
 
     expect(sends).toBe(1);
     expect(report.results[0]).toMatchObject({ status: "passed", attempts: [{ attempt: 1, statusCode: 200 }], response: { body: WITHHELD } });
-    expect(report.results[0]?.warnings).toContain("Response redirects could not be read; the response body is withheld from the report.");
+    expect(report.results[0]?.warnings).toContain("Response redirects could not be read; the response body and values derived from it are withheld from the report.");
     expectNoFakes(all);
   });
 
@@ -586,6 +637,177 @@ describe("runner capture and the run registry", () => {
   });
 });
 
+describe("structured reporting boundary", () => {
+  const echoing = (respond: (req: Request) => Response | Promise<Response>): typeof fetch =>
+    (async (input: RequestInfo | URL, init?: RequestInit) => respond(new Request(input, init))) as typeof fetch;
+
+  it("resolves each redirect Location against the hop that sent it, https to http with a scheme-relative Location", async () => {
+    const codes = { hop: fake("hop-code"), final: fake("final-code"), content: fake("content-location-token") };
+    const httpClient = createFetchHttpClient({
+      fetchImpl: echoing((req) => {
+        const url = new URL(req.url);
+        if (url.host === "api.example.test") return new Response(null, { status: 302, headers: { location: "http://mid.example.test/hop" } });
+        if (url.host === "mid.example.test") return new Response(null, { status: 302, headers: { location: `//final.example.test/cb?code=${codes.hop}` } });
+        return new Response(JSON.stringify({ error: `bad code ${codes.hop}` }), {
+          status: 400,
+          headers: { "content-type": "application/json", location: `?code=${codes.final}`, "content-location": `/cb?token=${codes.content}` },
+        });
+      }),
+    });
+
+    const { report, all } = await runAndReport([request("redirected", { method: "GET", url: "{{baseUrl}}/start" })], { environment: "test", httpClient });
+
+    const response = report.results[0]!.response!;
+    expect(response.redirects?.map((hop) => hop.location)).toEqual(["http://mid.example.test/hop", "http://final.example.test/cb?code=[REDACTED]"]);
+    expect(response.headers).toMatchObject({ location: "http://final.example.test/cb?code=[REDACTED]", "content-location": "http://final.example.test/cb?token=[REDACTED]" });
+    expect(JSON.parse(response.body)).toEqual({ error: "bad code [REDACTED]" });
+    for (const code of Object.values(codes)) expect(all).not.toContain(code);
+  });
+
+  it("passes every output string, URL fields included, through a registry seeded before the output is built", async () => {
+    const botToken = fake("bot-token");
+    const quoted = fake("quoted-cookie");
+    const scriptSecret = fake("script-session-token");
+    const items = [
+      request("1-path", { method: "GET", url: `{{baseUrl}}/bot{{bot_token}}/getMe?q={{bot_token}}` }),
+      request("2-cookie", { method: "GET", url: "{{baseUrl}}/cookie" }),
+      request("3-echo", { method: "GET", url: "{{baseUrl}}/echo" }),
+      request("4-keyword", { method: "GET", url: "{{baseUrl}}/keyword" }),
+      request(
+        "5-pre-request",
+        { method: "GET", url: "{{baseUrl}}/never" },
+        { runtime: { scripts: [{ type: "pre-request", code: `env.set("session_token", ${JSON.stringify(scriptSecret)}); throw new Error("rejected " + env.get("session_token"));` }] } },
+      ),
+    ];
+    const httpClient: HttpClient = {
+      async send(req) {
+        const path = new URL(req.url).pathname;
+        const reply = (status: number, body: string, headers: Record<string, string> = {}) => ({ status, headers, body, size: body.length, duration: 1 });
+        if (path === "/cookie") return reply(200, "{}", { "set-cookie": `sid="${quoted}"; HttpOnly` });
+        if (path === "/echo") return reply(401, `stale session ${quoted}`);
+        if (path === "/keyword") return reply(401, `token=${FAKES.accessToken} rejected`);
+        return reply(200, "{}");
+      },
+    };
+    const environment = { name: "test", variables: { baseUrl: "https://api.example.test", bot_token: botToken, password: "token" } };
+
+    const json: string[] = [];
+    const logs = logCollector();
+    const report = await runCollection({ ...collection(items), environments: { test: environment } }, {
+      environment: "test",
+      allowScripts: true,
+      httpClient,
+      reporter: { onRequestComplete: (result) => logs.reporter.onRequestComplete?.(result), onComplete: (done) => createJsonReporter({ write: (text) => json.push(text) }).onComplete?.(done) },
+    });
+    const all = [JSON.stringify(report), json.join(""), reportToJUnitXml(report), JSON.stringify(logs.records)].join("\n");
+
+    expect(report.results[0]).toMatchObject({ url: "https://api.example.test/bot[REDACTED]/getMe?q=[REDACTED]", request: { url: "https://api.example.test/bot[REDACTED]/getMe?q=[REDACTED]" } });
+    expect(report.results[2]?.response?.body).toBe("stale session [REDACTED]");
+    // The known value "token" is also a key word: the key's value is still marked.
+    expect(report.results[3]?.response?.body).toBe("[REDACTED]=[REDACTED]");
+    expect(report.results[4]).toMatchObject({ status: "error", error: "Pre-request script failed: Error: rejected [REDACTED]" });
+    for (const secret of [botToken, quoted, scriptSecret, FAKES.accessToken]) expect(all).not.toContain(secret);
+
+    // A direct LogFn call with only a top-level URL collects it before logging the error text.
+    const direct = logCollector();
+    const queryToken = fake("direct-query-token");
+    direct.reporter.onRequestComplete?.({ name: "n", method: "GET", url: `https://h.example.test/x?access_token=${queryToken}`, status: "error", duration: 1, assertions: [], error: `failed with ${queryToken}` });
+    expect(JSON.stringify(direct.records)).not.toContain(queryToken);
+  });
+
+  it("withholds every value derived from a response whose redirects or a header cannot be read, with one send and the same outcome", async () => {
+    const sends = { redirects: 0, header: 0 };
+    const unreadable = (kind: "redirects" | "header"): HttpClient => ({
+      async send() {
+        sends[kind] += 1;
+        const body = JSON.stringify({ ok: true, echo: FAKES.code });
+        const base = { status: 200, body, size: body.length, duration: 1 };
+        if (kind === "redirects") {
+          return { ...base, headers: { "content-type": "application/json" }, get redirects(): never { throw new Error("redirect log unavailable"); } };
+        }
+        const headers = { "content-type": "application/json" } as Record<string, string>;
+        Object.defineProperty(headers, "x-refresh-token", { enumerable: true, get: () => { throw new Error("header unavailable"); } });
+        return { ...base, headers };
+      },
+    });
+    const failing = testScript(`test("echo", function() { expect(res.status).to.equal(200); expect(res.body.echo).to.equal("other"); });`);
+    for (const kind of ["redirects", "header"] as const) {
+      const item = request(kind, { method: "GET", url: "{{baseUrl}}/x" }, failing);
+      const { report, all } = await runAndReport([item], { environment: "test", retries: 2, allowScripts: true, httpClient: unreadable(kind) });
+      const result = report.results[0]!;
+      expect(sends[kind], kind).toBe(1);
+      expect(result.status, kind).toBe("failed");
+      expect(result.response?.body, kind).toBe(WITHHELD);
+      const failed = result.assertions.find((assertion) => !assertion.passed);
+      expect(failed, kind).toBeDefined();
+      for (const key of ["actual", "expected", "error"] as const) {
+        if (key in failed!) expect(failed![key], `${kind} ${key}`).toBe(WITHHELD);
+      }
+      expectNoFakes(all);
+    }
+    // A direct call whose header getter throws never throws and withholds the derived values.
+    const raw = { name: "n", status: "failed", error: `echo ${FAKES.code}`, request: { method: "GET", url: "https://h.example.test/", get headers(): never { throw new Error("boom"); } }, response: { status: 200, headers: {}, body: FAKES.code } };
+    const sanitized = sanitizeRequestResult(raw);
+    expect(sanitized).toMatchObject({ error: WITHHELD, response: { body: WITHHELD } });
+  });
+
+  it("sanitizes collection, environment, request names and paths at every reporter boundary", async () => {
+    const secret = fake("metadata-token");
+    const records: Array<{ event: string; payload: unknown }> = [];
+    const client = (): LogFnClient => ({
+      info: (event, payload) => records.push({ event, payload }),
+      warn: (event, payload) => records.push({ event, payload }),
+      debug: (event, payload) => records.push({ event, payload }),
+      error: (event, _error, payload) => records.push({ event, payload }),
+      child: () => client(),
+    });
+    const logfn = logfnReporter(client());
+    const console: string[] = [];
+    const consoleReporter = createConsoleReporter({ write: (text) => console.push(text), color: false });
+    const item = { ...request("named", { method: "GET", url: "{{baseUrl}}/x" }), path: `dir/token=${secret}.yml` };
+    const named: Collection = { ...collection([item]), info: { name: `Prod token=${secret}`, type: "collection" }, environments: { test: { name: `env ?api_key=${secret}`, variables: { baseUrl: "https://api.example.test" } } } };
+    const httpClient: HttpClient = { send: async () => ({ status: 500, headers: {}, body: "{}", size: 2, duration: 1 }) };
+
+    const report = await runCollection(named, {
+      environment: "test",
+      httpClient,
+      reporter: {
+        onStart: (c, o) => (logfn.onStart?.(c, o), consoleReporter.onStart?.(c, o)),
+        onRequestStart: (entry) => logfn.onRequestStart?.(entry),
+        onRequestComplete: (result) => (logfn.onRequestComplete?.(result), consoleReporter.onRequestComplete?.(result)),
+      },
+    });
+
+    expect(report).toMatchObject({ collectionName: "Prod token=[REDACTED]", environment: "env ?api_key=[REDACTED]" });
+    expect(report.results[0]?.path).toBe("dir/token=[REDACTED]");
+    const raw = { ...report, collectionName: named.info.name, results: report.results.map((result) => ({ ...result, path: item.path })) };
+    for (const output of [JSON.stringify(report), reportToJUnitXml(report), reportToJUnitXml(raw), JSON.stringify(records), console.join("")]) expect(output).not.toContain(secret);
+  });
+
+  it("collects a code only from an OAuth exchange or callback, never from an error object", async () => {
+    const exchanged = fake("exchanged-code");
+    const items = [
+      request("1-error", { method: "GET", url: "{{baseUrl}}/a" }),
+      request("2-returns VALIDATION_ERROR", { method: "GET", url: "{{baseUrl}}/b" }),
+      request("3-exchange", { method: "POST", url: "{{baseUrl}}/token", body: { type: "form", data: `grant_type=authorization_code&code=${exchanged}` } }),
+      request("4-echo", { method: "GET", url: "{{baseUrl}}/echo" }),
+    ];
+    const bodies: Record<string, string> = {
+      "/a": JSON.stringify({ error: { code: "VALIDATION_ERROR", message: "VALIDATION_ERROR: name missing" } }),
+      "/b": JSON.stringify({ status: "VALIDATION_ERROR" }),
+      "/echo": `used code ${exchanged}`,
+    };
+    const httpClient: HttpClient = { send: async (req) => { const body = bodies[new URL(req.url).pathname] ?? "{}"; return { status: 400, headers: {}, body, size: body.length, duration: 1 }; } };
+
+    const { report, all } = await runAndReport(items, { environment: "test", httpClient });
+
+    expect(report.results[1]?.name).toBe("2-returns VALIDATION_ERROR");
+    expect(JSON.parse(report.results[1]!.response!.body)).toEqual({ status: "VALIDATION_ERROR" });
+    expect(report.results[3]?.response?.body).toBe("used code [REDACTED]");
+    expect(all).not.toContain(exchanged);
+  });
+});
+
 describe("redaction work stays bounded", () => {
   const elapsed = (work: () => unknown) => {
     let best = Number.POSITIVE_INFINITY;
@@ -604,6 +826,10 @@ describe("redaction work stays bounded", () => {
     for (const shape of keywordShapes) linear(shape, (scale) => redactText(shape.repeat(Math.floor((50_000 * scale) / shape.length))));
     const urlShapes = ["https://a b", "//u:p@h ", "x:y?z ", "https://a\t"];
     for (const shape of urlShapes) linear(shape, (scale) => redactText(shape.repeat(Math.floor((50_000 * scale) / shape.length))));
+    // One URL token followed by many closers, which the token trim walks back over.
+    linear("closers", (scale) => redactText(`see https://h.example.test/x?a=1${")".repeat(5_000 * scale)}`));
+    linear("nested params", (scale) => redactUrl(`https://h.example.test/?${"next=%2Fcb%3Fa%3D1%3Bb%3D2&".repeat(5_000 * scale)}`));
+    linear("cookie parts", (scale) => redactHeaders({ "set-cookie": `a="b; ${"c=1, d=2; ".repeat(5_000 * scale)}`, cookie: "x=1; ".repeat(5_000 * scale) }));
     const registry = createCredentialRegistry();
     for (let index = 0; index < 2000; index += 1) registry.add(`credentialvalue${index}`);
     linear("registry", (scale) => registry.scrub("credentialvalu".repeat(20_000 * scale)));

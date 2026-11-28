@@ -158,8 +158,7 @@ export {
   redactJsonValue,
   redactText,
   redactUrl,
-  sanitizeRequestResult,
-  sanitizeRunReport,
-  truncateUtf8,
 } from "./redact.js";
-export type { CredentialRegistry, RedactionOptions, SanitizeOptions } from "./redact.js";
+export type { CredentialRegistry, RedactionOptions } from "./redact.js";
+export { sanitizeRequestResult, sanitizeRunReport, truncateUtf8 } from "./report-redaction.js";
+export type { SanitizeOptions } from "./report-redaction.js";

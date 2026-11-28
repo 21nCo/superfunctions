@@ -2,7 +2,7 @@
  * Console reporter — colored pass/fail output per request with summary at end.
  */
 
-import { sanitizeRequestResult } from "@apifn/core";
+import { redactText, sanitizeRequestResult } from "@apifn/core";
 import pc from "picocolors";
 import type { Collection, CollectionItem, RequestResult, RunOptions, RunReport, RunReporter } from "../../types.js";
 
@@ -48,9 +48,9 @@ export function createConsoleReporter(options: ConsoleReporterOptions = {}): Run
 
   return {
     onStart(collection: Collection, _options: RunOptions): void {
-      write(`\n${c.bold("apifn test")} — ${c.cyan(collection.info.name)}\n`);
+      write(`\n${c.bold("apifn test")} — ${c.cyan(redactText(String(collection.info.name)))}\n`);
       const envName = typeof _options.environment === "string" ? _options.environment : _options.environment.name;
-      write(`${c.dim(`Environment: ${envName}`)}\n\n`);
+      write(`${c.dim(`Environment: ${redactText(String(envName))}`)}\n\n`);
     },
 
     onRequestStart(_item: CollectionItem): void {
