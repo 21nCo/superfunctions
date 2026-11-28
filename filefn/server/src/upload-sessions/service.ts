@@ -1643,11 +1643,17 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         error instanceof errors.FileFnError && error.code === errors.ErrorCodes.UPLOAD_COMPLETION_IN_PROGRESS;
       const keyInFlight = () =>
         new errors.FileFnError(errors.ErrorCodes.UPLOAD_COMPLETION_IN_PROGRESS, 'Another init with this idempotency key is still running; retry the init later', 409, { retryable: true });
-      // Writes `data` only while the session still has the payload hash given
-      // (a write that matches no row throws or returns nothing: not applied).
-      const updateKeyIf = async (row: Pick<UploadSession, 'uploadSessionId' | 'idempotencyPayloadHash'>, data: Partial<UploadSession>) => {
+      // Writes `data` only while the session still has the payload hash given.
+      // Whether it landed is read from the row afterwards (`landed`), never
+      // from the write's result: an adapter that reselects the row with the
+      // original condition throws or returns nothing for a write that landed.
+      const updateKeyIf = async (
+        row: Pick<UploadSession, 'uploadSessionId' | 'idempotencyPayloadHash'>,
+        data: Partial<UploadSession>,
+        landed: (current: UploadSession | null) => boolean,
+      ) => {
         try {
-          return Boolean(await db.update<UploadSession | null | undefined>({
+          await db.update<UploadSession | null | undefined>({
             model: 'uploadSessions',
             where: [
               { field: 'uploadSessionId', operator: 'eq', value: row.uploadSessionId },
@@ -1655,15 +1661,24 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             ],
             data,
             namespace,
-          }));
+          });
         } catch {
-          return false;
+          // Decided by the row below.
         }
+        return landed(await db.findOne<UploadSession>({
+          model: 'uploadSessions',
+          where: [{ field: 'uploadSessionId', operator: 'eq', value: row.uploadSessionId }],
+          namespace,
+        }));
       };
       // Unkeys a session pending admission and expires it now: nobody was given
       // it, and the expiry sweep releases its upload (retrying a failed abort).
       const withdrawKey = (row: Pick<UploadSession, 'uploadSessionId' | 'idempotencyPayloadHash'>) =>
-        updateKeyIf(row, { idempotencyKey: null, idempotencyPayloadHash: null, expiresAt: new Date(Date.now() - 1).toISOString() });
+        updateKeyIf(
+          row,
+          { idempotencyKey: null, idempotencyPayloadHash: null, expiresAt: new Date(Date.now() - 1).toISOString() },
+          (current) => !current?.idempotencyKey,
+        );
       // `own`: this init's session, once it may have been inserted.
       const replayOfKey = async (key: string, own?: string) => {
         const holders = await db.findMany<UploadSession>({
@@ -1947,7 +1962,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         });
         const own = { uploadSessionId, idempotencyPayloadHash: `${PENDING_ADMISSION}${expectedHash}` };
         if (holders.every((row) => row.uploadSessionId === uploadSessionId)) {
-          const admittedNow = await updateKeyIf(own, { idempotencyPayloadHash: expectedHash });
+          const admittedNow = await updateKeyIf(
+            own,
+            { idempotencyPayloadHash: expectedHash },
+            (current) => current?.idempotencyKey === key && current.idempotencyPayloadHash === expectedHash,
+          );
           if (admittedNow) return;
         }
         await withdrawKey(own);
@@ -2878,12 +2897,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                         uploadId: session.storageUploadId
                     });
                     abortedMultipart++;
-                } catch {
+                } catch (error) {
                     // Kept, with its row, for the next sweep until storage
-                    // confirms the release. Past MULTIPART_ABORT_RETRY_MS (an
-                    // upload already gone keeps failing to abort) the
-                    // provider's lifecycle rule for incomplete uploads applies.
-                    if (Date.now() - Date.parse(session.expiresAt) < MULTIPART_ABORT_RETRY_MS) continue;
+                    // confirms the release (an upload it reports gone is).
+                    // Past MULTIPART_ABORT_RETRY_MS the provider's lifecycle
+                    // rule for incomplete uploads applies.
+                    const gone = isNotFoundError(error, { names: ['NotFound', 'NoSuchUpload'], statusCode: 404, stringCodes: ['STORAGE_NOT_FOUND'] });
+                    if (!gone && Date.now() - Date.parse(session.expiresAt) < MULTIPART_ABORT_RETRY_MS) continue;
                 }
             }
 

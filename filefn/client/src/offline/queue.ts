@@ -3071,16 +3071,18 @@ export class OfflineQueue {
     dir: OfflineQueueDirectoryHandle,
     name: string,
     record: JournalRecord,
-  ): Promise<number> {
-    let freed = 0;
+    tally: OfflineQueueReclaimResult = { removedEntries: 0, removedFiles: 0, freedBytes: 0 },
+  ): Promise<void> {
     for (const file of await listNames(dir, 'file')) {
       if (file === JOURNAL_FILE || file === cancelMarker(record.current.operationId)) continue;
-      freed += (await getFile(dir, file))?.size ?? 0;
+      const size = (await getFile(dir, file))?.size ?? 0;
       await this.removePath(dir, file);
+      tally.freedBytes += size;
+      tally.removedFiles += 1;
     }
     await this.noteRemoval(partitionDir, [record]);
     await this.removePath(partitionDir, name, true);
-    return freed;
+    tally.removedEntries += 1;
   }
 
   private async writeRecord(dir: OfflineQueueDirectoryHandle, record: JournalRecord): Promise<void> {
@@ -3415,6 +3417,7 @@ export class OfflineQueue {
     protect?: string,
   ): Promise<OfflineQueueReclaimResult> {
     const result: OfflineQueueReclaimResult = { removedEntries: 0, removedFiles: 0, freedBytes: 0 };
+    const unfinished: Array<{ dir: OfflineQueueDirectoryHandle; name: string; record: JournalRecord }> = [];
     const now = Date.now();
     for (const name of await listNames(partitionDir, 'directory')) {
       const dir = await getDir(partitionDir, name);
@@ -3423,8 +3426,14 @@ export class OfflineQueue {
       const dataBytes = async (file: string) => (await getFile(dir, file))?.size ?? 0;
       const read = await this.inspectJournal(dir);
       if (read.state === 'ok' && read.cancelled) {
-        result.freedBytes += await this.finishCancelled(partitionDir, dir, name, read.record);
-        result.removedEntries += 1;
+        // Out of storage, its bytes are freed and its removal is retried once
+        // the rest of the partition has been reclaimed (that may make room).
+        try {
+          await this.finishCancelled(partitionDir, dir, name, read.record, result);
+        } catch (error) {
+          if (!isQuotaError(error)) throw error;
+          unfinished.push({ dir, name, record: read.record });
+        }
         continue;
       }
       if (name === protect) {
@@ -3479,6 +3488,14 @@ export class OfflineQueue {
         }
       }
       if (changed) await this.writeRecord(dir, record);
+    }
+    for (const { dir, name, record } of unfinished) {
+      try {
+        await this.finishCancelled(partitionDir, dir, name, record, result);
+      } catch (error) {
+        // Still recorded as cancelled: the next reclamation finishes it.
+        if (!isQuotaError(error)) throw error;
+      }
     }
     return result;
   }

@@ -3792,6 +3792,45 @@ describe('idempotency key admission of overlapping inits', () => {
     expect(await base.findMany({ model: 'uploadSessions', namespace: 'filefn' })).toHaveLength(1);
   });
 
+  it('admits a keyed init on an adapter that reselects an updated row with the original condition', async () => {
+    const base = memoryAdapter();
+    // Like the Prisma adapter (updateMany, then findFirst with the same where).
+    const database = {
+      ...base,
+      async update(params) {
+        await base.updateMany(params);
+        const row = await base.findOne({ model: params.model, where: params.where, namespace: params.namespace });
+        if (!row) throw new Error('test-record-not-found');
+        return row;
+      },
+    } as Adapter;
+    const app = createApp({ mode: 'multipart', database });
+    const first = await app.init('alice', CLIENT_ID, bytes, KEY);
+    expect(first.status).toBe(200);
+    const replay = await app.init('alice', CLIENT_ID, bytes, KEY);
+    expect(replay.json.data.uploadSessionId).toBe(first.json.data.uploadSessionId);
+    expect(await keyedSessions(base)).toHaveLength(1);
+  });
+
+  it('drops an expired session whose multipart upload storage reports gone', async () => {
+    const storageFixture = createStorage('multipart');
+    storageFixture.storage.abortMultipartUpload = async () => {
+      throw Object.assign(new Error('test-no-such-upload'), { name: 'NoSuchUpload', statusCode: 404 });
+    };
+    const database = memoryAdapter();
+    const app = createApp({ mode: 'multipart', database, storageFixture });
+    const started = await app.init('alice', CLIENT_ID, bytes);
+    const uploadSessionId = started.json.data.uploadSessionId as string;
+    await database.update({
+      model: 'uploadSessions',
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
+      data: { expiresAt: new Date(Date.now() - 1_000).toISOString() },
+      namespace: 'filefn',
+    });
+    await app.fileFn.services.uploads.cleanupExpiredSessions();
+    expect(await rawSession(database, uploadSessionId)).toBeNull();
+  });
+
   it('never hands out a session pending admission, and recovers a key whose inits were interrupted before admitting', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {

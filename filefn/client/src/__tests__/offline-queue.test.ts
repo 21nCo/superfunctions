@@ -1674,6 +1674,36 @@ describe('legacy migration admission', () => {
     b.dispose();
   });
 
+  it('reclaims the rest of the partition before finishing a cancellation the full disk held back', async () => {
+    const id = 'offline_1731000000000_legacy023';
+    await writeLegacy(id, 'test-legacy-key-0023');
+    const a = tab('a');
+    expect(await a.migrateLegacyUpload(id, { ownershipVerified: true })).toMatchObject({ status: 'staged' });
+    await a.stage({ policy: 'p', file: new Blob(['other']), entryId: 'other', fileId: 'file_00000000entry03', hold: true });
+    const otherDir = [...(await partitionDir()).entries.values()].find(
+      (entry) => entry instanceof MemoryDirectory && entry.entries.get('journal.json') === journalOf('other'),
+    ) as MemoryDirectory;
+    await writeCommitted(otherDir, 'orphan.tmp', 'x'.repeat(64));
+    // Full until the orphan goes.
+    storage.storage.fault = (path, step) => {
+      if (step === 'write' && path.endsWith('partition.json') && storage.root.files().some((file) => file.endsWith('orphan.tmp'))) {
+        throw quotaExceeded();
+      }
+    };
+    try {
+      expect(await a.cancel(FILE_ID)).toBe(true);
+      expect(await a.reclaim()).toMatchObject({ removedEntries: 1 });
+    } finally {
+      storage.storage.fault = undefined;
+    }
+    expect(() => journalOf(FILE_ID)).toThrow();
+    expect(storage.root.files().some((file) => file.endsWith('orphan.tmp'))).toBe(false);
+    expect((await a.list()).map((entry) => entry.entryId)).toEqual(['other']);
+    await writeLegacy(id, 'test-legacy-key-0023');
+    expect(await a.migrateLegacyUpload(id, { ownershipVerified: true })).toEqual({ status: 'refused', reason: 'already-migrated' });
+    a.dispose();
+  });
+
   it('keeps a published generation’s result when its cancel runs out of storage', async () => {
     const a = tab('a');
     await stage(a);
