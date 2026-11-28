@@ -30,6 +30,7 @@ declare const authfnTest: {
   };
   label(state: AuthFnRestorableSessionState): string;
   makeSession(authority?: string): AuthFnRestorableSession;
+  makeSharedSessions(authority?: string): AuthFnRestorableSession[];
   session(): AuthFnRestorableSession;
   sessionStates: string[];
   sessionStore(): AuthFnSessionHintStore;
@@ -198,6 +199,36 @@ describe('createRestorableSession in Chromium', () => {
     await second.close();
     expect(await first.evaluate(async () => authfnTest.label(await authfnTest.session().refresh())))
       .toBe(`authenticated:${grace}`);
+  });
+
+  it('tells sessions sharing one store instance in a page about each other\'s writes', async () => {
+    const tab = await openPage();
+    const labels = await tab.evaluate(async () => {
+      const [a, b] = authfnTest.makeSharedSessions();
+      const until = async (done: () => boolean) => {
+        for (let wait = 0; wait < 100 && !done(); wait += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      };
+      await a!.start();
+      await b!.start();
+      const result = await authfnTest.client.signUpWithPassword({
+        email: 'ada@example.com',
+        password: 'test-restorable-browser-password'
+      });
+      if (!result.ok || !result.data.session) {
+        throw new Error('sign-up failed');
+      }
+      await a!.signedIn(result.data.session);
+      await until(() => b!.getState().status === 'authenticated');
+      const signedIn = authfnTest.label(b!.getState());
+      await authfnTest.client.signOut();
+      await a!.signedOut();
+      await until(() => b!.getState().status === 'signed-out');
+      return [signedIn, authfnTest.label(b!.getState())];
+    });
+    expect(labels[0]).toMatch(/^authenticated:/);
+    expect(labels[1]).toBe('signed-out:storage');
   });
 
   it('keeps tabs on different authorities from overwriting or signing out one another', async () => {

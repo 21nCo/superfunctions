@@ -54,6 +54,16 @@ function makeSession(authority = `${location.origin}/auth`): AuthFnRestorableSes
   return restorable;
 }
 
+/** Two sessions of one page over one store instance, as two parts of an app may share it. */
+function makeSharedSessions(authority = `${location.origin}/auth`): AuthFnRestorableSession[] {
+  const shared = createIndexedDbSessionHintStore();
+  return [0, 1].map(() => createRestorableSession({
+    authority,
+    store: shared,
+    fetchSession: ({ signal }) => client.getSession({ signal })
+  }));
+}
+
 (globalThis as unknown as { authfnTest: unknown }).authfnTest = {
   client,
   events,
@@ -61,6 +71,7 @@ function makeSession(authority = `${location.origin}/auth`): AuthFnRestorableSes
   store,
   label,
   makeSession,
+  makeSharedSessions,
   session: () => restorable,
   sessionStates,
   sessionStore: () => createIndexedDbSessionHintStore()
