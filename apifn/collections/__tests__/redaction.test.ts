@@ -2813,7 +2813,9 @@ describe("round 17 boundary families", () => {
 
     // Scripts the base runs keep their outcome and their send; only a write the observer could not see taints the report.
     const kept: Array<{ name: string; pre: string; header: [string, string]; tainted: boolean }> = [
-      { name: "assigned", pre: `req.headers = { "x-trace": "t1" };`, header: ["x-trace", "t1"], tainted: false },
+      // Any writable object a script assigns may still be written through a reference it holds (round 18): only a frozen one keeps provenance.
+      { name: "assigned", pre: `req.headers = { "x-trace": "t1" };`, header: ["x-trace", "t1"], tainted: true },
+      { name: "frozen", pre: `req.headers = Object.freeze({ "x-trace": "t1" });`, header: ["x-trace", "t1"], tainted: false },
       { name: "changed-alias", pre: `const h = {}; req.headers = h; h["x-trace"] = "t2";`, header: ["x-trace", "t2"], tainted: true },
       {
         name: "script-proxy",
@@ -2882,5 +2884,178 @@ describe("round 17 boundary families", () => {
     expect(output).not.toContain(value);
     expect(output).not.toContain("hhhh");
     expect(output.length).toBeLessThan(2 * JSON.stringify(large.headers).length);
+  });
+});
+
+describe("round 18 boundary families", () => {
+  const reply = (status: number, body: string, headers: unknown = {}): HttpClientResponse => ({ status, headers: headers as Record<string, string>, body, size: body.length, duration: 1 });
+  const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+  const expectAbsent = (outputs: Record<string, string>, values: string[]) => {
+    for (const [name, text] of Object.entries(outputs)) for (const value of values) expect(text, `${name} ${value}`).not.toContain(value);
+  };
+  const registered = (collect: (registry: ReturnType<typeof createCredentialRegistry>) => void, value: string) => {
+    const registry = createCredentialRegistry();
+    try {
+      collect(registry);
+    } catch {
+      // An incomplete source still registers what it read before the collection throws.
+    }
+    return registry.scrub(`echo ${value} end`) !== `echo ${value} end`;
+  };
+  const failedResult = (url: string, response: Record<string, unknown>, actual: string, expected?: string) => ({
+    name: "n",
+    status: "failed",
+    url,
+    response,
+    assertions: [{ name: "echo", passed: false, actual, ...(expected === undefined ? {} : { expected }) }],
+  });
+  /** The best time per run over three samples, each at least 25 ms, so a timer floor never decides a ratio. */
+  const perRun = (work: () => unknown) => {
+    let best = Number.POSITIVE_INFINITY;
+    for (let sample = 0; sample < 3; sample += 1) {
+      let runs = 0;
+      const started = performance.now();
+      do {
+        work();
+        runs += 1;
+      } while (performance.now() - started < 25);
+      best = Math.min(best, (performance.now() - started) / runs);
+    }
+    return best;
+  };
+
+  it("captures what a capped nested chain or a keyed-segment tail masks, or withholds what it cannot read", async () => {
+    const value = fake("capped-leaf");
+    const chain = (depth: number) => {
+      let url = `https://in.example.test/cb?access_token=${value}`;
+      for (let level = 1; level <= depth; level += 1) url = `https://h${level}.example.test/x?next=${encodeURIComponent(url)}`;
+      return url;
+    };
+    for (const depth of [1, 2, 3, 4, 5]) {
+      const result = sanitizeRequestResult(failedResult(chain(depth), { status: 200, headers: {}, body: `echo ${value}` }, value) as never) as { url: string };
+      expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [value]);
+      // Within the cap the URL is still reported (sanitized); past it the source is incomplete and withheld.
+      if (depth <= 3) expect(result.url, String(depth)).toContain(`https://h${depth}.example.test/x?next=`);
+      else expect(result.url, String(depth)).toBe(WITHHELD);
+    }
+
+    const tails = [
+      `https://h.example.test/token=a&client_secret=${value}`,
+      `https://h.example.test/token=https://u:${value}@o.example.test/cb`,
+      `https://h.example.test/token=a/next=%2Fcb%3Faccess_token%3D${value}`,
+      `https://h.example.test/token=a/b=1/next=%2Fcb%3Faccess_token%3D${value}`,
+    ];
+    for (const url of tails) {
+      const result = sanitizeRequestResult(failedResult(url, { status: 200, headers: {}, body: `echo ${value}` }, value) as never) as { url: string };
+      expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [value]);
+      // The cut keeps the URL readable: a tail that is a URL never registers its scheme.
+      expect(result.url, url).toBe("https://h.example.test/token=[REDACTED]");
+    }
+
+    const httpClient: HttpClient = { send: async (req) => reply(200, `echo ${new URL(req.url).pathname.split("client_secret=")[1]}`) };
+    const { report, outputs } = await runAndReportAll([request("tail", { method: "GET", url: `{{baseUrl}}/token=a&client_secret=${value}` }, failing)], { environment: "test", allowScripts: true, httpClient });
+    expect(report.results[0]).toMatchObject({ status: "failed", statusCode: 200 });
+    expectAbsent(outputs, [value]);
+  });
+
+  it("counts a value as masked only when a marker is all of it, and masks text after a marker", async () => {
+    const value = fake("after-marker");
+    const shapes = [
+      `see https://h.example.test/x/a=1,token=[REDACTED]${value}#f`,
+      `see https://h.example.test/x/a=1&token=[REDACTED]${value}`,
+      `token=[REDACTED]${value}`,
+      `password=[REDACTED]${value}&page=2`,
+    ];
+    for (const text of shapes) {
+      const once = redactBody(text, { contentType: "text/plain" })!;
+      expect(once, text).not.toContain(value);
+      expect(redactBody(once, { contentType: "text/plain" }), text).toBe(once);
+      expect(registered((registry) => registry.collectRequest({ body: text, headers: { "content-type": "text/plain" } }), value), text).toBe(true);
+    }
+    for (const text of ["see https://h.example.test/x?token=[REDACTED]#top", "see https://h.example.test/x?code=[REDACTED]&page=2", "see https://h.example.test/token=[REDACTED]"]) {
+      expect(redactBody(text, { contentType: "text/plain" }), text).toBe(text);
+    }
+
+    const httpClient: HttpClient = { send: async () => reply(500, shapes.join("\n"), { "content-type": "text/plain" }) };
+    const { report, outputs } = await runAndReportAll([request("marker", { method: "GET", url: "{{baseUrl}}/m" }, failing)], { environment: "test", allowScripts: true, httpClient });
+    expect(report.results[0]).toMatchObject({ statusCode: 500 });
+    expectAbsent(outputs, [value]);
+  });
+
+  it("classifies a reference from its own syntax, never its resolved host, and keeps a masked base's scheme", async () => {
+    const value = fake("standin-ref");
+    const base = "https://h.example.test/x";
+    for (const name of ["location", "content-location", "referer"]) {
+      const out = redactHeaders({ [name]: `https://redaction.invalid/cb?code=${value}` }, { base });
+      expect(out[name], name).toBe("https://redaction.invalid/cb?code=[REDACTED]");
+      expect(redactHeaders({ [name]: `//redaction.invalid/cb?code=${value}` }, { base })[name], name).toBe("https://redaction.invalid/cb?code=[REDACTED]");
+      expect(redactHeaders({ [name]: `https://target.example.test/cb?code=${value}` }, { base })[name], name).toBe("https://target.example.test/cb?code=[REDACTED]");
+      // A relative reference stays relative; a second pass changes nothing.
+      for (const ref of [`https:/cb?code=${value}`, `/cb?code=${value}`, `?code=${value}`]) {
+        const once = redactHeaders({ [name]: ref }, { base })[name]!;
+        expect(once, ref).toBe(ref.replace(value, "[REDACTED]"));
+        expect(redactHeaders({ [name]: once }, { base })[name], ref).toBe(once);
+      }
+    }
+    // A masked or unparseable http base keeps its scheme: http:/token=V is a path under it, not a host.
+    for (const masked of ["http://[REDACTED]/x", "http://[REDACTED]:8080/x"]) {
+      const once = redactHeaders({ location: `http:/token=${value}` }, { base: masked });
+      expect(once.location, masked).toBe("http:/token=[REDACTED]");
+      expect(redactHeaders(once, { base: masked }), masked).toEqual(once);
+    }
+
+    const httpClient: HttpClient = { send: async () => reply(302, `moved ${value}`, { location: `https://redaction.invalid/cb?access_token=${value}` }) };
+    const { report, outputs } = await runAndReportAll([request("standin", { method: "GET", url: "{{baseUrl}}/r" }, failing)], { environment: "test", allowScripts: true, httpClient });
+    expect(JSON.stringify(report.results[0])).toContain("https://redaction.invalid/cb?access_token=[REDACTED]");
+    expectAbsent(outputs, [value]);
+  });
+
+  it("keeps identifiers with digits under a generic code name, and still registers generated-looking values", () => {
+    for (const code of ["ERR_2FA_REQUIRED", "AUTH_3DS_FAILED", "ERR_5XX_UPSTREAM", "Http404Error", "OAuth2Error", "Sha256Mismatch", "InProgress"]) {
+      const url = `https://h.example.test/errors?code=${code}`;
+      expect(registered((registry) => registry.collectRequest({ url }), code), code).toBe(false);
+      expect(registered((registry) => registry.collectResponse({ headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) }), code), code).toBe(false);
+      const result = sanitizeRequestResult(failedResult(url, { status: 400, headers: {}, body: `err ${code}` }, code, code) as never) as { response: { body: string }; assertions: Array<{ actual: string; expected: string }> };
+      expect([result.response.body, result.assertions[0]!.actual, result.assertions[0]!.expected], code).toEqual([`err ${code}`, code, code]);
+      // In a code exchange a code is the credential whatever it looks like.
+      expect(registered((registry) => registry.collectRequest({ body: `grant_type=authorization_code&code=${code}`, headers: { "content-type": "application/x-www-form-urlencoded" } }), code), code).toBe(true);
+    }
+    // Unseparated letter and digit runs, UUIDs (digits on both sides of their letters) and irregular case stay opaque.
+    const hex = `${"5".repeat(3)}e${"8".repeat(4)}-e29b-41d4-a716-${"4".repeat(12)}`;
+    for (const code of ["HTTP40400", hex, hex.toUpperCase(), `${fake("opaque")}7Q`, "qWeRtYuIoP"]) {
+      expect(registered((registry) => registry.collectRequest({ url: `https://h.example.test/errors?code=${code}` }), code), code).toBe(true);
+    }
+  });
+
+  it("keeps cookie and multipart passes linear: one classification per cookie name, one boundary check per line", () => {
+    const cookie = (n: number) => `${"a".repeat(n)}=v; ${Array.from({ length: n }, (_, index) => `x${index}=y`).join("; ")}`;
+    const collect = (n: number) => () => createCredentialRegistry().collectResponse({ url: "https://h.example.test/", headers: { "set-cookie": cookie(n) }, body: "" });
+    // 8x the input: about 8x linear work, 64x for O(N^2).
+    expect(perRun(collect(2_000)) / perRun(collect(250))).toBeLessThan(24);
+
+    const multipart = (m: number) => `--${"-".repeat(m)}\nname="password"\n\n${"-".repeat(4 * m)}\nend`;
+    expect(perRun(() => redactText(multipart(12_000))) / perRun(() => redactText(multipart(3_000)))).toBeLessThan(10);
+    const value = fake("part-value");
+    // A part still runs to its own boundary line (RFC 2046: at most 70 characters), and a longer one to the end.
+    expect(redactText(`--b1\nname="password"\n\n${value}\n--b1\nnext part`)).toMatch(/^--b1\n.*next part$/s);
+    expect(redactText(`--b1\nname="password"\n\n${value}\n--b1\nnext part`)).not.toContain(value);
+    const long = `--${"b".repeat(80)}`;
+    expect(redactText(`${long}\nname="password"\n\n${value}\n${long}\nnext part`)).not.toContain("next part");
+  });
+
+  it("taints the report when a script writes through a headers object it assigned, and keeps the send", async () => {
+    const value = fake("raw-alias");
+    const v = JSON.stringify(value);
+    const sent: Array<{ headers: Record<string, string>; body?: string }> = [];
+    const httpClient: HttpClient = { send: async (req) => (sent.push({ headers: { ...req.headers }, body: req.body }), reply(200, `echo ${req.body}`)) };
+    const pre = `const h = {}; req.headers = h; h.authorization = ${v}; delete h.authorization; req.body = "note " + ${v};`;
+    const items = [request("alias", { method: "POST", url: "{{baseUrl}}/s" }, { runtime: { scripts: [{ type: "pre-request", code: pre }, { type: "tests", code: `test("echo", function() { expect(res.body).to.equal("x"); });` }] } })];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
+    expect(report.results[0]).toMatchObject({ status: "failed", statusCode: 200 });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.body).toBe(`note ${value}`);
+    expect(sent[0]!.headers.authorization).toBeUndefined();
+    expect(report.results[0]?.warnings).toContain(PROVENANCE_WARNINGS.collection);
+    expectAbsent(outputs, [value]);
   });
 });

@@ -215,24 +215,30 @@ export function isTextKeyword(token: string, names: ReadonlySet<string>, equals 
 }
 
 /**
- * Separated words of one case, each letters with at most one digit run (ERR42, OAUTH2, SHA256, E2E, v2), or digits
- * (HTTP_404, ERR_RATE-LIMIT, ERR42_BAD_REQUEST, 2024-01-01, v_1): an identifier or code, not a credential. One
- * unseparated letter and digit run (ERR40401) is not an identifier.
+ * Separated words of one case, each letters with at most one digit run (ERR42, OAUTH2, SHA256, E2E, v2), a short
+ * digit run before letters (2FA, 3DS, 5XX), or digits (HTTP_404, ERR_RATE-LIMIT, ERR_2FA_REQUIRED, 2024-01-01, v_1):
+ * an identifier or code, not a credential. One unseparated letter and digit run (ERR40401) is not an identifier, and
+ * neither is a UUID (550E8400 has digits on both sides of its letters).
  */
-const IDENTIFIER = /^(?:[A-Z]+(?:\d+[A-Z]*)?|[a-z]+(?:\d+[a-z]*)?|\d+)(?:[_.-](?:[A-Z]+(?:\d+[A-Z]*)?|[a-z]+(?:\d+[a-z]*)?|\d+))+$/;
+const IDENTIFIER = /^(?:[A-Z]+(?:\d+[A-Z]*)?|\d{1,3}[A-Z]+|[a-z]+(?:\d+[a-z]*)?|\d{1,3}[a-z]+|\d+)(?:[_.-](?:[A-Z]+(?:\d+[A-Z]*)?|\d{1,3}[A-Z]+|[a-z]+(?:\d+[a-z]*)?|\d{1,3}[a-z]+|\d+))+$/;
 
-/** camelCase or PascalCase words (InProgress, createdAtDesc): capitalized parts of two or more letters, three on average. */
+/**
+ * camelCase or PascalCase words (InProgress, createdAtDesc, Http404Error, OAuth2Error, Sha256Mismatch): a first word,
+ * then capitalized words (one or two capitals, then lowercase), at most two digit runs of up to four digits between
+ * words, three letters a word on average. Each run is maximal (lookaheads), so the test is linear.
+ */
 function isCamelWords(value: string): boolean {
-  if (!/^[A-Za-z][a-z]+(?:[A-Z][a-z]+)*$/.test(value)) return false;
-  return value.length / value.split(/(?=[A-Z])/).length >= 3;
+  if (!/^(?:[A-Z]{1,2}[a-z]+|[a-z]{2,})(?![a-z])(?:(?:\d{1,4}(?!\d))?[A-Z]{1,2}[a-z]+(?![a-z]))*$/.test(value)) return false;
+  const words = value.match(/[A-Z]*[a-z]+/g)!;
+  return (value.match(/\d+/g)?.length ?? 0) <= 2 && words.join("").length / words.length >= 3;
 }
 
 /**
- * A value that looks generated, beyond identifier syntax: a digit or base64 punctuation, or mixed case that is not
- * camelCase/PascalCase words (not created_at, VALIDATION_ERROR, HTTP_404, InProgress or createdAtDesc).
+ * A value that looks generated, beyond identifier syntax: a digit or base64 punctuation, or mixed case, and not
+ * camelCase/PascalCase words (not created_at, VALIDATION_ERROR, HTTP_404, InProgress, createdAtDesc or Http404Error).
  */
 export const isOpaqueValue = (value: string): boolean =>
-  isTokenShaped(value) && !IDENTIFIER.test(value) && (/[0-9+/]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value) && !isCamelWords(value)));
+  isTokenShaped(value) && !IDENTIFIER.test(value) && !isCamelWords(value) && (/[0-9+/]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)));
 
 /** A cookie whose value is a credential by its name (a session, auth, CSRF or remember-me cookie); other cookie values are collected only when opaque. */
 export const isCredentialCookie = (name: string, names: ReadonlySet<string>): boolean =>

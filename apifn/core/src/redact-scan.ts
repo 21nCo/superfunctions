@@ -202,10 +202,14 @@ export function balancedEnd(text: string, start: number, end: number, mask: Uint
   }
 }
 
+/** "--" and a boundary of at most 70 characters (RFC 2046). */
+const MAX_BOUNDARY_LINE = 72;
+
 /**
  * A name that ends its line names the lines that follow (a multipart part header): they are redacted up to the
  * part's own boundary line, found as the nearest earlier line starting with "--", or to the end of the text.
  */
+
 export function partEnd(text: string, lineStart: number, lineEnd: number): number {
   let boundary: string | undefined;
   for (let end = lineStart - 1, scanned = 0; end > 0 && scanned < SCAN_BACK_LIMIT && boundary === undefined; ) {
@@ -216,7 +220,8 @@ export function partEnd(text: string, lineStart: number, lineEnd: number): numbe
     scanned += end - start + 1;
     end = start;
   }
-  if (boundary === undefined) return text.length;
+  // RFC 2046 caps a boundary at 70 characters: past that the part runs to the end (no costly verification per match).
+  if (boundary === undefined || boundary.length > MAX_BOUNDARY_LINE) return text.length;
   const blank = text.slice(lineEnd).search(/\r?\n\r?\n/);
   if (blank < 0) return text.length;
   for (let from = lineEnd + blank; from < text.length; ) {
@@ -228,7 +233,10 @@ export function partEnd(text: string, lineStart: number, lineEnd: number): numbe
     if (isLineBreak(text.charCodeAt(start - 1)) && (after === text.length || isLineBreak(text.charCodeAt(after)))) {
       return text.charCodeAt(start - 2) === 13 ? start - 2 : start - 1;
     }
-    from = start + 1;
+    // A boundary line starts a line: the search resumes on the next line, so no candidate is verified twice.
+    const next = lineEndOf(text, start);
+    if (next >= text.length) return text.length;
+    from = next + 1;
   }
   return text.length;
 }

@@ -31,26 +31,12 @@ const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
 import { redactCookie } from "./redact-cookie.js";
 import { buildAutomaton, isWordCode, type Automaton } from "./redact-automaton.js";
 import {
-  Budget,
-  balancedEnd,
-  closerAfter,
-  escapeLength,
-  escapedChar,
-  escapedQuoteBefore,
-  isKeyCode,
   isLineBreak,
-  lineEndOf,
-  lineStartOf,
-  openerBefore,
-  partEnd,
-  quoteMask,
-  separatorEnd,
-  tokenEnd,
   trimUrlToken,
 } from "./redact-scan.js";
 import { readHeaderMap } from "./header-map.js";
+import { applyEdits, applySpans, keywordSpans, mergeSpans, type UrlRange } from "./redact-text.js";
 import {
-  BARE_WORDS,
   REDACTED,
   NAME_KEYS,
   OAUTH_EXCHANGE_KEYS,
@@ -59,16 +45,13 @@ import {
   VALUE_KEYS,
   collectable,
   collectableParam,
-  decodeEscapes,
   formDecode,
   isCount,
   isOpaqueValue,
   isCredentialCookie,
   isParamName,
   isStrongName,
-  isTextKeyword,
   isTokenShaped,
-  normalize,
   percentDecode,
 } from "./redact-keys.js";
 
@@ -268,12 +251,19 @@ class Registry implements CredentialRegistry {
 
   private collectHeaders(headers: Array<[string, string]>, url: string | undefined): void {
     const base = baseOf(url ?? DUMMY_BASE);
+    // Each cookie name is classified once per map (a Set-Cookie field reports every attribute under its owner's name).
+    const cookieNames = new Map<string, boolean>();
+    const credentialCookie = (name: string): boolean => {
+      let credential = cookieNames.get(name);
+      if (credential === undefined) cookieNames.set(name, (credential = isCredentialCookie(name, this.names)));
+      return credential;
+    };
     for (const [name, value] of headers) {
       const lower = name.toLowerCase();
       if (lower === "cookie" || lower === "set-cookie") {
         // Every cookie value is redacted in place; it is registered when its cookie is a credential by name or it is opaque (not theme=dark).
         redactCookie(value, lower === "set-cookie", (cookieName, cookieValue) => {
-          if (isCredentialCookie(cookieName, this.names) || isOpaqueValue(cookieValue)) this.add(cookieValue);
+          if (credentialCookie(cookieName) || isOpaqueValue(cookieValue)) this.add(cookieValue);
         });
       } else if (isParamName(name, this.names)) {
         // The auth-scheme rule (any scheme and the one credential after it) applies only to a credential header
@@ -537,14 +527,17 @@ function redactPiece(written: string, ctx: Context, depth: number): string {
   const kind = nestedKind(decoded);
   if (kind) {
     if (depth >= MAX_NESTING) {
+      // Past the cap the value is masked whole; what it nests is not read, so derived diagnostics are withheld.
       ctx.capture?.found(undefined, [decoded, written]);
+      ctx.capture?.unparsed();
       return REDACTED;
     }
     let nested = kind === "params" ? redactParams(decoded, ctx, depth + 1) : redactRef(decoded, ctx, depth + 1);
     if (kind === "both") {
       // The union: the list reading of what the URL reading left, and (for the registry) of the value as written.
+      // The URL reading read the whole value (and marks what it cannot read): the list readings only add values.
       if (ctx.capture) redactParams(decoded, recordOnly(ctx), depth + 1, true);
-      nested = redactParams(nested, ctx, depth + 1, true);
+      nested = redactParams(nested, recordOnly(ctx), depth + 1, true);
     }
     if (nested !== decoded) out = decoded === written ? nested : encodePiece(nested);
   }
@@ -634,7 +627,7 @@ function failClosedUrl(ref: string): string {
  * app;jsessionid=V;version=2 is matrix, not a keyed segment. Then known values in each segment and in the decoded
  * whole path (test/auth pass in /test/auth%20pass).
  */
-function redactSegments(pathname: string, ctx: Context): string {
+function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   const segments = pathname.split("/");
   const keyed = segments.findIndex((segment) => {
     const head = segment.split(";")[0];
@@ -646,12 +639,20 @@ function redactSegments(pathname: string, ctx: Context): string {
     const eq = segments[keyed].indexOf("=");
     const rest = [segments[keyed].slice(eq + 1), ...segments.slice(keyed + 1)];
     const own = rest[0].split(";")[0];
-    ctx.capture?.found(percentDecode(segments[keyed].slice(0, eq)), [percentDecode(own), own, percentDecode(rest[0]), rest[0], percentDecode(rest.join("/")), rest.join("/")]);
-    // What the cut removes is captured on its own too: the keyed segment's matrix parameters (/token=A;sid=V2) and
-    // every later keyed segment (/password=A/access_token=V2).
+    const tail = rest.join("/");
+    // A tail that is a URL (/token= followed by a URL with userinfo) is one value: its first segment is only its scheme.
+    const pieces = isRootedUrl(percentDecode(tail)) ? [] : [percentDecode(own), own, percentDecode(rest[0]), rest[0]];
+    ctx.capture?.found(percentDecode(segments[keyed].slice(0, eq)), [...pieces, percentDecode(tail), tail]);
+    // What the cut removes is captured on its own too, with the readings an uncut value gets: the keyed segment's
+    // matrix parameters (/token=A;sid=V2), every later keyed segment (/password=A/access_token=V2), and the tail as a
+    // nested list or URL (/token=a&client_secret=V, /token= then a URL with userinfo, /token=a/next=%2Fcb%3Fcode%3DV).
     if (ctx.capture) {
       redactMatrix(segments[keyed].slice(eq + 1 + own.length), ctx);
-      for (const segment of segments.slice(keyed + 1)) redactSegments(segment, ctx);
+      redactPiece(tail, ctx, depth);
+      for (const segment of segments.slice(keyed + 1)) {
+        redactSegments(segment, ctx, depth);
+        redactParams(segment, ctx, depth);
+      }
     }
     segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${REDACTED}`;
     segments.length = keyed + 1;
@@ -692,10 +693,11 @@ function redactComponent(raw: string, ctx: Context, depth: number): string {
   if (kind !== "url" && kind !== "both") return redactParams(raw, ctx, depth);
   if (depth >= MAX_NESTING) {
     ctx.capture?.found(undefined, [raw]);
+    ctx.capture?.unparsed();
     return REDACTED;
   }
   if (ctx.capture) redactParams(raw, recordOnly(ctx), depth, true);
-  return redactParams(redactRef(raw, ctx, depth + 1), ctx, depth, true);
+  return redactParams(redactRef(raw, ctx, depth + 1), recordOnly(ctx), depth, true);
 }
 
 /** Whether a host holds a known value; this module's registry compares without case, as hosts are. */
@@ -751,11 +753,11 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
     if (scrubPiece(path, ctx, percentDecode) !== path) return url.protocol + REDACTED;
     if (path !== url.pathname) [opaque, changed] = [path, true];
   } else {
-    const path = redactSegments(url.pathname, ctx);
+    const path = redactSegments(url.pathname, ctx, depth);
     // The parser drops dot segments (/token=V/../safe is /safe): the path as written is read too, so a position
     // only the raw spelling holds is found (and its values recorded); the serialized URL then no longer has it.
     const raw = rawPath(ref, SPECIAL_SCHEMES.has(url.protocol));
-    if (DOT_SEGMENT.test(raw) && redactSegments(raw, ctx) !== raw) changed = true;
+    if (DOT_SEGMENT.test(raw) && redactSegments(raw, ctx, depth) !== raw) changed = true;
     if (path !== url.pathname) {
       url.pathname = path;
       changed = true;
@@ -784,8 +786,26 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
  * path under an https base, a host on its own), and the work per field stays independent of the base's length.
  */
 function baseOf(base: string | undefined): string | undefined {
-  const url = base === undefined ? undefined : safe(() => new URL(base), undefined);
-  return base === undefined ? undefined : url?.host ? `${url.protocol}//${STAND_IN_HOST}/` : DUMMY_BASE;
+  if (base === undefined) return undefined;
+  const url = safe(() => new URL(base), undefined);
+  if (url?.host) return `${url.protocol}//${STAND_IN_HOST}/`;
+  // A hostless, masked or unparseable base keeps its special scheme (http://[REDACTED]/x reads http:/token=V as http).
+  const scheme = url?.protocol ?? schemeOf(base);
+  return scheme !== undefined && SPECIAL_SCHEMES.has(scheme) ? `${scheme}//${STAND_IN_HOST}/` : DUMMY_BASE;
+}
+
+/**
+ * Whether a reference is relative to a base of scheme baseScheme, from its own syntax as the WHATWG parser reads it
+ * (after urlText): no scheme and no authority (two slashes, or for a special base any mix of / and \\), or the base's
+ * own special scheme without one (https:/token=V under https). Never decided by the host it resolves to.
+ */
+function isRelativeRef(ref: string, baseScheme: string | undefined): boolean {
+  const text = urlText(ref);
+  const scheme = schemeOf(text);
+  const special = baseScheme !== undefined && SPECIAL_SCHEMES.has(baseScheme);
+  const authority = special ? /^[\\/]{2}/ : /^\/\//;
+  if (scheme === undefined) return !authority.test(text);
+  return special && scheme === baseScheme && !authority.test(text.slice(scheme.length));
 }
 
 /**
@@ -812,9 +832,8 @@ function redactRef(ref: string, ctx: Context, depth: number, base?: string): str
     return own === ref && relative !== ref ? relative : own;
   }
   const stand = base ?? (special ? `${scheme}//${STAND_IN_HOST}/` : DUMMY_BASE);
-  const resolved = safe(() => new URL(ref, stand), undefined);
   const redacted = urlIn(ref, ctx, stand, depth);
-  if (resolved?.host !== STAND_IN_HOST || redacted === ref || !redacted.startsWith(stand)) return redacted;
+  if (!isRelativeRef(ref, schemeOf(stand)) || redacted === ref || !redacted.startsWith(stand)) return redacted;
   const text = urlText(ref);
   const rest = scheme === undefined ? text : text.slice(scheme.length);
   return (scheme ?? "") + (/^[\\/]/.test(rest) ? "/" : "") + redacted.slice(stand.length);
@@ -987,6 +1006,8 @@ export function redactText(text: string, options: RedactionOptions = {}): string
 /** @internal Shared with report-redaction.ts. */
 export function redactTextIn(text: string, ctx: Context): string {
   if (text.length === 0) return text;
+  // Every value the base rule masks is captured as the input has it, whichever pass masks it (token=[REDACTED]V too).
+  if (ctx.capture) baseKeywordRule(text, ctx);
   const own = ctx.registry instanceof Registry ? ctx.registry : undefined;
   const plain = (value: string, before = value.length, urls: UrlRange[] = []): Array<[number, number]> =>
     mergeSpans([...(own?.spans(value) ?? []), ...keywordSpans(value, ctx.names, urls).filter(([start]) => start < before)]);
@@ -1027,192 +1048,32 @@ export function redactTextIn(text: string, ctx: Context): string {
 }
 
 /** The base runner's text body rule: (key=)([^&\s]+) for each of its body keys, anywhere, case-insensitive. */
+/** What ends a value the base rule reads, or a URL or prose delimiter after a kept marker. */
+const VALUE_BOUNDARY = /[&\s#?/\\;,)"'<>\]}]/;
 const BASE_KEYWORD = /(apikey|api_key|authorization|bearer|handoffcode|code|otp|password|refreshtoken|sessiontoken|token)=([^&\s]+)/gi;
 
 /**
  * The URL-token and keyword passes only add to what the base rule removed: every value it masked (inside a URL token
- * too: a path, matrix, opaque path or host) is masked, and captured, unless a marker already starts it, so applying
- * the rule to its own output changes nothing.
+ * too: a path, matrix, opaque path or host) is masked, and captured, unless it is exactly a marker up to a value
+ * boundary, so applying the rule to its own output changes nothing.
  */
 function baseKeywordRule(text: string, ctx: Context): string {
   if (!text.includes("=")) return text;
-  return text.replace(BASE_KEYWORD, (match, key: string, value: string) => {
-    if (value.startsWith(REDACTED.slice(0, 9))) return match;
+  return text.replace(BASE_KEYWORD, (match: string, key: string, value: string, offset: number) => {
+    const start = offset + key.length + 1;
+    // Already masked only when a marker is the whole value, up to a value boundary (& whitespace, the end) or a URL
+    // delimiter an earlier pass kept (token=[REDACTED]#top); text right after a marker (token=[REDACTED]V) is masked.
+    const marker = MARKERS.find((item) => text.startsWith(item, start));
+    if (marker !== undefined && (start + marker.length === text.length || VALUE_BOUNDARY.test(text[start + marker.length]))) return match;
+    const own = marker !== undefined && value.startsWith(marker) ? value.slice(marker.length) : value;
     // The value's head before a URL or prose delimiter (token=V#top, token=V/path; what the weak-name gate judges) and the value as the rule masks it.
-    const head = value.split(/[#?/\\;,)"'<>\]}]/)[0];
-    ctx.capture?.found(key, [head, percentDecode(head), value, percentDecode(value)]);
+    const values = [value, own].flatMap((item) => {
+      const head = item.split(/[#?/\\;,)"'<>\]}]/)[0];
+      return [head, percentDecode(head), item, percentDecode(item)];
+    });
+    ctx.capture?.found(key, values);
     return `${key}=${REDACTED}`;
   });
-}
-
-function mergeSpans(spans: Array<[number, number]>): Array<[number, number]> {
-  const out: Array<[number, number]> = [];
-  for (const [start, end] of spans.filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0])) {
-    const last = out[out.length - 1];
-    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
-    else out.push([start, end]);
-  }
-  return out;
-}
-
-function applyEdits(text: string, edits: Array<[number, number, string]>): string {
-  let out = "";
-  let last = 0;
-  for (const [start, end, replacement] of edits) {
-    out += text.slice(last, start) + replacement;
-    last = end;
-  }
-  return out + text.slice(last);
-}
-
-/** A URL token's [start, end). */
-type UrlRange = [number, number];
-
-/**
- * Pass 2 spans: (a) keys with separators, (b) credential names in value position, (d) private keys, (e)
- * Bearer/Basic. A key inside a URL token is left to the structured URL pass, so a key after the token on the same
- * line is still found. Line starts and ends are cached, so the scan stays linear.
- */
-function keywordSpans(text: string, names: ReadonlySet<string>, urls: readonly UrlRange[] = []): Array<[number, number]> {
-  const spans: Array<[number, number]> = [];
-  let url = 0;
-  let startFrom = 0;
-  let startAt = 0;
-  const lineStart = (i: number): number => {
-    if (i < startFrom) return lineStartOf(text, i);
-    for (; startFrom < i; startFrom += 1) if (isLineBreak(text.charCodeAt(startFrom))) startAt = startFrom + 1;
-    return startAt;
-  };
-  let endFrom = -1;
-  let endAt = -1;
-  const lineEnd = (i: number): number => {
-    if (i < endFrom || i > endAt) [endFrom, endAt] = [i, lineEndOf(text, i)];
-    return endAt;
-  };
-  let mask: Uint8Array | undefined;
-  const getMask = (): Uint8Array => (mask ??= quoteMask(text));
-  const budget = new Budget(8 * text.length + 100_000);
-  let covered = 0;
-  let nameValueAt = -1;
-  const memo = new Map<string, boolean>();
-  const cached = (token: string, work: () => boolean): boolean => {
-    let hit = memo.get(token);
-    if (hit === undefined) {
-      hit = work();
-      if (memo.size < 10_000) memo.set(token, hit);
-    }
-    return hit;
-  };
-
-  const container = (nameStart: number, nameEnd: number): void => {
-    if (nameStart < covered) return;
-    const lineStartAt = lineStart(nameStart);
-    const candidates = [openerBefore(text, nameStart, getMask(), budget), openerBefore(text, nameStart, null, budget)];
-    const opener = Math.min(...candidates.map((o) => (o < 0 ? lineStartAt : o)));
-    let start: number;
-    let end: number;
-    if (candidates.includes(opener) && opener >= 0) {
-      start = opener + 1;
-      end = Math.max(closerAfter(text, opener, getMask(), budget), closerAfter(text, opener, null, budget));
-    } else {
-      start = lineStartAt;
-      const lineEndAt = lineEnd(nameEnd);
-      end = /^[\s"';,]*$/.test(text.slice(nameEnd, lineEndAt)) ? partEnd(text, lineStartAt, lineEndAt) : balancedEnd(text, lineStartAt, lineEndAt, getMask());
-    }
-    if (budget.left < 0) end = text.length;
-    spans.push([start, nameStart], [nameEnd, end]);
-    covered = Math.max(covered, end);
-  };
-
-  let i = 0;
-  let keyCovered = 0;
-  while (i < text.length) {
-    const c = text.charCodeAt(i);
-    if (c === 92) {
-      // A backslash run is stepped over whole (an escape of a non-key character, or \n \t \r after it), never per backslash.
-      const escape = escapeLength(text, i);
-      if (escape === 0 || !isKeyCode(escapedChar(text, i, escape).charCodeAt(0))) {
-        let run = i;
-        while (text.charCodeAt(run) === 92) run += 1;
-        i = escape > 0 ? i + escape : /[ntr]/.test(text[run] ?? "") ? run + 1 : run;
-        continue;
-      }
-    } else if (!isKeyCode(c)) {
-      i += 1;
-      continue;
-    }
-    const end = tokenEnd(text, i);
-    // A word longer than 256 characters is read by its last 256 (the base masked xxxtoken=V whatever its length).
-    const start = end - i > 256 ? end - 256 : i;
-    i = Math.max(end, i + 1);
-    const token = text.slice(start, end);
-    const equals = text[end] === "=";
-    const keyword = cached(equals ? `${token}=` : token, () => isTextKeyword(token, names, equals));
-    const nameKey = NAME_KEYS.has(normalize(decodeEscapes(token)));
-    const separator = keyword || nameKey ? separatorEnd(text, start, end) : -1;
-    while (url < urls.length && urls[url][1] <= start) url += 1;
-    // A key inside a URL token is the structured URL pass's (it owns the token's values; a key after the token is still found).
-    if (keyword && separator >= 0 && url < urls.length && urls[url][0] <= start) continue;
-    if (keyword && separator >= 0 && start >= keyCovered) {
-      let valueStart = separator;
-      while (text[valueStart] === " " || text[valueStart] === "\t") valueStart += 1;
-      let valueEnd = lineEnd(valueStart);
-      if (/^[\s"'{[(<\\]*$/.test(text.slice(valueStart, valueEnd))) {
-        let next = valueEnd;
-        while (next < text.length && /\s/.test(text[next])) next += 1;
-        if (next < text.length) valueEnd = lineEndOf(text, next);
-      }
-      valueEnd = balancedEnd(text, valueStart, valueEnd, getMask());
-      if (valueEnd > valueStart) spans.push([valueStart, valueEnd]);
-      // Keep scanning inside the value for credential names in value position, but not for more keys.
-      keyCovered = valueEnd;
-      continue;
-    }
-    if (keyword && separator >= 0) continue;
-    if (nameKey && separator >= 0) {
-      nameValueAt = separator;
-      continue;
-    }
-    if (!keyword || BARE_WORDS.has(normalize(decodeEscapes(token)))) continue;
-    // A credential name as a whole quoted string, a whole element, or the value of a name/key member.
-    let nameStart = start;
-    let nameEnd = end;
-    const quote = text[start - 1];
-    let ahead = end;
-    while (text[ahead] === "\\") ahead += 1;
-    if ((quote === '"' || quote === "'") && text[ahead] === quote) {
-      nameStart = start - 1;
-      while (nameStart > 0 && text[nameStart - 1] === "\\") nameStart -= 1;
-      nameEnd = ahead + 1;
-    } else if (escapedQuoteBefore(text, start) > 0 && /^\\+u00(?:22|27)/i.test(text.slice(end, end + 12))) {
-      nameStart = start - escapedQuoteBefore(text, start);
-      nameEnd = end + /^\\+u00(?:22|27)/i.exec(text.slice(end, end + 12))![0].length;
-    } else if (
-      !(text[start - 1] === ">" && text[end] === "<") &&
-      !(nameValueAt >= 0 && start - nameValueAt <= 8 && /^[\s"'\\]*$/.test(text.slice(nameValueAt, start)))
-    ) {
-      continue;
-    }
-    container(nameStart, nameEnd);
-  }
-
-  // A block runs to its END line, or to the end of the text; the search resumes after it, so each part is scanned once.
-  const begin = /-----BEGIN ([A-Z0-9 ]{0,40}PRIVATE KEY)-----/g;
-  for (let match = begin.exec(text); match; match = begin.exec(text)) {
-    const from = match.index + match[0].length;
-    const close = text.indexOf(`-----END ${match[1]}-----`, from);
-    spans.push([from, close < 0 ? text.length : close]);
-    if (close < 0) break;
-    begin.lastIndex = close;
-  }
-  for (const match of text.matchAll(/\b(?:Bearer|Basic)[ \t]+([A-Za-z0-9\-._~+/]+=*)/g)) {
-    if (isTokenShaped(match[1])) spans.push([match.index! + match[0].length - match[1].length, match.index! + match[0].length]);
-  }
-  return spans;
-}
-
-function applySpans(text: string, spans: Array<[number, number]>): string {
-  return spans.length === 0 ? text : applyEdits(text, mergeSpans(spans).map(([start, end]) => [start, end, REDACTED]));
 }
 
 const isSchemeCode = (c: number): boolean => (isWordCode(c) && c !== 95) || c === 43 || c === 46 || c === 45;

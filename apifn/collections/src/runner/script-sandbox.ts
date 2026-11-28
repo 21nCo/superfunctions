@@ -115,35 +115,22 @@ function isFrozenMember(target: object, prop: string | symbol): boolean {
   return descriptor !== undefined && descriptor.configurable === false && (descriptor.writable === false || !("value" in descriptor));
 }
 
-/** The request a script sees, and what to do when the script ends (failed: it threw). */
-interface ObservedRequest {
-  view: ScriptRequestContext;
-  settle(failed: boolean): void;
-}
-
-/** The own data of a headers object as one comparable text, or undefined when it cannot be read without script code. */
-function headerSnapshot(headers: object): string | undefined {
-  try {
-    return JSON.stringify(ownHeaderPairs(headers));
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * The request as a script sees it: every operation goes to req itself, unchanged (assignments, accessor and data
  * definitions, freeze), and each write to its URL, body or headers (a header set on req.headers or defined on it,
  * or a new headers object) is reported first, read by descriptor so no getter or toString runs for the observer.
  * Every route to req.headers (a read, its property descriptor) gives the observing view. A headers object the script
- * assigned may still be held by it, and writes through that reference are not seen: when the script then fails, or
- * the object's own data changed after the assignment, the write is reported as unobserved.
+ * assigned may still be held by it, and writes through that reference (a write then a delete) are never seen: unless
+ * it was frozen when assigned (its data then cannot change), the assignment is reported as unobserved, so the
+ * exchange's provenance is incomplete; the object itself is assigned as written and sent as the base sent it.
  */
-function observeRequest(req: ScriptRequestContext, onAssign: Observer): ObservedRequest {
-  if (!onAssign) return { view: req, settle: () => undefined };
+function observeRequest(req: ScriptRequestContext, onAssign: Observer): ScriptRequestContext {
+  if (!onAssign) return req;
   const headerViews = new WeakMap<object, object>();
-  const aliases: Array<{ headers: object; snapshot: string | undefined }> = [];
   const assigned = (prop: string | symbol, value: unknown): void => {
-    if (prop === "headers" && value !== null && typeof value === "object" && !OWN_VIEWS.has(value)) aliases.push({ headers: value, snapshot: headerSnapshot(value) });
+    if (prop !== "headers" || value === null || typeof value !== "object" || OWN_VIEWS.has(value)) return;
+    // Object.isFrozen reads descriptors only (no getter runs); a script's Proxy is never asked (its traps are script code).
+    if (types.isProxy(value) || !Object.isFrozen(value)) notify(onAssign, () => UNOBSERVED);
   };
   const header = (prop: string, value: unknown): ScriptAssignment => {
     const text = textOf(value);
@@ -205,10 +192,7 @@ function observeRequest(req: ScriptRequestContext, onAssign: Observer): Observed
       return defineObserved(target, prop, descriptor, (value) => report(prop, value), onAssign);
     },
   });
-  const settle = (failed: boolean): void => {
-    if (aliases.some(({ headers, snapshot }) => failed || snapshot === undefined || headerSnapshot(headers) !== snapshot)) notify(onAssign, () => UNOBSERVED);
-  };
-  return { view, settle };
+  return view;
 }
 
 /**
@@ -440,16 +424,14 @@ export async function executePreRequestScript(
     await runInSandbox(
       options.code,
       {
-        req: req.view,
+        req,
         env,
         cookies: observeCookies(options.cookies, options.onAssign),
       },
       options.timeoutMs ?? SCRIPT_TIMEOUT_MS
     );
-    req.settle(false);
     return {};
   } catch (error) {
-    req.settle(true);
     return {
       error: normalizeScriptError(sanitizeError(error), "pre-request"),
     };
@@ -473,7 +455,7 @@ export async function executeTestScript(
     await runInSandbox(
       options.code,
       {
-        req: req.view,
+        req,
         res,
         env,
         cookies: observeCookies(options.cookies, options.onAssign),
@@ -482,9 +464,7 @@ export async function executeTestScript(
       },
       options.timeoutMs ?? SCRIPT_TIMEOUT_MS
     );
-    req.settle(false);
   } catch (error) {
-    req.settle(true);
     options.assertionResults.push({
       name: "script execution",
       passed: false,
