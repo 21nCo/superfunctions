@@ -172,13 +172,17 @@ describe('GitHub App minter: mint (recorded responses)', () => {
     const token = fakeInstallationToken(7);
     const oversized = `{"token":"${token}","expires_at":"${EXPIRES_AT}","padding":"${'x'.repeat(9 * 1024 * 1024)}"}`;
     const { minter: m, calls } = minter([{ status: 201, body: oversized }, { status: 204 }]);
-    const error = await rejection(m.mint({ installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-oversized' }));
+    const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-oversized' };
+    const error = await rejection(m.mint(request));
     expect(error.code).toBe('provider_error');
     expect(calls.map((call) => [call.method, call.headers.authorization === `Bearer ${token}`])).toEqual([
       ['POST', false],
       ['DELETE', true],
     ]);
     expect(error.message).not.toContain(token);
+    // The rest of the body was never read, so it may have named a different token: the key stays held.
+    expect(await rejection(m.mint(request))).toBe(error);
+    expect(calls).toHaveLength(2);
   });
 
   it('revokes the leading token of a 201 body cut short', async () => {
@@ -1402,20 +1406,27 @@ describe('GitHub App minter: an idempotency key never issues a second live token
       const { minter: m } = minter([], { fetch: fake, now: () => NOW_MS, monotonicNow: () => hold });
       const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-refused-stalled-body' };
       // The first request is cancelled: none of its timers fire, so its 422 body read never ends.
-      const dropTimers = vi.spyOn(globalThis, 'setTimeout').mockImplementation((() => 0) as never);
+      const drop = () => vi.spyOn(globalThis, 'setTimeout').mockImplementation((() => 0) as never);
+      let dropTimers = drop();
       m.mint(request).catch(() => undefined);
       await posted;
+      dropTimers.mockRestore();
+      let outcome: unknown;
+      m.mint(request).then(undefined, (error: unknown) => (outcome = error));
+      dropTimers = drop();
       hold = POST_TIMEOUT_MS - 1_000;
       deliver();
       await body.pulled;
       dropTimers.mockRestore();
-      let outcome: unknown;
-      m.mint(request).then(undefined, (error: unknown) => (outcome = error));
-      await vi.advanceTimersByTimeAsync(POST_TIMEOUT_MS - 1);
+      // The 422 status extends the waiter's deadline to 60 s from it; then the waiter gets the refusal.
+      await vi.advanceTimersByTimeAsync(POST_TIMEOUT_MS);
       expect(outcome).toBeUndefined();
       hold += POST_TIMEOUT_MS;
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(POST_TIMEOUT_MS);
       expect([outcome instanceof ScopeNotGrantable, posts(github.calls)]).toEqual([true, 1]);
+      // No token was issued, so the key is free for a new POST.
+      await m.mint(request);
+      expect(posts(github.calls)).toBe(2);
     } finally {
       vi.useRealTimers();
     }
@@ -1450,6 +1461,39 @@ describe('GitHub App minter: an idempotency key never issues a second live token
     }
   });
 
+  it('keeps the key held after the handle of a token found only at the start of a stalled 201 body is revoked', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const body = controlledBody();
+      let token = '';
+      const github = statefulGitHub({
+        onPost: (issued, n) => {
+          if (n > 1) return undefined;
+          token = issued;
+          return new Response(body.stream, { status: 201 });
+        },
+        onDelete: (n) => (n <= 3 ? new Response(JSON.stringify({ message: 'Service unavailable' }), { status: 503 }) : undefined),
+      });
+      const tasks: Promise<unknown>[] = [];
+      const { minter: m } = minter([], { fetch: github.fetch, waitUntil: (task) => tasks.push(task) });
+      const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-leading-only-uncleaned' };
+      const first = rejection(m.mint(request));
+      await body.pulled;
+      body.push(`{"token":"${token}"`, false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await first).code).toBe('mint_outcome_unknown');
+      await Promise.all(tasks);
+      const retried = await rejection(m.mint(request));
+      expect([retried.code, deletes(github.calls)]).toEqual(['rejected_credential_not_revoked', 3]);
+      await m.revoke(retried.revokeHandle as GitHubAppRevokeHandle);
+      expect(github.live.size).toBe(0);
+      // The rest of the body might have named a different token: still no second POST.
+      expect([(await rejection(m.mint(request))).code, posts(github.calls)]).toEqual(['rejected_credential_not_revoked', 1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('hands same-key mints the revokeHandle when every cleanup DELETE of a late-body token gets no answer', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -1462,8 +1506,9 @@ describe('GitHub App minter: an idempotency key never issues a second live token
           return new Response(body.stream, { status: 201 });
         },
       });
+      let answer = false;
       const fake = ((input: string, init?: RequestInit) => {
-        if (init!.method !== 'DELETE') return github.fetch(input, init);
+        if (init!.method !== 'DELETE' || answer) return github.fetch(input, init);
         github.calls.push({ method: 'DELETE', url: String(input), headers: {}, body: undefined });
         // GitHub never answers, and this fetch ignores the abort.
         return new Promise<never>(() => undefined);
@@ -1476,10 +1521,22 @@ describe('GitHub App minter: an idempotency key never issues a second live token
       await vi.advanceTimersByTimeAsync(10_000);
       expect((await first).code).toBe('mint_outcome_unknown');
       body.push(JSON.stringify(recordedAccessToken(token)));
-      await vi.advanceTimersByTimeAsync(3 * 10_000);
+      await vi.advanceTimersByTimeAsync(0);
+      // The handle is offered while the first cleanup DELETE is still waiting, so a runtime that ends the cleanup early leaves it.
       const retried = await rejection(m.mint(request));
-      expect([retried.code, retried.revokeHandle === undefined, deletes(github.calls), posts(github.calls)]).toEqual(['rejected_credential_not_revoked', false, 3, 1]);
+      expect([retried.code, retried.revokeHandle === undefined, deletes(github.calls), posts(github.calls)]).toEqual(['rejected_credential_not_revoked', false, 1, 1]);
+      await vi.advanceTimersByTimeAsync(3 * 10_000);
       await Promise.all(tasks);
+      expect(deletes(github.calls)).toBe(3);
+      // A revoke with no answer settles as retryable, and a later revoke tries again.
+      const stalled = rejection(m.revoke(retried.revokeHandle as GitHubAppRevokeHandle));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect([(await stalled).code, (await stalled).retryable]).toEqual(['provider_unavailable', true]);
+      answer = true;
+      await m.revoke(retried.revokeHandle as GitHubAppRevokeHandle);
+      expect(github.live.size).toBe(0);
+      await m.mint(request);
+      expect(posts(github.calls)).toBe(2);
     } finally {
       vi.useRealTimers();
     }

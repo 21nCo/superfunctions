@@ -47,8 +47,8 @@ const ISO_UTC_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 /** Attempts at the cleanup `DELETE` of a token the minter rejected. */
 const CLEANUP_ATTEMPTS = 3;
-/** How long one cleanup `DELETE` waits for its response before it counts as a retryable failure. */
-const CLEANUP_REQUEST_TIMEOUT_MS = 10_000;
+/** How long one `DELETE` (a cleanup attempt or a `revoke`) waits for its response before it counts as a retryable failure. */
+const DELETE_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_CLEANUP_RETRY_DELAY_MS = 250;
 /** How long the minter waits for a response body before treating it as unreadable. */
 const BODY_READ_TIMEOUT_MS = 10_000;
@@ -582,9 +582,10 @@ function permissionsProblem(granted: unknown, requested: Readonly<Record<string,
  * carries no usable token, rejects with the non-retryable
  * `mint_outcome_unknown`; a body that arrives later (within 20 seconds of the response) is
  * still read, and any token in it is revoked, never returned; for a keyed
- * mint, a failed revocation hands same-key mints `rejected_credential_not_revoked`
- * with its `revokeHandle`, and a confirmed one of a token read from the whole
- * body frees the key. On Workers that
+ * mint, from before that revocation same-key mints get
+ * `rejected_credential_not_revoked` with its `revokeHandle`, and a confirmed
+ * revocation of a token read from the whole body frees the key (a token found
+ * only in a cut-short body keeps it held for the hour and tolerance). On Workers that
  * late work outlives the request only through the `waitUntil` option. A 201
  * body too large or broken to read whole is searched for its leading token,
  * which is revoked as for a rejected grant.
@@ -614,9 +615,9 @@ function permissionsProblem(granted: unknown, requested: Readonly<Record<string,
  * 60 seconds plus the hour and tolerance from its POST, then frees it; if it
  * settles later, its token is revoked, never returned, and the key is held
  * the hour and tolerance from that 201; a late 4xx, or a confirmed
- * revocation of a token read from the whole body, frees the key; if that revocation fails, the key
- * repeats `rejected_credential_not_revoked` with the token's `revokeHandle`
- * instead of the timeout. From a 201 on, the key
+ * revocation of a token read from the whole body, frees the key; from before that revocation,
+ * the key repeats `rejected_credential_not_revoked` with the token's
+ * `revokeHandle` instead of the timeout. From a 201 on, the key
  * is held at least the hour plus tolerance from that response while its body
  * is read and any rejected token revoked. A credential counts as expired at its
  * `expires_at` on the wall clock or one hour after its POST on
@@ -632,7 +633,9 @@ function permissionsProblem(granted: unknown, requested: Readonly<Record<string,
  *
  * `revoke(handle)` calls `DELETE /installation/token` with the token. It is
  * idempotent: a handle already revoked resolves without a call, and a 401
- * (GitHub's answer for a revoked or expired token) counts as revoked.
+ * (GitHub's answer for a revoked or expired token) counts as revoked. A
+ * `DELETE` with no answer within 10 seconds rejects with a retryable
+ * `provider_unavailable`, and a later `revoke` of the handle tries again.
  *
  * Neither the App JWT nor the installation token is ever logged, and no error
  * message, field or cause contains them.
@@ -781,11 +784,11 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     throw fail('provider_error', `GitHub did not revoke the installation token (${status})${detail}`, { status });
   }
 
-  /** {@link deleteToken}, each attempt bounded by {@link CLEANUP_REQUEST_TIMEOUT_MS}, retried after a retryable failure (429, 5xx, network, no answer) up to {@link CLEANUP_ATTEMPTS} attempts. */
+  /** {@link deleteToken}, each attempt bounded by {@link DELETE_REQUEST_TIMEOUT_MS}, retried after a retryable failure (429, 5xx, network, no answer) up to {@link CLEANUP_ATTEMPTS} attempts. */
   async function deleteTokenWithRetry(token: string): Promise<void> {
     for (let attempt = 1; ; attempt++) {
       try {
-        await deleteToken(token, CLEANUP_REQUEST_TIMEOUT_MS); // NOSONAR: cleanup attempts are sequential by design; each waits for the previous answer.
+        await deleteToken(token, DELETE_REQUEST_TIMEOUT_MS); // NOSONAR: cleanup attempts are sequential by design; each waits for the previous answer.
         return;
       } catch (error) {
         if (attempt >= CLEANUP_ATTEMPTS || !(error instanceof CredentialMinterError) || !error.retryable) throw error;
@@ -844,25 +847,45 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
   interface LateHooks {
     /** Response headers arrived with this status; for a 201 the key is held a token lifetime from it. */
     readonly onResponse: (status: number) => void;
-    /** Revoking its token failed: the key repeats this failure, with its handle, instead of the timeout. */
+    /** Its token is being revoked, or was revoked from an incomplete body: the key repeats this failure instead of the timeout. */
     readonly onUncleaned: (error: CredentialMinterError) => void;
     /** A 4xx, or a 201 whose token was revoked: no token from this POST is live, so its key is freed. */
     readonly onNotIssued: () => void;
   }
 
   /**
-   * Revokes, through {@link rejectGrant}, a usable token in a 201 that
-   * arrived after the minter gave up on it. If that fails, a keyed mint's
-   * same-key callers get the failure with its `revokeHandle`
-   * (`onUncleaned`). A confirmed revocation frees the key (`onNotIssued`)
-   * only when the token came from the whole body (`whole`): a token found in
-   * an incomplete body may not be the one GitHub issued, so the key stays held.
+   * Revokes a usable token in a 201 that arrived after the minter gave up on
+   * it. Before any `DELETE`, a keyed mint's same-key callers get
+   * `rejected_credential_not_revoked` with a `revokeHandle` for it
+   * (`onUncleaned`), so a runtime that stops this work early still leaves the
+   * token revocable. A confirmed revocation frees the key (`onNotIssued`)
+   * only when the token came from the whole body (`whole`); a token found in
+   * an incomplete body may not be the one GitHub issued, so the key then
+   * stays held, and revoking its handle does not free it.
    */
   async function cleanUpLateToken(token: string | undefined, whole: boolean, installationId: string, hooks: LateHooks): Promise<void> {
     if (token === undefined) return;
-    const error = await rejectGrant(token, Number.NaN, 'GitHub answered the mint after the minter stopped waiting for it', 201, installationId);
-    if (keyHolds.has(error)) hooks.onUncleaned(error);
-    else if (whole) hooks.onNotIssued();
+    const problem = 'GitHub answered the mint after the minter stopped waiting for it';
+    const revokeHandle = registerHandle(installationId, token, now() + GITHUB_INSTALLATION_TOKEN_LIFETIME_SECONDS * 1000);
+    const uncleaned = fail('rejected_credential_not_revoked', `${problem}; its installation token may stay active until it expires: pass error.revokeHandle to revoke() to revoke it`, {
+      status: 201,
+      retryable: false,
+      revokeHandle,
+    });
+    hooks.onUncleaned(holding(uncleaned, { handle: whole ? revokeHandle : undefined, untilMs: elapsed() + KEY_HOLD_MS }));
+    try {
+      await deleteTokenWithRetry(token);
+    } catch {
+      return; // The handle stays the way to finish the cleanup.
+    }
+    handleStates.get(revokeHandle)!.revoked = true;
+    if (whole) hooks.onNotIssued();
+    else hooks.onUncleaned(outcomeUnknown(`${problem}, and the token in its incomplete body was revoked`, 201));
+  }
+
+  /** A failure after revoking a token from an incomplete body: the key stays held even once that token is revoked, since GitHub may have issued another. */
+  function partialBodyHold(error: CredentialMinterError): CredentialMinterError {
+    return holding(error, { handle: undefined, untilMs: keyHolds.get(error)?.untilMs ?? elapsed() + KEY_HOLD_MS });
   }
 
   /** The token to revoke from a late 201 body read, and whether it came from the whole body. */
@@ -1053,9 +1076,10 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     if (read?.token === undefined) {
       const problem = `GitHub reported a minted installation token but its response ${read ? 'carried no usable token' : 'could not be read'}`;
       // A token at the start of a body that cannot be read or parsed whole is still revoked.
-      const token = bodyToken(result);
+      const [token, whole] = lateToken(result);
       if (token === undefined) throw outcomeUnknown(problem, status);
-      throw await rejectGrant(token, Number.NaN, problem, status, installationId);
+      const error = await rejectGrant(token, Number.NaN, problem, status, installationId);
+      throw whole ? error : partialBodyHold(error);
     }
     const at = now();
     const observedAt = elapsed();
@@ -1218,7 +1242,11 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
             // A waiter allows the body read and any cleanup the same time again from the response.
             entry.joinDeadlineMs = Math.max(entry.joinDeadlineMs, elapsed() + MINT_REQUEST_TIMEOUT_MS);
             if (status !== 201) {
-              if (status >= 400 && status < 500) entry.refusedStatus = status;
+              if (status < 400 || status >= 500) return;
+              // GitHub refused: no token was issued, so the key is free for a new POST; waiters already joined get the refusal.
+              entry.refusedStatus = status;
+              notIssued = true;
+              if (keyedMints.get(key) === entry) keyedMints.delete(key);
               return;
             }
             // The token was issued before this 201: hold the key a lifetime from it while the body is read and checked.
@@ -1268,7 +1296,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
       if (state.revoked) return;
       // Always ask GitHub, even past the local expiry: the local clock may be
       // wrong, and a 401 for an expired token already counts as revoked.
-      state.inflight ??= deleteToken(state.token).then(
+      state.inflight ??= deleteToken(state.token, DELETE_REQUEST_TIMEOUT_MS).then(
         () => {
           state.revoked = true;
           state.inflight = undefined;
