@@ -1,4 +1,4 @@
-import type { ActionContract, Provider, Action } from "plugfn";
+import type { ActionContract, Provider, Action } from "@plugfn/core";
 /** Explicit reviewed action lists; unlisted actions keep their existing/unknown contracts. */
 export function declareContracts(
   provider: Provider,

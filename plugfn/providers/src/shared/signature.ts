@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { WebhookVerificationContext } from 'plugfn';
+import type { WebhookVerificationContext } from '@plugfn/core';
 
 export interface VerifyRawBodyHmacInput {
   signature: string;

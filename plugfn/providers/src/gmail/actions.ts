@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Action } from "plugfn";
+import type { Action } from "@plugfn/core";
 import document from "../google/discovery/gmail.js";
 import {
   googleDiscoveryProvider,

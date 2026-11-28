@@ -3,8 +3,8 @@ import {
   createDefaultProviderPolicyRegistry,
   ProviderPolicyError,
 } from '@superfunctions/oauth-providers';
-import type { Provider } from 'plugfn';
-import { AuthType } from 'plugfn';
+import type { Provider } from '@plugfn/core';
+import { AuthType } from '@plugfn/core';
 import { ImapClient } from '../imap-smtp/imap-client.js';
 
 const policyRegistry = createDefaultProviderPolicyRegistry();

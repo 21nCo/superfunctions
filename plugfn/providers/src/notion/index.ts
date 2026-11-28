@@ -2,9 +2,9 @@ import { applySelectedResources } from '../shared/selected-resources.js';
 import { declareContracts } from '../shared/selected-contracts.js';
 import { restAction, jsonObject, remoteId, segment } from '../shared/rest-action.js';
 import { z } from 'zod';
-import type { ActionContext } from 'plugfn';
-import type { Provider } from 'plugfn';
-import { AuthType } from 'plugfn';
+import type { ActionContext } from '@plugfn/core';
+import type { Provider } from '@plugfn/core';
+import { AuthType } from '@plugfn/core';
 
 const notionPageParentSchema = z.union([
   z.object({ database_id: z.string() }).passthrough(),

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ActionExecutor } from 'plugfn';
+import { ActionExecutor } from '@plugfn/core';
 import { githubProvider } from '../../src/github/index.js';
 
 // 615d6f44e set the GitHub contract reads to readScopes [], so no local scope

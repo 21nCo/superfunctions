@@ -8,7 +8,7 @@ import {
   normalizeGmailMessages,
   type GmailApiMessage,
   type NormalizedMailMessage,
-} from 'plugfn';
+} from '@plugfn/core';
 
 export type MailSyncMode = 'full' | 'incremental';
 
