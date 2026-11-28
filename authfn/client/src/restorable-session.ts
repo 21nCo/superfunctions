@@ -50,6 +50,12 @@ export interface AuthFnSessionHintRecord {
    * transition overwrites the session's own earlier writes by it.
    */
   readonly writer?: string;
+  /**
+   * An opaque id random per write, never derived from the user. Two writes
+   * never share one, so a store that was reset and reused a revision cannot
+   * make another write look like the record a writer read.
+   */
+  readonly writeId?: string;
 }
 
 /** One compare-and-set of an authority's record. */
@@ -241,10 +247,18 @@ type Outcome =
  * A record as read: `hint` is `undefined` when nothing readable is stored
  * (no record, or a malformed one), which is never a sign-out.
  */
+/** What a host transition replaced: stored sessions and this tab's earlier writes (write ids). */
+interface Supersession {
+  readonly scope: string;
+  readonly supersedes: ReadonlySet<string>;
+  readonly ownBefore: ReadonlySet<string>;
+}
+
 interface StoredRecord {
   readonly revision: number;
   readonly hint: AuthFnSessionHint | null | undefined;
   readonly writer?: string;
+  readonly writeId?: string;
 }
 
 export function createRestorableSession(options: AuthFnRestorableSessionOptions): AuthFnRestorableSession {
@@ -285,11 +299,14 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    */
   let adopted: string | null = null;
   /**
-   * The authority of a host transition shown before any record was ordered
-   * against it (its write failed or was skipped). A record read then has no
-   * known order to the transition, so the authority decides instead.
+   * A host transition shown before any record was ordered against it (its
+   * write failed or was skipped), with the stored sessions and own writes it
+   * superseded. A record read then has no known order to the transition, so
+   * it is not adopted: one of a superseded session (or this tab's earlier
+   * write) is overwritten by an authority answer, anything else is left to
+   * the authority.
    */
-  let unsettled: string | null = null;
+  let unsettled: Supersession | null = null;
   /**
    * The session of a record another tab stored that this tab's authority then
    * answered differently for. Further records of it are not revalidated, so
@@ -297,15 +314,26 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    * other's writes forever.
    */
   let contradicted: string | null = null;
+  /** Whether a host transition of the current authority has no record ordered against it. */
+  const isUnsettled = (): boolean => unsettled !== null && unsettled.scope === authority;
+  /** Whether `record` was stored by this tab before the transition that `ownBefore` was captured for. */
+  const ownWrite = (record: StoredRecord, ownBefore: ReadonlySet<string>): boolean =>
+    record.writer === writer && record.writeId !== undefined && ownBefore.has(record.writeId);
+  /** Whether the unsettled transition supersedes `record`: an answer may overwrite it. */
+  const supersededByUnsettled = (record: StoredRecord): boolean =>
+    isUnsettled() && (
+      (record.hint ? unsettled!.supersedes.has(sessionKey(record.hint)) : false)
+      || ownWrite(record, unsettled!.ownBefore)
+    );
   /** The latest host transition per authority; it fences the transition's durable write. */
   const transitions = new Map<string, number>();
   /**
-   * The records this tab asked the store to write, per authority (revision
-   * to record identity), registered before each compare-and-set. A host
-   * transition supersedes every one registered before it that the store
-   * holds with this tab's `writer`, acknowledged or not.
+   * The write ids of the records this tab asked the store to write, per
+   * authority, registered before each compare-and-set. A host transition
+   * supersedes every one registered before it that the store holds,
+   * acknowledged or not.
    */
-  const ownWrites = new Map<string, Map<number, string>>();
+  const ownWrites = new Map<string, Set<string>>();
   let transitionSeq = 0;
   let controller: AbortController | null = null;
   let disposed = false;
@@ -456,15 +484,15 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
   ): Promise<boolean | 'failed'> => {
     const expectedRevision = expected.revision;
     const expectedVersion = versionKey(expected);
-    const record = freeze({ revision: expectedRevision + 1, hint, writer });
+    const record = freeze({ revision: expectedRevision + 1, hint, writer, writeId: createWriterId() });
     let mine = ownWrites.get(scope);
     if (!mine) {
-      mine = new Map();
+      mine = new Set();
       ownWrites.set(scope, mine);
     }
-    mine.set(record.revision, recordKey(hint));
+    mine.add(record.writeId);
     if (mine.size > MAX_OWN_WRITES) {
-      mine.delete(mine.keys().next().value as number);
+      mine.delete(mine.values().next().value as string);
     }
     try {
       const replaced = (await store.compareAndSet(freeze({
@@ -496,6 +524,14 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    * overwritten.
    */
   const adoptRecord = (record: StoredRecord, mode: { revalidateHeld?: boolean } = {}): void => {
+    if (isUnsettled()) {
+      // A host transition with no record ordered against it outranks what
+      // was read: it stays shown and the authority decides.
+      if (!controller) {
+        void runRefresh();
+      }
+      return;
+    }
     adopted = versionKey(record);
     unsettled = null;
     if (record.hint === undefined) {
@@ -573,14 +609,6 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
         adopted = versionKey(record);
         return;
       }
-      if (unsettled === authority) {
-        // A host transition with no record ordered against it outranks what
-        // was read: it stays shown and the authority decides.
-        if (!controller) {
-          void runRefresh();
-        }
-        return;
-      }
       // A newer record, or another record of a store that was reset: another writer's record.
       adoptRecord(record);
     });
@@ -642,7 +670,9 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    * different record stored since was written after the request started: it
    * is kept and adopted, never replaced by this answer. Without a baseline
    * the answer is published in memory only while the store stays unreadable;
-   * a record read then is returned to be applied (`refetch`).
+   * a record read then is returned to be applied (`refetch`). While a host
+   * transition is unsettled, a record it superseded is overwritten and any
+   * other record leaves the transition shown (`again`: ask the authority over it).
    */
   const persistAnswer = async (input: {
     current: () => boolean;
@@ -652,7 +682,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     hint: AuthFnSessionHint | null;
     baseline: StoredRecord | null;
     revalidating: boolean;
-  }): Promise<AuthFnRestorableSessionState | { readonly refetch: StoredRecord }> => {
+  }): Promise<AuthFnRestorableSessionState | { readonly refetch: StoredRecord } | { readonly again: true }> => {
     const { current, scope, epoch, outcome, hint, baseline } = input;
     const publish = (): AuthFnRestorableSessionState => {
       if (current()) {
@@ -690,7 +720,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       // A record the first read missed may be newer than the answer: it is applied first.
       return { refetch: stored };
     }
-    if (input.revalidating && baseline.hint && hint && !sameSession(hint, baseline.hint)) {
+    if (input.revalidating && !isUnsettled() && baseline.hint && hint && !sameSession(hint, baseline.hint)) {
       // This tab's authority contradicts the session another tab stored: it
       // holds the answer here and leaves that record alone, unless a newer one replaced it.
       const stored = await readRecord(scope, epoch);
@@ -731,10 +761,15 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
         }
         return publish();
       }
-      if (stored.hint === undefined) {
-        // Nothing readable is stored: no newer writer to respect.
+      if (stored.hint === undefined || supersededByUnsettled(stored)) {
+        // Nothing readable is stored, or a record the unsettled host transition replaced: no newer writer to respect.
         expected = stored;
         continue;
+      }
+      if (isUnsettled() && !sameSession(stored.hint, hint)) {
+        // Another writer's record with no known order to the host transition,
+        // perhaps stored after the authority answered: the transition stays shown.
+        return { again: true };
       }
       return keepNewer(stored);
     }
@@ -759,7 +794,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     hint: AuthFnSessionHint | null;
     baseline: StoredRecord | null;
     supersedes: ReadonlySet<string>;
-    ownBefore: ReadonlyMap<number, string>;
+    ownBefore: ReadonlySet<string>;
   }): Promise<AuthFnRestorableSessionState> => {
     const { scope, epoch, seq, gen, hint, supersedes, ownBefore } = input;
     const latest = () => transitions.get(scope) === seq;
@@ -789,7 +824,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       if (
         stored.hint === undefined
         || (stored.hint && supersedes.has(sessionKey(stored.hint)))
-        || (stored.writer === writer && ownBefore.get(stored.revision) === recordKey(stored.hint))
+        || ownWrite(stored, ownBefore)
       ) {
         // Nothing readable, a record of the session this transition replaced, or this tab's own earlier write.
         expected = stored;
@@ -830,10 +865,9 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     contradicted = null;
     const seq = ++transitionSeq;
     transitions.set(authority, seq);
-    unsettled = authority;
-    const transition = {
-      scope: authority, epoch: scopeEpoch, seq, gen, baseline, supersedes, ownBefore: new Map(ownWrites.get(authority))
-    };
+    const ownBefore: ReadonlySet<string> = new Set(ownWrites.get(authority));
+    unsettled = { scope: authority, supersedes, ownBefore };
+    const transition = { scope: authority, epoch: scopeEpoch, seq, gen, baseline, supersedes, ownBefore };
     // Last: an abort listener reporting another transition now supersedes this one.
     cancelRefresh();
     return transition;
@@ -883,7 +917,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     if (reflects(record) || record.hint === undefined) {
       return true;
     }
-    if (unsettled === authority || (adopted === null && state.status !== 'restoring' && state.status !== 'tentative')) {
+    if (isUnsettled() || (adopted === null && state.status !== 'restoring' && state.status !== 'tentative')) {
       // A host transition or an answer this tab shows has no known order to the record: the authority decides.
       return true;
     }
@@ -936,7 +970,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    * one supersedes it, and it never cancels the work of a newer one.
    */
   const runRefresh = (
-    input: { restore?: boolean; revalidating?: boolean; recovered?: boolean } = {}
+    input: { restore?: boolean; revalidating?: boolean; recovered?: boolean; again?: boolean; reread?: boolean } = {}
   ): Promise<AuthFnRestorableSessionState> => {
     let gen = generation;
     const seq = ++refreshSeq;
@@ -998,10 +1032,33 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
           // A failed revalidation does not undo a sign-out.
           return state;
         }
+        // It never keeps a hint the store has signed out or replaced since the
+        // baseline, even without notifications: the record is read again.
+        const reread = await enqueue(() => readRecord(scope, epoch));
+        if (!current()) {
+          return state;
+        }
+        let kept = heldHint();
+        if (reread && reread.hint !== undefined && (!baseline || versionKey(reread) !== versionKey(baseline))) {
+          if (!apply(reread)) {
+            return state;
+          }
+          // `apply` may have adopted a stored sign-out.
+          if ((state as AuthFnRestorableSessionState).status === 'signed-out') {
+            return state;
+          }
+          const shown = heldHint();
+          if (shown && !sameSession(kept, shown) && !input.reread) {
+            // Another session restored from the record is revalidated once.
+            return runRefresh({ ...input, revalidating, reread: true });
+          }
+          // A replacement the restore policy rejected was adopted: the replaced hint is not kept.
+          kept = shown && adopted === versionKey(reread) && !sameSession(shown, reread.hint) ? null : shown;
+        }
         return setState({
           status: 'unverified',
           ...base(),
-          hint: heldHint(),
+          hint: kept,
           error: outcome.error,
           transient: outcome.error.retryable
         });
@@ -1020,6 +1077,10 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
         baseline,
         revalidating
       }));
+      if ('again' in result) {
+        // Asked once more over the record; after that the host transition stays shown.
+        return input.again || !current() ? state : runRefresh({ ...input, revalidating, again: true });
+      }
       if (!('refetch' in result)) {
         return result;
       }
@@ -1339,7 +1400,10 @@ function parseRecord(value: unknown, authority: string): StoredRecord {
     return freeze({ revision, hint: undefined });
   }
   // A record without a valid writer is another writer's.
-  const writer = isText(value.writer, MAX_WRITER_LENGTH) ? { writer: value.writer } : {};
+  const writer = {
+    ...(isText(value.writer, MAX_WRITER_LENGTH) ? { writer: value.writer } : {}),
+    ...(isText(value.writeId, MAX_WRITER_LENGTH) ? { writeId: value.writeId } : {})
+  };
   if (value.hint === null) {
     return freeze({ revision, hint: null, ...writer });
   }
@@ -1496,16 +1560,29 @@ function sessionKey(hint: AuthFnSessionHint): string {
 }
 
 /**
- * One version of a stored record: its revision, writer, session and
- * validation time. A store that was reset can reuse a revision for another record.
+ * One version of a stored record: a canonical serialization of the whole
+ * record as parsed, including its write id. A store that was reset can reuse
+ * a revision for another record, which then differs in some field.
  */
 function versionKey(record: StoredRecord): string {
-  return JSON.stringify([record.revision, record.writer ?? null, recordKey(record.hint), record.hint?.validatedAt ?? null]);
-}
-
-/** The identity of a stored record: its hint's session, or a sign-out. */
-function recordKey(hint: AuthFnSessionHint | null | undefined): string {
-  return hint ? sessionKey(hint) : String(hint);
+  const { hint } = record;
+  return JSON.stringify([
+    record.revision,
+    record.writer ?? null,
+    record.writeId ?? null,
+    hint === undefined
+      ? 'unreadable'
+      : hint === null
+        ? null
+        : [
+            hint.authority,
+            hint.actorId,
+            hint.sessionId,
+            hint.validatedAt,
+            hint.expiresAt ?? null,
+            hint.metadata ? Object.keys(hint.metadata).sort().map((key) => [key, hint.metadata![key]]) : null
+          ]
+  ]);
 }
 
 /** Whether two hints name the same session (or are both a sign-out). */
