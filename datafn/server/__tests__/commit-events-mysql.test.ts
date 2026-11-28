@@ -4,10 +4,12 @@
  * runs only when DATAFN_TEST_MYSQL_URL names a scratch database
  * (mysql://user@host:port/database) and the `mysql2` driver is installed,
  * which @datafn/server does not depend on (`npm install --no-save mysql2`).
- * The commit-event tables are created from the MySQL DDL in the guide
- * (documentation/server/commit-events.mdx), so this also checks that DDL.
- * Each "process" is its own connection pool; a restart is a new pool over
- * the same database.
+ * The guide's MySQL DDL (documentation/server/commit-events.mdx) is checked
+ * on tables named for this run, then creates the shared commit-event tables
+ * if they are missing; existing shared tables and other runs' rows are never
+ * dropped or deleted. Every write, drain and cleanup is scoped to a namespace
+ * unique to this run. Each "process" is its own connection pool; a restart
+ * is a new pool over the same database.
  */
 import { INTERNAL_TABLE_SCHEMAS } from "../src/execution/internal-tables.js";
 import { Kysely, MysqlDialect } from "kysely";
@@ -17,6 +19,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  COMMIT_EVENT_FENCE_TABLE,
   COMMIT_EVENT_OUTBOX_TABLE,
   datafnCommitEventsPlugin,
   drainCommitEvents,
@@ -54,6 +57,14 @@ let createPool: (config: Record<string, unknown>) => unknown;
 const run = `${process.pid}_${Date.now()}`;
 const noteTable = `data54_note_${run}`;
 const attachmentTable = `data54_attachment_${run}`;
+const NS = `data54-${run}`;
+/** An extra fence namespace that sorts before NS. */
+const EARLIER_NS = `aa-${run}`;
+/** The namespace of the PAD SPACE test, and its trailing-space look-alike. */
+const PAD_NS = `pad-${run}`;
+const ddlOutbox = `data54_ddl_events_${run}`;
+const ddlFences = `data54_ddl_fences_${run}`;
+const runNamespaces = [NS, EARLIER_NS, PAD_NS, `${PAD_NS} `];
 
 const processes = new Map<Adapter, Kysely<any>>();
 
@@ -103,10 +114,22 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
       throw new Error(`DATAFN_TEST_MYSQL_URL is set but the mysql2 driver is not installed (npm install --no-save mysql2): ${String(error)}`);
     }
     admin = startProcess();
-    // The guide's MySQL DDL for the commit-event tables, as a migration would create them.
-    await admin.rawSql!.execute("DROP TABLE IF EXISTS `__datafn_commit_events`");
-    await admin.rawSql!.execute("DROP TABLE IF EXISTS `__datafn_commit_event_fences`");
-    for (const statement of guideDdl()) {
+    // The guide's DDL must run as written: check it on tables named for this
+    // run, which are dropped again, so the shared tables are never replaced.
+    const ddl = guideDdl();
+    const scratch = (statement: string) =>
+      statement
+        .replaceAll(`\`${COMMIT_EVENT_OUTBOX_TABLE}\``, `\`${ddlOutbox}\``)
+        .replaceAll(`\`${COMMIT_EVENT_FENCE_TABLE}\``, `\`${ddlFences}\``);
+    for (const statement of ddl) {
+      expect(scratch(statement)).not.toBe(statement);
+      await admin.rawSql!.execute(scratch(statement));
+    }
+    await admin.rawSql!.execute(`DROP TABLE IF EXISTS \`${ddlOutbox}\``);
+    await admin.rawSql!.execute(`DROP TABLE IF EXISTS \`${ddlFences}\``);
+    // Then the shared tables, as a migration would create them, if missing.
+    for (const statement of ddl) {
+      expect(statement).toMatch(/^CREATE TABLE IF NOT EXISTS /);
       await admin.rawSql!.execute(statement);
     }
     for (const [table, columns] of Object.entries(INTERNAL_TABLE_SCHEMAS)) {
@@ -129,7 +152,14 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     try {
       await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${noteTable}\``));
       await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${attachmentTable}\``));
-      await attempt(() => admin?.rawSql?.query(`DELETE FROM \`${COMMIT_EVENT_OUTBOX_TABLE}\` WHERE \`type\` = ?`, [EVENT_TYPE]));
+      await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${ddlOutbox}\``));
+      await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${ddlFences}\``));
+      for (const namespace of runNamespaces) {
+        // BINARY: only this run's exact namespaces, never a look-alike the
+        // collation would match.
+        await attempt(() => admin?.rawSql?.query(`DELETE FROM \`${COMMIT_EVENT_OUTBOX_TABLE}\` WHERE BINARY \`namespace\` = ?`, [namespace]));
+        await attempt(() => admin?.rawSql?.query(`DELETE FROM \`${COMMIT_EVENT_FENCE_TABLE}\` WHERE BINARY \`id\` = ?`, [namespace]));
+      }
     } finally {
       await Promise.all([...processes.values()].map((kysely) => kysely.destroy()));
     }
@@ -141,16 +171,23 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     await admin.rawSql!.execute(`DELETE FROM \`${attachmentTable}\``);
     await admin.rawSql!.execute(`DELETE FROM \`${noteTable}\``);
     await ensureCommitEventTables(admin);
-    await admin.rawSql!.query(`DELETE FROM \`${COMMIT_EVENT_OUTBOX_TABLE}\` WHERE \`type\` = ?`, [EVENT_TYPE]);
+    await admin.rawSql!.query(`DELETE FROM \`${COMMIT_EVENT_OUTBOX_TABLE}\` WHERE BINARY \`namespace\` = ?`, [NS]);
   }
 
   const events = async () =>
-    (await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "type", op: "eq", value: EVENT_TYPE }]));
+    (await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "namespace", op: "eq", value: NS }]))
+      .filter((row) => row.namespace === NS);
+
+  /** This run's server on `db`. */
+  const serve = (db: Adapter, plugins?: unknown[]) => serveCleanup(db, plugins, { tenant: NS });
+  /** Drains this run's events only. */
+  const drain = (db: Adapter, options: Parameters<typeof drainCommitEvents>[1]) =>
+    drainCommitEvents(db, { namespace: NS, ...options });
 
   it("resolves only after an in-flight write that reattaches the object commits, and then skips it", async () => {
     await reset();
     const writer = startProcess();
-    const app = await serveCleanup(writer, [
+    const app = await serve(writer, [
       datafnCommitEventsPlugin({
         resources: ["attachment"],
         async onDelete(ctx) {
@@ -180,7 +217,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     const drainer = startProcess();
     const store = new FakeObjectStore(["obj-1"]);
     let resolveCalled = false;
-    const drained = drainCommitEvents(drainer, {
+    const drained = drain(drainer, {
       resolve: async (event, ctx) => {
         resolveCalled = true;
         return resolveByReferences(event, ctx);
@@ -201,11 +238,11 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
   it("never fixes the snapshot before a later fence: a missing earlier-sorted fence row is created before the decision", async () => {
     await reset();
     // First use of the extra namespace: no fence row yet.
-    await admin.rawSql!.query("DELETE FROM `__datafn_commit_event_fences` WHERE `id` = ?", ["aa-shared"]);
+    await admin.rawSql!.query(`DELETE FROM \`${COMMIT_EVENT_FENCE_TABLE}\` WHERE BINARY \`id\` = ?`, [EARLIER_NS]);
     const writer = startProcess();
     const holdEntered = deferred();
     const holdRelease = deferred();
-    const app = await serveCleanup(writer, [
+    const app = await serve(writer, [
       datafnCommitEventsPlugin({
         resources: ["attachment"],
         async onDelete(ctx) {
@@ -221,7 +258,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     await app.attach("att:1", "obj-1");
     await app.attach("att:hold", "obj-hold");
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
-    // The reattaching write holds the event namespace's ("datafn") fence.
+    // The reattaching write holds the event namespace's (NS) fence.
     const reattach = app.transact([
       { resource: "attachment", operation: "insert", id: "att:2", record: { objectId: "obj-1" } },
       { resource: "attachment", operation: "delete", id: "att:hold" },
@@ -229,8 +266,8 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     await holdEntered.promise;
 
     const store = new FakeObjectStore(["obj-1"]);
-    const drained = drainCommitEvents(startProcess(), {
-      fenceNamespaces: () => ["aa-shared"],
+    const drained = drain(startProcess(), {
+      fenceNamespaces: () => [EARLIER_NS],
       resolve: resolveByReferences,
       deliver: deliverTo(store),
     });
@@ -239,14 +276,14 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     expect((await reattach).body.result.ok).toBe(true);
     expect(await drained).toMatchObject({ claimed: 1, skipped: 1, delivered: 0 });
     expect(store.calls).toEqual([]);
-    const [fence] = await admin.internal.findMany("__datafn_commit_event_fences", [{ field: "id", op: "eq", value: "aa-shared" }]);
+    const [fence] = await admin.internal.findMany("__datafn_commit_event_fences", [{ field: "id", op: "eq", value: EARLIER_NS }]);
     expect(fence).toBeTruthy();
   });
 
   it("makes a write that reaches the fence during a decision wait until the decision commits", async () => {
     await reset();
     const writer = startProcess();
-    const app = await serveCleanup(writer);
+    const app = await serve(writer);
     await app.attach("att:1", "obj-1");
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
 
@@ -254,7 +291,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     const finish = deferred();
     const drainer = startProcess();
     const store = new FakeObjectStore(["obj-1"]);
-    const drained = drainCommitEvents(drainer, {
+    const drained = drain(drainer, {
       resolve: async (event, ctx) => {
         const decision = await resolveByReferences(event, ctx);
         decided.resolve();
@@ -277,7 +314,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
   it("delivers each event once across concurrent drainers in separate processes", async () => {
     await reset();
     const writer = startProcess();
-    const app = await serveCleanup(writer);
+    const app = await serve(writer);
     const keys = Array.from({ length: 12 }, (_, i) => `obj-${i}`);
     for (const [i, key] of keys.entries()) await app.attach(`att:${i}`, key);
     for (let i = 0; i < keys.length; i++) expect((await app.remove(`att:${i}`)).body.result.ok).toBe(true);
@@ -285,7 +322,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     const store = new FakeObjectStore(keys);
     const results = await Promise.all(
       Array.from({ length: 4 }, () =>
-        drainCommitEvents(startProcess(2), { resolve: resolveByReferences, deliver: deliverTo(store) })),
+        drain(startProcess(2), { resolve: resolveByReferences, deliver: deliverTo(store) })),
     );
     expect(results.reduce((sum, result) => sum + result.delivered, 0)).toBe(keys.length);
     expect(store.calls).toHaveLength(keys.length);
@@ -296,7 +333,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
   it("recovers after a restart: a committed deletion survives, and a delivery cut off by a crash is redelivered once", async () => {
     await reset();
     const writer = startProcess();
-    const app = await serveCleanup(writer, [attachmentCleanupPlugin()]);
+    const app = await serve(writer, [attachmentCleanupPlugin()]);
     await app.attach("att:1", "obj-1");
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
     await app.server.close?.();
@@ -308,7 +345,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     const crashed = deferred<string>();
     const doomed = startProcess();
     const start = Date.now();
-    const doomedDrain = drainCommitEvents(doomed, {
+    const doomedDrain = drain(doomed, {
       now: () => start,
       leaseMs: 1_000,
       resolve: resolveByReferences,
@@ -326,7 +363,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     // A restarted worker, after the lease, delivers it again with the same key.
     const restarted = startProcess();
     let resolvedAgain = false;
-    const result = await drainCommitEvents(restarted, {
+    const result = await drain(restarted, {
       now: () => start + 2_000,
       resolve: async (event: DatafnCommitEvent, ctx) => {
         resolvedAgain = true;
@@ -345,7 +382,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
   it("keeps the decision of a drainer whose lease expired while it resolved", async () => {
     await reset();
     const writer = startProcess();
-    const app = await serveCleanup(writer);
+    const app = await serve(writer);
     await app.attach("att:1", "obj-1");
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
 
@@ -353,7 +390,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     const start = Date.now();
     const resolving = deferred();
     const finish = deferred();
-    const slow = drainCommitEvents(startProcess(), {
+    const slow = drain(startProcess(), {
       now: () => start,
       leaseMs: 1_000,
       resolve: async (event, ctx) => {
@@ -369,7 +406,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     // Past the lease: the next drainer reads the event as unresolved, and its
     // claim waits on the row until the slow drainer's decision commits.
     let resolvedAgain = false;
-    const next = drainCommitEvents(startProcess(), {
+    const next = drain(startProcess(), {
       now: () => start + 2_000,
       resolve: async () => {
         resolvedAgain = true;
@@ -389,7 +426,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
 
   it("drains only the exact namespace on a PAD SPACE collation, past an older look-alike, and stores a 100 KB decision whole", async () => {
     await reset();
-    const ns = `pad-${run}`;
+    const ns = PAD_NS;
     // The look-alike is older, so a scan limited to one row reads it first.
     for (const [id, namespace, ageMs] of [[`e1-${run}`, ns, 1_000], [`e2-${run}`, `${ns} `, 2_000]] as const) {
       const now = new Date(Date.now() - ageMs).toISOString();
@@ -402,7 +439,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     expect(await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "namespace", op: "eq", value: ns }])).toHaveLength(2);
     const big = "x".repeat(100_000);
     const decisions: unknown[] = [];
-    const result = await drainCommitEvents(startProcess(), {
+    const result = await drain(startProcess(), {
       namespace: ns,
       limit: 1,
       resolve: async () => ({ action: "cleanup", payload: { big } }),
@@ -410,17 +447,17 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     });
     expect(result).toMatchObject({ claimed: 1, delivered: 1 });
     expect(decisions).toEqual([{ big }]);
-    const left = await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "type", op: "eq", value: "pad-test" }]);
+    const left = await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "namespace", op: "eq", value: ns }]);
     expect(left.map((row) => row.namespace)).toEqual([`${ns} `]);
-    await admin.rawSql!.query(`DELETE FROM \`${COMMIT_EVENT_OUTBOX_TABLE}\` WHERE \`type\` = ?`, ["pad-test"]);
+    await admin.rawSql!.query(`DELETE FROM \`${COMMIT_EVENT_OUTBOX_TABLE}\` WHERE BINARY \`namespace\` = ?`, [`${ns} `]);
   });
 
   it("enqueues one event when two processes delete the same record at once", async () => {
     await reset();
     const writer = startProcess();
     const other = startProcess();
-    const app = await serveCleanup(writer);
-    const second = await serveCleanup(other);
+    const app = await serve(writer);
+    const second = await serve(other);
     await app.attach("att:1", "obj-1");
     await Promise.all([app.remove("att:1"), second.remove("att:1")]);
     expect((await events()).map((row) => row.record_id)).toEqual(["att:1"]);

@@ -171,11 +171,15 @@ export function datafnCommitEventsPlugin(config: DatafnCommitEventsConfig): Data
 export function getDatafnCommitEventsConfig(
   plugins: readonly DatafnPlugin[] | undefined,
 ): DatafnCommitEventsConfig | null {
+  let found: DatafnCommitEventsConfig | null = null;
   for (const plugin of plugins ?? []) {
     const config = (plugin as Partial<DatafnCommitEventsPlugin>)[DATAFN_COMMIT_EVENTS_CAPABILITY];
-    if (config) return config;
+    if (!config) continue;
+    // A second plugin's resources would otherwise delete without events.
+    if (found) invalid("only one commit events plugin can be installed; list every resource in one plugin");
+    found = config;
   }
-  return null;
+  return found;
 }
 
 /** Whether `db` can run the callback-style transactions commit events need. */
@@ -381,6 +385,16 @@ interface DeleteParams {
  * reports only the rows its own statement removed (a row a concurrent
  * transaction deleted first is reported by that transaction).
  */
+/**
+ * `promise` with a no-op rejection handler attached, so the runtime never
+ * reports its rejection as unhandled. The promise itself still rejects for
+ * anyone who awaits it.
+ */
+function observed<T>(promise: Promise<T>): Promise<T> {
+  promise.catch(() => {});
+  return promise;
+}
+
 export function withCommitEvents(
   db: Adapter,
   config: DatafnCommitEventsConfig | null,
@@ -403,12 +417,14 @@ export function withCommitEvents(
         record: { ...row },
         enqueueCommitEvent: (event) => {
           if (!open) {
-            return Promise.reject(new DatafnCommitEventsError(
+            return observed(Promise.reject(new DatafnCommitEventsError(
               "DATAFN_COMMIT_EVENTS_INVALID",
               "enqueueCommitEvent was called after its onDelete hook returned",
-            ));
+            )));
           }
-          const enqueued = insertCommitEvent(db, namespace, resource, id, event);
+          // Observed at once, so a rejection the hook does not wait for is
+          // never an unhandled rejection; it still fails the write below.
+          const enqueued = observed(insertCommitEvent(db, namespace, resource, id, event));
           enqueues.push(enqueued);
           return enqueued;
         },
@@ -551,7 +567,7 @@ export interface DrainCommitEventsOptions {
   fenceNamespaces?(event: DatafnCommitEvent): readonly string[];
   /** Only events of this namespace (default: every namespace). */
   namespace?: string;
-  /** Most events claimed in one call (default 50). */
+  /** Most events claimed in one call, a positive integer (default 50). */
   limit?: number;
   /** How long a claim keeps other drainers away (default 5 minutes). */
   leaseMs?: number;
@@ -617,6 +633,12 @@ function eventFor(claimed: ClaimedEvent): DatafnCommitEvent {
   return { ...claimed.event, payload: parseStored(claimed.payload, "payload") };
 }
 
+function positiveInteger(value: number | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) invalid(`${name} must be a positive integer`);
+  return value;
+}
+
 function positive(value: number | undefined, fallback: number, name: string): number {
   if (value === undefined) return fallback;
   if (!Number.isFinite(value) || value <= 0) invalid(`${name} must be a positive number`);
@@ -677,7 +699,7 @@ export async function drainCommitEvents(
   if (options.fenceNamespaces !== undefined && typeof options.fenceNamespaces !== "function") {
     invalid("fenceNamespaces must be a function");
   }
-  const limit = Math.floor(positive(options.limit, DEFAULT_DRAIN_LIMIT, "limit"));
+  const limit = positiveInteger(options.limit, DEFAULT_DRAIN_LIMIT, "limit");
   const leaseMs = positive(options.leaseMs, DEFAULT_LEASE_MS, "leaseMs");
   const baseMs = positive(options.retry?.baseMs, DEFAULT_RETRY_BASE_MS, "retry.baseMs");
   const maxMs = positive(options.retry?.maxMs, DEFAULT_RETRY_MAX_MS, "retry.maxMs");
@@ -791,7 +813,8 @@ export async function drainCommitEvents(
         yield row;
         if (++found >= limit) return;
       }
-      if (page.length < limit) return;
+      // An empty or short page is the end of the due events.
+      if (page.length === 0 || page.length < limit) return;
     }
   }
 

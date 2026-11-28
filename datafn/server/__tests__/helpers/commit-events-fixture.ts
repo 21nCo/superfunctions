@@ -26,8 +26,10 @@
  * - The namespace-scoped adapter compares namespaces with the database's
  *   equality, so ownership holds only where that comparison is exact: on
  *   MySQL the application tables' namespace column needs a binary NO PAD
- *   collation (utf8mb4_0900_bin), or namespace ids must be canonical (no two
- *   differ only in case or trailing spaces). The memory adapter and
+ *   collation (utf8mb4_0900_bin), or namespace ids must come from a set the
+ *   collation never folds together (e.g. lowercase ASCII letters, digits and
+ *   '-', no trailing spaces): collations can fold case, accents, character
+ *   width and trailing spaces. The memory adapter and
  *   PostgreSQL used here compare exactly.
  */
 import { expect } from "vitest";

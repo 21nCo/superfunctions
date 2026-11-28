@@ -788,6 +788,69 @@ describe("DATA-54 commit event contract", () => {
     expect(getDatafnCommitEventsConfig([])).toBeNull();
   });
 
+  it("refuses a second commit events plugin when the server starts", async () => {
+    const second = datafnCommitEventsPlugin({ resources: ["note"], onDelete: () => {} });
+    expect(() => getDatafnCommitEventsConfig([attachmentCleanupPlugin(), second])).toThrow(/only one commit events plugin/);
+    await expect(serveCleanup(memoryAdapter() as Adapter, [attachmentCleanupPlugin(), second]))
+      .rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
+  });
+
+  it("never leaves an enqueue rejection unhandled, while the hook awaits other work or after it returned", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const base = memoryAdapter() as Adapter;
+      const truncating = interceptInternal(base, async (method, table, args, call) => {
+        if (method === "create" && table === COMMIT_EVENT_OUTBOX_TABLE) {
+          const [row] = args;
+          return call({ ...row, payload: String(row.payload).slice(0, -1) });
+        }
+        return call(...args);
+      });
+      let late: ((event: any) => Promise<string>) | undefined;
+      const app = await serveCleanup(truncating, [
+        datafnCommitEventsPlugin({
+          resources: ["attachment"],
+          async onDelete(ctx) {
+            late = ctx.enqueueCommitEvent;
+            // Not awaited: it rejects while the hook waits on a timer.
+            void ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: 1234 });
+            await new Promise((done) => setTimeout(done, 30));
+          },
+        }),
+      ]);
+      await app.attach("att:1", "obj-1");
+      expect((await app.remove("att:1")).body.result.ok).toBe(false);
+      expect((await app.transact([{ resource: "attachment", operation: "delete", id: "att:1" }])).body.result?.ok).not.toBe(true);
+      expect((await app.push([{ resource: "attachment", operation: "delete", id: "att:1" }])).body.result.ok).toBe(false);
+      // Called after its hook returned, and never awaited.
+      void late!({ type: EVENT_TYPE });
+      await new Promise((done) => setTimeout(done, 30));
+      expect(await attachmentIds(base)).toEqual(["att:1"]);
+      expect(await events(base)).toEqual([]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it.each([0.5, 0, -1, Number.NaN, 1.5])("rejects limit %s before claiming anything", async (limit) => {
+    const db = memoryAdapter() as Adapter;
+    await insertQueuedEvent(db, "event:limit", "datafn", "obj-1", new Date(Date.now() - 1_000).toISOString());
+    let resolved = false;
+    await expect(drainCommitEvents(db, {
+      limit,
+      resolve: async () => {
+        resolved = true;
+        return { action: "skip" };
+      },
+      deliver: async () => {},
+    })).rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
+    expect(resolved).toBe(false);
+    expect(await events(db)).toHaveLength(1);
+  });
+
   it("rejects an enqueue after its hook returned and an invalid event", async () => {
     const db = memoryAdapter() as Adapter;
     let late: ((event: any) => Promise<string>) | undefined;
@@ -1226,7 +1289,33 @@ describe("DATA-54 commit event contract", () => {
     expect(objectIdsOf(await events(base))).toEqual(["obj-1"]);
   });
 
-  it("drains through the Drizzle adapter on PostgreSQL: claims, decides, delivers and acknowledges each event once", async () => {
+  it("reports commit-event tables that could not be created before a push as retryable, and applies the replayed push", async () => {
+    const base = memoryAdapter() as Adapter;
+    let failCreate = true;
+    const db = interceptInternal(base, async (method, table, args, call) => {
+      if (method === "ensureTable" && table === COMMIT_EVENT_OUTBOX_TABLE && failCreate) {
+        throw new Error("permission denied for schema public");
+      }
+      return call(...args);
+    });
+    await base.create({ model: "attachment", data: { id: "att:1", objectId: "obj-1" }, namespace: "datafn" } as any);
+    const app = await serveCleanup(db);
+    const request = {
+      clientId: "client:push",
+      mutations: [{ version: 1, clientId: "client:push", mutationId: `bootstrap-p-${Date.now()}`, resource: "attachment", operation: "delete", id: "att:1" }],
+    };
+    const failed = await app.send("push", request);
+    expect(failed.status).not.toBe(500);
+    expect(failed.body.result).toMatchObject({ ok: false, applied: [] });
+    expect(failed.body.result.errors).toEqual([expect.objectContaining({ code: "INTERNAL", retryable: true })]);
+    expect(await attachmentIds(base)).toEqual(["att:1"]);
+    failCreate = false;
+    expect((await app.send("push", request)).body.result).toMatchObject({ ok: true });
+    expect(await attachmentIds(base)).toEqual([]);
+    expect(objectIdsOf(await events(base))).toEqual(["obj-1"]);
+  });
+
+  it("drains through the Drizzle adapter on PostgreSQL: claims, decides, delivers and acknowledges each event once", { timeout: 60_000 }, async () => {
     const db = drizzleAdapter({ db: drizzlePglite(new PGlite()), dialect: "postgres" } as any) as Adapter;
     await ensureCommitEventTables(db, "datafn");
     const at = new Date(Date.now() - 1_000).toISOString();

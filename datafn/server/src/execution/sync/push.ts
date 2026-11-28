@@ -386,7 +386,22 @@ export async function executePush(
     });
   } else {
     await changeTracking.ensureReady();
-    if (commitEvents) await ensureCommitEventTables(db, namespace);
+    if (commitEvents) {
+      try {
+        await ensureCommitEventTables(db, namespace);
+      } catch (err) {
+        if (!isCommitEventsUnavailable(err)) throw err;
+        // DATA-54: nothing was written and nothing is stored for
+        // idempotency, so the same push can be retried.
+        logger?.error("Push commit-event tables unavailable", { error: formatUnknownError(err), operation: "push", namespace });
+        return {
+          ok: false,
+          applied: [],
+          errors: [{ mutationId: "", code: "INTERNAL", message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE, path: "$", retryable: true }],
+          cursor: "0",
+        };
+      }
+    }
   }
   await changeTracking.ensureRevisionsReady();
 
