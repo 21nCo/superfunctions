@@ -144,6 +144,34 @@ function mysqlLike(db: Adapter, transactions: string[][]): Adapter {
   }) as Adapter;
 }
 
+type InternalCall = (method: string, table: string, args: any[], call: (...args: any[]) => Promise<any>) => Promise<any>;
+
+/** `db` with every internal-table call, in and out of transactions, passed through `hook`. */
+function interceptInternal(db: Adapter, hook: InternalCall): Adapter {
+  const internalOf = (source: Adapter) =>
+    new Proxy(source.internal as any, {
+      get(internal, method) {
+        const value = Reflect.get(internal, method, internal);
+        if (typeof value !== "function") return value;
+        return (table: string, ...args: any[]) =>
+          hook(String(method), table, args, (...next: any[]) => value.call(internal, table, ...next));
+      },
+    });
+  const wrap = (target: any): Adapter =>
+    new Proxy(target, {
+      get(obj, key) {
+        if (key === "internal") return internalOf(obj);
+        if (key === "transaction") {
+          return (fn: (tx: Adapter) => Promise<unknown>, ...rest: unknown[]) =>
+            obj.transaction((tx: Adapter) => fn(wrap(tx)), ...rest);
+        }
+        const value = Reflect.get(obj, key, obj);
+        return typeof value === "function" ? value.bind(obj) : value;
+      },
+    }) as Adapter;
+  return wrap(db);
+}
+
 const events = async (db: Adapter) => {
   try {
     return await db.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, []);
@@ -590,16 +618,19 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
       expect(await events(db)).toEqual([]);
     });
 
-    it("deletes only the authorized upload: a new upload to the same storage key survives a delayed delivery", async () => {
+    it("deletes only the authorized upload: a byte-identical upload to the same storage key survives a delayed delivery", async () => {
       const { db, store, scoped, drain } = await setup();
       const app = await serveCleanup(db, undefined, { tenant: "tenant-a" });
-      await uploadObject(scoped, "tenant-a", store, "obj-1", "tenant-a/photo.png");
+      await uploadObject(scoped, "tenant-a", store, "obj-1", "tenant-a/photo.png", "same-bytes");
+      const firstEtag = store.etags.get("tenant-a/photo.png");
       await app.attach("att:1", "obj-1");
       expect((await app.remove("att:1")).body.result.ok).toBe(true);
       const result = await drain(async (event, ctx) => {
-        // Between the decision and the delivery, the user uploads a new photo
-        // to the same path; it is a new object with a new version.
-        await uploadObject(scoped, "tenant-a", store, "obj-2", "tenant-a/photo.png");
+        // Between the decision and the delivery, the user uploads the same
+        // bytes to the same path: a new object with a new version, but the
+        // same content ETag, which therefore cannot tell the uploads apart.
+        await uploadObject(scoped, "tenant-a", store, "obj-2", "tenant-a/photo.png", "same-bytes");
+        expect(store.etags.get("tenant-a/photo.png")).toBe(firstEtag);
         await app.attach("att:2", "obj-2");
         await deliverObjectVersion(store)(event, ctx);
       });
@@ -651,6 +682,11 @@ describe("DATA-54 commit events without transactions", () => {
     expect((await app.remove("note:1", "note")).body.result.errors[0].code).toBe("DFQL_UNSUPPORTED");
     const viaTransact = await app.transact([{ resource: "attachment", operation: "delete", id: "att:1" }], false);
     expect(JSON.stringify(viaTransact.body)).toContain("DFQL_UNSUPPORTED");
+    const viaAtomicTransact = await app.transact([
+      { resource: "attachment", operation: "insert", id: "att:3", record: { objectId: "obj-3" } },
+      { resource: "attachment", operation: "delete", id: "att:1" },
+    ], true);
+    expect(JSON.stringify(viaAtomicTransact.body)).toContain("DFQL_UNSUPPORTED");
     const viaPush = await app.push([{ resource: "attachment", operation: "delete", id: "att:1" }]);
     expect(viaPush.body.result.errors[0]).toMatchObject({ code: "DFQL_UNSUPPORTED", retryable: false });
 
@@ -891,6 +927,121 @@ describe("DATA-54 commit event contract", () => {
     ).rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER" });
     // Without the plugin the server starts as before.
     await expect(serveCleanup(drizzleMysql, [])).resolves.toBeTruthy();
+  });
+
+  it("drains only the exact namespace asked for, even when the database matches others", async () => {
+    const base = memoryAdapter() as Adapter;
+    for (const tenant of ["tenant-a", "tenant-a ", "Tenant-A"]) {
+      const app = await serveCleanup(base, undefined, { tenant });
+      await app.attach(`att:${tenant}`, `obj:${tenant}`);
+      expect((await app.remove(`att:${tenant}`)).body.result.ok).toBe(true);
+    }
+    // A MySQL collation that ignores trailing spaces and case.
+    const fold = (value: unknown) => String(value).trimEnd().toLowerCase();
+    const folding = interceptInternal(base, async (method, table, args, call) => {
+      const [where, ...rest] = args;
+      if (method !== "findMany" || table !== COMMIT_EVENT_OUTBOX_TABLE) return call(...args);
+      const byNamespace = where.find((clause: any) => clause.field === "namespace");
+      const rows = await call(where.filter((clause: any) => clause !== byNamespace), ...rest);
+      return byNamespace ? rows.filter((row: any) => fold(row.namespace) === fold(byNamespace.value)) : rows;
+    });
+    const store = new FakeObjectStore();
+    const resolved: string[] = [];
+    const result = await drainCommitEvents(folding, {
+      namespace: "tenant-a",
+      now: () => Date.now() + 1_000,
+      resolve: async (event, ctx) => {
+        resolved.push(event.namespace);
+        return resolveByReferences(event, ctx);
+      },
+      deliver: deliverTo(store),
+    });
+    expect(result).toMatchObject({ claimed: 1, delivered: 1 });
+    expect(resolved).toEqual(["tenant-a"]);
+    expect(store.logicalDeletions).toEqual(["obj:tenant-a"]);
+    expect((await events(base)).map((row) => row.namespace).sort()).toEqual(["Tenant-A", "tenant-a "]);
+  });
+
+  it("converges when another process creates the commit-event tables at the same moment", async () => {
+    const base = memoryAdapter() as Adapter;
+    const raced = new Set<string>();
+    const db = interceptInternal(base, async (method, table, args, call) => {
+      const value = await call(...args);
+      const commitEventTable = table === COMMIT_EVENT_OUTBOX_TABLE || table === COMMIT_EVENT_FENCE_TABLE;
+      if (method === "ensureTable" && commitEventTable && !raced.has(table)) {
+        // The other process's CREATE TABLE IF NOT EXISTS won; PostgreSQL fails this one.
+        raced.add(table);
+        throw new Error(`duplicate key value violates unique constraint "pg_type_typname_nsp_index" (${table})`);
+      }
+      return value;
+    });
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    const removed = await app.remove("att:1");
+    expect(removed.body.result, JSON.stringify(removed.body)).toMatchObject({ ok: true });
+    expect([...raced].sort()).toEqual([COMMIT_EVENT_FENCE_TABLE, COMMIT_EVENT_OUTBOX_TABLE]);
+    expect(objectIdsOf(await events(base))).toEqual(["obj-1"]);
+  });
+
+  it("fails the delete, leaving no event, when the database cuts the payload short", async () => {
+    const base = memoryAdapter() as Adapter;
+    const truncating = interceptInternal(base, async (method, table, args, call) => {
+      if (method === "create" && table === COMMIT_EVENT_OUTBOX_TABLE) {
+        const [row] = args;
+        return call({ ...row, payload: String(row.payload).slice(0, 10) });
+      }
+      return call(...args);
+    });
+    const app = await serveCleanup(truncating);
+    await app.attach("att:1", "obj-1");
+    const removed = await app.remove("att:1");
+    expect(removed.body.result.ok).toBe(false);
+    expect(await attachmentIds(base)).toEqual(["att:1"]);
+    expect(await events(base)).toEqual([]);
+  });
+
+  it("delivers the decision as stored: one the database cuts short is never delivered", async () => {
+    const base = memoryAdapter() as Adapter;
+    const app = await serveCleanup(base);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    const truncating = interceptInternal(base, async (method, table, args, call) => {
+      if (method === "update" && table === COMMIT_EVENT_OUTBOX_TABLE && typeof args[1]?.decision === "string") {
+        return call(args[0], { ...args[1], decision: args[1].decision.slice(0, 10) });
+      }
+      return call(...args);
+    });
+    const deliveries: unknown[] = [];
+    const result = await drainCommitEvents(truncating, {
+      now: () => Date.now() + 1_000,
+      resolve: async () => ({ action: "cleanup", payload: { objectId: "obj-1", note: "x".repeat(100) } }),
+      deliver: async (event) => void deliveries.push(event.decision),
+    });
+    expect(result).toMatchObject({ claimed: 1, retried: 1, delivered: 0 });
+    expect(deliveries).toEqual([]);
+    const [row] = await events(base);
+    expect(row).toMatchObject({ state: "queued", decision: "" });
+    expect(String(row.last_error)).toContain("did not store the commit event's decision");
+  });
+
+  it("retries an event, without resolving it, when a configured fenceNamespaces returns no array", async () => {
+    const db = memoryAdapter() as Adapter;
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    let resolved = 0;
+    const result = await drainCommitEvents(db, {
+      now: () => Date.now() + 1_000,
+      fenceNamespaces: () => null as any,
+      resolve: async (event, ctx) => {
+        resolved += 1;
+        return resolveByReferences(event, ctx);
+      },
+      deliver: async () => {},
+    });
+    expect(result).toMatchObject({ claimed: 1, retried: 1 });
+    expect(resolved).toBe(0);
+    expect(String((await events(db))[0].last_error)).toContain("fenceNamespaces must return an array");
   });
 
   it("rejects an unknown decision and retries the event", async () => {

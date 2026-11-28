@@ -84,7 +84,8 @@ export type DatafnCommitEventsPlugin = DatafnPlugin & {
 export type DatafnCommitEventsErrorCode =
   | "DATAFN_COMMIT_EVENTS_INVALID"
   | "DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS"
-  | "DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER";
+  | "DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER"
+  | "DATAFN_COMMIT_EVENTS_STORAGE_MISMATCH";
 
 export class DatafnCommitEventsError extends Error {
   readonly code: DatafnCommitEventsErrorCode;
@@ -102,6 +103,18 @@ export const COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE =
 
 function invalid(message: string): never {
   throw new DatafnCommitEventsError("DATAFN_COMMIT_EVENTS_INVALID", message);
+}
+
+/** Throws unless the database stored `column` exactly as written (a too-small column can truncate it). */
+function assertStored(row: Record<string, unknown> | null, column: string, written: string): string {
+  const stored = row?.[column];
+  if (stored !== written) {
+    throw new DatafnCommitEventsError(
+      "DATAFN_COMMIT_EVENTS_STORAGE_MISMATCH",
+      `The database did not store the commit event's ${column} as written; check that the column holds long text`,
+    );
+  }
+  return written;
 }
 
 /**
@@ -174,8 +187,16 @@ export async function ensureCommitEventTables(db: Adapter, namespace?: string): 
   let ready = OUTBOX_COLUMNS_READY.get(key);
   if (!ready) {
     ready = (async () => {
-      await ensureInternalTable(db, COMMIT_EVENT_OUTBOX_TABLE);
-      await ensureInternalTable(db, COMMIT_EVENT_FENCE_TABLE);
+      for (const table of [COMMIT_EVENT_OUTBOX_TABLE, COMMIT_EVENT_FENCE_TABLE]) {
+        try {
+          await ensureInternalTable(db, table);
+        } catch {
+          // Two processes creating the table at once: PostgreSQL can fail one
+          // CREATE TABLE IF NOT EXISTS on its catalog after the other one
+          // committed. Checking again finds the table.
+          await ensureInternalTable(db, table);
+        }
+      }
     })();
     OUTBOX_COLUMNS_READY.set(key, ready);
     ready.catch(() => {
@@ -288,6 +309,9 @@ async function insertCommitEvent(
     created_at: now,
     updated_at: now,
   });
+  // Read back in the write's transaction: a payload the database cut short
+  // fails the write instead of reaching the resolver changed.
+  assertStored(await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: id }]), "payload", payload);
   return id;
 }
 
@@ -338,6 +362,9 @@ export function withCommitEvents(
   };
 
   const deleteWatched = async (p: DeleteParams): Promise<number> => {
+    if (!p.where || p.where.length === 0) {
+      throw new Error("delete requires a non-empty where clause; use deleteMany to delete all rows");
+    }
     if (!inTransaction) {
       throw new DatafnCommitEventsError(
         "DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS",
@@ -364,9 +391,9 @@ export function withCommitEvents(
   const overrides: Record<string, (...args: any[]) => Promise<unknown>> = {
     async delete(p: DeleteParams) {
       if (!watched.has(p.model)) return db.delete(p as any);
-      // Nothing removed: the adapter's own delete keeps its behaviour for a
-      // missing row (a no-op or a not-found error).
-      if ((await deleteWatched(p)) === 0) return db.delete(p as any);
+      // A missing row is a no-op, as on every adapter; a row is only ever
+      // removed through deleteWatched, so each removal is reported.
+      await deleteWatched(p);
     },
     async deleteMany(p: DeleteParams) {
       if (!watched.has(p.model)) return db.deleteMany(p as any);
@@ -489,11 +516,11 @@ export interface DrainCommitEventsResult {
 }
 
 interface ClaimedEvent {
-  event: DatafnCommitEvent;
+  event: Omit<DatafnCommitEvent, "payload">;
   state: string;
-  /** The payload as stored (canonical JSON text); every callback gets its own parse. */
+  /** The payload as stored (JSON text); every callback gets its own parse. */
   payload: string;
-  /** The recorded cleanup decision as stored (canonical JSON text). */
+  /** The recorded cleanup decision as stored (JSON text); every delivery gets its own parse. */
   decision: string;
 }
 
@@ -502,23 +529,25 @@ class LostClaimError extends Error {}
 /** A fence row went missing after the drainer ensured it; recreated on the next attempt. */
 class MissingFenceError extends Error {}
 
-/** `text` parsed, then serialized again: the exact JSON a later attempt reads back. */
-function canonicalJson(text: unknown): string {
-  return JSON.stringify(parseJson(text));
+/**
+ * Stored JSON text, parsed. Text that is not JSON (a column that cut it
+ * short) throws, so the event is retried with the error recorded rather
+ * than handed on changed.
+ */
+function parseStored(text: string, column: string): CommitEventJson {
+  try {
+    return JSON.parse(text) as CommitEventJson;
+  } catch {
+    throw new DatafnCommitEventsError(
+      "DATAFN_COMMIT_EVENTS_STORAGE_MISMATCH",
+      `The commit event's stored ${column} is not JSON; check that the column holds long text`,
+    );
+  }
 }
 
 /** A fresh copy of the claimed event for one callback, from the stored payload. */
 function eventFor(claimed: ClaimedEvent): DatafnCommitEvent {
-  return { ...claimed.event, payload: JSON.parse(claimed.payload) as CommitEventJson };
-}
-
-function parseJson(text: unknown): CommitEventJson {
-  if (typeof text !== "string" || text.length === 0) return null;
-  try {
-    return JSON.parse(text) as CommitEventJson;
-  } catch {
-    return null;
-  }
+  return { ...claimed.event, payload: parseStored(claimed.payload, "payload") };
 }
 
 function positive(value: number | undefined, fallback: number, name: string): number {
@@ -577,6 +606,10 @@ export async function drainCommitEvents(
     );
   }
   assertCommitEventsAdapter(db);
+  if (options.namespace !== undefined && typeof options.namespace !== "string") invalid("namespace must be a string");
+  if (options.fenceNamespaces !== undefined && typeof options.fenceNamespaces !== "function") {
+    invalid("fenceNamespaces must be a function");
+  }
   const limit = Math.floor(positive(options.limit, DEFAULT_DRAIN_LIMIT, "limit"));
   const leaseMs = positive(options.leaseMs, DEFAULT_LEASE_MS, "leaseMs");
   const baseMs = positive(options.retry?.baseMs, DEFAULT_RETRY_BASE_MS, "retry.baseMs");
@@ -630,6 +663,9 @@ export async function drainCommitEvents(
   };
 
   for (const row of due) {
+    // The database may compare namespaces loosely (MySQL PAD SPACE or a
+    // case-insensitive collation): drain only the exact namespace asked for.
+    if (options.namespace !== undefined && row.namespace !== options.namespace) continue;
     const claimed = await claim(row);
     if (!claimed) continue;
     result.claimed += 1;
@@ -678,18 +714,16 @@ export async function drainCommitEvents(
       },
     );
     if (claimedCount === 0) return null;
-    const payload = canonicalJson(row.payload);
     return {
       state: String(row.state),
-      payload,
-      decision: canonicalJson(row.decision),
+      payload: String(row.payload ?? ""),
+      decision: String(row.decision ?? ""),
       event: {
         id,
         namespace: String(row.namespace),
         type: String(row.type),
         resource: String(row.resource),
         recordId: String(row.record_id),
-        payload: JSON.parse(payload) as CommitEventJson,
         createdAt: String(row.created_at),
         attempts,
         generation: generation + 1,
@@ -699,7 +733,9 @@ export async function drainCommitEvents(
 
   /** The event's namespace and the extra ones, sorted so drainers lock in one order. */
   function fencesFor(claimed: ClaimedEvent): string[] {
-    const extra = options.fenceNamespaces?.(eventFor(claimed)) ?? [];
+    // A configured callback must name its namespaces: anything but an array
+    // (null included) retries the event rather than resolving it unfenced.
+    const extra: unknown = options.fenceNamespaces ? options.fenceNamespaces(eventFor(claimed)) : [];
     if (!Array.isArray(extra)) invalid("fenceNamespaces must return an array of namespaces");
     for (const namespace of extra) {
       if (typeof namespace !== "string" || namespace.length === 0) invalid("fenceNamespaces must return non-empty strings");
@@ -746,7 +782,7 @@ export async function drainCommitEvents(
         // a decision after this claim read the row: it is final, keep it.
         const current = await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, where);
         if (current && String(current.state) === "authorized") {
-          claimed.decision = canonicalJson(current.decision);
+          claimed.decision = String(current.decision ?? "");
           return "authorized";
         }
         const decision = normalizeDecision(await options.resolve(eventFor(claimed), { db: tx }));
@@ -762,12 +798,18 @@ export async function drainCommitEvents(
           })) === 0) throw new LostClaimError();
           return "deferred";
         }
-        claimed.decision = decision.payload;
         if ((await tx.internal.update(COMMIT_EVENT_OUTBOX_TABLE, where, {
           state: "authorized",
           decision: decision.payload,
           ...touched(),
         })) === 0) throw new LostClaimError();
+        // Delivered from the decision as stored, as every replay is: one the
+        // database cut short rolls the decision back instead.
+        claimed.decision = assertStored(
+          await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, where),
+          "decision",
+          decision.payload,
+        );
         return "authorized";
       },
     );
@@ -778,7 +820,7 @@ export async function drainCommitEvents(
     // The stored representation, freshly parsed: a replay with the same
     // idempotency key receives exactly the same event and decision.
     await options.deliver(
-      { ...eventFor(claimed), decision: JSON.parse(claimed.decision) as CommitEventJson },
+      { ...eventFor(claimed), decision: parseStored(claimed.decision, "decision") },
       { idempotencyKey: event.id, generation: event.generation, attempt: event.attempts },
     );
     let acknowledged = 0;

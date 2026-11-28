@@ -29,6 +29,7 @@ import { wrapWithRowLevelNamespace, type Adapter } from "@superfunctions/db";
 import { createDatafnServer } from "../../src/server.js";
 import {
   datafnCommitEventsPlugin,
+  ensureCommitEventTables,
   takeCommitEventFence,
   type DatafnAuthorizedCommitEvent,
   type DatafnCommitEvent,
@@ -71,8 +72,10 @@ export class FakeObjectStore {
   readonly objects = new Set<string>();
   readonly logicalDeletions: string[] = [];
   readonly calls: Array<{ objectId: string; idempotencyKey: string }> = [];
-  /** The current version of each uploaded storage key. */
+  /** The current version of each uploaded storage key: new for every upload. */
   readonly versions = new Map<string, string>();
+  /** The current ETag of each storage key: a hash of the content, so the same bytes give the same ETag. */
+  readonly etags = new Map<string, string>();
   private readonly applied = new Map<string, string>();
   private uploads = 0;
 
@@ -80,11 +83,12 @@ export class FakeObjectStore {
     for (const key of keys) this.objects.add(key);
   }
 
-  /** Stores a new version at `storageKey`, replacing the current one, and returns it. */
-  upload(storageKey: string): string {
+  /** Stores `content` as a new version at `storageKey`, replacing the current one, and returns the version. */
+  upload(storageKey: string, content = `content-${this.uploads + 1}`): string {
     const version = `v${++this.uploads}`;
     this.objects.add(storageKey);
     this.versions.set(storageKey, version);
+    this.etags.set(storageKey, `etag:${content}`);
     return version;
   }
 
@@ -104,6 +108,7 @@ export class FakeObjectStore {
     if (this.versions.get(storageKey) !== version) return;
     this.objects.delete(storageKey);
     this.versions.delete(storageKey);
+    this.etags.delete(storageKey);
     this.logicalDeletions.push(`${storageKey}@${version}`);
   }
 }
@@ -160,8 +165,9 @@ export async function uploadObject(
   store: FakeObjectStore,
   objectId: string,
   storageKey: string,
+  content?: string,
 ): Promise<string> {
-  const version = store.upload(storageKey);
+  const version = store.upload(storageKey, content);
   await db.create({
     model: "storedObject",
     data: { id: objectId, storageKey, version, state: "live" },
@@ -219,6 +225,8 @@ export function deliverObjectVersion(store: FakeObjectStore) {
  * namespace-scoped adapter the drainer uses.
  */
 export async function attachObject(db: Adapter, namespace: string, id: string, objectId: string): Promise<void> {
+  // The fence tables and row exist only once DataFn needed them; create them first.
+  await ensureCommitEventTables(db, namespace);
   await db.transaction(async (trx) => {
     const tx = trx as unknown as Adapter;
     await takeCommitEventFence(tx, namespace);

@@ -2,8 +2,10 @@
  * DATA-54: commit events under truly concurrent PostgreSQL sessions. PGlite
  * has one session, so these run only against a PostgreSQL server named by
  * DATAFN_TEST_POSTGRES_URL (skipped otherwise), at its default READ COMMITTED
- * isolation. Each "process" is its own connection pool; a restart is a new
- * pool over the same database.
+ * isolation unless a test says otherwise. Each "process" is its own
+ * connection pool; a restart is a new pool over the same database. Every
+ * write, drain and cleanup is scoped to a namespace unique to this run, so
+ * runs sharing a database never touch each other's events.
  */
 import pg from "pg";
 import { Kysely, PostgresDialect } from "kysely";
@@ -11,6 +13,7 @@ import { kyselyAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  COMMIT_EVENT_FENCE_TABLE,
   COMMIT_EVENT_OUTBOX_TABLE,
   datafnCommitEventsPlugin,
   drainCommitEvents,
@@ -35,13 +38,15 @@ if (!url && process.env.DATAFN_TEST_POSTGRES_REQUIRED === "1") {
 const run = `${process.pid}_${Date.now()}`;
 const noteTable = `data54_note_${run}`;
 const attachmentTable = `data54_attachment_${run}`;
+const NS = `data54-${run}`;
 
 const processes = new Map<Adapter, Kysely<any>>();
 
 /** A new connection pool over the database, as a separate process would have. */
-function startProcess(max = 4): Adapter {
+function startProcess(max = 4, isolation?: "repeatable read"): Adapter {
+  const options = isolation ? `-c default_transaction_isolation=${isolation.replace(" ", "\\ ")}` : undefined;
   const kysely = new Kysely<any>({
-    dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: url, max }) }),
+    dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: url, max, ...(options ? { options } : {}) }) }),
   });
   const db = kyselyAdapter({
     db: kysely,
@@ -94,7 +99,8 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     try {
       await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS "${noteTable}"`));
       await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS "${attachmentTable}"`));
-      await attempt(() => admin?.rawSql?.query(`DELETE FROM "${COMMIT_EVENT_OUTBOX_TABLE}" WHERE "type" = ?`, [EVENT_TYPE]));
+      await attempt(() => admin?.rawSql?.query(`DELETE FROM "${COMMIT_EVENT_OUTBOX_TABLE}" WHERE "namespace" = ?`, [NS]));
+      await attempt(() => admin?.rawSql?.query(`DELETE FROM "${COMMIT_EVENT_FENCE_TABLE}" WHERE "id" = ?`, [NS]));
     } finally {
       await Promise.all([...processes.values()].map((kysely) => kysely.destroy()));
     }
@@ -106,16 +112,25 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     await admin.rawSql!.execute(`DELETE FROM "${attachmentTable}"`);
     await admin.rawSql!.execute(`DELETE FROM "${noteTable}"`);
     await ensureCommitEventTables(admin);
-    await admin.rawSql!.query(`DELETE FROM "${COMMIT_EVENT_OUTBOX_TABLE}" WHERE "type" = ?`, [EVENT_TYPE]);
+    await admin.rawSql!.query(`DELETE FROM "${COMMIT_EVENT_OUTBOX_TABLE}" WHERE "namespace" = ?`, [NS]);
   }
 
   const events = async () =>
-    (await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "type", op: "eq", value: EVENT_TYPE }]));
+    (await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "namespace", op: "eq", value: NS }]));
 
-  it("resolves only after an in-flight write that reattaches the object commits, and then skips it", async () => {
+  /** This run's server on `db`. */
+  const serve = (db: Adapter, plugins?: unknown[]) => serveCleanup(db, plugins, { tenant: NS });
+  /** Drains this run's events only. */
+  const drain = (db: Adapter, options: Parameters<typeof drainCommitEvents>[1]) =>
+    drainCommitEvents(db, { namespace: NS, ...options });
+
+  it.each([
+    ["READ COMMITTED", undefined],
+    ["REPEATABLE READ", "repeatable read" as const],
+  ])("never authorizes a cleanup an in-flight reattaching write invalidates (drainer at %s)", async (_level, isolation) => {
     await reset();
     const writer = startProcess();
-    const app = await serveCleanup(writer, [
+    const app = await serve(writer, [
       datafnCommitEventsPlugin({
         resources: ["attachment"],
         async onDelete(ctx) {
@@ -142,23 +157,35 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     ]);
     await holdEntered.promise;
 
-    const drainer = startProcess();
+    const drainer = startProcess(4, isolation);
     const store = new FakeObjectStore(["obj-1"]);
     let resolveCalled = false;
-    const drained = drainCommitEvents(drainer, {
-      resolve: async (event, ctx) => {
+    const start = Date.now();
+    const options = {
+      retry: { baseMs: 1_000, maxMs: 1_000 },
+      resolve: async (event: DatafnCommitEvent, ctx: { db: Adapter }) => {
         resolveCalled = true;
         return resolveByReferences(event, ctx);
       },
       deliver: deliverTo(store),
-    });
+    };
+    const drained = drain(drainer, { ...options, now: () => start });
     // The resolver waits for the fence: it has not been asked to decide.
     expect(await stillPending(drained)).toBe(true);
     expect(resolveCalled).toBe(false);
 
     holdRelease.resolve();
     expect((await reattach).body.result.ok).toBe(true);
-    expect(await drained).toMatchObject({ claimed: 1, skipped: 1, delivered: 0 });
+    if (isolation) {
+      // The drainer's snapshot predates the write, so PostgreSQL fails its
+      // fence update with a serialization error; the event is retried.
+      expect(await drained).toMatchObject({ claimed: 1, retried: 1, delivered: 0 });
+      expect(resolveCalled).toBe(false);
+      expect(String((await events())[0].last_error)).toMatch(/could not serialize/);
+      expect(await drain(drainer, { ...options, now: () => start + 5_000 })).toMatchObject({ claimed: 1, skipped: 1 });
+    } else {
+      expect(await drained).toMatchObject({ claimed: 1, skipped: 1, delivered: 0 });
+    }
     expect(store.calls).toEqual([]);
     expect(await events()).toEqual([]);
   });
@@ -166,7 +193,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
   it("makes a write that reaches the fence during a decision wait until the decision commits", async () => {
     await reset();
     const writer = startProcess();
-    const app = await serveCleanup(writer);
+    const app = await serve(writer);
     await app.attach("att:1", "obj-1");
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
 
@@ -174,7 +201,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     const finish = deferred();
     const drainer = startProcess();
     const store = new FakeObjectStore(["obj-1"]);
-    const drained = drainCommitEvents(drainer, {
+    const drained = drain(drainer, {
       resolve: async (event, ctx) => {
         const decision = await resolveByReferences(event, ctx);
         decided.resolve();
@@ -197,7 +224,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
   it("delivers each event once across concurrent drainers in separate processes", async () => {
     await reset();
     const writer = startProcess();
-    const app = await serveCleanup(writer);
+    const app = await serve(writer);
     const keys = Array.from({ length: 12 }, (_, i) => `obj-${i}`);
     for (const [i, key] of keys.entries()) await app.attach(`att:${i}`, key);
     for (let i = 0; i < keys.length; i++) expect((await app.remove(`att:${i}`)).body.result.ok).toBe(true);
@@ -205,7 +232,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     const store = new FakeObjectStore(keys);
     const results = await Promise.all(
       Array.from({ length: 4 }, () =>
-        drainCommitEvents(startProcess(2), { resolve: resolveByReferences, deliver: deliverTo(store) })),
+        drain(startProcess(2), { resolve: resolveByReferences, deliver: deliverTo(store) })),
     );
     expect(results.reduce((sum, result) => sum + result.delivered, 0)).toBe(keys.length);
     expect(store.calls).toHaveLength(keys.length);
@@ -216,7 +243,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
   it("recovers after a restart: a committed deletion survives, and a delivery cut off by a crash is redelivered once", async () => {
     await reset();
     const writer = startProcess();
-    const app = await serveCleanup(writer, [attachmentCleanupPlugin()]);
+    const app = await serve(writer, [attachmentCleanupPlugin()]);
     await app.attach("att:1", "obj-1");
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
     await app.server.close?.();
@@ -228,7 +255,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     const crashed = deferred<string>();
     const doomed = startProcess();
     const start = Date.now();
-    const doomedDrain = drainCommitEvents(doomed, {
+    const doomedDrain = drain(doomed, {
       now: () => start,
       leaseMs: 1_000,
       resolve: resolveByReferences,
@@ -246,7 +273,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     // A restarted worker, after the lease, delivers it again with the same key.
     const restarted = startProcess();
     let resolvedAgain = false;
-    const result = await drainCommitEvents(restarted, {
+    const result = await drain(restarted, {
       now: () => start + 2_000,
       resolve: async (event: DatafnCommitEvent, ctx) => {
         resolvedAgain = true;
@@ -265,7 +292,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
   it("keeps the decision of a drainer whose lease expired while it resolved", async () => {
     await reset();
     const writer = startProcess();
-    const app = await serveCleanup(writer);
+    const app = await serve(writer);
     await app.attach("att:1", "obj-1");
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
 
@@ -273,7 +300,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     const start = Date.now();
     const resolving = deferred();
     const finish = deferred();
-    const slow = drainCommitEvents(startProcess(), {
+    const slow = drain(startProcess(), {
       now: () => start,
       leaseMs: 1_000,
       resolve: async (event, ctx) => {
@@ -291,7 +318,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     // claim is conditional on the state it read, so it then claims nothing,
     // and the slow drainer, whose claim is still the latest, delivers.
     let resolvedAgain = false;
-    const next = drainCommitEvents(startProcess(), {
+    const next = drain(startProcess(), {
       now: () => start + 2_000,
       resolve: async () => {
         resolvedAgain = true;
@@ -313,8 +340,8 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     await reset();
     const writer = startProcess();
     const other = startProcess();
-    const app = await serveCleanup(writer);
-    const second = await serveCleanup(other);
+    const app = await serve(writer);
+    const second = await serve(other);
     await app.attach("att:1", "obj-1");
     await Promise.all([app.remove("att:1"), second.remove("att:1")]);
     expect((await events()).map((row) => row.record_id)).toEqual(["att:1"]);
