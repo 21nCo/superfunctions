@@ -14,7 +14,13 @@ import { DbDataStore } from "./db-store.js";
 import { ChangeTrackingService } from "./sync/change-tracking.js";
 import type { DatafnLogger } from "../logger.js";
 import { getDatafnMultiRegionRuntimeConfig } from "../plugins/multi-region.js";
-import { ensureCommitEventTables, getDatafnCommitEventsConfig, takeCommitEventFence } from "./commit-events.js";
+import {
+  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+  ensureCommitEventTables,
+  getDatafnCommitEventsConfig,
+  isCommitEventsUnavailable,
+  takeCommitEventFence,
+} from "./commit-events.js";
 import {
   drainPermissionDirectorySync,
   enqueuePermissionDirectorySync,
@@ -340,6 +346,21 @@ export async function executeTransaction(
               code: "TRANSACTION_ROLLED_BACK",
               message: `Step ${error.stepIndex} failed; all steps rolled back`,
             },
+          },
+        };
+      }
+      // DATA-54: a commit-event fence that could not be taken wrote
+      // nothing (the steps' idempotency records rolled back with it), so
+      // the request is retryable as it stands.
+      if (isCommitEventsUnavailable(error)) {
+        await reconcilePermissionDirectoryAfterSettlement();
+        logger?.error("Transaction failed", { error: String(error), operation: "transact" });
+        return {
+          ok: false,
+          error: {
+            code: "INTERNAL",
+            message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+            details: { path: "$", retryable: true },
           },
         };
       }

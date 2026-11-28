@@ -190,6 +190,46 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     expect(await events()).toEqual([]);
   });
 
+  it("reports a REPEATABLE READ write that waited for the fence as retryable, and applies its replay once", async () => {
+    await reset();
+    const holder = startProcess();
+    const holdEntered = deferred();
+    const holdRelease = deferred();
+    const app = await serve(holder, [
+      datafnCommitEventsPlugin({
+        resources: ["attachment"],
+        async onDelete(ctx) {
+          if (ctx.record.objectId === "obj-hold") {
+            holdEntered.resolve();
+            await holdRelease.promise;
+            return;
+          }
+          await ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: { objectId: ctx.record.objectId as string } });
+        },
+      }),
+    ]);
+    await app.attach("att:1", "obj-1");
+    await app.attach("att:hold", "obj-hold");
+    // This write holds the namespace fence until it is released.
+    const holding = app.remove("att:hold");
+    await holdEntered.promise;
+
+    const writer = await serve(startProcess(4, "repeatable read"));
+    const request = writer.mutation({ resource: "attachment", operation: "delete", id: "att:1" });
+    const waiting = writer.send("mutation", request);
+    expect(await stillPending(waiting)).toBe(true);
+    holdRelease.resolve();
+    expect((await holding).body.result.ok).toBe(true);
+    // Its snapshot predates the holder's commit: PostgreSQL fails the fence update.
+    const failed = (await waiting).body.result;
+    expect(failed, JSON.stringify(failed)).toMatchObject({ ok: false, errors: [{ code: "INTERNAL", retryable: true }] });
+    expect(await events()).toEqual([]);
+
+    const replayed = (await writer.send("mutation", request)).body.result;
+    expect(replayed, JSON.stringify(replayed)).toMatchObject({ ok: true, deduped: false });
+    expect((await events()).map((row) => row.record_id)).toEqual(["att:1"]);
+  });
+
   it("makes a write that reaches the fence during a decision wait until the decision commits", async () => {
     await reset();
     const writer = startProcess();

@@ -54,7 +54,9 @@ import type { DatafnLogger } from "../../logger.js";
 import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   ensureCommitEventTables,
+  isCommitEventsUnavailable,
   takeCommitEventFence,
   withCommitEvents,
   type DatafnCommitEventsConfig,
@@ -1469,6 +1471,13 @@ export async function executePush(
         try {
           if (err?.__opFailed) {
             await recordMutationFailure(mut, err.code, err.message, err.path);
+          } else if (isCommitEventsUnavailable(err)) {
+            // DATA-54: the commit-event fence could not be taken, so nothing
+            // was written; retryable and not stored for idempotency.
+            logger?.error("Push commit-event fence unavailable", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource });
+            await recordMutationFailure(mut, "MUTATION_FAILED", COMMIT_EVENTS_UNAVAILABLE_MESSAGE, `mutations[${mut.mutationId}]`, {
+              remember: false,
+            });
           } else {
             logger?.error("Push atomic mutation failed", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource });
             await recordMutationFailure(mut, "MUTATION_FAILED", "Mutation failed", `mutations[${mut.mutationId}]`);

@@ -1,0 +1,428 @@
+/**
+ * DATA-54: commit events on a MySQL server (InnoDB at its default REPEATABLE
+ * READ), through the Kysely adapter, with truly concurrent sessions. Opt-in:
+ * runs only when DATAFN_TEST_MYSQL_URL names a scratch database
+ * (mysql://user@host:port/database) and the `mysql2` driver is installed,
+ * which @datafn/server does not depend on (`npm install --no-save mysql2`).
+ * The commit-event tables are created from the MySQL DDL in the guide
+ * (documentation/server/commit-events.mdx), so this also checks that DDL.
+ * Each "process" is its own connection pool; a restart is a new pool over
+ * the same database.
+ */
+import { INTERNAL_TABLE_SCHEMAS } from "../src/execution/internal-tables.js";
+import { Kysely, MysqlDialect } from "kysely";
+import { kyselyAdapter } from "@superfunctions/db/adapters";
+import type { Adapter } from "@superfunctions/db";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  COMMIT_EVENT_OUTBOX_TABLE,
+  datafnCommitEventsPlugin,
+  drainCommitEvents,
+  ensureCommitEventTables,
+  type DatafnCommitEvent,
+} from "../src/execution/commit-events.js";
+import {
+  attachmentCleanupPlugin,
+  deliverTo,
+  EVENT_TYPE,
+  FakeObjectStore,
+  resolveByReferences,
+  serveCleanup,
+} from "./helpers/commit-events-fixture.js";
+
+const url = process.env.DATAFN_TEST_MYSQL_URL;
+// A run that must not skip sets this, so a missing server fails the suite.
+if (!url && process.env.DATAFN_TEST_MYSQL_REQUIRED === "1") {
+  throw new Error("DATAFN_TEST_MYSQL_REQUIRED is set but DATAFN_TEST_MYSQL_URL is not");
+}
+
+/** The guide's MySQL DDL for the commit-event tables, as statements. */
+function guideDdl(): string[] {
+  const guide = readFileSync(
+    fileURLToPath(new URL("../../docs/content/docs/documentation/server/commit-events.mdx", import.meta.url)),
+    "utf8",
+  );
+  const block = /```sql\n([\s\S]*?)```/.exec(guide)?.[1];
+  if (!block) throw new Error("The commit-events guide has no sql block");
+  return block.split(";").map((statement) => statement.trim()).filter(Boolean);
+}
+
+// Loaded at run time: the driver is not a dependency of @datafn/server.
+let createPool: (config: Record<string, unknown>) => unknown;
+const run = `${process.pid}_${Date.now()}`;
+const noteTable = `data54_note_${run}`;
+const attachmentTable = `data54_attachment_${run}`;
+
+const processes = new Map<Adapter, Kysely<any>>();
+
+/** A new connection pool over the database, as a separate process would have. */
+function startProcess(max = 4): Adapter {
+  const kysely = new Kysely<any>({
+    dialect: new MysqlDialect({ pool: createPool({ uri: url, connectionLimit: max }) as any }),
+  });
+  const db = kyselyAdapter({
+    db: kysely,
+    dialect: "mysql",
+    schema: { note: noteTable, attachment: attachmentTable },
+  }) as Adapter;
+  processes.set(db, kysely);
+  return db;
+}
+
+async function stopProcess(db: Adapter): Promise<void> {
+  const kysely = processes.get(db);
+  processes.delete(db);
+  await kysely?.destroy();
+}
+
+function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+/** Whether `promise` is still pending after `ms`. */
+async function stillPending(promise: Promise<unknown>, ms = 300): Promise<boolean> {
+  const marker = Symbol("pending");
+  const winner = await Promise.race([promise.then(() => null, () => null), new Promise((done) => setTimeout(() => done(marker), ms))]);
+  return winner === marker;
+}
+
+let admin: Adapter;
+
+describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_000 }, () => {
+  beforeAll(async () => {
+    const driver = "mysql2";
+    try {
+      ({ createPool } = (await import(/* @vite-ignore */ driver)) as { createPool: typeof createPool });
+    } catch (error) {
+      throw new Error(`DATAFN_TEST_MYSQL_URL is set but the mysql2 driver is not installed (npm install --no-save mysql2): ${String(error)}`);
+    }
+    admin = startProcess();
+    // The guide's MySQL DDL for the commit-event tables, as a migration would create them.
+    await admin.rawSql!.execute("DROP TABLE IF EXISTS `__datafn_commit_events`");
+    await admin.rawSql!.execute("DROP TABLE IF EXISTS `__datafn_commit_event_fences`");
+    for (const statement of guideDdl()) {
+      await admin.rawSql!.execute(statement);
+    }
+    for (const [table, columns] of Object.entries(INTERNAL_TABLE_SCHEMAS)) {
+      const cols = columns.map((c) => "\`" + c.name + "\` " + (c.primaryKey ? "VARCHAR(191) NOT NULL PRIMARY KEY" : c.type === "integer" ? "BIGINT" : "TEXT")).join(", ");
+      await admin.rawSql!.execute("CREATE TABLE IF NOT EXISTS \`" + table + "\` (" + cols + ")");
+    }
+    await admin.rawSql!.execute(`CREATE TABLE \`${noteTable}\` (id varchar(191) primary key, \`__ns\` text, title text)`);
+    await admin.rawSql!.execute(`CREATE TABLE \`${attachmentTable}\` (id varchar(191) primary key, \`__ns\` text, \`objectId\` text, \`noteId\` text)`);
+  });
+
+  afterAll(async () => {
+    const failures: unknown[] = [];
+    const attempt = async (step: () => Promise<unknown> | undefined) => {
+      try {
+        await step();
+      } catch (error) {
+        failures.push(error);
+      }
+    };
+    try {
+      await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${noteTable}\``));
+      await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${attachmentTable}\``));
+      await attempt(() => admin?.rawSql?.query(`DELETE FROM \`${COMMIT_EVENT_OUTBOX_TABLE}\` WHERE \`type\` = ?`, [EVENT_TYPE]));
+    } finally {
+      await Promise.all([...processes.values()].map((kysely) => kysely.destroy()));
+    }
+    if (failures.length > 0) throw new AggregateError(failures, "MySQL cleanup failed");
+  });
+
+  /** Removes events and rows left by an earlier test. */
+  async function reset(): Promise<void> {
+    await admin.rawSql!.execute(`DELETE FROM \`${attachmentTable}\``);
+    await admin.rawSql!.execute(`DELETE FROM \`${noteTable}\``);
+    await ensureCommitEventTables(admin);
+    await admin.rawSql!.query(`DELETE FROM \`${COMMIT_EVENT_OUTBOX_TABLE}\` WHERE \`type\` = ?`, [EVENT_TYPE]);
+  }
+
+  const events = async () =>
+    (await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "type", op: "eq", value: EVENT_TYPE }]));
+
+  it("resolves only after an in-flight write that reattaches the object commits, and then skips it", async () => {
+    await reset();
+    const writer = startProcess();
+    const app = await serveCleanup(writer, [
+      datafnCommitEventsPlugin({
+        resources: ["attachment"],
+        async onDelete(ctx) {
+          if (ctx.record.objectId === "obj-hold") {
+            holdEntered.resolve();
+            await holdRelease.promise;
+            return;
+          }
+          await ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: { objectId: ctx.record.objectId as string } });
+        },
+      }),
+    ]);
+    const holdEntered = deferred();
+    const holdRelease = deferred();
+    await app.attach("att:1", "obj-1");
+    await app.attach("att:hold", "obj-hold");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+
+    // One write reattaches obj-1 and is held open, before it commits, by a
+    // second step's delete hook. Its transaction holds the namespace fence.
+    const reattach = app.transact([
+      { resource: "attachment", operation: "insert", id: "att:2", record: { objectId: "obj-1" } },
+      { resource: "attachment", operation: "delete", id: "att:hold" },
+    ]);
+    await holdEntered.promise;
+
+    const drainer = startProcess();
+    const store = new FakeObjectStore(["obj-1"]);
+    let resolveCalled = false;
+    const drained = drainCommitEvents(drainer, {
+      resolve: async (event, ctx) => {
+        resolveCalled = true;
+        return resolveByReferences(event, ctx);
+      },
+      deliver: deliverTo(store),
+    });
+    // The resolver waits for the fence: it has not been asked to decide.
+    expect(await stillPending(drained)).toBe(true);
+    expect(resolveCalled).toBe(false);
+
+    holdRelease.resolve();
+    expect((await reattach).body.result.ok).toBe(true);
+    expect(await drained).toMatchObject({ claimed: 1, skipped: 1, delivered: 0 });
+    expect(store.calls).toEqual([]);
+    expect(await events()).toEqual([]);
+  });
+
+  it("never fixes the snapshot before a later fence: a missing earlier-sorted fence row is created before the decision", async () => {
+    await reset();
+    // First use of the extra namespace: no fence row yet.
+    await admin.rawSql!.query("DELETE FROM `__datafn_commit_event_fences` WHERE `id` = ?", ["aa-shared"]);
+    const writer = startProcess();
+    const holdEntered = deferred();
+    const holdRelease = deferred();
+    const app = await serveCleanup(writer, [
+      datafnCommitEventsPlugin({
+        resources: ["attachment"],
+        async onDelete(ctx) {
+          if (ctx.record.objectId === "obj-hold") {
+            holdEntered.resolve();
+            await holdRelease.promise;
+            return;
+          }
+          await ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: { objectId: ctx.record.objectId as string } });
+        },
+      }),
+    ]);
+    await app.attach("att:1", "obj-1");
+    await app.attach("att:hold", "obj-hold");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    // The reattaching write holds the event namespace's ("datafn") fence.
+    const reattach = app.transact([
+      { resource: "attachment", operation: "insert", id: "att:2", record: { objectId: "obj-1" } },
+      { resource: "attachment", operation: "delete", id: "att:hold" },
+    ]);
+    await holdEntered.promise;
+
+    const store = new FakeObjectStore(["obj-1"]);
+    const drained = drainCommitEvents(startProcess(), {
+      fenceNamespaces: () => ["aa-shared"],
+      resolve: resolveByReferences,
+      deliver: deliverTo(store),
+    });
+    expect(await stillPending(drained)).toBe(true);
+    holdRelease.resolve();
+    expect((await reattach).body.result.ok).toBe(true);
+    expect(await drained).toMatchObject({ claimed: 1, skipped: 1, delivered: 0 });
+    expect(store.calls).toEqual([]);
+    const [fence] = await admin.internal.findMany("__datafn_commit_event_fences", [{ field: "id", op: "eq", value: "aa-shared" }]);
+    expect(fence).toBeTruthy();
+  });
+
+  it("makes a write that reaches the fence during a decision wait until the decision commits", async () => {
+    await reset();
+    const writer = startProcess();
+    const app = await serveCleanup(writer);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+
+    const decided = deferred();
+    const finish = deferred();
+    const drainer = startProcess();
+    const store = new FakeObjectStore(["obj-1"]);
+    const drained = drainCommitEvents(drainer, {
+      resolve: async (event, ctx) => {
+        const decision = await resolveByReferences(event, ctx);
+        decided.resolve();
+        await finish.promise;
+        return decision;
+      },
+      deliver: deliverTo(store),
+    });
+    await decided.promise;
+
+    const write = app.attach("att:2", "obj-other");
+    expect(await stillPending(write)).toBe(true);
+    finish.resolve();
+    await drained;
+    await write;
+    // The decision committed first; the write was ordered after it.
+    expect(store.logicalDeletions).toEqual(["obj-1"]);
+  });
+
+  it("delivers each event once across concurrent drainers in separate processes", async () => {
+    await reset();
+    const writer = startProcess();
+    const app = await serveCleanup(writer);
+    const keys = Array.from({ length: 12 }, (_, i) => `obj-${i}`);
+    for (const [i, key] of keys.entries()) await app.attach(`att:${i}`, key);
+    for (let i = 0; i < keys.length; i++) expect((await app.remove(`att:${i}`)).body.result.ok).toBe(true);
+
+    const store = new FakeObjectStore(keys);
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        drainCommitEvents(startProcess(2), { resolve: resolveByReferences, deliver: deliverTo(store) })),
+    );
+    expect(results.reduce((sum, result) => sum + result.delivered, 0)).toBe(keys.length);
+    expect(store.calls).toHaveLength(keys.length);
+    expect([...store.logicalDeletions].sort()).toEqual([...keys].sort());
+    expect(await events()).toEqual([]);
+  });
+
+  it("recovers after a restart: a committed deletion survives, and a delivery cut off by a crash is redelivered once", async () => {
+    await reset();
+    const writer = startProcess();
+    const app = await serveCleanup(writer, [attachmentCleanupPlugin()]);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    await app.server.close?.();
+    await stopProcess(writer);
+
+    // The first worker authorizes the cleanup, deletes the object, and dies
+    // before acknowledging it.
+    const store = new FakeObjectStore(["obj-1"]);
+    const crashed = deferred<string>();
+    const doomed = startProcess();
+    const start = Date.now();
+    const doomedDrain = drainCommitEvents(doomed, {
+      now: () => start,
+      leaseMs: 1_000,
+      resolve: resolveByReferences,
+      deliver: async (event, ctx) => {
+        await deliverTo(store)(event, ctx);
+        crashed.resolve(ctx.idempotencyKey);
+        await new Promise(() => {});
+      },
+    });
+    void doomedDrain;
+    const firstKey = await crashed.promise;
+    const [orphaned] = await events();
+    expect(orphaned).toMatchObject({ id: firstKey, state: "authorized", generation: 1 });
+
+    // A restarted worker, after the lease, delivers it again with the same key.
+    const restarted = startProcess();
+    let resolvedAgain = false;
+    const result = await drainCommitEvents(restarted, {
+      now: () => start + 2_000,
+      resolve: async (event: DatafnCommitEvent, ctx) => {
+        resolvedAgain = true;
+        return resolveByReferences(event, ctx);
+      },
+      deliver: deliverTo(store),
+    });
+    expect(result).toMatchObject({ claimed: 1, delivered: 1 });
+    expect(resolvedAgain).toBe(false);
+    expect(store.calls.map((call) => call.idempotencyKey)).toEqual([firstKey, firstKey]);
+    expect(store.logicalDeletions).toEqual(["obj-1"]);
+    expect(await events()).toEqual([]);
+    await stopProcess(doomed);
+  });
+
+  it("keeps the decision of a drainer whose lease expired while it resolved", async () => {
+    await reset();
+    const writer = startProcess();
+    const app = await serveCleanup(writer);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+
+    const store = new FakeObjectStore(["obj-1"]);
+    const start = Date.now();
+    const resolving = deferred();
+    const finish = deferred();
+    const slow = drainCommitEvents(startProcess(), {
+      now: () => start,
+      leaseMs: 1_000,
+      resolve: async (event, ctx) => {
+        const decision = await resolveByReferences(event, ctx);
+        resolving.resolve();
+        await finish.promise;
+        return decision;
+      },
+      deliver: deliverTo(store),
+    });
+    await resolving.promise;
+
+    // Past the lease: the next drainer reads the event as unresolved, and its
+    // claim waits on the row until the slow drainer's decision commits.
+    let resolvedAgain = false;
+    const next = drainCommitEvents(startProcess(), {
+      now: () => start + 2_000,
+      resolve: async () => {
+        resolvedAgain = true;
+        return { action: "skip" };
+      },
+      deliver: deliverTo(store),
+    });
+    expect(await stillPending(next)).toBe(true);
+    finish.resolve();
+
+    expect(await next).toMatchObject({ claimed: 0, delivered: 0, skipped: 0 });
+    expect(resolvedAgain).toBe(false);
+    expect(await slow).toMatchObject({ claimed: 1, delivered: 1, lost: 0 });
+    expect(store.logicalDeletions).toEqual(["obj-1"]);
+    expect(await events()).toEqual([]);
+  });
+
+  it("drains only the exact namespace on a PAD SPACE collation, past an older look-alike, and stores a 100 KB decision whole", async () => {
+    await reset();
+    const ns = `pad-${run}`;
+    // The look-alike is older, so a scan limited to one row reads it first.
+    for (const [id, namespace, ageMs] of [[`e1-${run}`, ns, 1_000], [`e2-${run}`, `${ns} `, 2_000]] as const) {
+      const now = new Date(Date.now() - ageMs).toISOString();
+      await admin.internal.create(COMMIT_EVENT_OUTBOX_TABLE, {
+        id, namespace, type: "pad-test", resource: "attachment", record_id: id, payload: "{}", state: "queued",
+        decision: "", generation: 0, fence_token: "", attempts: 0, next_attempt_at: now, last_error: "", created_at: now, updated_at: now,
+      });
+    }
+    // The database itself matches both rows.
+    expect(await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "namespace", op: "eq", value: ns }])).toHaveLength(2);
+    const big = "x".repeat(100_000);
+    const decisions: unknown[] = [];
+    const result = await drainCommitEvents(startProcess(), {
+      namespace: ns,
+      limit: 1,
+      resolve: async () => ({ action: "cleanup", payload: { big } }),
+      deliver: async (event) => void decisions.push(event.decision),
+    });
+    expect(result).toMatchObject({ claimed: 1, delivered: 1 });
+    expect(decisions).toEqual([{ big }]);
+    const left = await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "type", op: "eq", value: "pad-test" }]);
+    expect(left.map((row) => row.namespace)).toEqual([`${ns} `]);
+    await admin.rawSql!.query(`DELETE FROM \`${COMMIT_EVENT_OUTBOX_TABLE}\` WHERE \`type\` = ?`, ["pad-test"]);
+  });
+
+  it("enqueues one event when two processes delete the same record at once", async () => {
+    await reset();
+    const writer = startProcess();
+    const other = startProcess();
+    const app = await serveCleanup(writer);
+    const second = await serveCleanup(other);
+    await app.attach("att:1", "obj-1");
+    await Promise.all([app.remove("att:1"), second.remove("att:1")]);
+    expect((await events()).map((row) => row.record_id)).toEqual(["att:1"]);
+  });
+});

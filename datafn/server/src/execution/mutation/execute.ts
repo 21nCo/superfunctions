@@ -45,8 +45,10 @@ import {
 import { getDatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   ensureCommitEventTables,
   getDatafnCommitEventsConfig,
+  isCommitEventsUnavailable,
   supportsCommitEventTransactions,
   takeCommitEventFence,
   withCommitEvents,
@@ -1459,6 +1461,23 @@ export async function executeMutation(
   const hasGuard = !!mutation.if;
   // DI-002: Use adapter capabilities to determine transaction support.
   // capabilities.transactions.supported === false means explicitly no support (e.g. memoryAdapter).
+  // DATA-54: a write that could not prepare or take its commit-event fence
+  // wrote nothing; it is retryable and not stored for idempotency, so a
+  // replay applies it.
+  let commitEventsUnavailable = false;
+  const transactionFailure = (err: unknown): MutationResult => {
+    commitEventsUnavailable = isCommitEventsUnavailable(err);
+    return {
+      ok: false,
+      mutationId: effectiveMutationId,
+      affectedIds: [],
+      errors: [commitEventsUnavailable
+        ? { code: "INTERNAL", message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE, path: "$", retryable: true }
+        : { code: "INTERNAL", message: "Transaction failed", path: "$", retryable: false }],
+      deduped: false,
+    };
+  };
+
   // If capabilities are absent/incomplete (e.g. test mocks), fall back to duck-typing.
   const hasTransaction =
     !insideTransaction &&
@@ -1527,13 +1546,7 @@ export async function executeMutation(
           operation: mutation.operation,
           resource: mutation.resource,
         });
-        txMutationResult = {
-          ok: false,
-          mutationId: effectiveMutationId,
-          affectedIds: [],
-          errors: [{ code: "INTERNAL", message: "Transaction failed", path: "$", retryable: false }],
-          deduped: false,
-        };
+        txMutationResult = transactionFailure(err);
       }
     }
 
@@ -1568,7 +1581,7 @@ export async function executeMutation(
       if (searchProvider && (txMutationResult as MutationResult).ok) {
         await tryUpdateSearchIndex(searchProvider, mutation, db, namespace, logger, multiRegionRuntime);
       }
-      if (mutation.clientId && mutation.mutationId) {
+      if (mutation.clientId && mutation.mutationId && !commitEventsUnavailable) {
         await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
       }
       return txMutationResult as MutationResult;
@@ -1652,13 +1665,7 @@ export async function executeMutation(
           operation: mutation.operation,
           resource: mutation.resource,
         });
-        txMutationResult = {
-          ok: false,
-          mutationId: effectiveMutationId,
-          affectedIds: [],
-          errors: [{ code: "INTERNAL", message: "Transaction failed", path: "$", retryable: false }],
-          deduped: false,
-        };
+        txMutationResult = transactionFailure(err);
       }
     }
 
@@ -1672,7 +1679,7 @@ export async function executeMutation(
       if (searchProvider && (txMutationResult as MutationResult).ok) {
         await tryUpdateSearchIndex(searchProvider, mutation, db, namespace, logger, multiRegionRuntime);
       }
-      if (mutation.clientId && mutation.mutationId) {
+      if (mutation.clientId && mutation.mutationId && !commitEventsUnavailable) {
         await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
       }
       return txMutationResult as MutationResult;

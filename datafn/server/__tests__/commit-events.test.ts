@@ -7,6 +7,8 @@
 import { PGlite } from "@electric-sql/pglite";
 import { Kysely, PostgresDialect, type PostgresPool, type PostgresPoolClient, type PostgresQueryResult } from "kysely";
 import { kyselyAdapter, memoryAdapter } from "@superfunctions/db/adapters";
+import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
+import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import type { Adapter } from "@superfunctions/db";
 import { describe, expect, it } from "vitest";
 import {
@@ -170,6 +172,48 @@ function interceptInternal(db: Adapter, hook: InternalCall): Adapter {
       },
     }) as Adapter;
   return wrap(db);
+}
+
+/** `db` comparing outbox namespaces as a MySQL collation that ignores trailing spaces and case does. */
+function foldingNamespaces(db: Adapter): Adapter {
+  const fold = (value: unknown) => String(value).trimEnd().toLowerCase();
+  return interceptInternal(db, async (method, table, args, call) => {
+    const [where, ...rest] = args;
+    if (method !== "findMany" || table !== COMMIT_EVENT_OUTBOX_TABLE) return call(...args);
+    const byNamespace = where.find((clause: any) => clause.field === "namespace");
+    const rows = await call(where.filter((clause: any) => clause !== byNamespace), ...rest);
+    return byNamespace ? rows.filter((row: any) => fold(row.namespace) === fold(byNamespace.value)) : rows;
+  });
+}
+
+/** A queued outbox row as an enqueue stores it, written directly. */
+async function insertQueuedEvent(db: Adapter, id: string, namespace: string, objectId: string, at: string): Promise<void> {
+  await db.internal.create(COMMIT_EVENT_OUTBOX_TABLE, {
+    id,
+    namespace,
+    type: EVENT_TYPE,
+    resource: "attachment",
+    record_id: `att:${objectId}`,
+    payload: JSON.stringify({ objectId }),
+    state: "queued",
+    decision: "",
+    generation: 0,
+    fence_token: "",
+    attempts: 0,
+    next_attempt_at: at,
+    last_error: "",
+    created_at: at,
+    updated_at: at,
+  });
+}
+
+/** Due outbox rows of look-alike namespaces, all at one instant before any real event. */
+async function insertLookAlikes(db: Adapter, count: number, at: string): Promise<void> {
+  await ensureCommitEventTables(db);
+  for (let i = 0; i < count; i++) {
+    const id = `look-alike-${String(i).padStart(3, "0")}`;
+    await insertQueuedEvent(db, id, i % 2 === 0 ? "tenant-a " : "Tenant-A", `obj:${id}`, at);
+  }
 }
 
 const events = async (db: Adapter) => {
@@ -936,15 +980,7 @@ describe("DATA-54 commit event contract", () => {
       await app.attach(`att:${tenant}`, `obj:${tenant}`);
       expect((await app.remove(`att:${tenant}`)).body.result.ok).toBe(true);
     }
-    // A MySQL collation that ignores trailing spaces and case.
-    const fold = (value: unknown) => String(value).trimEnd().toLowerCase();
-    const folding = interceptInternal(base, async (method, table, args, call) => {
-      const [where, ...rest] = args;
-      if (method !== "findMany" || table !== COMMIT_EVENT_OUTBOX_TABLE) return call(...args);
-      const byNamespace = where.find((clause: any) => clause.field === "namespace");
-      const rows = await call(where.filter((clause: any) => clause !== byNamespace), ...rest);
-      return byNamespace ? rows.filter((row: any) => fold(row.namespace) === fold(byNamespace.value)) : rows;
-    });
+    const folding = foldingNamespaces(base);
     const store = new FakeObjectStore();
     const resolved: string[] = [];
     const result = await drainCommitEvents(folding, {
@@ -1055,5 +1091,167 @@ describe("DATA-54 commit event contract", () => {
     });
     expect(result).toMatchObject({ claimed: 1, retried: 1, delivered: 0 });
     expect((await events(db))[0]).toMatchObject({ state: "queued" });
+  });
+
+  it.each([
+    ["limit 1 behind one older look-alike", 1, 1],
+    ["the default limit behind more look-alikes than it", 60, undefined],
+  ])("is not starved by look-alike namespaces: %s", async (_name, lookAlikes, limit) => {
+    const base = memoryAdapter() as Adapter;
+    const app = await serveCleanup(base, undefined, { tenant: "tenant-a" });
+    await app.attach("att:a", "obj:a");
+    expect((await app.remove("att:a")).body.result.ok).toBe(true);
+    await insertLookAlikes(base, lookAlikes, new Date(Date.now() - 60_000).toISOString());
+    const store = new FakeObjectStore();
+    const result = await drainCommitEvents(foldingNamespaces(base), {
+      namespace: "tenant-a",
+      limit,
+      now: () => Date.now() + 1_000,
+      resolve: resolveByReferences,
+      deliver: deliverTo(store),
+    });
+    expect(result).toMatchObject({ claimed: 1, delivered: 1 });
+    expect(store.logicalDeletions).toEqual(["obj:a"]);
+    // The look-alikes stay for their own drainers, unclaimed.
+    const left = await events(base);
+    expect(left).toHaveLength(lookAlikes);
+    expect(left.every((row) => Number(row.generation) === 0)).toBe(true);
+  });
+
+  it("still claims at most limit events of the exact namespace when it pages past look-alikes", async () => {
+    const base = memoryAdapter() as Adapter;
+    const app = await serveCleanup(base, undefined, { tenant: "tenant-a" });
+    for (const i of [1, 2, 3]) {
+      await app.attach(`att:${i}`, `obj:${i}`);
+      expect((await app.remove(`att:${i}`)).body.result.ok).toBe(true);
+    }
+    await insertLookAlikes(base, 5, new Date(Date.now() - 60_000).toISOString());
+    const result = await drainCommitEvents(foldingNamespaces(base), {
+      namespace: "tenant-a",
+      limit: 2,
+      now: () => Date.now() + 1_000,
+      resolve: resolveByReferences,
+      deliver: async () => {},
+    });
+    expect(result).toMatchObject({ claimed: 2, delivered: 2 });
+    expect((await events(base)).filter((row) => row.namespace === "tenant-a")).toHaveLength(1);
+  });
+
+  it.each([
+    ["catches the rejection", "caught"],
+    ["does not wait for it", "unawaited"],
+  ] as const)("fails the delete when an enqueue fails and the hook %s, on /mutation, /transact and /push", async (_name, mode) => {
+    const base = memoryAdapter() as Adapter;
+    const truncating = interceptInternal(base, async (method, table, args, call) => {
+      if (method === "create" && table === COMMIT_EVENT_OUTBOX_TABLE) {
+        const [row] = args;
+        // Still JSON once cut short: "1234" stored as "123".
+        return call({ ...row, payload: String(row.payload).slice(0, -1) });
+      }
+      return call(...args);
+    });
+    const swallowing = datafnCommitEventsPlugin({
+      resources: ["attachment"],
+      async onDelete(ctx) {
+        const enqueued = ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: 1234 });
+        if (mode === "caught") await enqueued.catch(() => undefined);
+      },
+    });
+    const app = await serveCleanup(truncating, [swallowing]);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(false);
+    expect((await app.transact([{ resource: "attachment", operation: "delete", id: "att:1" }])).body.result?.ok).not.toBe(true);
+    expect((await app.push([{ resource: "attachment", operation: "delete", id: "att:1" }])).body.result.ok).toBe(false);
+    expect(await attachmentIds(base)).toEqual(["att:1"]);
+    expect(await events(base)).toEqual([]);
+  });
+
+  it("reports a fence that could not be taken as retryable and does not remember it, on /mutation, /transact and /push", async () => {
+    const base = memoryAdapter() as Adapter;
+    let failFence = 0;
+    const db = interceptInternal(base, async (method, table, args, call) => {
+      if (method === "update" && table === COMMIT_EVENT_FENCE_TABLE && failFence > 0) {
+        failFence -= 1;
+        // What a writer that waited for the fence gets under PostgreSQL REPEATABLE READ.
+        throw Object.assign(new Error("could not serialize access due to concurrent update"), { code: "40001" });
+      }
+      return call(...args);
+    });
+    const app = await serveCleanup(db);
+    for (const i of [1, 2, 3]) await app.attach(`att:${i}`, `obj-${i}`);
+    const viaMutation = app.mutation({ resource: "attachment", operation: "delete", id: "att:1" });
+    const viaTransact = { atomic: true, steps: [{ mutation: app.mutation({ resource: "attachment", operation: "delete", id: "att:2" }) }] };
+    const viaPush = {
+      clientId: "client:push",
+      mutations: [{ version: 1, clientId: "client:push", mutationId: `fence-p-${Date.now()}`, resource: "attachment", operation: "delete", id: "att:3" }],
+    };
+
+    failFence = 1;
+    const mutation = await app.send("mutation", viaMutation);
+    expect(mutation.body.result.errors[0]).toMatchObject({ code: "INTERNAL", retryable: true });
+    failFence = 1;
+    const transact = await app.send("transact", viaTransact);
+    expect(JSON.stringify(transact.body)).toContain('"retryable":true');
+    failFence = 1;
+    const push = await app.send("push", viaPush);
+    expect(push.body.result.errors[0]).toMatchObject({ retryable: true });
+    expect(await attachmentIds(base)).toEqual(["att:1", "att:2", "att:3"]);
+    expect(await events(base)).toEqual([]);
+
+    // The same requests replayed apply the deletes once.
+    expect((await app.send("mutation", viaMutation)).body.result).toMatchObject({ ok: true, deduped: false });
+    expect((await app.send("transact", viaTransact)).body.result).toMatchObject({ ok: true });
+    expect((await app.send("push", viaPush)).body.result).toMatchObject({ ok: true });
+    expect(await attachmentIds(base)).toEqual([]);
+    expect(objectIdsOf(await events(base))).toEqual(["obj-1", "obj-2", "obj-3"]);
+  });
+
+  it("reports commit-event tables that could not be created as retryable, and creates them on the replay", async () => {
+    const base = memoryAdapter() as Adapter;
+    let failCreate = true;
+    const db = interceptInternal(base, async (method, table, args, call) => {
+      if (method === "ensureTable" && table === COMMIT_EVENT_OUTBOX_TABLE && failCreate) {
+        throw new Error("permission denied for schema public");
+      }
+      return call(...args);
+    });
+    // A record written before the server enabled commit events.
+    await base.create({ model: "attachment", data: { id: "att:1", objectId: "obj-1" }, namespace: "datafn" } as any);
+    const app = await serveCleanup(db);
+    const request = app.mutation({ resource: "attachment", operation: "delete", id: "att:1" });
+    const failed = await app.send("mutation", request);
+    expect(failed.body.result.errors[0]).toMatchObject({ code: "INTERNAL", retryable: true });
+    failCreate = false;
+    expect((await app.send("mutation", request)).body.result).toMatchObject({ ok: true, deduped: false });
+    expect(objectIdsOf(await events(base))).toEqual(["obj-1"]);
+  });
+
+  it("drains through the Drizzle adapter on PostgreSQL: claims, decides, delivers and acknowledges each event once", async () => {
+    const db = drizzleAdapter({ db: drizzlePglite(new PGlite()), dialect: "postgres" } as any) as Adapter;
+    await ensureCommitEventTables(db, "datafn");
+    const at = new Date(Date.now() - 1_000).toISOString();
+    for (const objectId of ["obj-clean", "obj-kept", "obj-later"]) {
+      await insertQueuedEvent(db, `event:${objectId}`, "datafn", objectId, at);
+    }
+    const store = new FakeObjectStore();
+    const drain = () => drainCommitEvents(db, {
+      namespace: "datafn",
+      now: () => Date.now() + 1_000,
+      resolve: async (event, ctx) => {
+        // The decision's transaction sees the event row it fenced.
+        expect(await ctx.db.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: event.id }])).toBeTruthy();
+        const { objectId } = event.payload as { objectId: string };
+        if (objectId === "obj-kept") return { action: "skip" };
+        if (objectId === "obj-later") return { action: "defer", delayMs: 60_000 };
+        return { action: "cleanup", payload: { objectId } };
+      },
+      deliver: deliverTo(store),
+    });
+    expect(await drain()).toMatchObject({ claimed: 3, delivered: 1, skipped: 1, deferred: 1, retried: 0, lost: 0 });
+    expect(await drain()).toMatchObject({ claimed: 0 });
+    expect(store.logicalDeletions).toEqual(["obj-clean"]);
+    const left = await db.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, []);
+    expect(objectIdsOf(left)).toEqual(["obj-later"]);
+    expect(left[0]).toMatchObject({ state: "queued", generation: 1 });
   });
 });

@@ -23,6 +23,12 @@
  *   fence and refuses an object that is not live in its namespace, through
  *   the same namespace-scoped adapter, so no reference reaches an object
  *   between its cleanup decision and its deletion.
+ * - The namespace-scoped adapter compares namespaces with the database's
+ *   equality, so ownership holds only where that comparison is exact: on
+ *   MySQL the application tables' namespace column needs a binary NO PAD
+ *   collation (utf8mb4_0900_bin), or namespace ids must be canonical (no two
+ *   differ only in case or trailing spaces). The memory adapter and
+ *   PostgreSQL used here compare exactly.
  */
 import { expect } from "vitest";
 import { wrapWithRowLevelNamespace, type Adapter } from "@superfunctions/db";

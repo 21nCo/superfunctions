@@ -85,16 +85,44 @@ export type DatafnCommitEventsErrorCode =
   | "DATAFN_COMMIT_EVENTS_INVALID"
   | "DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS"
   | "DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER"
-  | "DATAFN_COMMIT_EVENTS_STORAGE_MISMATCH";
+  | "DATAFN_COMMIT_EVENTS_STORAGE_MISMATCH"
+  | "DATAFN_COMMIT_EVENTS_UNAVAILABLE";
 
 export class DatafnCommitEventsError extends Error {
   readonly code: DatafnCommitEventsErrorCode;
+  /** The underlying failure, when there is one. */
+  readonly cause?: unknown;
 
-  constructor(code: DatafnCommitEventsErrorCode, message: string) {
+  constructor(code: DatafnCommitEventsErrorCode, message: string, options?: { cause?: unknown }) {
     super(message);
     this.name = "DatafnCommitEventsError";
     this.code = code;
+    if (options && "cause" in options) this.cause = options.cause;
   }
+}
+
+/** The message a write gets when it could not prepare or take its commit-event fence. */
+export const COMMIT_EVENTS_UNAVAILABLE_MESSAGE =
+  "The write could not prepare or take its commit-event fence; retry it";
+
+/**
+ * A failure to create the commit-event tables or fence row, or to take the
+ * fence (a lock wait that ends in a serialization failure or deadlock under
+ * PostgreSQL REPEATABLE READ or SERIALIZABLE, say). Nothing was written: the
+ * write reports it as retryable and does not store it for idempotency.
+ */
+function unavailable(error: unknown): DatafnCommitEventsError {
+  if (error instanceof DatafnCommitEventsError && error.code === "DATAFN_COMMIT_EVENTS_UNAVAILABLE") return error;
+  return new DatafnCommitEventsError(
+    "DATAFN_COMMIT_EVENTS_UNAVAILABLE",
+    `${COMMIT_EVENTS_UNAVAILABLE_MESSAGE}: ${String(error)}`,
+    { cause: error },
+  );
+}
+
+/** Whether `error` is a commit-event fence or bootstrap failure, which a retry of the write may not hit. */
+export function isCommitEventsUnavailable(error: unknown): boolean {
+  return error instanceof DatafnCommitEventsError && error.code === "DATAFN_COMMIT_EVENTS_UNAVAILABLE";
 }
 
 /** The message a delete gets when the adapter cannot commit its event with it. */
@@ -180,9 +208,18 @@ const FENCE_ROWS_READY = new WeakMap<object, Set<string>>();
 
 /**
  * Creates the commit-event tables (outside any transaction) and, when a
- * namespace is given, its fence row. Safe to call repeatedly.
+ * namespace is given, its fence row. Safe to call repeatedly. A failure
+ * throws DATAFN_COMMIT_EVENTS_UNAVAILABLE.
  */
 export async function ensureCommitEventTables(db: Adapter, namespace?: string): Promise<void> {
+  try {
+    await ensureTablesAndFenceRow(db, namespace);
+  } catch (error) {
+    throw unavailable(error);
+  }
+}
+
+async function ensureTablesAndFenceRow(db: Adapter, namespace?: string): Promise<void> {
   const key = adapterIdentity(db);
   let ready = OUTBOX_COLUMNS_READY.get(key);
   if (!ready) {
@@ -234,9 +271,20 @@ export async function ensureCommitEventTables(db: Adapter, namespace?: string): 
  * writes take it as their transaction's first statement while commit events
  * are installed, and `drainCommitEvents` takes it before calling `resolve`, so
  * the two never interleave. An application that writes references outside
- * DataFn takes it in those transactions too.
+ * DataFn takes it in those transactions too. A failure (for example a
+ * serialization failure after waiting for the fence under PostgreSQL
+ * REPEATABLE READ) throws DATAFN_COMMIT_EVENTS_UNAVAILABLE; retry the
+ * transaction.
  */
 export async function takeCommitEventFence(tx: Adapter, namespace: string): Promise<void> {
+  try {
+    await holdOrCreateFence(tx, namespace);
+  } catch (error) {
+    throw unavailable(error);
+  }
+}
+
+async function holdOrCreateFence(tx: Adapter, namespace: string): Promise<void> {
   const now = new Date().toISOString();
   if (await updateCommitEventFence(tx, namespace, now)) return;
   // Inserting the row holds it as well; a concurrent insert fails the write.
@@ -345,20 +393,39 @@ export function withCommitEvents(
   const report = async (resource: string, row: Record<string, unknown>) => {
     let open = true;
     const id = String(row.id);
+    const enqueues: Array<Promise<string>> = [];
+    let hookFailure: { error: unknown } | null = null;
     try {
       await config.onDelete({
         namespace,
         resource,
         id,
         record: { ...row },
-        enqueueCommitEvent: async (event) => {
-          if (!open) invalid("enqueueCommitEvent was called after its onDelete hook returned");
-          return insertCommitEvent(db, namespace, resource, id, event);
+        enqueueCommitEvent: (event) => {
+          if (!open) {
+            return Promise.reject(new DatafnCommitEventsError(
+              "DATAFN_COMMIT_EVENTS_INVALID",
+              "enqueueCommitEvent was called after its onDelete hook returned",
+            ));
+          }
+          const enqueued = insertCommitEvent(db, namespace, resource, id, event);
+          enqueues.push(enqueued);
+          return enqueued;
         },
       });
+    } catch (error) {
+      hookFailure = { error };
     } finally {
       open = false;
     }
+    // A deleting write whose event was not stored never commits: an enqueue
+    // that failed fails the write even when the hook caught the rejection
+    // (or did not wait for it). Every enqueue settles first, so none is
+    // still running in the transaction when it ends.
+    const settled = await Promise.allSettled(enqueues);
+    if (hookFailure) throw hookFailure.error;
+    const failed = settled.find((outcome): outcome is PromiseRejectedResult => outcome.status === "rejected");
+    if (failed) throw failed.reason;
   };
 
   const deleteWatched = async (p: DeleteParams): Promise<number> => {
@@ -622,16 +689,6 @@ export async function drainCommitEvents(
   };
 
   await ensureCommitEventTables(db);
-  const due = await db.internal.findMany(
-    COMMIT_EVENT_OUTBOX_TABLE,
-    [
-      { field: "next_attempt_at", op: "lte", value: at() },
-      ...(options.namespace !== undefined
-        ? [{ field: "namespace", op: "eq" as const, value: options.namespace }]
-        : []),
-    ],
-    { orderBy: "next_attempt_at", limit },
-  );
 
   const owned = (id: string, generation: number) => [
     { field: "id", op: "eq" as const, value: id },
@@ -662,10 +719,7 @@ export async function drainCommitEvents(
     }
   };
 
-  for (const row of due) {
-    // The database may compare namespaces loosely (MySQL PAD SPACE or a
-    // case-insensitive collation): drain only the exact namespace asked for.
-    if (options.namespace !== undefined && row.namespace !== options.namespace) continue;
+  for await (const row of dueEvents()) {
     const claimed = await claim(row);
     if (!claimed) continue;
     result.claimed += 1;
@@ -693,6 +747,53 @@ export async function drainCommitEvents(
     }
   }
   return result;
+
+  /**
+   * Due events, oldest first, at most `limit`. The database may compare
+   * namespaces loosely (MySQL PAD SPACE or a case-insensitive collation), so
+   * a scoped scan can return look-alike namespaces: those are skipped, and
+   * the scan pages on past them (a cursor on next_attempt_at, excluding the
+   * ids already seen at the cursor's value) until it has `limit` events of
+   * the exact namespace or no due event is left, so look-alikes never
+   * starve the namespace asked for.
+   */
+  async function* dueEvents(): AsyncGenerator<Record<string, unknown>> {
+    const dueBy = at();
+    const seen = new Set<string>();
+    let cursor: unknown;
+    let atCursor: string[] = [];
+    let found = 0;
+    for (;;) {
+      const page = await db.internal.findMany(
+        COMMIT_EVENT_OUTBOX_TABLE,
+        [
+          { field: "next_attempt_at", op: "lte", value: dueBy },
+          ...(cursor === undefined ? [] : [{ field: "next_attempt_at", op: "gte" as const, value: cursor }]),
+          ...(atCursor.length === 0 ? [] : [{ field: "id", op: "not_in" as const, value: [...atCursor] }]),
+          ...(options.namespace !== undefined
+            ? [{ field: "namespace", op: "eq" as const, value: options.namespace }]
+            : []),
+        ],
+        { orderBy: "next_attempt_at", limit },
+      );
+      for (const row of page) {
+        const id = String(row.id);
+        if (cursor === undefined || String(row.next_attempt_at) !== String(cursor)) {
+          cursor = row.next_attempt_at;
+          atCursor = [];
+        }
+        atCursor.push(id);
+        // An event settled earlier in this call and due again (a defer with
+        // no delay under a fixed clock) waits for the next call.
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (options.namespace !== undefined && row.namespace !== options.namespace) continue;
+        yield row;
+        if (++found >= limit) return;
+      }
+      if (page.length < limit) return;
+    }
+  }
 
   async function claim(row: Record<string, unknown>): Promise<ClaimedEvent | null> {
     const id = String(row.id);
