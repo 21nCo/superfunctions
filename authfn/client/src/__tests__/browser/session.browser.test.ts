@@ -29,11 +29,15 @@ declare const authfnTest: {
     signOut(): Promise<{ ok: boolean }>;
   };
   label(state: AuthFnRestorableSessionState): string;
-  makeSession(): AuthFnRestorableSession;
+  makeSession(authority?: string): AuthFnRestorableSession;
   session(): AuthFnRestorableSession;
   sessionStates: string[];
   sessionStore(): AuthFnSessionHintStore;
 };
+
+const AUTHORITY = `${APP}/auth`;
+/** A second authority label: the host's regional resolution moved a tab there. */
+const US_AUTHORITY = `${APP}/auth-us`;
 
 let browser: Browser;
 let bundle: string;
@@ -59,6 +63,7 @@ describe('createRestorableSession in Chromium', () => {
   let context: BrowserContext;
   let offline: boolean;
   let held: { answered: () => void; release: Promise<void> } | null;
+  let sessionRequests: number;
 
   beforeEach(async () => {
     const auth = createTestServer({
@@ -68,6 +73,7 @@ describe('createRestorableSession in Chromium', () => {
     });
     offline = false;
     held = null;
+    sessionRequests = 0;
     context = await browser.newContext();
     await context.route(/^https:\/\/app\.example\.com\//, async (route) => {
       const request = route.request();
@@ -77,6 +83,9 @@ describe('createRestorableSession in Chromium', () => {
       }
       if (!url.pathname.startsWith('/auth/')) {
         return route.fulfill({ contentType: 'text/html', body: page });
+      }
+      if (url.pathname === '/auth/session') {
+        sessionRequests += 1;
       }
       if (url.pathname === '/auth/session' && offline) {
         return route.abort('internetdisconnected');
@@ -129,7 +138,8 @@ describe('createRestorableSession in Chromium', () => {
   const start = (tab: Page) => tab.evaluate(async () => authfnTest.label(await authfnTest.makeSession().start()));
   const current = (tab: Page) => tab.evaluate(() => authfnTest.label(authfnTest.session().getState()));
   const states = (tab: Page) => tab.evaluate(() => [...authfnTest.sessionStates]);
-  const stored = (tab: Page) => tab.evaluate(async () => JSON.stringify(await authfnTest.sessionStore().read()));
+  const stored = (tab: Page, authority = AUTHORITY) =>
+    tab.evaluate(async (name) => JSON.stringify(await authfnTest.sessionStore().read(name)), authority);
 
   it('restores the hint after a reload, fences a delayed refresh and converges two tabs', async () => {
     const first = await openPage();
@@ -188,5 +198,40 @@ describe('createRestorableSession in Chromium', () => {
     await second.close();
     expect(await first.evaluate(async () => authfnTest.label(await authfnTest.session().refresh())))
       .toBe(`authenticated:${grace}`);
+  });
+
+  it('keeps tabs on different authorities from overwriting or signing out one another', async () => {
+    const first = await openPage();
+    expect(await start(first)).toBe('signed-out:authority');
+    const ada = await signUp(first, 'ada@example.com');
+    const second = await openPage();
+    expect(await start(second)).toBe(`authenticated:${ada}`);
+
+    // The host moves the second tab to another authority; both keep answering for ada.
+    expect(await second.evaluate(async (authority) =>
+      authfnTest.label(await authfnTest.session().setAuthority(authority)), US_AUTHORITY)).toBe(`authenticated:${ada}`);
+    const requests = sessionRequests;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // No tab revalidates because of the other's write: the records are per authority.
+    expect(sessionRequests).toBe(requests);
+    expect(JSON.parse(await stored(first, US_AUTHORITY))).toMatchObject({ hint: { actorId: ada, authority: US_AUTHORITY } });
+    expect(JSON.parse(await stored(first))).toMatchObject({ hint: { actorId: ada, authority: AUTHORITY } });
+
+    // A sign-out the first tab records for its authority does not sign out the moved tab.
+    await first.evaluate(async () => {
+      await authfnTest.session().signedOut();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await current(first)).toBe('signed-out:sign-out');
+    expect(await current(second)).toBe(`authenticated:${ada}`);
+    expect(JSON.parse(await stored(second))).toMatchObject({ hint: null });
+    expect(JSON.parse(await stored(second, US_AUTHORITY))).toMatchObject({ hint: { actorId: ada } });
+    expect(sessionRequests).toBe(requests);
+
+    // A reload on the moved authority restores its own hint.
+    await second.reload();
+    expect(await second.evaluate(async (authority) =>
+      authfnTest.label(await authfnTest.makeSession(authority).start()), US_AUTHORITY)).toBe(`authenticated:${ada}`);
+    expect(await states(second)).toEqual(['idle', 'restoring', `tentative:${ada}`, `authenticated:${ada}`]);
   });
 });

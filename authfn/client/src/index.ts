@@ -40,5 +40,6 @@ export {
   type AuthFnSessionHint,
   type AuthFnSessionHintMetadata,
   type AuthFnSessionHintRecord,
-  type AuthFnSessionHintStore
+  type AuthFnSessionHintStore,
+  type AuthFnSessionHintWrite
 } from './restorable-session.js';

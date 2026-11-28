@@ -305,14 +305,19 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
   };
 
   return {
-    requestJson: <T>(request: RequestOptions): Promise<T | AuthFnErrorEnvelope> =>
-      request.sensitiveBody === true
-        ? sendSensitive<T>(request)
-        : transport.send<T>(
-            request,
-            () => (request.body !== undefined ? JSON.stringify(request.body) : undefined),
-            options.onRequestMetric ? (metric) => options.onRequestMetric?.(metric) : undefined
-          )
+    requestJson: <T>(request: RequestOptions): Promise<T | AuthFnErrorEnvelope> => {
+      if (request.sensitiveBody === true) {
+        return sendSensitive<T>(request);
+      }
+      const sent = transport.send<T>(
+        request,
+        () => (request.body !== undefined ? JSON.stringify(request.body) : undefined),
+        options.onRequestMetric ? (metric) => options.onRequestMetric?.(metric) : undefined
+      );
+      // A cancellable request settles as a transport error also when the
+      // signal aborts after the headers, while the body is read.
+      return request.signal ? sent.catch((error: unknown) => buildTransportError(error)) : sent;
+    }
   };
 }
 

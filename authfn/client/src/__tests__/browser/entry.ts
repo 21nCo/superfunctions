@@ -43,10 +43,10 @@ function label(state: AuthFnRestorableSessionState): string {
   return state.status === 'signed-out' ? `signed-out:${state.cause}` : state.status;
 }
 
-function makeSession(): AuthFnRestorableSession {
+function makeSession(authority = `${location.origin}/auth`): AuthFnRestorableSession {
   restorable?.dispose();
   restorable = createRestorableSession({
-    authority: `${location.origin}/auth`,
+    authority,
     store: createIndexedDbSessionHintStore(),
     fetchSession: ({ signal }) => client.getSession({ signal })
   });

@@ -6,6 +6,7 @@ import { createTestServer } from './test-server.js';
 import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import {
   createAuthFnClient,
+  createAuthFnRegionalClient,
   createIndexedDbSessionHintStore,
   createMemorySessionHintStore,
   createRestorableSession,
@@ -14,8 +15,10 @@ import {
   type AuthFnRestorableSessionState,
   type AuthFnSession,
   type AuthFnSessionEnvelope,
+  type AuthFnSessionHint,
   type AuthFnSessionHintRecord,
-  type AuthFnSessionHintStore
+  type AuthFnSessionHintStore,
+  type AuthFnSessionHintWrite
 } from '../index.js';
 
 const EU = 'https://eu.auth.example.com/auth';
@@ -66,21 +69,65 @@ function fakeAuthority() {
   return { calls, fetchSession, last: () => calls[calls.length - 1]! };
 }
 
-/** Records every successful write, so a test can see what was ever persisted. */
+/** An authority that answers every request at once with `respond`. */
+function answeringAuthority(respond: (authority: string) => AuthFnSessionEnvelope | AuthFnErrorEnvelope) {
+  const calls: string[] = [];
+  const fetchSession: AuthFnRestorableSessionOptions['fetchSession'] = async ({ authority }) => {
+    calls.push(authority);
+    return respond(authority);
+  };
+  return { calls, fetchSession };
+}
+
+/** Holds store calls until the test releases them, to interleave them with transitions. */
+function gate() {
+  let held = false;
+  const waiting: Array<() => void> = [];
+  return {
+    hold: () => {
+      held = true;
+    },
+    release: () => {
+      held = false;
+      for (const resume of waiting.splice(0)) {
+        resume();
+      }
+    },
+    pending: () => waiting.length,
+    pass: (): Promise<void> => (held ? new Promise((resolve) => waiting.push(resolve)) : Promise.resolve())
+  };
+}
+
+/**
+ * Records every successful write, so a test can see what was ever persisted;
+ * `writes` and `reads` can be held to interleave them.
+ */
 function recordingStore(inner: AuthFnSessionHintStore = createMemorySessionHintStore(), follow = true) {
-  const writes: AuthFnSessionHintRecord[] = [];
+  const writes: Array<AuthFnSessionHintRecord & { authority: string }> = [];
+  const writeGate = gate();
+  const readGate = gate();
   const store: AuthFnSessionHintStore = {
-    read: () => inner.read(),
-    async compareAndSet(expected, next) {
-      const replaced = await inner.compareAndSet(expected, next);
+    async read(authority) {
+      await readGate.pass();
+      return inner.read(authority);
+    },
+    async compareAndSet(write) {
+      await writeGate.pass();
+      const replaced = await inner.compareAndSet(write);
       if (replaced) {
-        writes.push(next);
+        writes.push({ authority: write.authority, ...write.record });
       }
       return replaced;
     },
     ...(follow && inner.subscribe ? { subscribe: inner.subscribe.bind(inner) } : {})
   };
-  return { store, writes, stored: async () => (await inner.read()) as AuthFnSessionHintRecord | null };
+  return {
+    store,
+    writes,
+    writeGate,
+    readGate,
+    stored: async (authority = EU) => (await inner.read(authority)) as AuthFnSessionHintRecord | null
+  };
 }
 
 function tab(options: Partial<AuthFnRestorableSessionOptions> & Pick<AuthFnRestorableSessionOptions, 'fetchSession' | 'store'>) {
@@ -109,12 +156,21 @@ async function settle(): Promise<void> {
   }
 }
 
+const hintOf = (actorId: string, sessionId: string, authority = EU): AuthFnSessionHint =>
+  ({ v: 1, authority, actorId, sessionId, validatedAt: NOW - 60_000, expiresAt: NOW + 60_000 });
+
+/** A write by another party following the storage contract. */
+function put(store: AuthFnSessionHintStore, expectedRevision: number, hint: unknown, authority = EU) {
+  return store.compareAndSet({
+    authority,
+    expectedRevision,
+    record: { revision: expectedRevision + 1, hint } as AuthFnSessionHintRecord,
+    isCurrent: () => true
+  } satisfies AuthFnSessionHintWrite);
+}
+
 async function seed(store: AuthFnSessionHintStore, actorId: string, sessionId: string, authority = EU) {
-  const ok = await store.compareAndSet(0, {
-    revision: 1,
-    hint: { v: 1, authority, actorId, sessionId, validatedAt: NOW - 60_000, expiresAt: NOW + 60_000 }
-  });
-  expect(ok).toBe(true);
+  expect(await put(store, 0, hintOf(actorId, sessionId, authority), authority)).toBe(true);
 }
 
 describe('createRestorableSession: restore on startup', () => {
@@ -151,30 +207,28 @@ describe('createRestorableSession: restore on startup', () => {
     expect(JSON.stringify(await stored())).not.toMatch(/@example\.com|bearer|scope|methods|Email/);
   });
 
-  it('restores only hints the host policy approves: by default of the current authority and unexpired', async () => {
-    const cases: Array<[string, (store: AuthFnSessionHintStore) => Promise<void>, Partial<AuthFnRestorableSessionOptions>, string]> = [
-      ['another authority', (store) => seed(store, 'user-a', 'session-a', US), {}, 'restoring'],
-      ['an expired hint', (store) => store.compareAndSet(0, {
-        revision: 1,
-        hint: { v: 1, authority: EU, actorId: 'user-a', sessionId: 'session-a', validatedAt: 0, expiresAt: NOW - 1 }
-      }).then(() => undefined), {}, 'restoring'],
+  it('restores only hints the host policy approves: by default unexpired hints of the current authority', async () => {
+    const cases: Array<[string, (store: AuthFnSessionHintStore) => Promise<unknown>, Partial<AuthFnRestorableSessionOptions>, string]> = [
+      ['a hint of another authority in this record', (store) => put(store, 0, hintOf('user-a', 'session-a', US)), {}, 'restoring'],
+      ['a hint only another authority recorded', (store) => seed(store, 'user-a', 'session-a', US), {}, 'restoring'],
+      ['an expired hint', (store) => put(store, 0, { ...hintOf('user-a', 'session-a'), validatedAt: 0, expiresAt: NOW - 1 }), {}, 'restoring'],
       ['restore: false', (store) => seed(store, 'user-a', 'session-a'), { restore: false }, 'restoring'],
-      ['a policy that accepts another authority', (store) => seed(store, 'user-a', 'session-a', US), {
-        restore: (hint, context) => hint.authority === US && context.authority === EU
+      ['a policy that rejects the account', (store) => seed(store, 'user-a', 'session-a'), {
+        restore: (hint) => hint.actorId !== 'user-a'
+      }, 'restoring'],
+      ['a policy that accepts an expired hint', (store) => put(store, 0, { ...hintOf('user-a', 'session-a'), expiresAt: NOW - 1 }), {
+        restore: (hint, context) => hint.authority === context.authority
       }, 'tentative'],
-      ['a malformed record', (store) => store.compareAndSet(0, {
-        revision: 1,
-        hint: { v: 1, authority: EU, actorId: 'user-a', sessionId: 'session-a', validatedAt: 'yesterday' }
-      } as unknown as AuthFnSessionHintRecord).then(() => undefined), {}, 'restoring']
+      ['a malformed record', (store) => put(store, 0, { ...hintOf('user-a', 'session-a'), validatedAt: 'yesterday' }), {}, 'restoring']
     ];
-    for (const [label, prepare, options, expected] of cases) {
+    for (const [name, prepare, options, expected] of cases) {
       const { store } = recordingStore();
       await prepare(store);
       const authority = fakeAuthority();
       const { session } = tab({ fetchSession: authority.fetchSession, store, ...options });
       void session.start();
       await settle();
-      expect(session.getState().status, label).toBe(expected);
+      expect(session.getState().status, name).toBe(expected);
       session.dispose();
     }
   });
@@ -212,6 +266,60 @@ describe('createRestorableSession: restore on startup', () => {
     expect(session.getState()).toMatchObject({ status: 'signed-out', cause: 'authority' });
     expect(await stored()).toEqual({ revision: 2, hint: null });
     expect(statuses).not.toContain('authenticated:user-a');
+
+    // An offline revalidation does not turn the authoritative sign-out into an unverified state.
+    void session.refresh();
+    await settle();
+    authority.last().reject(new TypeError('Failed to fetch'));
+    await settle();
+    expect(session.getState()).toMatchObject({ status: 'signed-out', cause: 'authority' });
+  });
+
+  it('keeps a malformed authority answer unverified, without persisting or publishing it', async () => {
+    const { store, writes } = recordingStore();
+    await seed(store, 'user-a', 'session-a');
+    const authority = fakeAuthority();
+    const { session } = tab({ fetchSession: authority.fetchSession, store });
+
+    void session.start();
+    await settle();
+    // A success envelope whose session lacks subject, resourceIds and methods.
+    authority.last().resolve({
+      ok: true,
+      data: { session: { id: 'session-a', type: 'session', actorType: 'user', actorId: 'user-a' } },
+      requestId: 'test-request'
+    } as unknown as AuthFnSessionEnvelope);
+    await settle();
+    expect(session.getState()).toMatchObject({
+      status: 'unverified',
+      transient: false,
+      hint: { actorId: 'user-a' },
+      error: { code: 'AUTHFN_MALFORMED_SESSION' }
+    });
+
+    void session.refresh();
+    await settle();
+    // The subject names another actor than the session.
+    const mismatched = userSession('user-a', 'session-a');
+    authority.last().resolve(answer({ ...mismatched, subject: { ...mismatched.subject, actorId: 'user-b' } }));
+    await settle();
+    expect(session.getState()).toMatchObject({ status: 'unverified', error: { code: 'AUTHFN_MALFORMED_SESSION' } });
+    expect(writes.slice(1)).toEqual([]);
+  });
+
+  it('rejects a malformed signedIn session without changing state', async () => {
+    const { store, writes } = recordingStore();
+    const { session } = tab({ fetchSession: fakeAuthority().fetchSession, store });
+    await session.signedIn(userSession('user-a', 'session-a'));
+    const before = session.getState();
+    const withoutResources: Partial<AuthFnSession> = userSession('user-b', 'session-b');
+    delete withoutResources.resourceIds;
+    expect(() => session.signedIn(withoutResources as AuthFnSession)).toThrow(TypeError);
+    expect(() => session.signedIn({ ...userSession('user-b', 'session-b'), subject: undefined } as unknown as AuthFnSession))
+      .toThrow(TypeError);
+    expect(session.getState()).toBe(before);
+    expect(session.isCurrent(before.generation)).toBe(true);
+    expect(writes).toHaveLength(1);
   });
 });
 
@@ -280,12 +388,14 @@ describe('createRestorableSession: fenced revalidation', () => {
     delayed.resolve(answer(userSession('user-a', 'session-a')));
     await settle();
     expect(session.getState().status).toBe('tentative');
-    expect((await stored())?.hint?.authority).toBe(EU);
+    expect(await stored(EU)).toMatchObject({ revision: 1, hint: { validatedAt: NOW - 60_000 } });
 
     authority.last().resolve(answer(userSession('user-a', 'session-a-us')));
     await settle();
     expect(session.getState()).toMatchObject({ status: 'authenticated', authority: US });
-    expect(await stored()).toMatchObject({ revision: 2, hint: { authority: US, sessionId: 'session-a-us' } });
+    expect(await stored(US)).toMatchObject({ revision: 1, hint: { authority: US, sessionId: 'session-a-us' } });
+    // The previous authority's record is left to that authority.
+    expect(await stored(EU)).toMatchObject({ revision: 1, hint: { sessionId: 'session-a' } });
   });
 
   it('lets the latest refresh win and aborts the one it supersedes', async () => {
@@ -303,6 +413,77 @@ describe('createRestorableSession: fenced revalidation', () => {
     authority.calls[0]!.resolve(answer(null));
     await first;
     expect(session.getState()).toMatchObject({ status: 'authenticated', session: { actorId: 'user-b' } });
+  });
+
+  it('starts a new generation when the authority ends or replaces the session, and keeps it for the same session', async () => {
+    const { store } = recordingStore();
+    const authority = fakeAuthority();
+    const { session } = tab({ fetchSession: authority.fetchSession, store });
+    await session.signedIn(userSession('user-a', 'session-a'));
+    const signedIn = session.getState().generation;
+
+    void session.refresh();
+    authority.last().resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    expect(session.getState()).toMatchObject({ status: 'authenticated', generation: signedIn });
+
+    void session.refresh();
+    authority.last().resolve(answer(userSession('user-b', 'session-b')));
+    await settle();
+    const replaced = session.getState().generation;
+    expect(session.getState()).toMatchObject({ status: 'authenticated', session: { actorId: 'user-b' } });
+    expect(session.isCurrent(signedIn)).toBe(false);
+
+    void session.refresh();
+    authority.last().resolve(answer(null));
+    await settle();
+    expect(session.getState()).toMatchObject({ status: 'signed-out', cause: 'authority' });
+    expect(session.isCurrent(replaced)).toBe(false);
+  });
+
+  it('fences a durable write still pending when the authority changes', async () => {
+    const { store, stored, writes, writeGate } = recordingStore();
+    await seed(store, 'user-a', 'session-a');
+    const authority = fakeAuthority();
+    const { session } = tab({ fetchSession: authority.fetchSession, store });
+
+    void session.start();
+    await settle();
+    writeGate.hold();
+    authority.last().resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    expect(writeGate.pending()).toBe(1);
+
+    void session.setAuthority(US);
+    writeGate.release();
+    await settle();
+    // US is offline: nothing replaces the old answer, which never reached the store.
+    authority.last().reject(new TypeError('Failed to fetch'));
+    await settle();
+    expect(session.getState()).toMatchObject({ status: 'unverified', authority: US, transient: true });
+    expect(writes.slice(1)).toEqual([]);
+    expect(await stored(EU)).toMatchObject({ revision: 1, hint: { validatedAt: NOW - 60_000 } });
+    expect(await stored(US)).toBeNull();
+  });
+
+  it('persists a reported sign-out after dispose, never the refresh it superseded', async () => {
+    const { store, stored, writes, writeGate } = recordingStore();
+    await seed(store, 'user-a', 'session-a');
+    const authority = fakeAuthority();
+    const { session } = tab({ fetchSession: authority.fetchSession, store });
+
+    void session.start();
+    await settle();
+    writeGate.hold();
+    authority.last().resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    const signedOut = session.signedOut();
+    session.dispose();
+    writeGate.release();
+    await signedOut;
+    await settle();
+    expect(writes.slice(1).map((write) => [write.revision, write.hint])).toEqual([[2, null]]);
+    expect(await stored()).toEqual({ revision: 2, hint: null });
   });
 
   it('never lets a stale refresh replace a hint another tab wrote, even without change notifications', async () => {
@@ -335,60 +516,49 @@ describe('createRestorableSession: fenced revalidation', () => {
     expect(a.writes.map((write) => [write.revision, write.hint?.actorId])).toEqual([[4, 'user-b']]);
   });
 
-  it('converges two tabs that follow the storage contract', async () => {
-    const shared = createMemorySessionHintStore();
-    const authorityA = fakeAuthority();
-    const authorityB = fakeAuthority();
-    const tabA = tab({ fetchSession: authorityA.fetchSession, store: shared });
-    const tabB = tab({ fetchSession: authorityB.fetchSession, store: shared });
+  it('keeps the authority answer in memory when the store fails, and reports the failure', async () => {
+    for (const [name, failing, messages] of [
+      ['read', {
+        read: () => Promise.reject(new Error('test read failure')),
+        compareAndSet: () => Promise.reject(new Error('test write failure'))
+      }, ['test read failure', 'test read failure']],
+      ['write', {
+        read: async () => null,
+        compareAndSet: () => Promise.reject(new Error('test write failure'))
+      }, ['test write failure']]
+    ] as Array<[string, AuthFnSessionHintStore, string[]]>) {
+      const onError = vi.fn();
+      const authority = fakeAuthority();
+      const { session } = tab({ fetchSession: authority.fetchSession, store: failing, onError });
 
-    await tabA.session.signedIn(userSession('user-a', 'session-a'));
-    void tabB.session.start();
-    await settle();
-    expect(tabB.session.getState()).toMatchObject({ status: 'tentative', hint: { actorId: 'user-a' } });
-    authorityB.last().resolve(answer(userSession('user-a', 'session-a')));
-    await settle();
-    expect(tabB.session.getState().status).toBe('authenticated');
-    // B's validation rewrote the same session: A keeps it without asking the authority.
-    expect(authorityA.calls).toHaveLength(0);
-    expect(tabA.session.getState().status).toBe('authenticated');
-
-    await tabB.session.signedOut();
-    await settle();
-    expect(tabA.session.getState()).toMatchObject({ status: 'signed-out', cause: 'storage' });
-    expect(authorityA.calls).toHaveLength(0);
-
-    await tabB.session.signedIn(userSession('user-b', 'session-b'));
-    await settle();
-    expect(tabA.session.getState()).toMatchObject({ status: 'tentative', hint: { actorId: 'user-b' } });
-    authorityA.last().resolve(answer(userSession('user-b', 'session-b')));
-    await settle();
-
-    const [stateA, stateB] = [tabA.session.getState(), tabB.session.getState()];
-    expect(stateA).toMatchObject({ status: 'authenticated', session: { actorId: 'user-b' } });
-    expect(stateB).toMatchObject({ status: 'authenticated', session: { actorId: 'user-b' } });
-    expect(await shared.read()).toMatchObject({ hint: { actorId: 'user-b', sessionId: 'session-b' } });
+      void session.start();
+      await settle();
+      expect(session.getState().status, name).toBe('restoring');
+      authority.last().resolve(answer(userSession('user-a', 'session-a')));
+      await settle();
+      expect(session.getState().status, name).toBe('authenticated');
+      expect(onError.mock.calls.map(([error]) => (error as Error).message), name).toEqual(messages);
+    }
   });
 
-  it('keeps the authority answer in memory when the store fails, and reports the failure', async () => {
-    const onError = vi.fn();
-    const failing: AuthFnSessionHintStore = {
-      read: () => Promise.reject(new Error('test read failure')),
-      compareAndSet: () => Promise.reject(new Error('test write failure'))
+  it('rewrites a store that was reset instead of reading it as a sign-out', async () => {
+    let records = createMemorySessionHintStore();
+    const resettable: AuthFnSessionHintStore = {
+      read: (authority) => records.read(authority),
+      compareAndSet: (write) => records.compareAndSet(write)
     };
+    await seed(resettable, 'user-a', 'session-a');
+    await put(resettable, 1, hintOf('user-a', 'session-a'));
     const authority = fakeAuthority();
-    const { session } = tab({ fetchSession: authority.fetchSession, store: failing, onError });
+    const { session } = tab({ fetchSession: authority.fetchSession, store: resettable });
 
     void session.start();
     await settle();
-    expect(session.getState().status).toBe('restoring');
+    records = createMemorySessionHintStore();
     authority.last().resolve(answer(userSession('user-a', 'session-a')));
     await settle();
-    expect(session.getState().status).toBe('authenticated');
-    expect(onError.mock.calls.map(([error]) => (error as Error).message)).toEqual([
-      'test read failure',
-      'test write failure'
-    ]);
+    expect(session.getState()).toMatchObject({ status: 'authenticated', session: { actorId: 'user-a' } });
+    expect(await records.read(EU)).toMatchObject({ revision: 1, hint: { sessionId: 'session-a', validatedAt: NOW } });
   });
 
   it('drops metadata the host callback returns in a shape it may not persist', async () => {
@@ -418,7 +588,7 @@ describe('createRestorableSession: fenced revalidation', () => {
     session.dispose();
     expect(delayed.signal.aborted).toBe(true);
     delayed.resolve(answer(userSession('user-a', 'session-a')));
-    await shared.compareAndSet(1, { revision: 2, hint: null });
+    await put(shared, 1, null);
     await settle();
 
     expect(statuses.at(-1)).toBe('disposed');
@@ -454,8 +624,231 @@ describe('createRestorableSession: fenced revalidation', () => {
   });
 });
 
+describe('createRestorableSession: tabs sharing a store', () => {
+  it('converges two tabs that follow the storage contract', async () => {
+    const shared = createMemorySessionHintStore();
+    const authorityA = fakeAuthority();
+    const authorityB = fakeAuthority();
+    const tabA = tab({ fetchSession: authorityA.fetchSession, store: shared });
+    const tabB = tab({ fetchSession: authorityB.fetchSession, store: shared });
+
+    await tabA.session.signedIn(userSession('user-a', 'session-a'));
+    void tabB.session.start();
+    await settle();
+    expect(tabB.session.getState()).toMatchObject({ status: 'tentative', hint: { actorId: 'user-a' } });
+    authorityB.last().resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    expect(tabB.session.getState().status).toBe('authenticated');
+    // B's validation rewrote the same session: A keeps it without asking the authority.
+    expect(authorityA.calls).toHaveLength(0);
+    expect(tabA.session.getState().status).toBe('authenticated');
+
+    await tabB.session.signedOut();
+    await settle();
+    expect(tabA.session.getState()).toMatchObject({ status: 'signed-out', cause: 'storage' });
+    expect(authorityA.calls).toHaveLength(0);
+
+    await tabB.session.signedIn(userSession('user-b', 'session-b'));
+    await settle();
+    expect(tabA.session.getState()).toMatchObject({ status: 'tentative', hint: { actorId: 'user-b' } });
+    authorityA.last().resolve(answer(userSession('user-b', 'session-b')));
+    await settle();
+
+    const [stateA, stateB] = [tabA.session.getState(), tabB.session.getState()];
+    expect(stateA).toMatchObject({ status: 'authenticated', session: { actorId: 'user-b' } });
+    expect(stateB).toMatchObject({ status: 'authenticated', session: { actorId: 'user-b' } });
+    expect(await shared.read(EU)).toMatchObject({ hint: { actorId: 'user-b', sessionId: 'session-b' } });
+  });
+
+  it('keeps tabs on different authorities from overwriting or signing out one another', async () => {
+    const shared = createMemorySessionHintStore();
+    const { writes, store } = recordingStore(shared);
+    const authorityA = answeringAuthority(() => answer(userSession('user-a', 'session-a')));
+    let usAnswer: AuthFnSessionEnvelope = answer(userSession('user-a', 'session-a-us'));
+    const authorityB = answeringAuthority((name) => (name === US ? usAnswer : answer(userSession('user-a', 'session-a'))));
+    const tabA = tab({ fetchSession: authorityA.fetchSession, store });
+    const tabB = tab({ fetchSession: authorityB.fetchSession, store });
+
+    await tabA.session.start();
+    await tabB.session.start();
+    await tabB.session.setAuthority(US);
+    await settle();
+    expect(tabB.session.getState()).toMatchObject({ status: 'authenticated', authority: US });
+    expect(tabA.session.getState()).toMatchObject({ status: 'authenticated', authority: EU });
+    // Both authorities answer with a session: no tab refetches because of the other.
+    expect([authorityA.calls.length, authorityB.calls.length]).toEqual([1, 2]);
+    const written = writes.length;
+    await settle();
+    expect(writes).toHaveLength(written);
+
+    // The tab that did not move hears that its authority signed out: the moved tab keeps its session.
+    authorityA.calls.length = 0;
+    const signedOutA = createRestorableSession({
+      authority: EU,
+      store,
+      now: () => NOW,
+      fetchSession: async () => answer(null)
+    });
+    await signedOutA.refresh();
+    await settle();
+    expect(await shared.read(EU)).toMatchObject({ hint: null });
+    expect(tabA.session.getState()).toMatchObject({ status: 'signed-out', cause: 'storage' });
+    expect(tabB.session.getState()).toMatchObject({ status: 'authenticated', authority: US });
+    expect(await shared.read(US)).toMatchObject({ hint: { sessionId: 'session-a-us' } });
+
+    // A US sign-out reaches the US tab only.
+    usAnswer = answer(null);
+    await tabB.session.refresh();
+    await settle();
+    expect(tabB.session.getState()).toMatchObject({ status: 'signed-out', cause: 'authority' });
+    expect(authorityA.calls).toEqual([]);
+    signedOutA.dispose();
+  });
+
+  it('keeps a sign-out when a revalidation of the signed-out session lands first', async () => {
+    const shared = createMemorySessionHintStore();
+    await seed(shared, 'user-a', 'session-a');
+    const a = recordingStore(shared);
+    const authorityA = fakeAuthority();
+    const authorityB = fakeAuthority();
+    const tabA = tab({ fetchSession: authorityA.fetchSession, store: a.store });
+    const tabB = tab({ fetchSession: authorityB.fetchSession, store: shared });
+
+    void tabA.session.start();
+    void tabB.session.start();
+    await settle();
+    authorityA.last().resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    const staleB = authorityB.last();
+
+    a.writeGate.hold();
+    const signedOut = tabA.session.signedOut();
+    await settle();
+    // B's revalidation, answered before the sign-out, is stored first.
+    staleB.resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    expect((await shared.read(EU)) as AuthFnSessionHintRecord).toMatchObject({ revision: 3, hint: { actorId: 'user-a' } });
+    a.writeGate.release();
+    await signedOut;
+    await settle();
+
+    expect(tabA.session.getState()).toMatchObject({ status: 'signed-out', cause: 'sign-out' });
+    expect(tabA.statuses.slice(tabA.statuses.indexOf('signed-out:sign-out'))).toEqual(['signed-out:sign-out']);
+    expect(await shared.read(EU)).toEqual({ revision: 4, hint: null });
+    expect(tabB.session.getState()).toMatchObject({ status: 'signed-out', cause: 'storage' });
+    // A's sign-out needed no answer from the (possibly offline) authority.
+    expect(authorityA.calls).toHaveLength(1);
+  });
+
+  it('keeps a sign-in as another account when a revalidation of the previous one lands first', async () => {
+    const shared = createMemorySessionHintStore();
+    await seed(shared, 'user-a', 'session-a');
+    const a = recordingStore(shared);
+    const authorityA = fakeAuthority();
+    const authorityB = fakeAuthority();
+    const tabA = tab({ fetchSession: authorityA.fetchSession, store: a.store });
+    const tabB = tab({ fetchSession: authorityB.fetchSession, store: shared });
+
+    void tabA.session.start();
+    void tabB.session.start();
+    await settle();
+    authorityA.last().resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    a.writeGate.hold();
+    const signedIn = tabA.session.signedIn(userSession('user-b', 'session-b'));
+    authorityB.last().resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    a.writeGate.release();
+    await signedIn;
+    await settle();
+
+    expect(tabA.session.getState()).toMatchObject({ status: 'authenticated', session: { actorId: 'user-b' } });
+    expect(await shared.read(EU)).toMatchObject({ revision: 4, hint: { actorId: 'user-b' } });
+    expect(tabB.session.getState()).toMatchObject({ status: 'tentative', hint: { actorId: 'user-b' } });
+    expect(authorityA.calls).toHaveLength(1);
+  });
+
+  it('does not overwrite a newer sign-in another tab recorded; the authority decides', async () => {
+    const shared = createMemorySessionHintStore();
+    await seed(shared, 'user-a', 'session-a');
+    const a = recordingStore(shared);
+    const authorityA = fakeAuthority();
+    const tabA = tab({ fetchSession: authorityA.fetchSession, store: a.store });
+
+    void tabA.session.start();
+    await settle();
+    authorityA.last().resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    a.writeGate.hold();
+    const signedOut = tabA.session.signedOut();
+    // Another tab signs in as user-c before A's sign-out reaches the store.
+    await put(shared, 2, hintOf('user-c', 'session-c'));
+    a.writeGate.release();
+    await signedOut;
+    await settle();
+
+    expect(await shared.read(EU)).toMatchObject({ revision: 3, hint: { actorId: 'user-c' } });
+    expect(tabA.session.getState()).toMatchObject({ status: 'signed-out', cause: 'sign-out' });
+    expect(authorityA.calls).toHaveLength(2);
+    authorityA.last().resolve(answer(userSession('user-c', 'session-c')));
+    await settle();
+    expect(tabA.session.getState()).toMatchObject({ status: 'authenticated', session: { actorId: 'user-c' } });
+    expect(await shared.read(EU)).toMatchObject({ revision: 4, hint: { actorId: 'user-c' } });
+  });
+
+  it('does not let a store notification read before a sign-out or sign-in undo it', async () => {
+    for (const transition of ['sign-out', 'sign-in'] as const) {
+      const shared = createMemorySessionHintStore();
+      const a = recordingStore(shared);
+      const authorityA = fakeAuthority();
+      const tabA = tab({ fetchSession: authorityA.fetchSession, store: a.store });
+      await tabA.session.signedIn(userSession('user-a', 'session-a'));
+
+      a.readGate.hold();
+      // Another tab revalidates user-a; A starts reading that record.
+      await put(shared, 1, hintOf('user-a', 'session-a'));
+      await settle();
+      expect(a.readGate.pending()).toBe(1);
+      const done = transition === 'sign-out'
+        ? tabA.session.signedOut()
+        : tabA.session.signedIn(userSession('user-b', 'session-b'));
+      a.readGate.release();
+      await done;
+      await settle();
+
+      expect(await shared.read(EU), transition).toMatchObject(
+        transition === 'sign-out' ? { revision: 3, hint: null } : { revision: 3, hint: { actorId: 'user-b' } }
+      );
+      expect(label(tabA.session.getState()), transition)
+        .toBe(transition === 'sign-out' ? 'signed-out:sign-out' : 'authenticated:user-b');
+      expect(authorityA.calls, transition).toHaveLength(0);
+    }
+  });
+
+  it('revalidates a malformed record another writer stored instead of signing out', async () => {
+    const shared = createMemorySessionHintStore();
+    const authority = fakeAuthority();
+    const tabA = tab({ fetchSession: authority.fetchSession, store: shared });
+    await tabA.session.signedIn(userSession('user-a', 'session-a'));
+
+    await put(shared, 1, { ...hintOf('user-a', 'session-a'), validatedAt: 'corrupt' });
+    await settle();
+    expect(tabA.session.getState()).toMatchObject({ status: 'authenticated', session: { actorId: 'user-a' } });
+    expect(tabA.statuses).not.toContain('signed-out:storage');
+    expect(authority.calls).toHaveLength(1);
+    authority.last().resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    expect(await shared.read(EU)).toMatchObject({ revision: 3, hint: { actorId: 'user-a', validatedAt: NOW } });
+
+    // An explicit sign-out is still adopted.
+    await put(shared, 3, null);
+    await settle();
+    expect(tabA.session.getState()).toMatchObject({ status: 'signed-out', cause: 'storage' });
+  });
+});
+
 describe('createIndexedDbSessionHintStore', () => {
-  it('compares revisions in one transaction and announces writes to the other tabs', async () => {
+  it('compares revisions per authority in one transaction and announces writes to the other tabs', async () => {
     const indexedDB = new IDBFactory();
     const storeA = createIndexedDbSessionHintStore({ indexedDB });
     const storeB = createIndexedDbSessionHintStore({ indexedDB });
@@ -463,10 +856,19 @@ describe('createIndexedDbSessionHintStore', () => {
     const tabA = tab({ fetchSession: authorityA.fetchSession, store: storeA });
     const tabB = tab({ fetchSession: fakeAuthority().fetchSession, store: storeB });
 
-    expect(await storeA.compareAndSet(1, { revision: 2, hint: null })).toBe(false);
+    expect(await put(storeA, 1, null)).toBe(false);
     await tabA.session.signedIn(userSession('user-a', 'session-a'));
-    expect(await storeB.read()).toMatchObject({ revision: 1, hint: { actorId: 'user-a' } });
-    expect(await storeB.compareAndSet(0, { revision: 1, hint: null })).toBe(false);
+    expect(await storeB.read(EU)).toMatchObject({ revision: 1, hint: { actorId: 'user-a' } });
+    expect(await storeB.read(US)).toBeNull();
+    expect(await put(storeB, 0, null)).toBe(false);
+    // A refused fence leaves the record as it is.
+    expect(await storeB.compareAndSet({
+      authority: EU,
+      expectedRevision: 1,
+      record: { revision: 2, hint: null },
+      isCurrent: () => false
+    })).toBe(false);
+    expect(await storeB.read(EU)).toMatchObject({ revision: 1 });
 
     await tabB.session.signedIn(userSession('user-a', 'session-a'));
     await tabB.session.signedOut();
@@ -474,6 +876,25 @@ describe('createIndexedDbSessionHintStore', () => {
     expect(authorityA.calls).toHaveLength(0);
     tabA.session.dispose();
     tabB.session.dispose();
+  });
+
+  it('fails clearly when another store already uses its database', async () => {
+    const indexedDB = new IDBFactory();
+    const onError = vi.fn();
+    const handoffFirst = indexedDB.open('shared-app-db', 1);
+    await new Promise<void>((resolve) => {
+      handoffFirst.onupgradeneeded = () => handoffFirst.result.createObjectStore('records');
+      handoffFirst.onsuccess = () => {
+        handoffFirst.result.close();
+        resolve();
+      };
+    });
+    const store = createIndexedDbSessionHintStore({ indexedDB, databaseName: 'shared-app-db', broadcastChannel: null });
+    await expect(store.read(EU)).rejects.toThrow(/has no "session-hints" object store/);
+    const { session } = tab({ fetchSession: async () => answer(null), store, onError });
+    await session.refresh();
+    expect(session.getState()).toMatchObject({ status: 'signed-out', cause: 'authority' });
+    expect(String(onError.mock.calls[0]?.[0])).toMatch(/own databaseName/);
   });
 });
 
@@ -515,7 +936,7 @@ describe('createRestorableSession with the AuthFn client and server', () => {
     });
 
     const signUp = await client.signUpWithPassword({ email: 'ada@example.com', password: 'test-restorable-password' });
-    if (!signUp.ok) {
+    if (!signUp.ok || !signUp.data.session) {
       throw new Error('sign-up failed');
     }
     await session.signedIn(signUp.data.session);
@@ -532,5 +953,36 @@ describe('createRestorableSession with the AuthFn client and server', () => {
       ok: false,
       error: { code: 'AUTHFN_NETWORK_ERROR', retryable: true }
     });
+  });
+
+  it('settles getSession as a retryable network error when aborted while the body is read', async () => {
+    const headersArrived: string[] = [];
+    const fetchWithPendingBody: typeof fetch = async (input, init) => {
+      headersArrived.push(String(input));
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal!.reason));
+        }
+      });
+      return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const direct = createAuthFnClient({ baseUrl: EU, fetch: fetchWithPendingBody });
+    const regional = createAuthFnRegionalClient({
+      defaultRegionId: 'eu',
+      resolveBaseUrl: () => EU,
+      storage: { get: async () => null, set: async () => undefined, delete: async () => undefined },
+      clientOptions: { fetch: fetchWithPendingBody }
+    });
+    for (const client of [direct, regional]) {
+      const controller = new AbortController();
+      const pending = client.getSession({ signal: controller.signal });
+      await vi.waitFor(() => expect(headersArrived.length).toBeGreaterThan(0));
+      headersArrived.length = 0;
+      controller.abort();
+      await expect(pending).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'AUTHFN_NETWORK_ERROR', retryable: true }
+      });
+    }
   });
 });

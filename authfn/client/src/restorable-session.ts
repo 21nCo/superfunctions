@@ -9,21 +9,30 @@ import type {
 /**
  * A restorable AuthFn session (AUTH-39).
  *
- * `start()` reads the persisted session hint and, when the host's `restore`
- * policy accepts it, shows it as `tentative` until `fetchSession` answers
- * from the current authority. Only an authoritative answer (a session, or
- * `session: null`) changes the persisted hint; a transport failure or an
- * error envelope leaves it as it is and reports `unverified`, which is never
- * a sign-out.
+ * `start()` reads the persisted session hint of the current authority and,
+ * when the host's `restore` policy accepts it, shows it as `tentative` until
+ * `fetchSession` answers from that authority. Only an authoritative answer (a
+ * session, or `session: null`) changes the persisted hint; a transport
+ * failure or an error envelope leaves it as it is and reports `unverified`,
+ * which is never a sign-out.
  *
- * Every sign-in, sign-out, authority change, adopted change of the shared
- * store and `dispose()` starts a new generation and aborts the refresh in
- * flight. A result is applied, in memory and in the store, only while its
- * generation (and, for a refresh, its refresh) is still the latest. Durable
- * writes go through the store's compare-and-set on the record revision, so a
- * result computed before another writer (another tab) replaced the record
- * never overwrites it: the session adopts the stored record instead and, if
- * it names another session, revalidates it.
+ * Fences:
+ * - The generation changes on every sign-in, sign-out, authority change,
+ *   adopted record of another session, authoritative change of identity and
+ *   `dispose()`; it aborts the refresh in flight. A refresh result is applied,
+ *   in memory and in the store, only while its generation and refresh are
+ *   still the latest. The store checks that fence (`isCurrent`) inside its
+ *   atomic compare-and-set, so a result superseded before the write never
+ *   reaches it.
+ * - A host sign-in or sign-out is persisted even when a later refresh,
+ *   authority change or `dispose()` follows; only a later host transition on
+ *   the same authority supersedes it. A record that another tab wrote from a
+ *   revalidation of the session the transition replaced is overwritten; any
+ *   other record (a newer sign-in or sign-out) is kept, and the authority
+ *   decides through a refresh.
+ * - Records are kept per authority: a tab only reads, adopts and writes the
+ *   record of the authority the host resolved for it, so tabs on different
+ *   authorities never overwrite or sign out one another.
  *
  * Regional resolution, offline access and bootstrap stay with the host: it
  * names the authority, decides through `restore` which hints may be shown
@@ -41,7 +50,7 @@ export type AuthFnSessionHintMetadata = Readonly<Record<string, string | number 
  */
 export interface AuthFnSessionHint {
   readonly v: 1;
-  /** The authority that validated the session. */
+  /** The authority that validated the session; the authority of its record. */
   readonly authority: string;
   readonly actorId: string;
   readonly sessionId: string;
@@ -52,30 +61,47 @@ export interface AuthFnSessionHint {
   readonly metadata?: AuthFnSessionHintMetadata;
 }
 
-/** The stored record. `hint: null` records an authoritative sign-out. */
+/** The stored record of one authority. `hint: null` records an authoritative sign-out. */
 export interface AuthFnSessionHintRecord {
   readonly revision: number;
   readonly hint: AuthFnSessionHint | null;
 }
 
+/** One compare-and-set of an authority's record. */
+export interface AuthFnSessionHintWrite {
+  readonly authority: string;
+  readonly expectedRevision: number;
+  /** The new record, with revision `expectedRevision + 1`. */
+  readonly record: AuthFnSessionHintRecord;
+  /**
+   * The write fence. The store calls it synchronously in the same atomic step
+   * as the revision comparison, immediately before it replaces the record,
+   * and does not write (and resolves `false`) when it does not return `true`.
+   */
+  readonly isCurrent: () => boolean;
+}
+
 /**
- * Storage shared by every tab that restores the same session.
+ * Storage shared by every tab that restores the same session, holding one
+ * record per authority.
  *
- * The storage contract: the revision of the stored record is a non-negative
- * safe integer, `0` when nothing (or nothing readable) is stored, and every
- * writer replaces the record only through `compareAndSet`, with the revision
- * it last read and the next revision `expectedRevision + 1`.
+ * The storage contract: the revision of an authority's stored record is a
+ * non-negative safe integer, `0` when nothing (or nothing readable) is
+ * stored, and every writer replaces the record only through `compareAndSet`,
+ * with the revision it last read and the next revision
+ * `expectedRevision + 1`.
  */
 export interface AuthFnSessionHintStore {
-  /** The stored record, or `null`. What is read is validated before use. */
-  read(): Promise<unknown>;
+  /** The stored record of `authority`, or `null`. What is read is validated before use. */
+  read(authority: string): Promise<unknown>;
   /**
-   * Replaces the record with `next` only if the stored revision equals
-   * `expectedRevision`, atomically with respect to every writer sharing the
+   * Replaces the record of `write.authority` with `write.record` only if its
+   * stored revision equals `write.expectedRevision` and `write.isCurrent()`
+   * returns `true`, atomically with respect to every writer sharing the
    * store, and reports whether it did.
    */
-  compareAndSet(expectedRevision: number, next: AuthFnSessionHintRecord): Promise<boolean>;
-  /** Calls `onChange` after the record may have changed; returns the unsubscribe. */
+  compareAndSet(write: AuthFnSessionHintWrite): Promise<boolean>;
+  /** Calls `onChange` after a record may have changed; returns the unsubscribe. */
   subscribe?(onChange: () => void): () => void;
 }
 
@@ -86,9 +112,9 @@ export type AuthFnRestorableSessionState =
   /** A restored hint, shown until the authority answers. */
   | AuthFnRestorableSessionStateOf<'tentative', { readonly hint: AuthFnSessionHint }>
   /**
-   * The authority gave no answer (offline, transport or server error). The
-   * hint, if any, is still tentative and still persisted. `transient` is the
-   * error's `retryable`.
+   * The authority gave no answer (offline, transport or server error) or an
+   * answer that is not a valid session response. The hint, if any, is still
+   * tentative and still persisted. `transient` is the error's `retryable`.
    */
   | AuthFnRestorableSessionStateOf<'unverified', {
     readonly hint: AuthFnSessionHint | null;
@@ -102,7 +128,8 @@ export type AuthFnRestorableSessionState =
   /**
    * An authoritative sign-out: the authority answered `session: null`
    * (`authority`), the host reported one (`sign-out`), or another tab
-   * recorded one in the shared store (`storage`).
+   * recorded one in the shared store (`storage`). A failed revalidation
+   * leaves it signed out.
    */
   | AuthFnRestorableSessionStateOf<'signed-out', { readonly cause: 'authority' | 'sign-out' | 'storage' }>
   | AuthFnRestorableSessionStateOf<'disposed'>;
@@ -137,7 +164,8 @@ export interface AuthFnRestorableSessionOptions {
   /**
    * Whether a persisted hint may be shown tentatively. By default (`true`)
    * one is restored when the current authority validated it and it has not
-   * expired; `false` never restores.
+   * expired; `false` never restores. On an authority change the policy also
+   * decides whether the previous authority's hint stays shown.
    */
   restore?: boolean | ((hint: AuthFnSessionHint, context: AuthFnRestoreContext) => boolean);
   /**
@@ -165,13 +193,19 @@ export interface AuthFnRestorableSession {
   start(): Promise<AuthFnRestorableSessionState>;
   /** Revalidates against the current authority; a newer refresh supersedes it. */
   refresh(): Promise<AuthFnRestorableSessionState>;
-  /** Reports a session the host obtained by signing in. */
+  /**
+   * Reports a session the host obtained by signing in. Throws a `TypeError`,
+   * without changing anything, when `session` is not a valid user session.
+   */
   signedIn(session: AuthFnSession): Promise<AuthFnRestorableSessionState>;
   /** Reports a sign-out the host completed. */
   signedOut(): Promise<AuthFnRestorableSessionState>;
-  /** Switches to another authority (a regional transition) and revalidates. */
+  /** Switches to another authority (a regional transition), restores its hint and revalidates. */
   setAuthority(authority: string): Promise<AuthFnRestorableSessionState>;
-  /** Aborts work in flight and stops following the store. */
+  /**
+   * Aborts work in flight and stops following the store. A sign-in or
+   * sign-out the host already reported is still persisted.
+   */
   dispose(): void;
 }
 
@@ -179,6 +213,8 @@ const MAX_ID_LENGTH = 512;
 const MAX_AUTHORITY_LENGTH = 2048;
 const MAX_METADATA_KEYS = 16;
 const MAX_METADATA_STRING_LENGTH = 256;
+/** Bounds the compare-and-set retries over records this tab may overwrite. */
+const MAX_WRITE_ATTEMPTS = 5;
 const METADATA_KEY_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 const HINT_KEYS: ReadonlySet<string> = new Set([
   'v', 'authority', 'actorId', 'sessionId', 'validatedAt', 'expiresAt', 'metadata'
@@ -198,6 +234,15 @@ type Outcome =
   | { kind: 'authenticated'; session: AuthFnSession }
   | { kind: 'signed-out' }
   | { kind: 'unverified'; error: AuthFnErrorEnvelope['error'] };
+
+/**
+ * A record as read: `hint` is `undefined` when nothing readable is stored
+ * (no record, or a malformed one), which is never a sign-out.
+ */
+interface StoredRecord {
+  readonly revision: number;
+  readonly hint: AuthFnSessionHint | null | undefined;
+}
 
 export function createRestorableSession(options: AuthFnRestorableSessionOptions): AuthFnRestorableSession {
   if (typeof options?.fetchSession !== 'function') {
@@ -219,7 +264,18 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
 
   let generation = 0;
   let refreshSeq = 0;
-  let knownRevision = 0;
+  /** Changes with the authority; revisions are only compared within one. */
+  let scopeEpoch = 0;
+  /**
+   * The revision of the current authority's record that this tab's state
+   * reflects (read at start, adopted or written), or `null` before it read
+   * one. Distinct from what a read merely observed: a record that was read
+   * but not adopted is still adopted when the store announces it.
+   */
+  let adopted: number | null = null;
+  /** The latest host transition per authority; it fences the transition's durable write. */
+  const transitions = new Map<string, number>();
+  let transitionSeq = 0;
   let controller: AbortController | null = null;
   let disposed = false;
   let starting: Promise<AuthFnRestorableSessionState> | null = null;
@@ -240,6 +296,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     return state;
   };
   const base = () => ({ generation, authority });
+  const heldHint = (): AuthFnSessionHint | null => ('hint' in state ? state.hint : null);
   /** Starts a new generation: results of earlier ones are discarded. */
   const advance = (): number => {
     generation += 1;
@@ -247,20 +304,24 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     controller = null;
     return generation;
   };
-  /** Store work runs one task at a time, so this tab's writes stay ordered. */
+  /** Store work runs one task at a time, so this tab's reads and writes stay ordered. */
   const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
     const run = queue.then(task, task);
     queue = run.catch(() => undefined);
     return run;
   };
-  const readRecord = async (): Promise<AuthFnSessionHintRecord | null> => {
+  const readRecord = async (scope: string): Promise<StoredRecord | null> => {
     try {
-      const record = parseRecord(await store.read());
-      knownRevision = record.revision;
-      return record;
+      return parseRecord(await store.read(scope), scope);
     } catch (error) {
       report(error);
       return null;
+    }
+  };
+  /** Records `revision` as adopted if it is a revision of the current authority. */
+  const adoptRevision = (epoch: number, revision: number): void => {
+    if (epoch === scopeEpoch) {
+      adopted = revision;
     }
   };
   const approve = (hint: AuthFnSessionHint): boolean => {
@@ -301,98 +362,87 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       ...(metadata === undefined ? {} : { metadata: freeze(metadata) })
     });
   };
+  /** One compare-and-set; a throwing store counts as a refused write and is reported. */
+  const compareAndSet = async (
+    scope: string,
+    expectedRevision: number,
+    hint: AuthFnSessionHint | null,
+    isCurrent: () => boolean
+  ): Promise<boolean | 'failed'> => {
+    try {
+      return (await store.compareAndSet(freeze({
+        authority: scope,
+        expectedRevision,
+        record: freeze({ revision: expectedRevision + 1, hint }),
+        isCurrent
+      }))) === true;
+    } catch (error) {
+      report(error);
+      return 'failed';
+    }
+  };
 
   /**
-   * Adopts a record another writer stored: a sign-out is adopted as it is,
-   * the hint of the session this tab holds updates it, and any other hint is
-   * shown as restored and revalidated.
+   * Adopts a newer record of the current authority that another writer
+   * stored: a sign-out is adopted as it is, the hint of the session this tab
+   * holds updates it, any other hint is shown as restored and revalidated,
+   * and an unreadable record is revalidated (and then overwritten).
    */
-  const adoptRecord = (record: AuthFnSessionHintRecord): AuthFnRestorableSessionState => {
-    if (record.hint === null) {
-      if (state.status === 'signed-out') {
-        return state;
+  const adoptRecord = (record: StoredRecord): void => {
+    adopted = record.revision;
+    if (record.hint === undefined) {
+      if (!controller) {
+        void refresh();
       }
-      advance();
-      return setState({ status: 'signed-out', ...base(), cause: 'storage' });
+      return;
     }
-    if ('hint' in state && state.hint && sameSession(record.hint, state.hint)) {
+    if (record.hint === null) {
+      if (state.status !== 'signed-out') {
+        advance();
+        setState({ status: 'signed-out', ...base(), cause: 'storage' });
+      }
+      return;
+    }
+    const held = heldHint();
+    if (held && sameSession(record.hint, held)) {
       // Another tab validated the session this tab holds; a refresh in flight continues.
-      return setState({ ...state, hint: record.hint });
+      setState({ ...state, hint: record.hint } as AuthFnRestorableSessionState);
+      return;
     }
     advance();
     setState(restoredState(record.hint));
     void refresh();
-    return state;
   };
 
-  /**
-   * Persists `hint` with compare-and-set while `current()` holds, then calls
-   * `apply` (also when the store fails: the authority's answer still holds in
-   * memory). When another writer replaced the record first, that record wins.
-   */
-  const commit = (
-    current: () => boolean,
-    expectedRevision: number | 'latest',
-    hint: AuthFnSessionHint | null,
-    apply: (stored: AuthFnSessionHint | null) => void
-  ): Promise<AuthFnRestorableSessionState> => enqueue(async () => {
-    if (!current()) {
-      return state;
-    }
-    let expected = expectedRevision;
-    if (expected === 'latest') {
-      const latest = await readRecord();
-      if (!current()) {
-        return state;
-      }
-      expected = latest?.revision ?? knownRevision;
-    }
-    const next: AuthFnSessionHintRecord = freeze({ revision: expected + 1, hint });
-    let replaced: boolean;
-    try {
-      replaced = (await store.compareAndSet(expected, next)) === true;
-    } catch (error) {
-      report(error);
-      if (current()) {
-        apply(hint);
-      }
-      return state;
-    }
-    if (replaced) {
-      knownRevision = next.revision;
-      if (current()) {
-        apply(hint);
-      }
-      return state;
-    }
-    const stored = await readRecord();
-    if (!current()) {
-      return state;
-    }
-    if (stored === null || stored.revision === expected) {
-      // The store refused without another write: keep the answer in memory only.
-      report(new Error('The session hint store refused a write at the current revision'));
-      apply(hint);
-      return state;
-    }
-    if (sameSession(stored.hint, hint)) {
-      apply(stored.hint);
-      return state;
-    }
-    return adoptRecord(stored);
-  });
-
+  /** Re-reads the current authority's record and adopts it if it is newer than the adopted one. */
   const onStoreChange = (): void => {
     if (disposed) {
       return;
     }
+    const gen = generation;
+    const epoch = scopeEpoch;
     void enqueue(async () => {
       if (disposed) {
         return;
       }
-      const previous = knownRevision;
-      const record = await readRecord();
-      if (disposed || record === null || record.revision <= previous) {
+      if (gen !== generation || epoch !== scopeEpoch) {
+        // A transition came first: look again after the work it queued.
+        onStoreChange();
+        return;
+      }
+      const record = await readRecord(authority);
+      if (disposed || record === null) {
+        return;
+      }
+      if (gen !== generation || epoch !== scopeEpoch) {
+        onStoreChange();
+        return;
+      }
+      if (adopted !== null && record.revision <= adopted) {
+        return;
+      }
+      if (adopted === null && record.revision === 0) {
+        adopted = 0;
         return;
       }
       adoptRecord(record);
@@ -409,6 +459,175 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     }
   };
 
+  /** Reads the record of `scope` and adopts its revision as the base of this tab's writes. */
+  const load = async (scope: string, epoch: number): Promise<StoredRecord | null> => {
+    const record = await readRecord(scope);
+    if (record) {
+      adoptRevision(epoch, record.revision);
+    }
+    return record;
+  };
+  const baseRevision = async (scope: string, epoch: number): Promise<number | null> =>
+    epoch === scopeEpoch && adopted !== null ? adopted : (await load(scope, epoch))?.revision ?? null;
+
+  /** Publishes an authoritative refresh answer; a change of identity starts a new generation. */
+  const applyAnswer = (outcome: Outcome, hint: AuthFnSessionHint | null): void => {
+    if (outcome.kind === 'signed-out' || hint === null) {
+      if (state.status !== 'signed-out') {
+        advance();
+      }
+      setState({ status: 'signed-out', ...base(), cause: 'authority' });
+      return;
+    }
+    if (outcome.kind !== 'authenticated') {
+      return;
+    }
+    const held = heldHint();
+    if (!held || !sameSession(held, hint)) {
+      advance();
+    }
+    setState({ status: 'authenticated', ...base(), session: outcome.session, hint });
+  };
+
+  /** Persists a refresh answer while `current()` holds, then publishes it. */
+  const persistAnswer = async (
+    current: () => boolean,
+    scope: string,
+    epoch: number,
+    outcome: Outcome,
+    hint: AuthFnSessionHint | null
+  ): Promise<AuthFnRestorableSessionState> => {
+    if (!current()) {
+      return state;
+    }
+    let expected = await baseRevision(scope, epoch);
+    for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS && expected !== null; attempt += 1) {
+      if (!current()) {
+        return state;
+      }
+      const replaced = await compareAndSet(scope, expected, hint, current);
+      if (replaced === 'failed') {
+        break;
+      }
+      if (replaced) {
+        adoptRevision(epoch, expected + 1);
+        if (current()) {
+          applyAnswer(outcome, hint);
+        }
+        return state;
+      }
+      if (!current()) {
+        onStoreChange();
+        return state;
+      }
+      const stored = await readRecord(scope);
+      if (!current()) {
+        onStoreChange();
+        return state;
+      }
+      if (stored === null) {
+        break;
+      }
+      if (stored.revision === expected) {
+        report(new Error('The session hint store refused a write at the current revision'));
+        break;
+      }
+      if (stored.revision < expected || stored.hint === undefined) {
+        // The store was reset, or holds nothing readable: no newer writer to respect.
+        expected = stored.revision;
+        continue;
+      }
+      if (sameSession(stored.hint, hint)) {
+        adoptRevision(epoch, stored.revision);
+        applyAnswer(outcome, stored.hint);
+        return state;
+      }
+      // Another writer recorded a different session or a sign-out since: it wins.
+      adoptRecord(stored);
+      return state;
+    }
+    // The store failed: the authority's answer still holds in memory.
+    if (current()) {
+      applyAnswer(outcome, hint);
+    }
+    return state;
+  };
+
+  /**
+   * Persists a host sign-in (`hint`) or sign-out (`null`). It is superseded
+   * only by a later host transition on the same authority. `supersedes` is
+   * the hint this tab held before the transition: a record naming that
+   * session was written by a revalidation of it and is overwritten; any other
+   * newer record is kept, and the authority decides.
+   */
+  const persistTransition = async (input: {
+    scope: string;
+    epoch: number;
+    seq: number;
+    gen: number;
+    hint: AuthFnSessionHint | null;
+    supersedes: AuthFnSessionHint | null;
+  }): Promise<AuthFnRestorableSessionState> => {
+    const { scope, epoch, seq, gen, hint, supersedes } = input;
+    const latest = () => transitions.get(scope) === seq;
+    const shown = () => !disposed && gen === generation;
+    let expected = await baseRevision(scope, epoch);
+    for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS && expected !== null; attempt += 1) {
+      if (!latest()) {
+        return state;
+      }
+      const replaced = await compareAndSet(scope, expected, hint, latest);
+      if (replaced === 'failed') {
+        return state;
+      }
+      if (replaced) {
+        adoptRevision(epoch, expected + 1);
+        return state;
+      }
+      if (!latest()) {
+        return state;
+      }
+      const stored = await readRecord(scope);
+      if (stored === null || !latest()) {
+        return state;
+      }
+      if (stored.revision === expected) {
+        report(new Error('The session hint store refused a write at the current revision'));
+        return state;
+      }
+      if (stored.revision < expected || stored.hint === undefined) {
+        expected = stored.revision;
+        continue;
+      }
+      if (sameSession(stored.hint, hint)) {
+        // Another tab recorded the same sign-in or sign-out.
+        adoptRevision(epoch, stored.revision);
+        if (hint && stored.hint && shown() && state.status === 'authenticated') {
+          setState({ ...state, hint: stored.hint });
+        }
+        return state;
+      }
+      if (supersedes && stored.hint && sameSession(stored.hint, supersedes)) {
+        // A revalidation of the session this transition replaced.
+        expected = stored.revision;
+        continue;
+      }
+      // A newer sign-in or sign-out another tab recorded: keep it, and let the authority decide.
+      adoptRevision(epoch, stored.revision);
+      if (shown()) {
+        void refresh();
+      }
+      return state;
+    }
+    return state;
+  };
+
+  const beginTransition = (): { scope: string; epoch: number; seq: number } => {
+    const seq = ++transitionSeq;
+    transitions.set(authority, seq);
+    return { scope: authority, epoch: scopeEpoch, seq };
+  };
+
   const refresh = (): Promise<AuthFnRestorableSessionState> => {
     if (disposed) {
       return Promise.resolve(state);
@@ -416,10 +635,11 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     follow();
     const gen = generation;
     const seq = ++refreshSeq;
+    const scope = authority;
+    const epoch = scopeEpoch;
     controller?.abort();
     const ctl = new AbortController();
     controller = ctl;
-    const validatedBy = authority;
     const current = () => !disposed && gen === generation && seq === refreshSeq;
     if (state.status === 'idle') {
       setState({ status: 'restoring', ...base() });
@@ -427,14 +647,9 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       setState(state.hint ? { status: 'tentative', ...base(), hint: state.hint } : { status: 'restoring', ...base() });
     }
     return (async () => {
-      // Waits for this tab's queued writes, so the revision is the latest it wrote.
-      const startRevision = await enqueue(async () => knownRevision);
-      if (!current()) {
-        return state;
-      }
       let outcome: Outcome;
       try {
-        outcome = classify(await options.fetchSession({ authority: validatedBy, signal: ctl.signal }));
+        outcome = classify(await options.fetchSession({ authority: scope, signal: ctl.signal }));
       } catch {
         outcome = { kind: 'unverified', error: TRANSPORT_ERROR };
       }
@@ -445,25 +660,37 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
         controller = null;
       }
       if (outcome.kind === 'unverified') {
-        const hint = 'hint' in state ? state.hint : null;
+        if (state.status === 'signed-out') {
+          // A failed revalidation does not undo an authoritative sign-out.
+          return state;
+        }
         return setState({
           status: 'unverified',
           ...base(),
-          hint,
+          hint: heldHint(),
           error: outcome.error,
           transient: outcome.error.retryable
         });
       }
-      if (outcome.kind === 'signed-out') {
-        return commit(current, startRevision, null, () => {
-          setState({ status: 'signed-out', ...base(), cause: 'authority' });
-        });
-      }
-      const session = outcome.session;
-      return commit(current, startRevision, buildHint(session, validatedBy), (stored) => {
-        setState({ status: 'authenticated', ...base(), session, hint: stored! });
-      });
+      const hint = outcome.kind === 'authenticated' ? buildHint(outcome.session, scope) : null;
+      return enqueue(() => persistAnswer(current, scope, epoch, outcome, hint));
     })();
+  };
+
+  /** Reads the current authority's record, shows its hint if approved and nothing better is shown, then revalidates. */
+  const restoreAndRefresh = async (): Promise<AuthFnRestorableSessionState> => {
+    const gen = generation;
+    const scope = authority;
+    const epoch = scopeEpoch;
+    const record = await enqueue(() => load(scope, epoch));
+    if (disposed || gen !== generation) {
+      return state;
+    }
+    // An answer the session already has (a sign-in, a refresh) outranks the hint.
+    if (state.status === 'restoring' && record?.hint) {
+      setState(restoredState(record.hint));
+    }
+    return refresh();
   };
 
   return {
@@ -485,19 +712,10 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       }
       starting ??= (async () => {
         follow();
-        const gen = generation;
         if (state.status === 'idle') {
           setState({ status: 'restoring', ...base() });
         }
-        const record = await enqueue(readRecord);
-        if (disposed || gen !== generation) {
-          return state;
-        }
-        // An answer the session already has (a sign-in, a refresh) outranks the hint.
-        if (state.status === 'restoring') {
-          setState(restoredState(record?.hint ?? null));
-        }
-        return refresh();
+        return restoreAndRefresh();
       })();
       return starting;
     },
@@ -510,25 +728,23 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
         return Promise.resolve(state);
       }
       follow();
+      const supersedes = heldHint();
       const gen = advance();
-      const hint = buildHint(session, authority);
+      const transition = beginTransition();
+      const hint = buildHint(session, transition.scope);
       setState({ status: 'authenticated', ...base(), session, hint });
-      const current = () => !disposed && gen === generation;
-      return commit(current, 'latest', hint, (stored) => {
-        if (stored !== hint && state.status === 'authenticated') {
-          setState({ ...state, hint: stored! });
-        }
-      });
+      return enqueue(() => persistTransition({ ...transition, gen, hint, supersedes }));
     },
     signedOut() {
       if (disposed) {
         return Promise.resolve(state);
       }
       follow();
+      const supersedes = heldHint();
       const gen = advance();
+      const transition = beginTransition();
       setState({ status: 'signed-out', ...base(), cause: 'sign-out' });
-      const current = () => !disposed && gen === generation;
-      return commit(current, 'latest', null, () => undefined);
+      return enqueue(() => persistTransition({ ...transition, gen, hint: null, supersedes }));
     },
     setAuthority(next) {
       const resolved = requireAuthority(next);
@@ -538,11 +754,14 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       if (resolved === authority) {
         return refresh();
       }
-      const hint = 'hint' in state ? state.hint : null;
+      const held = heldHint();
       authority = resolved;
+      scopeEpoch += 1;
+      adopted = null;
       advance();
-      setState(restoredState(hint));
-      return refresh();
+      // The host's policy decides whether the previous authority's hint stays shown.
+      setState(restoredState(held));
+      return restoreAndRefresh();
     },
     dispose() {
       if (disposed) {
@@ -564,15 +783,18 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
 
 /** A store in memory; every session sharing one instance behaves like a tab. */
 export function createMemorySessionHintStore(): AuthFnSessionHintStore {
-  let stored: AuthFnSessionHintRecord | null = null;
+  const records = new Map<string, AuthFnSessionHintRecord>();
   const listeners = new Set<() => void>();
   return {
-    read: async () => (stored ? clone(stored) : null),
-    async compareAndSet(expectedRevision, next) {
-      if (revisionOf(stored) !== expectedRevision) {
+    read: async (authority) => {
+      const stored = records.get(authority);
+      return stored ? clone(stored) : null;
+    },
+    async compareAndSet(write) {
+      if (revisionOf(records.get(write.authority)) !== write.expectedRevision || !admits(write)) {
         return false;
       }
-      stored = clone(next);
+      records.set(write.authority, clone(write.record));
       for (const listener of [...listeners]) {
         queueMicrotask(listener);
       }
@@ -597,9 +819,12 @@ export interface AuthFnBroadcastChannelLike {
 export interface AuthFnIndexedDbSessionHintStoreOptions {
   /** Defaults to `globalThis.indexedDB`. Without one every read and write fails. */
   indexedDB?: AuthFnIndexedDbFactoryLike | null;
-  /** Database name. Default `authfn-session`. */
+  /**
+   * Database name. Default `authfn-session`. Give each AuthFn IndexedDB
+   * store its own database.
+   */
   databaseName?: string;
-  /** Record key, one per restorable session of the origin. Default `session-hint`. */
+  /** Record key prefix, one per restorable session of the origin. Default `session-hint`. */
   key?: string;
   /**
    * Opens the channel that tells other tabs about a write. Defaults to
@@ -611,11 +836,11 @@ export interface AuthFnIndexedDbSessionHintStoreOptions {
 const SESSION_OBJECT_STORE = 'session-hints';
 
 /**
- * The browser store: the record lives in an IndexedDB database of the
- * origin and `compareAndSet` reads and writes it in one readwrite
- * transaction, which the browser serializes across every tab and process of
- * the origin. A successful write is announced on a `BroadcastChannel`, which
- * reaches the other tabs' `subscribe`.
+ * The browser store: each authority's record lives under `[key, authority]`
+ * in an IndexedDB database of the origin, and `compareAndSet` reads, fences
+ * and writes it in one readwrite transaction, which the browser serializes
+ * across every tab and process of the origin. A successful write is announced
+ * on a `BroadcastChannel`, which reaches the other tabs' `subscribe`.
  */
 export function createIndexedDbSessionHintStore(
   options: AuthFnIndexedDbSessionHintStoreOptions = {}
@@ -650,13 +875,13 @@ export function createIndexedDbSessionHintStore(
     return channel;
   };
   /** Tells the other tabs; a closed temporary channel still delivers what it posted. */
-  const announce = (revision: number): void => {
+  const announce = (authority: string, revision: number): void => {
     try {
       if (channel) {
-        channel.postMessage({ revision });
+        channel.postMessage({ authority, revision });
       } else if (openChannel) {
         const once = openChannel(channelName);
-        once.postMessage({ revision });
+        once.postMessage({ authority, revision });
         once.close();
       }
     } catch {
@@ -664,25 +889,26 @@ export function createIndexedDbSessionHintStore(
     }
   };
   return {
-    read: () => run<unknown>('readonly', (records, decide) => {
-      const request = records.get(key);
+    read: (authority) => run<unknown>('readonly', (records, decide) => {
+      const request = records.get([key, authority]);
       request.onsuccess = () => decide(request.result ?? null);
     }),
-    async compareAndSet(expectedRevision, next) {
-      const value = clone(next);
+    async compareAndSet(write) {
+      const value = clone(write.record);
       const replaced = await run<boolean>('readwrite', (records, decide) => {
         decide(false);
-        const request = records.get(key);
+        const request = records.get([key, write.authority]);
         request.onsuccess = () => {
-          if (revisionOf(request.result) !== expectedRevision) {
+          // The fence is checked in the callback that writes, so nothing runs in between.
+          if (revisionOf(request.result) !== write.expectedRevision || !admits(write)) {
             return;
           }
-          records.put(value, key);
+          records.put(value, [key, write.authority]);
           decide(true);
         };
       });
       if (replaced) {
-        announce(value.revision);
+        announce(write.authority, value.revision);
       }
       return replaced;
     },
@@ -710,16 +936,35 @@ function defaultBroadcastChannel(): ((name: string) => AuthFnBroadcastChannelLik
   return Channel ? (name) => new Channel(name) : null;
 }
 
+/** Whether the write's fence admits it; a throwing fence does not. */
+function admits(write: AuthFnSessionHintWrite): boolean {
+  try {
+    return write.isCurrent() === true;
+  } catch {
+    return false;
+  }
+}
+
 /** The revision of a stored value: `0` unless it is a record with a valid revision. */
 function revisionOf(value: unknown): number {
   return isRecord(value) && isRevision(value.revision) ? value.revision : 0;
 }
 
-function parseRecord(value: unknown): AuthFnSessionHintRecord {
-  return freeze({
-    revision: revisionOf(value),
-    hint: isRecord(value) ? parseHint(value.hint) : null
-  });
+/**
+ * A stored value as a record of `authority`. Only `hint: null` is a
+ * sign-out; a missing or malformed record, or a hint of another authority,
+ * reads as nothing readable (`hint: undefined`).
+ */
+function parseRecord(value: unknown, authority: string): StoredRecord {
+  const revision = revisionOf(value);
+  if (!isRecord(value) || !isRevision(value.revision)) {
+    return freeze({ revision, hint: undefined });
+  }
+  if (value.hint === null) {
+    return freeze({ revision, hint: null });
+  }
+  const hint = parseHint(value.hint);
+  return freeze({ revision, hint: hint && hint.authority === authority ? hint : undefined });
 }
 
 function parseHint(value: unknown): AuthFnSessionHint | null {
@@ -816,17 +1061,41 @@ function classify(result: unknown): Outcome {
   };
 }
 
+/**
+ * A user session in the shape `AuthFnSession` requires, whose subject is the
+ * session's actor.
+ */
 function isUserSession(value: unknown): value is AuthFnSession {
-  return isRecord(value)
-    && value.type === 'session'
-    && value.actorType === 'user'
-    && isText(value.id, MAX_ID_LENGTH)
-    && isText(value.actorId, MAX_ID_LENGTH);
+  if (
+    !isRecord(value)
+    || value.type !== 'session'
+    || value.actorType !== 'user'
+    || !isText(value.id, MAX_ID_LENGTH)
+    || !isText(value.actorId, MAX_ID_LENGTH)
+    || !isRecord(value.subject)
+    || value.subject.actorType !== 'user'
+    || value.subject.actorId !== value.actorId
+    || !isStringList(value.resourceIds)
+    || !isStringList(value.methods)
+  ) {
+    return false;
+  }
+  return value.expiresAt === undefined
+    || value.expiresAt instanceof Date
+    || typeof value.expiresAt === 'string';
 }
 
-function sameSession(left: AuthFnSessionHint | null, right: AuthFnSessionHint | null): boolean {
-  if (left === null || right === null) {
-    return left === right;
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+}
+
+/** Whether two hints name the same session (or are both a sign-out). */
+function sameSession(
+  left: AuthFnSessionHint | null | undefined,
+  right: AuthFnSessionHint | null | undefined
+): boolean {
+  if (!left || !right) {
+    return left === null && right === null;
   }
   return left.authority === right.authority
     && left.actorId === right.actorId

@@ -56,6 +56,11 @@ export function createIndexedDbRunner(
       body: (records: IDBObjectStore, decide: (value: T) => void) => void
     ): Promise<T> => {
       const db = await database();
+      if (!db.objectStoreNames.contains(objectStoreName)) {
+        throw new Error(
+          `IndexedDB database "${databaseName}" has no "${objectStoreName}" object store; give each AuthFn store its own databaseName`
+        );
+      }
       return new Promise<T>((resolve, reject) => {
         const transaction = db.transaction(objectStoreName, mode);
         let decided: T | undefined;
