@@ -59,9 +59,13 @@ export const VALUE_KEYS = new Set(["value", "values", "val", "content"]);
 export const URL_HEADERS = new Set(["location", "content-location", "referer"]);
 /** Set-Cookie attributes and the values each keeps; any other value is redacted (a cookie joined into the field may carry that name). */
 const COOKIE_ATTRIBUTES = new Map<string, RegExp>([
-  ["path", /^\/\S*$/],
+  ["path", /^\/[^\s,;"]*$/],
   ["domain", /^\.?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/],
-  ["expires", /^[A-Za-z]{3},? [\w :-]+$/],
+  // An RFC 1123, RFC 850 or asctime date and nothing else (Expires=Wed, V is not a date).
+  [
+    "expires",
+    /^(?:[A-Za-z]{3,9},? \d{1,2}[ -][A-Za-z]{3}[ -]\d{2,4} \d{1,2}:\d{2}:\d{2}(?: GMT| UTC| [+-]\d{4})?|[A-Za-z]{3} [A-Za-z]{3} {1,2}\d{1,2} \d{1,2}:\d{2}:\d{2} \d{4})$/,
+  ],
   ["max-age", /^-?\d{1,12}$/],
   ["samesite", /^(?:strict|lax|none)$/i],
   ["priority", /^(?:low|medium|high)$/i],
@@ -187,9 +191,16 @@ export function isTextKeyword(token: string, names: ReadonlySet<string>, equals 
   });
 }
 
-/** A token-shaped value beyond identifier syntax: a digit, mixed case or base64 punctuation (not created_at or VALIDATION_ERROR). */
+/** Separated words of one case or digits (HTTP_404, ERR_RATE-LIMIT, 2024-01-01, v_1): an identifier or code, not a credential. */
+const IDENTIFIER = /^(?:[A-Z]+|[a-z]+|\d+)(?:[_.-](?:[A-Z]+|[a-z]+|\d+))+$/;
+
+/** A token-shaped value beyond identifier syntax: a digit, mixed case or base64 punctuation (not created_at, VALIDATION_ERROR or HTTP_404). */
 export const isOpaqueValue = (value: string): boolean =>
-  isTokenShaped(value) && (/[0-9+/]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)));
+  isTokenShaped(value) && !IDENTIFIER.test(value) && (/[0-9+/]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)));
+
+/** A cookie whose value is a credential by its name (a session, auth, CSRF or remember-me cookie); other cookie values are collected only when opaque. */
+export const isCredentialCookie = (name: string, names: ReadonlySet<string>): boolean =>
+  isParamName(name, names) || /sess|sid|auth|token|csrf|xsrf|jwt|login|remember|secret|pass/i.test(name);
 
 /** A value shaped like a token: 8+ token68 characters, not a plain word. */
 export const isTokenShaped = (value: string): boolean =>

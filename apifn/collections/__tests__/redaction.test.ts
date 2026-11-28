@@ -884,7 +884,8 @@ describe("round 8 boundary families", () => {
   });
 
   it("redacts each Set-Cookie field from the fetch client on its own, a second cookie named Path or Domain included", async () => {
-    const cookies = { path: fake("path-cookie"), domain: fake("domain-cookie") };
+    // Mixed case makes these values opaque: a cookie that is not named as a credential is registered only when opaque.
+    const cookies = { path: fake("Path-Cookie"), domain: fake("Domain-Cookie") };
     const httpClient = createFetchHttpClient({
       fetchImpl: echoing(() => {
         const headers = new Headers({ "content-type": "text/plain" });
@@ -1274,7 +1275,7 @@ describe("round 10 boundary families", () => {
     const phrase = `my secret ${fake("spaced-phrase")}`;
     const jarValue = fake("jar-quoted");
     const cookieJar = createCookieJar();
-    cookieJar.set("jar", `"ab;${jarValue}"`, "https://api.example.test/");
+    cookieJar.set("session", `"ab;${jarValue}"`, "https://api.example.test/");
     const first = request("1-reveal", { method: "GET", url: `{{baseUrl}}/a?${encodeURIComponent(`https://u:${keyed}@h.example.test/`)}=ok` });
     const echo = request(
       "2-echo",
@@ -1428,5 +1429,228 @@ describe("round 10 boundary families", () => {
     linear("a[ runs", (scale) => redactText(`x${"a[".repeat(5_000 * scale)}]`));
     linear("multipart boundaries", (scale) => redactBody(`--${"--b ".repeat(4_000 * scale)}\n`, { contentType: "multipart/form-data; boundary=b" }));
     linear("cookie quotes", (scale) => redactHeaders({ cookie: 'a="x; '.repeat(4_000 * scale) }));
+  });
+});
+
+describe("round 11 boundary families", () => {
+  const reply = (status: number, body: string, headers: Record<string, string> = {}): HttpClientResponse => ({ status, headers, body, size: body.length, duration: 1 });
+  const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+
+  it("keeps an unclosed bracket run and a long line of boundary prefixes linear, timed above any floor", () => {
+    // Each measurement repeats the work until it has run for 25 ms, so a fast base run cannot hide 16x growth.
+    const perRun = (work: () => unknown) => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let sample = 0; sample < 3; sample += 1) {
+        let runs = 0;
+        const started = performance.now();
+        do {
+          work();
+          runs += 1;
+        } while (performance.now() - started < 25);
+        best = Math.min(best, (performance.now() - started) / runs);
+      }
+      return best;
+    };
+    const linear = (label: string, run: (scale: number) => unknown) => expect(perRun(() => run(4)) / perRun(() => run(1)), label).toBeLessThan(6);
+    linear("a[ without a closer", (scale) => redactText("a[".repeat(10_000 * scale)));
+    const part = `--b\r\nContent-Disposition: form-data; name="password"\r\n\r\nx\r\nz`;
+    linear("boundary prefixes on one line", (scale) => redactBody(`${part}${"--bx".repeat(2_000 * scale)}\r\n--b--`, { contentType: "multipart/form-data; boundary=b" }));
+    linear("boundary prefixes as text", (scale) => redactText(`${part}${"--bx".repeat(2_000 * scale)}`));
+  });
+
+  it("trims a value learned later from a body cut at the cap, after an earlier copy shrinks it, through run completion", async () => {
+    const secret = fake("late-cookie");
+    const limit = 10 * 1024 * 1024;
+    const head = `x ${secret} `;
+    // The first 10 MiB end with 8 characters of the value; the earlier copy shrinks the body once the value is known.
+    const body = `${head}${"p".repeat(limit - head.length - 8)}${secret} tail`;
+    const items = [request("1-cut", { method: "GET", url: "{{baseUrl}}/big" }, failing), request("2-reveal", { method: "GET", url: "{{baseUrl}}/login" })];
+    const httpClient: HttpClient = {
+      send: async (req) => (req.url.endsWith("/big") ? reply(200, body) : reply(200, "{}", { "set-cookie": `sid=${secret}; HttpOnly` })),
+    };
+    const { report, outputs } = await runAndReport(items, { environment: "test", allowScripts: true, httpClient });
+    const cut = report.results[0]?.response?.body ?? "";
+    expect(cut.startsWith("x [REDACTED] ppp")).toBe(true);
+    expect(Buffer.byteLength(cut, "utf8")).toBeLessThanOrEqual(limit);
+    for (let length = 4; length <= secret.length; length += 1) expect(cut.endsWith(secret.slice(0, length)), String(length)).toBe(false);
+    // LogFn streams each result when it completes, before a later request reveals the value; the report, JSON and
+    // JUnit are built with the registry as it stands at completion.
+    for (const name of ["report", "json", "junit"] as const) expect(outputs[name], name).not.toContain(secret.slice(0, 8));
+  }, 60_000);
+
+  it("keeps a Set-Cookie attribute only in its strict syntax and never closes a quote at a backslash", () => {
+    const secret = fake("attribute-tail");
+    const setCookies = [
+      `sid=abc; Expires=Wed, ${secret}`,
+      `sid=abc; Expires=Wed,${secret}`,
+      `sid=abc; Expires=Wed, 21 Oct 2015 07:28:00 GMT, ${secret}`,
+      `sid=abc; Path=/,${secret}`,
+      `sid=abc; Path=/, ${secret}`,
+      `sid=abc; Domain=example.test, ${secret}`,
+      `sid=abc; Max-Age=60,${secret}`,
+      `sid="start\\"; ${secret}=inside"; Path=/`,
+    ];
+    const cookies = [`sid="start\\"; ${secret}=inside"`, `a=1; sid="x\\"; ${secret}"`];
+    const cases: Array<[string, string]> = [...setCookies.map((value): [string, string] => ["set-cookie", value]), ...cookies.map((value): [string, string] => ["cookie", value])];
+    for (const [name, value] of cases) {
+      expect(JSON.stringify(redactHeaders({ [name]: value })), value).not.toContain(secret);
+      const registry = createCredentialRegistry();
+      registry.collectResponse({ headers: { [name]: value } });
+      expect(registry.scrub(`echo ${secret}`), value).toBe("echo [REDACTED]");
+    }
+    // The same fields joined with ", " by a Headers map, as a fetch response gives them.
+    for (const value of setCookies) {
+      const headers = new Headers();
+      headers.append("set-cookie", "a=1; Path=/");
+      headers.append("set-cookie", value);
+      const result = sanitizeRequestResult({ name: "n", response: { status: 200, headers, body: `echo ${secret}` } });
+      expect(JSON.stringify(result), value).not.toContain(secret);
+    }
+    expect(redactHeaders({ "set-cookie": "sid=abc; Path=/app; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Max-Age=60; Domain=example.test" })).toEqual({
+      "set-cookie": "sid=[REDACTED]; Path=/app; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Max-Age=60; Domain=example.test",
+    });
+  });
+
+  it("registers nested form leaves, Digest auth-params and a percent-encoded hostname across every output", async () => {
+    const nested = fake("nested-client-secret");
+    const digest = fake("digest-response");
+    const host = fake("host-label");
+    const encodedHost = `%${host.charCodeAt(0).toString(16)}${host.slice(1)}`;
+    const items = [
+      request(
+        "1-form",
+        { method: "POST", url: "{{baseUrl}}/token", headers: [{ name: "Content-Type", value: "application/x-www-form-urlencoded" }], body: { type: "form", data: `access_token=/cb?client_secret=${nested}` } },
+        failing,
+      ),
+      request("2-digest", { method: "GET", url: "{{baseUrl}}/digest", headers: [{ name: "Authorization", value: `Digest username="u", realm="r", uri="/digest", response="${digest}"` }] }, failing),
+      request("3-host", { method: "GET", url: `https://${encodedHost}.example.test/x` }, failing),
+    ];
+    const httpClient: HttpClient = { send: async () => reply(400, `echo ${nested} ${digest} ${host}`) };
+    const environment = { name: "inline", variables: { baseUrl: "https://api.example.test", api_token: host } };
+    const { report, outputs } = await runAndReport(items, { environment, allowScripts: true, httpClient });
+    expect(report.results.map((result) => result.status)).toEqual(["failed", "failed", "failed"]);
+    expect(report.results[0]?.response?.body).toBe("echo [REDACTED] [REDACTED] [REDACTED]");
+    expect(report.results[2]?.url).toBe("https://[REDACTED]/x");
+    for (const [name, text] of Object.entries(outputs)) {
+      for (const value of [nested, digest, host, encodedHost]) expect(text, `${name} ${value}`).not.toContain(value);
+    }
+  });
+
+  it("seeds the registry from every item, through folders, before any reporter names the collection", async () => {
+    const secret = fake("item-only-bearer");
+    const folder: CollectionItem = {
+      kind: "folder",
+      name: "folder",
+      path: "folder",
+      children: [request("inner", { method: "GET", url: "https://api.example.test/x", headers: [{ name: "Authorization", value: `Bearer ${secret}` }] })],
+    };
+    const named: Collection = { info: { name: `c ${secret}`, type: "collection" }, rootDir: "/tmp", environments: {}, items: [folder] };
+    const consoleText: string[] = [];
+    const consoleReporter = createConsoleReporter({ write: (text) => consoleText.push(text), color: false });
+    const logs = logCollector();
+    await runCollection(named, {
+      environment: { name: "inline", variables: {} },
+      httpClient: { send: async () => reply(200, "{}") },
+      reporter: {
+        onStart: (...args) => {
+          consoleReporter.onStart?.(...args);
+          logs.reporter.onStart?.(...args);
+        },
+      },
+    });
+    expect(consoleText.join("")).toContain("c [REDACTED]");
+    expect(JSON.stringify(logs.records)).toContain("c [REDACTED]");
+    // The reporters on their own, given the raw collection.
+    const direct = logCollector();
+    direct.reporter.onStart?.(named, { environment: "dev" } as never);
+    const directConsole: string[] = [];
+    createConsoleReporter({ write: (text) => directConsole.push(text), color: false }).onStart?.(named, { environment: "dev" } as never);
+    for (const text of [consoleText.join(""), JSON.stringify(logs.records), JSON.stringify(direct.records), directConsole.join("")]) expect(text).not.toContain(secret);
+  });
+
+  it("withholds on a non-text header value, stores the hop it validated, and resolves on unprintable thrown values with one send", async () => {
+    const objectHeader = fake("object-header");
+    const hopToken = fake("hop-snapshot");
+    let sends = 0;
+    let hopReads = 0;
+    const unprintable = Object.create(null) as object;
+    const unreadableMessage = new Error("unused");
+    Object.defineProperty(unreadableMessage, "message", { get: () => { throw unreadableMessage; } });
+    const responses: Record<string, () => HttpClientResponse> = {
+      "/object": () => ({ ...reply(400, `echo ${objectHeader}`), headers: { authorization: { value: objectHeader } } as never }),
+      "/hop": () => ({
+          ...reply(400, `echo ${hopToken}`),
+          redirects: [
+            {
+              status: 302,
+              get url() {
+                hopReads += 1;
+                return hopReads === 1 ? `https://api.example.test/cb?access_token=${hopToken}` : (undefined as never);
+              },
+              location: "/hop",
+              duration: 1,
+            },
+          ],
+        }),
+      "/null-proto": () => Object.defineProperty({ ...reply(400, ""), body: undefined as never }, "body", { get: () => { throw unprintable; } }) as HttpClientResponse,
+      "/message": () => Object.defineProperty({ ...reply(400, ""), body: undefined as never }, "body", { get: () => { throw unreadableMessage; } }) as HttpClientResponse,
+    };
+    const httpClient: HttpClient = {
+      send: async (req) => {
+        sends += 1;
+        return responses[new URL(req.url).pathname]!();
+      },
+    };
+    // Numbered names keep the run order (items run sorted by name).
+    const items = Object.keys(responses).map((path, index) => request(`${index + 1}-${path.slice(1)}`, { method: "GET", url: `{{baseUrl}}${path}` }, failing));
+    const { report, all } = await runAndReport(items, { environment: "test", allowScripts: true, httpClient, retries: 1 });
+    expect(sends).toBe(4);
+    expect(report.results[0]?.response?.body).toBe(WITHHELD);
+    expect(report.results[1]?.response?.body).toBe("echo [REDACTED]");
+    expect(report.results[1]?.response?.redirects?.[0]?.url).toBe("https://api.example.test/cb?access_token=[REDACTED]");
+    expect(report.results[2]?.status).toBe("error");
+    expect(report.results[3]?.status).toBe("error");
+    for (const value of [objectHeader, hopToken]) expect(all).not.toContain(value);
+  });
+
+  it("does not register identifier codes or plain cookie values, but still scrubs an opaque code and a session cookie", async () => {
+    const opaque = `${fake("opaque-code")}9Z`;
+    const session = fake("session-cookie");
+    const items = [
+      request("1-codes", { method: "GET", url: "{{baseUrl}}/a?code=HTTP_404" }),
+      request("2-validation", { method: "GET", url: "{{baseUrl}}/b?code=VALIDATION_ERROR" }),
+      request("3-opaque", { method: "GET", url: `{{baseUrl}}/c?code=${opaque}` }),
+      request("4-cookies", { method: "GET", url: "{{baseUrl}}/cookies" }),
+      request("5 HTTP_404 in dark mode accepted", { method: "GET", url: "{{baseUrl}}/echo" }, testScript(`test("echo", function() { expect(res.body).to.equal("HTTP_404 dark"); });`)),
+    ];
+    const echoed = `HTTP_404 VALIDATION_ERROR dark mode accepted ${opaque} ${session}`;
+    const httpClient: HttpClient = {
+      send: async (req) =>
+        req.url.endsWith("/cookies")
+          ? reply(200, "{}", { "set-cookie": `theme=dark; Path=/\nconsent=accepted\nsession=${session}; HttpOnly` })
+          : reply(200, req.url.endsWith("/echo") ? echoed : "{}"),
+    };
+    // The same rule for a cookie jar: theme=dark there is not registered either.
+    const cookieJar = createCookieJar();
+    cookieJar.set("theme", "dark", "https://api.example.test/");
+    const { report, all } = await runAndReport(items, { environment: "test", allowScripts: true, httpClient, cookieJar });
+    const last = report.results[4];
+    expect(last?.name).toBe("5 HTTP_404 in dark mode accepted");
+    expect(last?.response?.body).toBe("HTTP_404 VALIDATION_ERROR dark mode accepted [REDACTED] [REDACTED]");
+    expect(last?.assertions[0]).toMatchObject({ expected: "HTTP_404 dark" });
+    for (const value of [opaque, session]) expect(all).not.toContain(value);
+  });
+
+  it("redacts every base body key as key=V in a URL path segment, query, fragment and text", () => {
+    const secret = fake("base-key-path");
+    const keys = ["apiKey", "api_key", "authorization", "bearer", "code", "handoffCode", "otp", "password", "refreshToken", "sessionToken", "token"];
+    for (const key of keys) {
+      for (const url of [`https://h.example.test/path/${key}=${secret}?view=full`, `https://h.example.test/x?${key}=${secret}`, `https://h.example.test/x#${key}=${secret}`]) {
+        expect(redactUrl(url), url).not.toContain(secret);
+        expect(redactText(`see ${url} now`), url).not.toContain(secret);
+      }
+      expect(redactText(`note ${key}=${secret}`), key).not.toContain(secret);
+    }
+    expect(redactText(`see https://h.example.test/path/token=${secret}?view=full`)).toBe("see https://h.example.test/path/token=[REDACTED]?view=full");
   });
 });

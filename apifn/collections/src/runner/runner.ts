@@ -23,6 +23,7 @@ import type {
   RunReport,
 } from "../types.js";
 import { buildRunReport } from "../report.js";
+import { errorMessage } from "./assertions.js";
 import { createCookieJar, createFetchHttpClient } from "./http-client.js";
 import { interpolateVariables, resolveVariableContext } from "../variables.js";
 import {
@@ -207,9 +208,11 @@ function captureResponse(response: HttpClientResponse) {
   try {
     const list: unknown = response.redirects;
     if (list !== undefined && !Array.isArray(list)) throw new Error("not a list");
+    // Each hop field is read once into a snapshot, and that snapshot is what is validated and stored.
     redirects = (list as HttpRedirectRecord[] | undefined)?.map((record) => {
-      if (typeof record.url !== "string" || typeof record.location !== "string") throw new Error("hop without url or location");
-      return { status: record.status, url: record.url, location: record.location, duration: record.duration };
+      const hop = { status: record.status, url: record.url, location: record.location, duration: record.duration };
+      if (typeof hop.url !== "string" || typeof hop.location !== "string") throw new Error("hop without url or location");
+      return hop;
     });
   } catch {
     redirects = undefined;
@@ -250,7 +253,7 @@ function readResolved(response: HttpClientResponse): { statusCode?: number; body
     if (typeof body !== "string") return { statusCode: statusCode as number, error: "HTTP client returned a response body that is not a string" };
     return { statusCode: statusCode as number, body };
   } catch (error) {
-    return { statusCode: statusCode as number, error: `HTTP client response body could not be read: ${error instanceof Error ? error.message : String(error)}` };
+    return { statusCode: statusCode as number, error: `HTTP client response body could not be read: ${errorMessage(error)}` };
   }
 }
 
@@ -409,7 +412,7 @@ async function executeRequest(
         options.timeout
       );
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorMessage(error);
       lastError = message;
       attempts.push({
         attempt: attemptNumber,
@@ -508,7 +511,7 @@ async function executeRequest(
         ...base,
         status: "error",
         duration: Date.now() - startedAt,
-        error: error instanceof Error ? error.message : String(error),
+        error: errorMessage(error),
       };
     }
     return finish(result, incomplete);
@@ -649,6 +652,11 @@ export async function runCollection(
   remember(() => registry.collectNamed(context));
   remember(() => registry.collectNamed(processEnv));
   remember(() => collectCookieJar(registry, cookieJar));
+  // Every item's request (template and interpolated), selected or not, before the collection is named in onStart.
+  for (const entry of entries) {
+    remember(() => collectCollectionItem(registry, entry.item));
+    remember(() => registry.collectRequest(interpolateRequest(entry.request, context, processEnv)));
+  }
   const metadata = (text: string): string => {
     try {
       return redactText(String(text), { redactHeaders: redactList, registry });

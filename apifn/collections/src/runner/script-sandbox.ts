@@ -1,7 +1,7 @@
 import vm from "node:vm";
 import { randomUUID } from "node:crypto";
 import type { AssertionResult, CookieJar } from "../types.js";
-import { createAssertionRuntime } from "./assertions.js";
+import { createAssertionRuntime, errorMessage } from "./assertions.js";
 
 export const SCRIPT_TIMEOUT_MS = 10_000;
 
@@ -103,10 +103,7 @@ function createEnvProxy(env: EnvStore): EnvStore & {
 }
 
 function sanitizeError(error: unknown): ScriptExecutionError {
-  if (error instanceof Error) {
-    return { message: error.message };
-  }
-  return { message: String(error) };
+  return { message: errorMessage(error) };
 }
 
 async function runInSandbox(

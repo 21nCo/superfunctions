@@ -29,6 +29,7 @@ const DUMMY_BASE = "https://redaction.invalid/";
 const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
 
 import { cookiePairs, redactCookie } from "./redact-cookie.js";
+import { buildAutomaton, isWordCode, type Automaton } from "./redact-automaton.js";
 import { readHeaderMap } from "./header-map.js";
 import {
   BARE_WORDS,
@@ -44,6 +45,7 @@ import {
   formDecode,
   isCount,
   isOpaqueValue,
+  isCredentialCookie,
   isParamName,
   isTextKeyword,
   isTokenShaped,
@@ -91,15 +93,8 @@ export interface CredentialRegistry {
   has(value: unknown): boolean;
 }
 
-interface Automaton {
-  edges: Map<number, number>;
-  fail: Int32Array;
-  long: Int32Array;
-  bounded: Int32Array;
-  boundedLink: Int32Array;
-  /** Each trie node's length from the root. */
-  depth: Int32Array;
-}
+/** Digest auth-params that carry the credential proof or are bound to it. */
+const AUTH_PARAMS = new Set(["response", "cnonce", "nonce", "opaque"]);
 
 class Registry implements CredentialRegistry {
   private readonly values = new Map<string, boolean>();
@@ -179,7 +174,9 @@ class Registry implements CredentialRegistry {
           this.add(value);
           this.add(written);
         }
-      } else this.collectPiece(value, oauth, depth);
+      }
+      // A URL or list nested in any value, a credential's included (access_token=/cb?client_secret=V): its own leaves are registered too.
+      this.collectPiece(value, oauth, depth);
     }
   }
 
@@ -195,10 +192,17 @@ class Registry implements CredentialRegistry {
     for (const [name, value] of headers) {
       const lower = name.toLowerCase();
       if (lower === "cookie" || lower === "set-cookie") {
-        // Every cookie value is redacted by the structured pass, so every one is registered.
-        for (const [, cookieValue] of cookiePairs(value, lower === "set-cookie")) this.add(cookieValue);
+        // Every cookie value is redacted in place; it is registered when its cookie is a credential by name or it is opaque (not theme=dark).
+        for (const [cookieName, cookieValue] of cookiePairs(value, lower === "set-cookie")) {
+          if (isCredentialCookie(cookieName, this.names) || isOpaqueValue(cookieValue)) this.add(cookieValue);
+        }
       } else if (isParamName(name, this.names)) {
         if (collectable(name, value, this.names, isOpaqueValue(value)) || /^\s*(?:Bearer|Basic|Token|Digest|DPoP)\s/i.test(value)) this.add(value);
+        // Auth-params of any scheme (Digest response="V", AWS4 Signature=V): a credential-named, Digest or opaque one is registered.
+        for (const param of value.matchAll(/([A-Za-z0-9_-]{1,64})\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,"]*))/g)) {
+          const item = param[2] === undefined ? param[3] : param[2].replace(/\\(.)/g, "$1");
+          if (AUTH_PARAMS.has(param[1].toLowerCase()) || isParamName(param[1], this.names) || isOpaqueValue(item)) this.add(item);
+        }
         const scheme = /^\s*(?:Bearer|Basic|Token|Digest|DPoP)\s+(\S+)\s*$/i.exec(value);
         if (scheme) {
           this.add(scheme[1]);
@@ -317,61 +321,6 @@ function jsonScalarAt(text: string, i: number): string {
   return "";
 }
 
-const isWordCode = (code: number): boolean =>
-  (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
-
-/** Aho-Corasick automaton: long[] is the longest unbounded match at a node, bounded[] its own whole-word-only length. */
-function buildAutomaton(values: Map<string, boolean>): Automaton {
-  const edges = new Map<number, number>();
-  const ownLong: number[] = [0];
-  const ownBounded: number[] = [0];
-  const depth: number[] = [0];
-  for (const [value, bounded] of values) {
-    let node = 0;
-    for (let i = 0; i < value.length; i += 1) {
-      const key = node * 65_536 + value.charCodeAt(i);
-      let next = edges.get(key);
-      if (next === undefined) {
-        next = ownLong.length;
-        ownLong.push(0);
-        ownBounded.push(0);
-        depth.push(i + 1);
-        edges.set(key, next);
-      }
-      node = next;
-    }
-    if (bounded) ownBounded[node] = value.length;
-    else ownLong[node] = value.length;
-  }
-  const size = ownLong.length;
-  const fail = new Int32Array(size);
-  const long = Int32Array.from(ownLong);
-  const bounded = Int32Array.from(ownBounded);
-  const boundedLink = new Int32Array(size);
-  const children: number[][] = Array.from({ length: size }, () => []);
-  for (const [key, child] of edges) children[Math.floor(key / 65_536)].push(key % 65_536, child);
-  const queue: number[] = [];
-  for (let k = 0; k < children[0].length; k += 2) queue.push(children[0][k + 1]);
-  for (let head = 0; head < queue.length; head += 1) {
-    const node = queue[head];
-    const list = children[node];
-    for (let k = 0; k < list.length; k += 2) {
-      const code = list[k];
-      const child = list[k + 1];
-      let f = fail[node];
-      let target = edges.get(f * 65_536 + code);
-      while (target === undefined && f !== 0) {
-        f = fail[f];
-        target = edges.get(f * 65_536 + code);
-      }
-      fail[child] = target !== undefined && target !== child ? target : 0;
-      long[child] = Math.max(long[child], long[fail[child]]);
-      boundedLink[child] = bounded[fail[child]] > 0 ? fail[child] : boundedLink[fail[child]];
-      queue.push(child);
-    }
-  }
-  return { edges, fail, long, bounded, boundedLink, depth: Int32Array.from(depth) };
-}
 
 export function createCredentialRegistry(redactHeaders: readonly string[] = []): CredentialRegistry {
   return new Registry(redactHeaders);
@@ -480,7 +429,16 @@ function failClosedUrl(ref: string): string {
 /** @internal Shared with report-redaction.ts. Userinfo, credential parameters and known values (as written or decoded) in any component. */
 export function urlIn(ref: string, ctx: Context, base: string | undefined, depth = 0): string {
   const url = safe(() => (base === undefined ? new URL(ref) : new URL(ref, base)), undefined);
-  if (!url) return ctx.registry.scrub(failClosedUrl(ref));
+  if (!url) {
+    // A host this function already replaced (https://[REDACTED]/x): the rest of the URL is read with a placeholder host.
+    const marked = /^([A-Za-z][A-Za-z0-9+.-]*:)\/\/\[REDACTED\](?=[/?#]|$)/.exec(ref);
+    if (marked) {
+      const placeholder = `${marked[1].toLowerCase()}//redaction.invalid`;
+      const inner = urlIn(placeholder + ref.slice(marked[0].length), ctx, undefined, depth);
+      if (inner.startsWith(placeholder)) return `${marked[1].toLowerCase()}//${REDACTED}${inner.slice(placeholder.length)}`;
+    }
+    return ctx.registry.scrub(failClosedUrl(ref));
+  }
   let changed = false;
   if (url.username || url.password) {
     url.username = "";
@@ -490,7 +448,19 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
   if (!url.pathname.startsWith("/")) {
     if (scrubPiece(url.pathname, ctx, percentDecode) !== url.pathname) return url.protocol + REDACTED;
   } else {
-    const path = url.pathname.split("/").map((segment) => scrubPiece(redactMatrix(segment, ctx), ctx, percentDecode)).join("/");
+    const segments = url.pathname.split("/");
+    // A path segment key=V under a credential or base body key (/x/token=V, as the base's token= rule withheld it):
+    // its value and the rest of the path are redacted, since the value may itself contain a slash.
+    const keyed = segments.findIndex((segment) => {
+      const eq = segment.indexOf("=");
+      const key = eq > 0 ? percentDecode(segment.slice(0, eq)) : "";
+      return key !== "" && segment.slice(eq + 1) !== REDACTED && (isBaseBodyKey(key) || isParamName(key, ctx.names));
+    });
+    if (keyed >= 0) {
+      segments[keyed] = `${segments[keyed].slice(0, segments[keyed].indexOf("=") + 1)}${REDACTED}`;
+      segments.length = keyed + 1;
+    }
+    const path = segments.map((segment) => scrubPiece(redactMatrix(segment, ctx), ctx, percentDecode)).join("/");
     if (path !== url.pathname) {
       url.pathname = path;
       changed = true;
@@ -503,6 +473,11 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
       url[part] = redacted;
       changed = true;
     }
+  }
+  // The host as the parser decodes it (https://%74oken.example.test is token.example.test): a known value in it
+  // replaces the whole host, which has no syntax for a marker.
+  if (url.hostname.length >= MIN_VALUE_LENGTH && [url.hostname, percentDecode(url.hostname)].some((host) => ctx.registry.scrub(host) !== host)) {
+    return ctx.registry.scrub(`${url.protocol}//${REDACTED}${url.port ? `:${url.port}` : ""}${url.pathname}${url.search}${url.hash}`);
   }
   return ctx.registry.scrub(changed ? url.href : ref);
 }
@@ -770,8 +745,15 @@ function tokenEnd(text: string, i: number): number {
       continue;
     }
     if (c === 91 && j > i) {
-      const close = text.indexOf("]", j);
-      if (close > j && close - j < 64 && /^\[[^\s[\]"']*\]$/.test(text.slice(j, close + 1))) {
+      // The closer is looked for within 64 characters only, so a run of unclosed brackets stays linear.
+      let close = -1;
+      for (let k = j + 1; k < text.length && k < j + 64; k += 1) {
+        if (text.charCodeAt(k) === 93) {
+          close = k;
+          break;
+        }
+      }
+      if (close > j && /^\[[^\s[\]"']*\]$/.test(text.slice(j, close + 1))) {
         j = close + 1;
         continue;
       }
@@ -1087,8 +1069,10 @@ function partEnd(text: string, lineStart: number, lineEnd: number): number {
   for (let from = lineEnd + blank; from < text.length; ) {
     const start = text.indexOf(boundary, from);
     if (start < 0) return text.length;
-    const end = lineEndOf(text, start);
-    if (isLineBreak(text.charCodeAt(start - 1)) && (end === start + boundary.length || text.slice(start + boundary.length, end) === "--")) {
+    // Only a match at a line start is a boundary line, checked in constant time (never a scan to the line end per match).
+    let after = start + boundary.length;
+    if (text.startsWith("--", after)) after += 2;
+    if (isLineBreak(text.charCodeAt(start - 1)) && (after === text.length || isLineBreak(text.charCodeAt(after)))) {
       return text.charCodeAt(start - 2) === 13 ? start - 2 : start - 1;
     }
     from = start + 1;

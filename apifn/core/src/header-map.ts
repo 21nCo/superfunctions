@@ -7,20 +7,32 @@
 
 type Pairs = Array<[string, string]>;
 
+/**
+ * Adds one header; a name or value that is not text (an object, array or number whose String() may hide or
+ * misstate a credential) is not coerced: the map is reported unreadable. An undefined value is an absent header.
+ */
+function push(out: Pairs, name: unknown, value: unknown): boolean {
+  if (value === undefined) return true;
+  if (typeof name !== "string" || typeof value !== "string") return false;
+  out.push([name, value]);
+  return true;
+}
+
 function readInto(headers: object, out: Pairs): boolean {
+  let all = true;
   if (Array.isArray(headers)) {
     for (const pair of headers as unknown[]) {
       if (!Array.isArray(pair) || pair.length !== 2) return false;
-      out.push([String(pair[0]), String(pair[1])]);
+      const [name, value] = pair as unknown[];
+      all = push(out, name, value) && all;
     }
-    return true;
+    return all;
   }
   const proto = Object.getPrototypeOf(headers) as unknown;
   if (proto === Object.prototype || proto === null) {
-    let all = true;
     for (const name of Object.keys(headers)) {
       try {
-        out.push([name, String((headers as Record<string, unknown>)[name])]);
+        all = push(out, name, (headers as Record<string, unknown>)[name]) && all;
       } catch {
         all = false;
       }
@@ -29,8 +41,10 @@ function readInto(headers: object, out: Pairs): boolean {
   }
   const forEach = (headers as { forEach?: unknown }).forEach;
   if (typeof forEach !== "function") return false;
-  forEach.call(headers, (value: unknown, name: unknown) => out.push([String(name), String(value)]));
-  return true;
+  forEach.call(headers, (value: unknown, name: unknown) => {
+    all = push(out, name, value) && all;
+  });
+  return all;
 }
 
 /**

@@ -24,6 +24,7 @@ import {
   type CredentialRegistry,
   type RedactionOptions,
 } from "./redact.js";
+import { isCredentialCookie, isOpaqueValue } from "./redact-keys.js";
 
 // ---------------------------------------------------------------------------
 
@@ -48,15 +49,19 @@ export function truncateUtf8(text: string, maxBytes: number): string {
 }
 
 /**
- * A redacted body capped at limit bytes. A body that ends within 3 bytes of the cap may have been cut through a
- * value (in this pass or an earlier one, before the value was known), so the end that begins a known value is cut too.
+ * A redacted body capped at limit bytes. A body cut in this pass, or in an earlier one (wasCut, recorded when it was
+ * cut, before a later-known value could shrink it), also loses an end that begins a known value: what a cut through a
+ * value left behind. The cap holds after that trim.
  */
-function capBody(text: string, limit: number, registry: CredentialRegistry): string {
-  if (!Number.isFinite(limit)) return text;
+function capBody(text: string, limit: number, registry: CredentialRegistry, wasCut: boolean): { text: string; cut: boolean } {
+  if (!Number.isFinite(limit)) return { text, cut: wasCut };
   const capped = utf8Prefix(text, limit);
-  if (capped.bytes < limit - 3) return capped.text;
-  return capped.text.slice(0, capped.text.length - danglingPrefix(registry, capped.text));
+  const cut = wasCut || capped.text.length < text.length;
+  return { text: cut ? capped.text.slice(0, capped.text.length - danglingPrefix(registry, capped.text)) : capped.text, cut };
 }
+
+/** Sanitized results whose response body was cut at bodyLimit (in the pass that produced them or an earlier one). */
+const cutBodies = new WeakSet<object>();
 
 /** Results this module produced: sanitizing one again only re-applies the registry to its bodies (never re-parses a cut body). */
 const sanitizedResults = new WeakSet<object>();
@@ -171,7 +176,7 @@ const COUNT_KEYS = new Set(["total", "passed", "failed", "skipped", "errors", "d
  * part of the result's credential provenance could not be read, every value derived from the exchange (bodies,
  * assertion names and expected/actual/error, error texts) is withheld.
  */
-function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = false): Loose {
+function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = false, wasCut = false): Loose {
   const { source, request, response, requestHeaders, responseHeaders, redirects, lists, requestUrl, broken } = prepared;
   const value = (item: unknown): unknown => field(() => sanitizeValue(item, ctx));
   const kept = (item: unknown, type: string): unknown => (typeof item === type ? item : value(item));
@@ -186,11 +191,16 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
     return isRecord(out) ? out : {};
   };
   const record = (item: unknown, build: (entry: Loose) => Loose): unknown => (isRecord(item) ? build(item) : value(item));
+  let cut = false;
   const body = (item: unknown, headers: Record<string, string> | undefined, limit = Number.POSITIVE_INFINITY): unknown => {
     if (item === undefined || broken) return item === undefined ? item : WITHHELD;
     if (typeof item !== "string") return value(item);
     const contentType = headerValue(Object.entries(headers ?? {}), "content-type");
-    return field(() => capBody(resanitize ? ctx.registry.scrub(item) : redactBodyIn(item, ctx, contentType), limit, ctx.registry));
+    return field(() => {
+      const capped = capBody(resanitize ? ctx.registry.scrub(item) : redactBodyIn(item, ctx, contentType), limit, ctx.registry, wasCut);
+      cut = capped.cut;
+      return capped.text;
+    });
   };
   /** Under incomplete provenance a response-derived value is withheld whatever its type (status numbers stay). */
   const fromResponse = (item: unknown): unknown => (broken && item !== undefined ? WITHHELD : url(item));
@@ -262,6 +272,7 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
     };
   } else if ("response" in source) out.response = broken ? WITHHELD : value(source.response);
   sanitizedResults.add(out);
+  if (cut) cutBodies.add(out);
   return out;
 }
 
@@ -276,7 +287,7 @@ export function sanitizeRequestResult<T extends object>(result: T, options: Sani
   const ctx = contextOf(options);
   const prepared = prepare(result, ctx);
   prepared.broken ||= options.provenanceIncomplete === true;
-  return emit(prepared, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT, options.resanitize === true || sanitizedResults.has(result)) as T;
+  return emit(prepared, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT, options.resanitize === true || sanitizedResults.has(result), cutBodies.has(result)) as T;
 }
 
 /**
@@ -288,7 +299,11 @@ export function sanitizeRunReport<T extends object>(report: T, options: Sanitize
   const ctx = contextOf(options);
   const source = (safe(() => ({ ...(report as Loose) }), undefined) ?? {}) as Loose;
   const results = safe(() => (Array.isArray(source.results) ? Array.from(source.results as unknown[]) : undefined), []);
-  const prepared = results?.map((result) => ({ again: isRecord(result) && sanitizedResults.has(result), item: prepare(result, ctx) }));
+  const prepared = results?.map((result) => ({
+    again: isRecord(result) && sanitizedResults.has(result),
+    wasCut: isRecord(result) && cutBodies.has(result),
+    item: prepare(result, ctx),
+  }));
   // Every member but the results is sanitized as JSON (names and values, a credential-named member by key), with the
   // run's counts and duration kept as numbers.
   const counts = (entry: unknown): Loose =>
@@ -303,7 +318,7 @@ export function sanitizeRunReport<T extends object>(report: T, options: Sanitize
   const out: Loose = plain(members, counts(members));
   if (isRecord(summary)) out.summary = plain(summary, counts(summary));
   else if (summary !== undefined) out.summary = field(() => sanitizeValue(summary, ctx));
-  if (prepared) out.results = prepared.map(({ again, item }) => emit(item, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT, options.resanitize === true || again));
+  if (prepared) out.results = prepared.map(({ again, wasCut, item }) => emit(item, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT, options.resanitize === true || again, wasCut));
   return out as T;
 }
 
@@ -343,14 +358,37 @@ export function collectCollectionItem(registry: CredentialRegistry, item: unknow
   for (const step of work) safe(step, undefined);
 }
 
-/** Registers every cookie a cookie jar (duck-typed: toJSON() lists { name, value }) holds. */
+/**
+ * Registers the request templates of every item of a collection, through folders (children, or items) at any depth;
+ * each node is visited once and the walk stops after 100k nodes, so a cyclic or huge tree stays bounded.
+ */
+function collectCollectionItems(registry: CredentialRegistry, items: unknown): void {
+  const pending: unknown[] = [items];
+  const seen = new Set<unknown>();
+  for (let budget = 100_000; pending.length > 0 && budget > 0; budget -= 1) {
+    const node = pending.pop();
+    if (node === null || typeof node !== "object" || seen.has(node)) continue;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      safe(() => pending.push(...(node as unknown[]).slice(0, 100_000)), undefined);
+      continue;
+    }
+    collectCollectionItem(registry, node);
+    safe(() => pending.push((node as Loose).children, (node as Loose).items), undefined);
+  }
+}
+
+/**
+ * Registers the cookies a cookie jar (duck-typed: toJSON() lists { name, value }) holds, by the cookie rule: a
+ * value whose cookie is a credential by name, or an opaque one (theme=dark is not registered).
+ */
 export function collectCookieJar(registry: CredentialRegistry, jar: unknown): void {
   const cookies = safe(() => (jar as { toJSON?: () => unknown }).toJSON?.(), undefined);
   if (!Array.isArray(cookies)) return;
   for (const cookie of cookies) {
     if (!isRecord(cookie)) continue;
     safe(() => {
-      registry.add(cookie.value);
+      if (typeof cookie.value === "string" && (isCredentialCookie(String(cookie.name), new Set()) || isOpaqueValue(cookie.value))) registry.add(cookie.value);
       registry.collectRequest({ headers: { cookie: `${String(cookie.name)}=${String(cookie.value)}` } });
     }, undefined);
   }
@@ -395,6 +433,8 @@ export function createReportBoundary(): ReportBoundary {
       seed(start.overrides);
       seed(start.processEnv);
       collectCookieJar(ctx.registry, start.cookieJar);
+      // Every item's request template, before the collection is named (a name may echo an item's credential).
+      collectCollectionItems(ctx.registry, isRecord(collection) ? safe(() => collection.items, undefined) : undefined);
       const info = isRecord(collection) && isRecord(collection.info) ? collection.info : {};
       return { collection: text(info.name), environment: text(isRecord(environment) ? environment.name : environment) };
     },

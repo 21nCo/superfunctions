@@ -28,7 +28,8 @@ function cookieParts(value: string, setCookie: boolean): CookiePart[] {
   let quotes = 0;
   for (let i = 0; i <= value.length; i += 1) {
     const c = value[i];
-    if (c === '"') quotes += 1;
+    // A backslash never closes a quote (sid="a\"; N=x" stays one open value), so quoted text is never read as a name.
+    if (c === '"' && !(quotes % 2 === 1 && value[i - 1] === "\\")) quotes += 1;
     if (i < value.length && c !== ";" && !(setCookie && (c === "," || c === "\n"))) continue;
     if (quotes % 2 === 1 && c !== "\n") {
       const end = setCookie ? value.indexOf("\n", i) : -1;
@@ -64,23 +65,28 @@ const quotedAttribute = (parts: CookiePart[], setCookie: boolean): boolean => se
 const unquote = (text: string): string => text.trim().replace(/^"|"$/g, "");
 
 /**
- * The name/value pairs of a Cookie or Set-Cookie value, as the redactor reads them; a part without = is a value
- * with an empty name. A part with an open quote (or a field with a quoted attribute) also gives everything after
- * its first =, unquoted, and each ;/, piece of it, so whatever a later reader takes as its value is known.
+ * The name/value pairs of a Cookie or Set-Cookie value, as the redactor reads them: each pair under its cookie's
+ * name (a part without = has an empty name; a Set-Cookie attribute part belongs to its field's cookie). A part the
+ * redactor redacts whole after its first = (an open quote, a field with a quoted attribute, an attribute whose value
+ * is not its own syntax) also gives that remainder unquoted, its quoted content and each piece of it between
+ * ; , = and whitespace, so whatever a later reader takes as its value is known.
  */
 export function cookiePairs(value: string, setCookie: boolean): Array<[string, string]> {
   return cookieFields(value, setCookie).flatMap((parts): Array<[string, string]> => {
     const whole = quotedAttribute(parts, setCookie);
+    const firstEq = parts[0].text.indexOf("=");
+    const owner = firstEq < 0 ? "" : parts[0].text.slice(0, firstEq).trim();
     return parts.flatMap(({ text, first, open }): Array<[string, string]> => {
+      const attribute = setCookie && !first;
+      if (text.trim() === "" || (attribute && !open && !whole && isCookieAttribute(text))) return [];
       const eq = text.indexOf("=");
-      const name = eq < 0 ? "" : text.slice(0, eq).trim();
-      if (text.trim() === "" || (setCookie && !first && !open && !whole && isCookieAttribute(text))) return [];
+      const name = attribute ? owner : eq < 0 ? "" : text.slice(0, eq).trim();
       const rest = text.slice(eq + 1).trim();
-      if (!open && !whole) return [[name, rest], ["", unquote(rest)]];
-      const pieces = rest.split(/[;,\n]/).flatMap((piece) => [piece, piece.slice(piece.indexOf("=") + 1)]).map(unquote);
+      if (!open && !whole && !attribute) return [[name, rest], [name, unquote(rest)]];
       const close = rest.indexOf('"', 1);
       const quoted = rest.startsWith('"') ? rest.slice(1, close < 0 ? undefined : close) : rest;
-      return [[name, rest], ...[unquote(rest), quoted, ...pieces].map((item): [string, string] => ["", item])];
+      const pieces = rest.split(/[;,=\s]+/).map(unquote);
+      return [rest, unquote(rest), quoted, ...pieces].map((item): [string, string] => [name, item]);
     });
   });
 }
