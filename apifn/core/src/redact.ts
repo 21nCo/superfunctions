@@ -50,6 +50,7 @@ import {
   SPECIAL_SCHEMES,
   rawPath,
   isRelativeRef,
+  splitTokens,
 } from "./redact-syntax.js";
 import { applyEdits, applySpans, keywordSpans, mergeSpans, type UrlRange } from "./redact-text.js";
 import {
@@ -306,6 +307,9 @@ class Registry implements CredentialRegistry {
           if (/^basic$/i.test(scheme[1])) basicPasswords(scheme[2]).forEach((password) => this.add(password));
         }
         if (strong && !isRootedUrl(value)) this.collectTokens(lower, value);
+        // A credential header whose value is a URL (X-Api-Key holding a URL with userinfo) is masked whole: its userinfo,
+        // query and segment values are read by the URL collector too, with the usual gates.
+        else if (strong) this.collectUrl(value.trim());
       } else if (URL_HEADERS.has(lower)) {
         refIn(value, this.collecting(), base);
       } else {
@@ -317,12 +321,12 @@ class Registry implements CredentialRegistry {
   }
 
   /**
-   * A credential header is masked whole, so each whitespace token in it is registered on its own (Bearer V extra,
-   * X-Api-Key: V second), after a known auth scheme only in Authorization and Proxy-Authorization; a quoted token
-   * without its quotes too, and the Basic password whatever follows the token.
+   * A credential header is masked whole, so each token in it, split on whitespace and commas, is registered on its
+   * own (Bearer V extra, Bearer V,extra, X-Api-Key: V second), after a known auth scheme only in Authorization and
+   * Proxy-Authorization; a quoted token without its quotes too, and the Basic password whatever follows the token.
    */
   private collectTokens(lower: string, value: string): void {
-    const tokens = value.trim().split(/\s+/).map((token) => token.replace(/,+$/, ""));
+    const tokens = splitTokens(value);
     // One value is the whole-value rule's (a count under x-ratelimit-remaining-tokens is never registered).
     if (tokens.length < 2) return;
     const schemed = AUTH_HEADERS.has(lower) && tokens.length > 1 && KNOWN_AUTH_SCHEMES.has(tokens[0].toLowerCase());
@@ -358,8 +362,9 @@ class Registry implements CredentialRegistry {
     } else if (isFormBody(body, contentType)) {
       // The values redactParams redacts; in a token-endpoint exchange (grant_type=...) a code is recorded whatever it looks like.
       redactParams(body, this.collecting(request && splitParams(body).some(([key, value]) => key !== undefined && isCodeExchange(key, value))));
-    } else if (request) {
-      // A text request body: what the text passes' URL-token pass redacts in it is registered, as for a header.
+    } else {
+      // A text request or response body: what the text passes (the base keyword rule, the URL-token pass) redact in
+      // it is registered, as for a header.
       redactTextIn(body, this.collecting());
     }
   }
@@ -381,6 +386,8 @@ class Registry implements CredentialRegistry {
         seen.add(value);
       }
       if (value === null || typeof value !== "object") {
+        // walkJson runs the text passes on every string leaf ({"msg":"token=V"}): what they redact is registered.
+        if (typeof value === "string") redactTextIn(value, this.collecting());
         if (key === undefined || !collectable(key, value, this.names, oauth)) continue;
         if (typeof value === "string" ? !inherited || isTokenShaped(value) : !inherited) this.add(value);
         continue;
@@ -791,11 +798,13 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
       changed = true;
     }
   }
-  for (const part of ["search", "hash"] as const) {
+  for (const [part, delimiter] of [["search", "?"], ["hash", "#"]] as const) {
     const raw = url[part].slice(1);
     const redacted = redactComponent(raw, ctx, depth);
     if (redacted !== raw) {
-      url[part] = redacted;
+      // The setter drops one leading delimiter: it is given back, so a component that starts with ? or #
+      // (cb??access_token=V, x=1##access_token=V) keeps it.
+      url[part] = delimiter + redacted;
       changed = true;
     }
   }

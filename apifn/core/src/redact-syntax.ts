@@ -97,3 +97,17 @@ export function isRelativeRef(ref: string, baseScheme: string | undefined): bool
   if (scheme === undefined) return !authority.test(text);
   return special && scheme === baseScheme && !authority.test(text.slice(scheme.length));
 }
+
+/** The tokens of a credential header split on whitespace and commas, by one index scan (a long comma run is linear). */
+export function splitTokens(value: string): string[] {
+  const tokens: string[] = [];
+  let start = -1;
+  for (let index = 0; index <= value.length; index++) {
+    const separator = index === value.length || value[index] === "," || /\s/.test(value[index]);
+    if (separator && start >= 0) {
+      tokens.push(value.slice(start, index));
+      start = -1;
+    } else if (!separator && start < 0) start = index;
+  }
+  return tokens;
+}

@@ -3303,3 +3303,125 @@ describe("round 20 boundary families", () => {
     expectAbsent(outputs, [value]);
   });
 });
+
+describe("round 21 boundary families", () => {
+  const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+  const expectAbsent = (outputs: Record<string, string>, values: string[]) => {
+    for (const [name, text] of Object.entries(outputs)) for (const value of values) expect(text, `${name} ${value}`).not.toContain(value);
+  };
+  const sanitized = (value: string, request: Record<string, string> | undefined, response: { headers?: Record<string, string>; body?: string }) =>
+    sanitizeRequestResult({
+      name: "n",
+      status: "failed",
+      url: "https://h.example.test/x",
+      ...(request ? { request: { method: "GET", url: "https://h.example.test/x", headers: request } } : {}),
+      response: { status: 200, headers: response.headers ?? {}, body: response.body ?? `echo ${value}` },
+      assertions: [{ name: "echo", passed: false, actual: value }],
+    } as never);
+
+  it("captures what a URL-valued or comma-separated credential header and a text or JSON-leaf body mask", async () => {
+    const value = fake("captured");
+    const headers: Array<[string, string]> = [
+      ["x-api-key", `https://u:${value}@o.example.test/`],
+      ["authorization", `https://u:${value}@o.example.test/`],
+      ["authorization", `Bearer ${value},extra`],
+      ["x-api-key", `other-key-value,${value}`],
+    ];
+    for (const [name, header] of headers) {
+      for (const [request, response] of [[{ [name]: header }, {}], [undefined, { [name]: header }]] as const) {
+        const result = sanitized(value, request, { headers: response });
+        expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [value]);
+      }
+    }
+    const bodies: Array<[string, string]> = [
+      ["text/plain", `token=${value}\necho ${value}`],
+      ["application/json", JSON.stringify({ msg: `token=${value}`, echo: `echo ${value}` })],
+      ["application/json", JSON.stringify([{ note: `see https://h.example.test/cb?access_token=${value}` }, `echo ${value}`])],
+    ];
+    for (const [type, body] of bodies) {
+      const result = sanitized(value, undefined, { headers: { "content-type": type }, body });
+      expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [value]);
+      const requestSide = sanitizeRequestResult({
+        name: "n",
+        status: "failed",
+        url: "https://h.example.test/x",
+        request: { method: "POST", url: "https://h.example.test/x", headers: { "content-type": type }, body },
+        response: { status: 200, headers: {}, body: `echo ${value}` },
+        assertions: [{ name: "echo", passed: false, actual: value }],
+      } as never);
+      expectAbsent({ result: JSON.stringify(requestSide), ...reportDirectly([requestSide]) }, [value]);
+    }
+    // The URL collector keeps its gates: a non-credential query value in a URL-valued credential header stays known text.
+    const registry = createCredentialRegistry();
+    registry.collectRequest({ url: "https://h.example.test/", headers: { "x-api-key": "https://o.example.test/cb?page=pending-page" } });
+    expect(registry.scrub("page pending-page")).toBe("page pending-page");
+    const weak = createCredentialRegistry();
+    weak.collectResponse({ headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending" }, body: "status=pending" });
+    expect(weak.scrub("pending")).toBe("pending");
+
+    const httpClient: HttpClient = {
+      send: async (req) =>
+        req.url.endsWith("/text")
+          ? { status: 200, headers: { "content-type": "text/plain" }, body: `token=${value}\necho ${value}`, size: 1, duration: 1 }
+          : { status: 200, headers: {}, body: `echo ${value}`, size: 1, duration: 1 },
+    };
+    const items = [
+      request("url-key", { method: "GET", url: "{{baseUrl}}/x", headers: [{ name: "X-Api-Key", value: `https://u:${value}@o.example.test/` }] }, failing),
+      request("comma", { method: "GET", url: "{{baseUrl}}/x", headers: [{ name: "Authorization", value: `Bearer ${value},extra` }] }, failing),
+      request("text", { method: "GET", url: "{{baseUrl}}/text" }, failing),
+    ];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
+    expect(report.results.map((result) => result.status)).toEqual(["failed", "failed", "failed"]);
+    expectAbsent(outputs, [value]);
+  });
+
+  it("keeps a query or fragment that starts with its own delimiter on every absolute URL position", () => {
+    const value = fake("delimiter");
+    const urls = [`https://o.example.test/cb??access_token=${value}&page=2`, `https://o.example.test/cb?x=1##access_token=${value}`, `https://o.example.test/cb?#?access_token=${value}`];
+    const same = (emitted: string, original: string) => {
+      const [left, right] = [new URL(emitted), new URL(original)];
+      expect([...left.searchParams.keys()], emitted).toEqual([...right.searchParams.keys()]);
+      expect(left.hash.slice(0, 2), emitted).toBe(right.hash.slice(0, 2));
+      expect(emitted, original).not.toContain(value);
+    };
+    for (const url of urls) {
+      const once = redactUrl(url);
+      same(once, url);
+      expect(redactUrl(once), url).toBe(once);
+      const result = sanitizeRequestResult({
+        name: "n",
+        status: "failed",
+        url,
+        request: { method: "GET", url, headers: { referer: url } },
+        response: { status: 200, headers: { location: url, "content-location": url }, body: "b", redirects: [{ url, status: 302, location: url }] },
+        assertions: [],
+      } as never) as unknown as { url: string; request: { url: string; headers: Record<string, string> }; response: { headers: Record<string, string>; redirects: Array<{ url: string; location: string }> } };
+      for (const emitted of [result.url, result.request.url, result.request.headers.referer!, result.response.headers.location!, result.response.headers["content-location"]!, result.response.redirects[0]!.url, result.response.redirects[0]!.location]) {
+        same(emitted, url);
+      }
+      for (const name of ["location", "content-location", "referer"]) {
+        const header = redactHeaders({ [name]: url }, { base: "https://h.example.test/a" })[name]!;
+        expect(header, name).toBe(once);
+        expect(redactHeaders({ [name]: header }, { base: "https://h.example.test/a" })[name], name).toBe(header);
+      }
+    }
+  });
+
+  it("splits a credential header with a long comma run in linear time", () => {
+    const run = (n: number) => {
+      const registry = createCredentialRegistry();
+      registry.collectRequest({ url: "https://h.example.test/", headers: { authorization: `Bearer a ${",".repeat(n)}x` } });
+    };
+    const timed = (n: number) => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let sample = 0; sample < 3; sample += 1) {
+        const started = performance.now();
+        run(n);
+        best = Math.min(best, performance.now() - started);
+      }
+      return Math.max(best, 1);
+    };
+    // 8x the commas: about 8x when linear, 27x or more for the backtracking trim.
+    expect(timed(80_000) / timed(10_000)).toBeLessThan(16);
+  });
+});

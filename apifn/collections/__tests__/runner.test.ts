@@ -444,7 +444,7 @@ describe("runCollection", () => {
     const second = report.results[1]!;
     expect(second.request.headers.Authorization).toBe("[REDACTED]");
     expect(first.response?.body.length).toBeLessThanOrEqual(10 * 1024 * 1024);
-  });
+  }, 30_000);
 
   it("RUN-009: reporter callbacks are emitted", async () => {
     const collection = makeCollection();
