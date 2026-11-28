@@ -23,6 +23,8 @@ const MAX_JSON_NODES = 100_000;
 export const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
 /** Shortest value the registry collects; shorter ones are redacted only by key. */
 const MIN_VALUE_LENGTH = 4;
+/** Longest value the registry collects (64 KiB). */
+const MAX_VALUE_LENGTH = 65_536;
 const STAND_IN_HOST = "redaction.invalid";
 const DUMMY_BASE = `https://${STAND_IN_HOST}/`;
 /** Report markers: a value inside one is never registered, so scrubbing a sanitized text again changes nothing. */
@@ -36,11 +38,6 @@ import {
 } from "./redact-scan.js";
 import { readHeaderMap } from "./header-map.js";
 import {
-  AUTH_HEADERS,
-  KNOWN_AUTH_SCHEMES,
-  DESCRIPTIVE_PARAMS,
-  AUTH_SCHEME,
-  basicPasswords,
   splitParams,
   urlText,
   schemeOf,
@@ -50,20 +47,12 @@ import {
   SPECIAL_SCHEMES,
   rawPath,
   isRelativeRef,
-  jsonSpans,
-  credentialRuns,
-  hasRootedSyntax,
-  withoutDescriptiveParams,
-  plainPieces,
-  quotedPieces,
-  unquote,
+  derivePieces,
   jsonScalarAt,
   safe,
   nestedKind,
   isRootedUrl,
-  isUrlPiece,
   suffixOf,
-  tailUrlStarts,
   isFormBody,
 } from "./redact-syntax.js";
 import { applyEdits, applySpans, keywordSpans, mergeSpans, type UrlRange } from "./redact-text.js";
@@ -99,15 +88,27 @@ export interface RedactionOptions {
   registry?: CredentialRegistry;
 }
 
+/** @internal How the weak-name gate judges a masked value (Registry.passes). */
+export type CaptureKind = "param" | "member" | "nested" | "cookie" | "text";
+
 /**
- * @internal What a structured pass replaced, reported while it redacts, so the registry records exactly what the
- * structured passes redact (one parse for both; only the weak-name gate differs).
+ * @internal What the emitter masked, reported by mask() as it writes each marker, so the registry records exactly
+ * what the reporting positions mask (one pass for both; collection runs the emitter and discards its output).
  */
 export interface Capture {
-  /** Values a pass replaced under the key that named them, the decoded value first; no key: recorded whatever they are. */
-  found(key: string | undefined, values: readonly string[]): void;
-  /** A URL with credential syntax the parser could not read: the credentials it carried are unknown. */
+  /** The text a marker replaced under the key that named it, the decoded value first; no key: recorded whatever it is. */
+  found(key: string | undefined, values: readonly unknown[], kind?: CaptureKind): void;
+  /** Masked text that could not be read or registered (a URL that does not parse, nesting past the cap, a withheld field). */
   unparsed(): void;
+}
+
+/**
+ * @internal The one place a marker is written over input: the text it replaces is reported to the capture first
+ * (values computed only when there is a capture, so a report pays nothing for it).
+ */
+export function mask(ctx: Context, key: string | undefined, values: readonly unknown[] | (() => readonly unknown[]), kind?: CaptureKind): string {
+  if (ctx.capture) ctx.capture.found(key, typeof values === "function" ? values() : values, kind);
+  return REDACTED;
 }
 
 /** @internal */
@@ -169,7 +170,7 @@ class Registry implements CredentialRegistry {
   add(value: unknown): void {
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") return;
     const text = String(value);
-    if (text.length < MIN_VALUE_LENGTH || text.length > 65_536 || text.includes(REDACTED.slice(0, 9)) || MARKERS.some((marker) => marker.includes(text))) return;
+    if (text.length < MIN_VALUE_LENGTH || text.length > MAX_VALUE_LENGTH || text.includes(REDACTED.slice(0, 9)) || MARKERS.some((marker) => marker.includes(text))) return;
     // A bare scheme (https:) is URL syntax: scrubbing it would remove every URL's scheme, so it is never a value.
     if (BARE_SCHEME.test(text)) return;
     const encoded = safe(() => encodeURIComponent(text), text);
@@ -195,15 +196,53 @@ class Registry implements CredentialRegistry {
    */
   private incompleteSeen = false;
 
-  /** A context whose structured passes report what they replace to this registry (an empty registry scrubs nothing). */
+  /**
+   * The one gate a masked value passes before it is recorded (unchanged per kind): a URL, form, matrix, header or
+   * text value by collectableParam (in a code exchange, a code whatever it looks like); a JSON member's by
+   * collectable; a leaf inside a masked JSON container only when token-shaped; a cookie's when its name is a
+   * credential (each name classified once) or it is opaque. No key: recorded whatever it is.
+   */
+  private passes(key: string | undefined, value: unknown, kind: CaptureKind, exchange: boolean): boolean {
+    if (key === undefined) return true;
+    if (kind === "cookie") {
+      let credential = this.cookieNames.get(key);
+      if (credential === undefined) {
+        credential = isCredentialCookie(key, this.names);
+        if (this.cookieNames.size < 10_000) this.cookieNames.set(key, credential);
+      }
+      return credential || (typeof value === "string" && isOpaqueValue(value));
+    }
+    if (kind === "nested") return typeof value === "string" && isTokenShaped(value) && collectable(key, value, this.names, exchange);
+    if (kind === "member") return collectable(key, value, this.names, exchange);
+    return (typeof value === "string" && collectableParam(key, value, this.names)) || (exchange && collectable(key, value, this.names, true));
+  }
+
+  private readonly cookieNames = new Map<string, boolean>();
+
+  /**
+   * A context whose emitter passes record what they mask (an empty registry scrubs nothing): every value mask()
+   * reports passes the gate once, then each of its derived pieces (derivePieces) is registered; a value after name=
+   * in URL syntax inside it passes the same gate under that name (?state=pending in a URL-valued header stays
+   * unregistered). A Layer 2 keyword span (prose, fail-closed to the end of a line), and a parameter or header value
+   * that fails the gate as a whole (auth: Bearer V under a weak name), keep only their generated-looking pieces. A
+   * span over the value cap cannot be registered whole, so the source is incomplete.
+   */
   private collecting(exchange = false): Context {
+    const named = (piece: string, name?: string): boolean => name === undefined || !isParamName(name, this.names) || collectableParam(name, piece, this.names);
+    const opaque = (piece: string, name?: string): boolean => isOpaqueValue(piece) && named(piece, name);
     return {
       names: this.names,
       registry: (EMPTY ??= new Registry()),
       capture: {
-        found: (key, values) => {
-          const value = values[0] ?? "";
-          if (key === undefined || collectableParam(key, value, this.names) || (exchange && collectable(key, value, this.names, true))) values.forEach((item) => this.add(item));
+        found: (key, values, kind = "param") => {
+          const passed = this.passes(key, values[0], kind, exchange);
+          if (!passed && kind !== "param") return;
+          for (const value of values) {
+            if (typeof value !== "string") {
+              if (passed) this.add(value);
+            } else if (value.length > MAX_VALUE_LENGTH) this.incompleteSeen = true;
+            else derivePieces(value, key, passed && kind !== "text" ? named : opaque).forEach((piece) => this.add(piece));
+          }
         },
         unparsed: () => {
           this.incompleteSeen = true;
@@ -239,12 +278,13 @@ class Registry implements CredentialRegistry {
     return typeof value === "string" ? value : undefined;
   }
 
+  /** Each field is read by the emitter that reports it, with a recording capture; the output is discarded. */
   collectRequest(request: { url?: unknown; headers?: unknown; body?: unknown }): void {
     this.guarded(() => {
       const headers = this.headersOf(request.headers);
       const url = this.textOf(request.url);
       if (url !== undefined) this.collectUrl(url);
-      this.collectHeaders(headers, url);
+      redactHeaderMap(headers, this.collecting(), url ?? DUMMY_BASE);
       this.collectAnyBody(request.body, headerValue(headers, "content-type"), true);
     });
   }
@@ -258,200 +298,47 @@ class Registry implements CredentialRegistry {
         const url = this.textOf(record?.url);
         const location = this.textOf(record?.location);
         if (url !== undefined) this.collectUrl(url);
-        if (location !== undefined) this.collectUrl(location, url);
+        if (location !== undefined) urlIn(location, this.collecting(), url);
       }
       // A response's own URL (a hop a custom client reports through onReceived) holds values of its own, not only a base.
       const url = this.textOf(response.url);
       if (url !== undefined) this.collectUrl(url);
-      this.collectHeaders(headers, finalUrl(url, redirects));
+      redactHeaderMap(headers, this.collecting(), finalUrl(url, redirects) ?? DUMMY_BASE);
       this.collectAnyBody(response.body, headerValue(headers, "content-type"), false);
     });
   }
 
-  /** The values urlIn redacts in the URL (userinfo, keyed path segments, matrix, query, fragment and nested values). */
-  private collectUrl(ref: string, base?: string): void {
-    if (base !== undefined) {
-      urlIn(ref, this.collecting(), base);
-      return;
-    }
-    // A top-level URL is read with the emitter's parse (on its own: https:alice:V@host has userinfo) when it parses
-    // that way, and against a stand-in too (the union: there it is a path); a relative one only against the stand-in.
+  /**
+   * A URL as the emitter reads it (on its own: https:alice:V@host has userinfo) when it parses that way, and against a
+   * stand-in too (the union: there it is a path); a relative one only against the stand-in.
+   */
+  private collectUrl(ref: string): void {
     const own = safe(() => new URL(ref), undefined) !== undefined;
     if (own) urlIn(ref, this.collecting(), undefined);
     urlIn(ref, own ? recordOnly(this.collecting()) : this.collecting(), DUMMY_BASE);
   }
 
-  private collectHeaders(headers: Array<[string, string]>, url: string | undefined): void {
-    const base = baseOf(url ?? DUMMY_BASE);
-    // Each cookie name is classified once per map (a Set-Cookie field reports every attribute under its owner's name).
-    const cookieNames = new Map<string, boolean>();
-    const credentialCookie = (name: string): boolean => {
-      let credential = cookieNames.get(name);
-      if (credential === undefined) cookieNames.set(name, (credential = isCredentialCookie(name, this.names)));
-      return credential;
-    };
-    for (const [name, value] of headers) {
-      const lower = name.toLowerCase();
-      if (lower === "cookie" || lower === "set-cookie") {
-        // Every cookie value is redacted in place; it is registered when its cookie is a credential by name or it is opaque (not theme=dark).
-        redactCookie(value, lower === "set-cookie", (cookieName, cookieValue) => {
-          if (credentialCookie(cookieName) || isOpaqueValue(cookieValue)) this.add(cookieValue);
-        });
-      } else if (isParamName(name, this.names)) {
-        // The auth-scheme rule (any scheme and the one credential after it) applies only to a credential header
-        // (Authorization, X-Api-Key, a configured name); under a weak or generic name (code: HTTP 404, X-Auth-Request-*
-        // with ?state=pending) a value is registered only when it looks generated.
-        const strong = isStrongName(name, this.names);
-        const scheme = AUTH_SCHEME.exec(value);
-        const unquoted = unquote(value);
-        if (collectable(name, value, this.names, isOpaqueValue(value)) || (scheme && strong)) {
-          this.add(value);
-          if (unquoted !== undefined) this.add(unquoted);
-        }
-        // Auth-params (Digest response="V", Custom proof=V): every value in a credential header in credentials syntax
-        // (not a URL; quoted without its quotes, unquoted, or an unclosed quote read to the end) except the descriptive
-        // Digest ones, a credential-named param that passes the weak-name gate, or an opaque value.
-        const params = strong && !isRootedUrl(value);
-        for (const param of value.matchAll(/([A-Za-z0-9_-]{1,64})\s*=\s*(?:"((?:[^"\\]|\\.)*\\?)(?:"|$)|([^\s,"]*))/g)) {
-          const item = param[2] === undefined ? param[3] : param[2].replace(/\\(.)/g, "$1");
-          const named = isParamName(param[1], this.names) && collectableParam(param[1], item, this.names);
-          if ((params && !DESCRIPTIVE_PARAMS.has(param[1].toLowerCase())) || named || isOpaqueValue(item)) {
-            if (strong) this.collectPiece(item);
-            else this.add(item);
-          }
-        }
-        // The credential after any auth scheme (Bearer, Negotiate, NTLM, SSWS, ApiKey): a credential header's whatever
-        // it looks like, a weak-named header's only when opaque.
-        if (scheme && (strong || isOpaqueValue(scheme[2]))) {
-          if (strong) this.collectPiece(scheme[2]);
-          else this.add(scheme[2]);
-          if (/^basic$/i.test(scheme[1])) basicPasswords(scheme[2]).forEach((password) => this.add(password));
-        }
-        // A credential header is masked whole: every piece, URL and JSON container in it is read by its collector too.
-        if (strong) this.collectTokens(lower, value);
-      } else if (URL_HEADERS.has(lower)) {
-        refIn(value, this.collecting(), base);
-      } else {
-        // Any other header (Link: <https://h/next?access_token=V>, Refresh: 0; url=...): what the text passes'
-        // URL-token pass redacts in it is registered, as for Location.
-        redactTextIn(value, this.collecting());
-      }
-    }
-  }
-
-  /**
-   * A credential header is masked whole, so every value in it is registered on its own as the union of three readings,
-   * so no reading hides another: the plain reading (whitespace, comma and semicolon pieces, no quote state, wrappers
-   * stripped), the quote-aware one (tokens, their parts and each quoted string's content, read again plainly) and the
-   * run reading (each maximal run of credential characters, names left out). A
-   * known auth scheme is skipped only in Authorization and Proxy-Authorization; the whole value is the whole-value
-   * rule's (a count under x-ratelimit-remaining-tokens is never registered), and so are a descriptive Digest param's
-   * quoted text. Each JSON container is read with every string leaf registered, and one that does not parse leaves
-   * provenance incomplete.
-   */
-  private collectTokens(lower: string, value: string): void {
-    const whole = value.trim();
-    const { tokens, parts, quoted } = quotedPieces(value);
-    const schemed = AUTH_HEADERS.has(lower) && tokens.length > 1 && KNOWN_AUTH_SCHEMES.has(tokens[0].toLowerCase());
-    const pieces = new Set<string>([...plainPieces(value).slice(schemed ? 1 : 0), ...tokens.slice(schemed ? 1 : 0), ...parts.slice(schemed ? 1 : 0)]);
-    // Runs of a piece that is a rooted URL are the URL reading's, with its gates (?state=pending).
-    const runs = plainPieces(withoutDescriptiveParams(value)).flatMap((piece) => (hasRootedSyntax(piece) ? [] : credentialRuns(piece)));
-    if (schemed && runs[0] === tokens[0]) runs.shift();
-    runs.forEach((run) => pieces.add(run));
-    const texts = [value];
-    for (const { name, text } of quoted) {
-      if (name !== undefined && DESCRIPTIVE_PARAMS.has(name)) continue;
-      pieces.add(text);
-      plainPieces(text).forEach((piece) => pieces.add(piece));
-      texts.push(text);
-    }
-    pieces.delete(whole);
-    for (const piece of pieces) this.collectPiece(piece);
-    if (schemed && /^basic$/i.test(tokens[0])) basicPasswords(tokens[1]).forEach((password) => this.add(password));
-    for (const text of texts) {
-      for (const span of jsonSpans(text)) {
-        const parsed = span === undefined ? undefined : safe(() => ({ value: JSON.parse(span) as unknown }), undefined);
-        if (parsed === undefined || parsed.value === null || typeof parsed.value !== "object") this.incompleteSeen = true;
-        else this.collectJson(parsed.value, false, true);
-      }
-    }
-    if (isUrlPiece(whole)) this.collectUrl(whole);
-  }
-
-  /** A piece of a credential header: registered (under the usual floor) and read as a URL when it is one. */
-  private collectPiece(piece: string): void {
-    this.add(piece);
-    const text = piece.trim();
-    if (isUrlPiece(text)) this.collectUrl(text);
-  }
-
-  /** A text body by its content, a parsed one (an object a direct result carries) as JSON; a function or symbol is unreadable. */
+  /** A text body by redactBodyIn, a parsed one (an object a direct result carries) by walkJson; a function or symbol is unreadable. */
   private collectAnyBody(body: unknown, contentType: string | undefined, request: boolean): void {
-    if (typeof body === "string") this.collectBody(body, contentType, request);
-    else if (typeof body === "function" || typeof body === "symbol") this.incompleteSeen = true;
-    else if (body !== null && typeof body === "object") this.collectJson(body, false);
-  }
-
-  /** A code member is collected whatever it looks like only from a code exchange: a request body whose grant_type is a code grant. */
-  private collectBody(body: string, contentType: string | undefined, request: boolean): void {
+    if (typeof body === "function" || typeof body === "symbol") this.incompleteSeen = true;
+    else if (body !== null && typeof body === "object") walkJson(body, this.collecting());
+    if (typeof body !== "string") return;
     const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
     if (parsed) {
+      // A code member is recorded whatever it looks like only from a code exchange: a request body whose grant_type is a code grant.
       const value = parsed.value;
       const oauth = request && value !== null && typeof value === "object" && !Array.isArray(value) && Object.entries(value).some(([key, item]) => isCodeExchange(key, item));
-      this.collectJson(value, oauth);
+      walkJson(value, this.collecting(oauth));
       // Members a JSON parser drops (earlier duplicates) are still on the wire.
       for (const match of body.matchAll(/"((?:[^"\\]|\\.){1,256})"\s*:\s*/g)) {
         const key = safe(() => JSON.parse(`"${match[1]}"`) as string, match[1]);
         if (!isParamName(key, this.names, true)) continue;
         const scalar = safe(() => JSON.parse(jsonScalarAt(body, match.index! + match[0].length)) as unknown, undefined);
-        if (collectable(key, scalar, this.names, oauth)) this.add(scalar);
+        if (scalar !== undefined) mask(this.collecting(oauth), key, [scalar], "member");
       }
-    } else if (isFormBody(body, contentType)) {
-      // The values redactParams redacts; in a token-endpoint exchange (grant_type=...) a code is recorded whatever it looks like.
-      redactParams(body, this.collecting(request && splitParams(body).some(([key, value]) => key !== undefined && isCodeExchange(key, value))));
     } else {
-      // A text request or response body: what the text passes (the base keyword rule, the URL-token pass) redact in
-      // it is registered, as for a header.
-      redactTextIn(body, this.collecting());
-    }
-  }
-
-  /** Collects credential-keyed leaves whatever their length; a leaf nested deeper under a credential member only when token-shaped. */
-  private collectJson(root: unknown, oauth: boolean, header = false): void {
-    const pending: Array<{ value: unknown; key?: string; inherited?: boolean }> = [{ value: root }];
-    // A parsed object a direct result carries may share references or be cyclic: each object is read once, and a
-    // tree larger than walkJson copies is not read completely.
-    const seen = new Set<object>();
-    while (pending.length > 0) {
-      const { value, key, inherited } = pending.pop()!;
-      if (value !== null && typeof value === "object") {
-        if (seen.has(value)) continue;
-        if (seen.size >= MAX_JSON_NODES) {
-          this.incompleteSeen = true;
-          return;
-        }
-        seen.add(value);
-      }
-      if (value === null || typeof value !== "object") {
-        // walkJson runs the text passes on every string leaf ({"msg":"token=V"}): what they redact is registered.
-        if (typeof value === "string") redactTextIn(value, this.collecting());
-        // A credential header's JSON is masked whole: every string leaf is registered whatever its key.
-        if (header && typeof value === "string") this.collectPiece(value);
-        if (key === undefined || !collectable(key, value, this.names, oauth)) continue;
-        if (typeof value === "string" ? !inherited || isTokenShaped(value) : !inherited) this.add(value);
-        continue;
-      }
-      if (Array.isArray(value)) {
-        const pair = isCredentialPair(value, this.names) ? (value[0] as string) : undefined;
-        value.forEach((item, index) => pending.push(pair !== undefined && index === 1 ? { value: item, key: pair } : { value: item, key, inherited: key !== undefined }));
-        continue;
-      }
-      const record = value as Record<string, unknown>;
-      const named = credentialNameOf(record, this.names);
-      for (const [member, item] of Object.entries(record)) {
-        const own = isParamName(member, this.names, true) ? member : named !== undefined && VALUE_KEYS.has(member.toLowerCase()) ? named : undefined;
-        pending.push(own !== undefined ? { value: item, key: own } : { value: item, key, inherited: key !== undefined });
-      }
+      const exchange = request && isFormBody(body, contentType) && splitParams(body).some(([key, value]) => key !== undefined && isCodeExchange(key, value));
+      redactBodyIn(body, this.collecting(exchange), contentType);
     }
   }
 
@@ -536,15 +423,14 @@ export function danglingPrefix(registry: CredentialRegistry, text: string): numb
 // ---------------------------------------------------------------------------
 
 const MAX_NESTING = 3;
-/** Most later segments of a keyed tail read as URL starts; past them the tail is unparsed. */
-const MAX_TAIL_URLS = 8;
 /**
  * A collecting context for the list reading of a value the URL reading parsed whole: it records values only, and a
  * piece of it that does not parse on its own (the scheme and user before an = in the password) does not make the source incomplete.
  */
 const recordOnly = (ctx: Context): Context => (ctx.capture ? { ...ctx, capture: { found: ctx.capture.found, unparsed: () => undefined } } : ctx);
 const ENCODED_REDACTED = encodeURIComponent(REDACTED);
-const encodePiece = (text: string): string => safe(() => encodeURIComponent(text).split(ENCODED_REDACTED).join(REDACTED), REDACTED);
+/** A piece percent-encoded with its markers kept; one that cannot be encoded (a lone surrogate) is masked. */
+const encodePiece = (text: string, ctx: Context): string => safe(() => encodeURIComponent(text).split(ENCODED_REDACTED).join(REDACTED), undefined) ?? mask(ctx, undefined, [text]);
 
 /** A URL component piece with every known value scrubbed, matched as written and then in its decoded (canonical) form. */
 function scrubPiece(written: string, ctx: Context, decode: (text: string) => string): string {
@@ -553,7 +439,7 @@ function scrubPiece(written: string, ctx: Context, decode: (text: string) => str
   const decoded = decode(scrubbed);
   if (decoded === scrubbed) return scrubbed;
   const canonical = ctx.registry.scrub(decoded);
-  return canonical === decoded ? scrubbed : encodePiece(canonical);
+  return canonical === decoded ? scrubbed : encodePiece(canonical, ctx);
 }
 
 /**
@@ -568,9 +454,8 @@ function redactPiece(written: string, ctx: Context, depth: number): string {
   if (kind) {
     if (depth >= MAX_NESTING) {
       // Past the cap the value is masked whole; what it nests is not read, so derived diagnostics are withheld.
-      ctx.capture?.found(undefined, [decoded, written]);
       ctx.capture?.unparsed();
-      return REDACTED;
+      return mask(ctx, undefined, [decoded, written]);
     }
     let nested = kind === "params" ? redactParams(decoded, ctx, depth + 1) : redactRef(decoded, ctx, depth + 1);
     if (kind === "both") {
@@ -579,7 +464,7 @@ function redactPiece(written: string, ctx: Context, depth: number): string {
       if (ctx.capture) redactParams(decoded, recordOnly(ctx), depth + 1, true);
       nested = redactParams(nested, recordOnly(ctx), depth + 1, true);
     }
-    if (nested !== decoded) out = decoded === written ? nested : encodePiece(nested);
+    if (nested !== decoded) out = decoded === written ? nested : encodePiece(nested, ctx);
   }
   return scrubPiece(out, ctx, formDecode);
 }
@@ -601,12 +486,9 @@ function redactParams(raw: string, ctx: Context, depth = 0, split = false): stri
       const name = formDecode(key);
       // A key the base runner's body rule masked (passcode, totp) is masked in every position, URLs included.
       const credential = value !== "" && value !== REDACTED && (isParamName(name, ctx.names) || isBaseBodyKey(name));
-      if (credential && ctx.capture) {
-        ctx.capture.found(name, [formDecode(value), value]);
-        // A URL or list nested in a credential's value (access_token=/cb?client_secret=V): its own leaves are recorded too.
-        redactPiece(value, ctx, depth);
-      }
-      return `${redactPiece(key, ctx, depth)}=${credential ? REDACTED : redactPiece(value, ctx, depth)}`;
+      // A URL or list nested in a credential's value (access_token=/cb?client_secret=V): its own leaves are recorded too.
+      if (credential && ctx.capture) redactPiece(value, ctx, depth);
+      return `${redactPiece(key, ctx, depth)}=${credential ? mask(ctx, name, () => [formDecode(value), value]) : redactPiece(value, ctx, depth)}`;
     })
     .join("&");
 }
@@ -628,9 +510,8 @@ function redactPathParam(part: string, ctx: Context, depth: number, decode: (tex
     const redacted = redactPiece(value, ctx, depth);
     return redacted === value ? part : `${part.slice(0, eq + 1)}${redacted}`;
   }
-  ctx.capture?.found(key, [decode(value), value]);
   if (ctx.capture) redactPiece(value, ctx, depth);
-  return `${part.slice(0, eq)}=${REDACTED}`;
+  return `${part.slice(0, eq)}=${mask(ctx, key, () => [decode(value), value])}`;
 }
 
 /** Path matrix parameters (/x;jsessionid=V), each read as a path key=value part. */
@@ -667,11 +548,10 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
     const own = rest[0].split(";")[0];
     const tail = rest.join("/");
     // A tail that is a URL (/token= followed by a URL with userinfo) is one value: its first segment is only its scheme.
-    const pieces = isRootedUrl(percentDecode(tail)) ? [] : [percentDecode(own), own, percentDecode(rest[0]), rest[0]];
-    ctx.capture?.found(percentDecode(segments[keyed].slice(start, eq)), [...pieces, percentDecode(tail), tail]);
-    // What the cut removes is captured on its own too, with the readings an uncut value gets: the keyed segment's
-    // matrix parameters (/token=A;sid=V2), every later keyed segment (/password=A/access_token=V2), and the tail as a
-    // nested list or URL (/token=a&client_secret=V, /token= then a URL with userinfo, /token=a/next=%2Fcb%3Fcode%3DV).
+    const pieces = (): string[] => (isRootedUrl(percentDecode(tail)) ? [] : [percentDecode(own), own, percentDecode(rest[0]), rest[0]]);
+    // What the cut removes is masked and captured whole (its pieces derived by the registry), and read with the
+    // readings an uncut value gets: the keyed segment's matrix parameters (/token=A;sid=V2), every later keyed segment
+    // (/password=A/access_token=V2), and the tail as a nested list or URL (/token=a&client_secret=V).
     if (ctx.capture) {
       redactMatrix(segments[keyed].slice(eq + 1 + own.length), ctx, depth);
       redactPiece(tail, ctx, depth);
@@ -679,24 +559,14 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
         redactSegments(segments[j], ctx, depth);
         redactParams(segments[j], ctx, depth);
       }
-      // A later segment that starts a URL (a scheme, or an empty segment before an authority, as in /token=a//host)
-      // is read as that URL, userinfo included, to its own end: the next start, found in the same pass. Each segment
-      // is read as a URL piece once, so the work stays linear at every level; past a few starts the tail is unparsed.
-      const starts = tailUrlStarts(segments, keyed + 1);
-      if (starts.length > MAX_TAIL_URLS) ctx.capture.unparsed();
-      starts.slice(0, MAX_TAIL_URLS).forEach((j, index) => {
-        const own = segments.slice(j, starts[index + 1] ?? segments.length).join("/");
-        const from = segments[j] === "" ? `/${own}` : own;
-        if (isRootedUrl(percentDecode(from))) redactPiece(from, ctx, depth);
-      });
     }
-    segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${REDACTED}`;
+    segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${mask(ctx, percentDecode(segments[keyed].slice(start, eq)), () => [...pieces(), percentDecode(tail), tail])}`;
     segments.length = keyed + 1;
   }
   let path = segments.map((segment) => scrubPiece(redactMatrix(segment, ctx, depth), ctx, percentDecode)).join("/");
   const decoded = percentDecode(path);
   const scrubbed = ctx.registry.scrub(decoded);
-  if (scrubbed !== decoded) path = scrubbed.split("/").map(encodePiece).join("/");
+  if (scrubbed !== decoded) path = scrubbed.split("/").map((piece) => encodePiece(piece, ctx)).join("/");
   return path;
 }
 
@@ -728,9 +598,8 @@ function redactComponent(raw: string, ctx: Context, depth: number): string {
   const kind = nestedKind(raw);
   if (kind !== "url" && kind !== "both") return redactParams(raw, ctx, depth);
   if (depth >= MAX_NESTING) {
-    ctx.capture?.found(undefined, [raw]);
     ctx.capture?.unparsed();
-    return REDACTED;
+    return mask(ctx, undefined, [raw]);
   }
   if (ctx.capture) redactParams(raw, recordOnly(ctx), depth, true);
   return redactParams(redactRef(raw, ctx, depth + 1), recordOnly(ctx), depth, true);
@@ -758,6 +627,7 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
     if (marked) {
       const placeholder = `${marked[1].toLowerCase()}//redaction.invalid`;
       const inner = urlIn(placeholder + ref.slice(marked[0].length), ctx, undefined, depth);
+      // The input's own marker is written back, not a new one over input.
       if (inner.startsWith(placeholder)) return `${marked[1].toLowerCase()}//${REDACTED}${inner.slice(placeholder.length)}`;
     }
     const closed = failClosedUrl(ref);
@@ -788,7 +658,7 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
     // is itself an absolute URL with slashes (custom: before an https URL with userinfo) gets the URL reading, depth-bounded.
     const rooted = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]/.test(urlText(percentDecode(url.pathname)));
     const path = rooted ? redactPiece(url.pathname, ctx, depth) : redactOpaquePath(url.pathname, ctx, depth);
-    if (scrubPiece(path, ctx, percentDecode) !== path) return url.protocol + REDACTED;
+    if (scrubPiece(path, ctx, percentDecode) !== path) return url.protocol + mask(ctx, undefined, [url.pathname]);
     if (path !== url.pathname) [opaque, changed] = [path, true];
   } else {
     const path = redactSegments(url.pathname, ctx, depth);
@@ -815,7 +685,7 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
   // The host as the parser decodes it (https://%74oken.example.test is token.example.test): a known value in it
   // replaces the whole host, which has no syntax for a marker.
   if (url.hostname.length >= MIN_VALUE_LENGTH && [url.hostname, percentDecode(url.hostname)].some((host) => hostHasKnown(ctx.registry, host))) {
-    return ctx.registry.scrub(`${url.protocol}//${REDACTED}${url.port ? `:${url.port}` : ""}${url.pathname}${suffixOf(url)}`);
+    return ctx.registry.scrub(`${url.protocol}//${mask(ctx, undefined, [url.hostname])}${url.port ? `:${url.port}` : ""}${url.pathname}${suffixOf(url)}`);
   }
   return ctx.registry.scrub(changed ? href : ref);
 }
@@ -934,17 +804,22 @@ export function headerValue(headers: Array<[string, string]>, name: string): str
 export function redactHeaderMap(headers: unknown, ctx: Context, base: string | undefined): Record<string, string> {
   const result: Record<string, string> = {};
   const parsed = baseOf(base);
+  // Every cookie value redactCookie replaces, under its cookie's name (Set-Cookie attributes under their field's cookie).
+  const cookieCapture = ctx.capture && ((cookie: string, value: string): void => ctx.capture!.found(cookie, [value], "cookie"));
   for (const [name, value] of asHeaders(headers)) {
     const lower = name.toLowerCase();
     const redacted = safe(() => {
-      if (lower === "cookie" || lower === "set-cookie") return ctx.registry.scrub(redactCookie(value, lower === "set-cookie"));
-      if (isParamName(name, ctx.names)) return REDACTED;
+      if (lower === "cookie" || lower === "set-cookie") return ctx.registry.scrub(redactCookie(value, lower === "set-cookie", cookieCapture));
+      // A credential header is masked whole, so its whole value is what the capture derives pieces from.
+      if (isParamName(name, ctx.names)) return mask(ctx, name, [value]);
       if (URL_HEADERS.has(lower)) return refIn(value, ctx, parsed);
       return redactTextIn(value, ctx);
-    }, WITHHELD);
+    }, undefined);
+    if (redacted === undefined) ctx.capture?.unparsed();
     const key = ctx.registry.scrub(name);
     const previous = Object.hasOwn(result, key) ? result[key] : undefined;
-    setMember(result, key, previous === undefined ? redacted : `${previous}${lower === "set-cookie" ? "\n" : ", "}${redacted}`);
+    const shown = redacted ?? WITHHELD;
+    setMember(result, key, previous === undefined ? shown : `${previous}${lower === "set-cookie" ? "\n" : ", "}${shown}`);
   }
   return result;
 }
@@ -979,39 +854,51 @@ function setMember(target: Record<string, unknown>, key: string, value: unknown)
 /**
  * Redacts a parsed JSON value: credential members, value members of credential name/value objects, and text
  * leaves. The output is plain data: functions (a toJSON hook) and symbols are dropped and a bigint becomes a string.
+ * With a capture, a masked member's value is reported under its credential name, and a masked container is still
+ * walked (into a discarded copy, past the depth cap too) so each leaf in it is reported under that name.
  */
 /** @internal Shared with report-redaction.ts. */
 export function walkJson(root: unknown, ctx: Context): unknown {
-  const leaf = (value: unknown): unknown => {
+  const leaf = (value: unknown, key?: string): unknown => {
+    if (key !== undefined) ctx.capture?.found(key, [value], "nested");
     if (typeof value === "string") return redactTextIn(value, ctx);
-    if ((typeof value === "number" || typeof value === "bigint") && ctx.registry.has(value)) return REDACTED;
+    if ((typeof value === "number" || typeof value === "bigint") && ctx.registry.has(value)) return mask(ctx, undefined, [value]);
     if (typeof value === "function" || typeof value === "symbol") return undefined;
     return typeof value === "bigint" ? String(value) : value;
   };
   if (root === null || typeof root !== "object") return leaf(root);
   const output: unknown = Array.isArray(root) ? [] : {};
   const seen = new Set<object>([root]);
-  const pending: Array<{ source: object; target: unknown; depth: number }> = [{ source: root, target: output, depth: 1 }];
+  const pending: Array<{ source: object; target: unknown; depth: number; key?: string }> = [{ source: root, target: output, depth: 1 }];
   while (pending.length > 0) {
-    const { source, target, depth } = pending.pop()!;
+    const { source, target, depth, key: inherited } = pending.pop()!;
     const isArray = Array.isArray(source);
-    const container = isArray ? isCredentialPair(source as unknown[], ctx.names) : credentialNameOf(source as Record<string, unknown>, ctx.names) !== undefined;
+    const named = isArray ? undefined : credentialNameOf(source as Record<string, unknown>, ctx.names);
+    const container = isArray ? isCredentialPair(source as unknown[], ctx.names) : named !== undefined;
     const entries: Array<[string | number, unknown]> = isArray ? [...(source as unknown[]).entries()] : Object.entries(source);
     for (const [key, value] of entries) {
       let next: unknown;
-      if (isArray ? container && key === 1 : isCredentialMember(key as string, container, ctx.names)) {
-        next = isCount(String(key), value) ? value : REDACTED;
-      } else if (value !== null && typeof value === "object") {
+      const credential = isArray ? container && key === 1 : isCredentialMember(key as string, container, ctx.names);
+      // The name a value is reported under: its member's own credential name, a name/value object's or pair's name, or an enclosing masked member's.
+      const owner = credential ? (isArray ? ((source as unknown[])[0] as string) : isParamName(key as string, ctx.names, true) ? (key as string) : named) : inherited;
+      const object = value !== null && typeof value === "object";
+      if (credential && (!object || !ctx.capture)) {
+        next = isCount(String(key), value) ? value : mask(ctx, owner, [value], "member");
+      } else if (object) {
         if (seen.has(value)) next = REPEATED;
-        else if (seen.size >= MAX_JSON_NODES) next = TOO_LARGE;
-        else if (depth >= MAX_JSON_DEPTH) next = TOO_DEEP;
-        else {
-          seen.add(value);
-          next = Array.isArray(value) ? [] : {};
-          pending.push({ source: value, target: next, depth: depth + 1 });
+        else if (seen.size >= MAX_JSON_NODES) {
+          ctx.capture?.unparsed();
+          next = TOO_LARGE;
+        } else {
+          const deep = !credential && depth >= MAX_JSON_DEPTH;
+          next = credential ? mask(ctx, undefined, []) : deep ? TOO_DEEP : Array.isArray(value) ? [] : {};
+          if ((!credential && !deep) || ctx.capture) {
+            seen.add(value);
+            pending.push({ source: value, target: credential || deep ? (Array.isArray(value) ? [] : {}) : next, depth: depth + 1, key: owner });
+          }
         }
       } else {
-        next = leaf(value);
+        next = leaf(value, owner);
       }
       if (isArray) (target as unknown[])[key as number] = next;
       else if (next !== undefined) setMember(target as Record<string, unknown>, ctx.registry.scrub(key as string), next);
@@ -1027,7 +914,7 @@ export function redactJsonValue(value: unknown, options: RedactionOptions = {}):
 /** @internal Shared with report-redaction.ts. */
 export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined): string {
   const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
-  if (parsed) return JSON.stringify(walkJson(parsed.value, ctx), null, 2) ?? REDACTED;
+  if (parsed) return JSON.stringify(walkJson(parsed.value, ctx), null, 2) ?? mask(ctx, undefined, [body]);
   if (isFormBody(body, contentType)) return ctx.registry.scrub(redactParams(body, ctx));
   return redactTextIn(body, ctx);
 }
@@ -1060,6 +947,8 @@ export function redactTextIn(text: string, ctx: Context): string {
   // Every value the base rule masks is captured as the input has it, whichever pass masks it (token=[REDACTED]V too).
   if (ctx.capture) baseKeywordRule(text, ctx);
   const own = ctx.registry instanceof Registry ? ctx.registry : undefined;
+  const masked = (value: string, ranges: Array<[number, number]>): string =>
+    applyEdits(value, mergeSpans(ranges).map(([start, end]) => [start, end, mask(ctx, undefined, () => [value.slice(start, end)], "text")]));
   const plain = (value: string, before = value.length, urls: UrlRange[] = []): Array<[number, number]> =>
     mergeSpans([...(own?.spans(value) ?? []), ...keywordSpans(value, ctx.names, urls).filter(([start]) => start < before)]);
   const tokens = urlTokenEdits(text, ctx);
@@ -1087,13 +976,13 @@ export function redactTextIn(text: string, ctx: Context): string {
       continue;
     }
     const query = replacement.search(/[?#]/);
-    const redacted = applySpans(replacement, plain(replacement, query < 0 ? replacement.length : query));
+    const redacted = masked(replacement, plain(replacement, query < 0 ? replacement.length : query));
     // The URL's structure says where its values end: the part of a range that started inside the token and runs past it is dropped.
     while (k < spans.length && spans[k][0] < end) k += 1;
     edits.push([start, end, redacted]);
   }
   for (; k < spans.length; k += 1) kept.push(spans[k]);
-  const marked = mergeSpans(kept).map(([start, end]): [number, number, string] => [start, end, REDACTED]);
+  const marked = mergeSpans(kept).map(([start, end]): [number, number, string] => [start, end, mask(ctx, undefined, () => [text.slice(start, end)], "text")]);
   const output = applyEdits(text, [...marked, ...edits].sort((a, b) => a[0] - b[0]));
   return ctx.registry.scrub(baseKeywordRule(output, ctx));
 }
@@ -1124,9 +1013,9 @@ function baseKeywordRule(text: string, ctx: Context): string {
     for (const item of [own, value]) {
       const head = item.split(/[#?/\\;,)"'<>\]}]/)[0];
       ctx.capture?.found(key, [head, percentDecode(head)]);
-      ctx.capture?.found(key, [item, percentDecode(item)]);
+      if (item !== value) ctx.capture?.found(key, [item, percentDecode(item)]);
     }
-    return `${key}=${REDACTED}`;
+    return `${key}=${mask(ctx, key, () => [value, percentDecode(value)])}`;
   });
 }
 
@@ -1183,7 +1072,7 @@ function urlTokenEdits(text: string, ctx: Context): Array<[number, number, strin
     // An authority that runs to the end of the line, with the next line starting at @, is userinfo cut by a line break.
     const slashes = schemeLess || /[\\/]/.test(text.slice(prefixEnd, authority));
     if (slashes && isLineBreak(text.charCodeAt(termAt)) && lastAt < authority && /^[\r\n\t ]*@/.test(text.slice(termAt, termAt + 64))) {
-      edits.push([i, termAt, text.slice(i, authority) + REDACTED]);
+      edits.push([i, termAt, text.slice(i, authority) + mask(ctx, undefined, () => [text.slice(authority, termAt)])]);
       i = termAt;
       continue;
     }

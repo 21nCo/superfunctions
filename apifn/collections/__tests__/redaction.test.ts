@@ -855,7 +855,7 @@ describe("redaction work stays bounded", () => {
     for (let index = 0; index < 2000; index += 1) registry.add(`credentialvalue${index}`);
     linear("registry", (scale) => registry.scrub("credentialvalu".repeat(20_000 * scale)));
     expect(registry.scrub("see credentialvalue42 here")).toBe("see [REDACTED] here");
-  });
+  }, 30_000);
 
   it("scrubs against many values sharing long prefixes without withholding a large body", () => {
     const padded = (subject: string) =>
@@ -3351,10 +3351,11 @@ describe("round 21 boundary families", () => {
       } as never);
       expectAbsent({ result: JSON.stringify(requestSide), ...reportDirectly([requestSide]) }, [value]);
     }
-    // The URL collector keeps its gates: a non-credential query value in a URL-valued credential header stays known text.
+    // A URL-valued credential header is masked whole: its runs are registered (a non-credential query value too, an
+    // accepted over-registration), but never its scheme, host or parameter names, and a weak name's value keeps its gate.
     const registry = createCredentialRegistry();
-    registry.collectRequest({ url: "https://h.example.test/", headers: { "x-api-key": "https://o.example.test/cb?page=pending-page" } });
-    expect(registry.scrub("page pending-page")).toBe("page pending-page");
+    registry.collectRequest({ url: "https://h.example.test/", headers: { "x-api-key": "https://o.example.test/cb?page=pending-page&state=pending" } });
+    expect(registry.scrub("https o.example.test page state pending pending-page")).toBe("https o.example.test page state pending [REDACTED]");
     const weak = createCredentialRegistry();
     weak.collectResponse({ headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending" }, body: "status=pending" });
     expect(weak.scrub("pending")).toBe("pending");
@@ -3421,8 +3422,10 @@ describe("round 21 boundary families", () => {
       }
       return Math.max(best, 1);
     };
-    // 8x the commas: about 8x when linear, 27x or more for the backtracking trim.
-    expect(timed(80_000) / timed(10_000)).toBeLessThan(16);
+    // 8x the commas (under the 64 KiB value cap): about 8x when linear, 27x or more for the backtracking trim.
+    expect(timed(64_000) / timed(8_000)).toBeLessThan(16);
+    // Over the cap the masked value cannot be registered whole: its source is incomplete.
+    expect(() => run(80_000)).toThrow();
   });
 });
 
@@ -3469,8 +3472,10 @@ describe("round 22 boundary families", () => {
     const weak = createCredentialRegistry();
     weak.collectResponse({ headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending" } });
     expect(weak.scrub("pending")).toBe("pending");
-    // A whole value that starts like JSON but does not parse leaves its provenance incomplete.
-    expect(() => createCredentialRegistry().collectRequest({ headers: { "x-api-key": `{"access_token": "${value}` } })).toThrow();
+    // A whole value that starts like JSON but does not parse is covered by its runs (nothing in it is parsed).
+    const open = createCredentialRegistry();
+    expect(() => open.collectRequest({ headers: { "x-api-key": `{"access_token": "${value}` } })).not.toThrow();
+    expect(open.scrub(`echo ${value}`)).toBe("echo [REDACTED]");
 
     const httpClient: HttpClient = { send: async (req) => ({ status: 200, headers: {}, body: `echo ${req.url.endsWith("/quoted") ? `${value},${other}` : value}`, size: 1, duration: 1 }) };
     const items = [
@@ -3525,7 +3530,7 @@ describe("round 22 boundary families", () => {
       return Math.max(best, 1);
     };
     // 8x the spaces: about 8x when linear, 64x for the lazy unquote regex.
-    for (const newline of [false, true]) for (const response of [false, true]) expect(timed(80_000, newline, response) / timed(10_000, newline, response), `${newline} ${response}`).toBeLessThan(16);
+    for (const newline of [false, true]) for (const response of [false, true]) expect(timed(64_000, newline, response) / timed(8_000, newline, response), `${newline} ${response}`).toBeLessThan(16);
   });
 });
 
@@ -3568,9 +3573,12 @@ describe("round 23 boundary families", () => {
         expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [secret]);
       }
     }
-    // A JSON container anywhere in the value that does not parse leaves provenance incomplete; one that parses does not.
-    expect(() => createCredentialRegistry().collectRequest({ headers: { authorization: `Custom aaaa bbbb {"access_token": "${value}",` } })).toThrow();
-    expect(() => createCredentialRegistry().collectRequest({ headers: { "x-api-key": `a {"note": "${value}", "x": 1} b` } })).not.toThrow();
+    // Nothing in a masked value is parsed: an unclosed JSON container is covered by its runs, a closed one too.
+    for (const header of [{ authorization: `Custom aaaa bbbb {"access_token": "${value}",` }, { "x-api-key": `a {"note": "${value}", "x": 1} b` }]) {
+      const registry = createCredentialRegistry();
+      expect(() => registry.collectRequest({ headers: header })).not.toThrow();
+      expect(registry.scrub(`echo ${value}`)).toBe("echo [REDACTED]");
+    }
     // The weak gates hold.
     const weak = createCredentialRegistry();
     weak.collectRequest({ url: "https://h.example.test/", headers: { "x-ratelimit-remaining-tokens": "149984" } });
@@ -3689,10 +3697,11 @@ describe("round 24 boundary families", () => {
         expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [echo]);
       }
     }
-    // A name is not a value: the key before : or =' is never registered, nor the skipped scheme; the weak gates hold.
+    // A name is not a value: the key before =' is never registered, nor the skipped scheme (a key before : is a run,
+    // an accepted over-registration, so V:W registers V); the weak gates hold.
     const names = createCredentialRegistry();
     names.collectRequest({ url: "https://h.example.test/", headers: { authorization: `Bearer {access_token:${value}} key='${other}'` } });
-    expect(names.scrub(`Bearer access_token key= ${value} ${other}`)).toBe("Bearer access_token key= [REDACTED] [REDACTED]");
+    expect(names.scrub(`Bearer key= ${value} ${other}`)).toBe("Bearer key= [REDACTED] [REDACTED]");
     const weak = createCredentialRegistry();
     weak.collectRequest({ url: "https://h.example.test/", headers: { "x-ratelimit-remaining-tokens": "149984" } });
     weak.collectResponse({ headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending" } });
@@ -3742,4 +3751,125 @@ describe("round 24 boundary families", () => {
       expectAbsent(outputs, [value]);
     }
   });
+});
+
+describe("architecture reset: capture follows masking (round 25)", () => {
+  const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+  const expectAbsent = (outputs: Record<string, string>, values: string[]) => {
+    for (const [name, text] of Object.entries(outputs)) for (const value of values) expect(text, `${name} ${value}`).not.toContain(value);
+  };
+  /** A fixed-seed generator (mulberry32), so every run draws the same cases. */
+  const seeded = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+  const best = (work: () => void) => {
+    let fastest = Number.POSITIVE_INFINITY;
+    for (let sample = 0; sample < 3; sample += 1) {
+      const started = performance.now();
+      try {
+        work();
+      } catch {
+        // Only the time matters here.
+      }
+      fastest = Math.min(fastest, performance.now() - started);
+    }
+    return Math.max(fastest, 1);
+  };
+  const unicodeEscaped = (text: string) => [...text].map((char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+  const percentAll = (text: string) => [...text].map((char) => `%${char.charCodeAt(0).toString(16).padStart(2, "0").toUpperCase()}`).join("");
+
+  it("scrubs a body echo and the assertion actual of every value a strong header or URL position masks (seeded fuzz)", () => {
+    const random = seeded(41_025);
+    const pick = <T,>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+    const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_~";
+    // Printable ASCII outside the credential class, quotes, brackets and braces among them.
+    const SEPARATORS = [..." !\"#$&'()*,:;<>?@[\\]^`{|}"];
+    const wrappers: Array<(value: string) => string> = [
+      (v) => v, (v) => `"${v}"`, (v) => `'${v}'`, (v) => `[${v}]`, (v) => `{${v}}`, (v) => `(${v})`, (v) => `<${v}>`,
+      (v) => `[true,"${v}"]`, (v) => `[null,"${v}"]`, (v) => `[false,"${v}"`, (v) => `{"k":"${v}"}`, (v) => `{k:${v}}`,
+      (v) => `key=${v}`, (v) => `key='${v}'`, (v) => `key="${v}"`, (v) => `"${unicodeEscaped(v)}"`, (v) => `[true,"${unicodeEscaped(v)}"]`, (v) => percentAll(v),
+    ];
+    const word = () => Array.from({ length: 1 + Math.floor(random() * 6) }, () => pick([...LETTERS])).join("");
+    const around = (inner: string) => `${random() < 0.6 ? word() + pick(SEPARATORS) : ""}${inner}${random() < 0.6 ? pick(SEPARATORS) + word() : ""}`;
+    const URL_FORMS: Array<(encoded: string) => string> = [
+      (e) => `https://u:${e}@o.example.test/p`,
+      (e) => `https://o.example.test/cb?page=1&access_token=${e}&x=1`,
+      (e) => `https://o.example.test/a;jsessionid=${e};v=2/b`,
+      (e) => `https://o.example.test/a/token=${e}/rest`,
+    ];
+    const positions = ["authorization", "x-api-key", "x-custom-credential", "url", "location", "content-location", "referer", "hop"] as const;
+    const failures: string[] = [];
+    let cases = 0;
+    for (let i = 0; i < 2_400; i += 1) {
+      // A value of credential characters, at least 8 long, with a digit and both cases (generated-looking under any gate).
+      const value = `Fz${Array.from({ length: 8 + Math.floor(random() * 9) }, () => pick([...LETTERS])).join("")}9q`;
+      const where = positions[i % positions.length]!;
+      const wrapped = pick(wrappers)(value);
+      const request: Record<string, unknown> = { method: "GET", url: "https://h.example.test/x", headers: {} as Record<string, string> };
+      const response: Record<string, unknown> = { status: 200, headers: {} as Record<string, string>, body: `echo ${value}` };
+      let input: string;
+      if (where === "authorization" || where === "x-api-key" || where === "x-custom-credential") {
+        input = `${where === "authorization" ? pick(["Bearer ", "Custom ", "", "Basic "]) : ""}${around(wrapped)}`;
+        ((random() < 0.5 ? request : response).headers as Record<string, string>)[where] = input;
+      } else {
+        input = pick(URL_FORMS)(encodeURIComponent(around(wrapped)));
+        if (where === "url") request.url = input;
+        else if (where === "referer") (request.headers as Record<string, string>).referer = input;
+        else if (where === "hop") response.redirects = [{ status: 302, url: input, location: "https://o.example.test/next" }];
+        else (response.headers as Record<string, string>)[where] = input;
+      }
+      const result = sanitizeRequestResult(
+        { name: "n", status: "failed", url: request.url, request, response, assertions: [{ name: "echo", passed: false, actual: value }] } as never,
+        { redactHeaders: ["x-custom-credential"] },
+      );
+      cases += 1;
+      if (JSON.stringify(result).includes(value)) failures.push(`${where} ${input.split(value).join("<V>")}`);
+    }
+    expect(cases).toBeGreaterThanOrEqual(2_000);
+    expect(failures).toEqual([]);
+  }, 30_000);
+
+  it("captures the keyed-tail authority and JSON literal shapes end to end", async () => {
+    const value = fake("reset-shape");
+    const ui = `${["u", value].join(":")}@`;
+    const tails = [`/token=a/https:/${ui}o.example.test/x`, `/token=a/https:\\${ui}o.example.test/x`, `/token=a///${ui}o.example.test/x`];
+    const escaped = unicodeEscaped(value);
+    const headers: Array<[string, string]> = [["Authorization", `Custom [true,"${escaped}"]`], ["Authorization", `Custom [null,"${escaped}"]`], ["X-Api-Key", `[false,"${escaped}"]`], ["X-Api-Key", `[true,"${escaped}"`]];
+    const httpClient: HttpClient = {
+      send: async (req) => {
+        const path = new URL(req.url).pathname;
+        const location = path.startsWith("/loc") ? { location: `https://api.example.test${tails[Number(path.slice(4))]}` } : {};
+        return { status: 200, headers: location, body: `echo ${value}`, size: 1, duration: 1 };
+      },
+    };
+    const items = [
+      ...tails.map((tail, index) => request(`url-${index}`, { method: "GET", url: `{{baseUrl}}${tail}` }, failing)),
+      ...tails.map((tail, index) => request(`referer-${index}`, { method: "GET", url: "{{baseUrl}}/r", headers: [{ name: "Referer", value: `https://api.example.test${tail}` }] }, failing)),
+      ...tails.map((_tail, index) => request(`location-${index}`, { method: "GET", url: `{{baseUrl}}/loc${index}` }, failing)),
+      ...headers.map(([name, header], index) => request(`header-${index}`, { method: "GET", url: "{{baseUrl}}/h", headers: [{ name, value: header }] }, failing)),
+    ];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
+    expect(report.results.every((result) => result.status === "failed")).toBe(true);
+    expectAbsent(outputs, [value]);
+  }, 30_000);
+
+  it("collects with one emitter pass per field: linear on every URL position and a strong header", () => {
+    // 8x the input, about 8x the time.
+    const collect = (where: string, text: string) => () => {
+      const registry = createCredentialRegistry();
+      if (where === "url") registry.collectRequest({ url: text, headers: {} });
+      else if (where === "referer") registry.collectRequest({ url: "https://h.example.test/", headers: { referer: text } });
+      else if (where === "location") registry.collectResponse({ url: "https://h.example.test/", headers: { location: text } });
+      else registry.collectRequest({ url: "https://h.example.test/", headers: { "x-api-key": text } });
+    };
+    for (const where of ["url", "referer", "location", "header"]) {
+      for (const unit of ["/https:/u:p@o", "/a;sid=x", "/%41b", "?a=1&access_token=x", ' "x" [true,'] ) {
+        const text = (n: number) => `https://h.example.test/token=a${unit.repeat(n)}`;
+        expect(best(collect(where, text(4_000))) / best(collect(where, text(500))), `${where} ${unit}`).toBeLessThan(16);
+      }
+    }
+  }, 60_000);
 });

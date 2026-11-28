@@ -397,7 +397,10 @@ export function collectCollectionItem(registry: CredentialRegistry, item: unknow
   const source = isRecord(item) ? item : {};
   const template = isRecord(source.request) && isRecord(source.request.http) ? source.request.http : undefined;
   if (!template) return;
-  const resolved = resolve ? safe(() => resolveStrings(template, resolve), undefined) : template;
+  // A {{variable}} placeholder left in the template names a variable, not a value: it is blanked before collection, so
+  // the variable's name is never registered (the masked text the registry derives pieces from holds only literals).
+  const blank = (text: string): string => (resolve ? resolve(text) : text).replace(/\{\{[^{}]{0,256}\}\}/g, " ");
+  const resolved = safe(() => resolveStrings(template, blank), undefined);
   const http = isRecord(resolved) ? resolved : undefined;
   if (!http) return;
   const pairs = (list: unknown): Array<[string, string]> =>

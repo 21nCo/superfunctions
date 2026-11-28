@@ -2,7 +2,7 @@
  * URL and credential-header syntax shared by the redaction passes: how the WHATWG parser reads a reference before
  * tokenizing it, and the auth-scheme and auth-param vocabulary of credential headers. Pure functions, no registry.
  */
-import { REDACTED, formDecode, percentDecode } from "./redact-keys.js";
+import { REDACTED, formDecode, isOpaqueValue, percentDecode } from "./redact-keys.js";
 
 /** Headers whose value starts with an auth scheme (RFC 9110 credentials). */
 export const AUTH_HEADERS = new Set(["authorization", "proxy-authorization"]);
@@ -10,11 +10,8 @@ export const AUTH_HEADERS = new Set(["authorization", "proxy-authorization"]);
 export const KNOWN_AUTH_SCHEMES = new Set(["basic", "bearer", "digest", "dpop", "gnap", "hoba", "mutual", "negotiate", "ntlm", "oauth", "privatetoken", "scram-sha-1", "scram-sha-256", "vapid", "concealed", "aws4-hmac-sha256", "ssws", "apikey", "token", "mac", "hawk"]);
 /** Digest auth-params that describe the request rather than carry the credential (RFC 7616): never registered by name alone. */
 export const DESCRIPTIVE_PARAMS = new Set(["realm", "uri", "algorithm", "qop", "nc", "charset", "userhash"]);
-const DESCRIPTIVE_PARAM = new RegExp(`(^|[\\s,])(?:${[...DESCRIPTIVE_PARAMS].join("|")})\\s*=\\s*(?:"(?:[^"\\\\]|\\\\.)*"?|[^\\s,]*)`, "gi");
-/** A credential header without its descriptive Digest params (realm="api.example.test"), which name no credential. */
-export const withoutDescriptiveParams = (value: string): string => value.replace(DESCRIPTIVE_PARAM, "$1");
-/** An auth scheme token and the single credential after it (RFC 9110 credentials in token68 form). */
-export const AUTH_SCHEME = /^\s*([A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*)\s+(\S+)\s*$/;
+/** A descriptive Digest param's quoted value (realm="api.example.test"; an unclosed quote runs to the end), group 1. */
+const DESCRIPTIVE_QUOTED = new RegExp(`(?:^|[\\s,])(?:${[...DESCRIPTIVE_PARAMS].join("|")})\\s*=\\s*"((?:[^"\\\\]|\\\\.)*)"?`, "gi");
 
 const utf8Bytes = new TextDecoder("utf-8");
 
@@ -101,175 +98,6 @@ export function isRelativeRef(ref: string, baseScheme: string | undefined): bool
   return special && scheme === baseScheme && !authority.test(text.slice(scheme.length));
 }
 
-const isSpace = (char: string): boolean => char === " " || char === "\t" || char === "\n" || char === "\r" || char === "\f" || char === "\v" || /\s/.test(char);
-const WRAPPERS = new Set(['"', "'", "[", "]", "{", "}"]);
-
-/**
- * The segments from index from on that start a URL: a scheme segment (https:), or an empty segment before an
- * authority (//host). A start's authority (the empty segment after its scheme and the host) is part of it.
- */
-export function tailUrlStarts(segments: string[], from: number): number[] {
-  const starts: number[] = [];
-  for (let j = from; j < segments.length; j += 1) {
-    if (segments[j] === "") {
-      starts.push(j);
-      j += 1;
-    } else if (schemeOf(percentDecode(segments[j]))) {
-      starts.push(j);
-      if (segments[j + 1] === "") j += 2;
-    }
-  }
-  return starts;
-}
-
-/**
- * The plain reading of a credential header (one index scan): pieces split on whitespace, commas and semicolons with
- * no quote state, each without the quotes, brackets and braces around it. No quote, however placed, hides a piece.
- */
-export function plainPieces(value: string): string[] {
-  const pieces: string[] = [];
-  let start = -1;
-  for (let index = 0; index <= value.length; index++) {
-    const char = value[index];
-    if (index === value.length || char === "," || char === ";" || isSpace(char)) {
-      if (start >= 0) {
-        let from = start;
-        let to = index;
-        while (from < to && WRAPPERS.has(value[from])) from += 1;
-        while (to > from && WRAPPERS.has(value[to - 1])) to -= 1;
-        if (to > from) pieces.push(value.slice(from, to));
-      }
-      start = -1;
-    } else if (start < 0) start = index;
-  }
-  return pieces;
-}
-
-const isRunChar = (code: number): boolean =>
-  (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 45 || code === 46 || code === 95 || code === 126 || code === 43 || code === 47 || code === 61;
-
-/**
- * The run reading of a credential header (one index scan): every maximal run of credential characters (letters,
- * digits and - . _ ~ + / =), so no delimiter outside that class hides a value. A name is left out: a run directly
- * followed by : ({access_token:V}), or a name and its = directly followed by its value (key='V', key=(V)); in a run
- * key=V, V is a run too.
- */
-export function credentialRuns(value: string): string[] {
-  const runs: string[] = [];
-  let start = -1;
-  for (let index = 0; index <= value.length; index++) {
-    if (index < value.length && isRunChar(value.charCodeAt(index))) {
-      if (start < 0) start = index;
-      continue;
-    }
-    if (start >= 0) {
-      const run = value.slice(start, index);
-      const next = value[index];
-      const named = next === ":" || (next !== undefined && !isSpace(next) && next !== "," && next !== ";" && /^[A-Za-z_][A-Za-z0-9_.-]*=$/.test(run));
-      if (!named) runs.push(run);
-      // A name and its value in one run (response=V): the value is a run on its own too.
-      const pair = /^[A-Za-z_][A-Za-z0-9_.-]*=(?!=)/.exec(run);
-      if (!named && pair && pair[0].length < run.length) runs.push(run.slice(pair[0].length));
-    }
-    start = -1;
-  }
-  return runs;
-}
-
-/**
- * The quote-aware reading of a credential header (one index scan): its whitespace tokens (trailing commas and
- * semicolons trimmed), their comma and semicolon parts, and each quoted string's content without its escapes, with
- * the name of the param it is the value of. A quoted string opens only at the start of a token or part or right after
- * =, keeps spaces, commas and semicolons inside its piece, and an unclosed one runs to the end.
- */
-export function quotedPieces(value: string): { tokens: string[]; parts: string[]; quoted: Array<{ name?: string; text: string }> } {
-  const tokens: string[] = [];
-  const parts: string[] = [];
-  const quoted: Array<{ name?: string; text: string }> = [];
-  let tokenStart = -1;
-  let partStart = -1;
-  for (let index = 0; index <= value.length; index++) {
-    const char = value[index];
-    const space = index === value.length || isSpace(char);
-    if (space || char === "," || char === ";") {
-      if (partStart >= 0) parts.push(value.slice(partStart, index));
-      partStart = -1;
-      if (space && tokenStart >= 0) {
-        let end = index;
-        while (end > tokenStart && (value[end - 1] === "," || value[end - 1] === ";")) end -= 1;
-        tokens.push(value.slice(tokenStart, end));
-        tokenStart = -1;
-      }
-      continue;
-    }
-    if (tokenStart < 0) tokenStart = index;
-    if (partStart < 0) partStart = index;
-    if (char !== '"' || (index !== partStart && value[index - 1] !== "=")) continue;
-    let end = index + 1;
-    while (end < value.length && value[end] !== '"') end += value[end] === "\\" ? 2 : 1;
-    const name = value[index - 1] === "=" ? value.slice(partStart, index - 1).trim().toLowerCase() : undefined;
-    quoted.push({ ...(name === undefined ? {} : { name }), text: value.slice(index + 1, Math.min(end, value.length)).replace(/\\([\s\S])/g, "$1") });
-    // The closing quote is the last character of this piece; an unclosed string ends the value.
-    index = Math.min(end, value.length - 1);
-  }
-  return { tokens, parts, quoted };
-}
-
-/**
- * Each JSON container in a credential header (one index scan): a { or [ that starts the value, a token or a part, or
- * follows =, read string-aware to its matching close. A span is undefined when it never closes (the rest of the value).
- */
-export function jsonSpans(value: string): Array<string | undefined> {
-  const spans: Array<string | undefined> = [];
-  for (let index = 0; index < value.length; index++) {
-    const char = value[index];
-    if (char !== "{" && char !== "[") continue;
-    const before = index === 0 ? " " : value[index - 1];
-    if (!isSpace(before) && before !== "," && before !== ";" && before !== "=") continue;
-    let next = index + 1;
-    while (next < value.length && isSpace(value[next])) next += 1;
-    const follow = value[next] ?? "";
-    if (char === "{" ? follow !== '"' && follow !== "}" : !/^[[{"\]\d-]$/.test(follow)) continue;
-    let depth = 0;
-    let end = index;
-    for (; end < value.length; end++) {
-      const inner = value[end];
-      if (inner === '"') {
-        end += 1;
-        while (end < value.length && value[end] !== '"') end += value[end] === "\\" ? 2 : 1;
-      } else if (inner === "{" || inner === "[") depth += 1;
-      else if ((inner === "}" || inner === "]") && --depth === 0) break;
-    }
-    if (end >= value.length) {
-      spans.push(undefined);
-      break;
-    }
-    spans.push(value.slice(index, end + 1));
-    index = end;
-  }
-  return spans;
-}
-
-/**
- * A quoted header value or piece without its quotes and escapes (surrounding whitespace trimmed by index, one leading
- * quote required, one trailing quote stripped unless an odd run of backslashes escapes it), or undefined when it does
- * not start with a quote.
- */
-export function unquote(value: string): string | undefined {
-  let start = 0;
-  let end = value.length;
-  while (start < end && isSpace(value[start])) start += 1;
-  while (end > start && isSpace(value[end - 1])) end -= 1;
-  if (value[start] !== '"') return undefined;
-  start += 1;
-  if (end > start && value[end - 1] === '"') {
-    let slashes = 0;
-    while (end - 2 - slashes >= start && value[end - 2 - slashes] === "\\") slashes += 1;
-    if (slashes % 2 === 0) end -= 1;
-  }
-  return value.slice(start, end).replace(/\\([\s\S])/g, "$1");
-}
-
 /** The JSON string (up to 64 KiB) or integer starting at i, or "" (scanned without a backtracking regex). */
 export function jsonScalarAt(text: string, i: number): string {
   if (text[i] !== '"') return /^-?\d{1,64}/.exec(text.slice(i, i + 65))?.[0] ?? "";
@@ -311,17 +139,12 @@ export function nestedKind(value: string): "url" | "params" | "both" | undefined
  * removed, C0 and spaces stripped): a scheme followed by a slash or two slashes is one even when it does not parse
  * (userinfo with '=' before a host like [bad), so it fails closed instead of being split at =.
  */
-/** A URL written with a path or authority after its scheme (https://h, file:/x), or a scheme-relative one (//h). */
-export const hasRootedSyntax = (value: string): boolean => /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/]{2}/.test(urlText(value));
-
 export function isRootedUrl(value: string): boolean {
-  if (hasRootedSyntax(value)) return true;
+  // A URL written with a path or authority after its scheme (https://h, file:/x), or a scheme-relative one (//h).
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/]{2}/.test(urlText(value))) return true;
   const kind = nestedKind(value);
   return (kind === "url" || kind === "both") && safe(() => new URL(value), undefined) !== undefined;
 }
-
-/** A credential-header piece the URL collector reads: a rooted URL, or scheme: text that parses as a URL. */
-export const isUrlPiece = (text: string): boolean => isRootedUrl(text) || (schemeOf(text) !== undefined && safe(() => new URL(text), undefined) !== undefined);
 
 /**
  * A URL's query and fragment as serialized, an explicit empty ? or # included (url.search and url.hash are "" both
@@ -337,4 +160,142 @@ export function suffixOf(url: URL): string {
 export function isFormBody(body: string, contentType: string | undefined): boolean {
   if (contentType !== undefined) return /x-www-form-urlencoded/i.test(contentType);
   return /^[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*$/.test(body);
+}
+
+// ---------------------------------------------------------------------------
+// Capture: the pieces of a masked span the registry records
+// ---------------------------------------------------------------------------
+
+/** A credential character: letters, digits and - . _ ~ + / = (token68) and % (percent-encoding). */
+const isRunCode = (c: number): boolean =>
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 46 || c === 95 || c === 126 || c === 43 || c === 47 || c === 61 || c === 37;
+const isSchemeCode = (c: number): boolean => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 43 || c === 45 || c === 46;
+const isSlash = (char: string | undefined): boolean => char === "/" || char === "\\";
+/** What ends a URL authority written in text: a path, query or fragment delimiter, whitespace, a quote or a list delimiter. */
+const AUTHORITY_END = /[/\\?#\s"'<>,;(){}|^`]/;
+const ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f" };
+
+/** Backslash escapes decoded once, as text (\uXXXX, \n, \", \\, \/; any other \X is X); undefined for a malformed \u. */
+function unescapeOnce(text: string): string | undefined {
+  if (!text.includes("\\")) return text;
+  let malformed = false;
+  const out = text.replace(/\\(u[0-9A-Fa-f]{4}|[\s\S])/g, (_match, escape: string) => {
+    if (escape.length === 5) return String.fromCharCode(Number.parseInt(escape.slice(1), 16));
+    if (escape === "u") malformed = true;
+    return ESCAPES[escape] ?? escape;
+  });
+  return malformed ? undefined : out;
+}
+
+/**
+ * The positions of text no run includes (one scan each): (a) a known auth scheme as the first token of an
+ * Authorization or Proxy-Authorization value; (c) a scheme before :/ or :\; (d) a URL authority's host and port (after
+ * its userinfo's @, or after // or a special scheme's slash when it has none); (e) a descriptive Digest param's quoted
+ * value unless it looks generated.
+ */
+function excludedIn(text: string, key: string | undefined): Uint8Array {
+  const excluded = new Uint8Array(text.length);
+  const mark = (from: number, to: number): void => void excluded.fill(1, from, to);
+  if (key !== undefined && AUTH_HEADERS.has(key.trim().toLowerCase())) {
+    const scheme = /^\s*([A-Za-z][A-Za-z0-9-]{0,31})\s+\S/.exec(text);
+    if (scheme && KNOWN_AUTH_SCHEMES.has(scheme[1].toLowerCase())) mark(scheme.index + scheme[0].indexOf(scheme[1]), scheme.index + scheme[0].indexOf(scheme[1]) + scheme[1].length);
+  }
+  // The quoted value with its quotes (the opening quote, or the content's last character before a closing one); a
+  // generated-looking one is still a value (as any opaque auth-param is).
+  for (const match of text.matchAll(DESCRIPTIVE_QUOTED)) if (!isOpaqueValue(match[1])) mark(match.index + match[0].length - match[1].length - 1, match.index + match[0].length);
+  let i = 0;
+  while (i < text.length - 1) {
+    let authority = -1;
+    if (text[i] === ":" && isSlash(text[i + 1])) {
+      let start = i;
+      while (start > 0 && i - start < 32 && isSchemeCode(text.charCodeAt(start - 1))) start -= 1;
+      const scheme = text.slice(start, i);
+      if (/^[A-Za-z]/.test(scheme)) {
+        mark(start, i);
+        let after = i + 1;
+        while (isSlash(text[after])) after += 1;
+        if (after - i > 2 || SPECIAL_SCHEMES.has(`${scheme.toLowerCase()}:`)) authority = after;
+      }
+    } else if (isSlash(text[i]) && isSlash(text[i + 1]) && (i === 0 || !isRunCode(text.charCodeAt(i - 1)))) {
+      authority = i + 2;
+      while (isSlash(text[authority])) authority += 1;
+    }
+    if (authority < 0) {
+      i += 1;
+      continue;
+    }
+    let end = authority;
+    while (end < text.length && !AUTHORITY_END.test(text[end])) end += 1;
+    let host = end;
+    while (host > authority && text[host - 1] !== "@") host -= 1;
+    mark(host > authority ? host : authority, end);
+    i = Math.max(end, i + 1);
+  }
+  return excluded;
+}
+
+/**
+ * Which derived pieces are kept. A value after name= in URL parameter or path syntax (the name follows ? & # ; or /)
+ * is judged under that name (the weak-name gate: ?state=pending); an auth-param's (after whitespace, a comma, a quote
+ * or the start: Bearer key=V) is not.
+ */
+export type KeepPiece = (piece: string, name?: string) => boolean;
+
+/**
+ * The runs of one form: every maximal run of credential characters outside the excluded positions. A run with
+ * name=value syntax gives its value; each name (a piece directly followed by =, or by =" or =' that opens a quote)
+ * is left out, its text before the name's last / kept.
+ */
+function runsOf(text: string, key: string | undefined, keep: KeepPiece, out: Set<string>): void {
+  const excluded = excludedIn(text, key);
+  let named: string | undefined;
+  const add = (piece: string): void => {
+    for (const item of new Set([piece, piece.replace(/^\/+|\/+$/g, "")])) if (item !== "" && keep(item, named)) out.add(item);
+  };
+  let i = 0;
+  while (i < text.length) {
+    if (excluded[i] || !isRunCode(text.charCodeAt(i))) {
+      i += 1;
+      continue;
+    }
+    let end = i;
+    while (end < text.length && !excluded[end] && isRunCode(text.charCodeAt(end))) end += 1;
+    const run = text.slice(i, end);
+    let from = 0;
+    for (let k = 1; k < run.length; k += 1) {
+      const quoted = k === run.length - 1 && (text[end] === '"' || text[end] === "'") && text[i - 1] !== text[end];
+      if (run[k] !== "=" || run[k - 1] === "=" || (k + 1 < run.length ? run[k + 1] === "=" : !quoted)) continue;
+      const name = run.slice(from, k);
+      const slash = name.lastIndexOf("/");
+      named = undefined;
+      add(name.slice(0, Math.max(0, slash)));
+      named = slash >= 0 || from > 0 || "?&#;".includes(text[i - 1] ?? " ") ? name.slice(slash + 1) : undefined;
+      from = k + 1;
+    }
+    add(run.slice(from));
+    named = undefined;
+    i = end;
+  }
+}
+
+/**
+ * Every piece the registry records for a span a reporting position masked, one closed derivation for every position:
+ * the span, its decode closure (as written, percent-decoded once, backslash escapes decoded once, and both orders;
+ * a malformed escape leaves its form out, nothing is parsed or thrown) and in each form its whitespace tokens (Bearer
+ * abc,def extra gives abc,def; not an excluded auth scheme) and credential-character runs (runsOf), plus a Basic
+ * credential's decoded password. Linear in the span's length.
+ */
+export function derivePieces(span: string, key?: string, keep: KeepPiece = () => true): Set<string> {
+  const pieces = new Set<string>();
+  const percent = percentDecode(span);
+  const escaped = unescapeOnce(span);
+  const forms = new Set([span, percent, escaped, unescapeOnce(percent), escaped === undefined ? undefined : percentDecode(escaped)].filter((form): form is string => form !== undefined));
+  for (const form of forms) {
+    if (keep(form)) pieces.add(form);
+    const scheme = key !== undefined && AUTH_HEADERS.has(key.trim().toLowerCase()) ? /^\s*(\S+)\s+\S/.exec(form)?.[1] : undefined;
+    for (const token of form.split(/\s+/)) if (token !== "" && !(token === scheme && KNOWN_AUTH_SCHEMES.has(token.toLowerCase())) && keep(token)) pieces.add(token);
+    runsOf(form, key, keep, pieces);
+    for (const basic of form.matchAll(/(?:^|[\s,"'])basic\s+([A-Za-z0-9+/=_-]{4,65536})/gi)) basicPasswords(basic[1]).forEach((password) => pieces.add(password));
+  }
+  return pieces;
 }
