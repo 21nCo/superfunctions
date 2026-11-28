@@ -10925,7 +10925,7 @@ interface AuthFnClientOptions {
 ```ts
 interface AuthFnClient {
   // Sessions
-  getSession(): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
+  getSession(input?: { signal?: AbortSignal }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
   listSessions(): Promise<AuthFnListSessionsEnvelope | AuthFnErrorEnvelope>;
   revokeSession(input: { sessionId: string }): Promise<…>;
   signOut(input?: { allSessions?: boolean }): Promise<…>;
@@ -11067,6 +11067,51 @@ if (result.status === 'two-factor-required') askForSecondFactor(result.challenge
 | `store-not-atomic` | The store cannot claim atomically across windows; nothing was exchanged, and the handoff is retired where the store can reach it. |
 
 `prune()` retires expired or malformed records and removes expired tombstones (`begin` also prunes); it returns how many it confirmed, and leaves a record the store fails on. It looks only at keys made of its `keyPrefix` and a handoff id, so another instance with a nested prefix (for example `authfn.handoff.admin.`) on the same store keeps its records. `abandon(handoffId)` retires one that the user gave up on.
+
+## Restorable session
+
+`createRestorableSession` restores a session hint at startup, shows it tentatively until the authority confirms it, and drops results that went stale after a sign-out, a sign-in as another account or a regional move.
+
+```ts
+import {
+  createAuthFnClient,
+  createIndexedDbSessionHintStore,
+  createRestorableSession,
+} from '@authfn/client';
+
+const client = createAuthFnClient({ baseUrl: 'https://api.example.com/auth' });
+const session = createRestorableSession({
+  authority: 'https://api.example.com/auth',
+  store: createIndexedDbSessionHintStore(),
+  fetchSession: ({ signal }) => client.getSession({ signal }),
+  // Optional: host-approved values kept with the hint.
+  persist: (current) => ({ workspace: String(current.metadata?.workspace ?? '') }),
+});
+
+session.subscribe((state) => render(state)); // also a Svelte readable
+await session.start();
+
+// After the app signs in or out through the client:
+const signedIn = await client.signInWithPassword({ email, password });
+if (signedIn.ok && signedIn.data.session) await session.signedIn(signedIn.data.session);
+if ((await client.signOut()).ok) await session.signedOut();
+```
+
+| `status` | Meaning |
+|---|---|
+| `idle` | Not started. |
+| `restoring` | No hint is shown; the authority has not answered yet. |
+| `tentative` | A restored `hint`, not yet confirmed by the authority. |
+| `unverified` | The authority gave no answer (offline, transport or server error). `transient` is the error's `retryable`; the `hint`, if any, is still tentative and still persisted. Never a sign-out. |
+| `authenticated` | The authority answered with `session`; `hint` is what is persisted. |
+| `signed-out` | An authoritative sign-out: the authority answered `session: null` (`cause: 'authority'`), the app reported one (`'sign-out'`), or another tab recorded one (`'storage'`). |
+| `disposed` | `dispose()` was called. |
+
+- **Fencing.** Every `signedIn`, `signedOut`, `setAuthority`, adopted change from another tab and `dispose` starts a new `generation` and aborts the refresh in flight; a newer `refresh()` supersedes an older one. A result is applied in memory, and written to the store, only while its generation and refresh are still the latest. Fence your own work the same way: keep `state.generation` and check `session.isCurrent(generation)` before acting on its result.
+- **Storage contract.** The store holds one record `{ revision, hint }`; `hint: null` records an authoritative sign-out. Every writer replaces it only through `compareAndSet(expectedRevision, { revision: expectedRevision + 1, hint })`, atomically across every tab (revision `0` when nothing readable is stored), and `subscribe` reports changes. A refresh writes against the revision it started from, so a result computed before another tab's write never replaces it: the session adopts the stored record instead, and revalidates when it names another session. `createIndexedDbSessionHintStore({ databaseName, key })` compares in one IndexedDB readwrite transaction and announces writes on a `BroadcastChannel`; `createMemorySessionHintStore()` serves tests and server rendering.
+- **What is persisted.** The hint holds `authority`, `actorId`, `sessionId`, `validatedAt`, `expiresAt` and the `persist` metadata (at most 16 keys of strings up to 256 characters, finite numbers, booleans or `null`); never a token, email, scope or attribute. Hints read from the store are validated and an unreadable one is ignored.
+- **Host decisions.** `restore(hint, { authority, now })` decides which hints are shown tentatively (default: validated by the current authority and not expired; `false` never restores). `setAuthority(authority)` switches to another regional authority and revalidates there; resolving which authority applies, what `unverified` allows offline and when to `start()` stay with the app. Store failures and failures of `persist` or `restore` go to `onError`; the authority's answer still applies in memory.
+- `client.getSession({ signal })` aborts when `signal` does; an aborted request settles as a retryable `AUTHFN_NETWORK_ERROR`.
 
 ## Region-aware client
 

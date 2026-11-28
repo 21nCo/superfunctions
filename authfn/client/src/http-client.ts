@@ -16,6 +16,8 @@ interface RequestOptions {
    * reaches `onRequestMetric` or the returned error envelope.
    */
   sensitiveBody?: boolean;
+  /** Aborts the request; an aborted request settles as a transport error. */
+  signal?: AbortSignal;
 }
 
 const TRANSPORT_FAILURE_MESSAGE = 'AuthFn request failed before a response was received';
@@ -138,7 +140,8 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
           body: serializeBody(),
           // A followed 307/308 would resend a sensitive body to the Location
           // target, so such a request stops at the redirect instead.
-          ...(request.sensitiveBody === true ? { redirect: 'manual' as const } : {})
+          ...(request.sensitiveBody === true ? { redirect: 'manual' as const } : {}),
+          ...(request.signal ? { signal: request.signal } : {})
         });
       } catch (error) {
         report?.({
