@@ -3425,3 +3425,105 @@ describe("round 21 boundary families", () => {
     expect(timed(80_000) / timed(10_000)).toBeLessThan(16);
   });
 });
+
+describe("round 22 boundary families", () => {
+  const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+  const expectAbsent = (outputs: Record<string, string>, values: string[]) => {
+    for (const [name, text] of Object.entries(outputs)) for (const value of values) expect(text, `${name} ${value}`).not.toContain(value);
+  };
+  const sanitized = (echo: string, request: Record<string, string> | undefined, response: Record<string, string> | undefined) =>
+    sanitizeRequestResult({
+      name: "n",
+      status: "failed",
+      url: "https://h.example.test/x",
+      ...(request ? { request: { method: "GET", url: "https://h.example.test/x", headers: request } } : {}),
+      response: { status: 200, headers: response ?? {}, body: `echo ${echo}` },
+      assertions: [{ name: "echo", passed: false, actual: echo }],
+    } as never);
+
+  it("reads every piece of a credential header (URL, JSON, quoted and comma pieces) through one collector", async () => {
+    const value = fake("piece");
+    const other = fake("piece-other");
+    // [header, value, what a body echo and the assertion actual repeat, what must not appear]
+    const cases: Array<[string, string, string, string[]]> = [
+      ["authorization", `Bearer https://u:${value}@o.example.test/`, value, [value]],
+      ["x-api-key", `other-key-value https://u:${value}@o.example.test/`, value, [value]],
+      ["x-api-key", `prefix-key-value,https://u:${value}@o.example.test/`, value, [value]],
+      ["authorization", `Custom proof="https://u:${value}@o.example.test/"`, value, [value]],
+      ["x-api-key", JSON.stringify({ access_token: value }), value, [value]],
+      ["authorization", `Custom {"access_token": "${value}", "x": 1}`, value, [value]],
+      ["x-api-key", `"${value},${other}" second`, `${value},${other}`, [value, other]],
+      ["authorization", "Bearer abc,def extra", "abc,def", ["abc,def"]],
+    ];
+    for (const [name, header, echo, secrets] of cases) {
+      for (const [request, response] of [[{ [name]: header }, undefined], [undefined, { [name]: header }]] as const) {
+        const result = sanitized(echo, request, response);
+        expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, secrets);
+      }
+    }
+    // The gates hold: a JSON piece is read with the credential-key gates, a count and a weak name's text stay known text.
+    const registry = createCredentialRegistry();
+    registry.collectRequest({ url: "https://h.example.test/", headers: { "x-api-key": JSON.stringify({ page: "pending-page" }), "x-ratelimit-remaining-tokens": "149984" } });
+    expect(registry.scrub("page pending-page 149984")).toBe("page pending-page 149984");
+    const weak = createCredentialRegistry();
+    weak.collectResponse({ headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending" } });
+    expect(weak.scrub("pending")).toBe("pending");
+    // A whole value that starts like JSON but does not parse leaves its provenance incomplete.
+    expect(() => createCredentialRegistry().collectRequest({ headers: { "x-api-key": `{"access_token": "${value}` } })).toThrow();
+
+    const httpClient: HttpClient = { send: async (req) => ({ status: 200, headers: {}, body: `echo ${req.url.endsWith("/quoted") ? `${value},${other}` : value}`, size: 1, duration: 1 }) };
+    const items = [
+      request("url-token", { method: "GET", url: "{{baseUrl}}/x", headers: [{ name: "Authorization", value: `Bearer https://u:${value}@o.example.test/` }] }, failing),
+      request("json", { method: "GET", url: "{{baseUrl}}/x", headers: [{ name: "X-Api-Key", value: JSON.stringify({ access_token: value }) }] }, failing),
+      request("quoted", { method: "GET", url: "{{baseUrl}}/quoted", headers: [{ name: "X-Api-Key", value: `"${value},${other}" second` }] }, failing),
+    ];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
+    expect(report.results.map((result) => result.status)).toEqual(["failed", "failed", "failed"]);
+    expectAbsent(outputs, [value, other]);
+  });
+
+  it("keeps an opaque URL's explicit empty query and fragment on every URL position", () => {
+    const value = fake("opaque");
+    const cases: Array<[string, string]> = [
+      [`custom:token=${value}?#`, "custom:token=[REDACTED]?#"],
+      [`custom:token=${value}?`, "custom:token=[REDACTED]?"],
+      [`custom:token=${value}#`, "custom:token=[REDACTED]#"],
+      [`custom:token=${value}?#access_token=${value}`, "custom:token=[REDACTED]?#access_token=[REDACTED]"],
+    ];
+    for (const [url, expected] of cases) {
+      expect(redactUrl(url), url).toBe(expected);
+      expect(redactUrl(expected), url).toBe(expected);
+      const result = sanitizeRequestResult({
+        name: "n",
+        status: "failed",
+        url,
+        request: { method: "GET", url, headers: { referer: url } },
+        response: { status: 200, headers: { location: url, "content-location": url }, body: "b", redirects: [{ url, status: 302, location: url }] },
+        assertions: [],
+      } as never) as unknown as { url: string; request: { url: string; headers: Record<string, string> }; response: { headers: Record<string, string>; redirects: Array<{ url: string; location: string }> } };
+      for (const emitted of [result.url, result.request.url, result.request.headers.referer, result.response.headers.location, result.response.headers["content-location"], result.response.redirects[0]!.url, result.response.redirects[0]!.location]) {
+        expect(emitted, url).toBe(expected);
+      }
+      for (const name of ["location", "content-location", "referer"]) {
+        expect(redactHeaders({ [name]: url }, { base: "https://h.example.test/a" })[name], name).toBe(expected);
+      }
+    }
+  });
+
+  it("unquotes a whitespace-padded credential header in linear time", () => {
+    const timed = (n: number, newline: boolean, response: boolean) => {
+      const header = { "x-api-key": `"${" ".repeat(n)}${newline ? "\n" : ""}x` };
+      let best = Number.POSITIVE_INFINITY;
+      for (let sample = 0; sample < 3; sample += 1) {
+        const registry = createCredentialRegistry();
+        const started = performance.now();
+        if (response) registry.collectResponse({ headers: header });
+        else registry.collectRequest({ url: "https://h.example.test/", headers: header });
+        best = Math.min(best, performance.now() - started);
+      }
+      return Math.max(best, 1);
+    };
+    // 8x the spaces: about 8x when linear, 64x for the lazy unquote regex.
+    for (const newline of [false, true]) for (const response of [false, true]) expect(timed(80_000, newline, response) / timed(10_000, newline, response), `${newline} ${response}`).toBeLessThan(16);
+  });
+});

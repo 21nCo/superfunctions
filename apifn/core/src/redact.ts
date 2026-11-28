@@ -50,7 +50,14 @@ import {
   SPECIAL_SCHEMES,
   rawPath,
   isRelativeRef,
-  splitTokens,
+  credentialTokens,
+  unquote,
+  jsonScalarAt,
+  safe,
+  nestedKind,
+  isRootedUrl,
+  suffixOf,
+  isFormBody,
 } from "./redact-syntax.js";
 import { applyEdits, applySpans, keywordSpans, mergeSpans, type UrlRange } from "./redact-text.js";
 import {
@@ -71,6 +78,9 @@ import {
   isTokenShaped,
   percentDecode,
 } from "./redact-keys.js";
+
+/** @internal Shared with report-redaction.ts. */
+export { safe };
 
 export { DEFAULT_REDACT_HEADERS, REDACTED, isSensitiveKey } from "./redact-keys.js";
 export { readHeaderMap } from "./header-map.js";
@@ -286,10 +296,10 @@ class Registry implements CredentialRegistry {
         // with ?state=pending) a value is registered only when it looks generated.
         const strong = isStrongName(name, this.names);
         const scheme = AUTH_SCHEME.exec(value);
+        const unquoted = unquote(value);
         if (collectable(name, value, this.names, isOpaqueValue(value)) || (scheme && strong)) {
           this.add(value);
-          const quoted = /^\s*"(.*?)"?\s*$/.exec(value);
-          if (quoted) this.add(quoted[1].replace(/\\(.)/g, "$1"));
+          if (unquoted !== undefined) this.add(unquoted);
         }
         // Auth-params (Digest response="V", Custom proof=V): every value in a credential header in credentials syntax
         // (not a URL; quoted without its quotes, unquoted, or an unclosed quote read to the end) except the descriptive
@@ -298,18 +308,24 @@ class Registry implements CredentialRegistry {
         for (const param of value.matchAll(/([A-Za-z0-9_-]{1,64})\s*=\s*(?:"((?:[^"\\]|\\.)*\\?)(?:"|$)|([^\s,"]*))/g)) {
           const item = param[2] === undefined ? param[3] : param[2].replace(/\\(.)/g, "$1");
           const named = isParamName(param[1], this.names) && collectableParam(param[1], item, this.names);
-          if ((params && !DESCRIPTIVE_PARAMS.has(param[1].toLowerCase())) || named || isOpaqueValue(item)) this.add(item);
+          if ((params && !DESCRIPTIVE_PARAMS.has(param[1].toLowerCase())) || named || isOpaqueValue(item)) {
+            if (strong) this.collectPiece(item);
+            else this.add(item);
+          }
         }
         // The credential after any auth scheme (Bearer, Negotiate, NTLM, SSWS, ApiKey): a credential header's whatever
         // it looks like, a weak-named header's only when opaque.
         if (scheme && (strong || isOpaqueValue(scheme[2]))) {
-          this.add(scheme[2]);
+          if (strong) this.collectPiece(scheme[2]);
+          else this.add(scheme[2]);
           if (/^basic$/i.test(scheme[1])) basicPasswords(scheme[2]).forEach((password) => this.add(password));
         }
-        if (strong && !isRootedUrl(value)) this.collectTokens(lower, value);
-        // A credential header whose value is a URL (X-Api-Key holding a URL with userinfo) is masked whole: its userinfo,
-        // query and segment values are read by the URL collector too, with the usual gates.
-        else if (strong) this.collectUrl(value.trim());
+        if (strong) {
+          // A credential header is masked whole: a value that is a URL or JSON is read by its own collector too.
+          this.collectStructure(value, true);
+          if (unquoted !== undefined) this.collectStructure(unquoted, true);
+          this.collectTokens(lower, value);
+        }
       } else if (URL_HEADERS.has(lower)) {
         refIn(value, this.collecting(), base);
       } else {
@@ -321,21 +337,50 @@ class Registry implements CredentialRegistry {
   }
 
   /**
-   * A credential header is masked whole, so each token in it, split on whitespace and commas, is registered on its
-   * own (Bearer V extra, Bearer V,extra, X-Api-Key: V second), after a known auth scheme only in Authorization and
-   * Proxy-Authorization; a quoted token without its quotes too, and the Basic password whatever follows the token.
+   * A credential header is masked whole, so one reader takes every piece of it: each whitespace token (a quoted
+   * string, spaces and commas included, stays one) and each comma part (Bearer V extra, Bearer abc,def extra,
+   * X-Api-Key: "V,W" second), after a known auth scheme only in Authorization and Proxy-Authorization, and the text
+   * after the first token (Custom {"access_token": "V"}). A quoted piece is read without its quotes too, and the
+   * Basic password whatever follows the token.
    */
   private collectTokens(lower: string, value: string): void {
-    const tokens = splitTokens(value);
+    const { tokens, parts } = credentialTokens(value);
     // One value is the whole-value rule's (a count under x-ratelimit-remaining-tokens is never registered).
-    if (tokens.length < 2) return;
+    if (tokens.length < 2 && parts.length < 2) return;
     const schemed = AUTH_HEADERS.has(lower) && tokens.length > 1 && KNOWN_AUTH_SCHEMES.has(tokens[0].toLowerCase());
-    for (const token of tokens.slice(schemed ? 1 : 0)) {
-      this.add(token);
-      const quoted = /^"(.*?)"?$/.exec(token);
-      if (quoted) this.add(quoted[1].replace(/\\(.)/g, "$1"));
+    const pieces = new Set([...tokens.slice(schemed ? 1 : 0), ...parts.slice(schemed ? 1 : 0)]);
+    for (const piece of pieces) {
+      this.collectPiece(piece);
+      const unquoted = unquote(piece);
+      if (unquoted !== undefined) this.collectPiece(unquoted);
+    }
+    if (tokens.length > 1) {
+      const trimmed = value.trim();
+      this.collectStructure(trimmed.slice(trimmed.indexOf(tokens[0]) + tokens[0].length), true);
     }
     if (schemed && /^basic$/i.test(tokens[0])) basicPasswords(tokens[1]).forEach((password) => this.add(password));
+  }
+
+  /** A piece of a credential header: registered (under the usual floor) and read as a URL or as JSON when it is one. */
+  private collectPiece(piece: string): void {
+    this.add(piece);
+    this.collectStructure(piece, false);
+  }
+
+  /**
+   * A rooted URL (scheme: or //) goes through the URL collector, a JSON object or array through the JSON collector
+   * with the credential-key gates; a whole value that starts like a JSON container ({" or [{, not a marker such as
+   * [REDACTED] or a {{template}}) but does not parse leaves provenance incomplete.
+   */
+  private collectStructure(piece: string, whole: boolean): void {
+    const text = piece.trim();
+    if (text.startsWith("{") || text.startsWith("[")) {
+      const parsed = safe(() => ({ value: JSON.parse(text) as unknown }), undefined);
+      if (parsed !== undefined && parsed.value !== null && typeof parsed.value === "object") this.collectJson(parsed.value, false);
+      else if (whole && /^(?:\{\s*["}]|\[\s*[[{"\]\d-])/.test(text)) this.incompleteSeen = true;
+    } else if (isRootedUrl(text) || (schemeOf(text) !== undefined && safe(() => new URL(text), undefined) !== undefined)) {
+      this.collectUrl(text);
+    }
   }
 
   /** A text body by its content, a parsed one (an object a direct result carries) as JSON; a function or symbol is unreadable. */
@@ -470,16 +515,6 @@ class Registry implements CredentialRegistry {
   }
 }
 
-/** The JSON string (up to 64 KiB) or integer starting at i, or "" (scanned without a backtracking regex). */
-function jsonScalarAt(text: string, i: number): string {
-  if (text[i] !== '"') return /^-?\d{1,64}/.exec(text.slice(i, i + 65))?.[0] ?? "";
-  for (let j = i + 1; j < text.length && j - i <= 65_536; j += 1) {
-    if (text[j] === "\\") j += 1;
-    else if (text[j] === '"') return text.slice(i, j + 1);
-  }
-  return "";
-}
-
 /** The empty registry the collecting passes run with, so they see every value as written. */
 let EMPTY: Registry | undefined;
 
@@ -496,34 +531,9 @@ export function danglingPrefix(registry: CredentialRegistry, text: string): numb
 // Layer 1: URLs, headers, JSON and form bodies
 // ---------------------------------------------------------------------------
 
-/** @internal Shared with report-redaction.ts. */
-export function safe<T, F>(work: () => T, fallback: F): T | F {
-  try {
-    return work();
-  } catch {
-    return fallback;
-  }
-}
-
 const MAX_NESTING = 3;
 /** Most later segments of a keyed tail read as URL starts; past them the tail is unparsed. */
 const MAX_TAIL_URLS = 8;
-/**
- * How a decoded parameter value is read: as a URL reference when it is rooted as one (a scheme with slashes, a
- * leading slash, ? or #) or the WHATWG parser reads it as an absolute URL (https:u:t=V@host, a leading space or tab,
- * which the parser strips); such an absolute URL with an = is read as a parameter list too ("both", the union of
- * the two readings). Otherwise it is a parameter list when it has an = (email=u@x&access_token=V is a list, whatever
- * @ ? # it holds), a relative reference when it has @ ? or # (u:V@host), else not nested.
- */
-function nestedKind(value: string): "url" | "params" | "both" | undefined {
-  // An absolute URL (with a scheme the parser accepts) is a URL first; with an = its list reading is added.
-  const text = urlText(value);
-  if (schemeOf(text) && safe(() => new URL(value), undefined)) return value.includes("=") ? "both" : "url";
-  // Leading C0 controls, spaces, tabs and newlines, which the parser removes, never hide a rooted reference (' //user:t=V@host').
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/?#]/.test(text)) return "url";
-  if (value.includes("=")) return "params";
-  return /[@?#]/.test(value) ? "url" : undefined;
-}
 /**
  * A collecting context for the list reading of a value the URL reading parsed whole: it records values only, and a
  * piece of it that does not parse on its own (the scheme and user before an = in the password) does not make the source incomplete.
@@ -568,17 +578,6 @@ function redactPiece(written: string, ctx: Context, depth: number): string {
     if (nested !== decoded) out = decoded === written ? nested : encodePiece(nested);
   }
   return scrubPiece(out, ctx, formDecode);
-}
-
-/**
- * An absolute or scheme-relative URL (an = in its userinfo too), read as the parser reads it (tabs and newlines
- * removed, C0 and spaces stripped): a scheme followed by a slash or two slashes is one even when it does not parse
- * (userinfo with '=' before a host like [bad), so it fails closed instead of being split at =.
- */
-function isRootedUrl(value: string): boolean {
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/]{2}/.test(urlText(value))) return true;
-  const kind = nestedKind(value);
-  return (kind === "url" || kind === "both") && safe(() => new URL(value), undefined) !== undefined;
 }
 
 /**
@@ -808,11 +807,11 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
       changed = true;
     }
   }
-  const href = opaque === undefined ? url.href : `${url.protocol}${opaque}${url.search}${url.hash}`;
+  const href = opaque === undefined ? url.href : `${url.protocol}${opaque}${suffixOf(url)}`;
   // The host as the parser decodes it (https://%74oken.example.test is token.example.test): a known value in it
   // replaces the whole host, which has no syntax for a marker.
   if (url.hostname.length >= MIN_VALUE_LENGTH && [url.hostname, percentDecode(url.hostname)].some((host) => hostHasKnown(ctx.registry, host))) {
-    return ctx.registry.scrub(`${url.protocol}//${REDACTED}${url.port ? `:${url.port}` : ""}${url.pathname}${url.search}${url.hash}`);
+    return ctx.registry.scrub(`${url.protocol}//${REDACTED}${url.port ? `:${url.port}` : ""}${url.pathname}${suffixOf(url)}`);
   }
   return ctx.registry.scrub(changed ? href : ref);
 }
@@ -1019,11 +1018,6 @@ export function walkJson(root: unknown, ctx: Context): unknown {
 
 export function redactJsonValue(value: unknown, options: RedactionOptions = {}): unknown {
   return walkJson(value, contextOf(options));
-}
-
-function isFormBody(body: string, contentType: string | undefined): boolean {
-  if (contentType !== undefined) return /x-www-form-urlencoded/i.test(contentType);
-  return /^[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*$/.test(body);
 }
 
 /** @internal Shared with report-redaction.ts. */

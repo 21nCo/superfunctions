@@ -98,16 +98,117 @@ export function isRelativeRef(ref: string, baseScheme: string | undefined): bool
   return special && scheme === baseScheme && !authority.test(text.slice(scheme.length));
 }
 
-/** The tokens of a credential header split on whitespace and commas, by one index scan (a long comma run is linear). */
-export function splitTokens(value: string): string[] {
+/**
+ * The pieces of a credential header by one index scan (linear whatever the input): its whitespace tokens, trailing
+ * commas trimmed, and each token's comma parts. A quoted string (spaces and commas included, an unclosed one to the
+ * end) stays inside one token and one part.
+ */
+export function credentialTokens(value: string): { tokens: string[]; parts: string[] } {
   const tokens: string[] = [];
-  let start = -1;
+  const parts: string[] = [];
+  let tokenStart = -1;
+  let partStart = -1;
+  let quoted = false;
   for (let index = 0; index <= value.length; index++) {
-    const separator = index === value.length || value[index] === "," || /\s/.test(value[index]);
-    if (separator && start >= 0) {
-      tokens.push(value.slice(start, index));
-      start = -1;
-    } else if (!separator && start < 0) start = index;
+    const char = value[index];
+    if (quoted && index < value.length) {
+      if (char === "\\" && index + 1 < value.length) index += 1;
+      else if (char === '"') quoted = false;
+      continue;
+    }
+    const space = index === value.length || /\s/.test(char);
+    if (space || char === ",") {
+      if (partStart >= 0) parts.push(value.slice(partStart, index));
+      partStart = -1;
+      if (space && tokenStart >= 0) {
+        let end = index;
+        while (end > tokenStart && value[end - 1] === ",") end -= 1;
+        tokens.push(value.slice(tokenStart, end));
+        tokenStart = -1;
+      }
+      continue;
+    }
+    if (tokenStart < 0) tokenStart = index;
+    if (partStart < 0) partStart = index;
+    if (char === '"') quoted = true;
   }
-  return tokens;
+  return { tokens, parts };
+}
+
+/**
+ * A quoted header value or piece without its quotes and escapes (surrounding whitespace trimmed by index, one leading
+ * quote required, one trailing quote stripped when present), or undefined when it does not start with a quote.
+ */
+export function unquote(value: string): string | undefined {
+  let start = 0;
+  let end = value.length;
+  while (start < end && /\s/.test(value[start])) start += 1;
+  while (end > start && /\s/.test(value[end - 1])) end -= 1;
+  if (value[start] !== '"') return undefined;
+  start += 1;
+  if (end > start && value[end - 1] === '"' && value[end - 2] !== "\\") end -= 1;
+  return value.slice(start, end).replace(/\\([\s\S])/g, "$1");
+}
+
+/** The JSON string (up to 64 KiB) or integer starting at i, or "" (scanned without a backtracking regex). */
+export function jsonScalarAt(text: string, i: number): string {
+  if (text[i] !== '"') return /^-?\d{1,64}/.exec(text.slice(i, i + 65))?.[0] ?? "";
+  for (let j = i + 1; j < text.length && j - i <= 65_536; j += 1) {
+    if (text[j] === "\\") j += 1;
+    else if (text[j] === '"') return text.slice(i, j + 1);
+  }
+  return "";
+}
+
+/** Runs work, or returns fallback when it throws. */
+export function safe<T, F>(work: () => T, fallback: F): T | F {
+  try {
+    return work();
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * How a decoded parameter value is read: as a URL reference when it is rooted as one (a scheme with slashes, a
+ * leading slash, ? or #) or the WHATWG parser reads it as an absolute URL (https:u:t=V@host, a leading space or tab,
+ * which the parser strips); such an absolute URL with an = is read as a parameter list too ("both", the union of
+ * the two readings). Otherwise it is a parameter list when it has an = (email=u@x&access_token=V is a list, whatever
+ * @ ? # it holds), a relative reference when it has @ ? or # (u:V@host), else not nested.
+ */
+export function nestedKind(value: string): "url" | "params" | "both" | undefined {
+  // An absolute URL (with a scheme the parser accepts) is a URL first; with an = its list reading is added.
+  const text = urlText(value);
+  if (schemeOf(text) && safe(() => new URL(value), undefined)) return value.includes("=") ? "both" : "url";
+  // Leading C0 controls, spaces, tabs and newlines, which the parser removes, never hide a rooted reference (' //user:t=V@host').
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/?#]/.test(text)) return "url";
+  if (value.includes("=")) return "params";
+  return /[@?#]/.test(value) ? "url" : undefined;
+}
+
+/**
+ * An absolute or scheme-relative URL (an = in its userinfo too), read as the parser reads it (tabs and newlines
+ * removed, C0 and spaces stripped): a scheme followed by a slash or two slashes is one even when it does not parse
+ * (userinfo with '=' before a host like [bad), so it fails closed instead of being split at =.
+ */
+export function isRootedUrl(value: string): boolean {
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/]{2}/.test(urlText(value))) return true;
+  const kind = nestedKind(value);
+  return (kind === "url" || kind === "both") && safe(() => new URL(value), undefined) !== undefined;
+}
+
+/**
+ * A URL's query and fragment as serialized, an explicit empty ? or # included (url.search and url.hash are "" both
+ * for none and for an empty one; the serialization ends with the delimiter only for an empty one).
+ */
+export function suffixOf(url: URL): string {
+  const href = url.href;
+  const hash = url.hash || (href.endsWith("#") ? "#" : "");
+  const search = url.search || (href.slice(0, href.length - hash.length).endsWith("?") ? "?" : "");
+  return search + hash;
+}
+
+export function isFormBody(body: string, contentType: string | undefined): boolean {
+  if (contentType !== undefined) return /x-www-form-urlencoded/i.test(contentType);
+  return /^[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*$/.test(body);
 }
