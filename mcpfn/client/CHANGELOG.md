@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.4
+
+### Changed
+
+- `streamableHttpTarget()` sends its requests through the auth provider's
+  `coordinateFetch()` when the provider has one, as the `@mcpfn/auth` 0.2.0
+  OAuth client provider does. Token refreshes of one session are then
+  single-flight across the workers sharing its store.
+
 ## 0.1.3
 
 ### Changed

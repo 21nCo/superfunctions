@@ -131,6 +131,41 @@ describe("McpFn first-class transports", () => {
     await handle.close?.();
   });
 
+  it("sends HTTP requests through the auth provider's coordinated fetch", async () => {
+    const sent: string[] = [];
+    const base = vi.fn(async () => new Response(null, { status: 202 }));
+    const coordinateFetch = vi.fn((fetchFn?: typeof base) => async (url: string | URL, init?: RequestInit) => {
+      sent.push(String(url));
+      return fetchFn!(url, init);
+    });
+    const provider: OAuthClientProvider & { coordinateFetch: typeof coordinateFetch } = {
+      redirectUrl: "https://client.example.com/callback",
+      clientMetadata: { redirect_uris: ["https://client.example.com/callback"] },
+      clientInformation: async () => ({ client_id: "client" }),
+      tokens: async () => ({ access_token: "test-access-token", token_type: "Bearer" }),
+      saveTokens: async () => undefined,
+      redirectToAuthorization: async () => undefined,
+      saveCodeVerifier: async () => undefined,
+      codeVerifier: async () => "v".repeat(43),
+      coordinateFetch,
+    };
+    const target = streamableHttpTarget("https://mcp.example.com/mcp", {
+      authProvider: provider,
+      fetch: base,
+    });
+    const handle = await target.open({
+      requestId: "test",
+      signal: new AbortController().signal,
+      diagnostic: async () => undefined,
+    });
+    await handle.transport.start();
+    await handle.transport.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    expect(coordinateFetch).toHaveBeenCalledWith(base);
+    expect(sent).toEqual(["https://mcp.example.com/mcp"]);
+    expect(base).toHaveBeenCalledOnce();
+    await handle.close?.();
+  });
+
   it("redacts HTTP descriptor userinfo and closes one-shot custom transports", async () => {
     const httpTarget = streamableHttpTarget(
       "https://user:password@mcp.example.com/mcp?access_token=secret#fragment",

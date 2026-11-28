@@ -18,12 +18,15 @@ import {
 } from "../src/index.js";
 
 /** One session's records, shared by every worker; `versioned` honours expectedVersion. */
-function sharedRecords(versioned: boolean): McpFnEncryptedSessionRecordStore {
+function sharedRecords(versioned: boolean): McpFnEncryptedSessionRecordStore & {
+  onGet?: (key: string) => void;
+} {
   const records = new Map<string, McpFnEncryptedSessionRecord>();
   let writes = 0;
   return {
     versioned,
     async get(key) {
+      this.onGet?.(key);
       await Promise.resolve();
       const record = records.get(key);
       return record ? { ...record } : null;
@@ -48,15 +51,19 @@ interface Fixture {
   server: McpFnStartedMockOAuthServer;
   resource: string;
   refreshTokensPresented: string[];
-  /** Holds refresh requests until this many have arrived, so they race. */
-  holdRefreshesUntil(count: number): void;
+  /** Resolves when the first refresh request arrives. */
+  firstRefresh: Promise<void>;
+  /** Holds refresh requests until the returned function is called. */
+  holdRefreshes(): () => void;
   close(): Promise<void>;
 }
 
 async function startFixture(): Promise<Fixture> {
   let protectedHandler: ((request: Request) => Promise<Response>) | undefined;
   const refreshTokensPresented: string[] = [];
-  let hold: { count: number; release: () => void; arrived: Promise<void> } | undefined;
+  let hold: Promise<void> | undefined;
+  let refreshArrived!: () => void;
+  const firstRefresh = new Promise<void>((resolve) => { refreshArrived = resolve; });
   const server = await startMockOAuthAuthorizationServer({
     handle: async (request) => {
       const url = new URL(request.url);
@@ -67,10 +74,8 @@ async function startFixture(): Promise<Fixture> {
         const form = new URLSearchParams(await request.text());
         if (form.get("grant_type") === "refresh_token") {
           refreshTokensPresented.push(form.get("refresh_token") ?? "");
-          if (hold) {
-            if (refreshTokensPresented.length >= hold.count) hold.release();
-            await Promise.race([hold.arrived, new Promise((resolve) => setTimeout(resolve, 5_000))]);
-          }
+          refreshArrived();
+          if (hold) await Promise.race([hold, new Promise((resolve) => setTimeout(resolve, 5_000))]);
         }
       }
       return undefined;
@@ -101,10 +106,11 @@ async function startFixture(): Promise<Fixture> {
     server,
     resource,
     refreshTokensPresented,
-    holdRefreshesUntil(count) {
+    firstRefresh,
+    holdRefreshes() {
       let release!: () => void;
-      const arrived = new Promise<void>((resolve) => { release = resolve; });
-      hold = { count, release, arrived };
+      hold = new Promise<void>((resolve) => { release = resolve; });
+      return release;
     },
     close: async () => {
       await mcp.close();
@@ -268,21 +274,24 @@ describe("OAuth sessions across workers and restarts", () => {
     const issued = (await a.tokens())!;
     expect(issued.refresh_token).toBeTruthy();
 
-    // Both workers read the same refresh token before either refresh is answered.
+    // Worker B starts refreshing the same refresh token while A's refresh is
+    // still unanswered; A's answer is released once B has found A's claim.
     const b = worker(fixture, records);
-    fixture.holdRefreshesUntil(2);
-    const results = await Promise.allSettled([
-      auth(a, { serverUrl: fixture.resource }),
-      auth(b, { serverUrl: fixture.resource }),
+    const release = fixture.holdRefreshes();
+    let claimReads = 0;
+    records.onGet = (key) => {
+      if (key.endsWith(":refresh-claim") && ++claimReads === 2) release();
+    };
+    const first = auth(a, { serverUrl: fixture.resource, fetchFn: a.coordinateFetch() });
+    await fixture.firstRefresh;
+    const results = await Promise.all([
+      first,
+      auth(b, { serverUrl: fixture.resource, fetchFn: b.coordinateFetch() }),
     ]);
+    records.onGet = undefined;
 
-    expect(fixture.refreshTokensPresented).toEqual([issued.refresh_token, issued.refresh_token]);
-    expect(results.filter((result) => result.status === "fulfilled")).toEqual([
-      { status: "fulfilled", value: "AUTHORIZED" },
-    ]);
-    expect(results.find((result) => result.status === "rejected")).toMatchObject({
-      reason: { code: "MCPFN_OAUTH_REFRESH_SUPERSEDED", retryable: true },
-    });
+    expect(results).toEqual(["AUTHORIZED", "AUTHORIZED"]);
+    expect(fixture.refreshTokensPresented).toEqual([issued.refresh_token]);
     const current = (await a.tokens())!;
     await expect(b.tokens()).resolves.toEqual(current);
     expect(current.refresh_token).toBeTruthy();
@@ -304,6 +313,6 @@ describe("OAuth sessions across workers and restarts", () => {
     } finally {
       await clientB.close();
     }
-    expect(fixture.refreshTokensPresented).toHaveLength(2);
+    expect(fixture.refreshTokensPresented).toHaveLength(1);
   });
 });

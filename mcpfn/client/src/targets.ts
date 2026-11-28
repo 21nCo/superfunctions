@@ -3,7 +3,7 @@ import {
   StreamableHTTPClientTransport,
   type StreamableHTTPClientTransportOptions,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { FetchLike, Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 
 import { customTarget } from "./custom-target.js";
 import { loadStdioTarget } from "./load-stdio-target.mjs";
@@ -25,6 +25,8 @@ export interface McpFnStreamableHttpTargetOptions
 interface StateValidatingOAuthProvider extends OAuthClientProvider {
   validateAuthorizationState?(state: string | undefined): void | Promise<void>;
   invalidatePendingAuthorization?(): void | Promise<void>;
+  /** Coordinates token requests sent through the returned fetch, such as concurrent refreshes. */
+  coordinateFetch?(fetch?: FetchLike): FetchLike;
 }
 
 export function transportTarget(
@@ -107,11 +109,16 @@ export function streamableHttpTarget(
     kind: "streamable-http",
     descriptor: { url: descriptorUrl.toString() },
     open: () => {
-      const transport = new StreamableHTTPClientTransport(targetUrl, options);
+      const provider = options.authProvider as StateValidatingOAuthProvider | undefined;
+      const transport = new StreamableHTTPClientTransport(
+        targetUrl,
+        provider?.coordinateFetch
+          ? { ...options, fetch: provider.coordinateFetch(options.fetch) }
+          : options,
+      );
       return {
         transport,
         finishAuthorization: async (authorizationCode, state) => {
-          const provider = options.authProvider as StateValidatingOAuthProvider | undefined;
           try {
             await provider?.validateAuthorizationState?.(state);
             await transport.finishAuth(authorizationCode);

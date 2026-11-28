@@ -24,6 +24,13 @@ export interface McpFnPendingAuthorization {
   createdAt: number;
   /** Epoch milliseconds; the callback is rejected at or after this time. */
   expiresAt: number;
+  /**
+   * Set by the store: the session's pending-authorization generation when the
+   * record was first saved. Clearing the session's pending authorizations
+   * starts a new generation, which retires every older record. Keep it when
+   * saving a record again.
+   */
+  generation?: string;
 }
 
 export interface McpFnVersionedTokens {
@@ -32,12 +39,30 @@ export interface McpFnVersionedTokens {
   version: string | undefined;
 }
 
+/** The right to present the stored refresh token, held by one refresh at a time. */
+export interface McpFnTokenRefreshClaim {
+  /** Unique to one refresh attempt. */
+  holder: string;
+  /** Version of the stored tokens whose refresh token the holder presents. */
+  tokenVersion: string;
+  /** Epoch milliseconds; afterwards another refresh may take the claim over. */
+  expiresAt: number;
+}
+
+/**
+ * Records outlive the moment a pending authorization expires by this long, so
+ * a late callback is reported as expired rather than unknown. A callback later
+ * than this may be reported as unknown.
+ */
+export const MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS = 24 * 60 * 60_000;
+
 export interface McpFnOAuthSessionStore {
   readonly security: "memory" | "encrypted";
   /**
-   * `"compare-and-set"` when `getTokenRecord()` and `compareAndSetTokens()`
-   * are atomic across every worker sharing the session. Anything else is
-   * last-writer-wins: concurrent refreshes can overwrite each other.
+   * `"compare-and-set"` when `getTokenRecord()`, `compareAndSetTokens()` and
+   * the refresh claim are atomic across every worker sharing the session.
+   * Anything else is last-writer-wins: concurrent refreshes on different
+   * workers can each present the refresh token and overwrite each other.
    */
   readonly consistency?: "compare-and-set" | "last-writer-wins";
   getClientInformation(): Promise<OAuthClientInformationMixed | undefined>;
@@ -50,6 +75,10 @@ export interface McpFnOAuthSessionStore {
   /** Single-slot state, used only by stores without pending-authorization records. */
   getState(): Promise<string | undefined>;
   setState(value: string): Promise<void>;
+  /**
+   * `"all"`, `"state"` and `"verifier"` also retire every pending
+   * authorization of the session, on every worker.
+   */
   clear(scope: McpFnOAuthCredentialScope): Promise<void>;
   /**
    * Pending authorizations, one per `state` value. A store that implements
@@ -67,12 +96,21 @@ export interface McpFnOAuthSessionStore {
    * Writes `value` (or removes the tokens when `value` is `undefined`) only
    * while the stored version is `expectedVersion` (`undefined`: nothing is
    * stored). Resolves `false`, writing nothing, when another writer got there
-   * first. Required when `consistency` is `"compare-and-set"`.
+   * first. Versions are never reused, so a removed and re-created record never
+   * matches an older version. Required when `consistency` is `"compare-and-set"`.
    */
   compareAndSetTokens?(
     value: OAuthTokens | undefined,
     expectedVersion: string | undefined,
   ): Promise<boolean>;
+  /**
+   * Stores `claim` unless another holder's claim for the same token version is
+   * stored and has not expired at `now`; resolves whether it was stored.
+   * Required when `consistency` is `"compare-and-set"`.
+   */
+  claimTokenRefresh?(claim: McpFnTokenRefreshClaim, now: number): Promise<boolean>;
+  /** Removes the claim if `holder` still holds it. Required with `claimTokenRefresh`. */
+  releaseTokenRefresh?(holder: string): Promise<void>;
 }
 
 const MEMORY_PENDING_AUTHORIZATION_LIMIT = 64;
@@ -87,6 +125,8 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
   private verifier?: string;
   private pendingState?: string;
   private readonly pending = new Map<string, McpFnPendingAuthorization>();
+  private pendingGeneration = 0;
+  private refreshClaim?: McpFnTokenRefreshClaim;
 
   async getClientInformation(): Promise<OAuthClientInformationMixed | undefined> {
     return this.client ? structuredClone(this.client) : undefined;
@@ -101,24 +141,44 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
   }
 
   async setTokens(value: OAuthTokens): Promise<void> {
-    this.tokenSet = structuredClone(value);
-    this.tokenVersion = String(++this.tokenWrites);
+    this.writeTokens(value);
   }
 
   async getTokenRecord(): Promise<McpFnVersionedTokens> {
-    return { tokens: await this.getTokens(), version: this.tokenVersion };
+    // Tokens and version are read in the same turn, so they always belong together.
+    return {
+      tokens: this.tokenSet ? structuredClone(this.tokenSet) : undefined,
+      version: this.tokenVersion,
+    };
   }
 
   async compareAndSetTokens(
     value: OAuthTokens | undefined,
     expectedVersion: string | undefined,
   ): Promise<boolean> {
-    if (this.tokenVersion !== expectedVersion) return false;
     // The check and the write run in the same turn, so no other caller of this
     // store can interleave between them.
-    if (value === undefined) await this.clear("tokens");
-    else await this.setTokens(value);
+    if (this.tokenVersion !== expectedVersion) return false;
+    this.writeTokens(value);
     return true;
+  }
+
+  async claimTokenRefresh(claim: McpFnTokenRefreshClaim, now: number): Promise<boolean> {
+    const held = this.refreshClaim;
+    if (
+      held &&
+      held.holder !== claim.holder &&
+      held.tokenVersion === claim.tokenVersion &&
+      held.expiresAt > now
+    ) {
+      return false;
+    }
+    this.refreshClaim = { ...claim };
+    return true;
+  }
+
+  async releaseTokenRefresh(holder: string): Promise<void> {
+    if (this.refreshClaim?.holder === holder) this.refreshClaim = undefined;
   }
 
   async getCodeVerifier(): Promise<string | undefined> {
@@ -138,8 +198,12 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
   }
 
   async savePendingAuthorization(value: McpFnPendingAuthorization): Promise<void> {
+    const record = {
+      ...structuredClone(value),
+      generation: value.generation ?? String(this.pendingGeneration),
+    };
     this.pending.delete(value.state);
-    this.pending.set(value.state, structuredClone(value));
+    this.pending.set(value.state, record);
     // Abandoned authorizations would otherwise accumulate for the life of the
     // process; the oldest are dropped first.
     for (const state of this.pending.keys()) {
@@ -149,12 +213,12 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
   }
 
   async getPendingAuthorization(state: string): Promise<McpFnPendingAuthorization | undefined> {
-    const value = this.pending.get(state);
+    const value = this.currentPending(state);
     return value ? structuredClone(value) : undefined;
   }
 
   async takePendingAuthorization(state: string): Promise<McpFnPendingAuthorization | undefined> {
-    const value = this.pending.get(state);
+    const value = this.currentPending(state);
     this.pending.delete(state);
     return value;
   }
@@ -165,13 +229,24 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
 
   async clear(scope: McpFnOAuthCredentialScope): Promise<void> {
     if (scope === "all" || scope === "client") this.client = undefined;
-    if (scope === "all" || scope === "tokens") {
-      this.tokenSet = undefined;
-      this.tokenVersion = undefined;
-    }
+    if (scope === "all" || scope === "tokens") this.writeTokens(undefined);
     if (scope === "all" || scope === "verifier") this.verifier = undefined;
     if (scope === "all" || scope === "state") this.pendingState = undefined;
-    if (scope === "all") this.pending.clear();
+    if (scope === "all" || scope === "state" || scope === "verifier") {
+      this.pending.clear();
+      this.pendingGeneration += 1;
+    }
+  }
+
+  private writeTokens(value: OAuthTokens | undefined): void {
+    this.tokenSet = value === undefined ? undefined : structuredClone(value);
+    this.tokenWrites += 1;
+    this.tokenVersion = value === undefined ? undefined : String(this.tokenWrites);
+  }
+
+  private currentPending(state: string): McpFnPendingAuthorization | undefined {
+    const value = this.pending.get(state);
+    return value && value.generation === String(this.pendingGeneration) ? value : undefined;
   }
 }
 
@@ -188,15 +263,20 @@ export interface McpFnEncryptedSessionRecordPutOptions {
    * (`null`: only while no record is stored) and resolve `false` otherwise.
    */
   expectedVersion?: string | null;
-  /** Epoch milliseconds after which the record is no longer needed; stores may expire it. */
-  expiresAt?: number;
+  /**
+   * Epoch milliseconds after which the record is no longer needed; stores may
+   * delete it then. Pending authorizations are retained
+   * `MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS` past their expiry.
+   */
+  retainUntil?: number;
 }
 
 export interface McpFnEncryptedSessionRecordStore {
   /**
    * `true` when `get()` returns each record's `version` and `put()` honours
-   * `expectedVersion` atomically. Without it the encrypted session is
-   * last-writer-wins.
+   * `expectedVersion` atomically. Versions must change on every write and
+   * never repeat for a key, even after `delete()`. Without it the encrypted
+   * session is last-writer-wins.
    */
   readonly versioned?: boolean;
   get(key: string): Promise<McpFnEncryptedSessionRecord | null>;
@@ -258,6 +338,17 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     return written !== false;
   };
   const get = async <T>(part: string): Promise<T | undefined> => (await read<T>(part)).value;
+  const conditionOf = (stored: StoredPart<unknown>) => (stored.present ? stored.version! : null);
+  const currentGeneration = async () => {
+    const value = await get<{ id?: unknown }>("pending-generation");
+    return typeof value?.id === "string" ? value.id : undefined;
+  };
+  const readPending = async (state: string) => {
+    const part = pendingPart(state);
+    const [stored, generation] = await Promise.all([read(part), currentGeneration()]);
+    const value = asPendingAuthorization(stored.value, state);
+    return { part, stored, value: value && value.generation === generation ? value : undefined };
+  };
   return {
     security: "encrypted",
     consistency: versioned ? "compare-and-set" : "last-writer-wins",
@@ -282,33 +373,63 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       const current = stored.present && stored.value !== undefined ? stored.version : undefined;
       if (current !== expectedVersion) return false;
       // Removal writes a marker rather than deleting, so it is conditional too.
-      return write("tokens", value, { expectedVersion: stored.present ? stored.version! : null });
+      return write("tokens", value, { expectedVersion: conditionOf(stored) });
+    },
+    async claimTokenRefresh(claim, now) {
+      const stored = await read<McpFnTokenRefreshClaim>("refresh-claim");
+      const held = asRefreshClaim(stored.value);
+      if (
+        held &&
+        held.holder !== claim.holder &&
+        held.tokenVersion === claim.tokenVersion &&
+        held.expiresAt > now
+      ) {
+        return false;
+      }
+      return write("refresh-claim", claim, {
+        expectedVersion: versioned ? conditionOf(stored) : undefined,
+        retainUntil: claim.expiresAt,
+      });
+    },
+    async releaseTokenRefresh(holder) {
+      const stored = await read<McpFnTokenRefreshClaim>("refresh-claim");
+      if (asRefreshClaim(stored.value)?.holder !== holder) return;
+      await write("refresh-claim", undefined, {
+        expectedVersion: versioned ? conditionOf(stored) : undefined,
+      });
     },
     getCodeVerifier: () => get("verifier"),
     setCodeVerifier: async (value) => { await write("verifier", value); },
     getState: () => get("state"),
     setState: async (value) => { await write("state", value); },
     async savePendingAuthorization(value) {
-      await write(pendingPart(value.state), value, { expiresAt: value.expiresAt });
+      const generation = value.generation ?? await currentGeneration();
+      await write(pendingPart(value.state), {
+        ...value,
+        ...(generation === undefined ? {} : { generation }),
+      }, { retainUntil: value.expiresAt + MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS });
     },
     async getPendingAuthorization(state) {
-      return asPendingAuthorization((await read(pendingPart(state))).value, state);
+      return (await readPending(state)).value;
     },
     async takePendingAuthorization(state) {
-      const part = pendingPart(state);
-      const stored = await read(part);
-      const value = asPendingAuthorization(stored.value, state);
+      const { part, stored, value } = await readPending(state);
       if (!value) return undefined;
       if (versioned) {
         // Of concurrent callbacks presenting the same state, only the one whose
         // conditional write lands takes the authorization.
         const taken = await write(part, undefined, {
           expectedVersion: stored.version!,
-          expiresAt: value.expiresAt,
+          retainUntil: value.expiresAt + MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS,
         });
         if (!taken) return undefined;
       }
-      await options.store.delete(key(part));
+      try {
+        await options.store.delete(key(part));
+      } catch (error) {
+        // A versioned take already landed its removal marker; only cleanup failed.
+        if (!versioned) throw error;
+      }
       return value;
     },
     async deletePendingAuthorization(state) {
@@ -316,11 +437,39 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     },
     async clear(scope) {
       if (scope === "all" || scope === "client") await options.store.delete(key("client"));
-      if (scope === "all" || scope === "tokens") await options.store.delete(key("tokens"));
+      if (scope === "all" || scope === "tokens") {
+        // A versioned store keeps a removal marker so token versions never repeat.
+        if (versioned) await write("tokens", undefined);
+        else await options.store.delete(key("tokens"));
+      }
       if (scope === "all" || scope === "verifier") await options.store.delete(key("verifier"));
       if (scope === "all" || scope === "state") await options.store.delete(key("state"));
+      if (scope === "all" || scope === "state" || scope === "verifier") {
+        // Pending authorizations are keyed by state and cannot be listed:
+        // starting a new generation retires all of them for every worker.
+        await write("pending-generation", { id: randomGenerationId() });
+      }
     },
   };
+}
+
+function randomGenerationId(): string {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function asRefreshClaim(value: unknown): McpFnTokenRefreshClaim | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const claim = value as Partial<McpFnTokenRefreshClaim>;
+  if (
+    typeof claim.holder !== "string" ||
+    typeof claim.tokenVersion !== "string" ||
+    typeof claim.expiresAt !== "number"
+  ) {
+    return undefined;
+  }
+  return { holder: claim.holder, tokenVersion: claim.tokenVersion, expiresAt: claim.expiresAt };
 }
 
 function unwrapEnvelope<T>(parsed: unknown): T | undefined {
@@ -355,7 +504,8 @@ function asPendingAuthorization(
     record.state !== state ||
     typeof record.createdAt !== "number" ||
     typeof record.expiresAt !== "number" ||
-    (record.codeVerifier !== undefined && typeof record.codeVerifier !== "string")
+    (record.codeVerifier !== undefined && typeof record.codeVerifier !== "string") ||
+    (record.generation !== undefined && typeof record.generation !== "string")
   ) {
     return undefined;
   }
@@ -364,5 +514,6 @@ function asPendingAuthorization(
     createdAt: record.createdAt,
     expiresAt: record.expiresAt,
     ...(record.codeVerifier ? { codeVerifier: record.codeVerifier } : {}),
+    ...(record.generation === undefined ? {} : { generation: record.generation }),
   };
 }
