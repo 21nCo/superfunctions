@@ -1,12 +1,20 @@
 /**
  * DATA-54 fixture: a made-up mapping from `attachment` records to objects in
  * an external store, and a fake store whose deletes are irreversible.
+ *
+ * Object keys belong to their namespace (each tenant has its own objects),
+ * so a resolver reads only the event's namespace. Once a cleanup is
+ * authorized the key is retired: `resolveAndRetire` records it in the
+ * decision's transaction and `attachUnlessRetired`, a reference writer that
+ * holds the commit-event fence, refuses it, so no reference can reach an
+ * object between its cleanup decision and its deletion.
  */
 import { expect } from "vitest";
-import type { Adapter } from "@superfunctions/db";
+import { wrapWithRowLevelNamespace, type Adapter } from "@superfunctions/db";
 import { createDatafnServer } from "../../src/server.js";
 import {
   datafnCommitEventsPlugin,
+  takeCommitEventFence,
   type DatafnAuthorizedCommitEvent,
   type DatafnCommitEvent,
   type DatafnCommitEventDecision,
@@ -27,6 +35,8 @@ export const cleanupSchema = {
         { name: "noteId", type: "string", required: false },
       ],
     },
+    // A retired object key (the record id); never referenced again.
+    { name: "retiredObject", version: 1, fields: [{ name: "eventId", type: "string", required: false }] },
   ],
   relations: [
     { from: "attachment", to: "note", type: "many-one", relation: "note", fkField: "noteId", onDelete: { to: "cascade" } },
@@ -80,6 +90,45 @@ export async function resolveByReferences(
   return references.length > 0 ? { action: "skip" } : { action: "cleanup", payload: { objectKey } };
 }
 
+/**
+ * `resolveByReferences`, and on a cleanup decision also retires the key in the
+ * decision's transaction, so a fenced reference writer can refuse it.
+ */
+export async function resolveAndRetire(
+  event: DatafnCommitEvent,
+  ctx: { db: Adapter },
+): Promise<DatafnCommitEventDecision> {
+  const decision = await resolveByReferences(event, ctx);
+  if (decision.action === "cleanup") {
+    const objectKey = (event.payload as { objectKey: string }).objectKey;
+    await ctx.db.create({ model: "retiredObject", data: { id: objectKey, eventId: event.id }, namespace: event.namespace } as any);
+  }
+  return decision;
+}
+
+/**
+ * The application's reference writer for a client-named object key: in one
+ * transaction that holds the namespace's commit-event fence, it refuses a
+ * retired key and otherwise creates the reference.
+ */
+export async function attachUnlessRetired(db: Adapter, namespace: string, id: string, objectKey: string): Promise<void> {
+  await db.transaction(async (trx) => {
+    const tx = trx as unknown as Adapter;
+    await takeCommitEventFence(tx, namespace);
+    const retired = await tx.findOne({
+      model: "retiredObject",
+      where: [{ field: "id", operator: "eq", value: objectKey }],
+      namespace,
+    } as any);
+    if (retired) throw new Error(`object ${objectKey} is retired`);
+    await tx.create({ model: "attachment", data: { id, objectKey }, namespace } as any);
+  });
+}
+
+/** Row-level namespace isolation as the server applies it, for a drainer's adapter. */
+export const namespaced = (db: Adapter): Adapter =>
+  wrapWithRowLevelNamespace(db, { enabled: true, columnName: "__ns", mandatory: true });
+
 export function deliverTo(store: FakeObjectStore) {
   return async (event: DatafnAuthorizedCommitEvent, ctx: { idempotencyKey: string }) =>
     store.delete((event.decision as { objectKey: string }).objectKey, ctx.idempotencyKey);
@@ -88,13 +137,19 @@ export function deliverTo(store: FakeObjectStore) {
 let servers = 0;
 const RUN = `${process.pid}-${Date.now()}`;
 
-export async function serveCleanup(db: Adapter, plugins: unknown[] = [attachmentCleanupPlugin()]) {
+export async function serveCleanup(
+  db: Adapter,
+  plugins: unknown[] = [attachmentCleanupPlugin()],
+  options: { tenant?: string } = {},
+) {
+  const tenant = options.tenant;
   const server = await createDatafnServer({
     schema: cleanupSchema,
     db,
     authorize: async () => true,
     allowUnknownResources: true,
     plugins,
+    ...(tenant ? { namespaceProvider: { getNamespace: () => tenant } } : {}),
   } as any);
   // Unique per server and run, so servers sharing a database (also one kept
   // between runs) never replay each other's mutations.

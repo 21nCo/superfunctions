@@ -1192,7 +1192,13 @@ export async function executePush(
   /**
    * Record a mutation as failed in errors list and idempotency store.
    */
-  async function recordMutationFailure(mut: any, code: string, message: string, path: string) {
+  async function recordMutationFailure(
+    mut: any,
+    code: string,
+    message: string,
+    path: string,
+    options: { remember?: boolean } = {},
+  ) {
     const retryable = code === "INTERNAL" ||
       code === "MUTATION_FAILED" ||
       code === "NOT_FOUND" ||
@@ -1202,7 +1208,7 @@ export async function executePush(
       ok: false, mutationId: mut.mutationId, affectedIds: [],
       errors: [{ code, message, path, retryable }], deduped: false,
     };
-    await idempotencyStore.set(mut.clientId, mut.mutationId, failResult);
+    if (options.remember !== false) await idempotencyStore.set(mut.clientId, mut.mutationId, failResult);
     batchLocalSeen.set(`${mut.clientId}:${mut.mutationId}`, false);
   }
 
@@ -1482,8 +1488,12 @@ export async function executePush(
     } else {
       if (commitEvents && mut.operation === "delete") {
         // DATA-54: a delete's commit events must commit with it, which needs
-        // a transaction. Refuse before any statement.
-        await recordMutationFailure(mut, "DFQL_UNSUPPORTED", COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE, "operation");
+        // a transaction. Refuse before any statement. Not stored for
+        // idempotency (as on /mutation): the adapter or plugin may change
+        // before a retry, which must then apply the delete.
+        await recordMutationFailure(mut, "DFQL_UNSUPPORTED", COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE, "operation", {
+          remember: false,
+        });
         continue;
       }
       // Non-transaction path: execute operation, then record changes separately (best-effort)

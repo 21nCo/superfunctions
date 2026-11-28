@@ -11,7 +11,7 @@ Commit events let an application clean up things DataFn does not store, such as 
 
 DataFn knows nothing about files or objects. The mapping from a record to an external object, the reference check and the external call stay in your application. Recovering a failed object delete inside the storage service (FileFn) is the sink's concern.
 
-Commit events need an adapter with transactions, such as Kysely, Prisma or Drizzle on PostgreSQL or MySQL. See [Adapters without transactions](#adapters-without-transactions).
+Commit events need an adapter with transactions: Kysely or Prisma on PostgreSQL or MySQL, or Drizzle on PostgreSQL. See [Adapters without transactions](#adapters-without-transactions) and [Drizzle on MySQL](#drizzle-on-mysql).
 
 ## Enqueue events with the delete
 
@@ -49,8 +49,13 @@ Call `drainCommitEvents` from a scheduled job or a loop. Each call claims up to 
 
 ```ts
 import { drainCommitEvents } from "@datafn/server";
+import { wrapWithRowLevelNamespace } from "@superfunctions/db";
 
-const result = await drainCommitEvents(db, {
+// The same row-level namespace isolation the server applies to its adapter,
+// so `namespace` below limits the reads to the event's namespace.
+const namespacedDb = wrapWithRowLevelNamespace(db, { enabled: true, columnName: "__ns", mandatory: true });
+
+const result = await drainCommitEvents(namespacedDb, {
   // Runs in a database transaction: recheck references, then decide.
   async resolve(event, { db: tx }) {
     const { objectKey } = event.payload as { objectKey: string };
@@ -60,16 +65,20 @@ const result = await drainCommitEvents(db, {
       namespace: event.namespace,
     });
     if (references.length > 0) return { action: "skip" };
+    // Retire the key in the same transaction (see "Writes after the decision").
+    await tx.create({ model: "retiredObject", data: { id: objectKey }, namespace: event.namespace });
     return { action: "cleanup", payload: { objectKey } };
   },
   // Runs outside any transaction, possibly more than once: be idempotent.
   async deliver(event, { idempotencyKey }) {
     const { objectKey } = event.decision as { objectKey: string };
-    await storage.deleteObject(objectKey, { idempotencyKey });
+    await storage.deleteObject(`${event.namespace}/${objectKey}`, { idempotencyKey });
   },
 });
-// { claimed, delivered, skipped, deferred, retried, lost }
+// { claimed, delivered, skipped, deferred, retried, lost, stalled }
 ```
+
+In this example each namespace (tenant) has its own objects, so an attachment in another namespace with the same `objectKey` is not a reference. The adapter you pass to `drainCommitEvents` decides what `namespace` does in `resolve`: a raw adapter ignores it and reads every namespace's rows. When the server isolates rows by namespace (the default for a namespaced schema on a SQL adapter, or with a `namespaceProvider`), wrap the drainer's adapter the same way, with the server's `rowLevelNamespace` settings, as above. Otherwise filter by your own tenant column in `resolve`. If objects are shared across namespaces, read every namespace that can reference them (see [the fence's limits](#the-resolvers-concurrency-guarantee)).
 
 `resolve` returns one of:
 
@@ -79,7 +88,7 @@ const result = await drainCommitEvents(db, {
 | `{ action: "skip" }` | The event is dropped (for example, the object is referenced again). |
 | `{ action: "defer", delayMs? }` | The event is resolved again after `delayMs` (default: the retry backoff). |
 
-When `deliver` returns, the event is acknowledged and removed. Options: `namespace` (drain one namespace), `limit` (default 50), `leaseMs` (default 5 minutes), `retry: { baseMs, maxMs }` (default 1 second, doubling up to 5 minutes), `now` and `logger`.
+When `deliver` returns, the event is acknowledged and removed. The result counts the events this call `claimed`, and of those: `delivered` (and acknowledged), `skipped`, `deferred`, `retried` (a failure whose retry was recorded), `lost` (another drainer claimed the event after this one's lease expired, or the delivery succeeded but its acknowledgment failed; another drain settles it) and `stalled` (a failure whose retry could not be recorded; it is retried when the lease expires). Options: `namespace` (drain one namespace), `fenceNamespaces` (see below), `limit` (default 50), `leaseMs` (default 5 minutes), `retry: { baseMs, maxMs }` (default 1 second, doubling up to 5 minutes), `now` and `logger`.
 
 ### Retries, leases and idempotency
 
@@ -94,17 +103,28 @@ Checking references and recording the cleanup decision happen in one database tr
 
 1. DataFn first updates the event row by its claim generation, which holds it until the decision commits.
 2. It then takes the namespace's **commit-event fence**: an update of the namespace's row in `__datafn_commit_event_fences`. While the plugin is installed, every DataFn write transaction in the namespace (push, `/mutation`, `/transact`, REST) takes the same fence as its first statement.
-3. `resolve` reads through `ctx.db`, and DataFn writes the decision in the same transaction.
+3. Only then does the transaction read anything: DataFn rereads the event (keeping a decision another drainer committed), `resolve` reads through `ctx.db`, and DataFn writes the decision in the same transaction.
 
 So a write that reattached a reference and committed before the fence was taken is visible to `resolve`, which skips or defers the event. A write that has not committed yet holds the fence, and `resolve` waits for it to commit or roll back. A write that reaches the fence while `resolve` runs waits until the decision commits, so it is ordered after the decision. A cleanup decision is never based on a reference check that a concurrent DataFn write invalidated.
 
-This needs `READ COMMITTED` (the PostgreSQL default) or MySQL InnoDB's default `REPEATABLE READ`, where the resolver's first read comes after the fence. Under PostgreSQL `REPEATABLE READ` or `SERIALIZABLE`, a conflicting write makes the resolve transaction fail with a serialization error, and the event is retried.
+This holds under `READ COMMITTED` (the PostgreSQL default), where each read sees every committed write. It also holds under MySQL InnoDB's default `REPEATABLE READ`: InnoDB fixes a transaction's snapshot at its first plain (non-locking) read, and the claim update and the fence updates before it are locking statements, so the snapshot is taken after every write ordered before the decision has committed. Under PostgreSQL `REPEATABLE READ` or `SERIALIZABLE`, the snapshot starts with the first statement, and a write that committed after it makes the fence update fail with a serialization error, so the event is retried. Do not read in `resolve` through anything but `ctx.db`.
 
 What the fence does not cover:
 
-- **Writes after the decision.** Once a cleanup is authorized it is delivered. If your application can attach a new reference to an object after its cleanup was decided (for example by reusing an object key), it must refuse that, for example by checking for an `authorized` event, or by never reusing keys.
+- **Writes after the decision.** The fence orders a write before or after the decision; it cannot undo one. Once a cleanup is authorized it is delivered, even if a later write references the key. The application must make sure no write can reference an object after its cleanup was decided. Either keep an invariant that rules it out: object keys are never reused (the server mints a fresh key for each upload) and a new reference to an existing object is only created by a write that copies it from a reference that still exists, in the same transaction, so once `resolve` has seen none, no later write can reach the key. Or, if clients can name an existing key, retire the key in the decision's transaction, as the example does with a `retiredObject` row, and create references in a transaction that takes the fence first and refuses a retired key:
+
+  ```ts
+  await db.transaction(async (tx) => {
+    await takeCommitEventFence(tx, namespace);
+    const retired = await tx.findOne({ model: "retiredObject", where: [{ field: "id", operator: "eq", value: objectKey }], namespace });
+    if (retired) throw new Error("This file was deleted");
+    await tx.create({ model: "attachment", data: { id, objectKey }, namespace });
+  });
+  ```
+
+  DataFn's own writes cannot check this, so with retired keys, create references through such a function, not through client mutations.
 - **Writes outside DataFn.** If your application writes references directly to the database, call `takeCommitEventFence(tx, namespace)` as the first statement of those transactions.
-- **References in other namespaces.** The fence covers the event's namespace. Take the other namespaces' fences in `resolve` with `takeCommitEventFence(ctx.db, namespace)` if references can live there.
+- **References in other namespaces.** The fence covers the event's namespace. If references can live in other namespaces, return them from the `fenceNamespaces(event)` option: DataFn takes their fences with the event's own, in sorted order, before any read. Do not take fences inside `resolve`; under MySQL `REPEATABLE READ` that comes after the snapshot.
 
 While the plugin is installed, DataFn writes in one namespace commit one at a time, since each holds the fence until it commits.
 
@@ -112,11 +132,15 @@ While the plugin is installed, DataFn writes in one namespace commit one at a ti
 
 On an adapter that declares no transactions (Drizzle on SQLite, Cloudflare D1), a delete cannot commit with its event. While the plugin is installed, DataFn refuses every delete there, of any resource (a cascade could reach a watched one), with `DFQL_UNSUPPORTED` at `operation`, before anything is written. Other writes keep working. `drainCommitEvents` throws a `DatafnCommitEventsError` with code `DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS` before claiming anything. An adapter whose transactions reject async callbacks (better-sqlite3 through Drizzle) cannot drain either.
 
+## Drizzle on MySQL
+
+Drizzle's MySQL driver returns its `[rows, fields]` result from DataFn's internal reads, so a drainer could never claim an event. With the plugin installed, `createDatafnServer` refuses a Drizzle adapter on MySQL, and `drainCommitEvents` refuses one, with a `DatafnCommitEventsError` whose code is `DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER`. Use the Kysely or Prisma adapter on MySQL.
+
 ## Tables
 
 | Table | Purpose |
 | --- | --- |
-| `__datafn_commit_events` | One row per event until it is acknowledged or skipped: `id`, `namespace`, `type`, `resource`, `record_id`, `payload`, `state` (`queued` or `authorized`), `decision`, `generation`, `attempts`, `next_attempt_at`, `last_error`, `created_at`, `updated_at` |
+| `__datafn_commit_events` | One row per event until it is acknowledged or skipped: `id`, `namespace`, `type`, `resource`, `record_id`, `payload`, `state` (`queued` or `authorized`), `decision`, `generation`, `fence_token`, `attempts`, `next_attempt_at`, `last_error`, `created_at`, `updated_at` |
 | `__datafn_commit_event_fences` | One row per namespace (`id` is the namespace): `id`, `namespace`, `token`, `updated_at` |
 
 DataFn creates both with `CREATE TABLE IF NOT EXISTS` before the first write that needs them, and creates a namespace's fence row on its first write (inside the write if it went missing). Enabling the plugin on an existing database needs no migration, except on MySQL, which rejects DataFn's `TEXT` primary keys. To create them in a migration step instead (on PostgreSQL, SQLite and D1, use `TEXT` for `id`):
@@ -126,7 +150,7 @@ CREATE TABLE IF NOT EXISTS `__datafn_commit_events` (
   `id` VARCHAR(191) NOT NULL PRIMARY KEY,
   `namespace` TEXT, `type` TEXT, `resource` TEXT, `record_id` TEXT,
   `payload` TEXT, `state` TEXT, `decision` TEXT,
-  `generation` INTEGER, `attempts` INTEGER,
+  `generation` INTEGER, `fence_token` TEXT, `attempts` INTEGER,
   `next_attempt_at` TEXT, `last_error` TEXT, `created_at` TEXT, `updated_at` TEXT
 );
 CREATE TABLE IF NOT EXISTS `__datafn_commit_event_fences` (

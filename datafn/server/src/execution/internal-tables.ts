@@ -88,6 +88,8 @@ const COMMIT_EVENTS_COLUMNS: InternalColumnDef[] = [
   { name: "decision", type: "text" },
   // Claim fencing token, raised by every claim.
   { name: "generation", type: "integer" },
+  // Fresh on every conditional update, so changed-row counts (MySQL) see it.
+  { name: "fence_token", type: "text" },
   { name: "attempts", type: "integer" },
   // Due time, or the claim's lease expiry while claimed.
   { name: "next_attempt_at", type: "text" },

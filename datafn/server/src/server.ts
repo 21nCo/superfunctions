@@ -77,6 +77,7 @@ import {
   type DatafnPublicLinksPlugin,
 } from "./plugins/public-links.js";
 import { getDatafnMultiRegionRuntimeConfig } from "./plugins/multi-region.js";
+import { assertCommitEventsAdapter, getDatafnCommitEventsConfig } from "./execution/commit-events.js";
 import {
   DATAFN_ROUTING_ASSERTION_HEADER,
   DatafnRoutingError,
@@ -1108,6 +1109,8 @@ export async function createDatafnServer<TContext = any>(
   setSpv2MigrationRuntimeConfig(config.spv2Migration);
 
   const configuredDatabase = config.database ?? config.db;
+  // DATA-54: refuse an adapter commit events cannot work on, before any write.
+  if (getDatafnCommitEventsConfig(plugins)) assertCommitEventsAdapter(configuredDatabase);
 
   // Initialize database adapter if provided and implements Adapter interface
   if (

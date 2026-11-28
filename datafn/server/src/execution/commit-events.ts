@@ -83,7 +83,8 @@ export type DatafnCommitEventsPlugin = DatafnPlugin & {
 
 export type DatafnCommitEventsErrorCode =
   | "DATAFN_COMMIT_EVENTS_INVALID"
-  | "DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS";
+  | "DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS"
+  | "DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER";
 
 export class DatafnCommitEventsError extends Error {
   readonly code: DatafnCommitEventsErrorCode;
@@ -139,6 +140,26 @@ export function getDatafnCommitEventsConfig(
 /** Whether `db` can run the callback-style transactions commit events need. */
 export function supportsCommitEventTransactions(db: Adapter): boolean {
   return db.capabilities?.transactions?.supported !== false && typeof db.transaction === "function";
+}
+
+/** The message for an adapter whose internal rows commit events cannot read. */
+export const COMMIT_EVENTS_UNSUPPORTED_ADAPTER_MESSAGE =
+  "Commit events do not support Drizzle on MySQL: its internal reads return the driver's [rows, fields] result, " +
+  "so events could be written but never claimed. Use the Kysely or Prisma adapter on MySQL";
+
+/**
+ * Throws DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER for an adapter commit events
+ * cannot work on although it has transactions: Drizzle on MySQL (the only
+ * Drizzle dialect with transactions and without RETURNING).
+ */
+export function assertCommitEventsAdapter(db: Adapter | undefined): void {
+  if (!db) return;
+  const drizzleMysql = db.id === "drizzle" &&
+    db.capabilities?.transactions?.supported === true &&
+    db.capabilities?.operations?.returning === false;
+  if (drizzleMysql) {
+    throw new DatafnCommitEventsError("DATAFN_COMMIT_EVENTS_UNSUPPORTED_ADAPTER", COMMIT_EVENTS_UNSUPPORTED_ADAPTER_MESSAGE);
+  }
 }
 
 const OUTBOX_COLUMNS_READY = new WeakMap<object, Promise<void>>();
@@ -247,6 +268,7 @@ async function insertCommitEvent(
     state: "queued",
     decision: "",
     generation: 0,
+    fence_token: "",
     attempts: 0,
     next_attempt_at: now,
     last_error: "",
@@ -412,6 +434,13 @@ export interface DrainCommitEventsOptions {
     event: DatafnAuthorizedCommitEvent,
     ctx: { idempotencyKey: string; generation: number; attempt: number },
   ): Promise<void>;
+  /**
+   * Other namespaces whose references `resolve` reads for `event`. Their
+   * fences are taken with the event's own, before any read in the resolve
+   * transaction (all in sorted order); a fence taken inside `resolve` would
+   * come after the snapshot under MySQL REPEATABLE READ.
+   */
+  fenceNamespaces?(event: DatafnCommitEvent): readonly string[];
   /** Only events of this namespace (default: every namespace). */
   namespace?: string;
   /** Most events claimed in one call (default 50). */
@@ -434,10 +463,15 @@ export interface DrainCommitEventsResult {
   skipped: number;
   /** Resolved as "defer". */
   deferred: number;
-  /** Failed to resolve or deliver; scheduled for retry. */
+  /** Failed to resolve or deliver; the retry was scheduled. */
   retried: number;
-  /** Claim lost to another drainer (its lease expired), so not acknowledged here. */
+  /**
+   * Claim lost to another drainer (its lease expired), so not settled here,
+   * or delivered but not acknowledged; another drain settles it.
+   */
   lost: number;
+  /** Failed, and the retry could not be recorded; retried when the lease expires. */
+  stalled: number;
 }
 
 interface ClaimedEvent {
@@ -504,6 +538,7 @@ export async function drainCommitEvents(
       "Draining commit events needs database transactions, and this adapter does not support them",
     );
   }
+  assertCommitEventsAdapter(db);
   const limit = Math.floor(positive(options.limit, DEFAULT_DRAIN_LIMIT, "limit"));
   const leaseMs = positive(options.leaseMs, DEFAULT_LEASE_MS, "leaseMs");
   const baseMs = positive(options.retry?.baseMs, DEFAULT_RETRY_BASE_MS, "retry.baseMs");
@@ -511,7 +546,9 @@ export async function drainCommitEvents(
   const clock = options.now ?? Date.now;
   const at = (offsetMs = 0) => new Date(clock() + offsetMs).toISOString();
   const backoff = (attempts: number) => Math.min(baseMs * 2 ** Math.min(Math.max(attempts - 1, 0), 30), maxMs);
-  const result: DrainCommitEventsResult = { claimed: 0, delivered: 0, skipped: 0, deferred: 0, retried: 0, lost: 0 };
+  const result: DrainCommitEventsResult = {
+    claimed: 0, delivered: 0, skipped: 0, deferred: 0, retried: 0, lost: 0, stalled: 0,
+  };
 
   await ensureCommitEventTables(db);
   const due = await db.internal.findMany(
@@ -529,15 +566,20 @@ export async function drainCommitEvents(
     { field: "id", op: "eq" as const, value: id },
     { field: "generation", op: "eq" as const, value: generation },
   ];
+  // Every conditional update writes a fresh token, so drivers that count
+  // only changed rows (MySQL) report the row even under a fixed clock.
+  const touched = () => ({ fence_token: randomUUID(), updated_at: at() });
 
-  const scheduleRetry = async (claimed: ClaimedEvent, error: unknown) => {
+  const scheduleRetry = async (claimed: ClaimedEvent, error: unknown): Promise<"retried" | "lost" | "stalled"> => {
     const { event } = claimed;
     try {
-      await db.internal.update(COMMIT_EVENT_OUTBOX_TABLE, owned(event.id, event.generation), {
+      const updated = await db.internal.update(COMMIT_EVENT_OUTBOX_TABLE, owned(event.id, event.generation), {
         last_error: String(error).slice(0, MAX_ERROR_LENGTH),
         next_attempt_at: at(backoff(event.attempts)),
-        updated_at: at(),
+        ...touched(),
       });
+      // A later claim superseded this one; that drainer settles the event.
+      return updated > 0 ? "retried" : "lost";
     } catch (updateError) {
       // The lease still expires, so another drain retries the event.
       options.logger?.error("Commit event retry could not be scheduled", {
@@ -545,6 +587,7 @@ export async function drainCommitEvents(
         operation: "commit-events.drain",
         eventId: event.id,
       });
+      return "stalled";
     }
   };
 
@@ -572,8 +615,7 @@ export async function drainCommitEvents(
         eventId: claimed.event.id,
         type: claimed.event.type,
       });
-      await scheduleRetry(claimed, error);
-      result.retried += 1;
+      result[await scheduleRetry(claimed, error)] += 1;
     }
   }
   return result;
@@ -592,7 +634,7 @@ export async function drainCommitEvents(
         generation: generation + 1,
         attempts,
         next_attempt_at: at(leaseMs),
-        updated_at: at(),
+        ...touched(),
       },
     );
     if (claimedCount === 0) return null;
@@ -613,6 +655,15 @@ export async function drainCommitEvents(
     };
   }
 
+  /** The event's namespace and the extra ones, sorted so drainers lock in one order. */
+  function fencesFor(event: DatafnCommitEvent): string[] {
+    const extra = options.fenceNamespaces?.({ ...event }) ?? [];
+    for (const namespace of extra) {
+      if (typeof namespace !== "string" || namespace.length === 0) invalid("fenceNamespaces must return non-empty strings");
+    }
+    return [...new Set([event.namespace, ...extra])].sort();
+  }
+
   async function resolveClaimed(claimed: ClaimedEvent): Promise<"authorized" | "skipped" | "deferred"> {
     const { event } = claimed;
     return db.transaction(
@@ -621,9 +672,14 @@ export async function drainCommitEvents(
         const where = owned(event.id, event.generation);
         // Fences the claim first: holds the event row until the decision
         // commits, and fails if a later claim superseded this one.
-        if ((await tx.internal.update(COMMIT_EVENT_OUTBOX_TABLE, where, { updated_at: at() })) === 0) {
+        if ((await tx.internal.update(COMMIT_EVENT_OUTBOX_TABLE, where, touched())) === 0) {
           throw new LostClaimError();
         }
+        // Then the namespace fence, before any plain read: under MySQL
+        // InnoDB REPEATABLE READ the first non-locking read fixes the
+        // transaction's snapshot, so it must come after every write ordered
+        // before this decision has committed.
+        for (const namespace of fencesFor(event)) await takeCommitEventFence(tx, namespace);
         // A drainer whose lease expired while it resolved may have committed
         // a decision after this claim read the row: it is final, keep it.
         const current = await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, where);
@@ -631,7 +687,6 @@ export async function drainCommitEvents(
           claimed.decision = parseJson(current.decision);
           return "authorized";
         }
-        await takeCommitEventFence(tx, event.namespace);
         const decision = normalizeDecision(await options.resolve({ ...event }, { db: tx }));
         if (decision.action === "skip") {
           if ((await tx.internal.delete(COMMIT_EVENT_OUTBOX_TABLE, where)) === 0) throw new LostClaimError();
@@ -641,7 +696,7 @@ export async function drainCommitEvents(
           if ((await tx.internal.update(COMMIT_EVENT_OUTBOX_TABLE, where, {
             next_attempt_at: at(decision.delayMs ?? backoff(event.attempts)),
             last_error: "",
-            updated_at: at(),
+            ...touched(),
           })) === 0) throw new LostClaimError();
           return "deferred";
         }
@@ -649,7 +704,7 @@ export async function drainCommitEvents(
         if ((await tx.internal.update(COMMIT_EVENT_OUTBOX_TABLE, where, {
           state: "authorized",
           decision: JSON.stringify(claimed.decision),
-          updated_at: at(),
+          ...touched(),
         })) === 0) throw new LostClaimError();
         return "authorized";
       },
