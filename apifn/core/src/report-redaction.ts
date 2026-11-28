@@ -10,33 +10,56 @@ import {
   REDACTED,
   WITHHELD,
   contextOf,
+  danglingPrefix,
   finalUrl,
   headerValue,
   redactBodyIn,
   redactHeaderMap,
   redactTextIn,
+  readHeaderMap,
   safe,
   urlIn,
   walkJson,
   type Context,
+  type CredentialRegistry,
   type RedactionOptions,
 } from "./redact.js";
 
 // ---------------------------------------------------------------------------
 
-/** The longest prefix of text whose UTF-8 encoding fits in maxBytes, never splitting a character (a lone surrogate is 3 bytes, as Buffer.byteLength counts it). */
-export function truncateUtf8(text: string, maxBytes: number): string {
+/** The longest prefix of text whose UTF-8 encoding fits in maxBytes, and its size in bytes. */
+function utf8Prefix(text: string, maxBytes: number): { text: string; bytes: number } {
   let bytes = 0;
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
     const next = text.charCodeAt(i + 1);
     const pair = code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : pair ? 4 : 3;
-    if (bytes > maxBytes) return text.slice(0, i);
+    const size = code < 0x80 ? 1 : code < 0x800 ? 2 : pair ? 4 : 3;
+    if (bytes + size > maxBytes) return { text: text.slice(0, i), bytes };
+    bytes += size;
     if (pair) i += 1;
   }
-  return text;
+  return { text, bytes };
 }
+
+/** The longest prefix of text whose UTF-8 encoding fits in maxBytes, never splitting a character (a lone surrogate is 3 bytes, as Buffer.byteLength counts it). */
+export function truncateUtf8(text: string, maxBytes: number): string {
+  return utf8Prefix(text, maxBytes).text;
+}
+
+/**
+ * A redacted body capped at limit bytes. A body that ends within 3 bytes of the cap may have been cut through a
+ * value (in this pass or an earlier one, before the value was known), so the end that begins a known value is cut too.
+ */
+function capBody(text: string, limit: number, registry: CredentialRegistry): string {
+  if (!Number.isFinite(limit)) return text;
+  const capped = utf8Prefix(text, limit);
+  if (capped.bytes < limit - 3) return capped.text;
+  return capped.text.slice(0, capped.text.length - danglingPrefix(registry, capped.text));
+}
+
+/** Results this module produced: sanitizing one again only re-applies the registry to its bodies (never re-parses a cut body). */
+const sanitizedResults = new WeakSet<object>();
 
 export interface SanitizeOptions extends RedactionOptions {
   /** Largest response body kept, in UTF-8 bytes, after redaction (default 10 MiB). */
@@ -102,22 +125,21 @@ function prepare(result: unknown, ctx: Context): Prepared {
     if (!items) broken = true;
     return items ?? [];
   };
+  // A header map is read through the API its shape supports; any other shape leaves its credentials unknown.
   const headersOf = (value: unknown): Record<string, string> | undefined => {
-    const record = read(value);
-    if (!record) return undefined;
+    if (value === null || typeof value !== "object") return undefined;
+    const map = readHeaderMap(value);
+    if (!map.complete) broken = true;
     const out: Record<string, string> = {};
-    for (const [name, item] of Object.entries(record)) {
-      const text = safe(() => String(item), undefined);
-      if (text === undefined) broken = true;
-      else out[name] = text;
-    }
+    for (const [name, item] of map.headers) out[name] = name in out ? `${out[name]}, ${item}` : item;
     return out;
   };
   const source = read(result) ?? {};
   const request = read(source.request);
   const response = read(source.response);
   const redirects = response && list(response.redirects)?.map((record) => read(record) ?? {});
-  if (response && (!isRecord(response.headers) || (response.redirects !== undefined && !redirects))) broken = true;
+  if (response && (response.headers === null || typeof response.headers !== "object" || (response.redirects !== undefined && !redirects))) broken = true;
+  if (request && request.headers !== undefined && (request.headers === null || typeof request.headers !== "object")) broken = true;
   if (redirects?.some((hop) => typeof hop.url !== "string" || typeof hop.location !== "string")) broken = true;
   const prepared: Prepared = {
     source,
@@ -141,6 +163,8 @@ function prepare(result: unknown, ctx: Context): Prepared {
 }
 
 const STATUSES = new Set(["passed", "failed", "skipped", "error"]);
+/** Report and summary members kept as numbers. */
+const COUNT_KEYS = new Set(["total", "passed", "failed", "skipped", "errors", "duration"]);
 
 /**
  * Builds the sanitized result as plain data: known fields by their rules, every other field by walkJson. When any
@@ -162,13 +186,16 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
     return isRecord(out) ? out : {};
   };
   const record = (item: unknown, build: (entry: Loose) => Loose): unknown => (isRecord(item) ? build(item) : value(item));
-  const body = (item: unknown, headers: Record<string, string> | undefined, limit?: number): unknown => {
+  const body = (item: unknown, headers: Record<string, string> | undefined, limit = Number.POSITIVE_INFINITY): unknown => {
     if (item === undefined || broken) return item === undefined ? item : WITHHELD;
     if (typeof item !== "string") return value(item);
-    if (resanitize) return field(() => ctx.registry.scrub(item));
     const contentType = headerValue(Object.entries(headers ?? {}), "content-type");
-    return field(() => truncateUtf8(redactBodyIn(item, ctx, contentType), limit ?? Number.POSITIVE_INFINITY));
+    return field(() => capBody(resanitize ? ctx.registry.scrub(item) : redactBodyIn(item, ctx, contentType), limit, ctx.registry));
   };
+  /** Under incomplete provenance a response-derived value is withheld whatever its type (status numbers stay). */
+  const fromResponse = (item: unknown): unknown => (broken && item !== undefined ? WITHHELD : url(item));
+  const withheld = (item: Loose): Loose => (broken ? Object.fromEntries(Object.keys(item).map((key) => [key, WITHHELD])) : item);
+  const keptResponse = (item: unknown, type: string): unknown => (typeof item === type ? item : broken ? WITHHELD : value(item));
   const out: Loose = rest(source, ["name", "path", "method", "url", "status", "statusCode", "duration", "error", "warnings", "attempts", "assertions", "request", "response"]);
   for (const key of ["name", "path", "method"]) if (key in source) out[key] = value(source[key]);
   if ("url" in source) out.url = url(source.url);
@@ -211,8 +238,8 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
   } else if ("request" in source) out.request = value(source.request);
   if (response) {
     out.response = {
-      ...rest(response, ["status", "headers", "body", "size", "redirects"]),
-      ...Object.fromEntries(["status", "size"].filter((key) => key in response).map((key) => [key, kept(response[key], "number")])),
+      ...withheld(rest(response, ["status", "headers", "body", "size", "redirects"])),
+      ...Object.fromEntries(["status", "size"].filter((key) => key in response).map((key) => [key, keptResponse(response[key], "number")])),
       // Under incomplete provenance every response header value is derived from the response: only names stay.
       headers: field(() =>
         broken
@@ -223,17 +250,18 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
       ...(redirects
         ? {
             redirects: redirects.map((hop) => ({
-              ...rest(hop, ["status", "url", "location", "duration"]),
-              ...Object.fromEntries(["status", "duration"].filter((key) => key in hop).map((key) => [key, kept(hop[key], "number")])),
-              url: url(hop.url),
-              location: url(hop.location, hop.url),
+              ...withheld(rest(hop, ["status", "url", "location", "duration"])),
+              ...Object.fromEntries(["status", "duration"].filter((key) => key in hop).map((key) => [key, keptResponse(hop[key], "number")])),
+              url: fromResponse(hop.url),
+              location: broken ? WITHHELD : url(hop.location, hop.url),
             })),
           }
         : "redirects" in response
-          ? { redirects: value(response.redirects) }
+          ? { redirects: broken ? WITHHELD : value(response.redirects) }
           : {}),
     };
-  } else if ("response" in source) out.response = value(source.response);
+  } else if ("response" in source) out.response = broken ? WITHHELD : value(source.response);
+  sanitizedResults.add(out);
   return out;
 }
 
@@ -248,7 +276,7 @@ export function sanitizeRequestResult<T extends object>(result: T, options: Sani
   const ctx = contextOf(options);
   const prepared = prepare(result, ctx);
   prepared.broken ||= options.provenanceIncomplete === true;
-  return emit(prepared, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT, options.resanitize === true) as T;
+  return emit(prepared, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT, options.resanitize === true || sanitizedResults.has(result)) as T;
 }
 
 /**
@@ -260,19 +288,22 @@ export function sanitizeRunReport<T extends object>(report: T, options: Sanitize
   const ctx = contextOf(options);
   const source = (safe(() => ({ ...(report as Loose) }), undefined) ?? {}) as Loose;
   const results = safe(() => (Array.isArray(source.results) ? Array.from(source.results as unknown[]) : undefined), []);
-  const prepared = results?.map((result) => prepare(result, ctx));
-  const out: Loose = {};
-  for (const [key, entry] of Object.entries(source)) {
-    if (key === "results") continue;
-    if (key === "summary" && isRecord(entry)) {
-      out.summary = Object.fromEntries(Object.entries(entry).map(([name, count]) => [name, typeof count === "number" ? count : field(() => sanitizeValue(count, ctx))]));
-    } else if (typeof entry === "number" || typeof entry === "boolean") out[key] = entry;
-    else {
-      const sanitized = field(() => sanitizeValue(entry, ctx));
-      if (sanitized !== undefined) out[key] = sanitized;
-    }
-  }
-  if (prepared) out.results = prepared.map((item) => emit(item, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT));
+  const prepared = results?.map((result) => ({ again: isRecord(result) && sanitizedResults.has(result), item: prepare(result, ctx) }));
+  // Every member but the results is sanitized as JSON (names and values, a credential-named member by key), with the
+  // run's counts and duration kept as numbers.
+  const counts = (entry: unknown): Loose =>
+    isRecord(entry) ? Object.fromEntries(Object.entries(entry).filter(([name, count]) => COUNT_KEYS.has(name) && typeof count === "number")) : {};
+  const plain = (entry: Loose, keep: Loose): Loose => {
+    const extra = Object.fromEntries(Object.entries(entry).filter(([name]) => !(name in keep)));
+    const sanitized = field(() => walkJson(extra, ctx));
+    return { ...(isRecord(sanitized) ? sanitized : {}), ...keep };
+  };
+  const summary = source.summary;
+  const members = Object.fromEntries(Object.entries(source).filter(([key]) => key !== "results" && key !== "summary"));
+  const out: Loose = plain(members, counts(members));
+  if (isRecord(summary)) out.summary = plain(summary, counts(summary));
+  else if (summary !== undefined) out.summary = field(() => sanitizeValue(summary, ctx));
+  if (prepared) out.results = prepared.map(({ again, item }) => emit(item, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT, options.resanitize === true || again));
   return out as T;
 }
 
@@ -282,13 +313,54 @@ interface StartOptions {
   redactHeaders?: unknown;
   overrides?: unknown;
   processEnv?: unknown;
+  cookieJar?: unknown;
+}
+
+/**
+ * Registers the credentials of a collection item's request template (duck-typed OpenCollection item): its URL,
+ * query and path parameters, headers, body and auth. Used by the runner (before an item is named, skipped items
+ * included) and by createReportBoundary.
+ */
+export function collectCollectionItem(registry: CredentialRegistry, item: unknown): void {
+  const source = isRecord(item) ? item : {};
+  const http = isRecord(source.request) && isRecord(source.request.http) ? source.request.http : undefined;
+  if (!http) return;
+  const pairs = (list: unknown): Array<[string, string]> =>
+    Array.isArray(list) ? list.filter(isRecord).map((entry): [string, string] => [String(entry.name), String(entry.value)]) : [];
+  const params = isRecord(http.params) ? http.params : {};
+  const query = pairs(params.query);
+  const work = [
+    () => registry.collectRequest({ url: http.url, headers: pairs(http.headers), body: isRecord(http.body) ? http.body.data : undefined }),
+    () => query.length > 0 && registry.collectRequest({ url: `https://redaction.invalid/?${new URLSearchParams(query).toString()}` }),
+    () => registry.collectNamed(Object.fromEntries(pairs(params.path))),
+    // Auth values are credentials by role (a bearer token, a basic password, an API key), whatever they look like.
+    () => {
+      if (!isRecord(http.auth)) return;
+      for (const key of ["token", "password", "key"]) registry.add(http.auth[key]);
+      registry.collectRequest({ body: JSON.stringify(http.auth) });
+    },
+  ];
+  for (const step of work) safe(step, undefined);
+}
+
+/** Registers every cookie a cookie jar (duck-typed: toJSON() lists { name, value }) holds. */
+export function collectCookieJar(registry: CredentialRegistry, jar: unknown): void {
+  const cookies = safe(() => (jar as { toJSON?: () => unknown }).toJSON?.(), undefined);
+  if (!Array.isArray(cookies)) return;
+  for (const cookie of cookies) {
+    if (!isRecord(cookie)) continue;
+    safe(() => {
+      registry.add(cookie.value);
+      registry.collectRequest({ headers: { cookie: `${String(cookie.name)}=${String(cookie.value)}` } });
+    }, undefined);
+  }
 }
 
 /**
  * The reporting boundary of a reporter used on its own (LogFn, console): one registry per run, seeded at onStart
- * from every credential in the callback's arguments (environment and collection variables, overrides, the
- * configured redactHeaders) and from each item's request before it is named, so every callback sanitizes what it
- * receives whether or not the runner already did.
+ * from every credential in the callback's arguments (the environment, inline or named in the collection, collection
+ * variables, overrides, processEnv, the cookie jar, the configured redactHeaders) and from each item's request
+ * before it is named, so every callback sanitizes what it receives whether or not the runner already did.
  */
 export interface ReportBoundary {
   start(collection: unknown, options: unknown): { collection: string; environment: string };
@@ -315,24 +387,20 @@ export function createReportBoundary(): ReportBoundary {
       ctx = contextOf(options);
       options.registry = ctx.registry;
       const environment = start.environment;
-      seed(isRecord(environment) ? environment.variables : undefined);
+      // A named environment is the collection's: its variables are the run's as much as an inline one's.
+      const environments = isRecord(collection) && isRecord(collection.environments) ? collection.environments : {};
+      const named = typeof environment === "string" ? safe(() => environments[environment], undefined) : environment;
+      seed(isRecord(named) ? named.variables : undefined);
       seed(isRecord(collection) ? collection.variables : undefined);
       seed(start.overrides);
       seed(start.processEnv);
+      collectCookieJar(ctx.registry, start.cookieJar);
       const info = isRecord(collection) && isRecord(collection.info) ? collection.info : {};
       return { collection: text(info.name), environment: text(isRecord(environment) ? environment.name : environment) };
     },
     item(item) {
       const source = isRecord(item) ? item : {};
-      const http = isRecord(source.request) && isRecord(source.request.http) ? source.request.http : undefined;
-      if (http) {
-        safe(() => {
-          const headers = Array.isArray(http.headers)
-            ? Object.fromEntries(http.headers.filter(isRecord).map((header) => [String(header.name), String(header.value)]))
-            : undefined;
-          ctx.registry.collectRequest({ url: http.url, headers, body: isRecord(http.body) ? http.body.data : undefined });
-        }, undefined);
-      }
+      collectCollectionItem(ctx.registry, item);
       return { name: text(source.name), path: text(source.path) };
     },
     result: (result) => sanitizeRequestResult(result, options),

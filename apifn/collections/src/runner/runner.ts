@@ -1,4 +1,13 @@
-import { createCredentialRegistry, redactText, sanitizeRequestResult, WITHHELD, type CredentialRegistry } from "@apifn/core";
+import {
+  collectCollectionItem,
+  collectCookieJar,
+  createCredentialRegistry,
+  readHeaderMap,
+  redactText,
+  sanitizeRequestResult,
+  WITHHELD,
+  type CredentialRegistry,
+} from "@apifn/core";
 import type {
   Collection,
   CollectionItem,
@@ -186,15 +195,10 @@ function captureResponse(response: HttpClientResponse) {
   try {
     raw = response.headers;
     if (raw === null || typeof raw !== "object") throw new Error("not an object");
-    for (const name of Object.keys(raw)) {
-      try {
-        headers[name] = String((raw as Record<string, unknown>)[name]);
-      } catch {
-        headers[name] = WITHHELD;
-        incomplete = true;
-        warnings.push(`Response header '${name}' could not be read; ${INCOMPLETE}`);
-      }
-    }
+    // Read through the API the map's shape supports (a record, a Headers object, [name, value] pairs).
+    const map = readHeaderMap(raw);
+    for (const [name, value] of map.headers) headers[name] = name in headers ? `${headers[name]}, ${value}` : value;
+    if (!map.complete) throw new Error("unreadable");
   } catch {
     incomplete = true;
     warnings.push(`Response headers could not be read; ${INCOMPLETE}`);
@@ -310,10 +314,7 @@ async function executeRequest(
   } catch (error) {
     interpolationError = error;
   }
-  remember(() => {
-    const http = entry.request.http;
-    registry.collectRequest({ url: http.url, headers: Object.fromEntries((http.headers ?? []).map((header) => [header.name, header.value])), body: http.body?.data });
-  });
+  remember(() => collectCollectionItem(registry, entry.item));
   if (interpolated) remember(() => registry.collectRequest(interpolated!));
   options.reporter?.onRequestStart?.({ ...entry.item, name: metadata(entry.item.name), path: metadata(entry.item.path) });
   if (!interpolated) throw interpolationError;
@@ -329,9 +330,7 @@ async function executeRequest(
   const collectState = (): void => {
     remember(() => registry.collectNamed(requestContext));
     remember(() => registry.collectRequest(snapshot()));
-    remember(() => {
-      for (const cookie of options.cookieJar?.toJSON() ?? []) registry.collectRequest({ headers: { cookie: `${cookie.name}=${cookie.value}` } });
-    });
+    remember(() => collectCookieJar(registry, options.cookieJar));
   };
   // Results leave the runner (reporters, the returned report) only through this boundary.
   const finish = (result: RequestResult, incomplete = false): Finished => {
@@ -649,9 +648,7 @@ export async function runCollection(
   const registry = createCredentialRegistry(redactList);
   remember(() => registry.collectNamed(context));
   remember(() => registry.collectNamed(processEnv));
-  remember(() => {
-    for (const cookie of cookieJar.toJSON()) registry.collectRequest({ headers: { cookie: `${cookie.name}=${cookie.value}` } });
-  });
+  remember(() => collectCookieJar(registry, cookieJar));
   const metadata = (text: string): string => {
     try {
       return redactText(String(text), { redactHeaders: redactList, registry });
@@ -663,7 +660,10 @@ export async function runCollection(
     typeof options.environment === "string" ? metadata(options.environment) : { ...options.environment, name: metadata(options.environment.name) };
   reporter?.onStart?.({ ...collection, info: { ...collection.info, name: metadata(collection.info.name) } }, { ...options, environment: environmentOption });
 
+  // A skipped or bailed item is registered (template and interpolated request) before its name reaches a report.
   const skip = (entry: RequestEntry): Finished => {
+    remember(() => collectCollectionItem(registry, entry.item));
+    remember(() => registry.collectRequest(interpolateRequest(entry.request, context, processEnv)));
     return { incomplete: false, result: sanitizeResult(skippedResult(entry), redactList, registry) };
   };
   const skipAndReport = (index: number): void => {

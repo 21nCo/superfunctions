@@ -25,12 +25,16 @@ export const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
 const MIN_VALUE_LENGTH = 4;
 const SCAN_BACK_LIMIT = 16_384;
 const DUMMY_BASE = "https://redaction.invalid/";
+/** Report markers: a value inside one is never registered, so scrubbing a sanitized text again changes nothing. */
+const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
 
 import { cookiePairs, redactCookie } from "./redact-cookie.js";
+import { readHeaderMap } from "./header-map.js";
 import {
   BARE_WORDS,
   REDACTED,
   NAME_KEYS,
+  OAUTH_CALLBACK_KEYS,
   OAUTH_EXCHANGE_KEYS,
   URL_HEADERS,
   isBaseBodyKey,
@@ -39,6 +43,7 @@ import {
   decodeEscapes,
   formDecode,
   isCount,
+  isOpaqueValue,
   isParamName,
   isTextKeyword,
   isTokenShaped,
@@ -47,6 +52,7 @@ import {
 } from "./redact-keys.js";
 
 export { DEFAULT_REDACT_HEADERS, REDACTED, isSensitiveKey } from "./redact-keys.js";
+export { readHeaderMap } from "./header-map.js";
 
 export interface RedactionOptions {
   /** Extra header names whose values are credentials (the run's redactHeaders). */
@@ -91,6 +97,8 @@ interface Automaton {
   long: Int32Array;
   bounded: Int32Array;
   boundedLink: Int32Array;
+  /** Each trie node's length from the root. */
+  depth: Int32Array;
 }
 
 class Registry implements CredentialRegistry {
@@ -110,7 +118,7 @@ class Registry implements CredentialRegistry {
   add(value: unknown): void {
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") return;
     const text = String(value);
-    if (text.length < MIN_VALUE_LENGTH || text.includes(REDACTED.slice(0, 9)) || WITHHELD.includes(text) || text.length > 65_536) return;
+    if (text.length < MIN_VALUE_LENGTH || text.length > 65_536 || text.includes(REDACTED.slice(0, 9)) || MARKERS.some((marker) => marker.includes(text))) return;
     const encoded = safe(() => encodeURIComponent(text), text);
     for (const form of [text, JSON.stringify(text).slice(1, -1), encoded, encoded.replace(/%20/g, "+")]) {
       if (!this.values.has(form)) {
@@ -156,23 +164,31 @@ class Registry implements CredentialRegistry {
       const eq = param.indexOf("=");
       if (eq > 0 && isParamName(percentDecode(param.slice(0, eq)), this.names)) [param.slice(eq + 1), percentDecode(param.slice(eq + 1))].forEach((item) => this.add(item));
     }
-    this.collectParams(url.search.slice(1), true, depth);
-    this.collectParams(url.hash.slice(1), true, depth);
+    // A code is an authorization code in a callback URL that also carries state; otherwise only when opaque.
+    const oauth = [url.search, url.hash].some((part) => splitParams(part.slice(1)).some(([key]) => key !== undefined && OAUTH_CALLBACK_KEYS.has(key)));
+    this.collectParams(url.search.slice(1), oauth, depth);
+    this.collectParams(url.hash.slice(1), oauth, depth);
   }
 
   /** Collects credential values of a query, fragment or form body (decoded and as written), and of URLs and lists nested in values. */
-  private collectParams(raw: string, oauth: boolean, depth: number, body = false): void {
+  private collectParams(raw: string, oauth: boolean, depth: number): void {
     for (const [key, value, written] of splitParams(raw)) {
-      if (key !== undefined && (isParamName(key, this.names) || (body && isBaseBodyKey(key)))) {
-        if (collectable(key, value, this.names, oauth)) {
+      if (key !== undefined) this.collectPiece(key, oauth, depth);
+      if (key !== undefined && value !== "" && (isParamName(key, this.names) || isBaseBodyKey(key))) {
+        if (collectable(key, value, this.names, oauth || isOpaqueValue(value))) {
           this.add(value);
           this.add(written);
         }
-      } else if (depth < MAX_NESTING && /[=@]/.test(value)) {
-        if (isUrlLike(value)) this.collectUrl(value, DUMMY_BASE, depth + 1);
-        else this.collectParams(value, oauth, depth + 1, body);
-      }
+      } else this.collectPiece(value, oauth, depth);
     }
+  }
+
+  /** A key or value read as redactPiece reads it: a nested URL or list, or past MAX_NESTING the whole piece (it is redacted whole). */
+  private collectPiece(piece: string, oauth: boolean, depth: number): void {
+    if (!/[=@?#]/.test(piece)) return;
+    if (depth >= MAX_NESTING) this.add(piece);
+    else if (isUrlLike(piece)) this.collectUrl(piece, DUMMY_BASE, depth + 1);
+    else this.collectParams(piece, oauth, depth + 1);
   }
 
   private collectHeaders(headers: Array<[string, string]>, url: string | undefined): void {
@@ -180,12 +196,9 @@ class Registry implements CredentialRegistry {
       const lower = name.toLowerCase();
       if (lower === "cookie" || lower === "set-cookie") {
         // Every cookie value is redacted by the structured pass, so every one is registered.
-        for (const [, cookieValue] of cookiePairs(value, lower === "set-cookie")) {
-          this.add(cookieValue);
-          if (/^".*"$/.test(cookieValue)) this.add(cookieValue.slice(1, -1));
-        }
+        for (const [, cookieValue] of cookiePairs(value, lower === "set-cookie")) this.add(cookieValue);
       } else if (isParamName(name, this.names)) {
-        if (collectable(name, value, this.names, true) || /^\s*(?:Bearer|Basic|Token|Digest|DPoP)\s/i.test(value)) this.add(value);
+        if (collectable(name, value, this.names, isOpaqueValue(value)) || /^\s*(?:Bearer|Basic|Token|Digest|DPoP)\s/i.test(value)) this.add(value);
         const scheme = /^\s*(?:Bearer|Basic|Token|Digest|DPoP)\s+(\S+)\s*$/i.exec(value);
         if (scheme) {
           this.add(scheme[1]);
@@ -213,7 +226,7 @@ class Registry implements CredentialRegistry {
         if (collectable(key, scalar, this.names, oauth)) this.add(scalar);
       }
     } else if (isFormBody(body, contentType)) {
-      this.collectParams(body, request && splitParams(body).some(([key]) => key !== undefined && OAUTH_EXCHANGE_KEYS.has(key)), 0, true);
+      this.collectParams(body, request && splitParams(body).some(([key]) => key !== undefined && OAUTH_EXCHANGE_KEYS.has(key)), 0);
     }
   }
 
@@ -243,6 +256,23 @@ class Registry implements CredentialRegistry {
 
   scrub(text: string): string {
     return applySpans(text, this.spans(text));
+  }
+
+  /** The length of the longest end of text that begins a known value (what a cut through that value left behind). */
+  danglingPrefix(text: string): number {
+    if (this.values.size === 0) return 0;
+    const automaton = (this.automaton ??= buildAutomaton(this.values));
+    let state = 0;
+    for (let i = Math.max(0, text.length - 65_536); i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      let next = automaton.edges.get(state * 65_536 + code);
+      while (next === undefined && state !== 0) {
+        state = automaton.fail[state];
+        next = automaton.edges.get(state * 65_536 + code);
+      }
+      state = next ?? 0;
+    }
+    return automaton.depth[state];
   }
 
   /** The merged [start, end) ranges of known values in text. */
@@ -295,6 +325,7 @@ function buildAutomaton(values: Map<string, boolean>): Automaton {
   const edges = new Map<number, number>();
   const ownLong: number[] = [0];
   const ownBounded: number[] = [0];
+  const depth: number[] = [0];
   for (const [value, bounded] of values) {
     let node = 0;
     for (let i = 0; i < value.length; i += 1) {
@@ -304,6 +335,7 @@ function buildAutomaton(values: Map<string, boolean>): Automaton {
         next = ownLong.length;
         ownLong.push(0);
         ownBounded.push(0);
+        depth.push(i + 1);
         edges.set(key, next);
       }
       node = next;
@@ -338,11 +370,16 @@ function buildAutomaton(values: Map<string, boolean>): Automaton {
       queue.push(child);
     }
   }
-  return { edges, fail, long, bounded, boundedLink };
+  return { edges, fail, long, bounded, boundedLink, depth: Int32Array.from(depth) };
 }
 
 export function createCredentialRegistry(redactHeaders: readonly string[] = []): CredentialRegistry {
   return new Registry(redactHeaders);
+}
+
+/** @internal Shared with report-redaction.ts. How much of the end of text begins a value this module's registry knows. */
+export function danglingPrefix(registry: CredentialRegistry, text: string): number {
+  return registry instanceof Registry ? registry.danglingPrefix(text) : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -387,13 +424,13 @@ function scrubPiece(written: string, ctx: Context, decode: (text: string) => str
  * A parameter value (or a part without =): a URL or parameter list nested in it first (up to MAX_NESTING levels),
  * then known values in the result, so a known value never hides the syntax the structured pass needs.
  */
-function redactPiece(written: string, ctx: Context, depth: number, body = false): string {
+function redactPiece(written: string, ctx: Context, depth: number): string {
   if (written === "" || written === REDACTED) return written;
   const decoded = formDecode(written);
   let out = written;
   if (/[=@?#]/.test(decoded)) {
     if (depth >= MAX_NESTING) return REDACTED;
-    const nested = isUrlLike(decoded) ? redactRef(decoded, ctx, depth + 1) : redactParams(decoded, ctx, depth + 1, body);
+    const nested = isUrlLike(decoded) ? redactRef(decoded, ctx, depth + 1) : redactParams(decoded, ctx, depth + 1);
     if (nested !== decoded) out = decoded === written ? nested : encodePiece(nested);
   }
   return scrubPiece(out, ctx, formDecode);
@@ -403,18 +440,19 @@ function redactPiece(written: string, ctx: Context, depth: number, body = false)
  * Redacts parameters split on & only, keys decoded as URLSearchParams decodes them (a malformed escape stays
  * literal). A part without = and every other key's value go through redactPiece (next=/cb?code=V, a fragment URL with userinfo).
  */
-function redactParams(raw: string, ctx: Context, depth = 0, body = false): string {
+function redactParams(raw: string, ctx: Context, depth = 0): string {
   return raw
     .split("&")
     .map((part) => {
       const eq = part.indexOf("=");
-      if (eq < 0) return redactPiece(part, ctx, depth, body);
+      if (eq < 0) return redactPiece(part, ctx, depth);
       const key = part.slice(0, eq);
       const value = part.slice(eq + 1);
       // A key is a piece too: a URL with userinfo in it (a fragment URL before ?code=1) loses the userinfo whatever the value.
       const name = formDecode(key);
-      const credential = value !== "" && value !== REDACTED && (isParamName(name, ctx.names) || (body && isBaseBodyKey(name)));
-      return `${redactPiece(key, ctx, depth, body)}=${credential ? REDACTED : redactPiece(value, ctx, depth, body)}`;
+      // A key the base runner's body rule masked (passcode, totp) is masked in every position, URLs included.
+      const credential = value !== "" && value !== REDACTED && (isParamName(name, ctx.names) || isBaseBodyKey(name));
+      return `${redactPiece(key, ctx, depth)}=${credential ? REDACTED : redactPiece(value, ctx, depth)}`;
     })
     .join("&");
 }
@@ -430,12 +468,12 @@ function redactMatrix(segment: string, ctx: Context): string {
   return [head, ...redacted].join(";");
 }
 
-/** For a URL that does not parse (after the parser's whitespace stripping): its scheme and slashes, or the text before : @ ? # \. */
+/** For a URL that does not parse (after the parser's whitespace stripping): its scheme and slashes, or the text before : @ ? # \ ; =. */
 function failClosedUrl(ref: string): string {
   const trimmed = ref.replace(/[\t\n\r]/g, "").replace(/^[\u0000- ]+/, "");
   const prefix = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]*|^[\\/]{2}/.exec(trimmed);
   if (prefix) return prefix[0] + REDACTED;
-  const cut = trimmed.search(/[:@?#\\]/);
+  const cut = trimmed.search(/[:@?#\\;=]/);
   return cut < 0 ? trimmed : trimmed.slice(0, cut) + REDACTED;
 }
 
@@ -499,8 +537,7 @@ export function finalUrl(requestUrl: unknown, redirects: readonly unknown[]): st
 }
 
 function asHeaders(headers: unknown): Array<[string, string]> {
-  if (!headers || typeof headers !== "object") return [];
-  return Object.entries(headers as Record<string, unknown>).map(([name, value]) => [name, String(value)]);
+  return readHeaderMap(headers).headers;
 }
 
 /** @internal Shared with report-redaction.ts. */
@@ -603,7 +640,7 @@ function isFormBody(body: string, contentType: string | undefined): boolean {
 export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined): string {
   const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
   if (parsed) return JSON.stringify(walkJson(parsed.value, ctx), null, 2) ?? REDACTED;
-  if (isFormBody(body, contentType)) return ctx.registry.scrub(redactParams(body, ctx, 0, true));
+  if (isFormBody(body, contentType)) return ctx.registry.scrub(redactParams(body, ctx));
   return redactTextIn(body, ctx);
 }
 
@@ -625,7 +662,8 @@ export function redactText(text: string, options: RedactionOptions = {}): string
  * token takes its structured redaction: a range covering its start marks it whole, ranges inside it give way to a
  * scan of its redacted form (known values, and keyword ranges before its query or fragment, which the structured
  * pass owns, so a safe #fragment stays), and a range running past it applies only when it joins a redacted value
- * that ends the token.
+ * that ends the token. A known value running past a token's end (a value with spaces) marks the token and the value
+ * whole, and the output is scrubbed of known values once more, so every registry match survives the union.
  */
 /** @internal Shared with report-redaction.ts. */
 export function redactTextIn(text: string, ctx: Context): string {
@@ -634,14 +672,23 @@ export function redactTextIn(text: string, ctx: Context): string {
   const plain = (value: string, before = value.length, urls: UrlRange[] = []): Array<[number, number]> =>
     mergeSpans([...(own?.spans(value) ?? []), ...keywordSpans(value, ctx.names, urls).filter(([start]) => start < before)]);
   const tokens = urlTokenEdits(text, ctx);
+  const known = own?.spans(text) ?? [];
   const spans = plain(text, text.length, tokens.map(([start, end, replacement]) => [start, end, replacement.endsWith(REDACTED)]));
   const kept: Array<[number, number]> = [];
   const edits: Array<[number, number, string]> = [];
   let k = 0;
+  let r = 0;
   let absorbed = 0;
+  let covered = 0;
   for (const [start, end, replacement] of tokens) {
     if (start < absorbed) continue;
     while (k < spans.length && spans[k][1] <= start) kept.push(spans[k++]);
+    while (r < known.length && known[r][1] <= end) r += 1;
+    if (start < covered || (r < known.length && known[r][0] < end)) {
+      covered = Math.max(covered, r < known.length && known[r][0] < end ? known[r][1] : end);
+      kept.push([start, Math.max(end, covered)]);
+      continue;
+    }
     if (k >= spans.length || spans[k][0] >= end) {
       if (replacement !== text.slice(start, end)) edits.push([start, end, replacement]);
       continue;
@@ -666,7 +713,7 @@ export function redactTextIn(text: string, ctx: Context): string {
   for (; k < spans.length; k += 1) if (spans[k][0] >= absorbed) kept.push(spans[k]);
   const marked = mergeSpans(kept).map(([start, end]): [number, number, string] => [start, end, REDACTED]);
   const output = applyEdits(text, [...marked, ...edits].sort((a, b) => a[0] - b[0]));
-  return own ? output : ctx.registry.scrub(output);
+  return ctx.registry.scrub(output);
 }
 
 function mergeSpans(spans: Array<[number, number]>): Array<[number, number]> {

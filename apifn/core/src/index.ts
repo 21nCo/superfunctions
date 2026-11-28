@@ -158,7 +158,15 @@ export {
   redactJsonValue,
   redactText,
   redactUrl,
+  readHeaderMap,
 } from "./redact.js";
 export type { CredentialRegistry, RedactionOptions } from "./redact.js";
-export { createReportBoundary, sanitizeRequestResult, sanitizeRunReport, truncateUtf8 } from "./report-redaction.js";
+export {
+  collectCollectionItem,
+  collectCookieJar,
+  createReportBoundary,
+  sanitizeRequestResult,
+  sanitizeRunReport,
+  truncateUtf8,
+} from "./report-redaction.js";
 export type { ReportBoundary, SanitizeOptions } from "./report-redaction.js";

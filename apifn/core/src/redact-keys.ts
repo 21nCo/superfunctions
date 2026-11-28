@@ -33,6 +33,8 @@ const EXACT_KEYS = new Set([
 const WEAK_KEYS = new Set(["key", "auth", "sig", "state", "nonce"]);
 /** The request body parameter that makes it an OAuth token-endpoint exchange, where a code member is an authorization code. */
 export const OAUTH_EXCHANGE_KEYS = new Set(["grant_type"]);
+/** Parameters that make a URL an OAuth authorization response (a callback), where a code parameter is an authorization code. */
+export const OAUTH_CALLBACK_KEYS = new Set(["state", "session_state"]);
 const KEY_SUFFIXES = [
   "accesskey", "apikey", "assertion", "authorization", "backupcode", "codeverifier", "cookie", "credential",
   "credentials", "jwt", "passphrase", "passwd", "password", "privatekey", "recoverycode", "secret", "secretkey",
@@ -186,7 +188,7 @@ export function isTextKeyword(token: string, names: ReadonlySet<string>, equals 
 }
 
 /** A token-shaped value beyond identifier syntax: a digit, mixed case or base64 punctuation (not created_at or VALIDATION_ERROR). */
-const isOpaqueValue = (value: string): boolean =>
+export const isOpaqueValue = (value: string): boolean =>
   isTokenShaped(value) && (/[0-9+/]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)));
 
 /** A value shaped like a token: 8+ token68 characters, not a plain word. */
