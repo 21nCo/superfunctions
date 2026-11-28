@@ -59,36 +59,34 @@ function cookieFields(value: string, setCookie: boolean): CookiePart[][] {
   return fields;
 }
 
-/** A Set-Cookie field with a quote in an attribute: the cookie's value may be the quoted text, so it is redacted whole. */
-const quotedAttribute = (parts: CookiePart[], setCookie: boolean): boolean => setCookie && parts.some(({ text }, index) => index > 0 && text.includes('"'));
+/**
+ * A Set-Cookie field redacted whole after its first =: a quote in an attribute (the cookie's value may be the quoted
+ * text), or a first pair without = (RFC 6265 ignores such a field, so none of its parts is an attribute).
+ */
+const redactedWhole = (parts: CookiePart[], setCookie: boolean): boolean =>
+  setCookie && (!parts[0].text.includes("=") || parts.some(({ text }, index) => index > 0 && text.includes('"')));
 
 const unquote = (text: string): string => text.trim().replace(/^"|"$/g, "");
 
 /**
- * The name/value pairs of a Cookie or Set-Cookie value, as the redactor reads them: each pair under its cookie's
- * name (a part without = has an empty name; a Set-Cookie attribute part belongs to its field's cookie). A part the
- * redactor redacts whole after its first = (an open quote, a field with a quoted attribute, an attribute whose value
- * is not its own syntax) also gives that remainder unquoted, its quoted content and each piece of it between
- * ; , = and whitespace, so whatever a later reader takes as its value is known.
+ * Reports the values a redacted part held, under its cookie's name. A part redacted to the end of its field (an open
+ * quote, a field redacted whole) also gives its remainder unquoted, its quoted content and each piece between ; , =
+ * and whitespace, and each name=value piece under that piece's own name (theme="a; b"; sid=V gives V under sid), so
+ * whatever a later reader takes as a value is known.
  */
-export function cookiePairs(value: string, setCookie: boolean): Array<[string, string]> {
-  return cookieFields(value, setCookie).flatMap((parts): Array<[string, string]> => {
-    const whole = quotedAttribute(parts, setCookie);
-    const firstEq = parts[0].text.indexOf("=");
-    const owner = firstEq < 0 ? "" : parts[0].text.slice(0, firstEq).trim();
-    return parts.flatMap(({ text, first, open }): Array<[string, string]> => {
-      const attribute = setCookie && !first;
-      if (text.trim() === "" || (attribute && !open && !whole && isCookieAttribute(text))) return [];
-      const eq = text.indexOf("=");
-      const name = attribute ? owner : eq < 0 ? "" : text.slice(0, eq).trim();
-      const rest = text.slice(eq + 1).trim();
-      if (!open && !whole && !attribute) return [[name, rest], [name, unquote(rest)]];
-      const close = rest.indexOf('"', 1);
-      const quoted = rest.startsWith('"') ? rest.slice(1, close < 0 ? undefined : close) : rest;
-      const pieces = rest.split(/[;,=\s]+/).map(unquote);
-      return [rest, unquote(rest), quoted, ...pieces].map((item): [string, string] => [name, item]);
-    });
-  });
+function reportPart(text: string, name: string, spanning: boolean, found: (name: string, value: string) => void): void {
+  const eq = text.indexOf("=");
+  const rest = text.slice(eq + 1).trim();
+  const values = [rest, unquote(rest)];
+  if (spanning) {
+    const close = rest.indexOf('"', 1);
+    values.push(rest.startsWith('"') ? rest.slice(1, close < 0 ? undefined : close) : rest, ...rest.split(/[;,=\s]+/).map(unquote));
+    for (const piece of rest.split(/[;,\n]/)) {
+      const at = piece.indexOf("=");
+      if (at > 0) [piece.slice(at + 1), unquote(piece.slice(at + 1))].forEach((value) => found(piece.slice(0, at).trim(), value));
+    }
+  }
+  for (const value of values) found(name, value);
 }
 
 /** A cookie part redacted after its =, or whole when it has no = or its name is not a token. */
@@ -102,17 +100,34 @@ function redactedPair({ text, sep }: CookiePart): string {
 /**
  * Redacts every cookie value; well-formed Set-Cookie attributes stay, a part that does not parse (no =, a name
  * that is not a token) is redacted whole, a part with an open quote is redacted to the end of its field, and a
- * Set-Cookie field with a quote in an attribute is redacted after its first =.
+ * Set-Cookie field with a quote in an attribute or a first pair without = is redacted after its first =. found
+ * receives every value it replaced, under its cookie's name (a part without = has an empty name; a Set-Cookie
+ * attribute part belongs to its field's cookie), so what is redacted and what is registered come from one parse.
  */
-export function redactCookie(value: string, setCookie: boolean): string {
+export function redactCookie(value: string, setCookie: boolean, found?: (name: string, value: string) => void): string {
   return cookieFields(value, setCookie)
     .map((parts) => {
-      if (quotedAttribute(parts, setCookie)) return redactedPair(parts[0]);
-      return parts
-        .map((part) =>
-          !part.open && (part.text.trim() === "" || (setCookie && !part.first && isCookieAttribute(part.text))) ? part.sep + part.text : redactedPair(part),
-        )
-        .join("");
+      const whole = redactedWhole(parts, setCookie);
+      const firstEq = parts[0].text.indexOf("=");
+      const owner = firstEq < 0 ? "" : parts[0].text.slice(0, firstEq).trim();
+      const out: string[] = [];
+      for (const part of parts) {
+        const attribute = setCookie && !part.first;
+        const kept = !part.open && !whole && (part.text.trim() === "" || (attribute && isCookieAttribute(part.text)));
+        if (found && !kept && part.text.trim() !== "") {
+          const eq = part.text.indexOf("=");
+          reportPart(part.text, attribute ? owner : eq < 0 ? "" : part.text.slice(0, eq).trim(), part.open || whole || attribute, found);
+        }
+        out.push(kept ? part.sep + part.text : redactedPair(part));
+      }
+      return whole ? redactedPair(parts[0]) : out.join("");
     })
     .join("");
+}
+
+/** The name/value pairs redactCookie replaces, as it reads them. */
+export function cookiePairs(value: string, setCookie: boolean): Array<[string, string]> {
+  const pairs: Array<[string, string]> = [];
+  redactCookie(value, setCookie, (name, item) => pairs.push([name, item]));
+  return pairs;
 }

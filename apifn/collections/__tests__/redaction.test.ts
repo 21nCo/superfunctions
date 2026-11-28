@@ -220,8 +220,8 @@ describe("report redaction", () => {
     // The refresh token came in the retried 503 response; its echo in the final 400 body is scrubbed.
     expect(JSON.parse(failed!.response!.body)).toEqual({ error: "invalid_grant", detail: "rejected [REDACTED]", assertion: "[REDACTED]" });
     expect(errored?.attempts).toHaveLength(3);
-    // The keyword rule redacts from a credential key to the end of its line.
-    expect(errored?.error).toBe("connect ECONNREFUSED https://api.example.test/me?access_token=[REDACTED]");
+    // The URL owns only its own extent; the keyword rule redacts the header text after it.
+    expect(errored?.error).toBe("connect ECONNREFUSED https://api.example.test/me?access_token=[REDACTED] with Authorization: [REDACTED]");
   });
 
   it("redacts a response body before truncating it", async () => {
@@ -576,7 +576,8 @@ describe("runner capture and the run registry", () => {
   it.each([
     ["an invalid status", { status: Number.NaN, body: "x" }, "HTTP client returned an invalid status code"],
     ["a non-string body", { status: 200, body: 42 }, "HTTP client returned a response body that is not a string"],
-    ["a throwing body getter", { status: 200, get body(): string { throw new Error("stream reset"); } }, "HTTP client response body could not be read: stream reset"],
+    // What the getter threw is never reported (round 12): the provenance is incomplete and the error is withheld.
+    ["a throwing body getter", { status: 200, get body(): string { throw new Error("stream reset"); } }, "[REDACTED: withheld because it could not be sanitized]"],
   ])("records a resolved response with %s as an error, never resending it", async (_label, reply, error) => {
     let sends = 0;
     const httpClient = {
@@ -654,7 +655,8 @@ describe("structured reporting boundary", () => {
     (async (input: RequestInfo | URL, init?: RequestInit) => respond(new Request(input, init))) as typeof fetch;
 
   it("resolves each redirect Location against the hop that sent it, https to http with a scheme-relative Location", async () => {
-    const codes = { hop: fake("hop-code"), final: fake("final-code"), content: fake("content-location-token") };
+    // A code is registered only when opaque (round 12): the hop code has digits and mixed case.
+    const codes = { hop: `${fake("hop-code")}9Z`, final: fake("final-code"), content: fake("content-location-token") };
     const httpClient = createFetchHttpClient({
       fetchImpl: echoing((req) => {
         const url = new URL(req.url);
@@ -1129,8 +1131,8 @@ describe("round 9 boundary families", () => {
     }
     expect(redactText(`GET https://h.example.test/x?token=abcd1234&page=2 password=${secret}`)).toBe("GET https://h.example.test/x?token=[REDACTED]&page=2 password=[REDACTED]");
     expect(redactText(`see https://h.example.test/x?access_token=abcd1234#frag client_secret=${secret}`)).toBe("see https://h.example.test/x?access_token=[REDACTED]#frag client_secret=[REDACTED]");
-    // A value with spaces that ends the URL still runs past it.
-    expect(redactText(`https://h.example.test/x?token=${secret} more words`)).toBe("https://h.example.test/x?token=[REDACTED]");
+    // A URL token owns only its own extent (round 12): text after the whitespace that ends it is kept.
+    expect(redactText(`https://h.example.test/x?token=${secret} more words`)).toBe("https://h.example.test/x?token=[REDACTED] more words");
   });
 
   it("seeds every LogFn callback from its own arguments, before the runner names an item", async () => {
@@ -1390,8 +1392,8 @@ describe("round 10 boundary families", () => {
     for (const [name, output] of Object.entries(outputs)) expect(output, name).not.toContain(echoed);
   });
 
-  it("registers a code only from an OAuth callback or exchange, or when it is opaque, and keeps the base body keys in URLs", async () => {
-    const callback = fake("callback-code");
+  it("registers a code only from an OAuth exchange or when it is opaque, and keeps the base body keys in URLs", async () => {
+    const callback = `${fake("callback-code")}7Q`;
     const opaque = `${fake("opaque-code")}9Z`;
     const items = [
       request("1-codes", { method: "GET", url: "{{baseUrl}}/errors?code=VALIDATION_ERROR", headers: [{ name: "code", value: "VALIDATION_ERROR" }] }),
@@ -1652,5 +1654,267 @@ describe("round 11 boundary families", () => {
       expect(redactText(`note ${key}=${secret}`), key).not.toContain(secret);
     }
     expect(redactText(`see https://h.example.test/path/token=${secret}?view=full`)).toBe("see https://h.example.test/path/token=[REDACTED]?view=full");
+  });
+});
+
+describe("round 12 boundary families", () => {
+  const reply = (status: number, body: string, headers: unknown = {}): HttpClientResponse => ({ status, headers: headers as Record<string, string>, body, size: body.length, duration: 1 });
+  const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+
+  /** Every output of a run: the returned report, JSON, failed JUnit, console and LogFn. */
+  async function runAndReportAll(items: CollectionItem[], options: Parameters<typeof runCollection>[1]) {
+    const json: string[] = [];
+    const consoleText: string[] = [];
+    const logs = logCollector();
+    const jsonReporter = createJsonReporter({ write: (text) => json.push(text) });
+    const consoleReporter = createConsoleReporter({ write: (text) => consoleText.push(text), color: false });
+    const report = await runCollection(collection(items), {
+      ...options,
+      reporter: {
+        onRequestStart: (item) => consoleReporter.onRequestStart?.(item),
+        onRequestComplete: (result) => {
+          logs.reporter.onRequestComplete?.(result);
+          consoleReporter.onRequestComplete?.(result);
+        },
+        onComplete: (completed) => {
+          jsonReporter.onComplete?.(completed);
+          consoleReporter.onComplete?.(completed);
+        },
+      },
+    });
+    const outputs = { report: JSON.stringify(report), json: json.join(""), junit: reportToJUnitXml(report), console: consoleText.join(""), logfn: JSON.stringify(logs.records) };
+    return { report, outputs };
+  }
+
+  it("registers exactly what the structured passes redact, in every structured position and across every output", async () => {
+    // Strong names carry an identifier-shaped value; weak names (code) are registered only when opaque.
+    const value = fake("structured-leaf");
+    const opaque = `${fake("weak-leaf")}7Q`;
+    const withBom = `﻿${value}`;
+    const nested = (text: string) => encodeURIComponent(text);
+    const urls: Array<[string, string]> = [
+      [`https://h.example.test/verify/token=${value}`, value],
+      [`https://h.example.test/verify/token=${value}/more`, value],
+      [`https://h.example.test/a;x=1;totp=${value}/b`, value],
+      [`https://h.example.test/a;passcode=${opaque}`, opaque],
+      [`https://h.example.test/a;jsessionid=${value}`, value],
+      [`https://h.example.test/#/callback?state=ready&code=${opaque}`, opaque],
+      [`https://h.example.test/?next=${nested(`email=u@example.test&access_token=${value}`)}`, value],
+      [`https://h.example.test/?next=${nested(`email=u@example.test#&client_secret=${value}`)}`, value],
+      [`https://h.example.test/?next=${nested(`/cb?state=s&password=${value}`)}`, value],
+      [`https://h.example.test/#next=${nested(`?refresh_token=${value}`)}`, value],
+      [`https://h.example.test/x?access_token=%EF%BB%BF${value}`, withBom],
+    ];
+    for (const [url, carried] of urls) {
+      expect(redactUrl(url), url).not.toContain(carried);
+      const registry = createCredentialRegistry();
+      registry.collectRequest({ url });
+      expect(registry.scrub(`echo ${carried}`), url).toBe("echo [REDACTED]");
+      // The same query or fragment as a form body.
+      const query = new URL(url).search.slice(1) || new URL(url).hash.slice(1);
+      if (query.includes("=") && !query.startsWith("/")) {
+        expect(redactBody(query, { contentType: "application/x-www-form-urlencoded" }), query).not.toContain(carried);
+        const form = createCredentialRegistry();
+        form.collectRequest({ headers: { "content-type": "application/x-www-form-urlencoded" }, body: query });
+        expect(form.scrub(`echo ${carried}`), query).toBe("echo [REDACTED]");
+      }
+    }
+    const structured: Array<[Record<string, string>, string | undefined]> = [
+      [{ cookie: `theme="a; b"; sid=${value}` }, undefined],
+      [{ cookie: `theme="open, sid=${value}` }, undefined],
+      [{ "content-type": "application/json" }, JSON.stringify({ name: "code", header: "Authorization", value })],
+      [{ "content-type": "application/json" }, JSON.stringify({ value, header: "Authorization", name: "code" })],
+      [{ "content-type": "application/json" }, JSON.stringify([{ field: "state", key: "X-Api-Key", content: value }])],
+    ];
+    for (const [headers, body] of structured) {
+      const label = JSON.stringify([headers, body]);
+      expect(JSON.stringify(redactHeaders(headers)) + redactBody(body, { contentType: headers["content-type"] }), label).not.toContain(value);
+      const registry = createCredentialRegistry();
+      registry.collectRequest({ headers, body });
+      expect(registry.scrub(`echo ${value}`), label).toBe("echo [REDACTED]");
+    }
+    // A known value spanning path segments is matched in the decoded whole path.
+    const spanning = createCredentialRegistry();
+    spanning.add(`${fake("span")}/auth pass`);
+    expect(redactUrl(`https://h.example.test/${fake("span")}/auth%20pass`, { registry: spanning })).not.toContain("auth%20pass");
+
+    const items = urls.map(([url], index) => request(`${String(index).padStart(2, "0")}-position`, { method: "GET", url }, failing));
+    items.push(request("99-cookie", { method: "GET", url: "{{baseUrl}}/c", headers: [{ name: "Cookie", value: `theme="a; b"; sid=${value}` }] }, failing));
+    const echoed = `echo ${value} ${opaque} ${withBom}`;
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient: { send: async () => reply(400, echoed) } });
+    expect(report.results.every((result) => result.status === "failed")).toBe(true);
+    for (const [name, text] of Object.entries(outputs)) {
+      for (const carried of [value, opaque]) expect(text, `${name} ${carried}`).not.toContain(carried);
+    }
+  });
+
+  it("splits a non-rooted nested value as parameters, withholds an unparsable Set-Cookie field, and keeps header fields apart until display", async () => {
+    const value = fake("field-boundary");
+    const proofs = [fake("first-proof"), fake("second-proof")];
+    expect(redactUrl(`https://app.example.test/?next=email%3Du%40x.test%26access_token%3D${value}`)).toBe("https://app.example.test/?next=email%3Du%40x.test%26access_token%3D[REDACTED]");
+    expect(redactUrl(`https://app.example.test/?next=user%40x.test`)).toBe("https://app.example.test/?next=user%40x.test");
+    expect(redactHeaders({ "set-cookie": `invalid; Path=/${value}` })).toEqual({ "set-cookie": "[REDACTED]" });
+    // Header names are own properties: toString, constructor and __proto__ stay headers.
+    const names = [["toString", "a"], ["constructor", "b"], ["__proto__", "c"]];
+    const redacted = redactHeaders(names as never);
+    expect(Object.entries(redacted)).toEqual(names);
+    const sanitized = sanitizeRequestResult({ name: "n", response: { status: 200, headers: names, body: "{}" } });
+    expect(Object.entries(sanitized.response.headers)).toEqual(names);
+
+    const fields = [["set-cookie", `theme="open`], ["set-cookie", `sid=${value}; Path=/`], ["x-proof", proofs[0]], ["x-proof", proofs[1]]];
+    const items = [request("fields", { method: "GET", url: "{{baseUrl}}/f" }, failing)];
+    const httpClient: HttpClient = { send: async () => reply(400, `echo ${value} ${proofs.join(" ")}`, fields) };
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient, redactHeaders: ["x-proof"] });
+    expect(report.results[0]?.response?.body).toBe("echo [REDACTED] [REDACTED] [REDACTED]");
+    // Each field was collected on its own; the display map joins Set-Cookie fields by a line break.
+    expect(report.results[0]?.response?.headers).toEqual({ "set-cookie": "theme=[REDACTED]\nsid=[REDACTED]; Path=/", "x-proof": "[REDACTED]" });
+    for (const [name, text] of Object.entries(outputs)) {
+      for (const item of [value, ...proofs]) expect(text, `${name} ${item}`).not.toContain(item);
+    }
+  });
+
+  it("never fails a send or emits what a response read threw, and withholds an echo behind an unparsable hop location", async () => {
+    const value = fake("transport-read");
+    let fetches = 0;
+    const unreadableHead = {
+      status: 302,
+      headers: { get: (name: string) => (name === "location" ? "/final" : null), forEach: () => { throw new Error("enumeration failed"); } },
+      text: async () => "",
+    };
+    const fetchClient = createFetchHttpClient({
+      fetchImpl: (async (url: string) => {
+        fetches += 1;
+        return new URL(url).pathname === "/final" ? new Response(`echo ${value}`, { status: 200 }) : unreadableHead;
+      }) as unknown as typeof fetch,
+    });
+    const first = await runAndReportAll([request("redirect", { method: "GET", url: "{{baseUrl}}/start" })], { environment: "test", httpClient: fetchClient, retries: 1 });
+    expect(fetches).toBe(2);
+    expect(first.report.results[0]).toMatchObject({ status: "passed", statusCode: 200, response: { body: WITHHELD } });
+    expect(first.report.results[0]?.warnings?.join(" ")).toContain("Response headers of a redirect hop could not be read");
+
+    let sends = 0;
+    const responses: Record<string, () => HttpClientResponse> = {
+      "/getter": () => Object.defineProperty({ ...reply(200, "") }, "body", { get: () => { throw new Error(`x ${value}`); } }) as HttpClientResponse,
+      "/hop": () => ({ ...reply(400, `echo ${value}`), redirects: [{ status: 302, url: "https://api.example.test/hop", location: `https://example.test:bad/p?token=${value}`, duration: 1 }] }),
+    };
+    const httpClient: HttpClient = {
+      send: async (req) => {
+        sends += 1;
+        return responses[new URL(req.url).pathname]!();
+      },
+    };
+    const items = [request("1-getter", { method: "GET", url: "{{baseUrl}}/getter" }, failing), request("2-hop", { method: "GET", url: "{{baseUrl}}/hop" }, failing)];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient, retries: 1 });
+    expect(sends).toBe(2);
+    expect(report.results[0]).toMatchObject({ status: "error", error: WITHHELD });
+    expect(report.results[1]?.response?.body).toBe(WITHHELD);
+    for (const [name, text] of Object.entries(outputs)) expect(text, name).not.toContain(value);
+
+    // A reporter used on its own: a primitive response is unreadable, so what derives from it is withheld.
+    const direct = logCollector();
+    direct.reporter.onRequestComplete?.({
+      name: "n",
+      path: "n.yml",
+      method: "GET",
+      url: "https://api.example.test/x",
+      status: "failed",
+      duration: 1,
+      assertions: [{ name: "echo", passed: false, actual: `got ${value}` }],
+      response: `echo ${value}` as never,
+    });
+    expect(JSON.stringify(direct.records)).not.toContain(value);
+  });
+
+  it("resolves item templates with the supplied variables at a reporter's own boundary", () => {
+    const value = fake("template-id");
+    const item = request(`call ${value}`, { method: "GET", url: "https://api.example.test/x", headers: [{ name: "Authorization", value: "Bearer {{id}}" }] });
+    const named: Collection = { info: { name: `c ${value}`, type: "collection" }, rootDir: "/tmp", environments: { dev: { name: "dev", variables: { id: value } } }, items: [item] };
+    const result = {
+      name: `call ${value}`,
+      path: `call ${value}.yml`,
+      method: "GET",
+      url: "https://api.example.test/x",
+      status: "error" as const,
+      duration: 1,
+      assertions: [],
+      error: `rejected ${value}`,
+      request: { method: "GET", url: "https://api.example.test/x", headers: { "x-trace": value } },
+    };
+    for (const environment of [{ name: "inline", variables: { id: value } }, "dev"]) {
+      const logs = logCollector();
+      const consoleText: string[] = [];
+      const consoleReporter = createConsoleReporter({ write: (text) => consoleText.push(text), color: false });
+      for (const reporter of [logs.reporter, consoleReporter]) {
+        reporter.onStart?.(named, { environment } as never);
+        reporter.onRequestStart?.(item);
+        reporter.onRequestComplete?.(result);
+      }
+      const text = JSON.stringify(logs.records) + consoleText.join("");
+      expect(text).toContain("c [REDACTED]");
+      expect(text, JSON.stringify(environment)).not.toContain(value);
+    }
+  });
+
+  it("registers a weak name's value only when opaque in every position, and keeps text after a URL token", () => {
+    for (const url of ["https://h.example.test/validate?state=failed&code=VALIDATION_ERROR", "https://h.example.test/x;code=VALIDATION_ERROR", "https://h.example.test/#state=s&code=HTTP_404"]) {
+      const registry = createCredentialRegistry();
+      registry.collectRequest({ url });
+      expect(registry.scrub("expected VALIDATION_ERROR HTTP_404"), url).toBe("expected VALIDATION_ERROR HTTP_404");
+    }
+    const opaque = `${fake("callback-code")}4K`;
+    const registry = createCredentialRegistry();
+    registry.collectRequest({ url: `https://h.example.test/cb?state=s&code=${opaque}` });
+    expect(registry.scrub(`echo ${opaque}`)).toBe("echo [REDACTED]");
+    const secret = fake("url-extent");
+    expect(redactText(`see https://example.test/?token=${secret} #fragment`)).toBe("see https://example.test/?token=[REDACTED] #fragment");
+  });
+
+  it("redacts every base body key as key=V inside an opaque-path URL token in text", () => {
+    const secret = fake("opaque-path");
+    const keys = ["apiKey", "api_key", "authorization", "bearer", "code", "handoffCode", "otp", "password", "refreshToken", "sessionToken", "token"];
+    for (const key of keys) {
+      for (const token of [`mailto:${key}=${secret}?subject=safe`, `urn:example:${key}=${secret}`, `foo:${key}=${secret}&x=1#f`, `mailto:a@example.test?${key}=${secret}`]) {
+        expect(redactText(`see ${token} now`), token).not.toContain(secret);
+        expect(redactUrl(token), token).not.toContain(secret);
+      }
+    }
+    expect(redactText(`see mailto:token=${secret}?subject=safe`)).toBe("see mailto:token=[REDACTED]?subject=safe");
+  });
+
+  it("sanitizes a result whose hop host holds a known value identically on every pass, keeping port, path, query and safe references", () => {
+    const label = fake("host-known");
+    const registry = createCredentialRegistry();
+    registry.add(label);
+    const origin = `https://${label}.example.test:8443`;
+    const result = {
+      name: "n",
+      url: `${origin}/x?page=2`,
+      request: { method: "GET", url: `${origin}/x?page=2`, headers: { referer: `${origin}/from?page=1` } },
+      response: {
+        status: 200,
+        headers: { location: "https://safe.example.test/next?view=1", "content-location": "/public?view=detail", referer: `${origin}/cb?token=abc` },
+        body: "{}",
+        redirects: [
+          { status: 302, url: `${origin}/x?page=2`, location: "/public?view=detail", duration: 1 },
+          { status: 302, url: "https://safe.example.test/a", location: "/public?view=detail", duration: 1 },
+        ],
+      },
+    };
+    const once = sanitizeRequestResult(result, { registry });
+    const twice = sanitizeRequestResult(once, { registry });
+    const report = sanitizeRunReport({ results: [once] }, { registry });
+    expect(twice).toEqual(once);
+    expect(report.results[0]).toEqual(once);
+    expect(once.url).toBe("https://[REDACTED]:8443/x?page=2");
+    expect(once.response.headers).toEqual({
+      location: "https://safe.example.test/next?view=1",
+      // Resolved against the final URL (the safe hop's target): nothing to redact, so it stays as written.
+      "content-location": "/public?view=detail",
+      referer: "https://[REDACTED]:8443/cb?token=[REDACTED]",
+    });
+    expect(once.response.redirects[0]).toMatchObject({ url: "https://[REDACTED]:8443/x?page=2", location: "https://[REDACTED]:8443/public?view=detail" });
+    // A relative reference from a safe hop stays as written on every pass.
+    expect(once.response.redirects[1]).toMatchObject({ url: "https://safe.example.test/a", location: "/public?view=detail" });
+    expect(JSON.stringify(once)).not.toContain(label);
   });
 });

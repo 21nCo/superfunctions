@@ -33,8 +33,6 @@ const EXACT_KEYS = new Set([
 const WEAK_KEYS = new Set(["key", "auth", "sig", "state", "nonce"]);
 /** The request body parameter that makes it an OAuth token-endpoint exchange, where a code member is an authorization code. */
 export const OAUTH_EXCHANGE_KEYS = new Set(["grant_type"]);
-/** Parameters that make a URL an OAuth authorization response (a callback), where a code parameter is an authorization code. */
-export const OAUTH_CALLBACK_KEYS = new Set(["state", "session_state"]);
 const KEY_SUFFIXES = [
   "accesskey", "apikey", "assertion", "authorization", "backupcode", "codeverifier", "cookie", "credential",
   "credentials", "jwt", "passphrase", "passwd", "password", "privatekey", "recoverycode", "secret", "secretkey",
@@ -81,7 +79,8 @@ export function isCookieAttribute(part: string): boolean {
   return COOKIE_ATTRIBUTES.get(name)?.test(eq < 0 ? "" : part.slice(eq + 1).trim()) ?? false;
 }
 
-const utf8 = new TextDecoder();
+/** ignoreBOM: a decoded U+FEFF is kept, as URLSearchParams keeps it (a default decoder drops one at the start of each run). */
+const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
 
 /** Percent-decodes as WHATWG URL and URLSearchParams do: valid %XX runs as UTF-8 (U+FFFD for bad bytes), others kept. */
 export const percentDecode = (text: string): string =>
@@ -171,10 +170,25 @@ const lastForm = (key: string): string => {
  */
 export function collectable(key: string, value: unknown, names: ReadonlySet<string>, oauth: boolean): boolean {
   if (isCount(key, value)) return false;
-  const form = lastForm(key);
-  if (form === "code") return oauth;
-  if (names.has(key.trim().toLowerCase()) || (isCredentialName(key, names) && !WEAK_KEYS.has(form))) return true;
+  if (lastForm(key) === "code") return oauth;
+  if (isStrongName(key, names)) return true;
   return typeof value === "string" && value.length >= 8 && isOpaqueValue(value);
+}
+
+/** A name whose values are credentials whatever they look like: configured or a credential key, never a code or a weak name (key, state). */
+export function isStrongName(key: string, names: ReadonlySet<string>): boolean {
+  const form = lastForm(key);
+  return form !== "code" && (names.has(key.trim().toLowerCase()) || (isCredentialName(key, names) && !WEAK_KEYS.has(form)));
+}
+
+/**
+ * Whether the registry records a value a structured URL, form or matrix pass redacted under key: a strong name's or a
+ * base body key's (totp=V) whatever it looks like; a code's (barcode, passcode too) and a weak name's only when opaque
+ * (an identifier such as VALIDATION_ERROR never), with or without state beside it.
+ */
+export function collectableParam(key: string, value: string, names: ReadonlySet<string>): boolean {
+  if (isBaseBodyKey(key) && !/code$/i.test(normalize(key)) && !isCredentialName(key, names)) return true;
+  return collectable(key, value, names, isOpaqueValue(value));
 }
 
 /** Layer 2: a word that, followed by a separator, starts a credential value (followed by =, a base body key too). */

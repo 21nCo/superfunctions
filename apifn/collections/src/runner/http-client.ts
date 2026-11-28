@@ -17,10 +17,21 @@ const CROSS_ORIGIN_REDIRECT_SENSITIVE_HEADERS = new Set([
   "x-auth-token",
 ]);
 
-/** Reports a hop to a per-send observer; an observer that throws never affects the send. */
-function notify<T>(observer: ((hop: T) => void) | undefined, hop: T): void {
+/**
+ * Reports a hop to a per-send observer. The hop is built inside the guard: a hop that cannot be built (a header map
+ * whose enumeration throws) is reported as fallback() instead, and an observer that throws never affects the send.
+ */
+function notify<T>(observer: ((hop: T) => void) | undefined, build: () => T, fallback?: () => T): void {
+  if (!observer) return;
+  let hop: T;
   try {
-    observer?.(hop);
+    hop = build();
+  } catch {
+    if (!fallback) return;
+    hop = fallback();
+  }
+  try {
+    observer(hop);
   } catch {
     // Observers only record what was sent and received.
   }
@@ -315,7 +326,7 @@ export function createFetchHttpClient(
         headers.cookie = cookieHeader;
       }
 
-      notify(request.onSent, { method: request.method, url, headers: { ...headers } });
+      notify(request.onSent, () => ({ method: request.method, url, headers: { ...headers } }));
       const response = await fetchImpl(url, {
         method: request.method,
         headers,
@@ -325,11 +336,16 @@ export function createFetchHttpClient(
       });
 
       const setCookieHeaders = getSetCookieHeaders(response.headers);
-      notify(request.onReceived, {
-        url,
-        status: response.status,
-        headers: { ...toHeadersRecord(response.headers), ...(setCookieHeaders.length > 0 ? { "set-cookie": setCookieHeaders.join("\n") } : {}) },
-      });
+      // A head whose headers cannot be enumerated is reported as incomplete; the send goes on (the redirect is followed).
+      notify(
+        request.onReceived,
+        () => ({
+          url,
+          status: response.status,
+          headers: { ...toHeadersRecord(response.headers), ...(setCookieHeaders.length > 0 ? { "set-cookie": setCookieHeaders.join("\n") } : {}) },
+        }),
+        () => ({ url, status: response.status, headers: {}, incomplete: true }),
+      );
       if (setCookieHeaders.length > 0) {
         cookieJar.storeFromResponse(url, setCookieHeaders);
       }

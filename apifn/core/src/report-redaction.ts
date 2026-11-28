@@ -102,6 +102,9 @@ interface Prepared {
   response?: Loose;
   requestHeaders?: Record<string, string>;
   responseHeaders?: Record<string, string>;
+  /** The header fields as read, one per field: collected and redacted each on its own, joined only for display. */
+  requestFields?: Array<[string, string]>;
+  responseFields?: Array<[string, string]>;
   redirects?: Loose[];
   lists: Record<"warnings" | "attempts" | "assertions", unknown[] | undefined>;
   requestUrl?: string;
@@ -131,40 +134,55 @@ function prepare(result: unknown, ctx: Context): Prepared {
     return items ?? [];
   };
   // A header map is read through the API its shape supports; any other shape leaves its credentials unknown.
-  const headersOf = (value: unknown): Record<string, string> | undefined => {
+  const fieldsOf = (value: unknown): Array<[string, string]> | undefined => {
     if (value === null || typeof value !== "object") return undefined;
     const map = readHeaderMap(value);
     if (!map.complete) broken = true;
-    const out: Record<string, string> = {};
-    for (const [name, item] of map.headers) out[name] = name in out ? `${out[name]}, ${item}` : item;
-    return out;
+    return map.headers;
   };
   const source = read(result) ?? {};
   const request = read(source.request);
   const response = read(source.response);
+  // A response that is there but is not an object (a primitive) cannot be read: its credentials are unknown.
+  if (source.response !== undefined && (source.response === null || typeof source.response !== "object")) broken = true;
   const redirects = response && list(response.redirects)?.map((record) => read(record) ?? {});
   if (response && (response.headers === null || typeof response.headers !== "object" || (response.redirects !== undefined && !redirects))) broken = true;
   if (request && request.headers !== undefined && (request.headers === null || typeof request.headers !== "object")) broken = true;
   if (redirects?.some((hop) => typeof hop.url !== "string" || typeof hop.location !== "string")) broken = true;
+  const requestFields = request && fieldsOf(request.headers);
+  const responseFields = response && fieldsOf(response.headers);
   const prepared: Prepared = {
     source,
     request,
     response,
-    requestHeaders: request && headersOf(request.headers),
-    responseHeaders: response && headersOf(response.headers),
+    requestFields,
+    responseFields,
+    requestHeaders: requestFields && joinHeaders(requestFields),
+    responseHeaders: responseFields && joinHeaders(responseFields),
     redirects,
     lists: { warnings: list(source.warnings), attempts: list(source.attempts), assertions: list(source.assertions) },
     requestUrl: typeof request?.url === "string" ? request.url : typeof source.url === "string" ? source.url : undefined,
     broken: false,
   };
-  const { requestHeaders, responseHeaders, requestUrl } = prepared;
+  // Collected field by field (two Set-Cookie fields never merge into one value); a URL that does not parse throws here.
   const collected = [
     () => typeof source.url === "string" && ctx.registry.collectRequest({ url: source.url }),
-    () => request && ctx.registry.collectRequest({ ...request, headers: requestHeaders }),
-    () => response && ctx.registry.collectResponse({ ...response, headers: responseHeaders, redirects, url: requestUrl }),
+    () => request && ctx.registry.collectRequest({ ...request, headers: requestFields }),
+    () => response && ctx.registry.collectResponse({ ...response, headers: responseFields, redirects, url: prepared.requestUrl }),
   ].every((work) => safe(() => (work(), true), false));
   prepared.broken = broken || !collected;
   return prepared;
+}
+
+/** A display map of header fields: repeated Set-Cookie fields joined by a line break, others by a comma; names are own properties. */
+function joinHeaders(fields: Array<[string, string]>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of fields) {
+    const previous = Object.hasOwn(out, name) ? out[name] : undefined;
+    const joined = previous === undefined ? value : `${previous}${name.toLowerCase() === "set-cookie" ? "\n" : ", "}${value}`;
+    Object.defineProperty(out, name, { value: joined, enumerable: true, writable: true, configurable: true });
+  }
+  return out;
 }
 
 const STATUSES = new Set(["passed", "failed", "skipped", "error"]);
@@ -177,7 +195,7 @@ const COUNT_KEYS = new Set(["total", "passed", "failed", "skipped", "errors", "d
  * assertion names and expected/actual/error, error texts) is withheld.
  */
 function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = false, wasCut = false): Loose {
-  const { source, request, response, requestHeaders, responseHeaders, redirects, lists, requestUrl, broken } = prepared;
+  const { source, request, response, requestHeaders, responseHeaders, requestFields, responseFields, redirects, lists, requestUrl, broken } = prepared;
   const value = (item: unknown): unknown => field(() => sanitizeValue(item, ctx));
   const kept = (item: unknown, type: string): unknown => (typeof item === type ? item : value(item));
   const derived = (item: unknown): unknown => (broken && item !== undefined ? WITHHELD : value(item));
@@ -242,7 +260,7 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
       ...rest(request, ["method", "url", "headers", "body"]),
       ...("method" in request ? { method: value(request.method) } : {}),
       url: url(request.url),
-      headers: field(() => redactHeaderMap(requestHeaders ?? {}, ctx, requestUrl)),
+      headers: field(() => redactHeaderMap(requestFields ?? [], ctx, requestUrl)),
       ...(request.body === undefined ? {} : { body: body(request.body, requestHeaders) }),
     };
   } else if ("request" in source) out.request = value(source.request);
@@ -254,7 +272,7 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
       headers: field(() =>
         broken
           ? Object.fromEntries(Object.keys(responseHeaders ?? {}).map((name) => [ctx.registry.scrub(name), WITHHELD]))
-          : redactHeaderMap(responseHeaders ?? {}, ctx, finalUrl(requestUrl, redirects ?? [])),
+          : redactHeaderMap(responseFields ?? [], ctx, finalUrl(requestUrl, redirects ?? [])),
       ),
       body: body(response.body, responseHeaders, bodyLimit),
       ...(redirects
@@ -336,9 +354,12 @@ interface StartOptions {
  * query and path parameters, headers, body and auth. Used by the runner (before an item is named, skipped items
  * included) and by createReportBoundary.
  */
-export function collectCollectionItem(registry: CredentialRegistry, item: unknown): void {
+export function collectCollectionItem(registry: CredentialRegistry, item: unknown, resolve?: (text: string) => string): void {
   const source = isRecord(item) ? item : {};
-  const http = isRecord(source.request) && isRecord(source.request.http) ? source.request.http : undefined;
+  const template = isRecord(source.request) && isRecord(source.request.http) ? source.request.http : undefined;
+  if (!template) return;
+  const resolved = resolve ? safe(() => resolveStrings(template, resolve), undefined) : template;
+  const http = isRecord(resolved) ? resolved : undefined;
   if (!http) return;
   const pairs = (list: unknown): Array<[string, string]> =>
     Array.isArray(list) ? list.filter(isRecord).map((entry): [string, string] => [String(entry.name), String(entry.value)]) : [];
@@ -358,11 +379,50 @@ export function collectCollectionItem(registry: CredentialRegistry, item: unknow
   for (const step of work) safe(step, undefined);
 }
 
+/** A copy of value with every string resolved (at most 16 levels and 10k nodes; deeper parts are dropped). */
+function resolveStrings(value: unknown, resolve: (text: string) => string): unknown {
+  let budget = 10_000;
+  const copy = (node: unknown, depth: number): unknown => {
+    if (typeof node === "string") return resolve(node);
+    if (node === null || typeof node !== "object" || depth > 16 || (budget -= 1) < 0) return typeof node === "object" ? undefined : node;
+    if (Array.isArray(node)) return node.slice(0, 10_000).map((entry) => copy(entry, depth + 1));
+    return Object.fromEntries(Object.entries(node).map(([key, entry]) => [key, copy(entry, depth + 1)]));
+  };
+  return copy(value, 0);
+}
+
 /**
- * Registers the request templates of every item of a collection, through folders (children, or items) at any depth;
- * each node is visited once and the walk stops after 100k nodes, so a cyclic or huge tree stays bounded.
+ * Resolves {{name}} from variables and {{process.env.NAME}} from processEnv as the runner's interpolation does; an
+ * unresolved reference stays as written. Linear: each {{ is matched with the next }} once.
  */
-function collectCollectionItems(registry: CredentialRegistry, items: unknown): void {
+function interpolator(variables: Record<string, string>, processEnv: Loose): (text: string) => string {
+  return (template) => {
+    let out = "";
+    let cursor = 0;
+    for (;;) {
+      const start = template.indexOf("{{", cursor);
+      const end = start < 0 ? -1 : template.indexOf("}}", start + 2);
+      if (end < 0) return out + template.slice(cursor);
+      const key = template.slice(start + 2, end).trim();
+      const env = key.startsWith("process.env.") ? key.slice("process.env.".length) : undefined;
+      const value = env === undefined ? (Object.hasOwn(variables, key) ? variables[key] : undefined) : Object.hasOwn(processEnv, env) ? processEnv[env] : undefined;
+      out += template.slice(cursor, start) + (typeof value === "string" ? value : template.slice(start, end + 2));
+      cursor = end + 2;
+    }
+  };
+}
+
+/** The string members of a record (variables), or none. */
+function strings(values: unknown): Record<string, string> {
+  return isRecord(values) ? Object.fromEntries(Object.entries(values).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {};
+}
+
+/**
+ * Registers the request templates of every item of a collection, as written and resolved with the run's variables,
+ * through folders (children, or items) at any depth; each node is visited once and the walk stops after 100k nodes,
+ * so a cyclic or huge tree stays bounded.
+ */
+function collectCollectionItems(registry: CredentialRegistry, items: unknown, resolve: (text: string) => string): void {
   const pending: unknown[] = [items];
   const seen = new Set<unknown>();
   for (let budget = 100_000; pending.length > 0 && budget > 0; budget -= 1) {
@@ -374,6 +434,7 @@ function collectCollectionItems(registry: CredentialRegistry, items: unknown): v
       continue;
     }
     collectCollectionItem(registry, node);
+    collectCollectionItem(registry, node, resolve);
     safe(() => pending.push((node as Loose).children, (node as Loose).items), undefined);
   }
 }
@@ -410,6 +471,7 @@ export interface ReportBoundary {
 export function createReportBoundary(): ReportBoundary {
   let ctx = contextOf();
   let options: SanitizeOptions = { registry: ctx.registry };
+  let resolve: (text: string) => string = (text) => text;
   const text = (value: unknown): string => {
     const sanitized = field(() => sanitizeValue(typeof value === "string" ? value : value === undefined ? "" : String(value), ctx));
     return typeof sanitized === "string" ? sanitized : WITHHELD;
@@ -428,19 +490,24 @@ export function createReportBoundary(): ReportBoundary {
       // A named environment is the collection's: its variables are the run's as much as an inline one's.
       const environments = isRecord(collection) && isRecord(collection.environments) ? collection.environments : {};
       const named = typeof environment === "string" ? safe(() => environments[environment], undefined) : environment;
-      seed(isRecord(named) ? named.variables : undefined);
+      const variables = isRecord(named) ? named.variables : undefined;
+      seed(variables);
       seed(isRecord(collection) ? collection.variables : undefined);
       seed(start.overrides);
       seed(start.processEnv);
       collectCookieJar(ctx.registry, start.cookieJar);
-      // Every item's request template, before the collection is named (a name may echo an item's credential).
-      collectCollectionItems(ctx.registry, isRecord(collection) ? safe(() => collection.items, undefined) : undefined);
+      // The runner's precedence: collection variables, then the environment's, then overrides.
+      const context = safe(() => ({ ...strings(isRecord(collection) ? collection.variables : undefined), ...strings(variables), ...strings(start.overrides) }), {});
+      resolve = interpolator(context, safe(() => ({ ...(isRecord(start.processEnv) ? start.processEnv : {}) }), {}));
+      // Every item's request, as written and resolved, before the collection is named (a name may echo an item's credential).
+      collectCollectionItems(ctx.registry, isRecord(collection) ? safe(() => collection.items, undefined) : undefined, resolve);
       const info = isRecord(collection) && isRecord(collection.info) ? collection.info : {};
       return { collection: text(info.name), environment: text(isRecord(environment) ? environment.name : environment) };
     },
     item(item) {
       const source = isRecord(item) ? item : {};
       collectCollectionItem(ctx.registry, item);
+      collectCollectionItem(ctx.registry, item, resolve);
       return { name: text(source.name), path: text(source.path) };
     },
     result: (result) => sanitizeRequestResult(result, options),

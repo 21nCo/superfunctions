@@ -191,14 +191,21 @@ const INCOMPLETE = "the response body and values derived from it are withheld fr
 function captureResponse(response: HttpClientResponse) {
   const warnings: string[] = [];
   const headers: Record<string, string> = {};
+  let fields: Array<[string, string]> = [];
   let incomplete = false;
   let raw: unknown;
   try {
     raw = response.headers;
     if (raw === null || typeof raw !== "object") throw new Error("not an object");
-    // Read through the API the map's shape supports (a record, a Headers object, [name, value] pairs).
+    // Read through the API the map's shape supports (a record, a Headers object, [name, value] pairs). The fields
+    // are kept one by one for collection; the display map joins repeats (Set-Cookie by a line break) with own properties.
     const map = readHeaderMap(raw);
-    for (const [name, value] of map.headers) headers[name] = name in headers ? `${headers[name]}, ${value}` : value;
+    fields = map.headers;
+    for (const [name, value] of map.headers) {
+      const previous = Object.hasOwn(headers, name) ? headers[name] : undefined;
+      const joined = previous === undefined ? value : `${previous}${name.toLowerCase() === "set-cookie" ? "\n" : ", "}${value}`;
+      Object.defineProperty(headers, name, { value: joined, enumerable: true, writable: true, configurable: true });
+    }
     if (!map.complete) throw new Error("unreadable");
   } catch {
     incomplete = true;
@@ -222,6 +229,7 @@ function captureResponse(response: HttpClientResponse) {
   return {
     raw: raw as Record<string, string>,
     headers,
+    fields,
     redirects,
     incomplete,
     warnings,
@@ -237,8 +245,11 @@ function captureResponse(response: HttpClientResponse) {
   };
 }
 
-/** Status and body of a resolved response, read once; an unreadable or invalid one is an error result, never a resend. */
-function readResolved(response: HttpClientResponse): { statusCode?: number; body?: string; error?: string } {
+/**
+ * Status and body of a resolved response, read once; an unreadable or invalid one is an error result, never a resend.
+ * What a throwing body getter threw is never reported (it may echo the body): its provenance is incomplete instead.
+ */
+function readResolved(response: HttpClientResponse): { statusCode?: number; body?: string; error?: string; incomplete?: boolean } {
   let statusCode: unknown;
   try {
     statusCode = response.status;
@@ -252,8 +263,8 @@ function readResolved(response: HttpClientResponse): { statusCode?: number; body
     const body: unknown = response.body;
     if (typeof body !== "string") return { statusCode: statusCode as number, error: "HTTP client returned a response body that is not a string" };
     return { statusCode: statusCode as number, body };
-  } catch (error) {
-    return { statusCode: statusCode as number, error: `HTTP client response body could not be read: ${errorMessage(error)}` };
+  } catch {
+    return { statusCode: statusCode as number, error: "HTTP client response body could not be read", incomplete: true };
   }
 }
 
@@ -407,7 +418,14 @@ async function executeRequest(
             sentHeaders ??= { ...hop.headers };
             remember(() => registry.collectRequest(hop));
           },
-          onReceived: (hop) => remember(() => registry.collectResponse(hop)),
+          onReceived: (hop) => {
+            // A head the client could not read taints the item's report, as an unreadable response does.
+            if (hop?.incomplete === true) {
+              incomplete = true;
+              responseWarnings.push(`Response headers of a redirect hop could not be read; ${INCOMPLETE}`);
+            }
+            remember(() => registry.collectResponse(hop));
+          },
         }),
         options.timeout
       );
@@ -425,14 +443,15 @@ async function executeRequest(
     // The response resolved: it is never resent, whatever its fields hold.
     const resolved = readResolved(response);
     const captured = captureResponse(response);
-    incomplete ||= captured.incomplete;
+    incomplete ||= captured.incomplete || resolved.incomplete === true;
     attempts.push({
       attempt: attemptNumber,
       statusCode: resolved.statusCode,
       duration: captured.duration ?? Date.now() - startedAt,
     });
-    remember(() => registry.collectResponse({ url: sent.url, headers: captured.headers, redirects: captured.redirects, body: resolved.body }));
+    remember(() => registry.collectResponse({ url: sent.url, headers: captured.fields, redirects: captured.redirects, body: resolved.body }));
     responseWarnings.push(...captured.warnings);
+    if (resolved.incomplete) responseWarnings.push(`Response body could not be read; ${INCOMPLETE}`);
     const warnings = [...interpolated.warnings, ...responseWarnings];
     const base = {
       name: entry.request.info.name,

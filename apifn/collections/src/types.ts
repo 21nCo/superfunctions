@@ -135,6 +135,8 @@ export interface HttpReceivedHop {
   url: string;
   status: number;
   headers: Record<string, string>;
+  /** The client could not read this head's headers: the credentials it carried are unknown to the report. */
+  incomplete?: boolean;
 }
 
 export interface HttpRedirectRecord {

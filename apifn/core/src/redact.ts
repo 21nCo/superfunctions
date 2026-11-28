@@ -23,30 +23,48 @@ const MAX_JSON_NODES = 100_000;
 export const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
 /** Shortest value the registry collects; shorter ones are redacted only by key. */
 const MIN_VALUE_LENGTH = 4;
-const SCAN_BACK_LIMIT = 16_384;
 const DUMMY_BASE = "https://redaction.invalid/";
 /** Report markers: a value inside one is never registered, so scrubbing a sanitized text again changes nothing. */
 const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
 
-import { cookiePairs, redactCookie } from "./redact-cookie.js";
+import { redactCookie } from "./redact-cookie.js";
 import { buildAutomaton, isWordCode, type Automaton } from "./redact-automaton.js";
+import {
+  Budget,
+  balancedEnd,
+  closerAfter,
+  escapeLength,
+  escapedChar,
+  escapedQuoteBefore,
+  isKeyCode,
+  isLineBreak,
+  lineEndOf,
+  lineStartOf,
+  openerBefore,
+  partEnd,
+  quoteMask,
+  separatorEnd,
+  tokenEnd,
+  trimUrlToken,
+} from "./redact-scan.js";
 import { readHeaderMap } from "./header-map.js";
 import {
   BARE_WORDS,
   REDACTED,
   NAME_KEYS,
-  OAUTH_CALLBACK_KEYS,
   OAUTH_EXCHANGE_KEYS,
   URL_HEADERS,
   isBaseBodyKey,
   VALUE_KEYS,
   collectable,
+  collectableParam,
   decodeEscapes,
   formDecode,
   isCount,
   isOpaqueValue,
   isCredentialCookie,
   isParamName,
+  isStrongName,
   isTextKeyword,
   isTokenShaped,
   normalize,
@@ -63,10 +81,22 @@ export interface RedactionOptions {
   registry?: CredentialRegistry;
 }
 
+/**
+ * @internal What a structured pass replaced, reported while it redacts, so the registry records exactly what the
+ * structured passes redact (one parse for both; only the weak-name gate differs).
+ */
+export interface Capture {
+  /** Values a pass replaced under the key that named them, the decoded value first; no key: recorded whatever they are. */
+  found(key: string | undefined, values: readonly string[]): void;
+  /** A URL with credential syntax the parser could not read: the credentials it carried are unknown. */
+  unparsed(): void;
+}
+
 /** @internal */
 export interface Context {
   names: ReadonlySet<string>;
   registry: CredentialRegistry;
+  capture?: Capture;
 }
 
 /** @internal Shared with report-redaction.ts. */
@@ -130,62 +160,61 @@ class Registry implements CredentialRegistry {
     }
   }
 
+  /** Set when a URL read during the current collection did not parse; collectRequest and collectResponse then throw. */
+  private unparsedSeen = false;
+
+  /** A context whose structured passes report what they replace to this registry (an empty registry scrubs nothing). */
+  private collecting(exchange = false): Context {
+    return {
+      names: this.names,
+      registry: (EMPTY ??= new Registry()),
+      capture: {
+        found: (key, values) => {
+          const value = values[0] ?? "";
+          if (key === undefined || collectableParam(key, value, this.names) || (exchange && collectable(key, value, this.names, true))) values.forEach((item) => this.add(item));
+        },
+        unparsed: () => {
+          this.unparsedSeen = true;
+        },
+      },
+    };
+  }
+
+  /** Runs a collection; a URL in it that did not parse makes it throw after everything else was collected. */
+  private guarded(work: () => void): void {
+    this.unparsedSeen = false;
+    work();
+    if (this.unparsedSeen) {
+      this.unparsedSeen = false;
+      throw new Error("A URL could not be parsed; the credentials it carried are unknown");
+    }
+  }
+
   collectRequest(request: { url?: unknown; headers?: unknown; body?: unknown }): void {
-    const headers = asHeaders(request.headers);
-    if (typeof request.url === "string") this.collectUrl(request.url);
-    this.collectHeaders(headers, typeof request.url === "string" ? request.url : undefined);
-    if (typeof request.body === "string") this.collectBody(request.body, headerValue(headers, "content-type"), true);
+    this.guarded(() => {
+      const headers = asHeaders(request.headers);
+      if (typeof request.url === "string") this.collectUrl(request.url);
+      this.collectHeaders(headers, typeof request.url === "string" ? request.url : undefined);
+      if (typeof request.body === "string") this.collectBody(request.body, headerValue(headers, "content-type"), true);
+    });
   }
 
   collectResponse(response: { url?: unknown; headers?: unknown; body?: unknown; redirects?: unknown }): void {
-    const headers = asHeaders(response.headers);
-    const redirects = Array.isArray(response.redirects) ? (response.redirects as Array<Record<string, unknown>>) : [];
-    for (const record of redirects) {
-      if (typeof record?.url === "string") this.collectUrl(record.url);
-      if (typeof record?.location === "string") this.collectUrl(record.location, typeof record.url === "string" ? record.url : undefined);
-    }
-    this.collectHeaders(headers, finalUrl(response.url, redirects));
-    if (typeof response.body === "string") this.collectBody(response.body, headerValue(headers, "content-type"), false);
-  }
-
-  private collectUrl(ref: string, base?: string, depth = 0): void {
-    const url = safe(() => new URL(ref, base ?? DUMMY_BASE), undefined);
-    if (!url) return;
-    for (const part of [url.username, url.password]) {
-      this.add(part);
-      this.add(percentDecode(part));
-    }
-    for (const param of url.pathname.split("/").flatMap((segment) => segment.split(";").slice(1))) {
-      const eq = param.indexOf("=");
-      if (eq > 0 && isParamName(percentDecode(param.slice(0, eq)), this.names)) [param.slice(eq + 1), percentDecode(param.slice(eq + 1))].forEach((item) => this.add(item));
-    }
-    // A code is an authorization code in a callback URL that also carries state; otherwise only when opaque.
-    const oauth = [url.search, url.hash].some((part) => splitParams(part.slice(1)).some(([key]) => key !== undefined && OAUTH_CALLBACK_KEYS.has(key)));
-    this.collectParams(url.search.slice(1), oauth, depth);
-    this.collectParams(url.hash.slice(1), oauth, depth);
-  }
-
-  /** Collects credential values of a query, fragment or form body (decoded and as written), and of URLs and lists nested in values. */
-  private collectParams(raw: string, oauth: boolean, depth: number): void {
-    for (const [key, value, written] of splitParams(raw)) {
-      if (key !== undefined) this.collectPiece(key, oauth, depth);
-      if (key !== undefined && value !== "" && (isParamName(key, this.names) || isBaseBodyKey(key))) {
-        if (collectable(key, value, this.names, oauth || isOpaqueValue(value))) {
-          this.add(value);
-          this.add(written);
-        }
+    this.guarded(() => {
+      const headers = asHeaders(response.headers);
+      const redirects = Array.isArray(response.redirects) ? (response.redirects as Array<Record<string, unknown>>) : [];
+      for (const record of redirects) {
+        if (typeof record?.url === "string") this.collectUrl(record.url);
+        if (typeof record?.location === "string") this.collectUrl(record.location, typeof record.url === "string" ? record.url : undefined);
       }
-      // A URL or list nested in any value, a credential's included (access_token=/cb?client_secret=V): its own leaves are registered too.
-      this.collectPiece(value, oauth, depth);
-    }
+      this.collectHeaders(headers, finalUrl(response.url, redirects));
+      if (typeof response.body === "string") this.collectBody(response.body, headerValue(headers, "content-type"), false);
+    });
   }
 
-  /** A key or value read as redactPiece reads it: a nested URL or list, or past MAX_NESTING the whole piece (it is redacted whole). */
-  private collectPiece(piece: string, oauth: boolean, depth: number): void {
-    if (!/[=@?#]/.test(piece)) return;
-    if (depth >= MAX_NESTING) this.add(piece);
-    else if (isUrlLike(piece)) this.collectUrl(piece, DUMMY_BASE, depth + 1);
-    else this.collectParams(piece, oauth, depth + 1);
+  /** The values urlIn redacts in the URL (userinfo, keyed path segments, matrix, query, fragment and nested values). */
+  private collectUrl(ref: string, base?: string): void {
+    urlIn(ref, this.collecting(), base ?? DUMMY_BASE);
   }
 
   private collectHeaders(headers: Array<[string, string]>, url: string | undefined): void {
@@ -193,9 +222,9 @@ class Registry implements CredentialRegistry {
       const lower = name.toLowerCase();
       if (lower === "cookie" || lower === "set-cookie") {
         // Every cookie value is redacted in place; it is registered when its cookie is a credential by name or it is opaque (not theme=dark).
-        for (const [cookieName, cookieValue] of cookiePairs(value, lower === "set-cookie")) {
+        redactCookie(value, lower === "set-cookie", (cookieName, cookieValue) => {
           if (isCredentialCookie(cookieName, this.names) || isOpaqueValue(cookieValue)) this.add(cookieValue);
-        }
+        });
       } else if (isParamName(name, this.names)) {
         if (collectable(name, value, this.names, isOpaqueValue(value)) || /^\s*(?:Bearer|Basic|Token|Digest|DPoP)\s/i.test(value)) this.add(value);
         // Auth-params of any scheme (Digest response="V", AWS4 Signature=V): a credential-named, Digest or opaque one is registered.
@@ -230,7 +259,8 @@ class Registry implements CredentialRegistry {
         if (collectable(key, scalar, this.names, oauth)) this.add(scalar);
       }
     } else if (isFormBody(body, contentType)) {
-      this.collectParams(body, request && splitParams(body).some(([key]) => key !== undefined && OAUTH_EXCHANGE_KEYS.has(key)), 0);
+      // The values redactParams redacts; in a token-endpoint exchange (grant_type=...) a code is recorded whatever it looks like.
+      redactParams(body, this.collecting(request && splitParams(body).some(([key]) => key !== undefined && OAUTH_EXCHANGE_KEYS.has(key))));
     }
   }
 
@@ -322,6 +352,9 @@ function jsonScalarAt(text: string, i: number): string {
 }
 
 
+/** The empty registry the collecting passes run with, so they see every value as written. */
+let EMPTY: Registry | undefined;
+
 export function createCredentialRegistry(redactHeaders: readonly string[] = []): CredentialRegistry {
   return new Registry(redactHeaders);
 }
@@ -354,8 +387,16 @@ function splitParams(raw: string): Array<[string | undefined, string, string]> {
 }
 
 const MAX_NESTING = 3;
-/** A decoded parameter value read as a URL reference: a scheme with slashes, a leading slash, or a ? # @ in it. */
-const isUrlLike = (value: string): boolean => /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/]|[?#@]/.test(value);
+/**
+ * How a decoded parameter value is read: as a URL reference when it is rooted as one (a scheme with slashes, a
+ * leading slash, ? or #); otherwise as a parameter list when it has an = (email=u@x&access_token=V is a list,
+ * whatever @ ? # it holds); otherwise as a relative reference when it has @ ? or # (u:V@host); else not nested.
+ */
+function nestedKind(value: string): "url" | "params" | undefined {
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/?#]/.test(value)) return "url";
+  if (value.includes("=")) return "params";
+  return /[@?#]/.test(value) ? "url" : undefined;
+}
 const ENCODED_REDACTED = encodeURIComponent(REDACTED);
 const encodePiece = (text: string): string => safe(() => encodeURIComponent(text).split(ENCODED_REDACTED).join(REDACTED), REDACTED);
 
@@ -377,9 +418,13 @@ function redactPiece(written: string, ctx: Context, depth: number): string {
   if (written === "" || written === REDACTED) return written;
   const decoded = formDecode(written);
   let out = written;
-  if (/[=@?#]/.test(decoded)) {
-    if (depth >= MAX_NESTING) return REDACTED;
-    const nested = isUrlLike(decoded) ? redactRef(decoded, ctx, depth + 1) : redactParams(decoded, ctx, depth + 1);
+  const kind = nestedKind(decoded);
+  if (kind) {
+    if (depth >= MAX_NESTING) {
+      ctx.capture?.found(undefined, [decoded, written]);
+      return REDACTED;
+    }
+    const nested = kind === "url" ? redactRef(decoded, ctx, depth + 1) : redactParams(decoded, ctx, depth + 1);
     if (nested !== decoded) out = decoded === written ? nested : encodePiece(nested);
   }
   return scrubPiece(out, ctx, formDecode);
@@ -401,20 +446,44 @@ function redactParams(raw: string, ctx: Context, depth = 0): string {
       const name = formDecode(key);
       // A key the base runner's body rule masked (passcode, totp) is masked in every position, URLs included.
       const credential = value !== "" && value !== REDACTED && (isParamName(name, ctx.names) || isBaseBodyKey(name));
+      if (credential && ctx.capture) {
+        ctx.capture.found(name, [formDecode(value), value]);
+        // A URL or list nested in a credential's value (access_token=/cb?client_secret=V): its own leaves are recorded too.
+        redactPiece(value, ctx, depth);
+      }
       return `${redactPiece(key, ctx, depth)}=${credential ? REDACTED : redactPiece(value, ctx, depth)}`;
     })
     .join("&");
 }
 
-/** Path matrix parameters (/x;jsessionid=V): a credential-named one loses its value. */
+/** Path matrix parameters (/x;jsessionid=V): a credential-named or base body key (;passcode=V) loses its value. */
 function redactMatrix(segment: string, ctx: Context): string {
   if (!segment.includes(";")) return segment;
   const [head, ...params] = segment.split(";");
   const redacted = params.map((param) => {
     const eq = param.indexOf("=");
-    return eq > 0 && param.slice(eq + 1) !== REDACTED && isParamName(percentDecode(param.slice(0, eq)), ctx.names) ? `${param.slice(0, eq)}=${REDACTED}` : param;
+    const key = percentDecode(param.slice(0, Math.max(eq, 0)));
+    const value = param.slice(eq + 1);
+    if (eq <= 0 || value === REDACTED || !(isParamName(key, ctx.names) || isBaseBodyKey(key))) return param;
+    ctx.capture?.found(key, [percentDecode(value), value]);
+    return `${param.slice(0, eq)}=${REDACTED}`;
   });
   return [head, ...redacted].join(";");
+}
+
+/** The key=value parts of an opaque path (mailto:token=V&x=1): a credential or base body key loses its value; other text stays. */
+function redactOpaquePath(path: string, ctx: Context): string {
+  return path
+    .split("&")
+    .map((part) => {
+      const eq = part.indexOf("=");
+      const name = formDecode(part.slice(0, Math.max(eq, 0)));
+      const value = part.slice(eq + 1);
+      if (eq <= 0 || value === "" || value === REDACTED || !(isParamName(name, ctx.names) || isBaseBodyKey(name))) return part;
+      ctx.capture?.found(name, [formDecode(value), value]);
+      return `${part.slice(0, eq)}=${REDACTED}`;
+    })
+    .join("&");
 }
 
 /** For a URL that does not parse (after the parser's whitespace stripping): its scheme and slashes, or the text before : @ ? # \ ; =. */
@@ -428,25 +497,37 @@ function failClosedUrl(ref: string): string {
 
 /** @internal Shared with report-redaction.ts. Userinfo, credential parameters and known values (as written or decoded) in any component. */
 export function urlIn(ref: string, ctx: Context, base: string | undefined, depth = 0): string {
+  // A base an earlier pass masked (https://[REDACTED]/x) resolves nothing: an absolute reference is read on its own,
+  // and a relative one was sanitized against the raw base in that pass, so it is read as a relative reference.
+  if (base !== undefined && !safe(() => new URL(base), undefined)) {
+    return safe(() => new URL(ref), undefined) ? urlIn(ref, ctx, undefined, depth) : redactRef(ref, ctx, depth);
+  }
   const url = safe(() => (base === undefined ? new URL(ref) : new URL(ref, base)), undefined);
   if (!url) {
-    // A host this function already replaced (https://[REDACTED]/x): the rest of the URL is read with a placeholder host.
-    const marked = /^([A-Za-z][A-Za-z0-9+.-]*:)\/\/\[REDACTED\](?=[/?#]|$)/.exec(ref);
+    // A host this function already replaced (https://[REDACTED]:8443/x): the rest of the URL is read with a placeholder host.
+    const marked = /^([A-Za-z][A-Za-z0-9+.-]*:)\/\/\[REDACTED\](?=[:/?#]|$)/.exec(ref);
     if (marked) {
       const placeholder = `${marked[1].toLowerCase()}//redaction.invalid`;
       const inner = urlIn(placeholder + ref.slice(marked[0].length), ctx, undefined, depth);
       if (inner.startsWith(placeholder)) return `${marked[1].toLowerCase()}//${REDACTED}${inner.slice(placeholder.length)}`;
     }
-    return ctx.registry.scrub(failClosedUrl(ref));
+    const closed = failClosedUrl(ref);
+    if (closed !== ref) ctx.capture?.unparsed();
+    return ctx.registry.scrub(closed);
   }
   let changed = false;
   if (url.username || url.password) {
+    ctx.capture?.found(undefined, [percentDecode(url.password), url.password, percentDecode(url.username), url.username]);
     url.username = "";
     url.password = "";
     changed = true;
   }
+  let opaque: string | undefined;
   if (!url.pathname.startsWith("/")) {
-    if (scrubPiece(url.pathname, ctx, percentDecode) !== url.pathname) return url.protocol + REDACTED;
+    // An opaque path (mailto:token=V?subject=x, urn:x:token=V): its key=value pairs are read as parameters.
+    const path = redactOpaquePath(url.pathname, ctx);
+    if (scrubPiece(path, ctx, percentDecode) !== path) return url.protocol + REDACTED;
+    if (path !== url.pathname) [opaque, changed] = [path, true];
   } else {
     const segments = url.pathname.split("/");
     // A path segment key=V under a credential or base body key (/x/token=V, as the base's token= rule withheld it):
@@ -457,10 +538,17 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
       return key !== "" && segment.slice(eq + 1) !== REDACTED && (isBaseBodyKey(key) || isParamName(key, ctx.names));
     });
     if (keyed >= 0) {
-      segments[keyed] = `${segments[keyed].slice(0, segments[keyed].indexOf("=") + 1)}${REDACTED}`;
+      const eq = segments[keyed].indexOf("=");
+      const rest = [segments[keyed].slice(eq + 1), ...segments.slice(keyed + 1)];
+      ctx.capture?.found(percentDecode(segments[keyed].slice(0, eq)), [percentDecode(rest[0]), rest[0], percentDecode(rest.join("/")), rest.join("/")]);
+      segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${REDACTED}`;
       segments.length = keyed + 1;
     }
-    const path = segments.map((segment) => scrubPiece(redactMatrix(segment, ctx), ctx, percentDecode)).join("/");
+    let path = segments.map((segment) => scrubPiece(redactMatrix(segment, ctx), ctx, percentDecode)).join("/");
+    // A known value spanning segments (test/auth pass in /test/auth%20pass) is matched in the decoded whole path.
+    const decoded = percentDecode(path);
+    const scrubbed = ctx.registry.scrub(decoded);
+    if (scrubbed !== decoded) path = scrubbed.split("/").map(encodePiece).join("/");
     if (path !== url.pathname) {
       url.pathname = path;
       changed = true;
@@ -474,12 +562,13 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
       changed = true;
     }
   }
+  const href = opaque === undefined ? url.href : `${url.protocol}${opaque}${url.search}${url.hash}`;
   // The host as the parser decodes it (https://%74oken.example.test is token.example.test): a known value in it
   // replaces the whole host, which has no syntax for a marker.
   if (url.hostname.length >= MIN_VALUE_LENGTH && [url.hostname, percentDecode(url.hostname)].some((host) => ctx.registry.scrub(host) !== host)) {
     return ctx.registry.scrub(`${url.protocol}//${REDACTED}${url.port ? `:${url.port}` : ""}${url.pathname}${url.search}${url.hash}`);
   }
-  return ctx.registry.scrub(changed ? url.href : ref);
+  return ctx.registry.scrub(changed ? href : ref);
 }
 
 /** A nested reference keeps its relative form when it has nothing to redact or was relative. */
@@ -521,16 +610,24 @@ export function headerValue(headers: Array<[string, string]>, name: string): str
 }
 
 /** @internal Shared with report-redaction.ts. */
+/**
+ * Redacts each header field on its own; repeated fields (a pair list, Set-Cookie) are joined only for display, after
+ * redaction (Set-Cookie with a line break, as the fetch client joins it, others with a comma). Names are own data
+ * properties, so __proto__ or toString stays a header.
+ */
 export function redactHeaderMap(headers: unknown, ctx: Context, base: string | undefined): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [name, value] of asHeaders(headers)) {
     const lower = name.toLowerCase();
-    result[ctx.registry.scrub(name)] = safe(() => {
+    const redacted = safe(() => {
       if (lower === "cookie" || lower === "set-cookie") return ctx.registry.scrub(redactCookie(value, lower === "set-cookie"));
       if (isParamName(name, ctx.names)) return REDACTED;
       if (URL_HEADERS.has(lower)) return urlIn(value, ctx, base);
       return redactTextIn(value, ctx);
     }, WITHHELD);
+    const key = ctx.registry.scrub(name);
+    const previous = Object.hasOwn(result, key) ? result[key] : undefined;
+    setMember(result, key, previous === undefined ? redacted : `${previous}${lower === "set-cookie" ? "\n" : ", "}${redacted}`);
   }
   return result;
 }
@@ -541,10 +638,14 @@ export function redactHeaders(headers: Record<string, string>, options: Redactio
 
 /** The credential name of a name/value object ({"name": "X-Api-Key", "value": ...} in any member order), if any. */
 function credentialNameOf(record: Record<string, unknown>, names: ReadonlySet<string>): string | undefined {
+  // The strongest alias wins whatever the member order ({name: "code", header: "Authorization"} is an Authorization value).
+  let weak: string | undefined;
   for (const [key, value] of Object.entries(record)) {
-    if (NAME_KEYS.has(key.toLowerCase()) && typeof value === "string" && isParamName(value, names)) return value;
+    if (!NAME_KEYS.has(key.toLowerCase()) || typeof value !== "string" || !isParamName(value, names)) continue;
+    if (isStrongName(value, names)) return value;
+    weak ??= value;
   }
-  return undefined;
+  return weak;
 }
 
 /** A [name, value] pair (header lists, form tuples) whose name is a credential name. */
@@ -634,11 +735,12 @@ export function redactText(text: string, options: RedactionOptions = {}): string
 /**
  * Each pass computes its ranges on the original text, so none hides syntax another needs (a known value equal to
  * a key word); a registry that is not this module's own is applied to the result, after the other passes. A URL
- * token takes its structured redaction: a range covering its start marks it whole, ranges inside it give way to a
- * scan of its redacted form (known values, and keyword ranges before its query or fragment, which the structured
- * pass owns, so a safe #fragment stays), and a range running past it applies only when it joins a redacted value
- * that ends the token. A known value running past a token's end (a value with spaces) marks the token and the value
- * whole, and the output is scrubbed of known values once more, so every registry match survives the union.
+ * token takes its structured redaction and owns only its own extent: a range covering its start marks it whole,
+ * ranges inside it give way to a scan of its redacted form (known values, and keyword ranges before its query or
+ * fragment, which the structured pass owns, so a safe #fragment stays), and the part of a range past its end is
+ * dropped (text after the whitespace that ends a URL is never absorbed by it). A known value running past a token's
+ * end (a value with spaces) marks the token and the value whole, and the output is scrubbed of known values once
+ * more, so every registry match survives the union.
  */
 /** @internal Shared with report-redaction.ts. */
 export function redactTextIn(text: string, ctx: Context): string {
@@ -648,15 +750,13 @@ export function redactTextIn(text: string, ctx: Context): string {
     mergeSpans([...(own?.spans(value) ?? []), ...keywordSpans(value, ctx.names, urls).filter(([start]) => start < before)]);
   const tokens = urlTokenEdits(text, ctx);
   const known = own?.spans(text) ?? [];
-  const spans = plain(text, text.length, tokens.map(([start, end, replacement]) => [start, end, replacement.endsWith(REDACTED)]));
+  const spans = plain(text, text.length, tokens.map(([start, end]) => [start, end]));
   const kept: Array<[number, number]> = [];
   const edits: Array<[number, number, string]> = [];
   let k = 0;
   let r = 0;
-  let absorbed = 0;
   let covered = 0;
   for (const [start, end, replacement] of tokens) {
-    if (start < absorbed) continue;
     while (k < spans.length && spans[k][1] <= start) kept.push(spans[k++]);
     while (r < known.length && known[r][1] <= end) r += 1;
     if (start < covered || (r < known.length && known[r][0] < end)) {
@@ -674,18 +774,11 @@ export function redactTextIn(text: string, ctx: Context): string {
     }
     const query = replacement.search(/[?#]/);
     const redacted = applySpans(replacement, plain(replacement, query < 0 ? replacement.length : query));
-    let to = end;
-    // A range that started inside the token applies after it only when it joins a marker ending the token (a value
-    // with spaces); otherwise the URL's structure says where its value ended, and the rest of the range is dropped.
-    for (; k < spans.length && spans[k][0] < end; k += 1) {
-      if (spans[k][1] > end && redacted.endsWith(REDACTED)) {
-        [to, absorbed, k] = [spans[k][1], spans[k][1], k + 1];
-        break;
-      }
-    }
-    edits.push([start, to, redacted]);
+    // The URL's structure says where its values end: the part of a range that started inside the token and runs past it is dropped.
+    while (k < spans.length && spans[k][0] < end) k += 1;
+    edits.push([start, end, redacted]);
   }
-  for (; k < spans.length; k += 1) if (spans[k][0] >= absorbed) kept.push(spans[k]);
+  for (; k < spans.length; k += 1) kept.push(spans[k]);
   const marked = mergeSpans(kept).map(([start, end]): [number, number, string] => [start, end, REDACTED]);
   const output = applyEdits(text, [...marked, ...edits].sort((a, b) => a[0] - b[0]));
   return ctx.registry.scrub(output);
@@ -711,206 +804,13 @@ function applyEdits(text: string, edits: Array<[number, number, string]>): strin
   return out + text.slice(last);
 }
 
-function isKeyCode(c: number): boolean {
-  return isWordCode(c) || c === 45 || c === 46 || c === 43 || c === 33 || c === 35 || c === 36 || c === 37 || c === 42 || c === 94 || c === 96 || c === 124 || c === 126;
-}
-
-const isLineBreak = (c: number): boolean => c === 10 || c === 13;
-const OPENERS = "([{<";
-const CLOSERS = ")]}>";
-
-/** Length of a backslash run (at most 64, so callers stay linear) plus u+4 hex at i (an escaped character), or 0. */
-function escapeLength(text: string, i: number): number {
-  let j = i;
-  while (text.charCodeAt(j) === 92 && j - i < 64) j += 1;
-  return j > i && /^u[0-9a-fA-F]{4}/.test(text.slice(j, j + 5)) ? j - i + 5 : 0;
-}
-
-const escapedChar = (text: string, i: number, length: number): string =>
-  String.fromCharCode(Number.parseInt(text.slice(i + length - 4, i + length), 16));
-
-/** End of the key token starting at i: key characters, \uXXXX escapes of them and [segment] groups. */
-function tokenEnd(text: string, i: number): number {
-  let j = i;
-  while (j < text.length) {
-    const c = text.charCodeAt(j);
-    if (c === 37 && /^%(?:3d|3a|26|20|22|27)/i.test(text.slice(j, j + 3))) break;
-    if (isKeyCode(c)) {
-      j += 1;
-      continue;
-    }
-    const escape = c === 92 ? escapeLength(text, j) : 0;
-    if (escape > 0 && isKeyCode(escapedChar(text, j, escape).charCodeAt(0))) {
-      j += escape;
-      continue;
-    }
-    if (c === 91 && j > i) {
-      // The closer is looked for within 64 characters only, so a run of unclosed brackets stays linear.
-      let close = -1;
-      for (let k = j + 1; k < text.length && k < j + 64; k += 1) {
-        if (text.charCodeAt(k) === 93) {
-          close = k;
-          break;
-        }
-      }
-      if (close > j && /^\[[^\s[\]"']*\]$/.test(text.slice(j, close + 1))) {
-        j = close + 1;
-        continue;
-      }
-    }
-    break;
-  }
-  return j;
-}
-
-/** End of the separator after a key (closing quotes and space, then : = => %3D %3A, or > of a tag), or -1. */
-function separatorEnd(text: string, start: number, end: number): number {
-  // A command-line flag (--password value) or a tab-separated pair (token<TAB>value).
-  if (text[end] === "\t" || (text[start] === "-" && text[end] === " " && /[^\s-]/.test(text[end + 1] ?? ""))) return end + 1;
-  let j = end;
-  let lines = 0;
-  const limit = end + 64;
-  while (j < text.length && j < limit) {
-    const c = text.charCodeAt(j);
-    const escape = c === 92 ? escapeLength(text, j) : 0;
-    if (c === 34 || c === 39 || c === 32 || c === 9) j += 1;
-    else if (isLineBreak(c) && lines < 2) {
-      lines += 1;
-      j += 1;
-    } else if (c === 92 && escape === 0) j += /[ntr]/.test(text[j + 1] ?? "") ? 2 : 1;
-    else if (escape > 0 && /["' \t\n\r]/.test(escapedChar(text, j, escape))) j += escape;
-    else if (c === 37 && /^%(?:22|27|20)/i.test(text.slice(j, j + 3))) j += 3;
-    else break;
-  }
-  const c = text[j];
-  if (c === ":" && text.slice(j, j + 3) !== "://") return j + 1;
-  if (c === "=") {
-    while (text[j] === "=") j += 1;
-    return text[j] === ">" ? j + 1 : j;
-  }
-  if (/^%3[da]/i.test(text.slice(j, j + 3))) return j + 3;
-  // An element named by the key (<password>, <ns:Password attr="x">): its content follows the start tag.
-  let k = start - 2;
-  while (k >= 0 && k > start - 64 && /[\w.-]/.test(text[k])) k -= 1;
-  if (text[start - 1] === "<" || (text[start - 1] === ":" && text[k] === "<")) {
-    const close = text.slice(end, end + 256).search(/\/?>/);
-    if (close >= 0 && text[end + close] === ">") return end + close + 1;
-  }
-  return -1;
-}
-
-function lineStartOf(text: string, i: number): number {
-  let j = i;
-  while (j > 0 && !isLineBreak(text.charCodeAt(j - 1))) j -= 1;
-  return j;
-}
-
-function lineEndOf(text: string, i: number): number {
-  let j = i;
-  while (j < text.length && !isLineBreak(text.charCodeAt(j))) j += 1;
-  return j;
-}
-
-/** Marks characters inside quoted strings; strings end at a line break and an apostrophe between letters is not a quote. */
-function quoteMask(text: string): Uint8Array {
-  const mask = new Uint8Array(text.length);
-  let quote = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text.charCodeAt(i);
-    if (quote !== 0) {
-      mask[i] = 1;
-      if (isLineBreak(c)) {
-        quote = 0;
-        mask[i] = 0;
-      } else if (c === 92) {
-        if (i + 1 < text.length && !isLineBreak(text.charCodeAt(i + 1))) mask[++i] = 1;
-      } else if (c === quote) quote = 0;
-    } else if (c === 34 || (c === 39 && !(isWordCode(text.charCodeAt(i - 1)) && isWordCode(text.charCodeAt(i + 1))))) {
-      quote = c;
-      mask[i] = 1;
-    }
-  }
-  return mask;
-}
-
-const isOpenerAt = (text: string, i: number): boolean =>
-  "([{".includes(text[i]) || (text[i] === "<" && /[A-Za-z/!?[]/.test(text[i + 1] ?? ""));
-
-class Budget {
-  constructor(public left: number) {}
-  spend(): boolean {
-    this.left -= 1;
-    return this.left >= 0;
-  }
-}
-
-/** The innermost unclosed opener before from, or -1 (none within the scan limit, or a mismatched pair). */
-function openerBefore(text: string, from: number, mask: Uint8Array | null, budget: Budget): number {
-  const stack: string[] = [];
-  for (let i = from - 1; i >= 0 && i >= from - SCAN_BACK_LIMIT; i -= 1) {
-    if (!budget.spend()) return -1;
-    if (mask?.[i]) continue;
-    const c = text[i];
-    if (CLOSERS.includes(c)) stack.push(c);
-    else if (isOpenerAt(text, i)) {
-      if (stack.length === 0) return i;
-      if (CLOSERS[OPENERS.indexOf(c)] !== stack.pop()) return -1;
-    }
-  }
-  return -1;
-}
-
-/** The closer matching the opener at o, or the end of the text when it is unclosed or a closer mismatches. */
-function closerAfter(text: string, o: number, mask: Uint8Array | null, budget: Budget): number {
-  const stack = [text[o]];
-  for (let i = o + 1; i < text.length; i += 1) {
-    if (!budget.spend()) return text.length;
-    if (mask?.[i]) continue;
-    const c = text[i];
-    if (isOpenerAt(text, i)) stack.push(c);
-    else if (CLOSERS.includes(c)) {
-      const expected = CLOSERS[OPENERS.indexOf(stack[stack.length - 1])];
-      if (c === ">" && expected !== ">") continue;
-      if (c !== expected) return text.length;
-      stack.pop();
-      if (stack.length === 0) return i;
-    }
-  }
-  return text.length;
-}
-
-/** Extends [start, end) line by line while ( [ { opened in it stay unclosed; a mismatched closer runs to the end of the text. */
-function balancedEnd(text: string, start: number, end: number, mask: Uint8Array): number {
-  const stacks: [string[], string[]] = [[], []];
-  let from = start;
-  let to = end;
-  for (;;) {
-    for (let i = from; i < to; i += 1) {
-      const c = text[i];
-      const opener = "([{".indexOf(c);
-      const closer = ")]}".indexOf(c);
-      if (opener < 0 && closer < 0) continue;
-      for (const [index, stack] of stacks.entries()) {
-        if (index === 0 && mask[i]) continue;
-        if (opener >= 0) stack.push(c);
-        else if (stack.length > 0) {
-          if ("([{"[closer] !== stack.pop()) return text.length;
-        }
-      }
-    }
-    if ((stacks[0].length === 0 && stacks[1].length === 0) || to >= text.length) return to;
-    from = to;
-    to = lineEndOf(text, to + 1);
-  }
-}
-
-/** A URL token's [start, end) and whether its redacted form ends with a marker (its last value may run past it). */
-type UrlRange = [number, number, boolean];
+/** A URL token's [start, end). */
+type UrlRange = [number, number];
 
 /**
  * Pass 2 spans: (a) keys with separators, (b) credential names in value position, (d) private keys, (e)
- * Bearer/Basic. A key inside a URL token whose structured redaction owns its values is left to that pass, so a
- * key after the token on the same line is still found. Line starts and ends are cached, so the scan stays linear.
+ * Bearer/Basic. A key inside a URL token is left to the structured URL pass, so a key after the token on the same
+ * line is still found. Line starts and ends are cached, so the scan stays linear.
  */
 function keywordSpans(text: string, names: ReadonlySet<string>, urls: readonly UrlRange[] = []): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
@@ -990,7 +890,8 @@ function keywordSpans(text: string, names: ReadonlySet<string>, urls: readonly U
     const nameKey = NAME_KEYS.has(normalize(decodeEscapes(token)));
     const separator = keyword || nameKey ? separatorEnd(text, start, end) : -1;
     while (url < urls.length && urls[url][1] <= start) url += 1;
-    if (keyword && separator >= 0 && url < urls.length && urls[url][0] <= start && !urls[url][2]) continue;
+    // A key inside a URL token is the structured URL pass's (it owns the token's values; a key after the token is still found).
+    if (keyword && separator >= 0 && url < urls.length && urls[url][0] <= start) continue;
     if (keyword && separator >= 0 && start >= keyCovered) {
       let valueStart = separator;
       while (text[valueStart] === " " || text[valueStart] === "\t") valueStart += 1;
@@ -1049,71 +950,12 @@ function keywordSpans(text: string, names: ReadonlySet<string>, urls: readonly U
   return spans;
 }
 
-/**
- * A name that ends its line names the lines that follow (a multipart part header): they are redacted up to the
- * part's own boundary line, found as the nearest earlier line starting with "--", or to the end of the text.
- */
-function partEnd(text: string, lineStart: number, lineEnd: number): number {
-  let boundary: string | undefined;
-  for (let end = lineStart - 1, scanned = 0; end > 0 && scanned < SCAN_BACK_LIMIT && boundary === undefined; ) {
-    while (end > 0 && isLineBreak(text.charCodeAt(end - 1))) end -= 1;
-    const start = lineStartOf(text, end);
-    const line = text.slice(start, end);
-    if (/^--\S+$/.test(line)) boundary = line;
-    scanned += end - start + 1;
-    end = start;
-  }
-  if (boundary === undefined) return text.length;
-  const blank = text.slice(lineEnd).search(/\r?\n\r?\n/);
-  if (blank < 0) return text.length;
-  for (let from = lineEnd + blank; from < text.length; ) {
-    const start = text.indexOf(boundary, from);
-    if (start < 0) return text.length;
-    // Only a match at a line start is a boundary line, checked in constant time (never a scan to the line end per match).
-    let after = start + boundary.length;
-    if (text.startsWith("--", after)) after += 2;
-    if (isLineBreak(text.charCodeAt(start - 1)) && (after === text.length || isLineBreak(text.charCodeAt(after)))) {
-      return text.charCodeAt(start - 2) === 13 ? start - 2 : start - 1;
-    }
-    from = start + 1;
-  }
-  return text.length;
-}
-
-/** Length of an escaped quote (\\u0022 or \\u0027, any backslash run) ending at i, or 0. */
-function escapedQuoteBefore(text: string, i: number): number {
-  const from = Math.max(0, i - 12);
-  const match = /\\+u00(?:22|27)$/i.exec(text.slice(from, i));
-  return match ? match[0].length : 0;
-}
-
 function applySpans(text: string, spans: Array<[number, number]>): string {
   return spans.length === 0 ? text : applyEdits(text, mergeSpans(spans).map(([start, end]) => [start, end, REDACTED]));
 }
 
 const isSchemeCode = (c: number): boolean => (isWordCode(c) && c !== 95) || c === 43 || c === 46 || c === 45;
 const isTokenStop = (c: number): boolean => c === 32 || isLineBreak(c);
-
-const BRACKETS: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
-
-/** Drops trailing punctuation from a URL token; a closing bracket stays when the token opened more than it closed before it. */
-function trimUrlToken(token: string): string {
-  const depth: Record<string, number> = { "(": 0, "[": 0, "{": 0 };
-  for (const c of token) {
-    if (c in depth) depth[c] += 1;
-    else if (c in BRACKETS) depth[BRACKETS[c]] -= 1;
-  }
-  let end = token.length;
-  while (end > 0 && `"'<>)]},.;`.includes(token[end - 1])) {
-    const c = token[end - 1];
-    const opener = BRACKETS[c];
-    // Counts over token[0, end - 1): add back the closer at end - 1 itself.
-    if (opener && depth[opener] + 1 > 0) break;
-    if (opener) depth[opener] += 1;
-    end -= 1;
-  }
-  return token.slice(0, end);
-}
 
 /** Pass 3: URL tokens with @ ? or # (from scheme: or a pair of slashes to a space or line break) and their redacted forms. */
 function urlTokenEdits(text: string, ctx: Context): Array<[number, number, string]> {
