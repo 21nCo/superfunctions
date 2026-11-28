@@ -1,4 +1,4 @@
-import { ConfigLoaderError, loadConfig } from '@clifn/core/config-loader';
+import { ConfigLoaderError, loadConfig } from '@clifn/core';
 
 export interface ConfigFileOptions {
   config?: string;

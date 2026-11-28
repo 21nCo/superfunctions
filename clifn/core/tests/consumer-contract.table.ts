@@ -31,7 +31,7 @@ export const CONSUMER_PACKAGE_DIRS = [
 ] as const;
 
 export const CONSUMER_CONTRACT: readonly ContractEntry[] = [
-  { specifier: "@clifn/core", symbol: "ConfigLoaderError", kind: "class", usedBy: ["@devfn/config"] },
+  { specifier: "@clifn/core", symbol: "ConfigLoaderError", kind: "class", usedBy: ["@devfn/config", "@plugfn/cli"] },
   { specifier: "@clifn/core", symbol: "createOutput", kind: "function", usedBy: ["@devfn/cli", "@plugfn/cli"] },
   { specifier: "@clifn/core", symbol: "createScaffold", kind: "function", usedBy: ["@devfn/cli"] },
   { specifier: "@clifn/core", symbol: "loadConfig", kind: "function", usedBy: ["@devfn/config", "@plugfn/cli"] },
