@@ -342,98 +342,185 @@ export function fromCommander(program: unknown): CompletionSpec {
   return { name, commands, options };
 }
 
-/**
- * Splits a cac `rawName` such as `-f, --format <format>` into its flags as declared; a name written without dashes
- * gets the dashes cac matches it with (one for a single letter, two otherwise). As in cac, the names end at the first
- * bracket, a `<` anywhere makes the value required and otherwise a `[` makes it optional.
- */
-function cacSpellings(rawName: string): { flags: string[]; takesValue: boolean; valueOptional: boolean } {
-  const bracket = /[<[]/.exec(rawName);
-  const flags = rawName
-    .slice(0, bracket?.index ?? rawName.length)
+/** One cac option declaration, read from its `rawName` the way cac 6's `Option` constructor reads it. */
+interface CacDeclaration {
+  rawName: string;
+  /** The flags as declared; a name written without dashes gets the dashes cac matches it with. */
+  flags: string[];
+  /** cac's option names: dashes and a `no-` prefix stripped, camelcased, shortest first. */
+  names: string[];
+  negated: boolean;
+  /** `true` for a `<value>` anywhere in the name, `false` for a `[value]`, `undefined` for a boolean flag. */
+  required: boolean | undefined;
+  description: string;
+}
+
+/** cac's `camelcaseOptionName`: `out-path` becomes `outPath`, and only the part before the first `.` changes. */
+function cacCamelcase(name: string): string {
+  return name
+    .split(".")
+    .map((part, index) => (index === 0 ? part.replace(/([a-z])-([a-z])/g, (_, a: string, b: string) => a + b.toUpperCase()) : part))
+    .join(".");
+}
+
+function cacDeclaration(rawName: string, description: string): CacDeclaration {
+  const raw = rawName.replace(/\.\*/g, "");
+  const parts = raw
+    .replace(/[<[].+/, "")
+    .trim()
     .split(",")
-    .map((part) => part.trim())
+    .map((part) => part.trim());
+  let negated = false;
+  const names = parts
+    .map((part) => {
+      let name = part.replace(/^-{1,2}/, "");
+      if (name.startsWith("no-")) {
+        negated = true;
+        name = name.slice(3);
+      }
+      return cacCamelcase(name);
+    })
+    // cac's own comparator, so names of equal length keep cac's order in this engine.
+    .sort((a, b) => (a.length > b.length ? 1 : -1));
+  const flags = parts
     .filter((part) => part !== "")
     .map((part) => (part.startsWith("-") ? part : part.length === 1 ? `-${part}` : `--${part}`));
-  const required = rawName.includes("<");
-  return { flags, takesValue: bracket !== null, valueOptional: !required && bracket !== null };
+  const required = raw.includes("<") ? true : raw.includes("[") ? false : undefined;
+  return { rawName, flags, names, negated, required, description };
 }
 
-function optionSpellings(option: CompletionOption): string[] {
-  return [option.long, option.short].filter((flag): flag is string => flag !== undefined);
-}
-
-function sharesSpelling(a: CompletionOption, b: CompletionOption): boolean {
-  const names = optionSpellings(b);
-  return optionSpellings(a).some((flag) => names.includes(flag));
-}
+type CacValue = "none" | "optional" | "required";
 
 /**
- * cac parses a command's flags together with the global ones and requires a value for a flag when any declaration of
- * it does (`Command.checkOptionValue`), so an entry takes a value if it or a declaration sharing one of its spellings
- * does, and the value is optional only when none of them requires it.
+ * How cac 6 parses each flag spelling in one parse context (the global declarations followed by one command's): mri
+ * keeps the next word as the value unless the flag's name is in its boolean list, which cac builds from the first name
+ * of each boolean declaration and mri widens through its alias map; after the parse, `Command.checkOptionValue`
+ * rejects a flag left without a value when a declaration of an option it sets requires one.
  */
-function cacMerged(option: CompletionOption, others: readonly CompletionOption[]): CompletionOption {
-  const declarations = [option, ...others.filter((other) => sharesSpelling(option, other))];
-  const takesValue = declarations.some((declaration) => declaration.takesValue);
-  const required = declarations.some((declaration) => declaration.takesValue && declaration.valueOptional !== true);
-  const merged: CompletionOption = { ...option, takesValue };
-  delete merged.valueOptional;
-  if (takesValue && !required) {
-    merged.valueOptional = true;
+function cacValues(context: readonly CacDeclaration[]): (flag: string) => CacValue {
+  // mri's alias map: cac links the names of each declaration, and mri then links every name back to the others.
+  const alias: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
+  for (const declaration of context) {
+    if (declaration.names.length > 1) {
+      alias[declaration.names[0]] = declaration.names.slice(1);
+    }
   }
-  return merged;
-}
-
-/** `option` without the spellings in `taken`, or `undefined` when none is left. */
-function withoutSpellings(option: CompletionOption, taken: ReadonlySet<string>): CompletionOption | undefined {
-  const { long, short, ...rest } = option;
-  const keptLong = long !== undefined && !taken.has(long) ? long : undefined;
-  const keptShort = short !== undefined && !taken.has(short) ? short : undefined;
-  if (keptLong === undefined && keptShort === undefined) {
-    return undefined;
+  for (const key of Object.keys(alias)) {
+    const names = alias[key];
+    names.forEach((name, index) => {
+      const linked = names.concat(key);
+      linked.splice(index, 1);
+      alias[name] = linked;
+    });
   }
-  return { ...(keptLong === undefined ? {} : { long: keptLong }), ...(keptShort === undefined ? {} : { short: keptShort }), ...rest };
+  // cac's `getMriOptions`, then mri's widening of the boolean list through the alias map.
+  const booleans: string[] = [];
+  context.forEach((declaration, index) => {
+    if (declaration.required !== undefined) {
+      return;
+    }
+    const shadowed =
+      declaration.negated &&
+      context.some(
+        (other, at) => at !== index && other.required !== undefined && other.names.some((name) => declaration.names.includes(name)),
+      );
+    if (!shadowed) {
+      booleans.push(declaration.names[0]);
+    }
+  });
+  for (let index = booleans.length - 1; index >= 0; index -= 1) {
+    booleans.push(...[...(alias[booleans[index]] ?? [])].reverse());
+  }
+  return (flag) => {
+    const dashes = /^-*/.exec(flag)?.[0].length ?? 0;
+    if (flag.startsWith("no-", dashes)) {
+      // mri sets the option to `false` and never reads a value.
+      return "none";
+    }
+    const name = flag.replace(/^-{1,2}/, "");
+    // A bare flag sets its name and the names mri links to it, camelcased by cac.
+    const set = [name, ...(alias[name] ?? [])].map(cacCamelcase);
+    const requires = (declaration: CacDeclaration): boolean =>
+      declaration.required === true && set.includes(declaration.names.at(-1)?.split(".")[0] ?? "");
+    if (context.some(requires)) {
+      return "required";
+    }
+    return booleans.includes(name) ? "none" : "optional";
+  };
 }
 
 /**
- * Reads a cac 6 program: `name`, `commands[].name/aliasNames/description/options`, `options[].rawName/description`
- * and `globalCommand`. cac runs the last default command (a command whose name is empty) at the program level, so its
- * flags are offered there with `inherited: false`, since the named commands do not accept them; each alias of any
- * default command is a command with that command's flags. A flag a command declares with a global spelling takes the
- * value rules of both declarations, as cac checks them together. An object of any other shape throws
- * `CLIFN_COMPLETION_UNSUPPORTED_PARSER`.
+ * The completion entries for one declaration in one parse context: spellings that cac parses alike share entries,
+ * the first long and short together and each further spelling on its own.
+ */
+function cacEntries(
+  declaration: CacDeclaration,
+  valueOf: (flag: string) => CacValue,
+  offered: (flag: string) => boolean,
+): CompletionOption[] {
+  const about = declaration.description === "" ? {} : { description: declaration.description };
+  if (declaration.flags.length === 0) {
+    // Nothing usable in the name: keep it as written so the renderer reports it.
+    if (!offered(declaration.rawName)) {
+      return [];
+    }
+    const takesValue = declaration.required !== undefined;
+    return [{ long: declaration.rawName, ...about, takesValue, ...(declaration.required === false ? { valueOptional: true } : {}) }];
+  }
+  const groups = new Map<CacValue, string[]>();
+  for (const flag of declaration.flags.filter(offered)) {
+    const value = valueOf(flag);
+    groups.set(value, [...(groups.get(value) ?? []), flag]);
+  }
+  return [...groups].flatMap(([value, flags]) =>
+    spellingEntries(
+      flags.filter((flag) => flag.startsWith("--")),
+      flags.filter((flag) => !flag.startsWith("--")),
+      { ...about, takesValue: value !== "none", ...(value === "optional" ? { valueOptional: true } : {}) },
+    ),
+  );
+}
+
+/**
+ * Reads a cac 6 program: `name`, `commands[].name/aliasNames/description/options`, `options[].rawName/description` and
+ * `globalCommand`, describing each flag spelling as cac 6.7.14 parses it in each place:
+ *
+ * - Commands: cac runs the last declared command whose name or alias matches the word, so a name or alias several
+ *   commands declare belongs to the last of them (a command left with no name becomes its first remaining alias, and
+ *   one with none is left out). Each alias of a default command (a command whose name is empty) is a command with that
+ *   command's flags.
+ * - Program level: a bare invocation runs the last default command, so its flags are offered there with
+ *   `inherited: false`, since the named commands do not accept them.
+ * - Values: each place parses the global declarations together with the command's own (the last default command's at
+ *   the program level), and a spelling takes a value when cac keeps the next word as its value; the value is optional
+ *   unless cac then rejects the spelling without one. A global flag that parses differently in some command is offered
+ *   at the program level with `inherited: false` and given to each command as it parses there.
+ *
+ * Where cac's behaviour is not one a completion can follow, the spec takes the nearest one: a flag that cac rejects in
+ * every use (a value one declaration requires, a boolean in another) takes a value; a hyphenated boolean such as
+ * `--dry-run`, which cac 6.7.14 gives the next word as its value, takes an optional value; a single-dash name longer
+ * than one letter, which cac splits into one-letter flags, is described by its declaration; flags typed before the
+ * command word are described as the program level parses them; without a default command, where cac runs and checks
+ * nothing, program-level flags are described as the global declarations parse; and a command without an action, where
+ * cac checks nothing either, is described as if it had one. An option's `config` (`default`, `type`) is not read. An
+ * object of any other shape throws `CLIFN_COMPLETION_UNSUPPORTED_PARSER`.
  */
 export function fromCac(cli: unknown): CompletionSpec {
   const reader = parserReader("cac");
   const { read } = reader;
 
-  const readOptions = (command: unknown, where: string): CompletionOption[] =>
-    reader.array(read(command, "options", where), `${where}.options`).flatMap((option, index) => {
+  const readOptions = (command: unknown, where: string): CacDeclaration[] =>
+    reader.array(read(command, "options", where), `${where}.options`).map((option, index) => {
       const at = `${where}.options[${index}]`;
       const rawName = reader.string(read(option, "rawName", at), `${at}.rawName`);
       // cac keeps an omitted option description as `undefined`.
       const description = reader.optionalString(read(option, "description", at), `${at}.description`) ?? "";
-      const { flags, takesValue, valueOptional } = cacSpellings(rawName);
-      const base = {
-        ...(description === "" ? {} : { description }),
-        takesValue,
-        ...(valueOptional ? { valueOptional: true } : {}),
-      };
-      if (flags.length === 0) {
-        // Nothing usable in the name: keep it as written so the renderer reports it.
-        return [{ long: rawName, ...base }];
-      }
-      return spellingEntries(
-        flags.filter((flag) => flag.startsWith("--")),
-        flags.filter((flag) => !flag.startsWith("--")),
-        base,
-      );
+      return cacDeclaration(rawName, description);
     });
 
   const name = reader.string(read(cli, "name", "cli"), "cli.name");
   const globals = readOptions(read(cli, "globalCommand", "cli"), "cli.globalCommand");
-  const declared: { name: string; description: string; aliases: string[]; options: CompletionOption[] }[] = [];
+  const declared: { name: string; description: string; aliases: string[]; options: CacDeclaration[] }[] = [];
   reader.array(read(cli, "commands", "cli"), "cli.commands").forEach((command, index) => {
     const at = `cli.commands[${index}]`;
     const commandName = reader.string(read(command, "name", at), `${at}.name`);
@@ -442,42 +529,49 @@ export function fromCac(cli: unknown): CompletionSpec {
     declared.push({ name: commandName, description, aliases, options: readOptions(command, at) });
   });
 
-  // cac's default-command loop has no `break`, so the last one is the command a bare program invocation runs.
+  // cac's command-match and default-command loops have no `break`: the last match runs.
+  const owner = new Map<string, number>();
+  declared.forEach((command, index) => {
+    for (const word of [command.name, ...command.aliases]) {
+      owner.set(word, index);
+    }
+  });
+  const places = declared.flatMap((command, index) => {
+    const words = command.aliases.filter((alias) => owner.get(alias) === index);
+    const values = cacValues([...globals, ...command.options]);
+    const own = new Set(command.options.flatMap((option) => option.flags));
+    const place = (word: string, aliases: string[]) => ({ word, aliases, command, values, own });
+    if (command.name === "") {
+      return words.map((alias) => place(alias, []));
+    }
+    const named = owner.get(command.name) === index ? [command.name, ...words] : words;
+    return named.length === 0 ? [] : [place(named[0], named.slice(1))];
+  });
   const rootDefault = declared.filter((command) => command.name === "").at(-1)?.options ?? [];
-  // A global flag whose value rules change at the program level is offered there only; each command gets it as declared.
-  const relocated: CompletionOption[] = [];
-  const options = globals.map((global) => {
-    const merged = cacMerged(global, rootDefault);
-    if (merged.takesValue === global.takesValue && merged.valueOptional === global.valueOptional) {
-      return global;
-    }
-    relocated.push(global);
-    return { ...merged, inherited: false };
-  });
-  const globalSpellings = new Set(globals.flatMap(optionSpellings));
-  for (const option of rootDefault) {
-    const kept = withoutSpellings(cacMerged(option, globals), globalSpellings);
-    if (kept !== undefined) {
-      options.push({ ...kept, inherited: false });
-    }
-  }
+  const rootValues = cacValues([...globals, ...rootDefault]);
 
-  /** A command's own flags with the global rules merged in, plus each relocated global flag it does not redeclare. */
-  const commandOptions = (own: CompletionOption[]): CompletionOption[] => {
-    const ownSpellings = new Set(own.flatMap(optionSpellings));
-    return [
-      ...own.map((option) => cacMerged(option, globals)),
-      ...relocated.flatMap((global) => withoutSpellings(cacMerged(global, own), ownSpellings) ?? []),
-    ];
-  };
-  const commands: CompletionCommand[] = declared.flatMap(({ name: commandName, description, aliases, options: own }) => {
-    const about = description === "" ? {} : { description };
-    if (commandName !== "") {
-      return [{ name: commandName, ...about, ...(aliases.length === 0 ? {} : { aliases }), options: commandOptions(own) }];
-    }
-    // cac runs a default command for any of its aliases too, so each alias is a command with its flags.
-    return aliases.map((alias) => ({ name: alias, ...about, options: commandOptions(own) }));
-  });
+  // A global flag stays inherited only when it parses the same way at the program level and in every command that
+  // does not declare the spelling itself.
+  const relocated = globals.filter((global) =>
+    global.flags.some((flag) => places.some((place) => !place.own.has(flag) && place.values(flag) !== rootValues(flag))),
+  );
+  const everywhere = (): boolean => true;
+  const globalFlags = new Set(globals.flatMap((global) => (global.flags.length === 0 ? [global.rawName] : global.flags)));
+  const options = [
+    ...globals.flatMap((global) =>
+      cacEntries(global, rootValues, everywhere).map((entry) => (relocated.includes(global) ? { ...entry, inherited: false } : entry)),
+    ),
+    ...rootDefault.flatMap((option) => cacEntries(option, rootValues, (flag) => !globalFlags.has(flag)).map((entry) => ({ ...entry, inherited: false }))),
+  ];
+  const commands: CompletionCommand[] = places.map(({ word, aliases, command, values, own }) => ({
+    name: word,
+    ...(command.description === "" ? {} : { description: command.description }),
+    ...(aliases.length === 0 ? {} : { aliases }),
+    options: [
+      ...command.options.flatMap((option) => cacEntries(option, values, everywhere)),
+      ...relocated.flatMap((global) => cacEntries(global, values, (flag) => !own.has(flag))),
+    ],
+  }));
   return { name, commands, options };
 }
 
