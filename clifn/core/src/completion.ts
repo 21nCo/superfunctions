@@ -1250,36 +1250,73 @@ function fishQuote(text: string): string {
 /**
  * The flags whose names do not all resolve to them at the same levels. Each flag name at a level follows one
  * definition, the level's own or else the one the nearest ancestor passes down (the lookup bash's `_flag` and fish's
- * `_definer` make at completion time), so a flag is split where a level redefines some of the names it passes down
- * but not all of them. One walk with a single map of the names passed down, restored on the way back up, keeps this
- * linear in the number of flag names rather than copying every inherited name into every level.
+ * `_definer` make at completion time), so a flag is split when at some level some but not all of its names resolve to
+ * it. That happens where a level redefines some of the names passed down, and below a level that passes down only part
+ * of a flag: one that redefines a name with a flag it passes down and another with one it keeps (`inherited: false`).
+ * One walk with a single map of the names passed down, restored on the way back up, keeps this linear in the number of
+ * flag names rather than copying every inherited name into every level: a level checks only the flags its own names
+ * shadow and the flags passed down in part, and each of the latter is either split (and never checked again) or has all
+ * the names still passed down shadowed by the level's own names.
  */
 function splitFlags(root: Level): Set<Flag> {
   const split = new Set<Flag>();
   const passed = new Map<string, Flag>();
+  // How many of each flag's names `passed` maps to it, and the unsplit flags it maps some but not all of them to.
+  const counts = new Map<Flag, number>();
+  const partial = new Set<Flag>();
+  const count = (flag: Flag, delta: number): void => {
+    const next = (counts.get(flag) ?? 0) + delta;
+    counts.set(flag, next);
+    if (!split.has(flag) && next > 0 && next < flagNames(flag).length) {
+      partial.add(flag);
+    } else {
+      partial.delete(flag);
+    }
+  };
+  const check = (flag: Flag, ownNames: ReadonlySet<string>): void => {
+    const names = flagNames(flag);
+    const resolved = names.filter((name) => !ownNames.has(name) && passed.get(name) === flag).length;
+    if (resolved > 0 && resolved < names.length) {
+      split.add(flag);
+      partial.delete(flag);
+    }
+  };
   const visit = (level: Level): void => {
     const ownNames = new Set(level.ownFlags.flatMap((flag) => flagNames(flag)));
+    const candidates = new Set(partial);
     for (const name of ownNames) {
       const shadowed = passed.get(name);
-      if (shadowed !== undefined && !flagNames(shadowed).every((other) => ownNames.has(other))) {
-        split.add(shadowed);
+      if (shadowed !== undefined) {
+        candidates.add(shadowed);
+      }
+    }
+    for (const flag of candidates) {
+      if (!split.has(flag)) {
+        check(flag, ownNames);
       }
     }
     const previous: [string, Flag | undefined][] = [];
     for (const flag of level.ownFlags.filter((candidate) => candidate.inherited)) {
       for (const name of flagNames(flag)) {
-        previous.push([name, passed.get(name)]);
+        const before = passed.get(name);
+        previous.push([name, before]);
         passed.set(name, flag);
+        if (before !== undefined) {
+          count(before, -1);
+        }
+        count(flag, 1);
       }
     }
     for (const child of level.children) {
       visit(child);
     }
     for (const [name, flag] of previous.reverse()) {
+      count(passed.get(name) as Flag, -1);
       if (flag === undefined) {
         passed.delete(name);
       } else {
         passed.set(name, flag);
+        count(flag, 1);
       }
     }
   };

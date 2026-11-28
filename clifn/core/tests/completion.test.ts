@@ -1034,6 +1034,109 @@ describe("fish completion script", () => {
     ]);
   });
 
+  it.each([
+    { name: "--format", passes: "--format" },
+    { name: "-f", passes: "-f" },
+  ])("splits a flag a level passes down only in part, for its flagless child ($passes passes down)", ({ passes }) => {
+    const spec: CompletionSpec = {
+      name: "tool",
+      options: [{ long: "--format", short: "-f", takesValue: true, choices: ["a"] }],
+      commands: [
+        {
+          name: "m",
+          options: [
+            { long: "--format", takesValue: true, choices: ["b"], inherited: passes === "--format" },
+            { short: "-f", takesValue: false, inherited: passes === "-f" },
+          ],
+          commands: [{ name: "c", options: [] }],
+        },
+      ],
+    };
+    const script = renderCompletion(spec, "fish").script;
+    // At m both names are m's own, but at c only the one m passes down is m's: the other is still the program's.
+    expect(script.split("\n").filter((line) => line.startsWith("complete ") && line.includes("_owns "))).toEqual([
+      `complete -c tool -n '__clifn_tool_owns "" --format' -l 'format' -x -a 'a'`,
+      `complete -c tool -n '__clifn_tool_owns "" -f' -s 'f' -x -a 'a'`,
+      `complete -c tool -n '__clifn_tool_owns m --format' -l 'format' -x -a 'b'`,
+      `complete -c tool -n '__clifn_tool_owns m -f' -s 'f'`,
+    ]);
+  });
+
+  it("splits exactly the flags some but not all of whose names resolve to them at some level", () => {
+    // Oracle: resolve every name at every level (the level's own definition, else the nearest one passed down) and
+    // split a flag wherever the names resolving to it at a level are some but not all of its names.
+    const shapes: CompletionOption[] = [
+      { long: "--format", short: "-f", takesValue: true },
+      { long: "--format", takesValue: false },
+      { short: "-f", takesValue: true },
+      { long: "--mode", short: "-m", takesValue: false },
+      { long: "--mode", short: "-f", takesValue: true },
+      { long: "--format", short: "-m", takesValue: false },
+      { short: "-m", takesValue: false },
+    ];
+    let seed = 7;
+    const random = (n: number): number => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return Math.floor((seed / 2147483648) * n);
+    };
+    const options = (): CompletionOption[] => {
+      const picked: CompletionOption[] = [];
+      const used = new Set<string>();
+      for (let tries = random(4); tries > 0; tries -= 1) {
+        const option = { ...shapes[random(shapes.length)]!, inherited: random(3) !== 0 };
+        const names = [option.long, option.short].filter((name): name is string => name !== undefined);
+        if (names.every((name) => !used.has(name))) {
+          names.forEach((name) => used.add(name));
+          picked.push(option);
+        }
+      }
+      return picked;
+    };
+    const command = (name: string, depth: number): CompletionCommand => ({
+      name,
+      options: options(),
+      commands: depth === 3 ? [] : ["a", "b"].slice(0, random(3)).map((child) => command(child, depth + 1)),
+    });
+    const optionNames = (option: CompletionOption): string[] =>
+      [option.long, option.short].filter((name): name is string => name !== undefined);
+    for (let round = 0; round < 300; round += 1) {
+      const root = command("tool", 0);
+      const spec: CompletionSpec = { name: "tool", options: root.options, commands: root.commands ?? [] };
+      const split = new Set<CompletionOption>();
+      const visit = (level: CompletionCommand, key: string, passedDown: ReadonlyMap<string, CompletionOption>): void => {
+        const resolved = new Map(passedDown);
+        level.options.forEach((option) => optionNames(option).forEach((name) => resolved.set(name, option)));
+        const counts = new Map<CompletionOption, number>();
+        resolved.forEach((option) => counts.set(option, (counts.get(option) ?? 0) + 1));
+        counts.forEach((count, option) => count !== optionNames(option).length && split.add(option));
+        const passed = new Map(passedDown);
+        level.options
+          .filter((option) => option.inherited !== false)
+          .forEach((option) => optionNames(option).forEach((name) => passed.set(name, option)));
+        (level.commands ?? []).forEach((child) => visit(child, key === "" ? child.name : `${key}/${child.name}`, passed));
+      };
+      visit(root, "", new Map());
+      const expected: string[] = [];
+      const collect = (level: CompletionCommand, key: string): void => {
+        for (const option of level.options) {
+          const names = optionNames(option);
+          for (const name of split.has(option) ? names : names.slice(0, 1)) {
+            expected.push(`${key === "" ? '""' : key} ${name}`);
+          }
+        }
+        (level.commands ?? []).forEach((child) => collect(child, key === "" ? child.name : `${key}/${child.name}`));
+      };
+      collect(root, "");
+      const rendered = renderCompletion(spec, "fish");
+      expect(rendered.skipped).toEqual([]);
+      const owns = rendered.script
+        .split("\n")
+        .filter((line) => line.startsWith("complete "))
+        .flatMap((line) => /-n '__clifn_tool_owns (\S+ \S+)'/.exec(line)?.[1] ?? []);
+      expect(owns, JSON.stringify(spec)).toEqual(expected);
+    }
+  });
+
   it("offers no flags, subcommands or choices after a standalone --, leaving fish's default file completion", () => {
     expect(fn("path")).toContain(`        if test "$word" = '--'\n            return 1\n        end`);
     const completeLines = lines.filter((candidate) => candidate.startsWith("complete "));
