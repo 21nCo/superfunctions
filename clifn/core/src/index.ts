@@ -119,6 +119,8 @@ export {
 export {
   CompletionError,
   completionInstructions,
+  fromCac,
+  fromCommander,
   renderCompletion,
   type CompletionCommand,
   type CompletionErrorCode,
