@@ -3,12 +3,15 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Command } from "commander";
+import { cac } from "cac";
+import { Command, Option } from "commander";
 
 import * as core from "../src/index.js";
 import {
   CompletionError,
   completionInstructions,
+  fromCac,
+  fromCommander,
   renderCompletion,
   type CompletionCommand,
   type CompletionOption,
@@ -17,12 +20,19 @@ import {
   type CompletionSkipReason,
   type CompletionSpec,
 } from "../src/completion.js";
+import { createCacCanary } from "./fixtures/cac/index.js";
+import { createCommanderCanary } from "./fixtures/commander/index.js";
+import { Commander15Command, Commander15Option, commander15Program } from "./fixtures/completion/commander15.js";
+import { goldenProgram } from "./fixtures/completion/program.js";
 
 const SHELLS: readonly CompletionShell[] = ["bash"];
 const goldenPath = (shell: CompletionShell): string =>
   fileURLToPath(new URL(`./fixtures/completion/demo.${shell}.golden`, import.meta.url));
 
-/** The golden spec: two levels of subcommands, aliases, choice flags and a flag whose value may be left out. */
+/**
+ * The golden spec: two levels of subcommands, aliases, choice flags and a flag whose value may be left out. It is also
+ * what `fromCommander(goldenProgram())` reads, which leaves the program's hidden command and hidden flag out.
+ */
 const GOLDEN_SPEC: CompletionSpec = {
   name: "demo",
   options: [
@@ -392,6 +402,66 @@ describe("bash completion behaviour", () => {
 
   });
 
+  it("offers every commander flag spelling, whichever field holds it", () => {
+    // commander 12 stores `--verbose, -v` as long `-v` and short `--verbose`, `--ws, --workspace` as short `--ws`, and
+    // a lone `-port` as long.
+    const program = new Command("tool");
+    program.option("--verbose, -v", "Show debug output");
+    program.addOption(new Option("--ws, --workspace <name>", "Workspace").choices(["app", "docs"]));
+    program.addOption(new Option("--to, --target [name]", "Target").choices(["web"]));
+    program.addOption(new Option("-port <p>", "Port").choices(["80", "443"]));
+    program.option("-l, -load", "Load");
+    const { script, skipped } = renderCompletion(fromCommander(program), "bash");
+    expect(skipped).toEqual([]);
+    expect(
+      completeWith(script, "tool", [
+        { words: ["tool", "--w"] },
+        { words: ["tool", "--ws", ""] },
+        { words: ["tool", "--workspace", "d"] },
+        { words: ["tool", "--to", ""] },
+        { words: ["tool", "--to", "--verb"] },
+        { words: ["tool", "-port", ""] },
+        { words: ["tool", "-port", "80", "-l"] },
+        { words: ["tool", "-v"] },
+        { words: ["tool", "-"] },
+      ]),
+    ).toEqual([
+      ["--workspace", "--ws"],
+      ["app", "docs"],
+      ["docs"],
+      ["web"],
+      ["--verbose"],
+      ["80", "443"],
+      ["-l", "-load"],
+      ["-v"],
+      ["--verbose", "-v", "--workspace", "--ws", "--target", "--to", "-port", "-l", "-load"],
+    ]);
+  });
+
+  it("offers a cac default command's flags at the program level and under its aliases only", () => {
+    const cli = cac("tool");
+    cli.option("--verbose", "Verbose");
+    // cac runs the default command for `tool lint --fix` too.
+    cli.command("[...files]", "Lint files").alias("lint").alias("l!").option("--fix", "Fix them").option("--verbose");
+    cli.command("serve", "Serve it").option("--port <port>", "Port");
+
+    const { script, skipped } = renderCompletion(fromCac(cli), "bash");
+    // The alias `l!` has no usable name, so it is left out with the flags it would carry.
+    expect(skipped).toEqual([
+      { kind: "command", name: "l!", path: [], reason: "invalid-name" },
+      { kind: "option", name: "--fix", path: ["l!"], reason: "invalid-name" },
+      { kind: "option", name: "--verbose", path: ["l!"], reason: "invalid-name" },
+    ]);
+    expect(
+      completeWith(script, "tool", [
+        { words: ["tool", "--"] },
+        { words: ["tool", "serve", "--"] },
+        { words: ["tool", ""] },
+        { words: ["tool", "lint", "--f"] },
+      ]),
+    ).toEqual([["--fix", "--verbose"], ["--port", "--verbose"], ["lint", "serve"], ["--fix"]]);
+  });
+
   it("compares quoted and escaped words by their value and never evaluates them", () => {
     const marker = join(dir, "evaluated");
     const spec: CompletionSpec = {
@@ -418,6 +488,218 @@ describe("bash completion behaviour", () => {
     expect(existsSync(marker)).toBe(false);
   });
 });
+
+describe("completion adapters", () => {
+  it("reads the golden commander 12 program, leaving hidden commands and flags out", () => {
+    const spec = fromCommander(goldenProgram());
+    expect(spec).toEqual(GOLDEN_SPEC);
+    expect(renderCompletion(spec, "bash")).toEqual({ script: readFileSync(goldenPath("bash"), "utf8"), skipped: [] });
+  });
+
+  it("reads the same spec from a structural commander 15 program", () => {
+    expect(fromCommander(commander15Program())).toEqual(GOLDEN_SPEC);
+    expect(renderCompletion(fromCommander(commander15Program()), "bash").script).toBe(readFileSync(goldenPath("bash"), "utf8"));
+  });
+
+  it("reads commander flag spellings by their dashes: reversed, dual long and single-dash", () => {
+    const program = new Command("tool");
+    program.option("--verbose, -v", "Show debug output");
+    program.addOption(new Option("--ws, --workspace <name>", "Workspace").choices(["app", "docs"]));
+    program.addOption(new Option("--to, --target [name]", "Target").choices(["web"]));
+    program.addOption(new Option("-port <p>", "Port").choices(["80", "443"]));
+    program.option("-l, -load", "Load");
+    // commander 12 keeps each spelling in the field its position gives it, not the one its dashes give it.
+    expect(program.options.map(({ long, short }) => [long, short])).toEqual([
+      ["-v", "--verbose"],
+      ["--workspace", "--ws"],
+      ["--target", "--to"],
+      ["-port", undefined],
+      ["-load", "-l"],
+    ]);
+    const workspace = { description: "Workspace", takesValue: true, choices: ["app", "docs"] };
+    const target = { description: "Target", takesValue: true, choices: ["web"], valueOptional: true };
+    const spellings = [
+      { long: "--verbose", short: "-v", description: "Show debug output", takesValue: false },
+      { long: "--workspace", ...workspace },
+      { long: "--ws", ...workspace },
+      { long: "--target", ...target },
+      { long: "--to", ...target },
+    ];
+    expect(fromCommander(program).options).toEqual([
+      ...spellings,
+      { short: "-port", description: "Port", takesValue: true, choices: ["80", "443"] },
+      { short: "-l", description: "Load", takesValue: false },
+      { short: "-load", description: "Load", takesValue: false },
+    ]);
+    expect(renderCompletion(fromCommander(program), "bash").skipped).toEqual([]);
+
+    // commander 13 to 15 keep `--verbose, -v` in its fields and store the dual long's first spelling as `short`.
+    const program15 = new Commander15Command("tool");
+    program15.option("--verbose, -v", "Show debug output");
+    program15.addOption(new Commander15Option("--ws, --workspace <name>", "Workspace").choices(["app", "docs"]));
+    program15.addOption(new Commander15Option("--to, --target [name]", "Target").choices(["web"]));
+    expect(program15.options.map(({ long, short }) => [long, short])).toEqual([
+      ["--verbose", "-v"],
+      ["--workspace", "--ws"],
+      ["--target", "--to"],
+    ]);
+    expect(fromCommander(program15).options).toEqual(spellings);
+  });
+
+  it("reads a commander command object that appears twice, or in a cycle, as one spec command", () => {
+    const program = new Command("tool");
+    const shared = new Command("shared").description("Shared");
+    program.addCommand(shared);
+    const loop = program.command("loop");
+    loop.addCommand(shared);
+    // A cycle commander itself cannot build: the command lists its own parent.
+    loop.commands.push(loop);
+
+    const spec = fromCommander(program);
+    const [sharedSpec, loopSpec] = spec.commands;
+    expect(sharedSpec).toEqual({ name: "shared", description: "Shared", options: [] });
+    expect(loopSpec?.commands?.[0]).toBe(sharedSpec);
+    expect(loopSpec?.commands?.[1]).toBe(loopSpec);
+    expect(renderCompletion(spec, "bash").skipped).toContainEqual({
+      kind: "command",
+      name: "loop",
+      path: ["loop", "loop", "loop"],
+      reason: "too-deep",
+    });
+
+    let chain = new Command("tool");
+    const deep = chain;
+    for (let i = 0; i < 40; i += 1) {
+      chain = chain.command(`c${i}`);
+    }
+    expectCode(() => fromCommander(deep), "CLIFN_COMPLETION_INVALID_SPEC");
+  });
+
+  it("reads the commander parser canary", () => {
+    expect(fromCommander(createCommanderCanary())).toEqual({
+      name: "clifn-commander-canary",
+      options: [
+        { long: "--quiet", description: "Suppress non-error output", takesValue: false },
+        { long: "--verbose", description: "Show debug output", takesValue: false },
+        { long: "--json", description: "Emit newline-terminated JSON", takesValue: false },
+        { long: "--no-color", description: "Disable colour", takesValue: false },
+      ],
+      commands: [
+        { name: "greet", options: [{ long: "--name", description: "Name to greet", takesValue: true }] },
+        {
+          name: "status",
+          options: [
+            { long: "--name", description: "Name to report", takesValue: true },
+            { long: "--fail", description: "Fail the status check", takesValue: false },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("reads the cac parser canary", () => {
+    expect(fromCac(createCacCanary())).toEqual({
+      name: "clifn-cac-canary",
+      options: [
+        { long: "--quiet", description: "Suppress non-error output", takesValue: false },
+        { long: "--verbose", description: "Show debug output", takesValue: false },
+        { long: "--json", description: "Emit newline-terminated JSON", takesValue: false },
+      ],
+      commands: [
+        { name: "greet", options: [{ long: "--name", description: "Name to greet", takesValue: true }] },
+        {
+          name: "status",
+          options: [
+            { long: "--name", description: "Name to report", takesValue: true },
+            { long: "--fail", description: "Fail the status check", takesValue: false },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("reads cac aliases, declared flag spellings, omitted descriptions, optional values, the default command and help and version flags", () => {
+    const cli = cac("tool");
+    cli.option("--verbose, -V", "Verbose");
+    cli.option("--x");
+    cli.option("-l, -load", "Load");
+    cli.command("[...files]", "Lint files").alias("lint").alias("check").option("--fix", "Fix them").option("-V");
+    cli.command("serve [dir]", "Serve it").alias("s").option("-p, --port <port>", "Port").option("--host [host]");
+    cli.help();
+    cli.version("1.0.0");
+
+    const lint = [
+      { long: "--fix", description: "Fix them", takesValue: false },
+      { short: "-V", takesValue: false },
+    ];
+    expect(fromCac(cli)).toEqual({
+      name: "tool",
+      options: [
+        { long: "--verbose", short: "-V", description: "Verbose", takesValue: false },
+        { long: "--x", takesValue: false },
+        { short: "-l", description: "Load", takesValue: false },
+        { short: "-load", description: "Load", takesValue: false },
+        { long: "--help", short: "-h", description: "Display this message", takesValue: false },
+        { long: "--version", short: "-v", description: "Display version number", takesValue: false },
+        { long: "--fix", description: "Fix them", takesValue: false, inherited: false },
+      ],
+      commands: [
+        { name: "lint", description: "Lint files", options: lint },
+        { name: "check", description: "Lint files", options: lint },
+        {
+          name: "serve",
+          description: "Serve it",
+          aliases: ["s"],
+          options: [
+            { long: "--port", short: "-p", description: "Port", takesValue: true },
+            { long: "--host", takesValue: true, valueOptional: true },
+          ],
+        },
+      ],
+    });
+  });
+
+  const throwing = (): never => {
+    throw new Error("boom");
+  };
+
+  it.each([
+    ["an empty object", () => fromCommander({})],
+    ["null", () => fromCommander(null)],
+    ["a cac program", () => fromCommander(createCacCanary())],
+    ["an option without required", () => fromCommander({ name: () => "x", options: [{ long: "--a", description: "" }], commands: [] })],
+    [
+      "a command without _hidden",
+      () => fromCommander({ name: () => "x", options: [], commands: [{ name: () => "y", aliases: () => [], description: () => "", options: [], commands: [] }] }),
+    ],
+    ["a throwing getter", () => fromCommander({ name: () => "x", get options(): unknown[] { return throwing(); }, commands: [] })],
+    ["a throwing method", () => fromCommander({ name: throwing, options: [], commands: [] })],
+    ["a sparse option list", () => fromCommander({ name: () => "x", options: new Array(1), commands: [] })],
+    ["a revoked proxy as the option list", () => fromCommander({ name: () => "x", options: revokedArray(), commands: [] })],
+  ])("fromCommander rejects %s with CLIFN_COMPLETION_UNSUPPORTED_PARSER", (_label, run) => {
+    expectCode(run, "CLIFN_COMPLETION_UNSUPPORTED_PARSER");
+  });
+
+  it.each([
+    ["an empty object", () => fromCac({})],
+    ["undefined", () => fromCac(undefined)],
+    ["a commander program", () => fromCac(new Command("x"))],
+    ["an option without rawName", () => fromCac({ name: "x", commands: [], globalCommand: { options: [{ description: "" }] } })],
+    ["a command without aliasNames", () => fromCac({ name: "x", globalCommand: { options: [] }, commands: [{ name: "y", description: "", options: [] }] })],
+    ["an option description that is not a string", () => fromCac({ name: "x", commands: [], globalCommand: { options: [{ rawName: "--a", description: 1 }] } })],
+    ["a throwing getter", () => fromCac({ get name(): string { return throwing(); }, commands: [], globalCommand: { options: [] } })],
+    ["a sparse option list", () => fromCac({ name: "x", commands: [], globalCommand: { options: new Array(1) } })],
+  ])("fromCac rejects %s with CLIFN_COMPLETION_UNSUPPORTED_PARSER", (_label, run) => {
+    expectCode(run, "CLIFN_COMPLETION_UNSUPPORTED_PARSER");
+  });
+});
+
+/** An array proxy whose revocation makes `Array.isArray` throw. */
+function revokedArray(): unknown[] {
+  const { proxy, revoke } = Proxy.revocable<unknown[]>([], {});
+  revoke();
+  return proxy;
+}
 
 describe("completion names and descriptions", () => {
   it("leaves names outside the grammar, duplicates and commands below the third level out and reports them", () => {
@@ -798,5 +1080,7 @@ describe("completion instructions and the completion command", () => {
     expect(core.renderCompletion).toBe(renderCompletion);
     expect(core.completionInstructions).toBe(completionInstructions);
     expect(core.CompletionError).toBe(CompletionError);
+    expect(core.fromCommander).toBe(fromCommander);
+    expect(core.fromCac).toBe(fromCac);
   });
 });

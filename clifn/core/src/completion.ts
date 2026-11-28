@@ -1,8 +1,9 @@
 /**
- * Shell completion scripts (CLI-15): bash from a hand-written spec.
+ * Shell completion scripts (CLI-15): bash from a spec written by hand or read from a commander or cac program (CLI-40).
  *
- * A `CompletionSpec` describes a program's subcommands and flags, and `renderCompletion` turns it into a script for
- * one shell. Nothing here writes files (D11): the caller prints the script and the lines from
+ * A `CompletionSpec` describes a program's subcommands and flags. `fromCommander` and `fromCac` read one from the
+ * parser's own objects (D6: ask the tool) without importing either library, and `renderCompletion` turns it into a
+ * script for one shell. Nothing here writes files (D11): the caller prints the script and the lines from
  * `completionInstructions`.
  */
 
@@ -75,7 +76,10 @@ export interface CompletionInstructionsOptions {
   command?: string;
 }
 
-export type CompletionErrorCode = "CLIFN_COMPLETION_INVALID_SPEC" | "CLIFN_COMPLETION_UNSUPPORTED_SHELL";
+export type CompletionErrorCode =
+  | "CLIFN_COMPLETION_UNSUPPORTED_PARSER"
+  | "CLIFN_COMPLETION_INVALID_SPEC"
+  | "CLIFN_COMPLETION_UNSUPPORTED_SHELL";
 
 export class CompletionError extends Error {
   readonly code: CompletionErrorCode;
@@ -120,6 +124,284 @@ function assertProgramName(name: unknown): asserts name is string {
     const shown = typeof name === "string" ? JSON.stringify(name) : `a value of type ${typeof name}`;
     throw new CompletionError("CLIFN_COMPLETION_INVALID_SPEC", `Invalid program name ${shown}: expected ${NAME_PATTERN.source}`);
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Parser adapters: structural reads of commander 11 to 15 and cac 6 objects.
+
+function unsupported(parser: string, where: string, expected: string): CompletionError {
+  return new CompletionError("CLIFN_COMPLETION_UNSUPPORTED_PARSER", `Unsupported ${parser} object: ${where} is not ${expected}`);
+}
+
+interface ParserReader {
+  /** A property of an object, or `CLIFN_COMPLETION_UNSUPPORTED_PARSER` when it is not an object or the read throws. */
+  read(target: unknown, key: string, where: string): unknown;
+  /** The result of calling a method without arguments, failing like `read`. */
+  call(target: unknown, key: string, where: string): unknown;
+  array(value: unknown, where: string): readonly unknown[];
+  string(value: unknown, where: string): string;
+  optionalString(value: unknown, where: string): string | undefined;
+  boolean(value: unknown, where: string): boolean;
+  strings(value: unknown, where: string): string[];
+}
+
+function parserReader(parser: string): ParserReader {
+  const reader: ParserReader = {
+    read(target, key, where) {
+      if ((typeof target !== "object" && typeof target !== "function") || target === null) {
+        throw unsupported(parser, where, "an object");
+      }
+      try {
+        return (target as Record<string, unknown>)[key];
+      } catch {
+        throw unsupported(parser, `${where}.${key}`, "readable");
+      }
+    },
+    call(target, key, where) {
+      const method = reader.read(target, key, where);
+      if (typeof method !== "function") {
+        throw unsupported(parser, `${where}.${key}`, "a function");
+      }
+      try {
+        return (method as () => unknown).call(target);
+      } catch {
+        throw unsupported(parser, `${where}.${key}()`, "callable without arguments");
+      }
+    },
+    array(value, where) {
+      let items: unknown[] | undefined;
+      try {
+        // Holes are read as `undefined`, so a sparse slot fails the shape check like any other malformed entry.
+        items = Array.isArray(value) ? Array.from(value as unknown[]) : undefined;
+      } catch {
+        throw unsupported(parser, where, "readable");
+      }
+      if (items === undefined) {
+        throw unsupported(parser, where, "an array");
+      }
+      return items;
+    },
+    string(value, where) {
+      if (typeof value !== "string") {
+        throw unsupported(parser, where, "a string");
+      }
+      return value;
+    },
+    optionalString(value, where) {
+      return value === undefined ? undefined : reader.string(value, where);
+    },
+    boolean(value, where) {
+      if (typeof value !== "boolean") {
+        throw unsupported(parser, where, "a boolean");
+      }
+      return value;
+    },
+    strings(value, where) {
+      return reader.array(value, where).map((item, index) => reader.string(item, `${where}[${index}]`));
+    },
+  };
+  return reader;
+}
+
+/** One entry per spelling: the first long and short share one, and each further spelling gets its own. */
+function spellingEntries(longs: string[], shorts: string[], base: Omit<CompletionOption, "long" | "short">): CompletionOption[] {
+  const entries: CompletionOption[] = [];
+  for (let i = 0; i < Math.max(longs.length, shorts.length); i += 1) {
+    entries.push({
+      ...(longs[i] === undefined ? {} : { long: longs[i] }),
+      ...(shorts[i] === undefined ? {} : { short: shorts[i] }),
+      ...base,
+    });
+  }
+  return entries;
+}
+
+/**
+ * Sorts a commander option's `long` and `short` fields by their dashes rather than by the field that holds them:
+ * commander 11 and 12 store `--verbose, -v` as long `-v` and short `--verbose` (and a lone `-port` as long), and
+ * commander 13 to 15 store the dual long `--ws, --workspace` as short `--ws` and long `--workspace`. A `--name`
+ * spelling is a long and any other spelling that starts with one dash (`-c`, `-port`) a short, the field named for it
+ * first. A spelling without a leading dash stays in its field, so the renderer reports it.
+ */
+function commanderSpellings(long: string | undefined, short: string | undefined): { longs: string[]; shorts: string[] } {
+  const isLong = (flag: string | undefined): flag is string => flag !== undefined && flag.startsWith("--");
+  const isShort = (flag: string | undefined): flag is string => flag !== undefined && /^-(?!-)/.test(flag);
+  const other = (flag: string | undefined): flag is string => flag !== undefined && !flag.startsWith("-");
+  return {
+    longs: [...[long, short].filter(isLong), ...[long].filter(other)],
+    shorts: [...[short, long].filter(isShort), ...[short].filter(other)],
+  };
+}
+
+/**
+ * Reads a commander 11 to 15 program: `commands`, `options[].long/short/description/required/optional/argChoices/hidden`,
+ * `name()`, `aliases()`, `description()` and `_hidden`. Hidden commands and hidden flags are left out, and an optional
+ * `[value]` sets `valueOptional`. Each flag spelling is a long or a short by its dashes, whichever field holds it, and
+ * a second long or short spelling gets its own entry with the same value, choices and description. A command object
+ * that appears more than once (a cycle included) becomes one spec command, which `renderCompletion` bounds like any
+ * spec, and a program nested more than 32 commands deep throws `CLIFN_COMPLETION_INVALID_SPEC` as `renderCompletion`
+ * would. An object of any other shape throws `CLIFN_COMPLETION_UNSUPPORTED_PARSER`.
+ */
+export function fromCommander(program: unknown): CompletionSpec {
+  const reader = parserReader("commander");
+  const { read, call } = reader;
+
+  const readOptions = (command: unknown, where: string): CompletionOption[] =>
+    reader.array(read(command, "options", where), `${where}.options`).flatMap((option, index) => {
+      const at = `${where}.options[${index}]`;
+      const long = reader.optionalString(read(option, "long", at), `${at}.long`);
+      const short = reader.optionalString(read(option, "short", at), `${at}.short`);
+      const description = reader.string(read(option, "description", at), `${at}.description`);
+      const required = reader.boolean(read(option, "required", at), `${at}.required`);
+      const optional = reader.boolean(read(option, "optional", at), `${at}.optional`);
+      const hidden = reader.boolean(read(option, "hidden", at), `${at}.hidden`);
+      const argChoices = read(option, "argChoices", at);
+      const choices = argChoices === undefined ? undefined : reader.strings(argChoices, `${at}.argChoices`);
+      if (hidden) {
+        return [];
+      }
+      const { longs, shorts } = commanderSpellings(long, short);
+      if (longs.length === 0 && shorts.length === 0) {
+        throw unsupported("commander", at, "an option with a long or short flag");
+      }
+      return spellingEntries(longs, shorts, {
+        ...(description === "" ? {} : { description }),
+        takesValue: required || optional,
+        ...(choices === undefined ? {} : { choices }),
+        ...(optional && !required ? { valueOptional: true } : {}),
+      });
+    });
+
+  type Entry = { -readonly [K in keyof CompletionCommand]: CompletionCommand[K] };
+  /** The spec command read for each commander command object; `null` for a hidden one. */
+  const seen = new Map<unknown, Entry | null>();
+  const readCommands = (parent: unknown, where: string, depth: number): CompletionCommand[] =>
+    reader.array(read(parent, "commands", where), `${where}.commands`).flatMap((command, index) => {
+      const known = seen.get(command);
+      if (known !== undefined) {
+        return known === null ? [] : [known];
+      }
+      const at = `${where}.commands[${index}]`;
+      if (depth > MAX_SPEC_DEPTH) {
+        // renderCompletion rejects such a spec too; stopping here keeps the read's stack bounded.
+        throw invalidSpec(at, `nested at most ${MAX_SPEC_DEPTH} commands deep`);
+      }
+      const hidden = reader.boolean(read(command, "_hidden", at), `${at}._hidden`);
+      const name = reader.string(call(command, "name", at), `${at}.name()`);
+      const aliases = reader.strings(call(command, "aliases", at), `${at}.aliases()`);
+      const description = reader.string(call(command, "description", at), `${at}.description()`);
+      const options = readOptions(command, at);
+      if (hidden) {
+        seen.set(command, null);
+        return [];
+      }
+      const entry: Entry = {
+        name,
+        ...(description === "" ? {} : { description }),
+        ...(aliases.length === 0 ? {} : { aliases }),
+        options,
+      };
+      // Recorded before its subcommands are read, so a command reached again through them is this same entry.
+      seen.set(command, entry);
+      const children = readCommands(command, at, depth + 1);
+      if (children.length > 0) {
+        entry.commands = children;
+      }
+      return [entry];
+    });
+
+  const name = reader.string(call(program, "name", "program"), "program.name()");
+  const options = readOptions(program, "program");
+  const commands = readCommands(program, "program", 1);
+  return { name, commands, options };
+}
+
+/**
+ * Splits a cac `rawName` such as `-f, --format <format>` into its flags as declared; a name written without dashes
+ * gets the dashes cac matches it with (one for a single letter, two otherwise).
+ */
+function cacSpellings(rawName: string): { flags: string[]; takesValue: boolean; valueOptional: boolean } {
+  const value = /[<[]/.exec(rawName);
+  const flags = rawName
+    .slice(0, value?.index ?? rawName.length)
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part !== "")
+    .map((part) => (part.startsWith("-") ? part : part.length === 1 ? `-${part}` : `--${part}`));
+  return { flags, takesValue: value !== null, valueOptional: value?.[0] === "[" };
+}
+
+/**
+ * Reads a cac 6 program: `name`, `commands[].name/aliasNames/description/options`, `options[].rawName/description`
+ * and `globalCommand`. The default command's flags (a command whose name is empty) are offered at the program level
+ * with `inherited: false`, since the named commands do not accept them, and each of its aliases is a command with
+ * those flags. An object of any other shape throws `CLIFN_COMPLETION_UNSUPPORTED_PARSER`.
+ */
+export function fromCac(cli: unknown): CompletionSpec {
+  const reader = parserReader("cac");
+  const { read } = reader;
+
+  const readOptions = (command: unknown, where: string): CompletionOption[] =>
+    reader.array(read(command, "options", where), `${where}.options`).flatMap((option, index) => {
+      const at = `${where}.options[${index}]`;
+      const rawName = reader.string(read(option, "rawName", at), `${at}.rawName`);
+      // cac keeps an omitted option description as `undefined`.
+      const description = reader.optionalString(read(option, "description", at), `${at}.description`) ?? "";
+      const { flags, takesValue, valueOptional } = cacSpellings(rawName);
+      const base = {
+        ...(description === "" ? {} : { description }),
+        takesValue,
+        ...(valueOptional ? { valueOptional: true } : {}),
+      };
+      if (flags.length === 0) {
+        // Nothing usable in the name: keep it as written so the renderer reports it.
+        return [{ long: rawName, ...base }];
+      }
+      return spellingEntries(
+        flags.filter((flag) => flag.startsWith("--")),
+        flags.filter((flag) => !flag.startsWith("--")),
+        base,
+      );
+    });
+
+  const name = reader.string(read(cli, "name", "cli"), "cli.name");
+  const options = readOptions(read(cli, "globalCommand", "cli"), "cli.globalCommand");
+  const commands: CompletionCommand[] = [];
+  reader.array(read(cli, "commands", "cli"), "cli.commands").forEach((command, index) => {
+    const at = `cli.commands[${index}]`;
+    const commandName = reader.string(read(command, "name", at), `${at}.name`);
+    const aliases = reader.strings(read(command, "aliasNames", at), `${at}.aliasNames`);
+    const description = reader.string(read(command, "description", at), `${at}.description`);
+    const commandOptions = readOptions(command, at);
+    if (commandName !== "") {
+      commands.push({
+        name: commandName,
+        ...(description === "" ? {} : { description }),
+        ...(aliases.length === 0 ? {} : { aliases }),
+        options: commandOptions,
+      });
+      return;
+    }
+    // cac runs the default command for any of its aliases too, so each alias is a command with its flags.
+    for (const alias of aliases) {
+      commands.push({ name: alias, ...(description === "" ? {} : { description }), options: commandOptions });
+    }
+    // A flag spelling the program already has globally keeps its global entry.
+    const global = new Set(options.flatMap((option) => [option.long, option.short]));
+    for (const { long, short, ...rest } of commandOptions) {
+      const keptLong = long !== undefined && !global.has(long) ? long : undefined;
+      const keptShort = short !== undefined && !global.has(short) ? short : undefined;
+      if (keptLong !== undefined || keptShort !== undefined) {
+        options.push({
+          ...(keptLong === undefined ? {} : { long: keptLong }),
+          ...(keptShort === undefined ? {} : { short: keptShort }),
+          ...rest,
+          inherited: false,
+        });
+      }
+    }
+  });
+  return { name, commands, options };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

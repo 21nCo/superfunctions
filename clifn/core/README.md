@@ -294,34 +294,29 @@ These module entrypoints are the generic surface that repository CLIs can share:
   - the cache is `<state>/update-check.json` under `resolveAppPaths(appName).state`, written to a unique temporary file and renamed (mode `0o600` on POSIX), so concurrent runs leave one valid file; a missing, unreadable or malformed cache counts as never checked, and temporary files older than an hour are removed by the next write. A hostile registry or proxy beyond TLS, symlinks planted in the state directory and a hostile local user are not defended against yet
 - `@clifn/core/completion`
   - `renderCompletion(spec, "bash")` -> `{ script, skipped }`: subcommands (to three levels), their aliases, flags (each flag name at a level follows one definition: the level's own, else the nearest ancestor's that passes down) and the choices of a flag that takes a value; a value without choices is left to bash's default completion, and a following word that starts with `-` is not read as a value the flag may leave out (`valueOptional`). The script uses only bash 3.2 constructs (no `mapfile`, associative arrays or `compopt`), joins the parts of a word bash splits at `:` and `=`, runs such as `::` included (blanks keep separate words apart), shows no descriptions, stops completing flags and subcommands after a standalone `--`, and compares the words before the cursor without the quotes and backslashes typed into them (nothing is evaluated)
-  - the spec is written by hand: `{ name, commands: [{ name, description?, aliases?, options, commands? }], options: [{ long?, short?, description?, takesValue, choices?, valueOptional?, inherited? }] }`, with flags written with their dashes (`--format`, `-f`); `inherited: false` keeps a flag from the level's subcommands, which keep their ancestor's definition of the same name
+  - `fromCommander(program)` (commander 11 to 15: `commands`, `options[].long/short/description/required/optional/argChoices/hidden`, `name()`, `aliases()`, `description()`, `_hidden`) and `fromCac(cli)` (cac 6: `name`, `commands[].name/aliasNames/description/options`, `options[].rawName/description`, `globalCommand`) read a `CompletionSpec` from the parser's own objects without importing either library. commander's hidden commands and flags are left out, an optional `[value]` sets `valueOptional`, and each flag spelling is a long (`--x`) or a short (any single-dash spelling, such as `-v` or `-port`) by its dashes, whichever field holds it (commander 11 and 12 store `--verbose, -v` reversed); a second long or short spelling, such as the dual long `--ws, --workspace`, gets its own entry with the same value, choices and description. cac flags keep their declared dashes, an omitted description is allowed, and the default command's flags are offered at the program level with `inherited: false` and under each of its aliases, which become commands. An object of any other shape, a throwing getter or a sparse array included, throws `CompletionError` with `CLIFN_COMPLETION_UNSUPPORTED_PARSER`; a command object commander lists twice, or in a cycle, becomes one spec command
+  - a spec can also be written by hand: `{ name, commands: [{ name, description?, aliases?, options, commands? }], options: [{ long?, short?, description?, takesValue, choices?, valueOptional?, inherited? }] }`, with flags written with their dashes (`--format`, `-f`); `inherited: false` keeps a flag from the level's subcommands, which keep their ancestor's definition of the same name
   - command, alias and flag names (without dashes) and choices must match `^[A-Za-z0-9][A-Za-z0-9:_-]*$`; any other name, a repeated name and a command below the third level is left out of the script and listed in `skipped` (`{ kind, name, path, reason }`); a command left out takes its aliases, flags and subcommands with it, and each of those names is listed too, with the command's reason (`invalid-name` for a name outside the grammar, `duplicate` for a flag spelling repeated at its level), at each place a reused command object appears (inside a command left out, a command object already on the path above it, kept levels included, is cut where it repeats; the kept levels themselves follow a cycle down to the third level); a command whose own name is outside the grammar is completed under its first usable alias, and one with no usable alias is left out the same way; a program name outside the grammar, a malformed spec, commands nested more than 32 deep once repeats are cut and a spec that would fill more than 100,000 `skipped` entries (limits that keep the listing of a reused command object at each place finite in time and memory) throw `CompletionError` with `CLIFN_COMPLETION_INVALID_SPEC`, and any shell other than `bash` `CLIFN_COMPLETION_UNSUPPORTED_SHELL`
   - `completionInstructions(name, "bash", { command? })` returns the lines telling the user where the script goes (`~/.local/share/bash-completion/completions/<name>` or `eval` from `~/.bashrc`); nothing writes files (D11)
 
 ### Shell completion
 
-A `completion bash` command takes a few lines. Print the script on stdout, so users can redirect it to a file, and the instructions on stderr:
+A `completion bash` command takes a few lines. Read the spec from the program you already have, print the script on stdout, so users can redirect it to a file, and the instructions on stderr:
 
 ```ts
-import { completionInstructions, renderCompletion, type CompletionSpec } from "@clifn/core/completion";
-
-const spec: CompletionSpec = {
-  name: "my-cli",
-  options: [{ long: "--format", short: "-f", description: "Output format", takesValue: true, choices: ["text", "json"] }],
-  commands: [{ name: "serve", aliases: ["s"], options: [{ long: "--port", takesValue: true }] }],
-};
+import { completionInstructions, fromCommander, renderCompletion } from "@clifn/core/completion";
 
 program
   .command("completion")
   .description("Print the bash completion script")
   .argument("<shell>", "bash")
   .action((shell) => {
-    process.stdout.write(renderCompletion(spec, shell).script);
-    for (const line of completionInstructions(spec.name, shell)) process.stderr.write(`${line}\n`);
+    process.stdout.write(renderCompletion(fromCommander(program), shell).script);
+    for (const line of completionInstructions(program.name(), shell)) process.stderr.write(`${line}\n`);
   });
 ```
 
-Interactive checks in a real bash are part of CLI-8.
+With cac, use `fromCac(cli)` and `cli.name`. Interactive checks in a real bash are part of CLI-8.
 
 ## Adoption boundary
 
@@ -432,7 +427,7 @@ If `extfn/cli` needs a generic capability that is not yet exported by `clifn`, t
 - `@clifn/core/config-loader` rejects remote config URLs and unsupported extensions with explicit error codes.
 - `@clifn/core/config-loader` with `policy: "data-only"` never runs a discovered config and runs an explicit TS/JS/MJS/CJS config only with `trustExecutableConfig: true` (`CLIFN_CONFIG_UNTRUSTED` otherwise).
 - `@clifn/core/env` uses explicit `CLIFN_ENV_*` error codes for missing, invalid, and out-of-range values.
-- `@clifn/core/completion` only builds script text: it never writes files.
+- `@clifn/core/completion` only builds script text: it never writes files and never imports `commander` or `cac`, reading their objects structurally instead.
 
 ## Conduct v0.3 compatibility note
 
