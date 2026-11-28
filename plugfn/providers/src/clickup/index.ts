@@ -2,11 +2,11 @@ import { applySelectedResources } from '../shared/selected-resources.js';
 import { declareContracts } from '../shared/selected-contracts.js';
 import { restAction, jsonObject, remoteId, segment } from '../shared/rest-action.js';
 import { z } from 'zod';
-import type { ActionContext } from 'plugfn';
-import { AuthType } from 'plugfn';
-import type { Provider } from 'plugfn';
-import { TriggerType } from 'plugfn';
-import type { WebhookVerificationContext } from 'plugfn';
+import type { ActionContext } from '@plugfn/core';
+import { AuthType } from '@plugfn/core';
+import type { Provider } from '@plugfn/core';
+import { TriggerType } from '@plugfn/core';
+import type { WebhookVerificationContext } from '@plugfn/core';
 import { verifyRawBodyHmac } from '../shared/signature.js';
 
 export const clickupProvider: Provider = {

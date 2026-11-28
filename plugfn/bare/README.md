@@ -1,0 +1,12 @@
+# plugfn
+
+PlugFn's front door:
+
+- `import … from "plugfn"` gives [`@plugfn/core`](https://www.npmjs.com/package/@plugfn/core), pinned to exactly this version.
+  Up to 0.3.0 the `plugfn` package was the core itself; from 0.3.1 the core is published as `@plugfn/core`, and
+  `plugfn` re-exports it with the same named exports.
+- `npx plugfn <command>` runs [`@plugfn/cli`](https://www.npmjs.com/package/@plugfn/cli) at exactly this version.
+
+Installing `plugfn` as a library installs only the core; the command fetches the CLI when it runs (unless the same
+CLI version is installed). The scoped `@plugfn/*` packages stay the way to install a single part; see the
+[PlugFn README](https://github.com/21nCo/superfunctions/tree/dev/plugfn#readme).

@@ -1,9 +1,9 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { ProviderRegistry } from 'plugfn';
+import { ProviderRegistry } from '@plugfn/core';
 import { clickupProvider } from '../../src/clickup/index.js';
-import { NoopLogger } from 'plugfn';
-import { WebhookHandler } from 'plugfn';
+import { NoopLogger } from '@plugfn/core';
+import { WebhookHandler } from '@plugfn/core';
 
 const encoder = new TextEncoder();
 

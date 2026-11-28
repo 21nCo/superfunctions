@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { createPlugFnRouter, MemoryAdapter, NoopLogger, plugFn, ProviderRegistry, WebhookHandler } from 'plugfn';
+import { createPlugFnRouter, MemoryAdapter, NoopLogger, plugFn, ProviderRegistry, WebhookHandler } from '@plugfn/core';
 import { githubProvider } from '../../src/github/index.js';
 
 const encoder = new TextEncoder();

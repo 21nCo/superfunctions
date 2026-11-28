@@ -1,0 +1,48 @@
+{
+  "name": "plugfn",
+  "version": "0.3.1",
+  "description": "PlugFn: import \"plugfn\" for @plugfn/core, npx plugfn for @plugfn/cli",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js",
+      "default": "./index.js"
+    }
+  },
+  "bin": {
+    "plugfn": "./bin/cli.mjs"
+  },
+  "frontDoor": {
+    "cli": "@plugfn/cli"
+  },
+  "files": [
+    "bin",
+    "index.js",
+    "index.d.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node --check bin/cli.mjs",
+    "test": "node --test test/front-door.test.mjs"
+  },
+  "dependencies": {
+    "@plugfn/core": "0.3.1"
+  },
+  "devDependencies": {
+    "@plugfn/cli": "0.3.1"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "plugfn/bare"
+  },
+  "bugs": {
+    "url": "https://github.com/21nCo/superfunctions/issues"
+  },
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -67,7 +67,7 @@
 
 Reference snapshot: `core/tests/baseline/current-failures.snapshot.md`
 
-- Command: `npm exec --workspace plugfn -- vitest --run || true`
+- Command: `npm exec --workspace @plugfn/core -- vitest --run || true`
 - Result: 1 test file run, 6 tests total, 3 failed, 3 passed.
 - Recurring failure signature:
   - `Invalid encrypted data format`
