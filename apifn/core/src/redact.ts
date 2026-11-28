@@ -128,6 +128,8 @@ const AUTH_PARAMS = new Set(["response", "cnonce", "nonce", "opaque"]);
 
 class Registry implements CredentialRegistry {
   private readonly values = new Map<string, boolean>();
+  /** The longest registered spelling (an encoded form may be up to 9 times its value's length). */
+  private longest = 0;
   private automaton: Automaton | undefined;
   private readonly names: ReadonlySet<string>;
 
@@ -148,6 +150,7 @@ class Registry implements CredentialRegistry {
     for (const form of [text, JSON.stringify(text).slice(1, -1), encoded, encoded.replace(/%20/g, "+")]) {
       if (!this.values.has(form)) {
         this.values.set(form, form.length < 8 || /^\d+$/.test(form) || typeof value !== "string");
+        this.longest = Math.max(this.longest, form.length);
         this.automaton = undefined;
       }
     }
@@ -240,6 +243,10 @@ class Registry implements CredentialRegistry {
         }
       } else if (URL_HEADERS.has(lower)) {
         this.collectUrl(value, url);
+      } else {
+        // Any other header (Link: <https://h/next?access_token=V>, Refresh: 0; url=...): what the text passes'
+        // URL-token pass redacts in it is registered, as for Location.
+        redactTextIn(value, this.collecting());
       }
     }
   }
@@ -297,7 +304,8 @@ class Registry implements CredentialRegistry {
     if (this.values.size === 0) return 0;
     const automaton = (this.automaton ??= buildAutomaton(this.values));
     let state = 0;
-    for (let i = Math.max(0, text.length - 65_536); i < text.length; i += 1) {
+    // A dangling end is shorter than the longest spelling, so the scan starts that far back and covers every form.
+    for (let i = Math.max(0, text.length - this.longest); i < text.length; i += 1) {
       const code = text.charCodeAt(i);
       let next = automaton.edges.get(state * 65_536 + code);
       while (next === undefined && state !== 0) {
@@ -389,10 +397,14 @@ function splitParams(raw: string): Array<[string | undefined, string, string]> {
 const MAX_NESTING = 3;
 /**
  * How a decoded parameter value is read: as a URL reference when it is rooted as one (a scheme with slashes, a
- * leading slash, ? or #); otherwise as a parameter list when it has an = (email=u@x&access_token=V is a list,
- * whatever @ ? # it holds); otherwise as a relative reference when it has @ ? or # (u:V@host); else not nested.
+ * leading slash, ? or #) or the WHATWG parser reads it as an absolute URL (https:u:t=V@host, a leading space or tab,
+ * which the parser strips); such an absolute URL with an = is read as a parameter list too ("both", the union of
+ * the two readings). Otherwise it is a parameter list when it has an = (email=u@x&access_token=V is a list, whatever
+ * @ ? # it holds), a relative reference when it has @ ? or # (u:V@host), else not nested.
  */
-function nestedKind(value: string): "url" | "params" | undefined {
+function nestedKind(value: string): "url" | "params" | "both" | undefined {
+  // An absolute URL (with a scheme the parser accepts) is a URL first; with an = its list reading is added.
+  if (/^[\u0000- ]*[A-Za-z][A-Za-z0-9+.\t\n\r-]*:/.test(value) && safe(() => new URL(value), undefined)) return value.includes("=") ? "both" : "url";
   if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/?#]/.test(value)) return "url";
   if (value.includes("=")) return "params";
   return /[@?#]/.test(value) ? "url" : undefined;
@@ -424,7 +436,12 @@ function redactPiece(written: string, ctx: Context, depth: number): string {
       ctx.capture?.found(undefined, [decoded, written]);
       return REDACTED;
     }
-    const nested = kind === "url" ? redactRef(decoded, ctx, depth + 1) : redactParams(decoded, ctx, depth + 1);
+    let nested = kind === "params" ? redactParams(decoded, ctx, depth + 1) : redactRef(decoded, ctx, depth + 1);
+    if (kind === "both") {
+      // The union: the list reading of what the URL reading left, and (for the registry) of the value as written.
+      if (ctx.capture) redactParams(decoded, ctx, depth + 1);
+      nested = redactParams(nested, ctx, depth + 1);
+    }
     if (nested !== decoded) out = decoded === written ? nested : encodePiece(nested);
   }
   return scrubPiece(out, ctx, formDecode);
@@ -517,7 +534,9 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
   }
   let changed = false;
   if (url.username || url.password) {
-    ctx.capture?.found(undefined, [percentDecode(url.password), url.password, percentDecode(url.username), url.username]);
+    // A password with = (https:alice:t=V@host) also gives the pieces a list reading of it would take as values.
+    const pieces = percentDecode(url.password).split("=").slice(1);
+    ctx.capture?.found(undefined, [percentDecode(url.password), url.password, percentDecode(url.username), url.username, ...pieces]);
     url.username = "";
     url.password = "";
     changed = true;

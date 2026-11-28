@@ -10,6 +10,7 @@ import {
 import {
   WITHHELD,
   createCredentialRegistry,
+  PROVENANCE_WARNINGS,
   redactBody,
   redactHeaders,
   redactText,
@@ -1657,34 +1658,34 @@ describe("round 11 boundary families", () => {
   });
 });
 
+/** Every output of a run: the returned report, JSON, failed JUnit, console and LogFn. */
+async function runAndReportAll(items: CollectionItem[], options: Parameters<typeof runCollection>[1]) {
+  const json: string[] = [];
+  const consoleText: string[] = [];
+  const logs = logCollector();
+  const jsonReporter = createJsonReporter({ write: (text) => json.push(text) });
+  const consoleReporter = createConsoleReporter({ write: (text) => consoleText.push(text), color: false });
+  const report = await runCollection(collection(items), {
+    ...options,
+    reporter: {
+      onRequestStart: (item) => consoleReporter.onRequestStart?.(item),
+      onRequestComplete: (result) => {
+        logs.reporter.onRequestComplete?.(result);
+        consoleReporter.onRequestComplete?.(result);
+      },
+      onComplete: (completed) => {
+        jsonReporter.onComplete?.(completed);
+        consoleReporter.onComplete?.(completed);
+      },
+    },
+  });
+  const outputs = { report: JSON.stringify(report), json: json.join(""), junit: reportToJUnitXml(report), console: consoleText.join(""), logfn: JSON.stringify(logs.records) };
+  return { report, outputs };
+}
+
 describe("round 12 boundary families", () => {
   const reply = (status: number, body: string, headers: unknown = {}): HttpClientResponse => ({ status, headers: headers as Record<string, string>, body, size: body.length, duration: 1 });
   const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
-
-  /** Every output of a run: the returned report, JSON, failed JUnit, console and LogFn. */
-  async function runAndReportAll(items: CollectionItem[], options: Parameters<typeof runCollection>[1]) {
-    const json: string[] = [];
-    const consoleText: string[] = [];
-    const logs = logCollector();
-    const jsonReporter = createJsonReporter({ write: (text) => json.push(text) });
-    const consoleReporter = createConsoleReporter({ write: (text) => consoleText.push(text), color: false });
-    const report = await runCollection(collection(items), {
-      ...options,
-      reporter: {
-        onRequestStart: (item) => consoleReporter.onRequestStart?.(item),
-        onRequestComplete: (result) => {
-          logs.reporter.onRequestComplete?.(result);
-          consoleReporter.onRequestComplete?.(result);
-        },
-        onComplete: (completed) => {
-          jsonReporter.onComplete?.(completed);
-          consoleReporter.onComplete?.(completed);
-        },
-      },
-    });
-    const outputs = { report: JSON.stringify(report), json: json.join(""), junit: reportToJUnitXml(report), console: consoleText.join(""), logfn: JSON.stringify(logs.records) };
-    return { report, outputs };
-  }
 
   it("registers exactly what the structured passes redact, in every structured position and across every output", async () => {
     // Strong names carry an identifier-shaped value; weak names (code) are registered only when opaque.
@@ -1916,5 +1917,214 @@ describe("round 12 boundary families", () => {
     // A relative reference from a safe hop stays as written on every pass.
     expect(once.response.redirects[1]).toMatchObject({ url: "https://safe.example.test/a", location: "/public?view=detail" });
     expect(JSON.stringify(once)).not.toContain(label);
+  });
+});
+
+describe("round 13 boundary families", () => {
+  const reply = (status: number, body: string, headers: unknown = {}): HttpClientResponse => ({ status, headers: headers as Record<string, string>, body, size: body.length, duration: 1 });
+  const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+  const expectAbsent = (outputs: Record<string, string>, values: string[]) => {
+    for (const [name, text] of Object.entries(outputs)) for (const value of values) expect(text, `${name} ${value}`).not.toContain(value);
+  };
+  /** A direct report of results that never went through the runner, in every reporter: JSON, failed JUnit, console and LogFn. */
+  const reportDirectly = (results: unknown[]) => {
+    const json: string[] = [];
+    const consoleText: string[] = [];
+    const logs = logCollector();
+    const consoleReporter = createConsoleReporter({ write: (text) => consoleText.push(text), color: false });
+    for (const result of results) {
+      logs.reporter.onRequestComplete?.(result as never);
+      consoleReporter.onRequestComplete?.(result as never);
+    }
+    const report = { id: "r", collectionName: "c", environment: "e", startedAt: "", completedAt: "", duration: 1, results, summary: { total: 1, passed: 0, failed: 1, skipped: 0, errors: 0, duration: 1 } } as unknown as RunReport;
+    createJsonReporter({ write: (text) => json.push(text) }).onComplete?.(report);
+    return { json: json.join(""), junit: reportToJUnitXml(report), console: consoleText.join(""), logfn: JSON.stringify(logs.records) };
+  };
+
+  it("keeps a collection failure on a retried attempt or a received hop sticky, with status and attempt count kept", async () => {
+    const value = fake("retried-provenance");
+    let sends = 0;
+    const retried: HttpClient = {
+      send: async () => ((sends += 1), sends === 1 ? reply(503, "{}", { location: `https://example.test:bad/p?token=${value}` }) : reply(200, `echo ${value}`)),
+    };
+    const first = await runAndReportAll([request("retried", { method: "GET", url: "{{baseUrl}}/r" }, failing)], { environment: "test", allowScripts: true, retries: 1, httpClient: retried });
+    expect(sends).toBe(2);
+    expect(first.report.results[0]).toMatchObject({ status: "failed", statusCode: 200, response: { status: 200, body: WITHHELD }, assertions: [{ passed: false, actual: WITHHELD }] });
+    expect(first.report.results[0]?.attempts?.map((attempt) => [attempt.attempt, attempt.statusCode])).toEqual([[1, 503], [2, 200]]);
+    expect(first.report.results[0]?.warnings).toContain(PROVENANCE_WARNINGS.collection);
+    expectAbsent(first.outputs, [value]);
+
+    // The fetch client: a 302 with a valid Location and an unparseable Content-Location the redirect record omits.
+    let fetches = 0;
+    const fetchClient = createFetchHttpClient({
+      fetchImpl: (async (url: string) => {
+        fetches += 1;
+        if (new URL(url).pathname === "/final") return new Response(`echo ${value}`, { status: 200 });
+        return new Response(null, { status: 302, headers: { location: "/final", "content-location": `https://example.test:bad/p?token=${value}` } });
+      }) as unknown as typeof fetch,
+    });
+    const hop = await runAndReportAll([request("hop", { method: "GET", url: "{{baseUrl}}/start" }, failing)], { environment: "test", allowScripts: true, httpClient: fetchClient });
+    expect(fetches).toBe(2);
+    expect(hop.report.results[0]).toMatchObject({ status: "failed", statusCode: 200, response: { body: WITHHELD } });
+    expectAbsent(hop.outputs, [value]);
+  });
+
+  it("runs every collector of a direct result and keeps only the allow-list under incomplete provenance", () => {
+    const value = fake("direct-key");
+    // A bad top-level URL does not stop the response collector: the x-api-key echoed in the name is scrubbed.
+    const named = {
+      name: `call ${value}`,
+      path: `dir/${value}.yml`,
+      method: "GET",
+      url: "https://example.test:bad/x",
+      status: "failed",
+      statusCode: 200,
+      duration: 3,
+      assertions: [{ name: "status", passed: false }],
+      response: { status: 200, headers: { "x-api-key": value }, body: "{}", size: 2 },
+    };
+    const sanitized = sanitizeRequestResult(named);
+    expect(sanitized).toMatchObject({ name: "call [REDACTED]", path: "dir/[REDACTED].yml", method: "GET", status: "failed", statusCode: 200, duration: 3 });
+    expectAbsent(reportDirectly([named]), [value]);
+
+    // A response whose header map cannot be read: every member but the allow-list is withheld.
+    const opaque = `${fake("unknown-carrier")}9Zq`;
+    const unreadable = Object.defineProperty({}, "x-token", { enumerable: true, get: () => { throw new Error("unavailable"); } });
+    const broken = {
+      name: "broken",
+      path: "broken.yml",
+      method: "GET",
+      url: "https://api.example.test/b",
+      status: "failed",
+      statusCode: 200,
+      duration: 4,
+      meta: opaque,
+      warnings: [`saw ${opaque}`, PROVENANCE_WARNINGS.headers],
+      attempts: [{ attempt: 1, statusCode: 200, duration: 4, note: opaque }],
+      assertions: [{ name: "a", passed: false, extra: opaque }, { name: "b", passed: opaque }],
+      request: { method: "GET", url: `https://api.example.test/b?q=${opaque}`, headers: { "x-trace": opaque } },
+      response: { status: 200, headers: unreadable, body: "b", size: 1, extra: opaque },
+    };
+    const out = sanitizeRequestResult(broken) as unknown as Record<string, unknown>;
+    expect(out).toMatchObject({
+      name: "broken",
+      path: "broken.yml",
+      method: "GET",
+      url: WITHHELD,
+      status: "failed",
+      statusCode: 200,
+      duration: 4,
+      meta: WITHHELD,
+      warnings: [WITHHELD, PROVENANCE_WARNINGS.headers],
+      attempts: [{ attempt: 1, statusCode: 200, duration: 4, note: WITHHELD }],
+      assertions: [{ name: WITHHELD, passed: false, extra: WITHHELD }, { name: WITHHELD, passed: WITHHELD }],
+      request: { method: "GET", url: WITHHELD, headers: { "x-trace": WITHHELD } },
+      response: { status: 200, size: 1, body: WITHHELD, extra: WITHHELD },
+    });
+    expectAbsent(reportDirectly([broken]), [opaque]);
+  });
+
+  it("reads each response header once into the snapshot scripts and the report share", async () => {
+    const values = [fake("first-read"), fake("second-read")];
+    let reads = 0;
+    let sends = 0;
+    const headers = Object.defineProperty({ "content-type": "text/plain" }, "authorization", { enumerable: true, get: () => values[Math.min(reads++, 1)] });
+    const httpClient: HttpClient = { send: async () => ((sends += 1), reply(200, "ok", headers)) };
+    const script = testScript(`test("auth " + res.headers.authorization, function() { expect(res.headers.authorization).to.equal("other"); });`);
+    const { report, outputs } = await runAndReportAll([request("getter", { method: "GET", url: "{{baseUrl}}/g" }, script)], { environment: "test", allowScripts: true, httpClient });
+    expect(sends).toBe(1);
+    expect(reads).toBe(1);
+    expect(report.results[0]).toMatchObject({ status: "failed", statusCode: 200, assertions: [{ passed: false }] });
+    expectAbsent(outputs, values);
+  });
+
+  it("reads a nested absolute URL with userinfo as a URL, and as a list too when it has =, in every position", () => {
+    const value = fake("nested-userinfo");
+    const nested = [
+      `https:alice:t=${value}@host.example.test/p`,
+      `http:user=1:${value}@host.example.test/p`,
+      ` https://a=b:${value}@host.example.test/p`,
+      `\thttps://a=b:${value}@host.example.test/p`,
+      `https:\t//a=b:${value}@host.example.test/p`,
+      `https://a=b:${value}@host.example.test/p`,
+      `https:alice:${value}@host.example.test/p`,
+      `https://alice:${value}@host.example.test/p?x=1&access_token=${value}`,
+    ];
+    for (const text of nested) {
+      // The parser reads userinfo in each of these.
+      expect(new URL(text).password || new URL(text).username, JSON.stringify(text)).not.toBe("");
+      const encoded = encodeURIComponent(text);
+      for (const url of [`https://app.example.test/?next=${encoded}&page=2`, `https://app.example.test/#next=${encoded}&page=2`]) {
+        const redacted = redactUrl(url);
+        expect(decodeURIComponent(redacted), url).not.toContain(value);
+        expect(redacted, url).toContain("page=2");
+        const registry = createCredentialRegistry();
+        registry.collectRequest({ url });
+        expect(registry.scrub(`echo ${value}`), url).toBe("echo [REDACTED]");
+      }
+      const form = `next=${encoded}&page=2`;
+      const body = redactBody(form, { contentType: "application/x-www-form-urlencoded" });
+      expect(decodeURIComponent(body), form).not.toContain(value);
+      expect(body).toContain("page=2");
+      const registry = createCredentialRegistry();
+      registry.collectRequest({ headers: { "content-type": "application/x-www-form-urlencoded" }, body: form });
+      expect(registry.scrub(`echo ${value}`), form).toBe("echo [REDACTED]");
+    }
+    // A nested value that is not an absolute URL stays a list (no regression of the round-12 reading).
+    expect(redactUrl(`https://app.example.test/?next=email%3Du%40x.test%26access_token%3D${value}`)).toBe("https://app.example.test/?next=email%3Du%40x.test%26access_token%3D[REDACTED]");
+  });
+
+  it("withholds a Set-Cookie field whose first pair is not token=value, and registers what URL-valued headers redact", async () => {
+    const value = fake("cookie-attribute");
+    for (const field of [`bad name=first; Path=/${value}`, `(x)=1; Domain=${value}`, `=first; Path=/${value}`, `a b=c; Max-Age=1; Path=/${value}`]) {
+      expect(redactHeaders({ "set-cookie": field }), field).toEqual({ "set-cookie": "[REDACTED]" });
+    }
+    // A valid first pair keeps its strict attributes.
+    expect(redactHeaders({ "set-cookie": "sid=x; Path=/app; HttpOnly" })).toEqual({ "set-cookie": "sid=[REDACTED]; Path=/app; HttpOnly" });
+
+    const link = fake("link-token");
+    const refresh = fake("refresh-url-token");
+    const headers = {
+      "set-cookie": `bad name=first; Path=/${value}`,
+      link: `<https://h.example.test/next?access_token=${link}>; rel="next"`,
+      refresh: `0; url=https://h.example.test/cb?access_token=${refresh}`,
+    };
+    const httpClient: HttpClient = { send: async () => reply(400, `echo ${link} ${refresh}`, headers) };
+    const { report, outputs } = await runAndReportAll([request("headers", { method: "GET", url: "{{baseUrl}}/h" }, failing)], { environment: "test", allowScripts: true, httpClient });
+    expect(report.results[0]?.response?.body).toBe("echo [REDACTED] [REDACTED]");
+    expect(report.results[0]?.response?.headers?.["set-cookie"]).toBe("[REDACTED]");
+    expectAbsent(outputs, [value, link, refresh]);
+  });
+
+  it("registers a credential a script assigns when it assigns it, before the script removes it and throws", async () => {
+    const variable = fake("assigned-session");
+    const header = fake("assigned-header");
+    let sends = 0;
+    const httpClient: HttpClient = { send: async () => ((sends += 1), reply(200, "{}")) };
+    const pre = (code: string) => ({ runtime: { scripts: [{ type: "pre-request" as const, code }] } });
+    const items = [
+      request("1-variable", { method: "GET", url: "{{baseUrl}}/v" }, pre(`env.set("session_token", ${JSON.stringify(variable)}); env.unset("session_token"); throw new Error("rejected " + ${JSON.stringify(variable)});`)),
+      request("2-property", { method: "GET", url: "{{baseUrl}}/p" }, pre(`env.session_token = ${JSON.stringify(variable)}; env.unset("session_token"); throw new Error("rejected " + ${JSON.stringify(variable)});`)),
+      request("3-header", { method: "GET", url: "{{baseUrl}}/h" }, pre(`req.headers["x-api-key"] = ${JSON.stringify(header)}; delete req.headers["x-api-key"]; throw new Error("rejected " + ${JSON.stringify(header)});`)),
+      request("4-headers-object", { method: "GET", url: "{{baseUrl}}/o" }, pre(`req.headers = { authorization: "Bearer " + ${JSON.stringify(header)} }; req.headers = {}; throw new Error("rejected " + ${JSON.stringify(header)});`)),
+    ];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
+    expect(sends).toBe(0);
+    expect(report.results.map((result) => result.status)).toEqual(["error", "error", "error", "error"]);
+    expect(report.results[0]?.error).toBe("Pre-request script failed: Error: rejected [REDACTED]");
+    expectAbsent(outputs, [variable, header]);
+  });
+
+  it("trims a dangling prefix of the longest registered spelling from a cut body", () => {
+    // A credential whose percent-encoded form (6 characters per letter) is longer than 64 KiB.
+    const value = `${fake("long")}-${"é".repeat(15_000)}`;
+    const encoded = encodeURIComponent(value);
+    expect(encoded.length).toBeGreaterThan(80_000);
+    const registry = createCredentialRegistry();
+    registry.add(value);
+    // The body holds only the start of the encoded value (no whole copy to scrub), and is cut through it.
+    const body = `start ${encoded.slice(0, 75_000)}`;
+    const out = sanitizeRequestResult({ name: "cut", response: { status: 200, headers: {}, body } }, { registry, bodyLimit: 72_000 });
+    expect(out.response?.body).toBe("start ");
   });
 });

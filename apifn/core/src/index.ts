@@ -165,6 +165,7 @@ export {
   collectCollectionItem,
   collectCookieJar,
   createReportBoundary,
+  PROVENANCE_WARNINGS,
   sanitizeRequestResult,
   sanitizeRunReport,
   truncateUtf8,

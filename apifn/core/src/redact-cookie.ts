@@ -60,11 +60,15 @@ function cookieFields(value: string, setCookie: boolean): CookiePart[][] {
 }
 
 /**
- * A Set-Cookie field redacted whole after its first =: a quote in an attribute (the cookie's value may be the quoted
- * text), or a first pair without = (RFC 6265 ignores such a field, so none of its parts is an attribute).
+ * A Set-Cookie field redacted whole: a quote in an attribute (the cookie's value may be the quoted text), or a first
+ * pair that is not token=value (no =, or a name that is not an RFC 6265 token such as "bad name": such a field is
+ * not a cookie, so none of its parts is an attribute).
  */
-const redactedWhole = (parts: CookiePart[], setCookie: boolean): boolean =>
-  setCookie && (!parts[0].text.includes("=") || parts.some(({ text }, index) => index > 0 && text.includes('"')));
+const redactedWhole = (parts: CookiePart[], setCookie: boolean): boolean => {
+  if (!setCookie) return false;
+  const eq = parts[0].text.indexOf("=");
+  return eq < 0 || !COOKIE_NAME.test(parts[0].text.slice(0, eq).trim()) || parts.some(({ text }, index) => index > 0 && text.includes('"'));
+};
 
 const unquote = (text: string): string => text.trim().replace(/^"|"$/g, "");
 

@@ -2,6 +2,7 @@ import {
   collectCollectionItem,
   collectCookieJar,
   createCredentialRegistry,
+  PROVENANCE_WARNINGS,
   readHeaderMap,
   redactText,
   sanitizeRequestResult,
@@ -29,6 +30,7 @@ import { interpolateVariables, resolveVariableContext } from "../variables.js";
 import {
   executePreRequestScript,
   executeTestScript,
+  type ScriptAssignment,
   type ScriptRequestContext,
   type ScriptResponseContext,
 } from "./script-sandbox.js";
@@ -179,38 +181,67 @@ function readNumber(read: () => unknown): number | undefined {
   }
 }
 
-const INCOMPLETE = "the response body and values derived from it are withheld from the report.";
+/**
+ * A plain header record (prototype Object or null) read once: each own property's value, or what its getter threw.
+ * pairs is what the report collects; view is what scripts see, with the same prototype. Other shapes: undefined.
+ */
+function readOnce(raw: object): { pairs: Array<[string, unknown]>; view: Record<string, string>; threw: boolean } | undefined {
+  const proto = Object.getPrototypeOf(raw) as object | null;
+  if (Array.isArray(raw) || (proto !== Object.prototype && proto !== null)) return undefined;
+  const view = Object.create(proto) as Record<string, string>;
+  const pairs: Array<[string, unknown]> = [];
+  let threw = false;
+  for (const name of Object.keys(raw)) {
+    try {
+      const value = (raw as Record<string, unknown>)[name];
+      Object.defineProperty(view, name, { value, enumerable: true, writable: true, configurable: true });
+      pairs.push([name, value]);
+    } catch (error) {
+      threw = true;
+      Object.defineProperty(view, name, { enumerable: true, configurable: true, get: () => { throw error; } });
+    }
+  }
+  return { pairs, view, threw };
+}
 
 /**
- * Copies what the report needs from a client response (read once) without letting a throwing or malformed field
- * reject the run or resend the request. When the header map is not an object, a header cannot be read, or the
- * redirects are not a list of hops with text url and location, the response's credential provenance is
- * incomplete (credentials they carried could not be collected for scrubbing), so the report withholds every
- * value derived from the response. Scripts get the raw header object, as on the base.
+ * Copies what the report needs from a client response (each field read once) without letting a throwing or
+ * malformed field reject the run or resend the request. When the header map is not an object, a header cannot be
+ * read, or the redirects are not a list of hops with text url and location, the response's credential provenance
+ * is incomplete (credentials they carried could not be collected for scrubbing), so the report withholds every
+ * value derived from the response. Scripts get the same snapshot the report uses (headers holds each header as it
+ * was read once), so a header getter that changes between reads never shows a script a value the report missed.
  */
 function captureResponse(response: HttpClientResponse) {
   const warnings: string[] = [];
   const headers: Record<string, string> = {};
   let fields: Array<[string, string]> = [];
   let incomplete = false;
-  let raw: unknown;
+  let forScripts: Record<string, string> | undefined;
   try {
-    raw = response.headers;
+    const raw: unknown = response.headers;
     if (raw === null || typeof raw !== "object") throw new Error("not an object");
+    // A plain record is read once, property by property, into the view scripts get: a value as it was read, or a
+    // getter that throws what the client's getter threw (a script that catches it keeps its base outcome).
+    const record = readOnce(raw);
+    forScripts = record?.view;
     // Read through the API the map's shape supports (a record, a Headers object, [name, value] pairs). The fields
     // are kept one by one for collection; the display map joins repeats (Set-Cookie by a line break) with own properties.
-    const map = readHeaderMap(raw);
+    const map = readHeaderMap(record ? record.pairs : raw);
+    if (record?.threw) incomplete = true;
     fields = map.headers;
     for (const [name, value] of map.headers) {
       const previous = Object.hasOwn(headers, name) ? headers[name] : undefined;
       const joined = previous === undefined ? value : `${previous}${name.toLowerCase() === "set-cookie" ? "\n" : ", "}${value}`;
       Object.defineProperty(headers, name, { value: joined, enumerable: true, writable: true, configurable: true });
     }
-    if (!map.complete) throw new Error("unreadable");
+    if (!map.complete || incomplete) throw new Error("unreadable");
   } catch {
     incomplete = true;
-    warnings.push(`Response headers could not be read; ${INCOMPLETE}`);
+    warnings.push(PROVENANCE_WARNINGS.headers);
   }
+  // Any other shape: scripts get the display snapshot the report uses.
+  forScripts ??= { ...headers };
   let redirects: HttpRedirectRecord[] | undefined;
   try {
     const list: unknown = response.redirects;
@@ -224,24 +255,24 @@ function captureResponse(response: HttpClientResponse) {
   } catch {
     redirects = undefined;
     incomplete = true;
-    warnings.push(`Response redirects could not be read; ${INCOMPLETE}`);
+    warnings.push(PROVENANCE_WARNINGS.redirects);
+  }
+  let responseTime: unknown;
+  try {
+    responseTime = response.duration;
+  } catch {
+    responseTime = undefined;
   }
   return {
-    raw: raw as Record<string, string>,
     headers,
+    forScripts,
     fields,
     redirects,
     incomplete,
     warnings,
     size: readNumber(() => response.size),
-    duration: readNumber(() => response.duration),
-    responseTime: (() => {
-      try {
-        return response.duration;
-      } catch {
-        return undefined;
-      }
-    })(),
+    duration: typeof responseTime === "number" && Number.isFinite(responseTime) ? responseTime : undefined,
+    responseTime,
   };
 }
 
@@ -320,6 +351,19 @@ async function executeRequest(
 ): Promise<Finished> {
   const { scripts, registry, metadata } = options;
   const requestContext = options.isolateContext ? { ...options.context } : options.context;
+  // Sticky for the item: a collection that fails anywhere (a script's request, a sent hop, a received hop, any
+  // attempt's response, retried or not) leaves credentials the run cannot scrub, so the item's report withholds
+  // every value derived from the exchange.
+  let incomplete = false;
+  const provenanceWarnings = new Set<string>();
+  const track = (work: () => void): void => {
+    try {
+      work();
+    } catch {
+      incomplete = true;
+      provenanceWarnings.add(PROVENANCE_WARNINGS.collection);
+    }
+  };
   // The item's request is interpolated and its credentials registered before the reporter is told its name.
   let interpolated: ReturnType<typeof interpolateRequest> | undefined;
   let interpolationError: unknown;
@@ -329,7 +373,7 @@ async function executeRequest(
     interpolationError = error;
   }
   remember(() => collectCollectionItem(registry, entry.item));
-  if (interpolated) remember(() => registry.collectRequest(interpolated!));
+  if (interpolated) track(() => registry.collectRequest(interpolated!));
   options.reporter?.onRequestStart?.({ ...entry.item, name: metadata(entry.item.name), path: metadata(entry.item.path) });
   if (!interpolated) throw interpolationError;
 
@@ -343,13 +387,20 @@ async function executeRequest(
   // Scripts may set variables, cookies and the request; the registry records them after every script, before any result is built.
   const collectState = (): void => {
     remember(() => registry.collectNamed(requestContext));
-    remember(() => registry.collectRequest(snapshot()));
+    track(() => registry.collectRequest(snapshot()));
     remember(() => collectCookieJar(registry, options.cookieJar));
   };
+  // A value a script assigns (a variable, the request URL, body or a header) is registered when it is assigned, so a
+  // script that sets a credential, removes it and throws an error echoing it cannot detach it from the registry.
+  const onAssign = (assignment: ScriptAssignment): void => {
+    if (assignment.kind === "variable") remember(() => registry.collectNamed(Object.fromEntries([[assignment.name, assignment.value]])));
+    else track(() => registry.collectRequest(assignment.request));
+  };
   // Results leave the runner (reporters, the returned report) only through this boundary.
-  const finish = (result: RequestResult, incomplete = false): Finished => {
+  const finish = (result: RequestResult): Finished => {
     collectState();
-    const sanitized = sanitizeResult(result, options.redactHeaders, registry, incomplete);
+    const warnings = [...(result.warnings ?? []), ...[...provenanceWarnings].filter((item) => !result.warnings?.includes(item))];
+    const sanitized = sanitizeResult({ ...result, warnings: warnings.length ? warnings : undefined }, options.redactHeaders, registry, incomplete);
     options.reporter?.onRequestComplete?.(sanitized);
     return { incomplete, result: sanitized };
   };
@@ -370,6 +421,7 @@ async function executeRequest(
       req: mutableRequest,
       env: requestContext,
       cookies: options.cookieJar,
+      onAssign,
     });
     collectState();
 
@@ -393,9 +445,7 @@ async function executeRequest(
   let lastError: string | undefined;
   // The request as the runner sends it; scripts that run later cannot change what the report shows.
   const sent = snapshot();
-  remember(() => registry.collectRequest(sent));
-  // Sticky across attempts: a retried response whose provenance was incomplete taints the item's report.
-  let incomplete = false;
+  track(() => registry.collectRequest(sent));
   const responseWarnings: string[] = [];
 
   for (let attempt = 0; attempt <= options.retries; attempt += 1) {
@@ -416,15 +466,15 @@ async function executeRequest(
           maxRedirects: entry.request.settings?.maxRedirects,
           onSent: (hop) => {
             sentHeaders ??= { ...hop.headers };
-            remember(() => registry.collectRequest(hop));
+            track(() => registry.collectRequest(hop));
           },
           onReceived: (hop) => {
             // A head the client could not read taints the item's report, as an unreadable response does.
             if (hop?.incomplete === true) {
               incomplete = true;
-              responseWarnings.push(`Response headers of a redirect hop could not be read; ${INCOMPLETE}`);
+              responseWarnings.push(PROVENANCE_WARNINGS.hop);
             }
-            remember(() => registry.collectResponse(hop));
+            track(() => registry.collectResponse(hop));
           },
         }),
         options.timeout
@@ -449,9 +499,9 @@ async function executeRequest(
       statusCode: resolved.statusCode,
       duration: captured.duration ?? Date.now() - startedAt,
     });
-    remember(() => registry.collectResponse({ url: sent.url, headers: captured.fields, redirects: captured.redirects, body: resolved.body }));
+    track(() => registry.collectResponse({ url: sent.url, headers: captured.fields, redirects: captured.redirects, body: resolved.body }));
     responseWarnings.push(...captured.warnings);
-    if (resolved.incomplete) responseWarnings.push(`Response body could not be read; ${INCOMPLETE}`);
+    if (resolved.incomplete) responseWarnings.push(PROVENANCE_WARNINGS.body);
     const warnings = [...interpolated.warnings, ...responseWarnings];
     const base = {
       name: entry.request.info.name,
@@ -466,7 +516,7 @@ async function executeRequest(
     };
 
     if (resolved.error !== undefined || resolved.statusCode === undefined || resolved.body === undefined) {
-      return finish({ ...base, status: "error", duration: Date.now() - startedAt, error: resolved.error }, incomplete);
+      return finish({ ...base, status: "error", duration: Date.now() - startedAt, error: resolved.error });
     }
     const statusCode = resolved.statusCode;
     const responseBody = resolved.body;
@@ -483,10 +533,10 @@ async function executeRequest(
           return responseBody;
         }
       })();
-      // Scripts see the response as the client returned it (its own header object), as on the base.
+      // Scripts see the snapshot the report uses: each header as it was read once.
       const responseForScripts: ScriptResponseContext = {
         status: statusCode,
-        headers: captured.raw,
+        headers: captured.forScripts,
         body: parsedResponseBody,
         responseTime: captured.responseTime as number,
       };
@@ -503,6 +553,7 @@ async function executeRequest(
           env: requestContext,
           cookies: options.cookieJar,
           assertionResults,
+          onAssign,
         });
         collectState();
 
@@ -533,7 +584,7 @@ async function executeRequest(
         error: errorMessage(error),
       };
     }
-    return finish(result, incomplete);
+    return finish(result);
   }
 
   return finish(
@@ -549,8 +600,7 @@ async function executeRequest(
       attempts,
       error: lastError ?? "Request failed",
       request: sent,
-    },
-    incomplete
+    }
   );
 }
 

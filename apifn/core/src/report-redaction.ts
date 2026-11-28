@@ -165,12 +165,13 @@ function prepare(result: unknown, ctx: Context): Prepared {
     broken: false,
   };
   // Collected field by field (two Set-Cookie fields never merge into one value); a URL that does not parse throws here.
+  // Every collector runs whatever an earlier one did, so one unreadable source never hides another's credentials.
   const collected = [
     () => typeof source.url === "string" && ctx.registry.collectRequest({ url: source.url }),
     () => request && ctx.registry.collectRequest({ ...request, headers: requestFields }),
     () => response && ctx.registry.collectResponse({ ...response, headers: responseFields, redirects, url: prepared.requestUrl }),
-  ].every((work) => safe(() => (work(), true), false));
-  prepared.broken = broken || !collected;
+  ].map((work) => safe(() => (work(), true), false));
+  prepared.broken = broken || collected.includes(false);
   return prepared;
 }
 
@@ -186,29 +187,51 @@ function joinHeaders(fields: Array<[string, string]>): Record<string, string> {
 }
 
 const STATUSES = new Set(["passed", "failed", "skipped", "error"]);
+
+const WITHHELD_FROM_REPORT = "the response body and values derived from it are withheld from the report.";
+/**
+ * The runner's fixed warnings about incomplete provenance: the only warnings a result with incomplete provenance
+ * keeps (any other warning text may carry a value the run could not collect).
+ */
+export const PROVENANCE_WARNINGS = Object.freeze({
+  headers: `Response headers could not be read; ${WITHHELD_FROM_REPORT}`,
+  redirects: `Response redirects could not be read; ${WITHHELD_FROM_REPORT}`,
+  hop: `Response headers of a redirect hop could not be read; ${WITHHELD_FROM_REPORT}`,
+  body: `Response body could not be read; ${WITHHELD_FROM_REPORT}`,
+  collection: `Credentials in the exchange could not be collected; ${WITHHELD_FROM_REPORT}`,
+});
+const PROVENANCE_WARNING_SET = new Set<unknown>(Object.values(PROVENANCE_WARNINGS));
+/** An HTTP method token (kept under incomplete provenance; a method is never derived from a response). */
+const METHOD = /^[A-Za-z]{1,16}$/;
 /** Report and summary members kept as numbers. */
 const COUNT_KEYS = new Set(["total", "passed", "failed", "skipped", "errors", "duration"]);
 
 /**
  * Builds the sanitized result as plain data: known fields by their rules, every other field by walkJson. When any
- * part of the result's credential provenance could not be read, every value derived from the exchange (bodies,
- * assertion names and expected/actual/error, error texts) is withheld.
+ * part of the result's credential provenance could not be read (broken), only an allow-list is kept: the status,
+ * status codes, sizes, durations, attempt numbers, assertion outcomes, an HTTP method token, header names, the
+ * runner's provenance warnings, and names and paths sanitized against the registry. Every other value (URLs,
+ * header values, bodies, errors, assertion text, unknown members, a non-number where a number belongs) is withheld.
  */
 function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = false, wasCut = false): Loose {
   const { source, request, response, requestHeaders, responseHeaders, requestFields, responseFields, redirects, lists, requestUrl, broken } = prepared;
   const value = (item: unknown): unknown => field(() => sanitizeValue(item, ctx));
-  const kept = (item: unknown, type: string): unknown => (typeof item === type ? item : value(item));
   const derived = (item: unknown): unknown => (broken && item !== undefined ? WITHHELD : value(item));
+  /** A member of an allow-listed type stays; any other value is sanitized, or withheld under incomplete provenance. */
+  const kept = (item: unknown, type: string): unknown => (typeof item === type ? item : derived(item));
   const url = (item: unknown, base?: unknown): unknown =>
-    typeof item === "string" ? field(() => urlIn(item, ctx, typeof base === "string" ? base : undefined)) : value(item);
+    broken && item !== undefined ? WITHHELD : typeof item === "string" ? field(() => urlIn(item, ctx, typeof base === "string" ? base : undefined)) : value(item);
+  /** Withholds every member's value under incomplete provenance (the names stay, scrubbed of known values). */
+  const withheld = (item: Loose): Loose => (broken ? Object.fromEntries(Object.keys(item).map((key) => [ctx.registry.scrub(key), WITHHELD])) : item);
   /** The fields of item not named in known, sanitized as JSON (credential members redacted, functions dropped). */
   const rest = (item: Loose, known: readonly string[]): Loose => {
     const extra: Loose = {};
     for (const [key, entry] of Object.entries(item)) if (!known.includes(key)) extra[key] = entry;
+    if (broken) return withheld(extra);
     const out = field(() => walkJson(extra, ctx));
     return isRecord(out) ? out : {};
   };
-  const record = (item: unknown, build: (entry: Loose) => Loose): unknown => (isRecord(item) ? build(item) : value(item));
+  const record = (item: unknown, build: (entry: Loose) => Loose): unknown => (isRecord(item) ? build(item) : derived(item));
   let cut = false;
   const body = (item: unknown, headers: Record<string, string> | undefined, limit = Number.POSITIVE_INFINITY): unknown => {
     if (item === undefined || broken) return item === undefined ? item : WITHHELD;
@@ -220,17 +243,16 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
       return capped.text;
     });
   };
-  /** Under incomplete provenance a response-derived value is withheld whatever its type (status numbers stay). */
-  const fromResponse = (item: unknown): unknown => (broken && item !== undefined ? WITHHELD : url(item));
-  const withheld = (item: Loose): Loose => (broken ? Object.fromEntries(Object.keys(item).map((key) => [key, WITHHELD])) : item);
-  const keptResponse = (item: unknown, type: string): unknown => (typeof item === type ? item : broken ? WITHHELD : value(item));
   const out: Loose = rest(source, ["name", "path", "method", "url", "status", "statusCode", "duration", "error", "warnings", "attempts", "assertions", "request", "response"]);
-  for (const key of ["name", "path", "method"]) if (key in source) out[key] = value(source[key]);
+  const method = (item: unknown): unknown => (broken && !(typeof item === "string" && METHOD.test(item)) ? derived(item) : value(item));
+  for (const key of ["name", "path"]) if (key in source) out[key] = value(source[key]);
+  if ("method" in source) out.method = method(source.method);
   if ("url" in source) out.url = url(source.url);
-  if ("status" in source) out.status = STATUSES.has(source.status as string) ? source.status : value(source.status);
+  if ("status" in source) out.status = STATUSES.has(source.status as string) ? source.status : derived(source.status);
   for (const key of ["statusCode", "duration"]) if (key in source) out[key] = kept(source[key], "number");
   if ("error" in source) out.error = derived(source.error);
-  if ("warnings" in source) out.warnings = lists.warnings ? lists.warnings.map(value) : value(source.warnings);
+  const warning = (item: unknown): unknown => (broken && !PROVENANCE_WARNING_SET.has(item) ? WITHHELD : value(item));
+  if ("warnings" in source) out.warnings = lists.warnings ? lists.warnings.map(warning) : derived(source.warnings);
   if ("attempts" in source) {
     out.attempts = lists.attempts
       ? lists.attempts.map((item) =>
@@ -240,7 +262,7 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
             ...("error" in attempt ? { error: derived(attempt.error) } : {}),
           })),
         )
-      : value(source.attempts);
+      : derived(source.attempts);
   }
   if ("assertions" in source) {
     out.assertions = lists.assertions
@@ -253,21 +275,25 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
             return next;
           }),
         )
-      : value(source.assertions);
+      : derived(source.assertions);
   }
   if (request) {
     out.request = {
       ...rest(request, ["method", "url", "headers", "body"]),
-      ...("method" in request ? { method: value(request.method) } : {}),
+      ...("method" in request ? { method: method(request.method) } : {}),
       url: url(request.url),
-      headers: field(() => redactHeaderMap(requestFields ?? [], ctx, requestUrl)),
+      headers: field(() =>
+        broken
+          ? Object.fromEntries(Object.keys(requestHeaders ?? {}).map((name) => [ctx.registry.scrub(name), WITHHELD]))
+          : redactHeaderMap(requestFields ?? [], ctx, requestUrl),
+      ),
       ...(request.body === undefined ? {} : { body: body(request.body, requestHeaders) }),
     };
-  } else if ("request" in source) out.request = value(source.request);
+  } else if ("request" in source) out.request = derived(source.request);
   if (response) {
     out.response = {
-      ...withheld(rest(response, ["status", "headers", "body", "size", "redirects"])),
-      ...Object.fromEntries(["status", "size"].filter((key) => key in response).map((key) => [key, keptResponse(response[key], "number")])),
+      ...rest(response, ["status", "headers", "body", "size", "redirects"]),
+      ...Object.fromEntries(["status", "size"].filter((key) => key in response).map((key) => [key, kept(response[key], "number")])),
       // Under incomplete provenance every response header value is derived from the response: only names stay.
       headers: field(() =>
         broken
@@ -278,17 +304,17 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
       ...(redirects
         ? {
             redirects: redirects.map((hop) => ({
-              ...withheld(rest(hop, ["status", "url", "location", "duration"])),
-              ...Object.fromEntries(["status", "duration"].filter((key) => key in hop).map((key) => [key, keptResponse(hop[key], "number")])),
-              url: fromResponse(hop.url),
+              ...rest(hop, ["status", "url", "location", "duration"]),
+              ...Object.fromEntries(["status", "duration"].filter((key) => key in hop).map((key) => [key, kept(hop[key], "number")])),
+              url: url(hop.url),
               location: broken ? WITHHELD : url(hop.location, hop.url),
             })),
           }
         : "redirects" in response
-          ? { redirects: broken ? WITHHELD : value(response.redirects) }
+          ? { redirects: derived(response.redirects) }
           : {}),
     };
-  } else if ("response" in source) out.response = broken ? WITHHELD : value(source.response);
+  } else if ("response" in source) out.response = derived(source.response);
   sanitizedResults.add(out);
   if (cut) cutBodies.add(out);
   return out;

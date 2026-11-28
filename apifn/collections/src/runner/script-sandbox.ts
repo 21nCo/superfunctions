@@ -21,12 +21,66 @@ export interface ScriptResponseContext {
   responseTime: number;
 }
 
+/** A value a script assigned: a variable, or a part of the request (its URL, body or one header). */
+export type ScriptAssignment =
+  | { kind: "variable"; name: string; value: string }
+  | { kind: "request"; request: { url?: unknown; headers?: unknown; body?: unknown } };
+
 interface BaseScriptOptions {
   code: string;
   env: EnvStore;
   req: ScriptRequestContext;
   cookies?: CookieJar;
   timeoutMs?: number;
+  /** Told of each assignment as it happens (the runner registers credentials before a script can remove them). */
+  onAssign?: (assignment: ScriptAssignment) => void;
+}
+
+/** Reports an assignment; a throwing observer never changes what the script does. */
+function notify(onAssign: BaseScriptOptions["onAssign"], assignment: ScriptAssignment): void {
+  try {
+    onAssign?.(assignment);
+  } catch {
+    // The runner also collects the request and variables after every script.
+  }
+}
+
+/**
+ * The request as a script sees it: reads and writes go to req itself, and each assignment to its URL, body or
+ * headers (a header set on req.headers, or a new headers object) is reported first.
+ */
+function observeRequest(req: ScriptRequestContext, onAssign: BaseScriptOptions["onAssign"]): ScriptRequestContext {
+  if (!onAssign) return req;
+  const headerViews = new WeakMap<object, object>();
+  const viewOf = (headers: unknown): unknown => {
+    if (headers === null || typeof headers !== "object") return headers;
+    let view = headerViews.get(headers);
+    if (!view) {
+      view = new Proxy(headers, {
+        set(target, prop, value, receiver) {
+          if (typeof prop === "string") notify(onAssign, { kind: "request", request: { headers: [[prop, String(value)]] } });
+          return Reflect.set(target, prop, value, receiver);
+        },
+        defineProperty(target, prop, descriptor) {
+          if (typeof prop === "string" && "value" in descriptor) notify(onAssign, { kind: "request", request: { headers: [[prop, String(descriptor.value)]] } });
+          return Reflect.defineProperty(target, prop, descriptor);
+        },
+      });
+      headerViews.set(headers, view);
+    }
+    return view;
+  };
+  return new Proxy(req, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      return prop === "headers" ? viewOf(value) : value;
+    },
+    set(target, prop, value, receiver) {
+      if (prop === "url" || prop === "body") notify(onAssign, { kind: "request", request: { [prop]: value } });
+      if (prop === "headers") notify(onAssign, { kind: "request", request: { headers: value } });
+      return Reflect.set(target, prop, value, receiver);
+    },
+  });
 }
 
 export interface ExecutePreRequestScriptOptions extends BaseScriptOptions {}
@@ -40,7 +94,7 @@ export interface ScriptExecutionError {
   message: string;
 }
 
-function createEnvProxy(env: EnvStore): EnvStore & {
+function createEnvProxy(env: EnvStore, onAssign?: BaseScriptOptions["onAssign"]): EnvStore & {
   get(name: string): string | undefined;
   set(name: string, value: unknown): void;
   unset(name: string): void;
@@ -52,7 +106,9 @@ function createEnvProxy(env: EnvStore): EnvStore & {
       return env[name];
     },
     set(name: string, value: unknown): void {
-      env[name] = String(value);
+      const text = String(value);
+      notify(onAssign, { kind: "variable", name: String(name), value: text });
+      env[name] = text;
     },
     unset(name: string): void {
       delete env[name];
@@ -74,7 +130,9 @@ function createEnvProxy(env: EnvStore): EnvStore & {
     },
     set(target, prop, value, receiver) {
       if (typeof prop === "string" && !(prop in target)) {
-        env[prop] = String(value);
+        const text = String(value);
+        notify(onAssign, { kind: "variable", name: prop, value: text });
+        env[prop] = text;
         return true;
       }
       return Reflect.set(target, prop, value, receiver);
@@ -188,13 +246,13 @@ function normalizeScriptError(error: ScriptExecutionError, kind: "pre-request" |
 export async function executePreRequestScript(
   options: ExecutePreRequestScriptOptions
 ): Promise<{ error?: ScriptExecutionError }> {
-  const env = createEnvProxy(options.env);
+  const env = createEnvProxy(options.env, options.onAssign);
 
   try {
     await runInSandbox(
       options.code,
       {
-        req: options.req,
+        req: observeRequest(options.req, options.onAssign),
         env,
         cookies: options.cookies,
       },
@@ -211,7 +269,7 @@ export async function executePreRequestScript(
 export async function executeTestScript(
   options: ExecuteTestScriptOptions
 ): Promise<{ error?: ScriptExecutionError }> {
-  const env = createEnvProxy(options.env);
+  const env = createEnvProxy(options.env, options.onAssign);
   const assertionRuntime = createAssertionRuntime();
   const res = {
     ...options.res,
@@ -224,7 +282,7 @@ export async function executeTestScript(
     await runInSandbox(
       options.code,
       {
-        req: options.req,
+        req: observeRequest(options.req, options.onAssign),
         res,
         env,
         cookies: options.cookies,
