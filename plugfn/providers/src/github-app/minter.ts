@@ -75,6 +75,13 @@ const BODY_HEAD_CHARS = 64 * 1024;
  * minter last heard from it and its clock may run ahead of ours.
  */
 const KEY_HOLD_MS = GITHUB_INSTALLATION_TOKEN_LIFETIME_SECONDS * 1000 + MAX_CLOCK_SKEW_MS;
+/**
+ * How long a keyed mint waits for the response to its POST before aborting it
+ * as `mint_outcome_unknown` (GitHub ends a request after 10 seconds). Its key
+ * is held from the POST for this plus {@link KEY_HOLD_MS}, so no 201 can
+ * arrive after the key was freed.
+ */
+const MINT_REQUEST_TIMEOUT_MS = 60_000;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
 
 /** A GitHub App installation: its numeric ID, as a number or a decimal string. */
@@ -576,11 +583,13 @@ function permissionsProblem(granted: unknown, requested: Readonly<Record<string,
  * same `revokeHandle`, until that handle is revoked or its token expires (plus
  * the tolerance). A credential is returned again until it is revoked or
  * expires; from its `expires_at` until the tolerance has passed, the key
- * rejects with a retryable `provider_unavailable`. A mint that never settles
- * (on Workers, its request was cancelled) holds its key for that hour plus
- * tolerance from its POST (GitHub ends any request it takes longer than 10
- * seconds to process), then frees it; if it settles later, its token is
- * revoked, never returned. A credential counts as expired at its
+ * rejects with a retryable `provider_unavailable`. A keyed POST with no
+ * response within 60 seconds is aborted as `mint_outcome_unknown`. A mint that
+ * never settles (on Workers, its request was cancelled) holds its key for those
+ * 60 seconds plus the hour and tolerance from its POST, then frees it; if it
+ * settles later, its token is revoked, never returned. From a 201 on, the key
+ * is held at least the hour plus tolerance from that response while its body
+ * is read and any rejected token revoked. A credential counts as expired at its
  * `expires_at` on the wall clock or one hour after its POST on
  * `monotonicNow`, whichever comes first. Every key hold runs on
  * `monotonicNow` alone (`performance.now()` by default: independent of the
@@ -655,12 +664,33 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
   }
 
   /** Sends one request; a transport failure becomes a redacted, retryable `provider_unavailable`. */
-  async function send(method: string, url: string, bearer: string, body: string | undefined, secrets: readonly string[]): Promise<Response> {
+  async function send(
+    method: string,
+    url: string,
+    bearer: string,
+    body: string | undefined,
+    secrets: readonly string[],
+    timeoutMs?: number,
+  ): Promise<Response> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const init: RequestInit = { method, headers: headers(bearer), redirect: 'manual' };
       if (body !== undefined) {
         init.body = body;
         (init.headers as Record<string, string>)['content-type'] = 'application/json';
+      }
+      if (timeoutMs !== undefined) {
+        const controller = new AbortController();
+        init.signal = controller.signal;
+        const aborted = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            const reason = new Error(`No response within ${timeoutMs} ms`);
+            controller.abort(reason);
+            reject(reason);
+          }, timeoutMs);
+        });
+        // Settles at the deadline even if `fetch` ignores the signal.
+        return await Promise.race([doFetch(url, init), aborted]);
       }
       return await doFetch(url, init);
     } catch (error) {
@@ -668,6 +698,8 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
         retryable: true,
         cause: redactedCause(error, secrets),
       });
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -840,9 +872,11 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
    * have left a token live is registered in {@link keyHolds}. For a keyed
    * mint (`keyed`), a transport failure or a response other than 201 or 4xx
    * is `mint_outcome_unknown`, because GitHub may have issued a token before
-   * it failed; without a key they stay retryable. `onDispatch` runs just
+   * it failed; without a key they stay retryable, and only a keyed POST is
+   * aborted after {@link MINT_REQUEST_TIMEOUT_MS}. `onDispatch` runs just
    * before the POST is handed to `fetch`; when it returns `false` (the key
-   * was freed and may be in use by another mint), nothing is sent. `accept`
+   * was freed and may be in use by another mint), nothing is sent.
+   * `onResponse` runs when a 201 status arrives, before its body is read. `accept`
    * runs on a valid credential before it is returned; when it returns
    * `false` (the key was freed meanwhile), the token is revoked instead.
    */
@@ -851,6 +885,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     grant: GrantRequest,
     keyed: boolean,
     onDispatch?: () => boolean,
+    onResponse?: () => void,
     accept?: (credential: MintedCredential<GitHubAppRevokeHandle>) => boolean,
   ): Promise<MintedCredential<GitHubAppRevokeHandle>> {
     const jwt = await appJwt();
@@ -860,9 +895,10 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     const dispatchedAt = elapsed();
     let response: Response;
     try {
-      response = await send('POST', `${baseUrl}/app/installations/${installationId}/access_tokens`, jwt, JSON.stringify(grant), [jwt]);
+      const url = `${baseUrl}/app/installations/${installationId}/access_tokens`;
+      response = await send('POST', url, jwt, JSON.stringify(grant), [jwt], keyed ? MINT_REQUEST_TIMEOUT_MS : undefined);
     } catch (error) {
-      if (keyed) throw outcomeUnknown('The connection to GitHub failed after the mint request was sent', undefined, error);
+      if (keyed) throw outcomeUnknown('The connection to GitHub failed, or did not answer in time, after the mint request was sent', undefined, error);
       throw error;
     }
     const status = response.status;
@@ -876,6 +912,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     // From the 201 on a token may be live: the body read, and any cleanup of a
     // token the minter does not return, are kept alive past the request.
     const lifetime = keepAlive();
+    onResponse?.();
     try {
       const credential = await readGrant(response, installationId, grant, dispatchedAt, lifetime.extend);
       if (accept?.(credential) === false) {
@@ -944,7 +981,8 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     hold: KeyHold | undefined;
     /**
      * Until the mint settles: when any token its POST may issue has expired
-     * (set again at dispatch). A mint that never settles frees its key then.
+     * (set again at dispatch, and extended at a 201). A mint that never
+     * settles frees its key then.
      */
     pendingUntilMs: number;
   }
@@ -1009,26 +1047,45 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
       // The key is held from the POST until its token is confirmed revoked or
       // past its expiry (kept privately, never read from the returned Date), or
       // until a definite non-issuance (a failure before the POST, or a 4xx) frees it.
+      /**
+       * Whether this mint holds the key once its token may be live. A key
+       * freed meanwhile and not taken by another mint is taken back, since
+       * that token may be live; a newer mint's key is never overwritten.
+       */
+      const ownsKey = (): boolean => {
+        const current = keyedMints.get(key);
+        if (current === undefined) keyedMints.set(key, entry);
+        return current === undefined || current === entry;
+      };
       const entry: KeyedMint = {
         request: fingerprint,
-        promise: mintGrant(installationId, grant, true, () => {
-          // A mint whose key was freed while it waited must not send a POST another mint may duplicate.
-          if (keyedMints.get(key) !== entry) return false;
-          entry.pendingUntilMs = elapsed() + KEY_HOLD_MS;
-          return true;
-        }, (credential) => {
-          // Decided inside the mint, so revoking a superseded token stays covered by waitUntil.
-          if (keyedMints.get(key) !== entry) return false;
-          entry.hold = credentialHolds.get(credential.revokeHandle);
-          return true;
-        }).catch(
-          (error: unknown) => {
-            const hold = error instanceof CredentialMinterError ? keyHolds.get(error) : undefined;
-            if (hold !== undefined) entry.hold = hold;
-            else if (keyedMints.get(key) === entry) keyedMints.delete(key);
-            throw error;
+        promise: mintGrant(
+          installationId,
+          grant,
+          true,
+          () => {
+            // A mint whose key was freed while it waited must not send a POST another mint may duplicate.
+            if (keyedMints.get(key) !== entry) return false;
+            entry.pendingUntilMs = elapsed() + MINT_REQUEST_TIMEOUT_MS + KEY_HOLD_MS;
+            return true;
           },
-        ),
+          () => {
+            // The token was issued before this 201: hold the key a lifetime from it while the body is read and checked.
+            if (ownsKey()) entry.pendingUntilMs = Math.max(entry.pendingUntilMs, elapsed() + KEY_HOLD_MS);
+          },
+          (credential) => {
+            // Decided inside the mint, so revoking a superseded token stays covered by waitUntil.
+            if (!ownsKey()) return false;
+            entry.hold = credentialHolds.get(credential.revokeHandle);
+            return true;
+          },
+        ).catch((error: unknown) => {
+          const hold = error instanceof CredentialMinterError ? keyHolds.get(error) : undefined;
+          if (hold !== undefined) {
+            if (ownsKey()) entry.hold = hold;
+          } else if (keyedMints.get(key) === entry) keyedMints.delete(key);
+          throw error;
+        }),
         hold: undefined,
         pendingUntilMs: elapsed() + KEY_HOLD_MS,
       };
