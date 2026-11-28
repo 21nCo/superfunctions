@@ -687,6 +687,194 @@ describe("bash completion behaviour", () => {
     });
   });
 
+  describe("commander programs, checked against commander 12 itself", () => {
+    type Parsed = { takesValue: boolean; valueOptional: boolean; accepts: string[]; known: boolean };
+    const WRONG = "not-a-choice";
+
+    /** A fresh program for each parse, since commander keeps parse state; each command gets an action and throws instead of exiting. */
+    const program = (build: (root: Command) => void, onAction: (command: Command) => void = () => {}): Command => {
+      const root = new Command("tool");
+      build(root);
+      const prepare = (command: Command): void => {
+        command.exitOverride().configureOutput({ writeOut: () => {}, writeErr: () => {} });
+        command.action(function (this: Command) {
+          onAction(this);
+        });
+        command.commands.forEach(prepare);
+      };
+      prepare(root);
+      return root;
+    };
+
+    /** Every choice any declaration of `flag` lists in the program, plus one none of them lists. */
+    const candidates = (build: (root: Command) => void, flag: string): string[] => {
+      const all = new Set<string>();
+      const walk = (command: Command): void => {
+        for (const option of command.options) {
+          if (option.long === flag || option.short === flag) {
+            option.argChoices?.forEach((choice) => all.add(choice));
+          }
+        }
+        command.commands.forEach(walk);
+      };
+      walk(program(build));
+      return [...all, WRONG];
+    };
+
+    /**
+     * How commander parses `flag` after `words`: whether the command that runs gets the next word as an argument, whether
+     * a bare flag is rejected, and which values it accepts.
+     */
+    const commanderParse = (build: (root: Command) => void, words: string[], flag: string): Parsed => {
+      const attempt = (argv: string[]): { args?: readonly string[]; error?: string } => {
+        let ran: Command | undefined;
+        try {
+          program(build, (command) => {
+            ran = command;
+          }).parse(argv, { from: "user" });
+          return { args: ran?.args ?? [] };
+        } catch (error) {
+          return { error: (error as Error).message };
+        }
+      };
+      // The place itself must parse, so a rejection below is the flag's.
+      expect(attempt(words)).toEqual({ args: expect.any(Array) });
+      const next = attempt([...words, flag, "next-word"]);
+      const bare = attempt([...words, flag]);
+      const consumes = next.error?.includes("Allowed choices") === true || (next.args !== undefined && !next.args.includes("next-word"));
+      const rejected = bare.error !== undefined;
+      const takesValue = consumes || rejected;
+      const accepts = takesValue
+        ? candidates(build, flag).filter((value) => {
+            const result = attempt([...words, flag, value]);
+            return result.args !== undefined && !result.args.includes(value);
+          })
+        : [];
+      const known = ![next.error, bare.error].some((error) => error?.includes("unknown option"));
+      return { takesValue, valueOptional: consumes && !rejected, accepts, known };
+    };
+
+    /** The command levels on `words` in the spec, from the program down. */
+    const levels = (spec: CompletionSpec, words: string[]): { options: readonly CompletionOption[]; commands?: readonly CompletionCommand[] }[] => {
+      const found: { options: readonly CompletionOption[]; commands?: readonly CompletionCommand[] }[] = [spec];
+      for (const word of words) {
+        const command = found.at(-1)?.commands?.find((entry) => entry.name === word || entry.aliases?.includes(word));
+        if (command === undefined) {
+          throw new Error(`no command ${word}`);
+        }
+        found.push(command);
+      }
+      return found;
+    };
+
+    /** The entries offered after `words`: the level's own, then each ancestor's inherited ones, nearest first. */
+    const offeredAt = (spec: CompletionSpec, words: string[]): CompletionOption[] => {
+      const path = levels(spec, words);
+      return [...(path.at(-1)?.options ?? []), ...path.slice(0, -1).reverse().flatMap((level) => level.options.filter((entry) => entry.inherited !== false))];
+    };
+
+    const compare = (build: (root: Command) => void): { spec: Record<string, Parsed>; commander: Record<string, Parsed> } => {
+      const spec = fromCommander(program(build));
+      const places: string[][] = [[]];
+      const visit = (commands: readonly CompletionCommand[] | undefined, path: string[]): void => {
+        for (const command of commands ?? []) {
+          for (const word of [command.name, ...(command.aliases ?? [])]) {
+            places.push([...path, word]);
+            visit(command.commands, [...path, word]);
+          }
+        }
+      };
+      visit(spec.commands, []);
+      const result = { spec: {} as Record<string, Parsed>, commander: {} as Record<string, Parsed> };
+      for (const words of places) {
+        const offered = offeredAt(spec, words);
+        for (const flag of new Set(offered.flatMap((entry) => [entry.long, entry.short].filter((name): name is string => name !== undefined)))) {
+          const key = `${["tool", ...words].join(" ")} ${flag}`;
+          const entry = offered.find((option) => option.long === flag || option.short === flag);
+          const all = candidates(build, flag);
+          result.spec[key] = {
+            takesValue: entry?.takesValue === true,
+            valueOptional: entry?.valueOptional === true,
+            accepts: entry?.takesValue === true ? (entry.choices ? all.filter((value) => entry.choices?.includes(value)) : all) : [],
+            known: true,
+          };
+          result.commander[key] = commanderParse(build, words, flag);
+        }
+      }
+      return result;
+    };
+
+    const sameFlag = (root: Command): void => {
+      root.addOption(new Option("--format <type>", "Format").choices(["json", "text"]));
+      const serve = root.command("serve").alias("s");
+      serve.addOption(new Option("--format <type>", "Serve format").choices(["html", "xml"]));
+      serve.option("--port <port>", "Port");
+    };
+    const hiddenAncestor = (root: Command): void => {
+      root.addOption(new Option("--format <type>", "Format").choices(["json", "text"]).hideHelp());
+      root.command("serve").addOption(new Option("--format <type>", "Serve format").choices(["html", "xml"])).option("--port <port>", "Port");
+    };
+    const shortCollision = (root: Command): void => {
+      root.option("-f, --force", "Force");
+      root.command("serve").option("-f, --file <path>", "File");
+    };
+    const nested = (root: Command): void => {
+      root.addOption(new Option("--level <n>", "Level").choices(["1", "2"]));
+      const serve = root.command("serve");
+      serve.addOption(new Option("--mode <m>", "Mode").choices(["dev", "prod"]));
+      const start = serve.command("start").alias("st");
+      start.addOption(new Option("--mode [m]", "Start mode").choices(["a", "b"]));
+      start.addOption(new Option("--level <n>", "Start level").choices(["3"]));
+      start.option("--watch", "Watch");
+    };
+    const singleDash = (root: Command): void => {
+      root.option("-p", "Pretty");
+      root.command("serve").addOption(new Option("-port <p>", "Port").choices(["80", "443"]));
+    };
+
+    it.each([
+      ["a subcommand flag the program declares too", sameFlag],
+      ["a subcommand flag the program declares hidden", hiddenAncestor],
+      ["a short spelling the program declares for another flag", shortCollision],
+      ["flags redeclared two levels down, behind an alias", nested],
+      ["a single-dash spelling that starts with a short the program declares", singleDash],
+    ])("describes each flag of %s as commander parses it", (_label, build) => {
+      const { spec, commander } = compare(build);
+      expect(Object.keys(spec).length).toBeGreaterThan(0);
+      expect(spec).toEqual(commander);
+    });
+
+    it("leaves out a subcommand's spelling that an ancestor parses, keeping the spellings the ancestor does not declare", () => {
+      expect(fromCommander(program(sameFlag)).commands).toEqual([
+        { name: "serve", aliases: ["s"], options: [{ long: "--port", description: "Port", takesValue: true }] },
+      ]);
+      expect(fromCommander(program(hiddenAncestor))).toEqual({
+        name: "tool",
+        options: [],
+        commands: [{ name: "serve", options: [{ long: "--port", description: "Port", takesValue: true }] }],
+      });
+      expect(fromCommander(program(shortCollision)).commands).toEqual([
+        { name: "serve", options: [{ long: "--file", description: "File", takesValue: true }] },
+      ]);
+      expect(fromCommander(program(nested)).commands[0]?.commands).toEqual([
+        { name: "start", aliases: ["st"], options: [{ long: "--watch", description: "Watch", takesValue: false }] },
+      ]);
+      expect(fromCommander(program(singleDash)).commands).toEqual([{ name: "serve", options: [] }]);
+      // commander reads `-port` below the program as its `-p` followed by `-ort`.
+      expect(() => program(singleDash).parse(["serve", "-port", "80"], { from: "user" })).toThrow("unknown option '-ort'");
+      // The hidden ancestor still parses the spelling, with its own choices.
+      expect(() => program(hiddenAncestor).parse(["serve", "--format", "html"], { from: "user" })).toThrow("Allowed choices are json, text");
+    });
+
+    it("offers the ancestor's choices in bash where it parses the spelling", () => {
+      const { script, skipped } = renderCompletion(fromCommander(program(sameFlag)), "bash");
+      expect(skipped).toEqual([]);
+      expect(
+        completeWith(script, "tool", [{ words: ["tool", "serve", "--format", ""] }, { words: ["tool", "s", "--format", ""] }, { words: ["tool", "serve", "--"] }]),
+      ).toEqual([["json", "text"], ["json", "text"], ["--port", "--format"]]);
+    });
+  });
+
   it("compares quoted and escaped words by their value and never evaluates them", () => {
     const marker = join(dir, "evaluated");
     const spec: CompletionSpec = {
@@ -805,6 +993,56 @@ describe("completion adapters", () => {
       chain = chain.command(`c${i}`);
     }
     expectCode(() => fromCommander(deep), "CLIFN_COMPLETION_INVALID_SPEC");
+  });
+
+  it("reads a command object shared under ancestors that declare different spellings once for each", () => {
+    const program = new Command("tool");
+    const shared = new Command("shared");
+    shared.addOption(new Option("--format <type>", "Format").choices(["html"]));
+    const parsing = new Command("parsing").option("--format <type>", "Parsing format");
+    // commander keeps one parent per command object; the adapter reads the lists as they are.
+    program.commands.push(shared, parsing);
+    parsing.commands.push(shared);
+
+    const [sharedSpec, parsingSpec] = fromCommander(program).commands;
+    expect(sharedSpec).toEqual({ name: "shared", options: [{ long: "--format", description: "Format", takesValue: true, choices: ["html"] }] });
+    expect(parsingSpec?.commands).toEqual([{ name: "shared", options: [] }]);
+
+    // A command listed under itself is read again below its own spellings, then reused.
+    const loop = new Command("loop").option("--x");
+    loop.commands.push(loop);
+    const [outer] = fromCommander({ name: () => "tool", options: [], commands: [loop] }).commands;
+    expect(outer?.options).toEqual([{ long: "--x", takesValue: false }]);
+    expect(outer?.commands?.[0]?.options).toEqual([]);
+    expect(outer?.commands?.[0]?.commands?.[0]).toBe(outer?.commands?.[0]);
+  });
+
+  const forged = (property: "call" | "apply" | "bind", value: unknown): (() => never) =>
+    Object.assign(
+      (): never => {
+        throw new Error("the real method fails");
+      },
+      { [property]: () => value },
+    );
+  const commandWith = (method: "name" | "aliases" | "description", replacement: unknown): unknown => ({
+    _hidden: false,
+    name: () => "y",
+    aliases: () => [],
+    description: () => "",
+    options: [],
+    commands: [],
+    [method]: replacement,
+  });
+
+  it.each(
+    (["call", "apply", "bind"] as const).flatMap((property) => [
+      [`name() with its own ${property}`, () => fromCommander({ name: forged(property, "fake-name"), options: [], commands: [] })],
+      [`a command's name() with its own ${property}`, () => fromCommander({ name: () => "x", options: [], commands: [commandWith("name", forged(property, "fake"))] })],
+      [`aliases() with its own ${property}`, () => fromCommander({ name: () => "x", options: [], commands: [commandWith("aliases", forged(property, []))] })],
+      [`description() with its own ${property}`, () => fromCommander({ name: () => "x", options: [], commands: [commandWith("description", forged(property, ""))] })],
+    ]),
+  )("calls the parser's own method rather than %s, so a failing one throws CLIFN_COMPLETION_UNSUPPORTED_PARSER", (_label, run) => {
+    expectCode(run, "CLIFN_COMPLETION_UNSUPPORTED_PARSER");
   });
 
   it("reads the commander parser canary", () => {

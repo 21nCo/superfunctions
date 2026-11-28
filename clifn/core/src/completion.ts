@@ -166,7 +166,8 @@ function parserReader(parser: string): ParserReader {
         throw unsupported(parser, `${where}.${key}`, "a function");
       }
       try {
-        return (method as () => unknown).call(target);
+        // `Reflect.apply` rather than `method.call`, which the parser's function object could replace with its own.
+        return Reflect.apply(method as () => unknown, target, []);
       } catch {
         throw unsupported(parser, `${where}.${key}()`, "callable without arguments");
       }
@@ -193,7 +194,7 @@ function parserReader(parser: string): ParserReader {
       for (let index = 0; index < length; index += 1) {
         let present: boolean;
         try {
-          present = Object.prototype.hasOwnProperty.call(value, index);
+          present = Reflect.getOwnPropertyDescriptor(value as object, index) !== undefined;
         } catch {
           throw unsupported(parser, `${where}[${index}]`, "readable");
         }
@@ -257,20 +258,49 @@ function commanderSpellings(long: string | undefined, short: string | undefined)
 }
 
 /**
+ * Whether commander lets an ancestor that declares `spellings` parse `flag`. Under commander's default parsing each
+ * command reads its own options anywhere in the words that follow it, before its subcommand sees them: the exact
+ * spelling, or for a single-dash word longer than two characters (`-port`) the one-letter short it starts with (`-p`).
+ */
+function commanderParsedAbove(flag: string, spellings: ReadonlySet<string>): boolean {
+  return spellings.has(flag) || (/^-[^-]./.test(flag) && spellings.has(flag.slice(0, 2)));
+}
+
+/** One commander option as read: its spellings sorted by their dashes, and the entry fields they share. */
+interface CommanderOption {
+  longs: string[];
+  shorts: string[];
+  hidden: boolean;
+  base: Omit<CompletionOption, "long" | "short">;
+}
+
+/** The parser objects a commander program may list, at most; reading more throws `CLIFN_COMPLETION_INVALID_SPEC`. */
+const MAX_PARSER_COMMANDS = 100_000;
+
+/**
  * Reads a commander 11 to 15 program: `commands`, `options[].long/short/description/required/optional/argChoices/hidden`,
  * `name()`, `aliases()`, `description()` and `_hidden`. Hidden commands and hidden flags are left out, and an optional
  * `[value]` sets `valueOptional`. Each flag spelling is a long or a short by its dashes, whichever field holds it, and
- * a second long or short spelling gets its own entry with the same value, choices and description. A command object
- * that appears more than once (a cycle included) becomes one spec command, which `renderCompletion` bounds like any
- * spec, and a program nested more than 32 commands deep throws `CLIFN_COMPLETION_INVALID_SPEC` as `renderCompletion`
- * would. An object of any other shape throws `CLIFN_COMPLETION_UNSUPPORTED_PARSER`.
+ * a second long or short spelling gets its own entry with the same value, choices and description.
+ *
+ * The spec follows commander's default parsing, where a command parses its own flags in every word after it, so the
+ * outermost command that declares a spelling (in a hidden flag too) parses it at every level below: a subcommand's
+ * entry for that spelling is left out, and the ancestor's inherited entry applies there (none when the ancestor's flag
+ * is hidden). A single-dash spelling longer than two characters, such as `-port`, is left out below an ancestor that
+ * declares the one-letter `-p` it starts with, which commander tries first. `enablePositionalOptions()` and
+ * `passThroughOptions()`, under which a subcommand parses its own flags, are not read.
+ *
+ * A command object that appears more than once (a cycle included) becomes one spec command for each set of spellings
+ * its ancestors declare, which `renderCompletion` bounds like any spec; a program nested more than 32 commands deep or
+ * listing more than 100,000 commands that way throws `CLIFN_COMPLETION_INVALID_SPEC` as `renderCompletion` would. An
+ * object of any other shape throws `CLIFN_COMPLETION_UNSUPPORTED_PARSER`.
  */
 export function fromCommander(program: unknown): CompletionSpec {
   const reader = parserReader("commander");
   const { read, call } = reader;
 
-  const readOptions = (command: unknown, where: string): CompletionOption[] =>
-    reader.array(read(command, "options", where), `${where}.options`).flatMap((option, index) => {
+  const readOptions = (command: unknown, where: string): CommanderOption[] =>
+    reader.array(read(command, "options", where), `${where}.options`).map((option, index) => {
       const at = `${where}.options[${index}]`;
       const long = reader.optionalString(read(option, "long", at), `${at}.long`);
       const short = reader.optionalString(read(option, "short", at), `${at}.short`);
@@ -284,24 +314,39 @@ export function fromCommander(program: unknown): CompletionSpec {
       if (longs.length === 0 && shorts.length === 0) {
         throw unsupported("commander", at, "an option with a long or short flag");
       }
-      // A hidden option is validated like any other and then left out.
-      if (hidden) {
-        return [];
-      }
-      return spellingEntries(longs, shorts, {
-        ...(description === "" ? {} : { description }),
-        takesValue: required || optional,
-        ...(choices === undefined ? {} : { choices }),
-        ...(optional && !required ? { valueOptional: true } : {}),
-      });
+      return {
+        longs,
+        shorts,
+        hidden,
+        base: {
+          ...(description === "" ? {} : { description }),
+          takesValue: required || optional,
+          ...(choices === undefined ? {} : { choices }),
+          ...(optional && !required ? { valueOptional: true } : {}),
+        },
+      };
     });
 
+  /** The entries a command offers: hidden flags and the spellings an ancestor parses are left out. */
+  const entries = (options: CommanderOption[], above: ReadonlySet<string>): CompletionOption[] => {
+    const kept = (flag: string): boolean => !commanderParsedAbove(flag, above);
+    return options.flatMap((option) => (option.hidden ? [] : spellingEntries(option.longs.filter(kept), option.shorts.filter(kept), option.base)));
+  };
+  /** `above` with every spelling `options` declare, hidden flags included. */
+  const withSpellings = (above: ReadonlySet<string>, options: CommanderOption[]): ReadonlySet<string> =>
+    new Set([...above, ...options.flatMap((option) => [...option.longs, ...option.shorts])]);
+
   type Entry = { -readonly [K in keyof CompletionCommand]: CompletionCommand[K] };
-  /** The spec command read for each commander command object; `null` for a hidden one. */
-  const seen = new Map<unknown, Entry | null>();
-  const readCommands = (parent: unknown, where: string, depth: number): CompletionCommand[] =>
-    reader.array(read(parent, "commands", where), `${where}.commands`).flatMap((command, index) => {
-      const known = seen.get(command);
+  /**
+   * The spec command read for each commander command object under each set of ancestor spellings (`null` for a hidden
+   * one), since what it offers depends on what its ancestors parse.
+   */
+  const seen = new Map<unknown, Map<string, Entry | null>>();
+  let listed = 0;
+  const readCommands = (parent: unknown, where: string, depth: number, above: ReadonlySet<string>): CompletionCommand[] => {
+    const aboveKey = [...above].sort().join("\n");
+    return reader.array(read(parent, "commands", where), `${where}.commands`).flatMap((command, index) => {
+      const known = seen.get(command)?.get(aboveKey);
       if (known !== undefined) {
         return known === null ? [] : [known];
       }
@@ -310,36 +355,44 @@ export function fromCommander(program: unknown): CompletionSpec {
         // renderCompletion rejects such a spec too; stopping here keeps the read's stack bounded.
         throw invalidSpec(at, `nested at most ${MAX_SPEC_DEPTH} commands deep`);
       }
+      listed += 1;
+      if (listed > MAX_PARSER_COMMANDS) {
+        throw invalidSpec(at, `one of at most ${MAX_PARSER_COMMANDS} commands`);
+      }
       const hidden = reader.boolean(read(command, "_hidden", at), `${at}._hidden`);
       const name = reader.string(call(command, "name", at), `${at}.name()`);
       const aliases = reader.strings(call(command, "aliases", at), `${at}.aliases()`);
       const description = reader.string(call(command, "description", at), `${at}.description()`);
       const options = readOptions(command, at);
+      const below = withSpellings(above, options);
+      const byAbove = seen.get(command) ?? new Map<string, Entry | null>();
+      seen.set(command, byAbove);
       if (hidden) {
         // Its subcommands are read so a malformed subtree throws, then the whole subtree is left out.
-        seen.set(command, null);
-        readCommands(command, at, depth + 1);
+        byAbove.set(aboveKey, null);
+        readCommands(command, at, depth + 1, below);
         return [];
       }
       const entry: Entry = {
         name,
         ...(description === "" ? {} : { description }),
         ...(aliases.length === 0 ? {} : { aliases }),
-        options,
+        options: entries(options, above),
       };
       // Recorded before its subcommands are read, so a command reached again through them is this same entry.
-      seen.set(command, entry);
-      const children = readCommands(command, at, depth + 1);
+      byAbove.set(aboveKey, entry);
+      const children = readCommands(command, at, depth + 1, below);
       if (children.length > 0) {
         entry.commands = children;
       }
       return [entry];
     });
+  };
 
   const name = reader.string(call(program, "name", "program"), "program.name()");
   const options = readOptions(program, "program");
-  const commands = readCommands(program, "program", 1);
-  return { name, commands, options };
+  const commands = readCommands(program, "program", 1, withSpellings(new Set(), options));
+  return { name, commands, options: entries(options, new Set()) };
 }
 
 /** One cac option declaration, read from its `rawName` the way cac 6's `Option` constructor reads it. */
