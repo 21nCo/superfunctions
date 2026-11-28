@@ -1,7 +1,7 @@
 import { createPrivateKey, sign as nodeSign } from 'node:crypto';
 import { inspect } from 'node:util';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { CredentialMinterError, ScopeNotGrantable } from 'plugfn/credentials';
+import { CredentialMinterError, ScopeNotGrantable } from '@plugfn/core/credentials';
 import {
   createGitHubAppMinter,
   GitHubAppKeyError,

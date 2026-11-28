@@ -1,6 +1,6 @@
 import { createExecutionContext, SELF, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { CredentialMinterError, ScopeNotGrantable } from 'plugfn/credentials';
+import { CredentialMinterError, ScopeNotGrantable } from '@plugfn/core/credentials';
 import { createGitHubAppMinter, pemToPkcs8 } from '../../src/github-app/index.js';
 import {
   controlledBody,

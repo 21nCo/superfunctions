@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ScopeError } from 'plugfn/scopes';
+import { ScopeError } from '@plugfn/core/scopes';
 import { githubAppScopeGrammar, toAccessTokenRequest, type GitHubAppScope } from '../../src/github-app/index.js';
 
 const envelope: GitHubAppScope = {

@@ -1,5 +1,5 @@
-import { defineScopeGrammar } from 'plugfn/scopes';
-import type { NormalizedScope, ScopeCallbackGrammar, ScopeItem, ScopeRisk } from 'plugfn/scopes';
+import { defineScopeGrammar } from '@plugfn/core/scopes';
+import type { NormalizedScope, ScopeCallbackGrammar, ScopeItem, ScopeRisk } from '@plugfn/core/scopes';
 
 /** GitHub App permission levels, from least to most access. */
 export const GITHUB_PERMISSION_LEVELS = Object.freeze(['read', 'write', 'admin'] as const);

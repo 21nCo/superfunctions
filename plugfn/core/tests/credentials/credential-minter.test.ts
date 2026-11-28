@@ -5,7 +5,7 @@ import {
   ScopeNotGrantable,
   type CredentialMinter,
   type MintedCredential,
-} from 'plugfn';
+} from '@plugfn/core';
 
 const grammar = defineScopeGrammar({
   provider: 'example',

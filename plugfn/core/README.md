@@ -185,7 +185,7 @@ await minter.revoke(revokeHandle); // idempotent
 - When the provider issues a credential the minter rejects (wider or narrower than asked, or a response it cannot trust), the minter revokes it before failing. If that cleanup fails, `mint` rejects with `rejected_credential_not_revoked`; its `revokeHandle`, when set, lets you finish the cleanup with `revoke(error.revokeHandle)`.
 - `revoke` is idempotent: a credential that is already revoked or expired resolves.
 - `expiresAt` is when the provider stops accepting the secret. Each minter documents how it treats a `ttl` its provider cannot honour exactly.
-- The interface and errors are also available from `plugfn/credentials`, and the scope engine from `plugfn/scopes`, without loading the rest of PlugFn (for Workers).
+- The interface and errors are also available from `@plugfn/core/credentials`, and the scope engine from `@plugfn/core/scopes`, without loading the rest of PlugFn (for Workers).
 
 `@plugfn/providers/github-app` provides `createGitHubAppMinter({ appId, privateKey })`, which mints GitHub App installation tokens:
 

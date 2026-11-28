@@ -1,5 +1,5 @@
-import { CredentialMinterError, ScopeNotGrantable } from 'plugfn/credentials';
-import type { CredentialMinter, CredentialMinterErrorOptions, CredentialMintRequest, MintedCredential } from 'plugfn/credentials';
+import { CredentialMinterError, ScopeNotGrantable } from '@plugfn/core/credentials';
+import type { CredentialMinter, CredentialMinterErrorOptions, CredentialMintRequest, MintedCredential } from '@plugfn/core/credentials';
 import {
   GITHUB_APP_PROVIDER,
   githubAppScopeGrammar,
