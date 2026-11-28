@@ -211,9 +211,18 @@ export function isTextKeyword(token: string, names: ReadonlySet<string>, equals 
 /** Separated words of one case or digits (HTTP_404, ERR_RATE-LIMIT, 2024-01-01, v_1): an identifier or code, not a credential. */
 const IDENTIFIER = /^(?:[A-Z]+|[a-z]+|\d+)(?:[_.-](?:[A-Z]+|[a-z]+|\d+))+$/;
 
-/** A token-shaped value beyond identifier syntax: a digit, mixed case or base64 punctuation (not created_at, VALIDATION_ERROR or HTTP_404). */
+/** camelCase or PascalCase words (InProgress, createdAtDesc): capitalized parts of two or more letters, three on average. */
+function isCamelWords(value: string): boolean {
+  if (!/^[A-Za-z][a-z]+(?:[A-Z][a-z]+)*$/.test(value)) return false;
+  return value.length / value.split(/(?=[A-Z])/).length >= 3;
+}
+
+/**
+ * A value that looks generated, beyond identifier syntax: a digit or base64 punctuation, or mixed case that is not
+ * camelCase/PascalCase words (not created_at, VALIDATION_ERROR, HTTP_404, InProgress or createdAtDesc).
+ */
 export const isOpaqueValue = (value: string): boolean =>
-  isTokenShaped(value) && !IDENTIFIER.test(value) && (/[0-9+/]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)));
+  isTokenShaped(value) && !IDENTIFIER.test(value) && (/[0-9+/]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value) && !isCamelWords(value)));
 
 /** A cookie whose value is a credential by its name (a session, auth, CSRF or remember-me cookie); other cookie values are collected only when opaque. */
 export const isCredentialCookie = (name: string, names: ReadonlySet<string>): boolean =>

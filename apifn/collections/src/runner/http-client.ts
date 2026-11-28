@@ -61,9 +61,11 @@ interface Head {
  * Reads a response head once (its fields, then its Set-Cookie list). A head that cannot be read is reported as
  * incomplete with what was read, and never rejects a send that completed.
  */
-function readHead(headers: Headers): Head {
+function readHead(response: Response): Head {
   const record: Record<string, string> = {};
+  let headers: Headers | undefined;
   try {
+    headers = response.headers;
     headers.forEach((value, key) => {
       Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true });
     });
@@ -71,7 +73,7 @@ function readHead(headers: Headers): Head {
     // The redirect is still followed, as the base followed it: its Location is read on its own.
     let location: string | null = null;
     try {
-      const value: unknown = headers.get("location");
+      const value: unknown = headers?.get("location");
       location = typeof value === "string" ? value : null;
     } catch {
       location = null;
@@ -80,7 +82,8 @@ function readHead(headers: Headers): Head {
   }
   let setCookies: string[];
   try {
-    const list: unknown = getSetCookieHeaders(headers, record);
+    // headers was read in the try above, which returned when it failed.
+    const list: unknown = getSetCookieHeaders(headers as Headers, record);
     if (!Array.isArray(list) || !list.every((item) => typeof item === "string")) throw new Error("not a list of text");
     setCookies = list;
   } catch {
@@ -362,7 +365,7 @@ export function createFetchHttpClient(
       });
 
       // The head is read once; a head that cannot be read is reported as incomplete and the send goes on.
-      const head = readHead(response.headers);
+      const head = readHead(response);
       const setCookieHeaders = head.setCookies;
       notify(request.onReceived, () => ({
         url,

@@ -127,7 +127,19 @@ export interface CredentialRegistry {
 const AUTH_PARAMS = new Set(["response", "cnonce", "nonce", "opaque"]);
 /** An auth scheme token and the single credential after it (RFC 9110 credentials in token68 form). */
 const AUTH_SCHEME = /^\s*([A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*)\s+(\S+)\s*$/;
-const KNOWN_SCHEMES = /^(?:Bearer|Basic|Token|Digest|DPoP|Negotiate|NTLM|SSWS|ApiKey|Kerberos|MAC|HOBA|Mutual|SCRAM-SHA-\d+|AWS4-HMAC-SHA256)$/i;
+
+/** A grant_type that exchanges a code (authorization_code, a device_code URN): there a code member is the credential whatever it looks like. */
+const isCodeExchange = (key: string, value: unknown): boolean =>
+  OAUTH_EXCHANGE_KEYS.has(key) && typeof value === "string" && /(?:^|[^A-Za-z0-9])code$/i.test(value.trim());
+
+const utf8Bytes = new TextDecoder("utf-8");
+
+/** The password of a Basic credential, decoded as UTF-8 (RFC 7617) and as atob's Latin-1 byte string when they differ. */
+function basicPasswords(token: string): string[] {
+  const latin1 = safe(() => atob(token), "");
+  const utf8 = safe(() => utf8Bytes.decode(Uint8Array.from(latin1, (char) => char.charCodeAt(0))), latin1);
+  return [...new Set([utf8, latin1])].filter((decoded) => decoded.includes(":")).map((decoded) => decoded.slice(decoded.indexOf(":") + 1));
+}
 
 class Registry implements CredentialRegistry {
   private readonly values = new Map<string, boolean>();
@@ -260,19 +272,24 @@ class Registry implements CredentialRegistry {
           if (isCredentialCookie(cookieName, this.names) || isOpaqueValue(cookieValue)) this.add(cookieValue);
         });
       } else if (isParamName(name, this.names)) {
+        // The auth-scheme rule (any scheme and the one credential after it) applies only to a credential header
+        // (Authorization, X-Api-Key, a configured name); under a weak or generic name (code: HTTP 404, X-Auth-Request-*
+        // with ?state=pending) a value is registered only when it looks generated.
+        const strong = isStrongName(name, this.names);
         const scheme = AUTH_SCHEME.exec(value);
-        if (collectable(name, value, this.names, isOpaqueValue(value)) || scheme) this.add(value);
-        // Auth-params of any scheme (Digest response="V", AWS4 Signature=V): a credential-named, Digest or opaque one is registered.
+        if (collectable(name, value, this.names, isOpaqueValue(value)) || (scheme && strong)) this.add(value);
+        // Auth-params (Digest response="V", AWS4 Signature=V): a strong header's Digest params, a credential-named
+        // param that passes the weak-name gate, or an opaque value.
         for (const param of value.matchAll(/([A-Za-z0-9_-]{1,64})\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,"]*))/g)) {
           const item = param[2] === undefined ? param[3] : param[2].replace(/\\(.)/g, "$1");
-          if (AUTH_PARAMS.has(param[1].toLowerCase()) || isParamName(param[1], this.names) || isOpaqueValue(item)) this.add(item);
+          const named = isParamName(param[1], this.names) && collectableParam(param[1], item, this.names);
+          if ((strong && AUTH_PARAMS.has(param[1].toLowerCase())) || named || isOpaqueValue(item)) this.add(item);
         }
-        // The credential after any auth scheme (Bearer, Negotiate, NTLM, SSWS, ApiKey): a strong name's or a known
-        // scheme's whatever it looks like, any other credential header's when opaque.
-        if (scheme && (isStrongName(name, this.names) || KNOWN_SCHEMES.test(scheme[1]) || isOpaqueValue(scheme[2]))) {
+        // The credential after any auth scheme (Bearer, Negotiate, NTLM, SSWS, ApiKey): a credential header's whatever
+        // it looks like, a weak-named header's only when opaque.
+        if (scheme && (strong || isOpaqueValue(scheme[2]))) {
           this.add(scheme[2]);
-          const decoded = /^basic$/i.test(scheme[1]) ? safe(() => atob(scheme[2]), "") : "";
-          if (decoded.includes(":")) this.add(decoded.slice(decoded.indexOf(":") + 1));
+          if (/^basic$/i.test(scheme[1])) basicPasswords(scheme[2]).forEach((password) => this.add(password));
         }
       } else if (URL_HEADERS.has(lower)) {
         refIn(value, this.collecting(), base);
@@ -291,12 +308,12 @@ class Registry implements CredentialRegistry {
     else if (body !== null && typeof body === "object") this.collectJson(body, false);
   }
 
-  /** A code member is collected only from an OAuth exchange: a request body whose parsed top-level keys include grant_type. */
+  /** A code member is collected whatever it looks like only from a code exchange: a request body whose grant_type is a code grant. */
   private collectBody(body: string, contentType: string | undefined, request: boolean): void {
     const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
     if (parsed) {
       const value = parsed.value;
-      const oauth = request && value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).some((key) => OAUTH_EXCHANGE_KEYS.has(key));
+      const oauth = request && value !== null && typeof value === "object" && !Array.isArray(value) && Object.entries(value).some(([key, item]) => isCodeExchange(key, item));
       this.collectJson(value, oauth);
       // Members a JSON parser drops (earlier duplicates) are still on the wire.
       for (const match of body.matchAll(/"((?:[^"\\]|\\.){1,256})"\s*:\s*/g)) {
@@ -307,7 +324,10 @@ class Registry implements CredentialRegistry {
       }
     } else if (isFormBody(body, contentType)) {
       // The values redactParams redacts; in a token-endpoint exchange (grant_type=...) a code is recorded whatever it looks like.
-      redactParams(body, this.collecting(request && splitParams(body).some(([key]) => key !== undefined && OAUTH_EXCHANGE_KEYS.has(key))));
+      redactParams(body, this.collecting(request && splitParams(body).some(([key, value]) => key !== undefined && isCodeExchange(key, value))));
+    } else if (request) {
+      // A text request body: what the text passes' URL-token pass redacts in it is registered, as for a header.
+      redactTextIn(body, this.collecting());
     }
   }
 
@@ -468,6 +488,11 @@ function nestedKind(value: string): "url" | "params" | "both" | undefined {
   if (value.includes("=")) return "params";
   return /[@?#]/.test(value) ? "url" : undefined;
 }
+/**
+ * A collecting context for the list reading of a value the URL reading parsed whole: it records values only, and a
+ * piece of it that does not parse on its own (the scheme and user before an = in the password) does not make the source incomplete.
+ */
+const recordOnly = (ctx: Context): Context => (ctx.capture ? { ...ctx, capture: { found: ctx.capture.found, unparsed: () => undefined } } : ctx);
 const ENCODED_REDACTED = encodeURIComponent(REDACTED);
 const encodePiece = (text: string): string => safe(() => encodeURIComponent(text).split(ENCODED_REDACTED).join(REDACTED), REDACTED);
 
@@ -498,7 +523,7 @@ function redactPiece(written: string, ctx: Context, depth: number): string {
     let nested = kind === "params" ? redactParams(decoded, ctx, depth + 1) : redactRef(decoded, ctx, depth + 1);
     if (kind === "both") {
       // The union: the list reading of what the URL reading left, and (for the registry) of the value as written.
-      if (ctx.capture) redactParams(decoded, ctx, depth + 1);
+      if (ctx.capture) redactParams(decoded, recordOnly(ctx), depth + 1);
       nested = redactParams(nested, ctx, depth + 1);
     }
     if (nested !== decoded) out = decoded === written ? nested : encodePiece(nested);
@@ -600,15 +625,39 @@ function redactSegments(pathname: string, ctx: Context): string {
   return path;
 }
 
-/** A dot segment (. or .., percent-encoded or not) in a path as written. */
+/** A dot segment (. or .., percent-encoded or not) in a path as written, its separators read as /. */
 const DOT_SEGMENT = /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i;
+/** The schemes whose paths the WHATWG parser also splits on a backslash. */
+const SPECIAL_SCHEMES = new Set(["http:", "https:", "ws:", "wss:", "ftp:", "file:"]);
 
-/** The path of a reference as written (after the parser's tab and newline stripping): no scheme, authority, query or fragment. */
-function rawPath(ref: string): string {
-  const text = ref.replace(/[\t\n\r]/g, "").replace(/^[\u0000- ]+/, "");
+/**
+ * The path of a reference as the WHATWG parser tokenizes it, before it drops dot segments: leading and trailing C0
+ * controls and spaces and every tab and newline removed, no scheme, authority, query or fragment, and for a special
+ * scheme each backslash read as a slash (token=V\..\safe is token=V/../safe).
+ */
+function rawPath(ref: string, special: boolean): string {
+  const text = ref.replace(/[\t\n\r]/g, "").replace(/^[\u0000- ]+|[\u0000- ]+$/g, "");
   const end = text.search(/[?#]/);
   const head = end < 0 ? text : text.slice(0, end);
-  return head.slice(/^(?:[A-Za-z][A-Za-z0-9+.-]*:)?(?:[\\/]{2}[^\\/]*)?/.exec(head)![0].length);
+  const authority = special ? /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?(?:[\\/]{2}[^\\/]*)?/ : /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?(?:\/\/[^/]*)?/;
+  const path = head.slice(authority.exec(head)![0].length);
+  return special ? path.replace(/\\/g, "/") : path;
+}
+
+/**
+ * A query or fragment: read as a URL first when it is one (absolute or scheme-relative, = in its password), then as a
+ * parameter list of what that reading left (the union of both readings; with capture, of the original too), so an =
+ * in its userinfo never splits it before the URL reading. Any other component is a parameter list.
+ */
+function redactComponent(raw: string, ctx: Context, depth: number): string {
+  const kind = nestedKind(raw);
+  if (kind !== "url" && kind !== "both") return redactParams(raw, ctx, depth);
+  if (depth >= MAX_NESTING) {
+    ctx.capture?.found(undefined, [raw]);
+    return REDACTED;
+  }
+  if (ctx.capture) redactParams(raw, recordOnly(ctx), depth);
+  return redactParams(redactRef(raw, ctx, depth + 1), ctx, depth);
 }
 
 /** Whether a host holds a known value; this module's registry compares without case, as hosts are. */
@@ -657,8 +706,8 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
     const path = redactSegments(url.pathname, ctx);
     // The parser drops dot segments (/token=V/../safe is /safe): the path as written is read too, so a position
     // only the raw spelling holds is found (and its values recorded); the serialized URL then no longer has it.
-    const raw = rawPath(ref);
-    if (DOT_SEGMENT.test(raw) && redactSegments(raw.replace(/\\/g, "/"), ctx) !== raw.replace(/\\/g, "/")) changed = true;
+    const raw = rawPath(ref, SPECIAL_SCHEMES.has(url.protocol));
+    if (DOT_SEGMENT.test(raw) && redactSegments(raw, ctx) !== raw) changed = true;
     if (path !== url.pathname) {
       url.pathname = path;
       changed = true;
@@ -666,7 +715,7 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
   }
   for (const part of ["search", "hash"] as const) {
     const raw = url[part].slice(1);
-    const redacted = redactParams(raw, ctx, depth);
+    const redacted = redactComponent(raw, ctx, depth);
     if (redacted !== raw) {
       url[part] = redacted;
       changed = true;

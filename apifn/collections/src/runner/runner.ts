@@ -36,6 +36,8 @@ import {
 } from "./script-sandbox.js";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** The content types a script-assigned body is also read under (JSON is read whatever the type). */
+const SCRIPT_BODY_READINGS = ["application/x-www-form-urlencoded", "text/plain"];
 interface RequestEntry {
   item: CollectionItem;
   request: OpenCollectionRequest;
@@ -406,7 +408,17 @@ async function executeRequest(
   const onAssign = (assignment: ScriptAssignment): void => {
     if (assignment.kind === "variable") remember(() => registry.collectNamed(Object.fromEntries([[assignment.name, assignment.value]])));
     else if (assignment.kind === "response") track(() => registry.collectResponse(assignment.response));
-    else track(() => registry.collectRequest(assignment.request));
+    else {
+      track(() => registry.collectRequest(assignment.request));
+      // A body is collected under every reading the send could give it (form, JSON, text), whatever content type
+      // the request has when it is assigned: a script may set the type after the body or remove both before the send.
+      const body = assignment.request.body;
+      if (typeof body === "string" && body !== "") {
+        // These readings only add values (a guarded collection registers everything before it throws); the reading
+        // the send uses is tracked with the request snapshot after the script.
+        for (const type of SCRIPT_BODY_READINGS) remember(() => registry.collectRequest({ body, headers: { "content-type": type } }));
+      }
+    }
   };
   // Results leave the runner (reporters, the returned report) only through this boundary.
   const finish = (result: RequestResult): Finished => {

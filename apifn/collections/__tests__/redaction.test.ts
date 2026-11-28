@@ -2321,3 +2321,125 @@ describe("round 14 boundary families", () => {
     expect(JSON.parse(report.results[0]!.response!.body)).toEqual({ ok: false, note: "[REDACTED]", items: [true, null] });
   });
 });
+
+describe("round 15 boundary families", () => {
+  const reply = (status: number, body: string, headers: unknown = {}): HttpClientResponse => ({ status, headers: headers as Record<string, string>, body, size: body.length, duration: 1 });
+  const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+  const expectAbsent = (outputs: Record<string, string>, values: string[]) => {
+    for (const [name, text] of Object.entries(outputs)) for (const value of values) expect(text, `${name} ${value}`).not.toContain(value);
+  };
+
+  it("tokenizes a raw path as the parser does and reads a fragment URL with = in its userinfo as a URL first", async () => {
+    const value = fake("raw-path");
+    const paths = [
+      `https://h.example.test/token=${value}\\..\\safe?page=2`,
+      `https://h.example.test/token=${value}\\..`,
+      `https://h.example.test/token=${value}/..\\safe?page=2`,
+      `https://h.example.test/token=${value}\\%2e%2e\\safe?page=2`,
+      `https://h.example.test/token=${value}\\.%2E\\safe?page=2`,
+      `https://h.example.test/token=${value}/.\t.\\safe?page=2`,
+      `https://h.example.test/token=${value}/.. `,
+      `ws://h.example.test/token=${value}\\..\\safe?page=2`,
+    ];
+    const fragments = [
+      `https://a.example.test/x?page=2#https://u:prefix=${value}@host.example.test/cb?next=1`,
+      `https://a.example.test/x?page=2#//u:prefix=${value}@host.example.test/cb`,
+      `https://a.example.test/x?page=2&next=${encodeURIComponent(`#https://u:prefix=${value}@host.example.test/cb`)}`,
+      `https://a.example.test/x?page=2&next=${encodeURIComponent(`https://x.example.test/cb#https://u:prefix=${value}@host.example.test/cb`)}`,
+    ];
+    for (const url of [...paths, ...fragments]) {
+      expect(redactUrl(url), url).not.toContain(value);
+      expect(redactText(`see ${url}`), url).not.toContain(value);
+      expect(JSON.stringify(redactHeaders({ location: url })), url).not.toContain(value);
+      expect(JSON.stringify(sanitizeRequestResult({ name: "n", status: "failed", url }, {})), url).not.toContain(value);
+      const registry = createCredentialRegistry();
+      registry.collectResponse({ url: "https://b.example.test/a", headers: { location: url } });
+      expect(registry.scrub(`echo ${value}`), url).toBe("echo [REDACTED]");
+    }
+    // A relative reference is read against its base; the fragment URL keeps its host, path and query.
+    expect(redactUrl(`/token=${value}\\..\\safe?page=2`, { base: "https://b.example.test/a" })).toBe("https://b.example.test/safe?page=2");
+    expect(redactUrl(fragments[0])).toBe("https://a.example.test/x?page=2#https://host.example.test/cb?next=1");
+    expect(redactUrl("https://a.example.test/x#section")).toBe("https://a.example.test/x#section");
+    // A form body holding the same nested fragment URL is redacted and registered, never read as incomplete.
+    const form = `next=${encodeURIComponent(`https://x.example.test/cb#https://u:prefix=${value}@host.example.test/cb`)}&page=2`;
+    expect(redactBody(form, { contentType: "application/x-www-form-urlencoded" })).not.toContain(value);
+    const formRegistry = createCredentialRegistry();
+    expect(() => formRegistry.collectRequest({ url: "https://a.example.test/", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form })).not.toThrow();
+    expect(formRegistry.scrub(`echo ${value}`)).toBe("echo [REDACTED]");
+
+    const location = fake("backslash-location");
+    const fragment = fake("fragment-userinfo");
+    const httpClient: HttpClient = {
+      send: async () => reply(200, `echo ${location} ${fragment}`, { location: `https://h.example.test/token=${location}\\..\\safe?page=2` }),
+    };
+    const { report, outputs } = await runAndReportAll(
+      [request("raw", { method: "GET", url: `{{baseUrl}}/r#https://u:prefix=${fragment}@host.example.test/cb?next=1` }, failing)],
+      { environment: "test", allowScripts: true, httpClient },
+    );
+    expect(report.results[0]?.status).toBe("failed");
+    expectAbsent(outputs, [location, fragment]);
+  });
+
+  it("registers a UTF-8 Basic password and a script-assigned body under every reading it could be sent with", async () => {
+    const password = `pässword-${fake("basic")}`;
+    const utf8 = createCredentialRegistry();
+    utf8.collectRequest({ url: "https://h.example.test/", headers: { authorization: `Basic ${Buffer.from(`alice:${password}`, "utf8").toString("base64")}` } });
+    expect(utf8.scrub(`echo ${password}`)).toBe("echo [REDACTED]");
+    const ascii = createCredentialRegistry();
+    ascii.collectRequest({ url: "https://h.example.test/", headers: { authorization: `Basic ${Buffer.from(`alice:${fake("ascii")}`).toString("base64")}` } });
+    expect(ascii.scrub(`echo ${fake("ascii")}`)).toBe("echo [REDACTED]");
+
+    const value = ["test", "form", "secret"].join(" ");
+    let sends = 0;
+    const httpClient: HttpClient = { send: async () => ((sends += 1), reply(200, "{}")) };
+    const v = JSON.stringify(value);
+    const form = `req.headers["content-type"] = "application/x-www-form-urlencoded";`;
+    const pre = (code: string) => ({ runtime: { scripts: [{ type: "pre-request" as const, code: `${code} req.body = ""; throw new Error("rejected " + ${v});` }] } });
+    const items = [
+      request("1-form-raw", { method: "POST", url: "{{baseUrl}}/1" }, pre(`${form} req.body = "client_secret=" + ${v};`)),
+      request("2-form-plus", { method: "POST", url: "{{baseUrl}}/2" }, pre(`${form} req.body = "client_secret=" + ${v}.replace(/ /g, "+");`)),
+      request("3-form-percent", { method: "POST", url: "{{baseUrl}}/3" }, pre(`${form} req.body = "client_secret=" + encodeURIComponent(${v});`)),
+      request("4-body-first", { method: "POST", url: "{{baseUrl}}/4" }, pre(`req.body = "client_secret=" + ${v}; ${form}`)),
+      request("5-json", { method: "POST", url: "{{baseUrl}}/5" }, pre(`req.headers["content-type"] = "application/json"; req.body = JSON.stringify({ client_secret: ${v} });`)),
+    ];
+    for (const item of items) {
+      const { report, outputs } = await runAndReportAll([item], { environment: "test", allowScripts: true, httpClient });
+      expect(report.results[0]?.status, item.name).toBe("error");
+      expectAbsent(outputs, [value]);
+    }
+    expect(sends).toBe(0);
+  });
+
+  it("registers a weak or generic name's value only when generated-looking and a code unconditionally only under a code grant", async () => {
+    const scrubs = (collect: (registry: ReturnType<typeof createCredentialRegistry>) => void, value: string) => {
+      const registry = createCredentialRegistry();
+      collect(registry);
+      return registry.scrub(`echo ${value}`) !== `echo ${value}`;
+    };
+    const formType = { "content-type": "application/x-www-form-urlencoded" };
+    const jsonType = { "content-type": "application/json" };
+    const token = "https://h.example.test/token";
+    expect(scrubs((r) => r.collectRequest({ url: token, headers: formType, body: "grant_type=client_credentials&code=VALIDATION_ERROR" }), "VALIDATION_ERROR")).toBe(false);
+    expect(scrubs((r) => r.collectRequest({ url: token, headers: jsonType, body: JSON.stringify({ grant_type: "client_credentials", code: "VALIDATION_ERROR" }) }), "VALIDATION_ERROR")).toBe(false);
+    expect(scrubs((r) => r.collectRequest({ url: token, headers: formType, body: "grant_type=authorization_code&code=ISSUED_CODE" }), "ISSUED_CODE")).toBe(true);
+    expect(scrubs((r) => r.collectRequest({ url: token, headers: jsonType, body: JSON.stringify({ grant_type: "authorization_code", code: "ISSUED_CODE" }) }), "ISSUED_CODE")).toBe(true);
+    expect(scrubs((r) => r.collectResponse({ headers: { code: "HTTP 404" } }), "HTTP 404")).toBe(false);
+    expect(scrubs((r) => r.collectResponse({ headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending" } }), "pending")).toBe(false);
+    expect(scrubs((r) => r.collectRequest({ url: "https://a.example.test/?state=InProgress" }), "InProgress")).toBe(false);
+    expect(scrubs((r) => r.collectRequest({ url: "https://a.example.test/", headers: jsonType, body: JSON.stringify({ sortKey: "createdAtDesc" }) }), "createdAtDesc")).toBe(false);
+    const opaque = `${fake("state")}7Q`;
+    const letters = ["qWe", "RtY", "uIo", "PaS"].join("");
+    expect(scrubs((r) => r.collectRequest({ url: `https://a.example.test/?state=${opaque}` }), opaque)).toBe(true);
+    expect(scrubs((r) => r.collectRequest({ url: `https://a.example.test/?state=${letters}` }), letters)).toBe(true);
+    expect(scrubs((r) => r.collectResponse({ headers: { auth: `Bearer ${opaque}` } }), opaque)).toBe(true);
+
+    // End to end: a client_credentials exchange's error code stays readable in the response and assertion.
+    const httpClient: HttpClient = { send: async () => reply(400, JSON.stringify({ error: "VALIDATION_ERROR", state: "InProgress" }), jsonType) };
+    const { outputs } = await runAndReportAll(
+      [request("exchange", { method: "POST", url: "{{baseUrl}}/token?state=InProgress", body: { type: "form", content: "grant_type=client_credentials&code=VALIDATION_ERROR" } } as never, testScript(`test("code", function() { expect(res.body).to.equal("VALIDATION_ERROR"); });`))],
+      { environment: "test", allowScripts: true, httpClient },
+    );
+    for (const [name, text] of Object.entries(outputs)) if (name !== "console" && name !== "logfn") expect(text, name).toContain("VALIDATION_ERROR");
+    expect(outputs.report).toContain("InProgress");
+  });
+});
