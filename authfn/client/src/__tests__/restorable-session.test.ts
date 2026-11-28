@@ -2561,3 +2561,126 @@ describe('createRestorableSession: unverified answers over a record changed with
     failing.session.dispose();
   });
 });
+
+describe('createRestorableSession: work that began before an unwritten host transition', () => {
+  it('never settles the transition with the acknowledgement of a refresh write sent before it', async () => {
+    for (const how of ['signedOut', 'signedIn'] as const) {
+      const shared = createMemorySessionHintStore();
+      await seed(shared, 'user-a', 'session-a');
+      const ackGate = gate();
+      let failWrites = 0;
+      const store: AuthFnSessionHintStore = {
+        read: (scope) => shared.read(scope),
+        async compareAndSet(write) {
+          if (failWrites > 0) {
+            failWrites -= 1;
+            throw new Error('test write failure');
+          }
+          const replaced = await shared.compareAndSet(write);
+          await ackGate.pass();
+          return replaced;
+        },
+        subscribe: (listener) => shared.subscribe!(listener)
+      };
+      const authority = fakeAuthority();
+      const { session, statuses } = tab({ fetchSession: authority.fetchSession, store, onError: () => undefined });
+      void session.start();
+      await settle();
+      // The refresh answer for A is written, but its acknowledgement is held past the host transition.
+      ackGate.hold();
+      authority.last().resolve(answer(userSession('user-a', 'session-a')));
+      await settle();
+      expect(ackGate.pending(), how).toBe(1);
+      failWrites = 1;
+      const transition = how === 'signedOut' ? session.signedOut() : session.signedIn(userSession('user-c', 'session-c'));
+      const shownLabel = how === 'signedOut' ? 'signed-out:sign-out' : 'authenticated:user-c';
+      ackGate.release();
+      await transition;
+      await settle();
+      expect(label(session.getState()), how).toBe(shownLabel);
+      const fetches = authority.calls.length;
+
+      // Another tab's revalidation of the replaced session, notified to this tab.
+      const revision = (await shared.read(EU) as AuthFnSessionHintRecord).revision;
+      await put(shared, revision, { ...hintOf('user-a', 'session-a'), validatedAt: NOW });
+      await settle();
+      expect(label(session.getState()), how).toBe(shownLabel);
+      expect(statuses.slice(statuses.lastIndexOf(shownLabel)), how).not.toContain('tentative:user-a');
+      expect(authority.calls, how).toHaveLength(fetches + 1);
+
+      authority.last().resolve(answer(how === 'signedOut' ? null : userSession('user-c', 'session-c')));
+      await settle();
+      expect(label(session.getState()), how).toBe(how === 'signedOut' ? 'signed-out:authority' : 'authenticated:user-c');
+      expect(await shared.read(EU), how)
+        .toMatchObject({ revision: revision + 2, hint: how === 'signedOut' ? null : { actorId: 'user-c' } });
+      session.dispose();
+    }
+  });
+
+  it('never restores the stored session over an unwritten host sign-in at the first start', async () => {
+    const shared = createMemorySessionHintStore();
+    await seed(shared, 'user-a', 'session-a');
+    const authority = fakeAuthority();
+    const { session, statuses } = tab({
+      fetchSession: authority.fetchSession,
+      // Unavailable while the host reports the sign-in: it is neither read nor written.
+      store: flakyStore(shared, 1, 0),
+      onError: () => undefined
+    });
+    await session.signedIn(userSession('user-c', 'session-c'));
+    expect(label(session.getState())).toBe('authenticated:user-c');
+
+    void session.refresh();
+    await settle();
+    authority.last().reject(new TypeError('Failed to fetch'));
+    await settle();
+    expect(session.getState()).toMatchObject({ status: 'unverified', hint: { actorId: 'user-c' } });
+
+    const started = session.start();
+    await settle();
+    expect(session.getState()).toMatchObject({ status: 'tentative', hint: { actorId: 'user-c' } });
+    authority.last().resolve(answer(userSession('user-c', 'session-c')));
+    expect(label(await started)).toBe('authenticated:user-c');
+    expect(statuses).not.toContain('tentative:user-a');
+    expect(statuses).not.toContain('unverified:user-a');
+    expect(await shared.read(EU)).toMatchObject({ revision: 2, hint: { actorId: 'user-c' } });
+    session.dispose();
+  });
+});
+
+describe('createRestorableSession: an unverified answer over a session this tab contradicted', () => {
+  it('keeps the hint its authority validated when the contradicted session is stored again during the fetch', async () => {
+    const shared = createMemorySessionHintStore();
+    await seed(shared, 'user-a', 'session-a');
+    const authority = fakeAuthority();
+    const { session } = tab({
+      fetchSession: authority.fetchSession,
+      store: { read: (scope) => shared.read(scope), compareAndSet: (write) => shared.compareAndSet(write) }
+    });
+    void session.start();
+    await settle();
+    authority.last().resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    expect(label(session.getState())).toBe('authenticated:user-a');
+
+    // Another tab stores B; this tab's authority answers C for it, contradicting B.
+    await put(shared, 2, hintOf('user-b', 'session-b'));
+    void session.refresh();
+    await settle();
+    authority.last().resolve(answer(userSession('user-c', 'session-c')));
+    await settle();
+    expect(label(session.getState())).toBe('authenticated:user-c');
+    expect(await shared.read(EU)).toMatchObject({ revision: 3, hint: { actorId: 'user-b' } });
+
+    // The other tab revalidates B while this tab's next revalidation is offline.
+    const fetches = authority.calls.length;
+    void session.refresh();
+    await settle();
+    await put(shared, 3, { ...hintOf('user-b', 'session-b'), validatedAt: NOW + 1 });
+    authority.last().reject(new TypeError('Failed to fetch'));
+    await settle();
+    expect(session.getState()).toMatchObject({ status: 'unverified', hint: { actorId: 'user-c' }, transient: true });
+    expect(authority.calls).toHaveLength(fetches + 1);
+    session.dispose();
+  });
+});

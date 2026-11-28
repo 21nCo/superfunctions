@@ -254,6 +254,17 @@ interface Supersession {
   readonly ownBefore: ReadonlySet<string>;
 }
 
+/**
+ * What applying a record a refresh read did, or `false` when a host callback
+ * superseded the refresh. `kept`: the held hint stands (or a sign-out or a
+ * newer hint of the held session is shown); `replaced`: another session's
+ * approved hint is shown; `rejected`: another session's record was adopted
+ * but the restore policy rejected its hint, so the held one is no longer the
+ * stored session; `contradicted`: a session this tab's authority answered
+ * differently for, left alone with the held hint standing.
+ */
+type Applied = false | 'kept' | 'replaced' | 'rejected' | 'contradicted';
+
 interface StoredRecord {
   readonly revision: number;
   readonly hint: AuthFnSessionHint | null | undefined;
@@ -424,6 +435,15 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
   const adoptVersion = (epoch: number, record: StoredRecord): void => {
     if (epoch === scopeEpoch) {
       adopted = versionKey(record);
+    }
+  };
+  /**
+   * The one place an unsettled host transition is settled: by a write or
+   * reconciliation that started while `under` was the unsettled transition
+   * (or none was). Work begun before a later transition leaves it unsettled.
+   */
+  const settle = (under: Supersession | null): void => {
+    if (unsettled === under) {
       unsettled = null;
     }
   };
@@ -485,6 +505,8 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     const expectedRevision = expected.revision;
     const expectedVersion = versionKey(expected);
     const record = freeze({ revision: expectedRevision + 1, hint, writer, writeId: createWriterId() });
+    // Captured at dispatch: the acknowledgement of a write sent before a later transition never settles it.
+    const under = unsettled;
     let mine = ownWrites.get(scope);
     if (!mine) {
       mine = new Set();
@@ -506,6 +528,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       if (replaced) {
         observe(epoch, record);
         adoptVersion(epoch, record);
+        settle(under);
       }
       return replaced;
     } catch (error) {
@@ -533,7 +556,6 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       return;
     }
     adopted = versionKey(record);
-    unsettled = null;
     if (record.hint === undefined) {
       if (!controller) {
         void runRefresh();
@@ -684,6 +706,8 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     revalidating: boolean;
   }): Promise<AuthFnRestorableSessionState | { readonly refetch: StoredRecord } | { readonly again: true }> => {
     const { current, scope, epoch, outcome, hint, baseline } = input;
+    // This refresh started after any transition that is unsettled now (a transition moves its generation).
+    const under = unsettled;
     const publish = (): AuthFnRestorableSessionState => {
       if (current()) {
         applyAnswer(outcome, hint);
@@ -697,6 +721,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     const keepNewer = (stored: StoredRecord): AuthFnRestorableSessionState => {
       if (sameSession(stored.hint, hint)) {
         adoptVersion(epoch, stored);
+        settle(under);
         const held = stored.hint && approve(stored.hint) ? stored.hint : hint;
         if (current()) {
           applyAnswer(outcome, held);
@@ -795,8 +820,9 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     baseline: StoredRecord | null;
     supersedes: ReadonlySet<string>;
     ownBefore: ReadonlySet<string>;
+    supersession: Supersession;
   }): Promise<AuthFnRestorableSessionState> => {
-    const { scope, epoch, seq, gen, hint, supersedes, ownBefore } = input;
+    const { scope, epoch, seq, gen, hint, supersedes, ownBefore, supersession } = input;
     const latest = () => transitions.get(scope) === seq;
     const shown = () => !disposed && gen === generation;
     let expected = input.baseline;
@@ -833,6 +859,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       if (sameSession(stored.hint, hint)) {
         // Another tab recorded the same sign-in or sign-out; its hint is held if the restore policy approves it.
         adoptVersion(epoch, stored);
+        settle(supersession);
         if (hint && stored.hint && shown() && state.status === 'authenticated') {
           // The `restore` hook may report a transition: check again after it.
           const approved = approve(stored.hint);
@@ -844,6 +871,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       }
       // A sign-in or sign-out another tab recorded after the baseline: keep it, and let the authority decide.
       adoptVersion(epoch, stored);
+      settle(supersession);
       if (shown()) {
         void runRefresh();
       }
@@ -866,8 +894,9 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     const seq = ++transitionSeq;
     transitions.set(authority, seq);
     const ownBefore: ReadonlySet<string> = new Set(ownWrites.get(authority));
-    unsettled = { scope: authority, supersedes, ownBefore };
-    const transition = { scope: authority, epoch: scopeEpoch, seq, gen, baseline, supersedes, ownBefore };
+    const supersession: Supersession = { scope: authority, supersedes, ownBefore };
+    unsettled = supersession;
+    const transition = { scope: authority, epoch: scopeEpoch, seq, gen, baseline, supersedes, ownBefore, supersession };
     // Last: an abort listener reporting another transition now supersedes this one.
     cancelRefresh();
     return transition;
@@ -878,7 +907,11 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    * sign-out, or an approved hint, which replaces a hint carried over from
    * the previous authority.
    */
-  const applyRestored = (record: StoredRecord): boolean => {
+  const applyRestored = (record: StoredRecord): Applied => {
+    if (isUnsettled()) {
+      // A host transition with no record ordered against it outranks what was read: the authority decides.
+      return 'kept';
+    }
     const gen = generation;
     const approved = record.hint ? approve(record.hint) : false;
     if (fenced(gen)) {
@@ -887,21 +920,25 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     }
     if (state.status !== 'restoring' && state.status !== 'tentative') {
       // An answer the session already has outranks the record.
-      return true;
+      return 'kept';
     }
     adopted = versionKey(record);
+    const held = heldHint();
     const next = record.hint === null ? null : approved ? record.hint : undefined;
     if (next === undefined) {
-      return true;
+      // The policy rejected it: the hint shown stays until the authority answers, but is no longer the stored session.
+      return held && record.hint && !sameSession(held, record.hint) ? 'rejected' : 'kept';
     }
-    const held = heldHint();
     if (held && !sameSession(held, next)) {
-      // A different identity: work for the shown one is stale, the revalidation in flight is not.
+      // A different identity or a sign-out: work for the shown one is stale, the revalidation in flight is not.
       generation += 1;
     }
     const shown = generation;
     setState(next ? { status: 'tentative', ...base(), hint: next } : { status: 'signed-out', ...base(), cause: 'storage' });
-    return !fenced(shown);
+    if (fenced(shown)) {
+      return false;
+    }
+    return next !== null && !sameSession(held, next) ? 'replaced' : 'kept';
   };
 
   /**
@@ -909,43 +946,43 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    * the one this tab reflects: a sign-out shows signed-out (kept through a
    * failed revalidation), another session is shown as restored if approved
    * and revalidated without overwriting it, and a newer hint of the held
-   * session updates an authenticated state. `false` when a host callback
-   * superseded the refresh; `'revalidate'` when the answer must not replace
-   * another tab's session.
+   * session updates an authenticated state. Every outcome but `kept` means
+   * the answer must not replace another tab's session.
    */
-  const adoptBaseline = (record: StoredRecord): boolean | 'revalidate' => {
+  const adoptBaseline = (record: StoredRecord): Applied => {
     if (reflects(record) || record.hint === undefined) {
-      return true;
+      return 'kept';
     }
     if (isUnsettled() || (adopted === null && state.status !== 'restoring' && state.status !== 'tentative')) {
       // A host transition or an answer this tab shows has no known order to the record: the authority decides.
-      return true;
+      return 'kept';
     }
     adopted = versionKey(record);
     const held = heldHint();
+    const kept = (gen: number): Applied => (fenced(gen) ? false : 'kept');
     if (record.hint === null) {
       if (state.status === 'signed-out') {
-        return true;
+        return 'kept';
       }
       // The refresh continues under the new generation: its answer is newer than the sign-out.
       const gen = ++generation;
       setState({ status: 'signed-out', ...base(), cause: 'storage' });
-      return !fenced(gen);
+      return kept(gen);
     }
     if (held && sameSession(record.hint, held)) {
       if (state.status !== 'authenticated') {
-        return true;
+        return 'kept';
       }
       // Its hint replaces the one this tab validated only if the restore policy approves it.
       const gen = generation;
       if (!approve(record.hint) || fenced(gen) || state.status !== 'authenticated') {
-        return !fenced(gen);
+        return kept(gen);
       }
       setState({ ...state, hint: record.hint });
-      return !fenced(gen);
+      return kept(gen);
     }
     if (sessionKey(record.hint) === contradicted) {
-      return 'revalidate';
+      return 'contradicted';
     }
     const gen = ++generation;
     const approved = approve(record.hint);
@@ -953,7 +990,10 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       return false;
     }
     setState(approved ? { status: 'tentative', ...base(), hint: record.hint } : { status: 'restoring', ...base() });
-    return fenced(gen) ? false : 'revalidate';
+    if (fenced(gen)) {
+      return false;
+    }
+    return approved ? 'replaced' : 'rejected';
   };
 
   /** The refresh started last, so an operation that yields to it can return its result. */
@@ -999,16 +1039,17 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       return yieldToLatest();
     }
     let revalidating = input.revalidating === true;
-    /** Applies a record read for this refresh; `false` when a host callback superseded it. */
-    const apply = (record: StoredRecord): boolean => {
+    /** Applies a record read for this refresh and says what that did; `false` when a host callback superseded it. */
+    const apply = (record: StoredRecord): Applied => {
       const applied = input.restore ? applyRestored(record) : adoptBaseline(record);
       if (applied === false || disposed || seq !== refreshSeq) {
         return false;
       }
       // Applying it may start a new generation; this refresh answers for it.
       gen = generation;
-      revalidating ||= applied === 'revalidate';
-      return true;
+      // A restore answers for the record it restored; a plain refresh must not overwrite another tab's session.
+      revalidating ||= applied === 'contradicted' || (!input.restore && applied !== 'kept');
+      return applied;
     };
     const run = (async () => {
       const baseline = await enqueue(() => readRecord(scope, epoch));
@@ -1040,20 +1081,21 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
         }
         let kept = heldHint();
         if (reread && reread.hint !== undefined && (!baseline || versionKey(reread) !== versionKey(baseline))) {
-          if (!apply(reread)) {
+          const applied = apply(reread);
+          if (applied === false) {
             return state;
           }
           // `apply` may have adopted a stored sign-out.
           if ((state as AuthFnRestorableSessionState).status === 'signed-out') {
             return state;
           }
-          const shown = heldHint();
-          if (shown && !sameSession(kept, shown) && !input.reread) {
+          if (applied === 'replaced' && !input.reread) {
             // Another session restored from the record is revalidated once.
             return runRefresh({ ...input, revalidating, reread: true });
           }
-          // A replacement the restore policy rejected was adopted: the replaced hint is not kept.
-          kept = shown && adopted === versionKey(reread) && !sameSession(shown, reread.hint) ? null : shown;
+          // Decided by what applying it did: only a replacement the restore
+          // policy rejected drops the held hint; a contradicted record keeps it.
+          kept = applied === 'rejected' ? null : heldHint();
         }
         return setState({
           status: 'unverified',
