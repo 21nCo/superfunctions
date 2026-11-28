@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { RetryMiddleware } from 'plugfn';
-import { RateLimiter } from 'plugfn';
+import { RetryMiddleware } from '@plugfn/core';
+import { RateLimiter } from '@plugfn/core';
 import {
   MemoryOutlookDeltaTokenStore,
   MemoryOutlookMessageStore,

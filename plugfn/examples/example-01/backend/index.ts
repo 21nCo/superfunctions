@@ -2,7 +2,7 @@ import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { toHono } from "@superfunctions/http-hono";
-import { createPlugFnRouter } from "plugfn";
+import { createPlugFnRouter } from "@plugfn/core";
 import {
   githubProvider,
   linearProvider,

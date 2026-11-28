@@ -167,6 +167,7 @@
     "plugfn-admin": "public",
     "plugfn-cli": "public",
     "plugfn-client": "public",
+    "plugfn-core": "public",
     "plugfn-providers": "public",
     "reviewfn": "public",
     "reviewfn-cli": "public",
