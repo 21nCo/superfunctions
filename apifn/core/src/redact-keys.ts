@@ -118,9 +118,15 @@ export function isSensitiveKey(key: string): boolean {
 }
 
 /** A plural of "token" (max_tokens): a number under it is a count, kept and never collected. */
-const isCountKey = (key: string): boolean => normalize(decodeEscapes(key)).endsWith("tokens");
+/** A count's name: a plural count (tokens) or one naming a rate limit or a count (x-ratelimit-reset, remaining, used, limit). */
+const isCountKey = (key: string): boolean => {
+  const n = normalize(decodeEscapes(key));
+  return n.endsWith("tokens") || n.includes("ratelimit") || /(?:remaining|used|limit|count)$/.test(n);
+};
 
-export const isCount = (key: string, value: unknown): boolean => (typeof value === "number" || typeof value === "bigint") && isCountKey(key);
+/** A number, or a decimal string (a header value), under a count's name: never a credential. */
+export const isCount = (key: string, value: unknown): boolean =>
+  (typeof value === "number" || typeof value === "bigint" || (typeof value === "string" && /^\d{1,32}$/.test(value.trim()))) && isCountKey(key);
 
 function headerWordMatch(name: string): boolean {
   const n = normalize(name);
@@ -208,8 +214,12 @@ export function isTextKeyword(token: string, names: ReadonlySet<string>, equals 
   });
 }
 
-/** Separated words of one case or digits (HTTP_404, ERR_RATE-LIMIT, 2024-01-01, v_1): an identifier or code, not a credential. */
-const IDENTIFIER = /^(?:[A-Z]+|[a-z]+|\d+)(?:[_.-](?:[A-Z]+|[a-z]+|\d+))+$/;
+/**
+ * Separated words of one case, each letters with at most one digit run (ERR42, OAUTH2, SHA256, E2E, v2), or digits
+ * (HTTP_404, ERR_RATE-LIMIT, ERR42_BAD_REQUEST, 2024-01-01, v_1): an identifier or code, not a credential. One
+ * unseparated letter and digit run (ERR40401) is not an identifier.
+ */
+const IDENTIFIER = /^(?:[A-Z]+(?:\d+[A-Z]*)?|[a-z]+(?:\d+[a-z]*)?|\d+)(?:[_.-](?:[A-Z]+(?:\d+[A-Z]*)?|[a-z]+(?:\d+[a-z]*)?|\d+))+$/;
 
 /** camelCase or PascalCase words (InProgress, createdAtDesc): capitalized parts of two or more letters, three on average. */
 function isCamelWords(value: string): boolean {
@@ -226,7 +236,14 @@ export const isOpaqueValue = (value: string): boolean =>
 
 /** A cookie whose value is a credential by its name (a session, auth, CSRF or remember-me cookie); other cookie values are collected only when opaque. */
 export const isCredentialCookie = (name: string, names: ReadonlySet<string>): boolean =>
-  isParamName(name, names) || /sess|sid|auth|token|csrf|xsrf|jwt|login|remember|secret|pass/i.test(name);
+  isParamName(name, names) || cookieWords(name).some((word) => COOKIE_WORD_END.test(word) || COOKIE_WORD_START.test(word));
+
+/** A cookie name's words: split at separators and at a lower-to-upper case change (connect.sid, PHPSESSID, rememberMe). */
+const cookieWords = (name: string): string[] => name.split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])/).map((word) => word.toLowerCase()).filter(Boolean);
+/** A credential word ending a cookie word (sid, phpsessid, jsessionid, authtoken), or a whole word. */
+const COOKIE_WORD_END = /(?:sid|sessid|session|sessionid|auth|token|csrf|xsrf|jwt|login|secret|pass|passwd|password|remember|rememberme)$/;
+/** A credential word starting a cookie word (sessionstate, tokenv2, authn), never another word around it (sidebar, author). */
+const COOKIE_WORD_START = /^(?:sess|token|csrf|xsrf|jwt|secret|passw|remember|auth(?!or(?!iz)))/;
 
 /** A value shaped like a token: 8+ token68 characters, not a plain word. */
 export const isTokenShaped = (value: string): boolean =>

@@ -1,4 +1,5 @@
 import vm from "node:vm";
+import { types } from "node:util";
 import { randomUUID } from "node:crypto";
 import type { AssertionResult, CookieJar } from "../types.js";
 import { createAssertionRuntime, errorMessage } from "./assertions.js";
@@ -75,10 +76,16 @@ function textOf(value: unknown): string | undefined {
   return String(value);
 }
 
-/** The own enumerable data values of a headers object, read by descriptor (a getter is never called; an accessor is unobservable). */
+/** The observing views this module made (their traps are its own, so reading them runs no script code). */
+const OWN_VIEWS = new WeakSet<object>();
+
+/**
+ * The own enumerable data values of a headers object, read by descriptor (a getter is never called; an accessor is
+ * unobservable). A script's Proxy is unobservable too: listing or describing its properties would run its traps.
+ */
 function ownHeaderPairs(headers: unknown): Array<[string, string]> {
   if (headers === undefined || headers === null) return [];
-  if (typeof headers !== "object") throw new Unobservable();
+  if (typeof headers !== "object" || (types.isProxy(headers) && !OWN_VIEWS.has(headers))) throw new Unobservable();
   const pairs: Array<[string, string]> = [];
   for (const name of Reflect.ownKeys(headers)) {
     const descriptor = Reflect.getOwnPropertyDescriptor(headers, name);
@@ -108,14 +115,36 @@ function isFrozenMember(target: object, prop: string | symbol): boolean {
   return descriptor !== undefined && descriptor.configurable === false && (descriptor.writable === false || !("value" in descriptor));
 }
 
+/** The request a script sees, and what to do when the script ends (failed: it threw). */
+interface ObservedRequest {
+  view: ScriptRequestContext;
+  settle(failed: boolean): void;
+}
+
+/** The own data of a headers object as one comparable text, or undefined when it cannot be read without script code. */
+function headerSnapshot(headers: object): string | undefined {
+  try {
+    return JSON.stringify(ownHeaderPairs(headers));
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The request as a script sees it: every operation goes to req itself, unchanged (assignments, accessor and data
  * definitions, freeze), and each write to its URL, body or headers (a header set on req.headers or defined on it,
  * or a new headers object) is reported first, read by descriptor so no getter or toString runs for the observer.
+ * Every route to req.headers (a read, its property descriptor) gives the observing view. A headers object the script
+ * assigned may still be held by it, and writes through that reference are not seen: when the script then fails, or
+ * the object's own data changed after the assignment, the write is reported as unobserved.
  */
-function observeRequest(req: ScriptRequestContext, onAssign: Observer): ScriptRequestContext {
-  if (!onAssign) return req;
+function observeRequest(req: ScriptRequestContext, onAssign: Observer): ObservedRequest {
+  if (!onAssign) return { view: req, settle: () => undefined };
   const headerViews = new WeakMap<object, object>();
+  const aliases: Array<{ headers: object; snapshot: string | undefined }> = [];
+  const assigned = (prop: string | symbol, value: unknown): void => {
+    if (prop === "headers" && value !== null && typeof value === "object" && !OWN_VIEWS.has(value)) aliases.push({ headers: value, snapshot: headerSnapshot(value) });
+  };
   const header = (prop: string, value: unknown): ScriptAssignment => {
     const text = textOf(value);
     return { kind: "request", request: { headers: text === undefined ? [] : [[prop, text]] } };
@@ -134,6 +163,7 @@ function observeRequest(req: ScriptRequestContext, onAssign: Observer): ScriptRe
         },
       });
       headerViews.set(headers, view);
+      OWN_VIEWS.add(view);
     }
     return view;
   };
@@ -144,7 +174,7 @@ function observeRequest(req: ScriptRequestContext, onAssign: Observer): ScriptRe
     }
     return prop === "headers" ? { kind: "request", request: { headers: ownHeaderPairs(value) } } : undefined;
   };
-  return new Proxy(req, {
+  const view = new Proxy(req, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
       if (prop !== "headers") return value;
@@ -155,14 +185,30 @@ function observeRequest(req: ScriptRequestContext, onAssign: Observer): ScriptRe
       }
       return viewOf(value);
     },
+    getOwnPropertyDescriptor(target, prop) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, prop);
+      if (prop !== "headers" || !descriptor || !("value" in descriptor)) return descriptor;
+      // A frozen headers property must be described as it is (the proxy invariant): its writes are not seen.
+      if (descriptor.configurable === false && descriptor.writable === false) {
+        notify(onAssign, () => UNOBSERVED);
+        return descriptor;
+      }
+      return { ...descriptor, value: viewOf(descriptor.value) };
+    },
     set(target, prop, value, receiver) {
       if (prop === "url" || prop === "body" || prop === "headers") notify(onAssign, () => report(prop, value));
+      assigned(prop, value);
       return Reflect.set(target, prop, value, receiver);
     },
     defineProperty(target, prop, descriptor) {
+      if ("value" in descriptor) assigned(prop, descriptor.value);
       return defineObserved(target, prop, descriptor, (value) => report(prop, value), onAssign);
     },
   });
+  const settle = (failed: boolean): void => {
+    if (aliases.some(({ headers, snapshot }) => failed || snapshot === undefined || headerSnapshot(headers) !== snapshot)) notify(onAssign, () => UNOBSERVED);
+  };
+  return { view, settle };
 }
 
 /**
@@ -388,19 +434,22 @@ export async function executePreRequestScript(
   options: ExecutePreRequestScriptOptions
 ): Promise<{ error?: ScriptExecutionError }> {
   const env = createEnvProxy(options.env, options.onAssign);
+  const req = observeRequest(options.req, options.onAssign);
 
   try {
     await runInSandbox(
       options.code,
       {
-        req: observeRequest(options.req, options.onAssign),
+        req: req.view,
         env,
         cookies: observeCookies(options.cookies, options.onAssign),
       },
       options.timeoutMs ?? SCRIPT_TIMEOUT_MS
     );
+    req.settle(false);
     return {};
   } catch (error) {
+    req.settle(true);
     return {
       error: normalizeScriptError(sanitizeError(error), "pre-request"),
     };
@@ -419,11 +468,12 @@ export async function executeTestScript(
     },
   };
 
+  const req = observeRequest(options.req, options.onAssign);
   try {
     await runInSandbox(
       options.code,
       {
-        req: observeRequest(options.req, options.onAssign),
+        req: req.view,
         res,
         env,
         cookies: observeCookies(options.cookies, options.onAssign),
@@ -432,7 +482,9 @@ export async function executeTestScript(
       },
       options.timeoutMs ?? SCRIPT_TIMEOUT_MS
     );
+    req.settle(false);
   } catch (error) {
+    req.settle(true);
     options.assertionResults.push({
       name: "script execution",
       passed: false,

@@ -155,7 +155,8 @@ function prepare(result: unknown, ctx: Context): Prepared {
   // A response that is there but is not an object (a primitive) cannot be read: its credentials are unknown.
   if (source.response !== undefined && (source.response === null || typeof source.response !== "object")) broken = true;
   // A client that could not read its response says so (HttpClientResponse.incomplete), whoever passes the response on.
-  if (response?.incomplete === true) broken = true;
+  // Read from the response itself, so a non-enumerable member the copy skipped still counts.
+  if (response && safe(() => (source.response as { incomplete?: unknown }).incomplete === true, true)) broken = true;
   const redirects = response && list(response.redirects)?.map((record) => read(record) ?? {});
   if (response && (response.headers === null || typeof response.headers !== "object" || (response.redirects !== undefined && !redirects))) broken = true;
   if (request && request.headers !== undefined && (request.headers === null || typeof request.headers !== "object")) broken = true;

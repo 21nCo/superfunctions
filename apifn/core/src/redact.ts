@@ -23,7 +23,8 @@ const MAX_JSON_NODES = 100_000;
 export const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
 /** Shortest value the registry collects; shorter ones are redacted only by key. */
 const MIN_VALUE_LENGTH = 4;
-const DUMMY_BASE = "https://redaction.invalid/";
+const STAND_IN_HOST = "redaction.invalid";
+const DUMMY_BASE = `https://${STAND_IN_HOST}/`;
 /** Report markers: a value inside one is never registered, so scrubbing a sanitized text again changes nothing. */
 const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
 
@@ -252,7 +253,10 @@ class Registry implements CredentialRegistry {
         if (url !== undefined) this.collectUrl(url);
         if (location !== undefined) this.collectUrl(location, url);
       }
-      this.collectHeaders(headers, finalUrl(this.textOf(response.url), redirects));
+      // A response's own URL (a hop a custom client reports through onReceived) holds values of its own, not only a base.
+      const url = this.textOf(response.url);
+      if (url !== undefined) this.collectUrl(url);
+      this.collectHeaders(headers, finalUrl(url, redirects));
       this.collectAnyBody(response.body, headerValue(headers, "content-type"), false);
     });
   }
@@ -472,6 +476,21 @@ function splitParams(raw: string): Array<[string | undefined, string, string]> {
   });
 }
 
+/**
+ * A reference as the WHATWG parser reads it before tokenizing: every tab and newline removed and leading and trailing
+ * C0 controls and spaces stripped (index scans, linear whatever the input). Every rooted and URL test reads this form.
+ */
+function urlText(ref: string): string {
+  const text = /[\t\n\r]/.test(ref) ? ref.replace(/[\t\n\r]/g, "") : ref;
+  let start = 0;
+  let end = text.length;
+  while (start < end && text.charCodeAt(start) <= 32) start += 1;
+  while (end > start && text.charCodeAt(end - 1) <= 32) end -= 1;
+  return start === 0 && end === text.length ? text : text.slice(start, end);
+}
+/** The scheme of a reference (lowercased, with its colon), if it names one. */
+const schemeOf = (ref: string): string | undefined => /^[A-Za-z][A-Za-z0-9+.-]*:/.exec(urlText(ref))?.[0].toLowerCase();
+
 const MAX_NESTING = 3;
 /**
  * How a decoded parameter value is read: as a URL reference when it is rooted as one (a scheme with slashes, a
@@ -482,9 +501,10 @@ const MAX_NESTING = 3;
  */
 function nestedKind(value: string): "url" | "params" | "both" | undefined {
   // An absolute URL (with a scheme the parser accepts) is a URL first; with an = its list reading is added.
-  if (/^[\u0000- ]*[A-Za-z][A-Za-z0-9+.\t\n\r-]*:/.test(value) && safe(() => new URL(value), undefined)) return value.includes("=") ? "both" : "url";
-  // Leading C0 controls and spaces, which the parser strips, never hide a rooted reference (' //user:t=V@host').
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/?#]/.test(value.replace(/^[\u0000- ]+/, ""))) return "url";
+  const text = urlText(value);
+  if (schemeOf(text) && safe(() => new URL(value), undefined)) return value.includes("=") ? "both" : "url";
+  // Leading C0 controls, spaces, tabs and newlines, which the parser removes, never hide a rooted reference (' //user:t=V@host').
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/?#]/.test(text)) return "url";
   if (value.includes("=")) return "params";
   return /[@?#]/.test(value) ? "url" : undefined;
 }
@@ -531,10 +551,15 @@ function redactPiece(written: string, ctx: Context, depth: number): string {
   return scrubPiece(out, ctx, formDecode);
 }
 
-/** An absolute or scheme-relative URL (an = in its userinfo too, after leading C0 and spaces), as nestedKind reads one. */
+/**
+ * An absolute or scheme-relative URL (an = in its userinfo too), read as the parser reads it (tabs and newlines
+ * removed, C0 and spaces stripped): a scheme followed by a slash or two slashes is one even when it does not parse
+ * (userinfo with '=' before a host like [bad), so it fails closed instead of being split at =.
+ */
 function isRootedUrl(value: string): boolean {
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/]{2}/.test(urlText(value))) return true;
   const kind = nestedKind(value);
-  return (kind === "url" || kind === "both") && (/^[\\/]{2}/.test(value.replace(/^[\u0000- ]+/, "")) || safe(() => new URL(value), undefined) !== undefined);
+  return (kind === "url" || kind === "both") && safe(() => new URL(value), undefined) !== undefined;
 }
 
 /**
@@ -596,7 +621,7 @@ function redactOpaquePath(path: string, ctx: Context): string {
 
 /** For a URL that does not parse (after the parser's whitespace stripping): its scheme and slashes, or the text before : @ ? # \ ; =. */
 function failClosedUrl(ref: string): string {
-  const trimmed = ref.replace(/[\t\n\r]/g, "").replace(/^[\u0000- ]+/, "");
+  const trimmed = urlText(ref);
   const prefix = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]*|^[\\/]{2}/.exec(trimmed);
   if (prefix) return prefix[0] + REDACTED;
   const cut = trimmed.search(/[:@?#\\;=]/);
@@ -622,6 +647,12 @@ function redactSegments(pathname: string, ctx: Context): string {
     const rest = [segments[keyed].slice(eq + 1), ...segments.slice(keyed + 1)];
     const own = rest[0].split(";")[0];
     ctx.capture?.found(percentDecode(segments[keyed].slice(0, eq)), [percentDecode(own), own, percentDecode(rest[0]), rest[0], percentDecode(rest.join("/")), rest.join("/")]);
+    // What the cut removes is captured on its own too: the keyed segment's matrix parameters (/token=A;sid=V2) and
+    // every later keyed segment (/password=A/access_token=V2).
+    if (ctx.capture) {
+      redactMatrix(segments[keyed].slice(eq + 1 + own.length), ctx);
+      for (const segment of segments.slice(keyed + 1)) redactSegments(segment, ctx);
+    }
     segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${REDACTED}`;
     segments.length = keyed + 1;
   }
@@ -643,7 +674,7 @@ const SPECIAL_SCHEMES = new Set(["http:", "https:", "ws:", "wss:", "ftp:", "file
  * scheme each backslash read as a slash (token=V\..\safe is token=V/../safe).
  */
 function rawPath(ref: string, special: boolean): string {
-  const text = ref.replace(/[\t\n\r]/g, "").replace(/^[\u0000- ]+|[\u0000- ]+$/g, "");
+  const text = urlText(ref);
   const end = text.search(/[?#]/);
   const head = end < 0 ? text : text.slice(0, end);
   const authority = special ? /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?(?:[\\/]{2}[^\\/]*)?/ : /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?(?:\/\/[^/]*)?/;
@@ -676,10 +707,11 @@ function hostHasKnown(registry: CredentialRegistry, host: string): boolean {
 export function urlIn(ref: string, ctx: Context, base: string | undefined, depth = 0): string {
   // A marker this module emits passes through every later pass unchanged.
   if (MARKERS.includes(ref)) return ref;
-  // A base an earlier pass masked (https://[REDACTED]/x) resolves nothing: an absolute reference is read on its own,
-  // and a relative one was sanitized against the raw base in that pass, so it is read as a relative reference.
+  // A base an earlier pass masked (https://[REDACTED]/x) resolves nothing but its scheme: a reference is read against
+  // a stand-in of that scheme (a relative one was sanitized against the raw base in that pass and stays relative).
   if (base !== undefined && !safe(() => new URL(base), undefined)) {
-    return safe(() => new URL(ref), undefined) ? urlIn(ref, ctx, undefined, depth) : redactRef(ref, ctx, depth);
+    const scheme = schemeOf(base);
+    return redactRef(ref, ctx, depth, scheme !== undefined && SPECIAL_SCHEMES.has(scheme) ? `${scheme}//${STAND_IN_HOST}/` : undefined);
   }
   const url = safe(() => (base === undefined ? new URL(ref) : new URL(ref, base)), undefined);
   if (!url) {
@@ -691,7 +723,16 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
       if (inner.startsWith(placeholder)) return `${marked[1].toLowerCase()}//${REDACTED}${inner.slice(placeholder.length)}`;
     }
     const closed = failClosedUrl(ref);
-    if (closed !== ref) ctx.capture?.unparsed();
+    if (closed !== ref) {
+      // Userinfo the parser could not read (a host like [bad) is still userinfo: its pieces are captured.
+      const userinfo = /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?[\\/]*([^\\/?#]*)@/.exec(urlText(ref))?.[1];
+      if (userinfo !== undefined) {
+        const colon = userinfo.indexOf(":");
+        const [user, password] = colon < 0 ? [userinfo, ""] : [userinfo.slice(0, colon), userinfo.slice(colon + 1)];
+        ctx.capture?.found(undefined, [percentDecode(password), password, percentDecode(user), user, ...percentDecode(password).split("=").slice(1)]);
+      }
+      ctx.capture?.unparsed();
+    }
     return ctx.registry.scrub(closed);
   }
   let changed = false;
@@ -737,26 +778,46 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
   return ctx.registry.scrub(changed ? href : ref);
 }
 
-/** A header map's base, parsed once: its scheme and host (DUMMY_BASE when hostless or unparseable; none without a base). */
+/**
+ * A header map's base, parsed once and reduced to its scheme with a constant stand-in host (DUMMY_BASE when hostless
+ * or unparseable; none without a base): what a reference resolves to depends only on the scheme (https:/token=V is a
+ * path under an https base, a host on its own), and the work per field stays independent of the base's length.
+ */
 function baseOf(base: string | undefined): string | undefined {
   const url = base === undefined ? undefined : safe(() => new URL(base), undefined);
-  return base === undefined ? undefined : url?.host ? `${url.protocol}//${url.host}/` : DUMMY_BASE;
+  return base === undefined ? undefined : url?.host ? `${url.protocol}//${STAND_IN_HOST}/` : DUMMY_BASE;
 }
 
 /**
- * A reference in work and output linear in it: a relative one is read against the base's scheme and host and kept
- * relative (as the base runner emitted Location); without a base it is read on its own and fails closed.
+ * A reference in work and output linear in it: a relative one is read against the base's scheme and kept relative
+ * (as the base runner emitted Location); without a base it is read on its own and fails closed.
  */
 function refIn(ref: string, ctx: Context, short: string | undefined): string {
   return short === undefined ? urlIn(ref, ctx, undefined) : redactRef(ref, ctx, 0, short);
 }
 
-/** A nested reference keeps its relative form when it has nothing to redact or was relative. */
-function redactRef(ref: string, ctx: Context, depth: number, base = DUMMY_BASE): string {
-  if (safe(() => new URL(ref), undefined)) return urlIn(ref, ctx, undefined, depth);
-  const redacted = urlIn(ref, ctx, base, depth);
-  if (redacted === ref || !redacted.startsWith(base)) return redacted;
-  return (/^[\\/]/.test(ref.replace(/^[\u0000- ]+/, "")) ? "/" : "") + redacted.slice(base.length);
+/**
+ * A reference read exactly as the parser resolves it against base (a nested one, which has none, against a stand-in
+ * of its own special scheme too, so https:/token=V is a path): an absolute one is redacted whole; a relative one keeps
+ * its relative form (its scheme and leading slash as written) when it has nothing to redact or was relative.
+ */
+function redactRef(ref: string, ctx: Context, depth: number, base?: string): string {
+  const scheme = schemeOf(ref);
+  const special = scheme !== undefined && SPECIAL_SCHEMES.has(scheme);
+  if (base === undefined && special && !/^[\\/]{2}/.test(urlText(ref).slice(scheme.length))) {
+    // Without a base, https:u:p@host and https:/token=V are read both ways (on their own: userinfo and host; against
+    // their scheme: a path); both readings are captured, and the one that redacts is emitted.
+    const own = urlIn(ref, ctx, undefined, depth);
+    const relative = redactRef(ref, ctx, depth, `${scheme}//${STAND_IN_HOST}/`);
+    return own === ref && relative !== ref ? relative : own;
+  }
+  const stand = base ?? (special ? `${scheme}//${STAND_IN_HOST}/` : DUMMY_BASE);
+  const resolved = safe(() => new URL(ref, stand), undefined);
+  const redacted = urlIn(ref, ctx, stand, depth);
+  if (resolved?.host !== STAND_IN_HOST || redacted === ref || !redacted.startsWith(stand)) return redacted;
+  const text = urlText(ref);
+  const rest = scheme === undefined ? text : text.slice(scheme.length);
+  return (scheme ?? "") + (/^[\\/]/.test(rest) ? "/" : "") + redacted.slice(stand.length);
 }
 
 /**
@@ -962,7 +1023,26 @@ export function redactTextIn(text: string, ctx: Context): string {
   for (; k < spans.length; k += 1) kept.push(spans[k]);
   const marked = mergeSpans(kept).map(([start, end]): [number, number, string] => [start, end, REDACTED]);
   const output = applyEdits(text, [...marked, ...edits].sort((a, b) => a[0] - b[0]));
-  return ctx.registry.scrub(output);
+  return ctx.registry.scrub(baseKeywordRule(output, ctx));
+}
+
+/** The base runner's text body rule: (key=)([^&\s]+) for each of its body keys, anywhere, case-insensitive. */
+const BASE_KEYWORD = /(apikey|api_key|authorization|bearer|handoffcode|code|otp|password|refreshtoken|sessiontoken|token)=([^&\s]+)/gi;
+
+/**
+ * The URL-token and keyword passes only add to what the base rule removed: every value it masked (inside a URL token
+ * too: a path, matrix, opaque path or host) is masked, and captured, unless a marker already starts it, so applying
+ * the rule to its own output changes nothing.
+ */
+function baseKeywordRule(text: string, ctx: Context): string {
+  if (!text.includes("=")) return text;
+  return text.replace(BASE_KEYWORD, (match, key: string, value: string) => {
+    if (value.startsWith(REDACTED.slice(0, 9))) return match;
+    // The value's head before a URL or prose delimiter (token=V#top, token=V/path; what the weak-name gate judges) and the value as the rule masks it.
+    const head = value.split(/[#?/\\;,)"'<>\]}]/)[0];
+    ctx.capture?.found(key, [head, percentDecode(head), value, percentDecode(value)]);
+    return `${key}=${REDACTED}`;
+  });
 }
 
 function mergeSpans(spans: Array<[number, number]>): Array<[number, number]> {

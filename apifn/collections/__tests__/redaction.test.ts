@@ -2655,3 +2655,232 @@ describe("round 16 boundary families", () => {
     expect(JSON.parse(report.results[0]!.response!.body)).toEqual({ password: "[REDACTED]", token: "[REDACTED]", ok: false, note: "false", other: "null" });
   });
 });
+
+describe("round 17 boundary families", () => {
+  const reply = (status: number, body: string, headers: unknown = {}): HttpClientResponse => ({ status, headers: headers as Record<string, string>, body, size: body.length, duration: 1 });
+  const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+  const expectAbsent = (outputs: Record<string, string>, values: string[]) => {
+    for (const [name, text] of Object.entries(outputs)) for (const value of values) expect(text, `${name} ${value}`).not.toContain(value);
+  };
+  const registered = (collect: (registry: ReturnType<typeof createCredentialRegistry>) => void, value: string) => {
+    const registry = createCredentialRegistry();
+    try {
+      collect(registry);
+    } catch {
+      // An incomplete source still registers what it read before the collection throws.
+    }
+    return registry.scrub(`echo ${value} end`) !== `echo ${value} end`;
+  };
+  const failedResult = (url: string, response: Record<string, unknown>, actual: string) => ({
+    name: "n",
+    status: "failed",
+    url,
+    response,
+    assertions: [{ name: "echo", passed: false, actual }],
+  });
+  /** The best time per run over three samples, each at least 25 ms, so a timer floor never decides a ratio. */
+  const perRun = (work: () => unknown) => {
+    let best = Number.POSITIVE_INFINITY;
+    for (let sample = 0; sample < 3; sample += 1) {
+      let runs = 0;
+      const started = performance.now();
+      do {
+        work();
+        runs += 1;
+      } while (performance.now() - started < 25);
+      best = Math.min(best, (performance.now() - started) / runs);
+    }
+    return best;
+  };
+
+  it("reads a reference as the parser resolves it against its base, and fails closed on a rooted list part", async () => {
+    const value = fake("same-scheme");
+    // A special scheme without // under a base of that scheme is a path there (https:/token=V is /token=V), not a host.
+    const references: Array<[string, string, string]> = [
+      ["https://host.example.test/request", `https:/token=${value}/safe?item=2`, "https:/token=[REDACTED]?item=2"],
+      ["https://host.example.test/request", `https:token=${value}/safe`, "https:token=[REDACTED]"],
+      ["https://host.example.test/request", `HTTPS:/token=${value}`, "https:/token=[REDACTED]"],
+      ["ws://host.example.test/socket", `ws:/token=${value}/safe`, "ws:/token=[REDACTED]"],
+    ];
+    for (const [base, ref, kept] of references) {
+      for (const name of ["location", "content-location", "referer"]) {
+        expect(redactHeaders({ [name]: ref }, { base }), `${name} ${ref}`).toEqual({ [name]: kept });
+        const result = sanitizeRequestResult(failedResult(base, { status: 302, headers: { [name]: ref }, body: `echo ${value}` }, value) as never);
+        expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [value]);
+      }
+    }
+    // Under another scheme the same text is a host, as the parser reads it; the base's host is never copied in.
+    expect(redactHeaders({ location: "/cb?page=2" }, { base: `https://${"h".repeat(40)}.example.test/x` })).toEqual({ location: "/cb?page=2" });
+
+    // A list part rooted as a URL once tabs and newlines are removed, or one that does not parse, is never split at =.
+    const parts = [`/%09/u=1:${value}@host.example.test/cb`, `/%0A/u=1:${value}@host.example.test`, `https://u=1:${value}@[bad/cb`, `https://u:p=${value}@[bad`];
+    for (const part of parts) {
+      for (const where of ["?", "#"]) {
+        const url = `https://api.example.test/x${where}a=1&${part}`;
+        const redacted = redactUrl(url);
+        expect(redacted, url).not.toContain(value);
+        expect(redacted, url).toContain(`${where}a=1&`);
+        expect(registered((registry) => registry.collectRequest({ url }), value), url).toBe(true);
+      }
+      const body = `a=1&${part}`;
+      const form = "application/x-www-form-urlencoded";
+      expect(redactBody(body, { contentType: form }), body).toMatch(/^a=1&/);
+      expect(redactBody(body, { contentType: form }), body).not.toContain(value);
+      expect(registered((registry) => registry.collectRequest({ body, headers: { "content-type": form } }), value), body).toBe(true);
+    }
+
+    const httpClient: HttpClient = { send: async () => reply(302, `echo ${value}`, { location: `https:/token=${value}/safe?item=2` }) };
+    const { report, outputs } = await runAndReportAll(
+      [request("same-scheme", { method: "GET", url: `{{baseUrl}}/x?a=1&/%09/u=1:${value}@host.example.test/cb` }, failing)],
+      { environment: "test", allowScripts: true, httpClient },
+    );
+    expect(report.results[0]).toMatchObject({ status: "failed", statusCode: 302 });
+    expect(report.results[0]?.response?.headers).toEqual({ location: "https:/token=[REDACTED]?item=2" });
+    expectAbsent(outputs, [value]);
+  });
+
+  it("masks every value the base text rule masked, inside a URL token too, and stays idempotent", async () => {
+    // An opaque value (a digit), so code keys register it too.
+    const value = `${fake("base-parity")}9Z`;
+    const keys = ["apiKey", "api_key", "authorization", "bearer", "code", "handoffCode", "otp", "password", "refreshToken", "sessionToken", "token"];
+    const shapes = (key: string) => [
+      `see https://h.example.test/x/a=1&${key}=${value}#top`,
+      `see https://h.example.test/x/a=1,${key}=${value}?q`,
+      `see https://h.example.test/x;a=1&${key}=${value}#f`,
+      `foo:a=1,${key}=${value}?x`,
+      `see https://${key}=${value}/path?x=y`,
+    ];
+    for (const key of keys) {
+      for (const text of shapes(key)) {
+        const once = redactBody(text, { contentType: "text/plain" })!;
+        expect(once, text).not.toContain(value);
+        expect(redactBody(once, { contentType: "text/plain" }), text).toBe(once);
+        expect(registered((registry) => registry.collectRequest({ body: text, headers: { "content-type": "text/plain" } }), value), text).toBe(true);
+      }
+    }
+    for (const text of ["see https://h.example.test/x/a=1&page=2#top", "see https://h.example.test/x?token=[REDACTED]#top"]) {
+      expect(redactBody(text, { contentType: "text/plain" })).toBe(text);
+    }
+
+    const httpClient: HttpClient = { send: async () => reply(500, shapes("token").join("\n"), { "content-type": "text/plain" }) };
+    const { report, outputs } = await runAndReportAll([request("text", { method: "GET", url: "{{baseUrl}}/t" }, failing)], { environment: "test", allowScripts: true, httpClient });
+    expect(report.results[0]).toMatchObject({ statusCode: 500 });
+    expectAbsent(outputs, [value]);
+  });
+
+  it("captures each value a structured position masks on its own: every keyed segment and a reported hop's own URL", async () => {
+    const first = fake("first-segment");
+    const value = fake("second-segment");
+    for (const url of [`https://h.example.test/password=${first}/access_token=${value}/x`, `https://h.example.test/token=${first};sid=${value}/x`]) {
+      const result = sanitizeRequestResult(failedResult(url, { status: 200, headers: {}, body: `echo ${value}` }, `echo ${value}`) as never);
+      expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [first, value]);
+    }
+
+    for (const hop of [`https://api.example.test/cb?access_token=${value}`, `https://u:${value}@api.example.test/cb`, `https://api.example.test/token=${value}/cb`]) {
+      const httpClient: HttpClient = {
+        send: async (req) => {
+          req.onReceived?.({ url: hop, status: 302, headers: {} } as never);
+          return reply(200, `echo ${value}`);
+        },
+      };
+      const { report, outputs } = await runAndReportAll([request("hop", { method: "GET", url: "{{baseUrl}}/x" }, failing)], { environment: "test", allowScripts: true, httpClient });
+      expect(report.results[0], hop).toMatchObject({ status: "failed", statusCode: 200 });
+      expectAbsent(outputs, [value]);
+    }
+  });
+
+  it("observes every route a script has to req.headers, and taints the report when an assigned object may hide a write", async () => {
+    const value = fake("descriptor-route");
+    const v = JSON.stringify(value);
+    const sent: Array<Record<string, string>> = [];
+    const httpClient: HttpClient = { send: async (req) => (sent.push({ ...req.headers }), reply(200, "ok")) };
+    const run = async (name: string, pre: string) => {
+      sent.length = 0;
+      return runAndReportAll([request(name, { method: "GET", url: "{{baseUrl}}/s" }, { runtime: { scripts: [{ type: "pre-request", code: pre }] } })], { environment: "test", allowScripts: true, httpClient });
+    };
+    const cases: Array<{ name: string; pre: string; tainted: boolean }> = [
+      { name: "descriptor", pre: `const h = Object.getOwnPropertyDescriptor(req, "headers").value; h["x-api-key"] = ${v}; delete h["x-api-key"]; throw new Error("x " + ${v});`, tainted: false },
+      { name: "descriptors", pre: `const h = Object.getOwnPropertyDescriptors(req).headers.value; h.authorization = "Bearer " + ${v}; delete h.authorization; throw new Error("x " + ${v});`, tainted: false },
+      { name: "alias", pre: `const h = {}; req.headers = h; h["x-api-key"] = ${v}; delete h["x-api-key"]; throw new Error("x " + ${v});`, tainted: true },
+    ];
+    for (const item of cases) {
+      const { report, outputs } = await run(item.name, item.pre);
+      expect(report.results[0], item.name).toMatchObject({ status: "error" });
+      expect(sent, item.name).toHaveLength(0);
+      expect(report.results[0]?.warnings?.includes(PROVENANCE_WARNINGS.collection) ?? false, item.name).toBe(item.tainted);
+      expectAbsent(outputs, [value]);
+    }
+
+    // Scripts the base runs keep their outcome and their send; only a write the observer could not see taints the report.
+    const kept: Array<{ name: string; pre: string; header: [string, string]; tainted: boolean }> = [
+      { name: "assigned", pre: `req.headers = { "x-trace": "t1" };`, header: ["x-trace", "t1"], tainted: false },
+      { name: "changed-alias", pre: `const h = {}; req.headers = h; h["x-trace"] = "t2";`, header: ["x-trace", "t2"], tainted: true },
+      {
+        name: "script-proxy",
+        pre: `let n = 0; req.headers = new Proxy({ "x-trace": "t3" }, { ownKeys(t) { n += 1; return Reflect.ownKeys(t); } }); if (n !== 0) throw new Error("observer ran a trap");`,
+        header: ["x-trace", "t3"],
+        tainted: true,
+      },
+    ];
+    for (const item of kept) {
+      const { report } = await run(item.name, item.pre);
+      expect([item.name, report.results[0]?.status]).toEqual([item.name, "passed"]);
+      expect(sent, item.name).toHaveLength(1);
+      expect(sent[0]![item.header[0]], item.name).toBe(item.header[1]);
+      expect(report.results[0]?.warnings?.includes(PROVENANCE_WARNINGS.collection) ?? false, item.name).toBe(item.tainted);
+    }
+  });
+
+  it("registers only generated-looking values under weak names: digit identifiers, counts and cookie words", () => {
+    const form = { "content-type": "application/x-www-form-urlencoded" };
+    const json = { "content-type": "application/json" };
+    for (const code of ["ERR42_BAD_REQUEST", "OAUTH2_ERROR", "SHA256_MISMATCH", "E2E_TEST"]) {
+      expect(registered((registry) => registry.collectRequest({ url: `https://h.example.test/errors?code=${code}` }), code), code).toBe(false);
+      expect(registered((registry) => registry.collectRequest({ body: `grant_type=client_credentials&code=${code}`, headers: form }), code), code).toBe(false);
+      expect(registered((registry) => registry.collectResponse({ headers: json, body: JSON.stringify({ code }) }), code), code).toBe(false);
+      expect(registered((registry) => registry.collectResponse({ headers: { code } }), code), code).toBe(false);
+      // In a code exchange a code is the credential whatever it looks like.
+      expect(registered((registry) => registry.collectRequest({ body: `grant_type=authorization_code&code=${code}`, headers: form }), code), code).toBe(true);
+    }
+    for (const code of ["ERR40401", `${fake("opaque")}7Q`]) {
+      expect(registered((registry) => registry.collectRequest({ url: `https://h.example.test/errors?code=${code}` }), code), code).toBe(true);
+    }
+    expect(registered((registry) => registry.collectResponse({ headers: { "x-ratelimit-remaining-tokens": "149984" } }), "149984")).toBe(false);
+    expect(registered((registry) => registry.collectResponse({ headers: { "x-ratelimit-limit-tokens": "200000" } }), "200000")).toBe(false);
+    expect(registered((registry) => registry.collectRequest({ headers: { authorization: "12345678" } }), "12345678")).toBe(true);
+    expect(registered((registry) => registry.collectRequest({ headers: { "x-api-key": "87654321" } }), "87654321")).toBe(true);
+    for (const [header, cookie, value, expected] of [
+      ["set-cookie", "sidebar_state=collapsed", "collapsed", false],
+      ["cookie", "sidebar=expanded", "expanded", false],
+      ["set-cookie", "sid=plainvalue", "plainvalue", true],
+      ["cookie", "sessionid=plainsession", "plainsession", true],
+      ["cookie", "auth_token=plaintoken", "plaintoken", true],
+      ["cookie", "connect.sid=plainconnect", "plainconnect", true],
+    ] as const) {
+      expect(registered((registry) => registry.collectResponse({ headers: { [header]: cookie } }), value), cookie).toBe(expected);
+    }
+  });
+
+  it("keeps URL work linear in internal space and control runs and in a base host's length", () => {
+    for (const filler of [" ", "\u0001"]) {
+      const url = (n: number) => `https://h.example.test/a${filler.repeat(n)}b?page=2&token=${fake("run")}`;
+      expect(perRun(() => redactUrl(url(16_000))) / perRun(() => redactUrl(url(4_000))), JSON.stringify(filler)).toBeLessThan(10);
+      const text = (n: number) => `see ${url(n)} end`;
+      expect(perRun(() => redactText(text(16_000))) / perRun(() => redactText(text(4_000))), JSON.stringify(filler)).toBeLessThan(10);
+    }
+    const value = fake("long-host");
+    // N relative fields against a host of length H: 4x both is about 4x linear work, 16x for O(N * H).
+    const input = (scale: number) => {
+      const headers = Array.from({ length: 250 * scale }, (_, index) => ["location", index % 2 ? `https:/token=${value}` : `/cb?code=${value}`]);
+      return { headers, base: `https://${"h".repeat(500 * scale)}.example.test/x` };
+    };
+    const small = input(1);
+    const large = input(4);
+    const work = (item: ReturnType<typeof input>) => JSON.stringify(redactHeaders(item.headers as never, { base: item.base }));
+    expect(perRun(() => work(large)) / perRun(() => work(small))).toBeLessThan(10);
+    const output = work(large);
+    expect(output).not.toContain(value);
+    expect(output).not.toContain("hhhh");
+    expect(output.length).toBeLessThan(2 * JSON.stringify(large.headers).length);
+  });
+});
