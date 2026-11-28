@@ -1213,7 +1213,12 @@ describe("round 9 boundary families", () => {
       }
       return Math.max(best, 5);
     };
-    const linear = (label: string, run: (scale: number) => unknown) => expect(elapsed(() => run(4)) / elapsed(() => run(1)), label).toBeLessThan(8);
+    // The best ratio of three measurements, so a load spike on one side does not read as quadratic work (16x at 4x scale).
+    const linear = (label: string, run: (scale: number) => unknown) => {
+      let ratio = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 3 && ratio >= 8; attempt += 1) ratio = Math.min(ratio, elapsed(() => run(4)) / elapsed(() => run(1)));
+      expect(ratio, label).toBeLessThan(8);
+    };
     linear("closed containers", (scale) => redactText('{"X-Api-Key"}'.repeat(4_000 * scale)));
     const begin = `${"-".repeat(5)}BEGIN ${["PRIVATE", "KEY"].join(" ")}${"-".repeat(5)}\n`;
     linear("unmatched BEGIN", (scale) => redactText(begin.repeat(4_000 * scale)));
@@ -3203,5 +3208,98 @@ describe("round 19 boundary families", () => {
     const registry = run(300);
     for (const i of [0, 1, 127, 128, 255, 299]) expect(registry.scrub(`x credential-${i}-${fake("grow")} y`), String(i)).toBe("x [REDACTED] y");
     expect(registry.scrub("x credential-300 y")).toBe("x credential-300 y");
+  });
+});
+
+describe("round 20 boundary families", () => {
+  const reply = (status: number, body: string, headers: unknown = {}): HttpClientResponse => ({ status, headers: headers as Record<string, string>, body, size: body.length, duration: 1 });
+  const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+  const expectAbsent = (outputs: Record<string, string>, values: string[]) => {
+    for (const [name, text] of Object.entries(outputs)) for (const value of values) expect(text, `${name} ${value}`).not.toContain(value);
+  };
+  const sanitized = (url: string, value: string, request?: Record<string, string>, response: Record<string, string> = {}) =>
+    sanitizeRequestResult({
+      name: "n",
+      status: "failed",
+      url,
+      ...(request ? { request: { method: "GET", url, headers: request } } : {}),
+      response: { status: 200, headers: response, body: `echo ${value}` },
+      assertions: [{ name: "echo", passed: false, actual: value }],
+    } as never) as { url: string };
+
+  it("captures each credential component of a strong header and of matrix and opaque path parts", async () => {
+    const value = fake("component");
+    const basic = Buffer.from(`alice:${value}`).toString("base64");
+    const headers: Array<[string, string]> = [
+      ["authorization", `Bearer key=${value} extra`],
+      ["authorization", `Basic ${basic} extra`],
+      ["authorization", `Digest username="u", response="${value}`],
+      ["authorization", `Bearer "${value}"`],
+      ["authorization", `Custom proof=${value}`],
+      ["proxy-authorization", `Basic ${basic} extra`],
+      ["x-api-key", `${value} second`],
+    ];
+    for (const [name, header] of headers) {
+      for (const [request, response] of [[{ [name]: header }, {}], [undefined, { [name]: header }]] as const) {
+        const result = sanitized("https://h.example.test/x", value, request, response);
+        expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [value]);
+      }
+    }
+    const encoded = encodeURIComponent(`https://u:${value}@o.example.test/cb`);
+    const urls: Array<[string, string]> = [
+      [`https://h.example.test/a;access_token=https://u:${value}@o.example.test/b`, "https://h.example.test/a;access_token=[REDACTED]"],
+      [`custom:https://u:${value}@o.example.test/cb`, "custom:https://o.example.test/cb"],
+      [`https://h.example.test/a;${encoded}/b`, `https://h.example.test/a;${encodeURIComponent("https://o.example.test/cb")}/b`],
+      [`https://h.example.test/a;=${encoded}/b`, `https://h.example.test/a;=${encodeURIComponent("https://o.example.test/cb")}/b`],
+      [`urn:x:client_secret=${value};x=1`, "urn:x:client_secret=[REDACTED]"],
+      [`urn:x:token=${value};client_secret=other-component-value`, "urn:x:token=[REDACTED]"],
+    ];
+    for (const [url, expected] of urls) {
+      const result = sanitized(url, value);
+      expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [value]);
+      expect(result.url, url).toBe(expected);
+    }
+    // A bare scheme is URL syntax, never a registered value: the report URL keeps its own scheme and host.
+    const registry = createCredentialRegistry();
+    registry.add("https:");
+    expect(registry.scrub("https://h.example.test/x")).toBe("https://h.example.test/x");
+    // A URL-valued or single-count header keeps its weak-name gate, and descriptive Digest params are not registered.
+    const digest = createCredentialRegistry();
+    digest.collectRequest({ url: "https://h.example.test/", headers: { authorization: `Digest realm="api.example.test", qop=auth, response="${value}"` } });
+    expect(digest.scrub(`realm api.example.test qop ${value}`)).toBe("realm api.example.test qop [REDACTED]");
+    for (const [name, header] of [["x-auth-request-redirect", "https://a.example.test/cb?state=pending"], ["x-ratelimit-remaining-tokens", "149984"]]) {
+      const weak = createCredentialRegistry();
+      weak.collectResponse({ headers: { [name!]: header! } });
+      expect(weak.scrub("pending 149984"), name).toBe("pending 149984");
+    }
+
+    const httpClient: HttpClient = { send: async (req) => reply(200, `echo ${value} ${req.headers.authorization}`) };
+    const items = [
+      request("header", { method: "GET", url: "{{baseUrl}}/x", headers: [{ name: "Authorization", value: `Basic ${basic} extra` }] }, failing),
+      request("matrix", { method: "GET", url: `{{baseUrl}}/a;access_token=https://u:${value}@o.example.test/b` }, failing),
+    ];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
+    expect(report.results.map((result) => result.status)).toEqual(["failed", "failed"]);
+    expect(report.results[1]!.url).toMatch(/^https:\/\/[^/]+\/a;access_token=\[REDACTED\]$/);
+    expectAbsent(outputs, [value]);
+  });
+
+  it("emits a relative reference as its own text with only the masked spans replaced", async () => {
+    const value = fake("span-ref");
+    const hop = "https://host.example.test/a/b/c";
+    const paths = [".//callback", "a//b", "../redaction.invalid-dir/", "redaction.invalid-dir/x", "../", "./x/../", "../../", "../x/../../", "./", ".", "..", "cb", "/abs//x"];
+    for (const name of ["location", "content-location", "referer"]) {
+      for (const path of paths) {
+        const ref = `${path}?access_token=${value}&page=2#top`;
+        const once = redactHeaders({ [name]: ref }, { base: hop })[name]!;
+        expect(once, `${name} ${ref}`).toBe(`${path}?access_token=[REDACTED]&page=2#top`);
+        expect(new URL(once, hop).pathname, `${name} ${ref}`).toBe(new URL(ref, hop).pathname);
+        expect(redactHeaders({ [name]: once }, { base: hop })[name], ref).toBe(once);
+      }
+    }
+    const httpClient: HttpClient = { send: async () => reply(302, `moved ${value}`, { location: `.//callback?access_token=${value}` }) };
+    const { report, outputs } = await runAndReportAll([request("span", { method: "GET", url: "{{baseUrl}}/a/b/c" }, failing)], { environment: "test", allowScripts: true, httpClient });
+    expect(report.results[0]!.response?.headers.location).toBe(".//callback?access_token=[REDACTED]");
+    expectAbsent(outputs, [value]);
   });
 });

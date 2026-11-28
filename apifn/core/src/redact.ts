@@ -25,8 +25,6 @@ export const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
 const MIN_VALUE_LENGTH = 4;
 const STAND_IN_HOST = "redaction.invalid";
 const DUMMY_BASE = `https://${STAND_IN_HOST}/`;
-/** A stand-in directory a relative-path reference's .. segments climb out of. */
-const STAND_IN_DIR = "redaction.invalid-dir/";
 /** Report markers: a value inside one is never registered, so scrubbing a sanitized text again changes nothing. */
 const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
 
@@ -37,6 +35,22 @@ import {
   trimUrlToken,
 } from "./redact-scan.js";
 import { readHeaderMap } from "./header-map.js";
+import {
+  AUTH_HEADERS,
+  KNOWN_AUTH_SCHEMES,
+  DESCRIPTIVE_PARAMS,
+  AUTH_SCHEME,
+  basicPasswords,
+  splitParams,
+  urlText,
+  schemeOf,
+  BARE_SCHEME,
+  failClosedUrl,
+  DOT_SEGMENT,
+  SPECIAL_SCHEMES,
+  rawPath,
+  isRelativeRef,
+} from "./redact-syntax.js";
 import { applyEdits, applySpans, keywordSpans, mergeSpans, type UrlRange } from "./redact-text.js";
 import {
   REDACTED,
@@ -91,7 +105,6 @@ export function contextOf(options: RedactionOptions = {}): Context {
   return { names, registry: options.registry ?? createCredentialRegistry(options.redactHeaders) };
 }
 
-
 // ---------------------------------------------------------------------------
 // Registry: credential values the run knows
 // ---------------------------------------------------------------------------
@@ -109,27 +122,9 @@ export interface CredentialRegistry {
   has(value: unknown): boolean;
 }
 
-/** Digest auth-params that carry the credential proof or are bound to it. */
-const AUTH_PARAMS = new Set(["response", "cnonce", "nonce", "opaque"]);
-/** Headers whose value starts with an auth scheme (RFC 9110 credentials). */
-const AUTH_HEADERS = new Set(["authorization", "proxy-authorization"]);
-/** An auth-param (name=value with a value), read by the auth-param rule rather than as a token. */
-const AUTH_PARAM = /^[A-Za-z0-9_-]{1,64}=[^=]/;
-/** An auth scheme token and the single credential after it (RFC 9110 credentials in token68 form). */
-const AUTH_SCHEME = /^\s*([A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*)\s+(\S+)\s*$/;
-
 /** A grant_type that exchanges a code (authorization_code, a device_code URN): there a code member is the credential whatever it looks like. */
 const isCodeExchange = (key: string, value: unknown): boolean =>
   OAUTH_EXCHANGE_KEYS.has(key) && typeof value === "string" && /(?:^|[^A-Za-z0-9])code$/i.test(value.trim());
-
-const utf8Bytes = new TextDecoder("utf-8");
-
-/** The password of a Basic credential, decoded as UTF-8 (RFC 7617) and as atob's Latin-1 byte string when they differ. */
-function basicPasswords(token: string): string[] {
-  const latin1 = safe(() => atob(token), "");
-  const utf8 = safe(() => utf8Bytes.decode(Uint8Array.from(latin1, (char) => char.charCodeAt(0))), latin1);
-  return [...new Set([utf8, latin1])].filter((decoded) => decoded.includes(":")).map((decoded) => decoded.slice(decoded.indexOf(":") + 1));
-}
 
 class Registry implements CredentialRegistry {
   private readonly values = new Map<string, boolean>();
@@ -157,6 +152,8 @@ class Registry implements CredentialRegistry {
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") return;
     const text = String(value);
     if (text.length < MIN_VALUE_LENGTH || text.length > 65_536 || text.includes(REDACTED.slice(0, 9)) || MARKERS.some((marker) => marker.includes(text))) return;
+    // A bare scheme (https:) is URL syntax: scrubbing it would remove every URL's scheme, so it is never a value.
+    if (BARE_SCHEME.test(text)) return;
     const encoded = safe(() => encodeURIComponent(text), text);
     for (const form of [text, JSON.stringify(text).slice(1, -1), encoded, encoded.replace(/%20/g, "+")]) {
       if (!this.values.has(form)) {
@@ -288,13 +285,19 @@ class Registry implements CredentialRegistry {
         // with ?state=pending) a value is registered only when it looks generated.
         const strong = isStrongName(name, this.names);
         const scheme = AUTH_SCHEME.exec(value);
-        if (collectable(name, value, this.names, isOpaqueValue(value)) || (scheme && strong)) this.add(value);
-        // Auth-params (Digest response="V", AWS4 Signature=V): a strong header's Digest params, a credential-named
-        // param that passes the weak-name gate, or an opaque value.
-        for (const param of value.matchAll(/([A-Za-z0-9_-]{1,64})\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,"]*))/g)) {
+        if (collectable(name, value, this.names, isOpaqueValue(value)) || (scheme && strong)) {
+          this.add(value);
+          const quoted = /^\s*"(.*?)"?\s*$/.exec(value);
+          if (quoted) this.add(quoted[1].replace(/\\(.)/g, "$1"));
+        }
+        // Auth-params (Digest response="V", Custom proof=V): every value in a credential header in credentials syntax
+        // (not a URL; quoted without its quotes, unquoted, or an unclosed quote read to the end) except the descriptive
+        // Digest ones, a credential-named param that passes the weak-name gate, or an opaque value.
+        const params = strong && !isRootedUrl(value);
+        for (const param of value.matchAll(/([A-Za-z0-9_-]{1,64})\s*=\s*(?:"((?:[^"\\]|\\.)*\\?)(?:"|$)|([^\s,"]*))/g)) {
           const item = param[2] === undefined ? param[3] : param[2].replace(/\\(.)/g, "$1");
           const named = isParamName(param[1], this.names) && collectableParam(param[1], item, this.names);
-          if ((strong && AUTH_PARAMS.has(param[1].toLowerCase())) || named || isOpaqueValue(item)) this.add(item);
+          if ((params && !DESCRIPTIVE_PARAMS.has(param[1].toLowerCase())) || named || isOpaqueValue(item)) this.add(item);
         }
         // The credential after any auth scheme (Bearer, Negotiate, NTLM, SSWS, ApiKey): a credential header's whatever
         // it looks like, a weak-named header's only when opaque.
@@ -302,13 +305,7 @@ class Registry implements CredentialRegistry {
           this.add(scheme[2]);
           if (/^basic$/i.test(scheme[1])) basicPasswords(scheme[2]).forEach((password) => this.add(password));
         }
-        // A credential header that is not one value or a scheme and one token (Bearer V extra) is masked whole: each
-        // whitespace-separated token in it is registered too (after the scheme of an Authorization header), except
-        // auth-params (name=value), which the rule above reads.
-        const tokens = value.trim().split(/\s+/);
-        if (strong && !scheme && tokens.length > 1) {
-          for (const token of tokens.slice(AUTH_HEADERS.has(lower) ? 1 : 0)) if (!AUTH_PARAM.test(token)) this.add(token.replace(/,$/, ""));
-        }
+        if (strong && !isRootedUrl(value)) this.collectTokens(lower, value);
       } else if (URL_HEADERS.has(lower)) {
         refIn(value, this.collecting(), base);
       } else {
@@ -317,6 +314,24 @@ class Registry implements CredentialRegistry {
         redactTextIn(value, this.collecting());
       }
     }
+  }
+
+  /**
+   * A credential header is masked whole, so each whitespace token in it is registered on its own (Bearer V extra,
+   * X-Api-Key: V second), after a known auth scheme only in Authorization and Proxy-Authorization; a quoted token
+   * without its quotes too, and the Basic password whatever follows the token.
+   */
+  private collectTokens(lower: string, value: string): void {
+    const tokens = value.trim().split(/\s+/).map((token) => token.replace(/,+$/, ""));
+    // One value is the whole-value rule's (a count under x-ratelimit-remaining-tokens is never registered).
+    if (tokens.length < 2) return;
+    const schemed = AUTH_HEADERS.has(lower) && tokens.length > 1 && KNOWN_AUTH_SCHEMES.has(tokens[0].toLowerCase());
+    for (const token of tokens.slice(schemed ? 1 : 0)) {
+      this.add(token);
+      const quoted = /^"(.*?)"?$/.exec(token);
+      if (quoted) this.add(quoted[1].replace(/\\(.)/g, "$1"));
+    }
+    if (schemed && /^basic$/i.test(tokens[0])) basicPasswords(tokens[1]).forEach((password) => this.add(password));
   }
 
   /** A text body by its content, a parsed one (an object a direct result carries) as JSON; a function or symbol is unreadable. */
@@ -458,7 +473,6 @@ function jsonScalarAt(text: string, i: number): string {
   return "";
 }
 
-
 /** The empty registry the collecting passes run with, so they see every value as written. */
 let EMPTY: Registry | undefined;
 
@@ -483,30 +497,6 @@ export function safe<T, F>(work: () => T, fallback: F): T | F {
     return fallback;
   }
 }
-
-/** Splits a query, fragment or form body on & only, as URLSearchParams does: [decoded key (none without =), decoded value, value as written]. */
-function splitParams(raw: string): Array<[string | undefined, string, string]> {
-  return raw.split("&").flatMap((part): Array<[string | undefined, string, string]> => {
-    if (part === "") return [];
-    const eq = part.indexOf("=");
-    return eq < 0 ? [[undefined, formDecode(part), part]] : [[formDecode(part.slice(0, eq)), formDecode(part.slice(eq + 1)), part.slice(eq + 1)]];
-  });
-}
-
-/**
- * A reference as the WHATWG parser reads it before tokenizing: every tab and newline removed and leading and trailing
- * C0 controls and spaces stripped (index scans, linear whatever the input). Every rooted and URL test reads this form.
- */
-function urlText(ref: string): string {
-  const text = /[\t\n\r]/.test(ref) ? ref.replace(/[\t\n\r]/g, "") : ref;
-  let start = 0;
-  let end = text.length;
-  while (start < end && text.charCodeAt(start) <= 32) start += 1;
-  while (end > start && text.charCodeAt(end - 1) <= 32) end -= 1;
-  return start === 0 && end === text.length ? text : text.slice(start, end);
-}
-/** The scheme of a reference (lowercased, with its colon), if it names one. */
-const schemeOf = (ref: string): string | undefined => /^[A-Za-z][A-Za-z0-9+.-]*:/.exec(urlText(ref))?.[0].toLowerCase();
 
 const MAX_NESTING = 3;
 /** Most later segments of a keyed tail read as URL starts; past them the tail is unparsed. */
@@ -619,11 +609,14 @@ function redactParams(raw: string, ctx: Context, depth = 0, split = false): stri
 function redactPathParam(part: string, ctx: Context, depth: number, decode: (text: string) => string): string {
   const eq = part.indexOf("=");
   const value = part.slice(eq + 1);
-  if (eq <= 0 || value === "" || value === REDACTED) return part;
-  const key = decode(part.slice(0, eq));
-  if (!(isParamName(key, ctx.names) || isBaseBodyKey(key))) {
+  if (value === "" || value === REDACTED) return part;
+  const key = eq > 0 ? decode(part.slice(0, eq)) : "";
+  // A part with no key or an empty key that holds an absolute URL (;<encoded URL>, ;=<encoded URL>) gets a value's
+  // nested readings; other keyless text (an opaque path's \\user@host, which its parser reads as a path) stays.
+  if (eq <= 0 && !schemeOf(formDecode(value))) return part;
+  if (eq <= 0 || !(isParamName(key, ctx.names) || isBaseBodyKey(key))) {
     const redacted = redactPiece(value, ctx, depth);
-    return redacted === value ? part : `${part.slice(0, eq)}=${redacted}`;
+    return redacted === value ? part : `${part.slice(0, eq + 1)}${redacted}`;
   }
   ctx.capture?.found(key, [decode(value), value]);
   if (ctx.capture) redactPiece(value, ctx, depth);
@@ -637,21 +630,16 @@ function redactMatrix(segment: string, ctx: Context, depth: number): string {
   return [head, ...params.map((param) => redactPathParam(param, ctx, depth, percentDecode))].join(";");
 }
 
-/** The key=value parts of an opaque path (mailto:token=V&x=1), each read as a path key=value part; other text stays. */
+/**
+ * The parts of an opaque path (mailto:token=V&x=1), each read as a path key=value part and masked to the next &;
+ * with capture, the parts split on ; too are recorded (urn:x:token=V;client_secret=V2), so each value is captured on its own.
+ */
 function redactOpaquePath(path: string, ctx: Context, depth: number): string {
+  if (ctx.capture) for (const part of path.split(/[&;]/)) redactPathParam(part, recordOnly(ctx), depth, formDecode);
   return path
     .split("&")
     .map((part) => redactPathParam(part, ctx, depth, formDecode))
     .join("&");
-}
-
-/** For a URL that does not parse (after the parser's whitespace stripping): its scheme and slashes, or the text before : @ ? # \ ; =. */
-function failClosedUrl(ref: string): string {
-  const trimmed = urlText(ref);
-  const prefix = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]*|^[\\/]{2}/.exec(trimmed);
-  if (prefix) return prefix[0] + REDACTED;
-  const cut = trimmed.search(/[:@?#\\;=]/);
-  return cut < 0 ? trimmed : trimmed.slice(0, cut) + REDACTED;
 }
 
 /**
@@ -662,20 +650,15 @@ function failClosedUrl(ref: string): string {
  */
 function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   const segments = pathname.split("/");
-  const keyed = segments.findIndex((segment) => {
-    const head = segment.split(";")[0];
-    const eq = head.indexOf("=");
-    const key = eq > 0 ? percentDecode(head.slice(0, eq)) : "";
-    return key !== "" && head.slice(eq + 1) !== REDACTED && (isBaseBodyKey(key) || isParamName(key, ctx.names));
-  });
-  if (keyed >= 0) {
-    const eq = segments[keyed].indexOf("=");
+  const cut = keyedCut(segments, ctx);
+  if (cut) {
+    const [keyed, start, eq] = cut;
     const rest = [segments[keyed].slice(eq + 1), ...segments.slice(keyed + 1)];
     const own = rest[0].split(";")[0];
     const tail = rest.join("/");
     // A tail that is a URL (/token= followed by a URL with userinfo) is one value: its first segment is only its scheme.
     const pieces = isRootedUrl(percentDecode(tail)) ? [] : [percentDecode(own), own, percentDecode(rest[0]), rest[0]];
-    ctx.capture?.found(percentDecode(segments[keyed].slice(0, eq)), [...pieces, percentDecode(tail), tail]);
+    ctx.capture?.found(percentDecode(segments[keyed].slice(start, eq)), [...pieces, percentDecode(tail), tail]);
     // What the cut removes is captured on its own too, with the readings an uncut value gets: the keyed segment's
     // matrix parameters (/token=A;sid=V2), every later keyed segment (/password=A/access_token=V2), and the tail as a
     // nested list or URL (/token=a&client_secret=V, /token= then a URL with userinfo, /token=a/next=%2Fcb%3Fcode%3DV).
@@ -707,23 +690,23 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   return path;
 }
 
-/** A dot segment (. or .., percent-encoded or not) in a path as written, its separators read as /. */
-const DOT_SEGMENT = /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i;
-/** The schemes whose paths the WHATWG parser also splits on a backslash. */
-const SPECIAL_SCHEMES = new Set(["http:", "https:", "ws:", "wss:", "ftp:", "file:"]);
-
 /**
- * The path of a reference as the WHATWG parser tokenizes it, before it drops dot segments: leading and trailing C0
- * controls and spaces and every tab and newline removed, no scheme, authority, query or fragment, and for a special
- * scheme each backslash read as a slash (token=V\..\safe is token=V/../safe).
+ * Where a path is cut, as [segment, key start, =]: a keyed segment (/x/token=V), or a credential-keyed matrix value
+ * that is only a scheme with a segment after it, which starts a URL spanning segments (/a;access_token=https: then
+ * // and a URL's userinfo, host and path).
  */
-function rawPath(ref: string, special: boolean): string {
-  const text = urlText(ref);
-  const end = text.search(/[?#]/);
-  const head = end < 0 ? text : text.slice(0, end);
-  const authority = special ? /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?(?:[\\/]{2}[^\\/]*)?/ : /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?(?:\/\/[^/]*)?/;
-  const path = head.slice(authority.exec(head)![0].length);
-  return special ? path.replace(/\\/g, "/") : path;
+function keyedCut(segments: string[], ctx: Context): [number, number, number] | undefined {
+  const credential = (key: string): boolean => key !== "" && (isBaseBodyKey(key) || isParamName(key, ctx.names));
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
+    const head = segment.split(";")[0];
+    const eq = head.indexOf("=");
+    if (eq > 0 && head.slice(eq + 1) !== REDACTED && credential(percentDecode(head.slice(0, eq)))) return [i, 0, eq];
+    const start = segment.lastIndexOf(";") + 1;
+    const last = segment.indexOf("=", start);
+    if (start > 0 && last > start && i + 1 < segments.length && BARE_SCHEME.test(percentDecode(segment.slice(last + 1))) && credential(percentDecode(segment.slice(start, last)))) return [i, start, last];
+  }
+  return undefined;
 }
 
 /**
@@ -791,8 +774,10 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
   }
   let opaque: string | undefined;
   if (!url.pathname.startsWith("/")) {
-    // An opaque path (mailto:token=V?subject=x, urn:x:token=V): its key=value pairs are read as parameters.
-    const path = redactOpaquePath(url.pathname, ctx, depth);
+    // An opaque path (mailto:token=V?subject=x, urn:x:token=V): its key=value pairs are read as parameters; one that
+    // is itself an absolute URL with slashes (custom: before an https URL with userinfo) gets the URL reading, depth-bounded.
+    const rooted = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]/.test(urlText(percentDecode(url.pathname)));
+    const path = rooted ? redactPiece(url.pathname, ctx, depth) : redactOpaquePath(url.pathname, ctx, depth);
     if (scrubPiece(path, ctx, percentDecode) !== path) return url.protocol + REDACTED;
     if (path !== url.pathname) [opaque, changed] = [path, true];
   } else {
@@ -838,20 +823,6 @@ function baseOf(base: string | undefined): string | undefined {
 }
 
 /**
- * Whether a reference is relative to a base of scheme baseScheme, from its own syntax as the WHATWG parser reads it
- * (after urlText): no scheme and no authority (two slashes, or for a special base any mix of / and \\), or the base's
- * own special scheme without one (https:/token=V under https). Never decided by the host it resolves to.
- */
-function isRelativeRef(ref: string, baseScheme: string | undefined): boolean {
-  const text = urlText(ref);
-  const scheme = schemeOf(text);
-  const special = baseScheme !== undefined && SPECIAL_SCHEMES.has(baseScheme);
-  const authority = special ? /^[\\/]{2}/ : /^\/\//;
-  if (scheme === undefined) return !authority.test(text);
-  return special && scheme === baseScheme && !authority.test(text.slice(scheme.length));
-}
-
-/**
  * A reference in work and output linear in it: a relative one is read against the base's scheme and kept relative
  * (as the base runner emitted Location); without a base it is read on its own and fails closed.
  */
@@ -861,8 +832,8 @@ function refIn(ref: string, ctx: Context, short: string | undefined): string {
 
 /**
  * A reference read exactly as the parser resolves it against base (a nested one, which has none, against a stand-in
- * of its own special scheme too, so https:/token=V is a path): an absolute one is redacted whole; a relative one keeps
- * its relative form (its scheme and leading slash as written) when it has nothing to redact or was relative.
+ * of its own special scheme too, so https:/token=V is a path): an absolute one is redacted whole; a relative one is
+ * emitted as its own text with only the masked spans replaced (relativeIn), so it resolves to the original target.
  */
 function redactRef(ref: string, ctx: Context, depth: number, base?: string): string {
   const scheme = schemeOf(ref);
@@ -875,25 +846,43 @@ function redactRef(ref: string, ctx: Context, depth: number, base?: string): str
     return own === ref && relative !== ref ? relative : own;
   }
   const root = base ?? (special ? `${scheme}//${STAND_IN_HOST}/` : DUMMY_BASE);
+  const rootScheme = schemeOf(root);
+  if (!isRelativeRef(ref, rootScheme)) return urlIn(ref, ctx, root, depth);
+  // The stand-in only classifies the reference: with capture, its resolved reading is recorded too (dot segments
+  // removed). The output is the reference's own text (as the parser reads it) with the masked spans replaced, which
+  // covers everything the resolved reading holds; it is never rebuilt from the stand-in.
+  if (ctx.capture) urlIn(ref, ctx, root, depth);
   const text = urlText(ref);
   const rest = scheme === undefined ? text : text.slice(scheme.length);
-  const relative = isRelativeRef(ref, schemeOf(root));
-  // A relative-path reference (../callback) is read in a stand-in directory as deep as its .. segments can climb,
-  // so the levels it climbs above itself survive the parser's dot-segment removal and are written back as ../.
-  const pathRelative = relative && !/^[\\/]/.test(rest) && !/^[?#]/.test(rest);
-  const climbs = pathRelative ? rawPath(rest, SPECIAL_SCHEMES.has(schemeOf(root) ?? "")).split("/").filter((segment) => /^(?:\.|%2e){2}$/i.test(segment)).length : 0;
-  const stand = root + STAND_IN_DIR.repeat(climbs);
-  const redacted = urlIn(ref, ctx, stand, depth);
-  if (!relative || redacted === ref || !redacted.startsWith(root)) return redacted;
-  if (!pathRelative) return (scheme ?? "") + (/^[\\/]/.test(rest) ? "/" : "") + redacted.slice(root.length);
-  let path = redacted.slice(root.length);
-  let kept = 0;
-  while (kept < climbs && path.startsWith(STAND_IN_DIR)) [path, kept] = [path.slice(STAND_IN_DIR.length), kept + 1];
-  path = "../".repeat(climbs - kept) + path;
-  // ./ keeps a reference to the directory itself (.) and a first segment with a colon from reading as a scheme.
-  if ((path === "" || /^[?#]/.test(path)) && !/^[?#]/.test(rest) && rest !== "") path = `./${path}`;
-  else if (/^[^/?#]*:/.test(path)) path = `./${path}`;
-  return (scheme ?? "") + path;
+  const out = relativeIn(rest, ctx, depth, rootScheme !== undefined && SPECIAL_SCHEMES.has(rootScheme));
+  return out === undefined ? ref : (scheme ?? "") + out;
+}
+
+/**
+ * A relative reference's text (after its scheme, if it names the base's) with only the masked spans replaced: the
+ * path's keyed segments, matrix values and known values (redactSegments, which keeps . and .. segments as written),
+ * and the query and fragment parameters. Undefined when nothing in it changes.
+ */
+function relativeIn(rest: string, ctx: Context, depth: number, special: boolean): string | undefined {
+  const end = rest.search(/[?#]/);
+  const written = end < 0 ? rest : rest.slice(0, end);
+  // The parser reads a backslash as a slash in a special scheme's path.
+  const path = special ? written.replace(/\\/g, "/") : written;
+  let out = path === "" ? "" : redactSegments(path, ctx, depth);
+  // A first segment with a colon would read as a scheme: ./ keeps it a path.
+  if (out !== path && /^[^/?#]*:/.test(out)) out = `./${out}`;
+  let tail = end < 0 ? "" : rest.slice(end);
+  let redactedTail = "";
+  while (tail !== "") {
+    // The query runs to the first #; the fragment to the end.
+    const mark = tail[0];
+    const stop = mark === "?" ? tail.indexOf("#") : -1;
+    const raw = stop < 0 ? tail.slice(1) : tail.slice(1, stop);
+    redactedTail += mark + redactComponent(raw, ctx, depth);
+    tail = stop < 0 ? "" : tail.slice(stop);
+  }
+  const emitted = ctx.registry.scrub(out + redactedTail);
+  return emitted === path + rest.slice(written.length) ? undefined : emitted;
 }
 
 /**
