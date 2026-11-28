@@ -248,7 +248,7 @@ function spellingEntries(longs: string[], shorts: string[], base: Omit<Completio
  * first. A spelling without a leading dash stays in its field, so the renderer reports it.
  */
 function commanderSpellings(long: string | undefined, short: string | undefined): { longs: string[]; shorts: string[] } {
-  const isLong = (flag: string | undefined): flag is string => flag !== undefined && flag.startsWith("--");
+  const isLong = (flag: string | undefined): flag is string => flag?.startsWith("--") === true;
   const isShort = (flag: string | undefined): flag is string => flag !== undefined && /^-(?!-)/.test(flag);
   const other = (flag: string | undefined): flag is string => flag !== undefined && !flag.startsWith("-");
   return {
@@ -288,7 +288,11 @@ const MAX_PARSER_COMMANDS = 100_000;
  * entry for that spelling is left out, and the ancestor's inherited entry applies there (none when the ancestor's flag
  * is hidden). A single-dash spelling longer than two characters, such as `-port`, is left out below an ancestor that
  * declares the one-letter `-p` it starts with, which commander tries first. `enablePositionalOptions()` and
- * `passThroughOptions()`, under which a subcommand parses its own flags, are not read.
+ * `passThroughOptions()`, under which a subcommand parses its own flags, are not read. Two more parts of commander's
+ * parsing are outside the fields read: a default command (`isDefault`), whose flags commander also accepts at the
+ * program level, offers its flags under its own name only; and a variadic `<value...>` is described as taking one
+ * value, so the words after its first value are completed as commands and flags, although commander reads them as
+ * further values.
  *
  * A command object that appears more than once (a cycle included) becomes one spec command for each set of spellings
  * its ancestors declare, which `renderCompletion` bounds like any spec; a program nested more than 32 commands deep or
@@ -344,7 +348,8 @@ export function fromCommander(program: unknown): CompletionSpec {
   const seen = new Map<unknown, Map<string, Entry | null>>();
   let listed = 0;
   const readCommands = (parent: unknown, where: string, depth: number, above: ReadonlySet<string>): CompletionCommand[] => {
-    const aboveKey = [...above].sort().join("\n");
+    // A JSON array keeps a spelling that holds a newline or comma apart from a set of several spellings.
+    const aboveKey = JSON.stringify([...above].sort(compareCodeUnits));
     return reader.array(read(parent, "commands", where), `${where}.commands`).flatMap((command, index) => {
       const known = seen.get(command)?.get(aboveKey);
       if (known !== undefined) {
@@ -416,10 +421,55 @@ function cacCamelcase(name: string): string {
     .join(".");
 }
 
+/** Orders strings by their UTF-16 code units, as `Array.prototype.sort` does without a comparator. */
+function compareCodeUnits(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  return a > b ? 1 : 0;
+}
+
+/** Whether `char` ends a line for a regular expression's `.`, which matches any other character. */
+function isLineTerminator(char: string): boolean {
+  return char === "\n" || char === "\r" || char === "\u2028" || char === "\u2029";
+}
+
+/**
+ * cac's `removeBrackets` (`name.replace(/[<[].+/, "")`): the first `<` or `[` followed by a character on its line is
+ * cut out together with the rest of that line, and the following lines stay.
+ */
+function cacRemoveBrackets(name: string): string {
+  for (let start = 0; start < name.length - 1; start += 1) {
+    if ((name[start] === "<" || name[start] === "[") && !isLineTerminator(name[start + 1])) {
+      let end = start + 2;
+      while (end < name.length && !isLineTerminator(name[end])) {
+        end += 1;
+      }
+      return name.slice(0, start) + name.slice(end);
+    }
+  }
+  return name;
+}
+
+/** The dashes cac matches a declared flag name with: as written, or `-x` for one letter and `--name` otherwise. */
+function cacFlag(part: string): string {
+  if (part.startsWith("-")) {
+    return part;
+  }
+  return part.length === 1 ? `-${part}` : `--${part}`;
+}
+
+/** cac's `Option.required`: `true` for a `<` anywhere in the name, `false` for a `[`, `undefined` for a boolean. */
+function cacRequired(raw: string): boolean | undefined {
+  if (raw.includes("<")) {
+    return true;
+  }
+  return raw.includes("[") ? false : undefined;
+}
+
 function cacDeclaration(rawName: string, description: string): CacDeclaration {
-  const raw = rawName.replace(/\.\*/g, "");
-  const parts = raw
-    .replace(/[<[].+/, "")
+  const raw = rawName.replaceAll(".*", "");
+  const parts = cacRemoveBrackets(raw)
     .trim()
     .split(",")
     .map((part) => part.trim());
@@ -435,11 +485,8 @@ function cacDeclaration(rawName: string, description: string): CacDeclaration {
     })
     // cac's own comparator, so names of equal length keep cac's order in this engine.
     .sort((a, b) => (a.length > b.length ? 1 : -1));
-  const flags = parts
-    .filter((part) => part !== "")
-    .map((part) => (part.startsWith("-") ? part : part.length === 1 ? `-${part}` : `--${part}`));
-  const required = raw.includes("<") ? true : raw.includes("[") ? false : undefined;
-  return { rawName, flags, names, negated, required, description };
+  const flags = parts.filter((part) => part !== "").map(cacFlag);
+  return { rawName, flags, names, negated, required: cacRequired(raw), description };
 }
 
 type CacValue = "none" | "optional" | "required";
@@ -492,9 +539,9 @@ function cacValues(context: readonly CacDeclaration[]): (flag: string) => CacVal
     }
     const name = flag.replace(/^-{1,2}/, "");
     // A bare flag sets its name and the names mri links to it, camelcased by cac.
-    const set = [name, ...(alias[name] ?? [])].map(cacCamelcase);
+    const set = new Set([name, ...(alias[name] ?? [])].map(cacCamelcase));
     const requires = (declaration: CacDeclaration): boolean =>
-      declaration.required === true && set.includes(declaration.names.at(-1)?.split(".")[0] ?? "");
+      declaration.required === true && set.has(declaration.names.at(-1)?.split(".")[0] ?? "");
     if (context.some(requires)) {
       return "required";
     }
@@ -584,9 +631,13 @@ export function fromCac(cli: unknown): CompletionSpec {
 
   // cac's command-match and default-command loops have no `break`: the last match runs.
   const owner = new Map<string, number>();
+  let rootDefault: CacDeclaration[] = [];
   declared.forEach((command, index) => {
     for (const word of [command.name, ...command.aliases]) {
       owner.set(word, index);
+    }
+    if (command.name === "") {
+      rootDefault = command.options;
     }
   });
   const places = declared.flatMap((command, index) => {
@@ -600,7 +651,6 @@ export function fromCac(cli: unknown): CompletionSpec {
     const named = owner.get(command.name) === index ? [command.name, ...words] : words;
     return named.length === 0 ? [] : [place(named[0], named.slice(1))];
   });
-  const rootDefault = declared.filter((command) => command.name === "").at(-1)?.options ?? [];
   const rootValues = cacValues([...globals, ...rootDefault]);
 
   // A global flag stays inherited only when it parses the same way at the program level and in every command that

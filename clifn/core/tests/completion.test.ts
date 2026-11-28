@@ -1017,6 +1017,26 @@ describe("completion adapters", () => {
     expect(outer?.commands?.[0]?.commands?.[0]).toBe(outer?.commands?.[0]);
   });
 
+  it("keeps apart the ancestor spellings a shared command is read under when a spelling holds a newline", () => {
+    const option = (long: string): unknown => ({ long, short: undefined, description: "", required: false, optional: false, hidden: false, argChoices: undefined });
+    const command = (name: string, options: unknown[], commands: unknown[] = []): unknown => ({
+      _hidden: false,
+      name: () => name,
+      aliases: () => [],
+      description: () => "",
+      options,
+      commands,
+    });
+    const child = command("child", [option("--port")]);
+    const split = command("split", [option("--port"), option("--quiet")], [child]);
+    const joined = command("joined", [option("--port\n--quiet")], [child]);
+    for (const commands of [[split, joined], [joined, split]]) {
+      const spec = fromCommander({ name: () => "tool", options: [], commands });
+      const childOptions = Object.fromEntries(spec.commands.map((entry) => [entry.name, entry.commands?.[0]?.options]));
+      expect(childOptions).toEqual({ split: [], joined: [{ long: "--port", takesValue: false }] });
+    }
+  });
+
   const forged = (property: "call" | "apply" | "bind", value: unknown): (() => never) =>
     Object.assign(
       (): never => {
@@ -1137,6 +1157,27 @@ describe("completion adapters", () => {
       { long: "--pair", description: "Pair", takesValue: true },
       { long: "--range", description: "Range", takesValue: true, valueOptional: true },
     ]);
+  });
+
+  it.each(["--out\n<path>", "--out <\npath>", "-o, --out\r[path]", "--out, -o [path\nmore], --to"])(
+    "cuts a cac rawName at its first bracket on that bracket's line, as cac does: %j",
+    (rawName) => {
+      const cli = cac("tool");
+      cli.option(rawName, "Out");
+      const names = cli.globalCommand.options[0]?.names ?? [];
+      const spellings = fromCac(cli)
+        .options.flatMap((option) => [option.long, option.short])
+        .filter((flag): flag is string => flag !== undefined)
+        .map((flag) => flag.replace(/^-{1,2}/, ""));
+      expect(spellings.sort()).toEqual([...names].sort());
+    },
+  );
+
+  it("reads a cac value declared on the line after its flag as cac does", () => {
+    const cli = cac("tool");
+    cli.option("--out\n<path>", "Out");
+    expect(cli.parse(["node", "tool", "--out", "x"], { run: false }).options.out).toBe("x");
+    expect(fromCac(cli).options).toEqual([{ long: "--out", description: "Out", takesValue: true }]);
   });
 
   const throwing = (): never => {
