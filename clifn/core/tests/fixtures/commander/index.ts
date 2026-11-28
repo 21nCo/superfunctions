@@ -8,13 +8,9 @@ interface CommanderGlobals {
   color?: boolean;
 }
 
-export async function runCommanderFixture(argv: string[]): Promise<ParserFixtureResult> {
+/** The commander canary program; each action hands its result to `setResult`. */
+export function createCommanderCanary(setResult: (result: ParserFixtureResult) => void = () => {}): Command {
   const program = new Command();
-  let result: ParserFixtureResult = {
-    exitCode: 0,
-    stdout: "",
-    stderr: "",
-  };
 
   program.name("clifn-commander-canary").exitOverride();
   program.option("--quiet", "Suppress non-error output");
@@ -26,7 +22,7 @@ export async function runCommanderFixture(argv: string[]): Promise<ParserFixture
     .option("--name <name>", "Name to greet", "world")
     .action(async (options: { name: string }, command: Command) => {
       const globals = (command.parent?.opts() ?? {}) as CommanderGlobals;
-      result = await runParsedFixture("commander", options.name, globals);
+      setResult(await runParsedFixture("commander", options.name, globals));
     });
   program
     .command("status")
@@ -34,12 +30,26 @@ export async function runCommanderFixture(argv: string[]): Promise<ParserFixture
     .option("--fail", "Fail the status check")
     .action(async (options: { name: string; fail?: boolean }, command: Command) => {
       const globals = (command.parent?.opts() ?? {}) as CommanderGlobals;
-      result = await runDocumentFixture("commander", options, {
-        ...globals,
-        // commander gives a lone --no-color option a default of true, which must not force colour on.
-        color: globals.color === false ? false : "auto",
-      });
+      setResult(
+        await runDocumentFixture("commander", options, {
+          ...globals,
+          // commander gives a lone --no-color option a default of true, which must not force colour on.
+          color: globals.color === false ? false : "auto",
+        }),
+      );
     });
+  return program;
+}
+
+export async function runCommanderFixture(argv: string[]): Promise<ParserFixtureResult> {
+  let result: ParserFixtureResult = {
+    exitCode: 0,
+    stdout: "",
+    stderr: "",
+  };
+  const program = createCommanderCanary((next) => {
+    result = next;
+  });
 
   try {
     await program.parseAsync(argv, { from: "user" });
