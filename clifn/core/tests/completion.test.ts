@@ -1010,11 +1010,40 @@ describe("fish completion script", () => {
     expect(fish).toContain(`            case '|--format' '|-f' 'serve|--format'\n                echo "$path|value"`);
   });
 
-  it("completes nothing after a standalone --", () => {
+  it("splits only the definition a level redefines in part, below a full redefinition too", () => {
+    const spec: CompletionSpec = {
+      name: "tool",
+      options: [{ long: "--format", short: "-f", takesValue: true, choices: ["text", "json"] }],
+      commands: [
+        {
+          name: "build",
+          options: [{ long: "--format", short: "-f", takesValue: true, choices: ["x"] }],
+          commands: [{ name: "deep", options: [{ short: "-f", takesValue: false }] }],
+        },
+        { name: "lint", options: [] },
+      ],
+    };
+    const script = renderCompletion(spec, "fish").script;
+    expect(script.split("\n").filter((line) => line.startsWith("complete ") && line.includes("_owns "))).toEqual([
+      // build redefines both names, so the program's flag keeps one line.
+      `complete -c tool -n '__clifn_tool_owns "" --format' -l 'format' -s 'f' -x -a 'text json'`,
+      // deep redefines only -f, so build's flag gets a line per name.
+      `complete -c tool -n '__clifn_tool_owns build --format' -l 'format' -x -a 'x'`,
+      `complete -c tool -n '__clifn_tool_owns build -f' -s 'f' -x -a 'x'`,
+      `complete -c tool -n '__clifn_tool_owns build/deep -f' -s 'f'`,
+    ]);
+  });
+
+  it("offers no flags, subcommands or choices after a standalone --, leaving fish's default file completion", () => {
     expect(fn("path")).toContain(`        if test "$word" = '--'\n            return 1\n        end`);
-    for (const line of lines.filter((candidate) => candidate.startsWith("complete "))) {
+    const completeLines = lines.filter((candidate) => candidate.startsWith("complete "));
+    expect(completeLines.length).toBeGreaterThan(0);
+    for (const line of completeLines) {
       expect(line).toMatch(/^complete -c demo -n '__clifn_demo_(at|owns|value) /);
     }
+    // Like bash's complete -o default: no line turns files off unconditionally or after --, so fish still offers them.
+    expect(lines.filter((line) => /^complete\b/.test(line) && !/ -n '__clifn_demo_(at|owns|value) /.test(line))).toEqual([]);
+    expect(golden).not.toMatch(/^complete -c demo( -[a-zA-Z])* -f\b/m);
     // Every line's condition fails once the walk does.
     expect(fn("at")).toContain("    set -l path (__clifn_demo_path); or return 1\n");
     expect(fn("owns")).toContain("    set -l path (__clifn_demo_path); or return 1\n");
