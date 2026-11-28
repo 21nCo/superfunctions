@@ -1674,6 +1674,27 @@ describe('legacy migration admission', () => {
     b.dispose();
   });
 
+  it('keeps a published generation’s result when its cancel runs out of storage', async () => {
+    const a = tab('a');
+    await stage(a);
+    expect(await a.process(FILE_ID)).toMatchObject({ status: 'published' });
+    storage.storage.fault = (path, step) => {
+      if (step === 'write' && path.endsWith('partition.json')) throw quotaExceeded();
+    };
+    try {
+      await expect(a.cancel(FILE_ID)).rejects.toMatchObject({ name: 'QuotaExceededError' });
+    } finally {
+      storage.storage.fault = undefined;
+    }
+    a.dispose();
+    const b = tab('b');
+    expect(await b.get(FILE_ID)).toMatchObject({ phase: 'published' });
+    await expect(b.whenSettled(FILE_ID, 1)).resolves.toMatchObject({ phase: 'published' });
+    expect(await b.cancel(FILE_ID)).toBe(true);
+    await expect(b.whenSettled(FILE_ID, 1)).resolves.toMatchObject({ phase: 'published' });
+    b.dispose();
+  });
+
   it('keeps the legacy key for a retry after a staging that failed', async () => {
     await writeLegacy('offline_1731000000000_legacy011', 'test-legacy-key-0011');
     const uploader = recordingUploader();

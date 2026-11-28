@@ -271,6 +271,9 @@ function hashPayload(
  * with the caller's owner and tenant, so the (unique) column is per caller.
  */
 const SCOPED_IDEMPOTENCY_KEY = /^idem_[0-9a-f]{64}$/;
+// Prefix of a keyed session's payload hash until its init admits it (see
+// admitOwnKey): a session under it is never given to a replay.
+const PENDING_ADMISSION = 'pending:';
 
 function scopeIdempotencyKey(idempotencyKey: string, ctx: FileProviderContext): string {
   const scope = JSON.stringify([ctx.principalId || 'anonymous', ctx.tenantId || null, idempotencyKey]);
@@ -1636,18 +1639,51 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       // when no session holds it, or 'unkeyed' when this call gets a fresh
       // session without the key (a pre-0.5 client, see below). A different
       // payload under the key is idempotencyConflict.
-      const replayOfKey = async (key: string) => {
+      const isKeyInFlight = (error: unknown) =>
+        error instanceof errors.FileFnError && error.code === errors.ErrorCodes.UPLOAD_COMPLETION_IN_PROGRESS;
+      const keyInFlight = () =>
+        new errors.FileFnError(errors.ErrorCodes.UPLOAD_COMPLETION_IN_PROGRESS, 'Another init with this idempotency key is still running; retry the init later', 409, { retryable: true });
+      // Writes `data` only while the session still has the payload hash given
+      // (a write that matches no row throws or returns nothing: not applied).
+      const updateKeyIf = async (row: Pick<UploadSession, 'uploadSessionId' | 'idempotencyPayloadHash'>, data: Partial<UploadSession>) => {
+        try {
+          return Boolean(await db.update<UploadSession | null | undefined>({
+            model: 'uploadSessions',
+            where: [
+              { field: 'uploadSessionId', operator: 'eq', value: row.uploadSessionId },
+              { field: 'idempotencyPayloadHash', operator: 'eq', value: row.idempotencyPayloadHash ?? null },
+            ],
+            data,
+            namespace,
+          }));
+        } catch {
+          return false;
+        }
+      };
+      // Unkeys a session pending admission and expires it now: nobody was given
+      // it, and the expiry sweep releases its upload (retrying a failed abort).
+      const withdrawKey = (row: Pick<UploadSession, 'uploadSessionId' | 'idempotencyPayloadHash'>) =>
+        updateKeyIf(row, { idempotencyKey: null, idempotencyPayloadHash: null, expiresAt: new Date(Date.now() - 1).toISOString() });
+      // `own`: this init's session, once it may have been inserted.
+      const replayOfKey = async (key: string, own?: string) => {
         const holders = await db.findMany<UploadSession>({
           model: 'uploadSessions',
           where: [{ field: 'idempotencyKey', operator: 'eq', value: key }],
           namespace,
         });
-        // Two sessions under one key: an overlapping init is about to give way
-        // (see giveWayToSharedKey), and which one stays is not known yet.
-        if (holders.length > 1) {
-          throw new errors.FileFnError(errors.ErrorCodes.UPLOAD_COMPLETION_IN_PROGRESS, 'Another init with this idempotency key is still running; retry the init later', 409, { retryable: true });
+        // Only an admitted session is given back (see admitOwnKey). One still
+        // pending admission is another init's, in flight (a retryable refusal
+        // while no admitted one exists), or this init's own; one pending past
+        // SERIALIZED_WAIT_TIMEOUT_MS was abandoned and is withdrawn.
+        const admitted: UploadSession[] = [];
+        let inFlight = false;
+        for (const holder of holders) {
+          if (!holder.idempotencyPayloadHash?.startsWith(PENDING_ADMISSION)) admitted.push(holder);
+          else if (holder.uploadSessionId === own) return 'own' as const;
+          else if (Date.now() - Date.parse(holder.createdAt) < SERIALIZED_WAIT_TIMEOUT_MS || !(await withdrawKey(holder))) inFlight = true;
         }
-        let existing: UploadSession | null = holders[0] ?? null;
+        if (admitted.length > 1 || (admitted.length === 0 && inFlight)) throw keyInFlight();
+        let existing: UploadSession | null = admitted[0] ?? null;
         // A row found under the scoped value must be this caller's (a legacy
         // raw key could equal it); otherwise it is not this caller's session.
         if (existing && (existing.ownerId !== ctx.principalId || (existing.tenantId || null) !== (ctx.tenantId || null))) {
@@ -1870,7 +1906,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           tenantId: ctx.tenantId || null,
           metadata: input.metadata ?? {},
           idempotencyKey,
-          idempotencyPayloadHash: idempotencyKey ? expectedHash : null,
+          idempotencyPayloadHash: idempotencyKey ? `${PENDING_ADMISSION}${expectedHash}` : null,
           // Only the hash is kept; the token is returned once, below.
           uploadSessionToken: null,
           uploadSessionTokenHash,
@@ -1896,26 +1932,26 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         await insertSession(null);
       };
       // An adapter's unique-constraint claim does not prove the store enforces
-      // the key (a generated schema may lack the index), so a keyed insert
-      // reads its key again. An init that finds another session under it gives
-      // way: its own row is unkeyed and expired at once (the sweep releases
-      // its upload) and it gets a retryable refusal; a retry gets the session
-      // that stayed. Two that see each other both give way; neither ever
-      // returns a second session for one key.
-      const giveWayToSharedKey = async (key: string) => {
+      // the key (a generated schema may lack the index), so a keyed session is
+      // inserted pending admission and admits itself only while it is the
+      // key's sole holder, by a write conditional on still being pending (an
+      // init that finds it abandoned withdraws it by the same condition). One
+      // that finds another holder withdraws its own key and gets a retryable
+      // refusal: two that see each other both give way, and a session is
+      // never returned before it is admitted, so one key never returns two.
+      const admitOwnKey = async (key: string) => {
         const holders = await db.findMany<UploadSession>({
           model: 'uploadSessions',
           where: [{ field: 'idempotencyKey', operator: 'eq', value: key }],
           namespace,
         });
-        if (!holders.some((row) => row.uploadSessionId !== uploadSessionId)) return;
-        await db.update({
-          model: 'uploadSessions',
-          where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-          data: { idempotencyKey: null, idempotencyPayloadHash: null, expiresAt: new Date(0).toISOString() },
-          namespace,
-        });
-        throw new errors.FileFnError(errors.ErrorCodes.UPLOAD_COMPLETION_IN_PROGRESS, 'Another init with this idempotency key is still running; retry the init later', 409, { retryable: true });
+        const own = { uploadSessionId, idempotencyPayloadHash: `${PENDING_ADMISSION}${expectedHash}` };
+        if (holders.every((row) => row.uploadSessionId === uploadSessionId)) {
+          const admittedNow = await updateKeyIf(own, { idempotencyPayloadHash: expectedHash });
+          if (admittedNow) return;
+        }
+        await withdrawKey(own);
+        throw keyInFlight();
       };
       if (!scopedIdempotencyKey) {
         await allocateStorage();
@@ -1930,7 +1966,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // SERIALIZED_WAIT_TIMEOUT_MS only where the unique column still decides;
         // otherwise a waiter gets a retryable refusal.
         const key = scopedIdempotencyKey;
-        let admitted: Exclude<Awaited<ReturnType<typeof replayOfKey>>, 'absent' | 'unkeyed'> | 'inserted';
+        let admitted: Exclude<Awaited<ReturnType<typeof replayOfKey>>, 'absent' | 'unkeyed' | 'own'> | 'inserted';
         try {
           // One turn per key in one store (the adapter the host passed), whichever wrapper it came through.
           admitted = await runSerialized(`init\u0000${fileCommitLock.storeScope}\u0000${key}`, async () => {
@@ -1946,9 +1982,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
               await insertSession(key);
             } catch (error) {
               try {
-                after = await replayOfKey(key);
+                after = await replayOfKey(key, uploadSessionId);
               } catch (rereadError) {
-                if (isIdempotencyConflict(rereadError)) await releaseUnusedStorage();
+                // Its insert failed: the allocation is unused when the key is another's, admitted or in flight.
+                if (isIdempotencyConflict(rereadError) || isKeyInFlight(rereadError)) await releaseUnusedStorage();
                 throw rereadError;
               }
               if (after === 'absent') throw error;
@@ -1957,12 +1994,12 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 return 'inserted' as const;
               }
               // An insert that reported an error but committed is this call's own session.
-              if (after.uploadSessionId !== uploadSessionId) {
+              if (after !== 'own') {
                 await releaseUnusedStorage();
                 return after;
               }
             }
-            await giveWayToSharedKey(key);
+            await admitOwnKey(key);
             return 'inserted' as const;
           }, { evictableAt: uniqueConstraints ? 0 : undefined });
         } catch (error) {

@@ -1851,15 +1851,23 @@ export class OfflineQueue {
           await this.noteRemoval(partitionDir, [record]);
         } catch (error) {
           if (!isQuotaError(error)) throw error;
-          // Out of storage: the cancellation is recorded first, in a file
-          // that takes no room. From then on every tab and reload reads the
-          // generation as absent (it is never uploaded, verified or published
-          // again) while its journal keeps a migration's legacy source and
-          // key from being admitted again. If even that cannot be written,
-          // the generation and its bytes stay, and the error propagates.
-          await this.txFence?.();
-          await found.dir.getFileHandle(cancelMarker(record.current.operationId), { create: true });
-          cancelled = true;
+          if (record.current.phase === 'published') {
+            // A published generation needs no bytes: they go first, and its
+            // tombstone is then written in the room they leave. Until it is,
+            // the journal stays and keeps reporting the publication.
+            await this.removePath(found.dir, record.current.dataFile);
+            await this.noteRemoval(partitionDir, [record]);
+          } else {
+            // Out of storage: the cancellation is recorded first, in a file
+            // that takes no room. From then on every tab and reload reads the
+            // generation as absent (it is never uploaded, verified or published
+            // again) while its journal keeps a migration's legacy source and
+            // key from being admitted again. If even that cannot be written,
+            // the generation and its bytes stay, and the error propagates.
+            await this.txFence?.();
+            await found.dir.getFileHandle(cancelMarker(record.current.operationId), { create: true });
+            cancelled = true;
+          }
         }
       }
       if (cancelled) {
@@ -2812,7 +2820,12 @@ export class OfflineQueue {
     if (!parsed.current || typeof parsed.current.generation !== 'number' || typeof parsed.entryId !== 'string') return { state: 'corrupt' };
     // A journal without recorded requirements needs every hook.
     parsed.current.requires ??= { verify: true, publish: true };
-    if (typeof parsed.current.operationId === 'string' && (await hasFile(dir, cancelMarker(parsed.current.operationId)))) {
+    // A published generation is never read as cancelled: its result stays.
+    if (
+      parsed.current.phase !== 'published' &&
+      typeof parsed.current.operationId === 'string' &&
+      (await hasFile(dir, cancelMarker(parsed.current.operationId)))
+    ) {
       return { state: 'ok', record: parsed, cancelled: true };
     }
     return { state: 'ok', record: parsed };
