@@ -462,6 +462,53 @@ describe("bash completion behaviour", () => {
     ).toEqual([["--fix", "--verbose"], ["--port", "--verbose"], ["lint", "serve"], ["--fix"]]);
   });
 
+  it("projects only the last cac default command at the program level, with the value rules cac checks together", () => {
+    const cli = cac("tool");
+    cli.option("--out [path]", "Output");
+    cli.option("--mode <value>", "Mode");
+    // cac parses a bare `tool ...` with the last default command only; `tool --first` is an unknown option.
+    cli.command("[file]", "First default").alias("first").option("--first", "First only");
+    cli.command("[...files]", "Lint files").alias("lint").option("--out <path>", "Lint output").option("--mode", "Boolean mode").option("--fix");
+    cli.command("serve", "Serve it").option("--port <port>");
+
+    // cac rejects a bare `tool --out` and `tool lint --out` (the default requires a value) but accepts `tool first --out`
+    // and `tool serve --out`, which check only the global `[path]`; `tool --mode` always needs a value.
+    const globalOut = { long: "--out", description: "Output", takesValue: true, valueOptional: true };
+    const spec = fromCac(cli);
+    expect(spec).toEqual({
+      name: "tool",
+      options: [
+        { long: "--out", description: "Output", takesValue: true, inherited: false },
+        { long: "--mode", description: "Mode", takesValue: true },
+        { long: "--fix", takesValue: false, inherited: false },
+      ],
+      commands: [
+        { name: "first", description: "First default", options: [{ long: "--first", description: "First only", takesValue: false }, globalOut] },
+        {
+          name: "lint",
+          description: "Lint files",
+          options: [
+            { long: "--out", description: "Lint output", takesValue: true },
+            { long: "--mode", description: "Boolean mode", takesValue: true },
+            { long: "--fix", takesValue: false },
+          ],
+        },
+        { name: "serve", description: "Serve it", options: [{ long: "--port", takesValue: true }, globalOut] },
+      ],
+    });
+
+    const { script, skipped } = renderCompletion(spec, "bash");
+    expect(skipped).toEqual([]);
+    expect(
+      completeWith(script, "tool", [
+        { words: ["tool", "--"] },
+        { words: ["tool", "--out", "--"] },
+        { words: ["tool", "serve", "--out", "--"] },
+        { words: ["tool", "first", "--"] },
+      ]),
+    ).toEqual([["--out", "--fix", "--mode"], [], ["--port", "--out", "--mode"], ["--first", "--out", "--mode"]]);
+  });
+
   it("compares quoted and escaped words by their value and never evaluates them", () => {
     const marker = join(dir, "evaluated");
     const spec: CompletionSpec = {
@@ -666,6 +713,16 @@ describe("completion adapters", () => {
     });
   });
 
+  it("reads a cac value as required when its rawName has a `<` anywhere, as cac does", () => {
+    const cli = cac("tool");
+    cli.option("--pair [first] <second>", "Pair");
+    cli.option("--range [from] [to]", "Range");
+    expect(fromCac(cli).options).toEqual([
+      { long: "--pair", description: "Pair", takesValue: true },
+      { long: "--range", description: "Range", takesValue: true, valueOptional: true },
+    ]);
+  });
+
   const throwing = (): never => {
     throw new Error("boom");
   };
@@ -684,6 +741,10 @@ describe("completion adapters", () => {
     ["a sparse option list", () => fromCommander({ name: () => "x", options: new Array(1), commands: [] })],
     ["a revoked proxy as the option list", () => fromCommander({ name: () => "x", options: revokedArray(), commands: [] })],
     ["an option list whose iterator skips an entry", () => fromCommander({ name: () => "x", options: skippingArray([commanderOption(), {}]), commands: [] })],
+    ["an option whose getter throws a CompletionError", () => fromCommander({ name: () => "x", options: throwingEntry(invalidSpecError()), commands: [] })],
+    ["an option whose getter throws a revoked proxy", () => fromCommander({ name: () => "x", options: throwingEntry(revokedArray()), commands: [] })],
+    ["an option list whose length reads undefined", () => fromCommander({ name: () => "x", options: lengthless(), commands: [] })],
+    ["a name method that throws a CompletionError", () => fromCommander({ name: () => { throw invalidSpecError(); }, options: [], commands: [] })],
     ["a hidden option with neither spelling", () => fromCommander({ name: () => "x", options: [commanderOption({ long: undefined, hidden: true })], commands: [] })],
     ["a hidden command whose commands getter throws", () => fromCommander(programWithHidden({ get commands(): unknown[] { return throwing(); } }))],
     ["a hidden command with a sparse command list", () => fromCommander(programWithHidden({ commands: new Array(1) }))],
@@ -705,6 +766,9 @@ describe("completion adapters", () => {
       "an option list whose iterator skips an entry",
       () => fromCac({ name: "x", commands: [], globalCommand: { options: skippingArray([{ rawName: "--a", description: "" }, {}]) } }),
     ],
+    ["an option whose getter throws a CompletionError", () => fromCac({ name: "x", commands: [], globalCommand: { options: throwingEntry(invalidSpecError()) } })],
+    ["an option whose getter throws a revoked proxy", () => fromCac({ name: "x", commands: [], globalCommand: { options: throwingEntry(revokedArray()) } })],
+    ["an option list whose length reads undefined", () => fromCac({ name: "x", commands: [], globalCommand: { options: lengthless() } })],
   ])("fromCac rejects %s with CLIFN_COMPLETION_UNSUPPORTED_PARSER", (_label, run) => {
     expectCode(run, "CLIFN_COMPLETION_UNSUPPORTED_PARSER");
   });
@@ -730,6 +794,25 @@ function skippingArray(items: unknown[]): unknown[] {
     },
   });
   return array;
+}
+
+/** A one-entry array whose entry is a getter that throws `thrown`, which the adapters must neither rethrow nor inspect. */
+function throwingEntry(thrown: unknown): unknown[] {
+  return Object.defineProperty([undefined], 0, {
+    get(): never {
+      throw thrown;
+    },
+  });
+}
+
+/** An error of the adapters' own class but a different code, as parser code could throw. */
+function invalidSpecError(): CompletionError {
+  return new CompletionError("CLIFN_COMPLETION_INVALID_SPEC", "thrown by the parser");
+}
+
+/** A proxy over a one-hole array whose `length` reads `undefined`, so a loop up to it would read nothing. */
+function lengthless(): unknown[] {
+  return new Proxy<unknown[]>(new Array(1), { get: (target, key) => (key === "length" ? undefined : Reflect.get(target, key)) });
 }
 
 /** An array proxy whose revocation makes `Array.isArray` throw. */
