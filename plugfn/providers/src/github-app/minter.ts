@@ -551,7 +551,10 @@ function permissionsProblem(granted: unknown, requested: Readonly<Record<string,
  * above one hour reject with `ScopeNotGrantable`. GitHub fixes the token
  * lifetime at one hour: `expiresAt` is GitHub's real expiry, which is later
  * than `now + ttl` for a shorter `ttl`; revoke the token at the end of the
- * caller's own deadline if it must not outlive it. GitHub names at most
+ * caller's own deadline if it must not outlive it. Revoking a credential
+ * shared through an `idempotencyKey` ends it for every caller sharing it, so
+ * those callers coordinate revocation; a caller that needs its own
+ * provider-side lifetime mints without a key. GitHub names at most
  * {@link GITHUB_MAX_TOKEN_REPOSITORIES} repositories per token; a larger scope
  * is `ScopeNotGrantable`.
  *
@@ -670,7 +673,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     bearer: string,
     body: string | undefined,
     secrets: readonly string[],
-    timeoutMs?: number,
+    deadline?: { readonly ms: number; readonly late: (response: Promise<Response>) => void },
   ): Promise<Response> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -679,18 +682,21 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
         init.body = body;
         (init.headers as Record<string, string>)['content-type'] = 'application/json';
       }
-      if (timeoutMs !== undefined) {
+      if (deadline !== undefined) {
         const controller = new AbortController();
         init.signal = controller.signal;
-        const aborted = new Promise<never>((_resolve, reject) => {
+        const sent = doFetch(url, init);
+        const timedOut = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
-            const reason = new Error(`No response within ${timeoutMs} ms`);
-            controller.abort(reason);
+            const reason = new Error(`No response within ${deadline.ms} ms`);
+            // Rejected before the abort, so a response the abort delivers cannot win: it goes to `late`.
             reject(reason);
-          }, timeoutMs);
+            deadline.late(sent);
+            controller.abort(reason);
+          }, deadline.ms);
         });
         // Settles at the deadline even if `fetch` ignores the signal.
-        return await Promise.race([doFetch(url, init), aborted]);
+        return await Promise.race([sent, timedOut]);
       }
       return await doFetch(url, init);
     } catch (error) {
@@ -811,6 +817,25 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     return token.then((value) => (value === undefined ? undefined : deleteTokenWithRetry(value))).catch(() => undefined);
   }
 
+  /**
+   * Cleans up a POST response that arrives after its deadline: a token in a
+   * 201 is revoked, never returned, and any other body is released. The
+   * cleanup is kept alive with `waitUntil` while the response is awaited for
+   * up to {@link LATE_BODY_LIMIT_MS}; a later one is still cleaned up where
+   * the runtime allows.
+   */
+  function revokeLateResponse(sent: Promise<Response>): void {
+    const cleanup = sent
+      .then((late) => {
+        if (late.status !== 201) return discardBody(late);
+        return revokeLateToken(startBodyRead(late, LATE_BODY_LIMIT_MS, MAX_GRANT_BODY_BYTES).result.then(bodyToken));
+      })
+      .catch(() => undefined);
+    const lifetime = keepAlive();
+    lifetime.extend(within(sent, LATE_BODY_LIMIT_MS).then((late) => (late === TIMED_OUT ? undefined : cleanup), () => undefined));
+    lifetime.end();
+  }
+
   interface KeepAlive {
     /** Adds work the registered task waits for; call before `end`. */
     readonly extend: (task: Promise<unknown>) => void;
@@ -896,7 +921,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     let response: Response;
     try {
       const url = `${baseUrl}/app/installations/${installationId}/access_tokens`;
-      response = await send('POST', url, jwt, JSON.stringify(grant), [jwt], keyed ? MINT_REQUEST_TIMEOUT_MS : undefined);
+      response = await send('POST', url, jwt, JSON.stringify(grant), [jwt], keyed ? { ms: MINT_REQUEST_TIMEOUT_MS, late: revokeLateResponse } : undefined);
     } catch (error) {
       if (keyed) throw outcomeUnknown('The connection to GitHub failed, or did not answer in time, after the mint request was sent', undefined, error);
       throw error;

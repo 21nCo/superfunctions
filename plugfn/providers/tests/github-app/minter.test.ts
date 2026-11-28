@@ -1120,6 +1120,43 @@ describe('GitHub App minter: an idempotency key never issues a second live token
     }
   });
 
+  for (const when of ['as the abort is signalled', 'after the abort'] as const) {
+    it(`revokes, never returns, a token whose 201 arrives ${when}, inside waitUntil`, async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let deliver!: () => void;
+        let sent!: () => void;
+        const posted = new Promise<void>((resolve) => (sent = resolve));
+        const github = statefulGitHub();
+        const fake = ((input: string, init?: RequestInit) => {
+          const answer = github.fetch(input, init);
+          if (init!.method !== 'POST') return answer;
+          sent();
+          // This fetch ignores the abort: its 201 still arrives.
+          return new Promise<Response>((resolve) => {
+            deliver = () => resolve(answer);
+            if (when === 'as the abort is signalled') init!.signal!.addEventListener('abort', deliver);
+          });
+        }) as typeof fetch;
+        const tasks: Promise<unknown>[] = [];
+        const { minter: m } = minter([], { fetch: fake, waitUntil: (task) => tasks.push(task) });
+        const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: `test-operation-late-post-${tasks.length}` };
+        const outcome = rejection(m.mint(request));
+        const joined = rejection(m.mint(request));
+        await posted;
+        await vi.advanceTimersByTimeAsync(POST_TIMEOUT_MS);
+        if (when === 'after the abort') deliver();
+        expect((await Promise.all([outcome, joined])).map((error) => error.code)).toEqual(['mint_outcome_unknown', 'mint_outcome_unknown']);
+        await vi.advanceTimersByTimeAsync(0);
+        await Promise.all(tasks);
+        const deleted = github.calls.filter((call) => call.method === 'DELETE');
+        expect([tasks.length, deleted.length, github.live.size]).toEqual([1, 1, 0]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  }
+
   // Each hold starts at hold-clock 0 and ends exactly an hour plus the skew tolerance (plus `extraMs`) later.
   const heldCases: [string, () => { fetch: typeof fetch; settle: (m: GitHubAppMinter, request: object) => Promise<unknown>; extraMs?: number }][] = [
     ['an unknown outcome', () => {
@@ -1142,7 +1179,8 @@ describe('GitHub App minter: an idempotency key never issues a second live token
       return {
         fetch: fake,
         settle: async (m, request) => {
-          void m.mint(request as never);
+          // Its abort deadline is not reached in this test; observe the rejection anyway so none is left unhandled.
+          void m.mint(request as never).catch(() => undefined);
           await vi.waitFor(() => expect(posts(github.calls)).toBe(1));
         },
         extraMs: POST_TIMEOUT_MS,
