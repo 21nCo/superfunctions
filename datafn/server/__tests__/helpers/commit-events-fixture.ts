@@ -86,6 +86,7 @@ export function deliverTo(store: FakeObjectStore) {
 }
 
 let servers = 0;
+const RUN = `${process.pid}-${Date.now()}`;
 
 export async function serveCleanup(db: Adapter, plugins: unknown[] = [attachmentCleanupPlugin()]) {
   const server = await createDatafnServer({
@@ -95,8 +96,9 @@ export async function serveCleanup(db: Adapter, plugins: unknown[] = [attachment
     allowUnknownResources: true,
     plugins,
   } as any);
-  // Unique per server, so servers sharing a database never replay each other's mutations.
-  const prefix = `s${++servers}-`;
+  // Unique per server and run, so servers sharing a database (also one kept
+  // between runs) never replay each other's mutations.
+  const prefix = `${RUN}-s${++servers}-`;
   let seq = 0;
   const send = async (route: string, body: unknown): Promise<{ status: number; body: Json }> => {
     const res = await server.router.handle(

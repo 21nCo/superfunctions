@@ -262,6 +262,51 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     await stopProcess(doomed);
   });
 
+  it("keeps the decision of a drainer whose lease expired while it resolved", async () => {
+    await reset();
+    const writer = startProcess();
+    const app = await serveCleanup(writer);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+
+    const store = new FakeObjectStore(["obj-1"]);
+    const start = Date.now();
+    const resolving = deferred();
+    const finish = deferred();
+    const slow = drainCommitEvents(startProcess(), {
+      now: () => start,
+      leaseMs: 1_000,
+      resolve: async (event, ctx) => {
+        const decision = await resolveByReferences(event, ctx);
+        resolving.resolve();
+        await finish.promise;
+        return decision;
+      },
+      deliver: deliverTo(store),
+    });
+    await resolving.promise;
+
+    // Past the lease: the next drainer reads the event as unresolved, and its
+    // claim waits on the row until the slow drainer's decision commits.
+    let resolvedAgain = false;
+    const next = drainCommitEvents(startProcess(), {
+      now: () => start + 2_000,
+      resolve: async () => {
+        resolvedAgain = true;
+        return { action: "skip" };
+      },
+      deliver: deliverTo(store),
+    });
+    expect(await stillPending(next)).toBe(true);
+    finish.resolve();
+
+    expect(await next).toMatchObject({ claimed: 1, delivered: 1, skipped: 0 });
+    expect(resolvedAgain).toBe(false);
+    expect(await slow).toMatchObject({ claimed: 1, delivered: 0, lost: 1 });
+    expect(store.logicalDeletions).toEqual(["obj-1"]);
+    expect(await events()).toEqual([]);
+  });
+
   it("enqueues one event when two processes delete the same record at once", async () => {
     await reset();
     const writer = startProcess();

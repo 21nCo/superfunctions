@@ -530,12 +530,12 @@ export async function drainCommitEvents(
     { field: "generation", op: "eq" as const, value: generation },
   ];
 
-  const scheduleRetry = async (claimed: ClaimedEvent, error: unknown, delayMs?: number) => {
+  const scheduleRetry = async (claimed: ClaimedEvent, error: unknown) => {
     const { event } = claimed;
     try {
       await db.internal.update(COMMIT_EVENT_OUTBOX_TABLE, owned(event.id, event.generation), {
         last_error: String(error).slice(0, MAX_ERROR_LENGTH),
-        next_attempt_at: at(delayMs ?? backoff(event.attempts)),
+        next_attempt_at: at(backoff(event.attempts)),
         updated_at: at(),
       });
     } catch (updateError) {
@@ -623,6 +623,13 @@ export async function drainCommitEvents(
         // commits, and fails if a later claim superseded this one.
         if ((await tx.internal.update(COMMIT_EVENT_OUTBOX_TABLE, where, { updated_at: at() })) === 0) {
           throw new LostClaimError();
+        }
+        // A drainer whose lease expired while it resolved may have committed
+        // a decision after this claim read the row: it is final, keep it.
+        const current = await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, where);
+        if (current && String(current.state) === "authorized") {
+          claimed.decision = parseJson(current.decision);
+          return "authorized";
         }
         await takeCommitEventFence(tx, event.namespace);
         const decision = normalizeDecision(await options.resolve({ ...event }, { db: tx }));
