@@ -10,7 +10,7 @@ import {
   type OfflineQueueUploader,
 } from '../offline/queue.js';
 import { OfflineSync } from '../offline/sync.js';
-import { UPLOAD_SESSION_ENDED_ERROR, createUploadSessionEndedError } from '../upload-manager.js';
+import { UPLOAD_SESSION_ENDED_ERROR, createUploadSessionEndedError, generateFileId } from '../upload-manager.js';
 import {
   ChannelBus,
   MemoryDirectory,
@@ -135,6 +135,11 @@ describe('identifier randomness', () => {
     expect(await a.process(FILE_ID)).toMatchObject({ status: 'published' });
     expect(uploader.calls).toEqual([expect.objectContaining({ idempotencyKey: expect.stringMatching(/^idem_[0-9a-f]{32}$/) })]);
     expect(await a.stage({ policy: 'p', file: new Blob(['kept']), entryId: 'kept', fileId: 'file_00000000entry02' })).toMatchObject({ status: 'staged' });
+    // A default durable file ID comes from getRandomValues when randomUUID is missing.
+    expect(await a.stage({ policy: 'p', file: new Blob(['generated']), hold: true })).toMatchObject({
+      status: 'staged',
+      entry: { fileId: expect.stringMatching(/^file_[0-9a-f]{32}$/) },
+    });
     a.dispose();
     expect(random).not.toHaveBeenCalled();
 
@@ -145,7 +150,9 @@ describe('identifier randomness', () => {
     expect(b.capabilities()).toMatchObject({ durable: false, reason: 'storage-unavailable' });
     expect(await b.stage({ policy: 'p', file: new Blob(['new']), fileId: FILE_ID })).toEqual({ status: 'refused', reason: 'storage-unavailable' });
     await expect(b.list()).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' });
-    expect(dataFiles()).toHaveLength(1);
+    expect(dataFiles()).toHaveLength(2);
+    expect(random).not.toHaveBeenCalled();
+    expect(() => generateFileId()).toThrow(expect.objectContaining({ code: 'FILEFN_SECURE_RANDOM_UNAVAILABLE' }));
     expect(random).not.toHaveBeenCalled();
     b.dispose();
     random.mockRestore();
@@ -1612,6 +1619,59 @@ describe('legacy migration admission', () => {
     expect(await a.migrateLegacyUpload(id, { ownershipVerified: true })).toEqual({ status: 'refused', reason: 'already-migrated' });
     expect(await a.list()).toEqual([]);
     a.dispose();
+  });
+
+  // A full disk that refuses the journal writes even after the bytes are
+  // freed, or a crash right after they go: the cancellation is recorded
+  // before any byte goes, so no tab or reload ever uploads, verifies or
+  // publishes the generation, and a later reclamation or cancel finishes it.
+  it.each([
+    { at: 'the removal record after the bytes are freed', crash: false },
+    { at: 'the revision write right after the bytes are freed', crash: true },
+  ])('keeps a migrated entry cancelled out of storage when $at fails', async ({ crash }) => {
+    const id = 'offline_1731000000000_legacy022';
+    await writeLegacy(id, 'test-legacy-key-0022');
+    const upload = vi.fn(async (input: { fileId: string }) => ({ fileId: input.fileId, versionId: 'ver_1' }));
+    const verify = vi.fn(async () => ({ verified: true as const }));
+    const publish = vi.fn(async () => ({ result: { recordId: 'test-record-1' } }));
+    const hooks = { verify, publish: { run: publish, idempotent: true } };
+    const a = tab('a', { uploader: { upload }, hooks });
+    expect(await a.migrateLegacyUpload(id, { ownershipVerified: true })).toMatchObject({ status: 'staged' });
+    // Uploaded and verified by a tab without the publication hook: it waits, verified, for one that has it.
+    const verifier = tab('verifier', { uploader: { upload }, hooks: { verify } });
+    await verifier.process(FILE_ID);
+    expect(await a.get(FILE_ID)).toMatchObject({ phase: 'verified' });
+    verifier.dispose();
+    const before = { upload: upload.mock.calls.length, verify: verify.mock.calls.length, publish: publish.mock.calls.length };
+    const queued = () => dataFiles().filter((path) => path.includes('filefn-offline-queue'));
+    expect(queued()).toHaveLength(1);
+    storage.storage.fault = (path, step) => {
+      if (step !== 'write' || !path.endsWith('partition.json')) return;
+      if (queued().length > 0 || !crash) throw quotaExceeded();
+      throw new Error('test-crash');
+    };
+    try {
+      if (crash) await expect(a.cancel(FILE_ID)).rejects.toThrow('test-crash');
+      else expect(await a.cancel(FILE_ID)).toBe(true);
+    } finally {
+      storage.storage.fault = undefined;
+    }
+    a.dispose();
+    expect(queued()).toEqual([]);
+    // A reload never runs the generation, and lists nothing.
+    const b = tab('b', { uploader: { upload }, hooks });
+    expect(await b.list()).toEqual([]);
+    expect(await b.get(FILE_ID)).toBeNull();
+    await b.processAll();
+    expect(await b.process(FILE_ID)).toMatchObject({ status: 'not-found' });
+    expect({ upload: upload.mock.calls.length, verify: verify.mock.calls.length, publish: publish.mock.calls.length }).toEqual(before);
+    // Finished by a later reclamation or cancel, keeping the legacy source and key out.
+    if (crash) expect(await b.cancel(FILE_ID)).toBe(true);
+    else expect(await b.reclaim()).toMatchObject({ removedEntries: 1 });
+    expect(() => journalOf(FILE_ID)).toThrow();
+    await writeLegacy(id, 'test-legacy-key-0022');
+    expect(await b.migrateLegacyUpload(id, { ownershipVerified: true })).toEqual({ status: 'refused', reason: 'already-migrated' });
+    b.dispose();
   });
 
   it('keeps the legacy key for a retry after a staging that failed', async () => {

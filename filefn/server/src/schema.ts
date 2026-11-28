@@ -66,7 +66,9 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       ownerId: { type: 'string', required: true },
       tenantId: { type: 'string', required: false },
       metadata: { type: 'json', required: false },
-      idempotencyKey: { type: 'string', required: false },
+      // Unique at field level, so every schema generator (Prisma's included)
+      // provisions it; FileFn rereads a keyed init's key in any case.
+      idempotencyKey: { type: 'string', required: false, unique: true },
       idempotencyPayloadHash: { type: 'string', required: false },
       completionVersionId: { type: 'string', required: false },
       completionClaim: { type: 'string', required: false },
@@ -77,7 +79,6 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       createdAt: { type: 'string', required: true },
     },
     indexes: [
-      { name: `${ns}_sessions_idem_idx`, fields: ['idempotencyKey'], unique: true },
       { name: `${ns}_sessions_expires_idx`, fields: ['expiresAt'] },
     ],
   };

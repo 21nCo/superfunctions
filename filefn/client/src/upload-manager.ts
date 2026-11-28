@@ -244,13 +244,22 @@ export function assertValidIdempotencyKey(key: unknown): void {
   }
 }
 
+/**
+ * A durable file ID from a cryptographically secure generator: the first
+ * upload to complete for an ID creates the file, so a predictable ID could
+ * collide with or preclaim another upload's file. Throws
+ * `FILEFN_SECURE_RANDOM_UNAVAILABLE` when the runtime has no Web Crypto.
+ */
 export function generateFileId(): string {
   const cryptoApi = globalThis.crypto;
   if (cryptoApi && typeof cryptoApi.randomUUID === 'function') {
     return `file_${cryptoApi.randomUUID().replace(/-/g, '')}`;
   }
-
-  return `file_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  if (cryptoApi && typeof cryptoApi.getRandomValues === 'function') {
+    const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
+    return `file_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  }
+  throw createClientError('FILEFN_SECURE_RANDOM_UNAVAILABLE', 'A secure random generator (crypto) is required to generate a file ID');
 }
 
 export async function prepareUploadInput(

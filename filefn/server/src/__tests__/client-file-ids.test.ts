@@ -7,6 +7,7 @@ import type { StorageAdapter } from '@superfunctions/storage';
 import { createNotFoundError } from '@superfunctions/storage/internal/errors';
 import type { Authorizer } from '@superfunctions/files';
 import { createDefaultAuthorizer, createFileFn, type FileFnConfig, type QuotaProvider } from '../index.js';
+import { getSchemaMap } from '../schema.js';
 import { generateFileFnId } from '../ids.js';
 import {
   createKeyedSerializer,
@@ -352,8 +353,12 @@ describe('client-chosen file ID grammar', () => {
       'file_l1x2y3z4_abc12345',
       generateFileId(),
     ];
-    vi.stubGlobal('crypto', undefined);
+    // Without randomUUID the ID still comes from a secure generator; without one it is refused.
+    const real = globalThis.crypto;
+    vi.stubGlobal('crypto', { getRandomValues: real.getRandomValues.bind(real) });
     accepted.push(generateFileId());
+    vi.stubGlobal('crypto', undefined);
+    expect(() => generateFileId()).toThrow(expect.objectContaining({ code: 'FILEFN_SECURE_RANDOM_UNAVAILABLE' }));
     for (const id of accepted) {
       expect(isValidClientFileId(id), id).toBe(true);
       expect(parseRequestedFileId(id)).toBe(id);
@@ -3656,9 +3661,10 @@ describe('idempotency key admission of overlapping inits', () => {
   });
 
   it.each([
-    { abortFails: false },
-    { abortFails: true },
-  ])('gives the losing process the admitted session when the unique key decides (abort fails: $abortFails)', async ({ abortFails }) => {
+    { abortFails: false, fallbackFails: false },
+    { abortFails: true, fallbackFails: false },
+    { abortFails: true, fallbackFails: true },
+  ])('gives the losing process the admitted session when the unique key decides (abort fails: $abortFails, fallback row fails: $fallbackFails)', async ({ abortFails, fallbackFails }) => {
     let inserts = 0;
     let firstArrived!: () => void;
     const firstArrival = new Promise<void>((resolve) => { firstArrived = resolve; });
@@ -3676,6 +3682,8 @@ describe('idempotency key admission of overlapping inits', () => {
         } else if (inserts === 2) {
           secondArrived();
           await firstInsert;
+        } else if (fallbackFails) {
+          throw new Error('test-fallback-insert-failed');
         }
       },
       after(model) {
@@ -3683,12 +3691,21 @@ describe('idempotency key admission of overlapping inits', () => {
       },
     });
     const storageFixture = createStorage('multipart');
+    const abort = storageFixture.storage.abortMultipartUpload!;
     if (abortFails) storageFixture.storage.abortMultipartUpload = async () => { throw new Error('abort unavailable'); };
     const one = createApp({ mode: 'multipart', database, storageFixture, createFileFn: await loadProcess() });
     const two = createApp({ mode: 'multipart', database, storageFixture, createFileFn: await loadProcess() });
     const first = one.init('alice', CLIENT_ID, bytes, KEY);
     await firstArrival;
-    const second = await two.init('alice', CLIENT_ID, bytes, KEY);
+    const secondCall = two.init('alice', CLIENT_ID, bytes, KEY);
+    if (fallbackFails) {
+      // The loser's allocation could not be recorded: the failure surfaces, never an admitted session.
+      await expect(secondCall).rejects.toThrow('test-fallback-insert-failed');
+      expect((await first).status).toBe(200);
+      expect(await keyedSessions(database)).toHaveLength(1);
+      return;
+    }
+    const second = await secondCall;
     const winner = await first;
     expect([winner.status, second.status]).toEqual([200, 200]);
     expect(second.json.data.uploadSessionId).toBe(winner.json.data.uploadSessionId);
@@ -3701,8 +3718,91 @@ describe('idempotency key admission of overlapping inits', () => {
       expect(storageFixture.uploads.size).toBe(2);
       const rows = await database.findMany<{ uploadSessionId: string; idempotencyKey: string | null; storageUploadId: string }>({ model: 'uploadSessions', namespace: 'filefn' });
       expect(rows.map((row) => row.storageUploadId).sort()).toEqual([...storageFixture.uploads.keys()].sort());
-      expect(rows.filter((row) => !row.idempotencyKey)).toHaveLength(1);
+      const unkeyed = rows.find((row) => !row.idempotencyKey)!;
+      expect(unkeyed).toBeDefined();
+      // The sweep keeps the row while the abort fails, and releases the upload once it succeeds.
+      await database.update({
+        model: 'uploadSessions',
+        where: [{ field: 'uploadSessionId', operator: 'eq', value: unkeyed.uploadSessionId }],
+        data: { expiresAt: new Date(Date.now() - 1_000).toISOString() },
+        namespace: 'filefn',
+      });
+      await one.fileFn.services.uploads.cleanupExpiredSessions();
+      expect(await rawSession(database, unkeyed.uploadSessionId)).not.toBeNull();
+      expect(storageFixture.uploads.size).toBe(2);
+      storageFixture.storage.abortMultipartUpload = abort;
+      await one.fileFn.services.uploads.cleanupExpiredSessions();
+      expect(await rawSession(database, unkeyed.uploadSessionId)).toBeNull();
+      expect(storageFixture.uploads.size).toBe(1);
     }
+  });
+
+  it('declares the session key unique on the field, so every generated schema enforces it', () => {
+    const sessions = getSchemaMap().uploadSessions;
+    expect(sessions.fields.idempotencyKey).toMatchObject({ unique: true });
+    expect((sessions.indexes ?? []).filter((index) => index.fields.includes('idempotencyKey'))).toEqual([]);
+  });
+
+  it('never returns two sessions for one key through two wrappers over a store that claims, but does not enforce, a unique key', async () => {
+    const base = memoryAdapter();
+    let creates = 0;
+    let firstReached!: () => void;
+    const firstHeld = new Promise<void>((resolve) => { firstReached = resolve; });
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const wrap = () => ({
+      ...base,
+      capabilities: { ...base.capabilities, schema: { ...base.capabilities!.schema, constraints: true } },
+      async create(params) {
+        if (params.model === 'uploadSessions' && ++creates === 1) {
+          firstReached();
+          await released;
+        }
+        return base.create(params);
+      },
+    }) as Adapter;
+    const storageFixture = createStorage('multipart');
+    const one = createApp({ mode: 'multipart', database: wrap(), storageFixture });
+    const two = createApp({ mode: 'multipart', database: wrap(), storageFixture });
+    const first = one.init('alice', CLIENT_ID, bytes, KEY);
+    await firstHeld;
+    const admitted = await two.init('alice', CLIENT_ID, bytes, KEY);
+    release();
+    const gaveWay = await first;
+    expect(admitted.status).toBe(200);
+    expect(gaveWay.status).toBe(409);
+    expect(gaveWay.json.error).toMatchObject({ code: 'FILEFN_UPLOAD_COMPLETION_IN_PROGRESS' });
+    expect((await keyedSessions(base)).map((row) => row.uploadSessionId)).toEqual([admitted.json.data.uploadSessionId]);
+    const retried = await one.init('alice', CLIENT_ID, bytes, KEY);
+    expect(retried.json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
+    // The session that gave way expired at once: the sweep releases its upload.
+    expect(storageFixture.uploads.size).toBe(2);
+    await one.fileFn.services.uploads.cleanupExpiredSessions();
+    expect(storageFixture.uploads.size).toBe(1);
+  });
+
+  it('admits a key in one store while an insert of the same key stalls in an unrelated store', async () => {
+    const stalledBase = memoryAdapter();
+    let reached!: () => void;
+    const stallReached = new Promise<void>((resolve) => { reached = resolve; });
+    const stalled = {
+      ...stalledBase,
+      async create(params) {
+        if (params.model === 'uploadSessions') {
+          reached();
+          await new Promise(() => {});
+        }
+        return stalledBase.create(params);
+      },
+    } as Adapter;
+    void createApp({ mode: 'multipart', database: stalled }).init('alice', CLIENT_ID, bytes, KEY);
+    await stallReached;
+    const other = createApp({ mode: 'multipart', database: memoryAdapter() });
+    const admitted = await Promise.race([
+      other.init('alice', CLIENT_ID, bytes, KEY),
+      new Promise<'stalled'>((resolve) => setTimeout(() => resolve('stalled'), 2_000)),
+    ]);
+    expect(admitted).toMatchObject({ status: 200 });
   });
 
   it('keeps a stalled insert exclusive on the memory adapter: an identical init past the wait bound gets a retryable refusal', async () => {

@@ -606,8 +606,19 @@ interface PartitionMeta {
 const MAX_TOMBSTONES = 64;
 
 type JournalRead =
-  | { state: 'ok'; record: JournalRecord }
+  // `cancelled`: the generation's cancellation is recorded (see `cancelIn`).
+  | { state: 'ok'; record: JournalRecord; cancelled?: true }
   | { state: 'missing' | 'corrupt' | 'foreign' };
+
+/**
+ * An empty file in an entry's directory recording that the generation with
+ * this operation is cancelled. Written when storage is too full for the
+ * journal writes of a cancellation, before any of its bytes go: it takes no
+ * room, survives rewrites of the journal, and names one generation only.
+ */
+function cancelMarker(operationId: string): string {
+  return `cancelled.${operationId}`;
+}
 
 type StepKind = 'upload' | 'verify' | 'publish' | 'reconcile-publication';
 
@@ -827,6 +838,16 @@ async function writeFile(
   }
   // OPFS commits a writable atomically on close: readers see the old or the new content.
   await writable.close();
+}
+
+async function hasFile(dir: OfflineQueueDirectoryHandle, name: string): Promise<boolean> {
+  try {
+    await dir.getFileHandle(name);
+    return true;
+  } catch (error) {
+    if (isNotFound(error)) return false;
+    throw error;
+  }
 }
 
 async function removeEntry(dir: OfflineQueueDirectoryHandle, name: string, recursive = false): Promise<void> {
@@ -1811,31 +1832,46 @@ export class OfflineQueue {
 
   private async cancelIn(entryId: string, generation: number | undefined, after: AfterReturn): Promise<boolean> {
     const removed = await this.transact(async (root) => {
-      const found = await this.readEntry(root, entryId);
+      // A cancellation recorded before (and not finished) is finished here.
+      const found = await this.readEntry(root, entryId, true);
       if (!found) return null;
       const { record } = found;
       if (generation !== undefined && record.current.generation !== generation) return null;
-      if (record.current.phase === 'publishing') {
+      if (!found.cancelled && record.current.phase === 'publishing') {
         throw new OfflineQueueError('FILEFN_QUEUE_PUBLICATION_PENDING', 'Reconcile the publication before cancelling', {
           entryId,
           generation: record.current.generation,
         });
       }
       const partitionDir = await this.partitionDir(root);
-      try {
-        await this.noteRemoval(partitionDir, [record]);
-      } catch (error) {
-        if (!isQuotaError(error)) throw error;
-        // Out of storage: the generation's bytes are freed first, and the
-        // removal is then recorded in the space they leave. The journal (with
-        // a migration's legacy source and key) stays until it is, so a full
-        // disk never strands the bytes and never lets the legacy upload or
-        // its key be admitted again; a cancel retried later finishes it.
-        await this.removePath(found.dir, record.current.dataFile);
-        await this.noteRemoval(partitionDir, [record]);
+      const key = await this.entryKey(entryId);
+      let cancelled = found.cancelled === true;
+      if (!cancelled) {
+        try {
+          await this.noteRemoval(partitionDir, [record]);
+        } catch (error) {
+          if (!isQuotaError(error)) throw error;
+          // Out of storage: the cancellation is recorded first, in a file
+          // that takes no room. From then on every tab and reload reads the
+          // generation as absent (it is never uploaded, verified or published
+          // again) while its journal keeps a migration's legacy source and
+          // key from being admitted again. If even that cannot be written,
+          // the generation and its bytes stay, and the error propagates.
+          await this.txFence?.();
+          await found.dir.getFileHandle(cancelMarker(record.current.operationId), { create: true });
+          cancelled = true;
+        }
+      }
+      if (cancelled) {
+        try {
+          await this.finishCancelled(partitionDir, found.dir, key, record);
+        } catch (error) {
+          // Recorded: a later cancel, staging or reclamation finishes it.
+          if (!isQuotaError(error)) throw error;
+        }
       }
       const { tombstones, lastGeneration } = await this.loadMeta(partitionDir);
-      await this.removePath(partitionDir, await this.entryKey(entryId), true);
+      if (!cancelled) await this.removePath(partitionDir, key, true);
       // Fenced after the removal: no waiter is settled with the partition's
       // publication results once its principal is no longer current.
       return { tombstones, lastGeneration, operationId: record.current.operationId };
@@ -2240,8 +2276,10 @@ export class OfflineQueue {
           try {
             admitted = await this.transact(async (root) => {
               const partitionDir = await this.partitionDir(root);
-              const record = (await this.readAllIn(partitionDir)).find((r) => r.migratedFrom === source);
-              return { record, gone: (await this.loadMeta(partitionDir)).migrated.includes(source) };
+              const { records, cancelled } = await this.scanIn(partitionDir);
+              const record = records.find((r) => r.migratedFrom === source);
+              const gone = cancelled.some((r) => r.migratedFrom === source) || (await this.loadMeta(partitionDir)).migrated.includes(source);
+              return { record, gone };
             }, { disclose: true });
           } catch (error) {
             if (isQuotaError(error)) return quotaRefusal();
@@ -2331,7 +2369,7 @@ export class OfflineQueue {
             if (!current) return 'removed';
             if ((await legacyIncarnation(current)) !== incarnation) return 'kept';
             const partitionDir = await this.partitionDir(root);
-            const admitted = (await this.readAllIn(partitionDir)).find((record) => record.migratedFrom === source);
+            const admitted = Object.values(await this.scanIn(partitionDir)).flat().find((record) => record.migratedFrom === source);
             const ours = admitted
               ? admitted.migrationAdmission === admissionId
               : (await this.loadMeta(partitionDir)).migrated.includes(source);
@@ -2739,9 +2777,10 @@ export class OfflineQueue {
   }
 
   /** Reads a journal, returning null for a missing, unreadable, newer-version or foreign one. */
+  /** The journal, or null. A cancelled generation (see `cancelMarker`) reads as absent. */
   private async readJournal(dir: OfflineQueueDirectoryHandle): Promise<JournalRecord | null> {
     const read = await this.inspectJournal(dir);
-    return read.state === 'ok' ? read.record : null;
+    return read.state === 'ok' && !read.cancelled ? read.record : null;
   }
 
   /**
@@ -2773,6 +2812,9 @@ export class OfflineQueue {
     if (!parsed.current || typeof parsed.current.generation !== 'number' || typeof parsed.entryId !== 'string') return { state: 'corrupt' };
     // A journal without recorded requirements needs every hook.
     parsed.current.requires ??= { verify: true, publish: true };
+    if (typeof parsed.current.operationId === 'string' && (await hasFile(dir, cancelMarker(parsed.current.operationId)))) {
+      return { state: 'ok', record: parsed, cancelled: true };
+    }
     return { state: 'ok', record: parsed };
   }
 
@@ -2814,7 +2856,9 @@ export class OfflineQueue {
       }
     }
     let lastGeneration = 0;
-    for (const record of await this.readAllIn(partitionDir)) lastGeneration = Math.max(lastGeneration, record.current.generation);
+    for (const record of Object.values(await this.scanIn(partitionDir)).flat()) {
+      lastGeneration = Math.max(lastGeneration, record.current.generation);
+    }
     // Keys of migrations the lost meta recorded are found in the journals that took them over.
     // A new epoch: no revision an earlier read saw is ever matched again.
     return {
@@ -2961,11 +3005,13 @@ export class OfflineQueue {
   private async readEntry(
     root: OfflineQueueDirectoryHandle,
     entryId: string,
-  ): Promise<{ dir: OfflineQueueDirectoryHandle; record: JournalRecord } | null> {
+    withCancelled = false,
+  ): Promise<{ dir: OfflineQueueDirectoryHandle; record: JournalRecord; cancelled?: true } | null> {
     const dir = await getDir(await this.partitionDir(root), await this.entryKey(entryId));
     if (!dir) return null;
-    const record = await this.readJournal(dir);
-    return record && record.entryId === entryId ? { dir, record } : null;
+    const read = await this.inspectJournal(dir);
+    if (read.state !== 'ok' || read.record.entryId !== entryId || (read.cancelled && !withCancelled)) return null;
+    return { dir, record: read.record, ...(read.cancelled ? { cancelled: true as const } : {}) };
   }
 
   private async requireRecord(root: OfflineQueueDirectoryHandle, entryId: string) {
@@ -2979,13 +3025,49 @@ export class OfflineQueue {
   }
 
   private async readAllIn(partitionDir: OfflineQueueDirectoryHandle): Promise<JournalRecord[]> {
+    return (await this.scanIn(partitionDir)).records;
+  }
+
+  /**
+   * Every journal of the partition: `records`, and in `cancelled` the
+   * generations whose cancellation is recorded but not finished. Those are
+   * read as absent, yet their migration source, key and generation number
+   * still count until the removal that records them (see `finishCancelled`).
+   */
+  private async scanIn(partitionDir: OfflineQueueDirectoryHandle): Promise<{ records: JournalRecord[]; cancelled: JournalRecord[] }> {
     const records: JournalRecord[] = [];
+    const cancelled: JournalRecord[] = [];
     for (const name of await listNames(partitionDir, 'directory')) {
       const dir = await getDir(partitionDir, name);
-      const record = dir ? await this.readJournal(dir) : null;
-      if (record && name === (await this.entryKey(record.entryId))) records.push(record);
+      const read = dir ? await this.inspectJournal(dir) : null;
+      if (read?.state !== 'ok' || name !== (await this.entryKey(read.record.entryId))) continue;
+      (read.cancelled ? cancelled : records).push(read.record);
     }
-    return records;
+    return { records, cancelled };
+  }
+
+  /**
+   * Finishes a recorded cancellation: the data goes first (out of storage,
+   * the journal writes below need the room it frees), then the tombstone and
+   * migration marks are written, and the entry goes last. A crash or a full
+   * disk at any step leaves it cancelled, for a later cancel, staging or
+   * reclamation to finish. Returns the bytes freed.
+   */
+  private async finishCancelled(
+    partitionDir: OfflineQueueDirectoryHandle,
+    dir: OfflineQueueDirectoryHandle,
+    name: string,
+    record: JournalRecord,
+  ): Promise<number> {
+    let freed = 0;
+    for (const file of await listNames(dir, 'file')) {
+      if (file === JOURNAL_FILE || file === cancelMarker(record.current.operationId)) continue;
+      freed += (await getFile(dir, file))?.size ?? 0;
+      await this.removePath(dir, file);
+    }
+    await this.noteRemoval(partitionDir, [record]);
+    await this.removePath(partitionDir, name, true);
+    return freed;
   }
 
   private async writeRecord(dir: OfflineQueueDirectoryHandle, record: JournalRecord): Promise<void> {
@@ -3134,14 +3216,24 @@ export class OfflineQueue {
     const key = await this.entryKey(input.entryId);
     if (migration) {
       // Checked in the same transaction as the staging: one admission per legacy upload.
-      const migrated = (await this.readAllIn(partitionDir)).find((record) => record.migratedFrom === migration.source);
+      const { records, cancelled } = await this.scanIn(partitionDir);
+      const migrated = records.find((record) => record.migratedFrom === migration.source);
       if (migrated) return { status: 'staged', record: migrated, holdId: undefined, tombstones: undefined };
-      if ((await this.loadMeta(partitionDir)).migrated.includes(migration.source)) {
+      if (
+        cancelled.some((record) => record.migratedFrom === migration.source) ||
+        (await this.loadMeta(partitionDir)).migrated.includes(migration.source)
+      ) {
         return { status: 'refused', reason: 'already-migrated' };
       }
     }
     let existingDir = await getDir(partitionDir, key);
-    const read = existingDir ? await this.inspectJournal(existingDir) : ({ state: 'missing' } as const);
+    let read: JournalRead = existingDir ? await this.inspectJournal(existingDir) : { state: 'missing' };
+    if (existingDir && read.state === 'ok' && read.cancelled) {
+      // A cancellation recorded out of storage is finished before the entry is staged again.
+      await this.finishCancelled(partitionDir, existingDir, key, read.record);
+      existingDir = null;
+      read = { state: 'missing' };
+    }
     if (read.state === 'foreign' || (read.state === 'ok' && read.record.entryId !== input.entryId)) {
       // A journal this instance cannot own (newer layout or another binding) is never overwritten.
       throw new OfflineQueueError('FILEFN_QUEUE_INVALID_INPUT', 'Entry is owned by another journal', { entryId: input.entryId });
@@ -3191,7 +3283,7 @@ export class OfflineQueue {
       }
       const taken =
         meta.migratedKeys.includes(legacyKey) ||
-        (await this.readAllIn(partitionDir)).some(
+        Object.values(await this.scanIn(partitionDir)).flat().some(
           (record) =>
             record.migratedKey === legacyKey ||
             record.current.replay.idempotencyKey === legacyKey ||
@@ -3317,6 +3409,11 @@ export class OfflineQueue {
       const files = await listNames(dir, 'file');
       const dataBytes = async (file: string) => (await getFile(dir, file))?.size ?? 0;
       const read = await this.inspectJournal(dir);
+      if (read.state === 'ok' && read.cancelled) {
+        result.freedBytes += await this.finishCancelled(partitionDir, dir, name, read.record);
+        result.removedEntries += 1;
+        continue;
+      }
       if (name === protect) {
         if (read.state === 'foreign') continue;
         // Without a committed journal (a first staging that crashed before
