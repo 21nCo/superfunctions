@@ -1130,8 +1130,8 @@ describe('GitHub App minter: an idempotency key never issues a second live token
         const posted = new Promise<void>((resolve) => (sent = resolve));
         const github = statefulGitHub();
         const fake = ((input: string, init?: RequestInit) => {
+          if (init!.method !== 'POST' || posts(github.calls) > 0) return github.fetch(input, init);
           const answer = github.fetch(input, init);
-          if (init!.method !== 'POST') return answer;
           sent();
           // This fetch ignores the abort: its 201 still arrives.
           return new Promise<Response>((resolve) => {
@@ -1152,11 +1152,45 @@ describe('GitHub App minter: an idempotency key never issues a second live token
         await Promise.all(tasks);
         const deleted = github.calls.filter((call) => call.method === 'DELETE');
         expect([tasks.length, deleted.length, github.live.size]).toEqual([1, 1, 0]);
+        // Its token is confirmed revoked, so the key is free: the next mint sends a new POST.
+        await m.mint(request);
+        expect(posts(github.calls)).toBe(2);
       } finally {
         vi.useRealTimers();
       }
     });
   }
+
+  it('frees the key when a 4xx arrives after the abort, since no token was issued', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let deliver!: () => void;
+      let sent!: () => void;
+      const posted = new Promise<void>((resolve) => (sent = resolve));
+      const github = statefulGitHub();
+      const fake = ((input: string, init?: RequestInit) => {
+        if (init!.method !== 'POST' || posts(github.calls) > 0) return github.fetch(input, init);
+        // Recorded as sent; GitHub refuses it, so the token this fake issues stands for none.
+        void github.fetch(input, init);
+        sent();
+        return new Promise<Response>((resolve) => (deliver = () => resolve(new Response(JSON.stringify(RECORDED_ERRORS[422]), { status: 422 }))));
+      }) as typeof fetch;
+      const tasks: Promise<unknown>[] = [];
+      const { minter: m } = minter([], { fetch: fake, waitUntil: (task) => tasks.push(task) });
+      const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-late-refusal' };
+      const outcome = rejection(m.mint(request));
+      await posted;
+      await vi.advanceTimersByTimeAsync(POST_TIMEOUT_MS);
+      expect((await outcome).code).toBe('mint_outcome_unknown');
+      deliver();
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.all(tasks);
+      await m.mint(request);
+      expect(posts(github.calls)).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('holds the key a lifetime from a 201 that arrives long after the abort, and hands same-key mints its handle when revoking it fails', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

@@ -591,7 +591,8 @@ function permissionsProblem(granted: unknown, requested: Readonly<Record<string,
  * never settles (on Workers, its request was cancelled) holds its key for those
  * 60 seconds plus the hour and tolerance from its POST, then frees it; if it
  * settles later, its token is revoked, never returned, and the key is held
- * the hour and tolerance from that 201; if that revocation fails, the key
+ * the hour and tolerance from that 201; a late 4xx, or a confirmed
+ * revocation of that token, frees the key; if that revocation fails, the key
  * repeats `rejected_credential_not_revoked` with the token's `revokeHandle`
  * instead of the timeout. From a 201 on, the key
  * is held at least the hour plus tolerance from that response while its body
@@ -826,6 +827,8 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     readonly onResponse: () => void;
     /** Revoking its token failed: the key repeats this failure, with its handle, instead of the timeout. */
     readonly onUncleaned: (error: CredentialMinterError) => void;
+    /** A 4xx, or a 201 whose token was revoked: no token from this POST is live, so its key is freed. */
+    readonly onNotIssued: () => void;
   }
 
   /**
@@ -840,7 +843,11 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     let timer: ReturnType<typeof setTimeout> | undefined;
     const budget = new Promise<typeof TIMED_OUT>((resolve) => (timer = setTimeout(() => resolve(TIMED_OUT), LATE_BODY_LIMIT_MS)));
     const cleanUp = async (response: Response, limit: Promise<typeof TIMED_OUT>): Promise<void> => {
-      if (response.status !== 201) return discardBody(response);
+      if (response.status !== 201) {
+        discardBody(response);
+        if (response.status >= 400 && response.status < 500) hooks.onNotIssued();
+        return;
+      }
       hooks.onResponse();
       const body = startBodyRead(response, LATE_BODY_LIMIT_MS, MAX_GRANT_BODY_BYTES);
       const result = await Promise.race([body.result, limit]);
@@ -849,6 +856,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
       if (token === undefined) return;
       const error = await rejectGrant(token, Number.NaN, 'GitHub answered the mint after the minter stopped waiting for it', 201, installationId);
       if (keyHolds.has(error)) hooks.onUncleaned(error);
+      else hooks.onNotIssued();
     };
     const lifetime = keepAlive();
     lifetime.extend(
@@ -941,6 +949,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     onResponse?: () => void,
     accept?: (credential: MintedCredential<GitHubAppRevokeHandle>) => boolean,
     onUncleaned?: LateHooks['onUncleaned'],
+    onNotIssued?: LateHooks['onNotIssued'],
   ): Promise<MintedCredential<GitHubAppRevokeHandle>> {
     const jwt = await appJwt();
     if (onDispatch?.() === false) {
@@ -950,7 +959,8 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     let response: Response;
     try {
       const url = `${baseUrl}/app/installations/${installationId}/access_tokens`;
-      const hooks: LateHooks = { onResponse: onResponse ?? (() => undefined), onUncleaned: onUncleaned ?? (() => undefined) };
+      const none = (): void => undefined;
+      const hooks: LateHooks = { onResponse: onResponse ?? none, onUncleaned: onUncleaned ?? none, onNotIssued: onNotIssued ?? none };
       const late = (sent: Promise<Response>): void => cleanUpLateResponse(sent, installationId, hooks);
       response = await send('POST', url, jwt, JSON.stringify(grant), [jwt], keyed ? { ms: MINT_REQUEST_TIMEOUT_MS, late } : undefined);
     } catch (error) {
@@ -1111,6 +1121,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
        * freed meanwhile and not taken by another mint is taken back, since
        * that token may be live; a newer mint's key is never overwritten.
        */
+      let notIssued = false;
       const ownsKey = (): boolean => {
         const current = keyedMints.get(key);
         if (current === undefined) keyedMints.set(key, entry);
@@ -1148,10 +1159,15 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
             failed.catch(() => undefined);
             entry.promise = failed;
           },
+          () => {
+            // A late answer proved no token from this POST is live: free the key, never a newer mint's.
+            notIssued = true;
+            if (keyedMints.get(key) === entry) keyedMints.delete(key);
+          },
         ).catch((error: unknown) => {
           const hold = error instanceof CredentialMinterError ? keyHolds.get(error) : undefined;
           if (hold !== undefined) {
-            if (ownsKey()) entry.hold ??= hold;
+            if (!notIssued && ownsKey()) entry.hold ??= hold;
           } else if (keyedMints.get(key) === entry) keyedMints.delete(key);
           throw error;
         }),
