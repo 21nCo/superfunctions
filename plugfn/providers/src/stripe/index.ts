@@ -6,7 +6,7 @@ import {
   type ActionContext,
   type Provider,
   type WebhookVerificationContext,
-} from 'plugfn';
+} from '@plugfn/core';
 
 /**
  * Stripe provider

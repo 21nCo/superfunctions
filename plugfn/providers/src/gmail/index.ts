@@ -5,12 +5,12 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import {
   createDefaultProviderPolicyRegistry,
 } from '@superfunctions/oauth-providers';
-import type { Provider } from 'plugfn';
-import { AuthType } from 'plugfn';
-import { TriggerType } from 'plugfn';
-import type { ActionContext } from 'plugfn';
-import type { HttpError } from 'plugfn';
-import { NormalizedMailMessageSchema, type GmailApiMessage } from 'plugfn';
+import type { Provider } from '@plugfn/core';
+import { AuthType } from '@plugfn/core';
+import { TriggerType } from '@plugfn/core';
+import type { ActionContext } from '@plugfn/core';
+import type { HttpError } from '@plugfn/core';
+import { NormalizedMailMessageSchema, type GmailApiMessage } from '@plugfn/core';
 import {
   MemoryGmailCheckpointStore,
   MemoryGmailMessageStore,
@@ -25,7 +25,7 @@ import {
   parseGmailPushPayload,
   type GmailWatchClient,
 } from './gmail.watch.js';
-import type { WebhookVerificationContext } from 'plugfn';
+import type { WebhookVerificationContext } from '@plugfn/core';
 
 const defaultCheckpointStore = new MemoryGmailCheckpointStore();
 const defaultMessageStore = new MemoryGmailMessageStore();
