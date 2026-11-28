@@ -17,35 +17,17 @@ const CROSS_ORIGIN_REDIRECT_SENSITIVE_HEADERS = new Set([
   "x-auth-token",
 ]);
 
-/**
- * Reports a hop to a per-send observer. The hop is built inside the guard: a hop that cannot be built (a header map
- * whose enumeration throws) is reported as fallback() instead, and an observer that throws never affects the send.
- */
-function notify<T>(observer: ((hop: T) => void) | undefined, build: () => T, fallback?: () => T): void {
+/** Reports a hop to a per-send observer; building the hop and the observer run inside the guard, so neither affects the send. */
+function notify<T>(observer: ((hop: T) => void) | undefined, build: () => T): void {
   if (!observer) return;
-  let hop: T;
   try {
-    hop = build();
-  } catch {
-    if (!fallback) return;
-    hop = fallback();
-  }
-  try {
-    observer(hop);
+    observer(build());
   } catch {
     // Observers only record what was sent and received.
   }
 }
 
-function toHeadersRecord(headers: Headers): Record<string, string> {
-  const result: Record<string, string> = {};
-  headers.forEach((value, key) => {
-    result[key] = value;
-  });
-  return result;
-}
-
-function getSetCookieHeaders(headers: Headers): string[] {
+function getSetCookieHeaders(headers: Headers, record: Record<string, string>): string[] {
   const withGetSetCookie = headers as Headers & {
     getSetCookie?: () => string[];
     raw?: () => Record<string, string[]>;
@@ -59,8 +41,52 @@ function getSetCookieHeaders(headers: Headers): string[] {
     return withGetSetCookie.raw()["set-cookie"] ?? [];
   }
 
-  const combined = headers.get("set-cookie");
+  const combined = record["set-cookie"];
   return combined ? splitCombinedSetCookie(combined) : [];
+}
+
+const locationOf = (record: Record<string, string>): string | null =>
+  Object.entries(record).find(([name]) => name.toLowerCase() === "location")?.[1] ?? null;
+
+/** A response head read once: what the observer, the cookie jar, the redirect and the returned response all use. */
+interface Head {
+  headers: Record<string, string>;
+  setCookies: string[];
+  location: string | null;
+  /** The head could not be read completely: the credentials it carried are unknown to the report. */
+  incomplete: boolean;
+}
+
+/**
+ * Reads a response head once (its fields, then its Set-Cookie list). A head that cannot be read is reported as
+ * incomplete with what was read, and never rejects a send that completed.
+ */
+function readHead(headers: Headers): Head {
+  const record: Record<string, string> = {};
+  try {
+    headers.forEach((value, key) => {
+      Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true });
+    });
+  } catch {
+    // The redirect is still followed, as the base followed it: its Location is read on its own.
+    let location: string | null = null;
+    try {
+      const value: unknown = headers.get("location");
+      location = typeof value === "string" ? value : null;
+    } catch {
+      location = null;
+    }
+    return { headers: record, setCookies: [], location, incomplete: true };
+  }
+  let setCookies: string[];
+  try {
+    const list: unknown = getSetCookieHeaders(headers, record);
+    if (!Array.isArray(list) || !list.every((item) => typeof item === "string")) throw new Error("not a list of text");
+    setCookies = list;
+  } catch {
+    return { headers: record, setCookies: [], location: locationOf(record), incomplete: true };
+  }
+  return { headers: record, setCookies, location: locationOf(record), incomplete: false };
 }
 
 function splitCombinedSetCookie(value: string): string[] {
@@ -335,17 +361,15 @@ export function createFetchHttpClient(
         redirect: "manual",
       });
 
-      const setCookieHeaders = getSetCookieHeaders(response.headers);
-      // A head whose headers cannot be enumerated is reported as incomplete; the send goes on (the redirect is followed).
-      notify(
-        request.onReceived,
-        () => ({
-          url,
-          status: response.status,
-          headers: { ...toHeadersRecord(response.headers), ...(setCookieHeaders.length > 0 ? { "set-cookie": setCookieHeaders.join("\n") } : {}) },
-        }),
-        () => ({ url, status: response.status, headers: {}, incomplete: true }),
-      );
+      // The head is read once; a head that cannot be read is reported as incomplete and the send goes on.
+      const head = readHead(response.headers);
+      const setCookieHeaders = head.setCookies;
+      notify(request.onReceived, () => ({
+        url,
+        status: response.status,
+        headers: { ...head.headers, ...(setCookieHeaders.length > 0 ? { "set-cookie": setCookieHeaders.join("\n") } : {}) },
+        ...(head.incomplete ? { incomplete: true } : {}),
+      }));
       if (setCookieHeaders.length > 0) {
         cookieJar.storeFromResponse(url, setCookieHeaders);
       }
@@ -353,7 +377,7 @@ export function createFetchHttpClient(
       const duration = Date.now() - startedAt;
       const followRedirects = request.followRedirects ?? options.followRedirects ?? true;
       const maxRedirects = request.maxRedirects ?? options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
-      const location = response.headers.get("location");
+      const location = head.location;
 
       if (
         followRedirects &&
@@ -395,7 +419,8 @@ export function createFetchHttpClient(
 
       return {
         status: response.status,
-        headers: toHeadersRecord(response.headers),
+        headers: head.headers,
+        ...(head.incomplete ? { incomplete: true } : {}),
         body,
         size: Buffer.byteLength(body, "utf8"),
         duration: Date.now() - startedAt + redirects.reduce((sum, item) => sum + item.duration, 0),

@@ -57,7 +57,8 @@ export const VALUE_KEYS = new Set(["value", "values", "val", "content"]);
 export const URL_HEADERS = new Set(["location", "content-location", "referer"]);
 /** Set-Cookie attributes and the values each keeps; any other value is redacted (a cookie joined into the field may carry that name). */
 const COOKIE_ATTRIBUTES = new Map<string, RegExp>([
-  ["path", /^\/[^\s,;"]*$/],
+  // A kept Path has no ? # = (Path=/cb?access_token=V is a cookie joined into the field, or a credential).
+  ["path", /^\/[^\s,;"?#=]*$/],
   ["domain", /^\.?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/],
   // An RFC 1123, RFC 850 or asctime date and nothing else (Expires=Wed, V is not a date).
   [
@@ -148,18 +149,18 @@ function isCredentialHeader(name: string, names: ReadonlySet<string>): boolean {
 
 /**
  * The one classifier for every structured position: query, fragment and form keys, cookie and header names, JSON
- * members and the names of name/value objects and [name, value] pairs (also the part after a nested ? or ;). The
+ * members and the names of name/value objects and [name, value] pairs (also the part after a nested ? ; or #). The
  * OAuth redirect parameters state and nonce are credentials everywhere except as JSON members ({"state":"completed"}).
  */
 export function isParamName(key: string, names: ReadonlySet<string>, member = false): boolean {
-  const nested = /[?;]([^?;]*)$/.exec(key)?.[1];
+  const nested = /[?;#]([^?;#]*)$/.exec(key)?.[1];
   return [key, ...(nested ? [nested] : [])].some(
     (form) => isCredentialHeader(form, names) || (!member && keyCandidates(form).some((candidate) => PARAM_ONLY_KEYS.has(normalize(candidate)))),
   );
 }
 
 const lastForm = (key: string): string => {
-  const candidates = keyCandidates(/[?;]([^?;]*)$/.exec(key)?.[1] ?? key);
+  const candidates = keyCandidates(/[?;#]([^?;#]*)$/.exec(key)?.[1] ?? key);
   const n = normalize(candidates[candidates.length - 1]);
   return n.endsWith("s") && n.length > 3 ? n.slice(0, -1) : n;
 };
@@ -178,7 +179,9 @@ export function collectable(key: string, value: unknown, names: ReadonlySet<stri
 /** A name whose values are credentials whatever they look like: configured or a credential key, never a code or a weak name (key, state). */
 export function isStrongName(key: string, names: ReadonlySet<string>): boolean {
   const form = lastForm(key);
-  return form !== "code" && (names.has(key.trim().toLowerCase()) || (isCredentialName(key, names) && !WEAK_KEYS.has(form)));
+  // The part after a nested ? ; or # is judged on its own (app#pwd is a pwd), as isParamName reads it.
+  const nested = /[?;#]([^?;#]*)$/.exec(key)?.[1];
+  return form !== "code" && [key, ...(nested ? [nested] : [])].some((name) => names.has(name.trim().toLowerCase()) || (isCredentialName(name, names) && !WEAK_KEYS.has(form)));
 }
 
 /**

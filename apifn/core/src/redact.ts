@@ -125,12 +125,17 @@ export interface CredentialRegistry {
 
 /** Digest auth-params that carry the credential proof or are bound to it. */
 const AUTH_PARAMS = new Set(["response", "cnonce", "nonce", "opaque"]);
+/** An auth scheme token and the single credential after it (RFC 9110 credentials in token68 form). */
+const AUTH_SCHEME = /^\s*([A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*)\s+(\S+)\s*$/;
+const KNOWN_SCHEMES = /^(?:Bearer|Basic|Token|Digest|DPoP|Negotiate|NTLM|SSWS|ApiKey|Kerberos|MAC|HOBA|Mutual|SCRAM-SHA-\d+|AWS4-HMAC-SHA256)$/i;
 
 class Registry implements CredentialRegistry {
   private readonly values = new Map<string, boolean>();
   /** The longest registered spelling (an encoded form may be up to 9 times its value's length). */
   private longest = 0;
   private automaton: Automaton | undefined;
+  /** The same values lowercased, for hosts (which the parser lowercases). */
+  private lowerAutomaton: Automaton | undefined;
   private readonly names: ReadonlySet<string>;
 
   constructor(redactHeaders: readonly string[] = []) {
@@ -152,6 +157,7 @@ class Registry implements CredentialRegistry {
         this.values.set(form, form.length < 8 || /^\d+$/.test(form) || typeof value !== "string");
         this.longest = Math.max(this.longest, form.length);
         this.automaton = undefined;
+        this.lowerAutomaton = undefined;
       }
     }
   }
@@ -163,8 +169,11 @@ class Registry implements CredentialRegistry {
     }
   }
 
-  /** Set when a URL read during the current collection did not parse; collectRequest and collectResponse then throw. */
-  private unparsedSeen = false;
+  /**
+   * Set when a source read during the current collection was incomplete (a URL that did not parse, a header map that
+   * is not all text, a url, body or redirect list of the wrong type); collectRequest and collectResponse then throw.
+   */
+  private incompleteSeen = false;
 
   /** A context whose structured passes report what they replace to this registry (an empty registry scrubs nothing). */
   private collecting(exchange = false): Context {
@@ -177,41 +186,62 @@ class Registry implements CredentialRegistry {
           if (key === undefined || collectableParam(key, value, this.names) || (exchange && collectable(key, value, this.names, true))) values.forEach((item) => this.add(item));
         },
         unparsed: () => {
-          this.unparsedSeen = true;
+          this.incompleteSeen = true;
         },
       },
     };
   }
 
-  /** Runs a collection; a URL in it that did not parse makes it throw after everything else was collected. */
+  /** Runs a collection; an incomplete source in it makes it throw after everything else was collected. */
   private guarded(work: () => void): void {
-    this.unparsedSeen = false;
-    work();
-    if (this.unparsedSeen) {
-      this.unparsedSeen = false;
-      throw new Error("A URL could not be parsed; the credentials it carried are unknown");
+    this.incompleteSeen = false;
+    try {
+      work();
+    } catch {
+      this.incompleteSeen = true;
     }
+    if (this.incompleteSeen) {
+      this.incompleteSeen = false;
+      throw new Error("A source could not be read completely; the credentials it carried are unknown");
+    }
+  }
+
+  /** The text fields of a header map, noting a map that is not all text as incomplete. */
+  private headersOf(headers: unknown): Array<[string, string]> {
+    const map = readHeaderMap(headers);
+    if (!map.complete) this.incompleteSeen = true;
+    return map.headers;
+  }
+
+  /** A text field, or undefined; a field that is there but is not text is incomplete. */
+  private textOf(value: unknown): string | undefined {
+    if (value !== undefined && value !== null && typeof value !== "string") this.incompleteSeen = true;
+    return typeof value === "string" ? value : undefined;
   }
 
   collectRequest(request: { url?: unknown; headers?: unknown; body?: unknown }): void {
     this.guarded(() => {
-      const headers = asHeaders(request.headers);
-      if (typeof request.url === "string") this.collectUrl(request.url);
-      this.collectHeaders(headers, typeof request.url === "string" ? request.url : undefined);
-      if (typeof request.body === "string") this.collectBody(request.body, headerValue(headers, "content-type"), true);
+      const headers = this.headersOf(request.headers);
+      const url = this.textOf(request.url);
+      if (url !== undefined) this.collectUrl(url);
+      this.collectHeaders(headers, url);
+      this.collectAnyBody(request.body, headerValue(headers, "content-type"), true);
     });
   }
 
   collectResponse(response: { url?: unknown; headers?: unknown; body?: unknown; redirects?: unknown }): void {
     this.guarded(() => {
-      const headers = asHeaders(response.headers);
+      const headers = this.headersOf(response.headers);
+      if (response.redirects !== undefined && response.redirects !== null && !Array.isArray(response.redirects)) this.incompleteSeen = true;
       const redirects = Array.isArray(response.redirects) ? (response.redirects as Array<Record<string, unknown>>) : [];
       for (const record of redirects) {
-        if (typeof record?.url === "string") this.collectUrl(record.url);
-        if (typeof record?.location === "string") this.collectUrl(record.location, typeof record.url === "string" ? record.url : undefined);
+        const url = this.textOf(record?.url);
+        const location = this.textOf(record?.location);
+        if (url !== undefined) this.collectUrl(url);
+        if (location !== undefined) this.collectUrl(location, url);
       }
-      this.collectHeaders(headers, finalUrl(response.url, redirects));
-      if (typeof response.body === "string") this.collectBody(response.body, headerValue(headers, "content-type"), false);
+      this.collectHeaders(headers, finalUrl(this.textOf(response.url), redirects));
+      this.collectAnyBody(response.body, headerValue(headers, "content-type"), false);
     });
   }
 
@@ -221,6 +251,7 @@ class Registry implements CredentialRegistry {
   }
 
   private collectHeaders(headers: Array<[string, string]>, url: string | undefined): void {
+    const base = baseOf(url ?? DUMMY_BASE);
     for (const [name, value] of headers) {
       const lower = name.toLowerCase();
       if (lower === "cookie" || lower === "set-cookie") {
@@ -229,26 +260,35 @@ class Registry implements CredentialRegistry {
           if (isCredentialCookie(cookieName, this.names) || isOpaqueValue(cookieValue)) this.add(cookieValue);
         });
       } else if (isParamName(name, this.names)) {
-        if (collectable(name, value, this.names, isOpaqueValue(value)) || /^\s*(?:Bearer|Basic|Token|Digest|DPoP)\s/i.test(value)) this.add(value);
+        const scheme = AUTH_SCHEME.exec(value);
+        if (collectable(name, value, this.names, isOpaqueValue(value)) || scheme) this.add(value);
         // Auth-params of any scheme (Digest response="V", AWS4 Signature=V): a credential-named, Digest or opaque one is registered.
         for (const param of value.matchAll(/([A-Za-z0-9_-]{1,64})\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,"]*))/g)) {
           const item = param[2] === undefined ? param[3] : param[2].replace(/\\(.)/g, "$1");
           if (AUTH_PARAMS.has(param[1].toLowerCase()) || isParamName(param[1], this.names) || isOpaqueValue(item)) this.add(item);
         }
-        const scheme = /^\s*(?:Bearer|Basic|Token|Digest|DPoP)\s+(\S+)\s*$/i.exec(value);
-        if (scheme) {
-          this.add(scheme[1]);
-          const decoded = /^basic/i.test(value.trim()) ? safe(() => atob(scheme[1]), "") : "";
+        // The credential after any auth scheme (Bearer, Negotiate, NTLM, SSWS, ApiKey): a strong name's or a known
+        // scheme's whatever it looks like, any other credential header's when opaque.
+        if (scheme && (isStrongName(name, this.names) || KNOWN_SCHEMES.test(scheme[1]) || isOpaqueValue(scheme[2]))) {
+          this.add(scheme[2]);
+          const decoded = /^basic$/i.test(scheme[1]) ? safe(() => atob(scheme[2]), "") : "";
           if (decoded.includes(":")) this.add(decoded.slice(decoded.indexOf(":") + 1));
         }
       } else if (URL_HEADERS.has(lower)) {
-        this.collectUrl(value, url);
+        refIn(value, this.collecting(), base);
       } else {
         // Any other header (Link: <https://h/next?access_token=V>, Refresh: 0; url=...): what the text passes'
         // URL-token pass redacts in it is registered, as for Location.
         redactTextIn(value, this.collecting());
       }
     }
+  }
+
+  /** A text body by its content, a parsed one (an object a direct result carries) as JSON; a function or symbol is unreadable. */
+  private collectAnyBody(body: unknown, contentType: string | undefined, request: boolean): void {
+    if (typeof body === "string") this.collectBody(body, contentType, request);
+    else if (typeof body === "function" || typeof body === "symbol") this.incompleteSeen = true;
+    else if (body !== null && typeof body === "object") this.collectJson(body, false);
   }
 
   /** A code member is collected only from an OAuth exchange: a request body whose parsed top-level keys include grant_type. */
@@ -274,8 +314,19 @@ class Registry implements CredentialRegistry {
   /** Collects credential-keyed leaves whatever their length; a leaf nested deeper under a credential member only when token-shaped. */
   private collectJson(root: unknown, oauth: boolean): void {
     const pending: Array<{ value: unknown; key?: string; inherited?: boolean }> = [{ value: root }];
+    // A parsed object a direct result carries may share references or be cyclic: each object is read once, and a
+    // tree larger than walkJson copies is not read completely.
+    const seen = new Set<object>();
     while (pending.length > 0) {
       const { value, key, inherited } = pending.pop()!;
+      if (value !== null && typeof value === "object") {
+        if (seen.has(value)) continue;
+        if (seen.size >= MAX_JSON_NODES) {
+          this.incompleteSeen = true;
+          return;
+        }
+        seen.add(value);
+      }
       if (value === null || typeof value !== "object") {
         if (key === undefined || !collectable(key, value, this.names, oauth)) continue;
         if (typeof value === "string" ? !inherited || isTokenShaped(value) : !inherited) this.add(value);
@@ -317,10 +368,17 @@ class Registry implements CredentialRegistry {
     return automaton.depth[state];
   }
 
+  /** Whether a host holds a known value, compared without case (a host is case-insensitive and the parser lowercases it). */
+  inHost(host: string): boolean {
+    if (this.values.size === 0 || host.length < MIN_VALUE_LENGTH) return false;
+    this.lowerAutomaton ??= buildAutomaton(new Map([...this.values].map(([value, bounded]) => [value.toLowerCase(), bounded])));
+    return this.spans(host.toLowerCase(), this.lowerAutomaton).length > 0;
+  }
+
   /** The merged [start, end) ranges of known values in text. */
-  spans(text: string): Array<[number, number]> {
+  spans(text: string, using?: Automaton): Array<[number, number]> {
     if (this.values.size === 0 || text.length < MIN_VALUE_LENGTH) return [];
-    const automaton = (this.automaton ??= buildAutomaton(this.values));
+    const automaton = using ?? (this.automaton ??= buildAutomaton(this.values));
     const intervals: Array<[number, number]> = [];
     let state = 0;
     let budget = 4 * text.length + 1_000_000;
@@ -405,7 +463,8 @@ const MAX_NESTING = 3;
 function nestedKind(value: string): "url" | "params" | "both" | undefined {
   // An absolute URL (with a scheme the parser accepts) is a URL first; with an = its list reading is added.
   if (/^[\u0000- ]*[A-Za-z][A-Za-z0-9+.\t\n\r-]*:/.test(value) && safe(() => new URL(value), undefined)) return value.includes("=") ? "both" : "url";
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/?#]/.test(value)) return "url";
+  // Leading C0 controls and spaces, which the parser strips, never hide a rooted reference (' //user:t=V@host').
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/?#]/.test(value.replace(/^[\u0000- ]+/, ""))) return "url";
   if (value.includes("=")) return "params";
   return /[@?#]/.test(value) ? "url" : undefined;
 }
@@ -512,8 +571,55 @@ function failClosedUrl(ref: string): string {
   return cut < 0 ? trimmed : trimmed.slice(0, cut) + REDACTED;
 }
 
+/**
+ * A hierarchical path's segments redacted: a keyed segment (/x/token=V, as the base's token= rule withheld it) loses
+ * its value and the rest of the path, since the value may contain a slash; matrix parameters are split first, so
+ * app;jsessionid=V;version=2 is matrix, not a keyed segment. Then known values in each segment and in the decoded
+ * whole path (test/auth pass in /test/auth%20pass).
+ */
+function redactSegments(pathname: string, ctx: Context): string {
+  const segments = pathname.split("/");
+  const keyed = segments.findIndex((segment) => {
+    const head = segment.split(";")[0];
+    const eq = head.indexOf("=");
+    const key = eq > 0 ? percentDecode(head.slice(0, eq)) : "";
+    return key !== "" && head.slice(eq + 1) !== REDACTED && (isBaseBodyKey(key) || isParamName(key, ctx.names));
+  });
+  if (keyed >= 0) {
+    const eq = segments[keyed].indexOf("=");
+    const rest = [segments[keyed].slice(eq + 1), ...segments.slice(keyed + 1)];
+    const own = rest[0].split(";")[0];
+    ctx.capture?.found(percentDecode(segments[keyed].slice(0, eq)), [percentDecode(own), own, percentDecode(rest[0]), rest[0], percentDecode(rest.join("/")), rest.join("/")]);
+    segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${REDACTED}`;
+    segments.length = keyed + 1;
+  }
+  let path = segments.map((segment) => scrubPiece(redactMatrix(segment, ctx), ctx, percentDecode)).join("/");
+  const decoded = percentDecode(path);
+  const scrubbed = ctx.registry.scrub(decoded);
+  if (scrubbed !== decoded) path = scrubbed.split("/").map(encodePiece).join("/");
+  return path;
+}
+
+/** A dot segment (. or .., percent-encoded or not) in a path as written. */
+const DOT_SEGMENT = /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i;
+
+/** The path of a reference as written (after the parser's tab and newline stripping): no scheme, authority, query or fragment. */
+function rawPath(ref: string): string {
+  const text = ref.replace(/[\t\n\r]/g, "").replace(/^[\u0000- ]+/, "");
+  const end = text.search(/[?#]/);
+  const head = end < 0 ? text : text.slice(0, end);
+  return head.slice(/^(?:[A-Za-z][A-Za-z0-9+.-]*:)?(?:[\\/]{2}[^\\/]*)?/.exec(head)![0].length);
+}
+
+/** Whether a host holds a known value; this module's registry compares without case, as hosts are. */
+function hostHasKnown(registry: CredentialRegistry, host: string): boolean {
+  return registry instanceof Registry ? registry.inHost(host) : registry.scrub(host) !== host;
+}
+
 /** @internal Shared with report-redaction.ts. Userinfo, credential parameters and known values (as written or decoded) in any component. */
 export function urlIn(ref: string, ctx: Context, base: string | undefined, depth = 0): string {
+  // A marker this module emits passes through every later pass unchanged.
+  if (MARKERS.includes(ref)) return ref;
   // A base an earlier pass masked (https://[REDACTED]/x) resolves nothing: an absolute reference is read on its own,
   // and a relative one was sanitized against the raw base in that pass, so it is read as a relative reference.
   if (base !== undefined && !safe(() => new URL(base), undefined)) {
@@ -548,26 +654,11 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
     if (scrubPiece(path, ctx, percentDecode) !== path) return url.protocol + REDACTED;
     if (path !== url.pathname) [opaque, changed] = [path, true];
   } else {
-    const segments = url.pathname.split("/");
-    // A path segment key=V under a credential or base body key (/x/token=V, as the base's token= rule withheld it):
-    // its value and the rest of the path are redacted, since the value may itself contain a slash.
-    const keyed = segments.findIndex((segment) => {
-      const eq = segment.indexOf("=");
-      const key = eq > 0 ? percentDecode(segment.slice(0, eq)) : "";
-      return key !== "" && segment.slice(eq + 1) !== REDACTED && (isBaseBodyKey(key) || isParamName(key, ctx.names));
-    });
-    if (keyed >= 0) {
-      const eq = segments[keyed].indexOf("=");
-      const rest = [segments[keyed].slice(eq + 1), ...segments.slice(keyed + 1)];
-      ctx.capture?.found(percentDecode(segments[keyed].slice(0, eq)), [percentDecode(rest[0]), rest[0], percentDecode(rest.join("/")), rest.join("/")]);
-      segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${REDACTED}`;
-      segments.length = keyed + 1;
-    }
-    let path = segments.map((segment) => scrubPiece(redactMatrix(segment, ctx), ctx, percentDecode)).join("/");
-    // A known value spanning segments (test/auth pass in /test/auth%20pass) is matched in the decoded whole path.
-    const decoded = percentDecode(path);
-    const scrubbed = ctx.registry.scrub(decoded);
-    if (scrubbed !== decoded) path = scrubbed.split("/").map(encodePiece).join("/");
+    const path = redactSegments(url.pathname, ctx);
+    // The parser drops dot segments (/token=V/../safe is /safe): the path as written is read too, so a position
+    // only the raw spelling holds is found (and its values recorded); the serialized URL then no longer has it.
+    const raw = rawPath(ref);
+    if (DOT_SEGMENT.test(raw) && redactSegments(raw.replace(/\\/g, "/"), ctx) !== raw.replace(/\\/g, "/")) changed = true;
     if (path !== url.pathname) {
       url.pathname = path;
       changed = true;
@@ -584,10 +675,32 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
   const href = opaque === undefined ? url.href : `${url.protocol}${opaque}${url.search}${url.hash}`;
   // The host as the parser decodes it (https://%74oken.example.test is token.example.test): a known value in it
   // replaces the whole host, which has no syntax for a marker.
-  if (url.hostname.length >= MIN_VALUE_LENGTH && [url.hostname, percentDecode(url.hostname)].some((host) => ctx.registry.scrub(host) !== host)) {
+  if (url.hostname.length >= MIN_VALUE_LENGTH && [url.hostname, percentDecode(url.hostname)].some((host) => hostHasKnown(ctx.registry, host))) {
     return ctx.registry.scrub(`${url.protocol}//${REDACTED}${url.port ? `:${url.port}` : ""}${url.pathname}${url.search}${url.hash}`);
   }
   return ctx.registry.scrub(changed ? href : ref);
+}
+
+/** A base parsed once for many references (a header map's URL fields): as written, and its scheme and host alone. */
+interface Base {
+  href: string | undefined;
+  short: string | undefined;
+}
+
+function baseOf(base: string | undefined): Base {
+  const url = base === undefined ? undefined : safe(() => new URL(base), undefined);
+  return { href: base, short: url?.host ? `${url.protocol}//${url.host}/` : undefined };
+}
+
+/**
+ * A reference against a parsed base, in work linear in the reference: it is read against the base's scheme and host
+ * (what decides its userinfo, host and credential positions) and resolved against the whole base only when that
+ * reading changes it, so a long request path is not parsed again for every unchanged Location field.
+ */
+function refIn(ref: string, ctx: Context, base: Base): string {
+  if (base.short === undefined) return urlIn(ref, ctx, base.href);
+  const quick = urlIn(ref, ctx, base.short);
+  return quick === ref ? ref : urlIn(ref, ctx, base.href);
 }
 
 /** A nested reference keeps its relative form when it has nothing to redact or was relative. */
@@ -636,12 +749,13 @@ export function headerValue(headers: Array<[string, string]>, name: string): str
  */
 export function redactHeaderMap(headers: unknown, ctx: Context, base: string | undefined): Record<string, string> {
   const result: Record<string, string> = {};
+  const parsed = baseOf(base);
   for (const [name, value] of asHeaders(headers)) {
     const lower = name.toLowerCase();
     const redacted = safe(() => {
       if (lower === "cookie" || lower === "set-cookie") return ctx.registry.scrub(redactCookie(value, lower === "set-cookie"));
       if (isParamName(name, ctx.names)) return REDACTED;
-      if (URL_HEADERS.has(lower)) return urlIn(value, ctx, base);
+      if (URL_HEADERS.has(lower)) return refIn(value, ctx, parsed);
       return redactTextIn(value, ctx);
     }, WITHHELD);
     const key = ctx.registry.scrub(name);

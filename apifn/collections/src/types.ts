@@ -153,6 +153,8 @@ export interface HttpClientResponse {
   size: number;
   duration: number;
   redirects?: HttpRedirectRecord[];
+  /** The client could not read the response head completely: the credentials it carried are unknown to the report. */
+  incomplete?: boolean;
 }
 
 export interface RunOptions {

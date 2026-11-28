@@ -60,6 +60,15 @@ function capBody(text: string, limit: number, registry: CredentialRegistry, wasC
   return { text: cut ? capped.text.slice(0, capped.text.length - danglingPrefix(registry, capped.text)) : capped.text, cut };
 }
 
+/**
+ * A body this module already sanitized, scrubbed of values known since: a JSON body by its structure (string contents
+ * and member names only, so {"ok":false} stays valid JSON whatever is known), any other body (a cut one included) as text.
+ */
+function rescrub(body: string, ctx: Context): string {
+  const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
+  return parsed ? (JSON.stringify(walkJson(parsed.value, ctx), null, 2) ?? REDACTED) : ctx.registry.scrub(body);
+}
+
 /** Sanitized results whose response body was cut at bodyLimit (in the pass that produced them or an earlier one). */
 const cutBodies = new WeakSet<object>();
 
@@ -238,7 +247,7 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
     if (typeof item !== "string") return value(item);
     const contentType = headerValue(Object.entries(headers ?? {}), "content-type");
     return field(() => {
-      const capped = capBody(resanitize ? ctx.registry.scrub(item) : redactBodyIn(item, ctx, contentType), limit, ctx.registry, wasCut);
+      const capped = capBody(resanitize ? rescrub(item, ctx) : redactBodyIn(item, ctx, contentType), limit, ctx.registry, wasCut);
       cut = capped.cut;
       return capped.text;
     });

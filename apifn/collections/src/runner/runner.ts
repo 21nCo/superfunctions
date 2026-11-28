@@ -240,6 +240,17 @@ function captureResponse(response: HttpClientResponse) {
     incomplete = true;
     warnings.push(PROVENANCE_WARNINGS.headers);
   }
+  // A client that could not read the head says so (the fetch client reads it once and reports a failed read).
+  let clientIncomplete: boolean;
+  try {
+    clientIncomplete = response.incomplete === true;
+  } catch {
+    clientIncomplete = true;
+  }
+  if (clientIncomplete && !incomplete) {
+    incomplete = true;
+    warnings.push(PROVENANCE_WARNINGS.headers);
+  }
   // Any other shape: scripts get the display snapshot the report uses.
   forScripts ??= { ...headers };
   let redirects: HttpRedirectRecord[] | undefined;
@@ -394,6 +405,7 @@ async function executeRequest(
   // script that sets a credential, removes it and throws an error echoing it cannot detach it from the registry.
   const onAssign = (assignment: ScriptAssignment): void => {
     if (assignment.kind === "variable") remember(() => registry.collectNamed(Object.fromEntries([[assignment.name, assignment.value]])));
+    else if (assignment.kind === "response") track(() => registry.collectResponse(assignment.response));
     else track(() => registry.collectRequest(assignment.request));
   };
   // Results leave the runner (reporters, the returned report) only through this boundary.
@@ -718,8 +730,10 @@ export async function runCollection(
   // One registry per run, seeded before the first reporter callback and the first send, so a credential is
   // scrubbed wherever it appears later, reporter metadata included.
   const registry = createCredentialRegistry(redactList);
-  remember(() => registry.collectNamed(context));
-  remember(() => registry.collectNamed(processEnv));
+  // Each source on its own: a collection variable the environment overrides is still the run's (a name may echo it).
+  for (const source of [collectionVariables, environment.variables, options.overrides, context, processEnv]) {
+    remember(() => registry.collectNamed(source as Record<string, unknown> | undefined));
+  }
   remember(() => collectCookieJar(registry, cookieJar));
   // Every item's request (template and interpolated), selected or not, before the collection is named in onStart.
   for (const entry of entries) {

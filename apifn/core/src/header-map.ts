@@ -28,8 +28,11 @@ function readInto(headers: object, out: Pairs): boolean {
     }
     return all;
   }
-  const proto = Object.getPrototypeOf(headers) as unknown;
-  if (proto === Object.prototype || proto === null) {
+  // A plain record from any realm (its prototype is null or a realm's root Object.prototype: a script's
+  // {authorization: ...} has its VM realm's) is read by its own enumerable string properties; any other object
+  // through forEach (Headers, Map), and one without it is unreadable.
+  const proto = Object.getPrototypeOf(headers) as object | null;
+  if (proto === null || Object.getPrototypeOf(proto) === null) {
     for (const name of Object.keys(headers)) {
       try {
         all = push(out, name, (headers as Record<string, unknown>)[name]) && all;
@@ -48,8 +51,8 @@ function readInto(headers: object, out: Pairs): boolean {
 }
 
 /**
- * Reads a header map as a plain record, a Headers-like object (forEach) or a list of [name, value] pairs.
- * complete is false when a part could not be read or the map has none of these shapes.
+ * Reads a header map as a plain record (from any realm), a Headers-like object (forEach) or a list of [name, value]
+ * pairs. complete is false when a part could not be read or is not text, or the map has none of these shapes.
  */
 export function readHeaderMap(headers: unknown): { headers: Pairs; complete: boolean } {
   const out: Pairs = [];

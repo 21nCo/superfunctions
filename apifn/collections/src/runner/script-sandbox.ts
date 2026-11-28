@@ -21,10 +21,14 @@ export interface ScriptResponseContext {
   responseTime: number;
 }
 
-/** A value a script assigned: a variable, or a part of the request (its URL, body or one header). */
+/**
+ * A value a script wrote to a store the run reads: a variable, a part of the request (its URL, body or one header,
+ * or a cookie set in the jar, as a Cookie header), or Set-Cookie fields stored in the jar (as a response's headers).
+ */
 export type ScriptAssignment =
   | { kind: "variable"; name: string; value: string }
-  | { kind: "request"; request: { url?: unknown; headers?: unknown; body?: unknown } };
+  | { kind: "request"; request: { url?: unknown; headers?: unknown; body?: unknown } }
+  | { kind: "response"; response: { headers?: unknown } };
 
 interface BaseScriptOptions {
   code: string;
@@ -45,9 +49,17 @@ function notify(onAssign: BaseScriptOptions["onAssign"], assignment: ScriptAssig
   }
 }
 
+/** A property definition through Object.defineProperty: a data value is reported; an accessor (a getter whose value the run never sees) is refused. */
+function defineObserved(target: object, prop: string | symbol, descriptor: PropertyDescriptor, report: (value: unknown) => void): boolean {
+  if ("get" in descriptor || "set" in descriptor) return false;
+  if (typeof prop === "string" && "value" in descriptor) report(descriptor.value);
+  return Reflect.defineProperty(target, prop, descriptor);
+}
+
 /**
- * The request as a script sees it: reads and writes go to req itself, and each assignment to its URL, body or
- * headers (a header set on req.headers, or a new headers object) is reported first.
+ * The request as a script sees it: reads and writes go to req itself, and each write to its URL, body or headers (a
+ * header set on req.headers or defined on it, or a new headers object) is reported first, through any API (an
+ * assignment, Object.assign, Reflect.set or Object.defineProperty). An accessor property is refused on both.
  */
 function observeRequest(req: ScriptRequestContext, onAssign: BaseScriptOptions["onAssign"]): ScriptRequestContext {
   if (!onAssign) return req;
@@ -62,8 +74,7 @@ function observeRequest(req: ScriptRequestContext, onAssign: BaseScriptOptions["
           return Reflect.set(target, prop, value, receiver);
         },
         defineProperty(target, prop, descriptor) {
-          if (typeof prop === "string" && "value" in descriptor) notify(onAssign, { kind: "request", request: { headers: [[prop, String(descriptor.value)]] } });
-          return Reflect.defineProperty(target, prop, descriptor);
+          return defineObserved(target, prop, descriptor, (value) => notify(onAssign, { kind: "request", request: { headers: [[prop as string, String(value)]] } }));
         },
       });
       headerViews.set(headers, view);
@@ -76,10 +87,46 @@ function observeRequest(req: ScriptRequestContext, onAssign: BaseScriptOptions["
       return prop === "headers" ? viewOf(value) : value;
     },
     set(target, prop, value, receiver) {
-      if (prop === "url" || prop === "body") notify(onAssign, { kind: "request", request: { [prop]: value } });
-      if (prop === "headers") notify(onAssign, { kind: "request", request: { headers: value } });
+      report(prop, value);
       return Reflect.set(target, prop, value, receiver);
     },
+    defineProperty(target, prop, descriptor) {
+      return defineObserved(target, prop, descriptor, (value) => report(prop, value));
+    },
+  });
+  function report(prop: string | symbol, value: unknown): void {
+    if (prop === "url" || prop === "body") notify(onAssign, { kind: "request", request: { [prop]: value } });
+    if (prop === "headers") notify(onAssign, { kind: "request", request: { headers: value } });
+  }
+}
+
+/**
+ * The cookie jar as a script sees it: every method goes to the jar, and a cookie it sets (set, or Set-Cookie fields
+ * through storeFromResponse) is reported first, so a script that stores a credential and deletes it cannot detach it.
+ */
+function observeCookies(jar: CookieJar | undefined, onAssign: BaseScriptOptions["onAssign"]): CookieJar | undefined {
+  if (!jar || !onAssign) return jar;
+  return new Proxy(jar, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver) as unknown;
+      if (typeof value !== "function") return value;
+      if (prop === "set") {
+        return (name: unknown, cookie: unknown, ...rest: unknown[]) => {
+          notify(onAssign, { kind: "request", request: { headers: [["cookie", `${String(name)}=${String(cookie)}`]] } });
+          return (value as (...args: unknown[]) => unknown).call(target, name, cookie, ...rest);
+        };
+      }
+      if (prop === "storeFromResponse") {
+        return (url: unknown, fields: unknown, ...rest: unknown[]) => {
+          const list = Array.isArray(fields) ? fields.map((field): [string, string] => ["set-cookie", String(field)]) : fields;
+          notify(onAssign, { kind: "response", response: { headers: list } });
+          return (value as (...args: unknown[]) => unknown).call(target, url, fields, ...rest);
+        };
+      }
+      return (...args: unknown[]) => (value as (...args: unknown[]) => unknown).apply(target, args);
+    },
+    set: () => false,
+    defineProperty: () => false,
   });
 }
 
@@ -136,6 +183,15 @@ function createEnvProxy(env: EnvStore, onAssign?: BaseScriptOptions["onAssign"])
         return true;
       }
       return Reflect.set(target, prop, value, receiver);
+    },
+    defineProperty(target, prop, descriptor) {
+      // A variable defined on env is stored like an assigned one; an accessor is refused.
+      if (typeof prop !== "string" || prop in target) return Reflect.defineProperty(target, prop, descriptor);
+      if ("get" in descriptor || "set" in descriptor) return false;
+      const text = String(descriptor.value);
+      notify(onAssign, { kind: "variable", name: prop, value: text });
+      env[prop] = text;
+      return true;
     },
     ownKeys(target) {
       return [...new Set([...Reflect.ownKeys(target), ...Object.keys(env)])];
@@ -254,7 +310,7 @@ export async function executePreRequestScript(
       {
         req: observeRequest(options.req, options.onAssign),
         env,
-        cookies: options.cookies,
+        cookies: observeCookies(options.cookies, options.onAssign),
       },
       options.timeoutMs ?? SCRIPT_TIMEOUT_MS
     );
@@ -285,7 +341,7 @@ export async function executeTestScript(
         req: observeRequest(options.req, options.onAssign),
         res,
         env,
-        cookies: options.cookies,
+        cookies: observeCookies(options.cookies, options.onAssign),
         expect: assertionRuntime.expect,
         test: assertionRuntime.test,
       },
