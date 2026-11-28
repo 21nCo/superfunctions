@@ -3655,7 +3655,10 @@ describe('idempotency key admission of overlapping inits', () => {
     expect(app.fixture.uploads.size).toBe(1);
   });
 
-  it('gives the losing process the admitted session when the unique key decides', async () => {
+  it.each([
+    { abortFails: false },
+    { abortFails: true },
+  ])('gives the losing process the admitted session when the unique key decides (abort fails: $abortFails)', async ({ abortFails }) => {
     let inserts = 0;
     let firstArrived!: () => void;
     const firstArrival = new Promise<void>((resolve) => { firstArrived = resolve; });
@@ -3680,6 +3683,7 @@ describe('idempotency key admission of overlapping inits', () => {
       },
     });
     const storageFixture = createStorage('multipart');
+    if (abortFails) storageFixture.storage.abortMultipartUpload = async () => { throw new Error('abort unavailable'); };
     const one = createApp({ mode: 'multipart', database, storageFixture, createFileFn: await loadProcess() });
     const two = createApp({ mode: 'multipart', database, storageFixture, createFileFn: await loadProcess() });
     const first = one.init('alice', CLIENT_ID, bytes, KEY);
@@ -3688,8 +3692,58 @@ describe('idempotency key admission of overlapping inits', () => {
     const winner = await first;
     expect([winner.status, second.status]).toEqual([200, 200]);
     expect(second.json.data.uploadSessionId).toBe(winner.json.data.uploadSessionId);
-    expect(inserts).toBe(2);
     expect(await keyedSessions(database)).toHaveLength(1);
-    expect(storageFixture.uploads.size).toBe(1);
+    if (!abortFails) {
+      expect(inserts).toBe(2);
+      expect(storageFixture.uploads.size).toBe(1);
+    } else {
+      // The loser's upload is kept in an unkeyed session row, for the expiry sweep to release.
+      expect(storageFixture.uploads.size).toBe(2);
+      const rows = await database.findMany<{ uploadSessionId: string; idempotencyKey: string | null; storageUploadId: string }>({ model: 'uploadSessions', namespace: 'filefn' });
+      expect(rows.map((row) => row.storageUploadId).sort()).toEqual([...storageFixture.uploads.keys()].sort());
+      expect(rows.filter((row) => !row.idempotencyKey)).toHaveLength(1);
+    }
+  });
+
+  it('keeps a stalled insert exclusive on the memory adapter: an identical init past the wait bound gets a retryable refusal', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const base = memoryAdapter();
+      let reached!: () => void;
+      const insertReached = new Promise<void>((resolve) => { reached = resolve; });
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let holdNext = true;
+      const database = {
+        ...base,
+        async create(params) {
+          if (params.model === 'uploadSessions' && holdNext) {
+            holdNext = false;
+            reached();
+            await held;
+          }
+          return base.create(params);
+        },
+      } as Adapter;
+      const app = createApp({ mode: 'multipart', database });
+      const first = app.init('alice', CLIENT_ID, bytes, KEY);
+      await insertReached;
+      const second = app.init('alice', CLIENT_ID, bytes, KEY);
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(SERIALIZED_WAIT_TIMEOUT_MS);
+      const busy = await second;
+      expect(busy.status).toBe(409);
+      expect(busy.json.error).toMatchObject({ code: 'FILEFN_UPLOAD_COMPLETION_IN_PROGRESS' });
+
+      release();
+      const admitted = await first;
+      expect(admitted.status).toBe(200);
+      const retried = await app.init('alice', CLIENT_ID, bytes, KEY);
+      expect(retried.json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
+      expect(await keyedSessions(base)).toHaveLength(1);
+      expect(app.fixture.uploads.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -214,6 +214,10 @@ type PublishOutcome =
 // fileKeyEvictableAt); that key is only held for database steps.
 const runSerialized = runFileFnSerialized;
 
+function isIdempotencyConflict(error: unknown): boolean {
+  return error instanceof errors.FileFnError && error.code === errors.ErrorCodes.IDEMPOTENCY_CONFLICT;
+}
+
 function isAbortedStatus(status: string): boolean {
   return status === 'aborted' || status === 'refused';
 }
@@ -1012,17 +1016,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
         namespace,
       });
-    }
-  }
-
-  // Releases the multipart upload an init created for a session it then did
-  // not insert (the key was admitted to another init). Best effort.
-  async function abortUnusedMultipart(uploadId: string | null, key: string, target: string | undefined): Promise<void> {
-    if (!uploadId || !storage.abortMultipartUpload) return;
-    try {
-      await storage.abortMultipartUpload({ key, target, uploadId });
-    } catch {
-      // An unused upload left behind is removed by the storage's own lifecycle.
     }
   }
 
@@ -1825,14 +1818,16 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       }
 
       // Create multipart upload only for multipart mode.
-      if (uploadMode === 'multipart-signed-url' && storage.createMultipartUpload) {
-        const result = await storage.createMultipartUpload({
-          key: storageKey,
-          target: storageTarget,
-          contentType: input.mimeType,
-        });
-        storageUploadId = result.uploadId;
-      }
+      const allocateStorage = async () => {
+        if (uploadMode === 'multipart-signed-url' && storage.createMultipartUpload) {
+          const result = await storage.createMultipartUpload({
+            key: storageKey,
+            target: storageTarget,
+            contentType: input.mimeType,
+          });
+          storageUploadId = result.uploadId;
+        }
+      };
 
       // Save session
       const insertSession = (idempotencyKey: string | null) => db.create({
@@ -1867,50 +1862,74 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         },
         namespace,
       });
+      // Releases the multipart upload of an init whose key another process
+      // admitted (only an insert across processes can lose after allocating).
+      // When the abort is unavailable or fails, the upload is kept in an
+      // unkeyed session row that nobody holds, so the expiry sweep releases it.
+      const releaseUnusedStorage = async () => {
+        if (!storageUploadId) return;
+        try {
+          if (storage.abortMultipartUpload) {
+            await storage.abortMultipartUpload({ key: storageKey, target: storageTarget, uploadId: storageUploadId });
+            return;
+          }
+        } catch {
+          // Kept for the sweep below.
+        }
+        await insertSession(null).catch(() => {});
+      };
       if (!scopedIdempotencyKey) {
+        await allocateStorage();
         await insertSession(null);
       } else {
-        // The key is admitted once. Overlapping inits of one key in this
-        // process take turns, and each checks the key again in its turn before
-        // inserting; across processes the unique key column decides, and the
-        // call that lost the insert reads the session that won. Either way an
-        // identical init gets the admitted session and a different payload
-        // idempotencyConflict.
+        // The key is admitted once. Inits of one key take turns in this
+        // process, each checking the key again in its turn before it allocates
+        // storage and inserts. Across processes the unique key column decides:
+        // the init that lost the insert reads the session that won and releases
+        // its own allocation. An identical init gets the admitted session, a
+        // different payload idempotencyConflict. A turn is taken over after
+        // SERIALIZED_WAIT_TIMEOUT_MS only where the unique column still decides;
+        // otherwise a waiter gets a retryable refusal.
         const key = scopedIdempotencyKey;
-        let admitted: Awaited<ReturnType<typeof replayOfKey>> | 'inserted';
+        let admitted: Exclude<Awaited<ReturnType<typeof replayOfKey>>, 'absent' | 'unkeyed'> | 'inserted';
         try {
           admitted = await runSerialized(`init\u0000${fileCommitLock.scope}\u0000${key}`, async () => {
             const found = await replayOfKey(key);
+            if (typeof found === 'object') return found;
+            await allocateStorage();
             if (found === 'unkeyed') {
               await insertSession(null);
               return 'inserted' as const;
             }
-            if (found !== 'absent') return found;
+            let after: Awaited<ReturnType<typeof replayOfKey>>;
             try {
               await insertSession(key);
               return 'inserted' as const;
             } catch (error) {
-              const after = await replayOfKey(key);
-              if (after === 'absent') throw error;
-              if (after === 'unkeyed') {
-                await insertSession(null);
-                return 'inserted' as const;
+              try {
+                after = await replayOfKey(key);
+              } catch (rereadError) {
+                if (isIdempotencyConflict(rereadError)) await releaseUnusedStorage();
+                throw rereadError;
               }
-              // An insert that reported an error but committed is this call's own session.
-              return after.uploadSessionId === uploadSessionId ? 'inserted' as const : after;
+              if (after === 'absent') throw error;
             }
-          }, { evictableAt: 0 });
+            if (after === 'unkeyed') {
+              await insertSession(null);
+              return 'inserted' as const;
+            }
+            // An insert that reported an error but committed is this call's own session.
+            if (after.uploadSessionId === uploadSessionId) return 'inserted' as const;
+            await releaseUnusedStorage();
+            return after;
+          }, { evictableAt: uniqueConstraints ? 0 : undefined });
         } catch (error) {
-          // Only a session that lost the key to another payload is surely unused.
-          if (error instanceof errors.FileFnError && error.code === errors.ErrorCodes.IDEMPOTENCY_CONFLICT) {
-            await abortUnusedMultipart(storageUploadId, storageKey, storageTarget);
+          if (error instanceof errors.FileFnError && error.code === errors.ErrorCodes.UPLOAD_COMPLETION_IN_PROGRESS) {
+            throw new errors.FileFnError(error.code, 'Another init with this idempotency key is still running; retry the init later', 409, { retryable: true });
           }
           throw error;
         }
-        if (admitted !== 'inserted') {
-          await abortUnusedMultipart(storageUploadId, storageKey, storageTarget);
-          return admitted;
-        }
+        if (admitted !== 'inserted') return admitted;
       }
 
       events.emit('upload.started', createUploadStartedEvent({
