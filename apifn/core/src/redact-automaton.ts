@@ -69,3 +69,32 @@ export function buildAutomaton(values: Map<string, boolean>): Automaton {
   }
   return { edges, fail, long, bounded, boundedLink, depth: Int32Array.from(depth) };
 }
+
+/** The merged [start, end) ranges of one automaton's values in text; a short or numeric value only as a whole word. */
+export function spansOf(text: string, automaton: Automaton): Array<[number, number]> {
+  const intervals: Array<[number, number]> = [];
+  let state = 0;
+  let budget = 4 * text.length + 1_000_000;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    let next = automaton.edges.get(state * 65_536 + code);
+    while (next === undefined && state !== 0) {
+      state = automaton.fail[state];
+      next = automaton.edges.get(state * 65_536 + code);
+      if ((budget -= 1) < 0) throw new Error("credential scrub budget exceeded");
+    }
+    state = next ?? 0;
+    let start = automaton.long[state] > 0 ? i - automaton.long[state] + 1 : i + 1;
+    for (let node = automaton.bounded[state] > 0 ? state : automaton.boundedLink[state]; node > 0; node = automaton.boundedLink[node]) {
+      if ((budget -= 1) < 0) throw new Error("credential scrub budget exceeded");
+      const from = i - automaton.bounded[node] + 1;
+      if (from < start && !isWordCode(text.charCodeAt(from - 1)) && !isWordCode(text.charCodeAt(i + 1))) start = from;
+    }
+    if (start > i) continue;
+    while (intervals.length > 0 && intervals[intervals.length - 1][1] >= start - 1) {
+      start = Math.min(start, intervals.pop()![0]);
+    }
+    intervals.push([start, i]);
+  }
+  return intervals.map(([start, end]) => [start, end + 1]);
+}

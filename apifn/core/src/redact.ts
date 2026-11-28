@@ -25,11 +25,13 @@ export const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
 const MIN_VALUE_LENGTH = 4;
 const STAND_IN_HOST = "redaction.invalid";
 const DUMMY_BASE = `https://${STAND_IN_HOST}/`;
+/** A stand-in directory a relative-path reference's .. segments climb out of. */
+const STAND_IN_DIR = "redaction.invalid-dir/";
 /** Report markers: a value inside one is never registered, so scrubbing a sanitized text again changes nothing. */
 const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
 
 import { redactCookie } from "./redact-cookie.js";
-import { buildAutomaton, isWordCode, type Automaton } from "./redact-automaton.js";
+import { buildAutomaton, isWordCode, spansOf, type Automaton } from "./redact-automaton.js";
 import {
   isLineBreak,
   trimUrlToken,
@@ -109,6 +111,10 @@ export interface CredentialRegistry {
 
 /** Digest auth-params that carry the credential proof or are bound to it. */
 const AUTH_PARAMS = new Set(["response", "cnonce", "nonce", "opaque"]);
+/** Headers whose value starts with an auth scheme (RFC 9110 credentials). */
+const AUTH_HEADERS = new Set(["authorization", "proxy-authorization"]);
+/** An auth-param (name=value with a value), read by the auth-param rule rather than as a token. */
+const AUTH_PARAM = /^[A-Za-z0-9_-]{1,64}=[^=]/;
 /** An auth scheme token and the single credential after it (RFC 9110 credentials in token68 form). */
 const AUTH_SCHEME = /^\s*([A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*)\s+(\S+)\s*$/;
 
@@ -129,9 +135,13 @@ class Registry implements CredentialRegistry {
   private readonly values = new Map<string, boolean>();
   /** The longest registered spelling (an encoded form may be up to 9 times its value's length). */
   private longest = 0;
-  private automaton: Automaton | undefined;
-  /** The same values lowercased, for hosts (which the parser lowercases). */
-  private lowerAutomaton: Automaton | undefined;
+  /**
+   * The values in log-structured automata: a value added since the last scan waits in pending, and a scan builds
+   * pending into a level and merges it with each newer level no larger than it (a binary counter), so each value is
+   * rebuilt O(log n) times and a scan runs O(log n) automata, however adds and scrubs interleave.
+   */
+  private levels: Array<{ values: Map<string, boolean>; automaton: Automaton; lower?: Automaton }> = [];
+  private pending = new Map<string, boolean>();
   private readonly names: ReadonlySet<string>;
 
   constructor(redactHeaders: readonly string[] = []) {
@@ -151,9 +161,8 @@ class Registry implements CredentialRegistry {
     for (const form of [text, JSON.stringify(text).slice(1, -1), encoded, encoded.replace(/%20/g, "+")]) {
       if (!this.values.has(form)) {
         this.values.set(form, form.length < 8 || /^\d+$/.test(form) || typeof value !== "string");
+        this.pending.set(form, this.values.get(form)!);
         this.longest = Math.max(this.longest, form.length);
-        this.automaton = undefined;
-        this.lowerAutomaton = undefined;
       }
     }
   }
@@ -246,7 +255,15 @@ class Registry implements CredentialRegistry {
 
   /** The values urlIn redacts in the URL (userinfo, keyed path segments, matrix, query, fragment and nested values). */
   private collectUrl(ref: string, base?: string): void {
-    urlIn(ref, this.collecting(), base ?? DUMMY_BASE);
+    if (base !== undefined) {
+      urlIn(ref, this.collecting(), base);
+      return;
+    }
+    // A top-level URL is read with the emitter's parse (on its own: https:alice:V@host has userinfo) when it parses
+    // that way, and against a stand-in too (the union: there it is a path); a relative one only against the stand-in.
+    const own = safe(() => new URL(ref), undefined) !== undefined;
+    if (own) urlIn(ref, this.collecting(), undefined);
+    urlIn(ref, own ? recordOnly(this.collecting()) : this.collecting(), DUMMY_BASE);
   }
 
   private collectHeaders(headers: Array<[string, string]>, url: string | undefined): void {
@@ -284,6 +301,13 @@ class Registry implements CredentialRegistry {
         if (scheme && (strong || isOpaqueValue(scheme[2]))) {
           this.add(scheme[2]);
           if (/^basic$/i.test(scheme[1])) basicPasswords(scheme[2]).forEach((password) => this.add(password));
+        }
+        // A credential header that is not one value or a scheme and one token (Bearer V extra) is masked whole: each
+        // whitespace-separated token in it is registered too (after the scheme of an Authorization header), except
+        // auth-params (name=value), which the rule above reads.
+        const tokens = value.trim().split(/\s+/);
+        if (strong && !scheme && tokens.length > 1) {
+          for (const token of tokens.slice(AUTH_HEADERS.has(lower) ? 1 : 0)) if (!AUTH_PARAM.test(token)) this.add(token.replace(/,$/, ""));
         }
       } else if (URL_HEADERS.has(lower)) {
         refIn(value, this.collecting(), base);
@@ -364,60 +388,63 @@ class Registry implements CredentialRegistry {
     return applySpans(text, this.spans(text));
   }
 
+  /** The automata over every registered value, with pending values built into a level first. */
+  private automata(): Array<{ values: Map<string, boolean>; automaton: Automaton; lower?: Automaton }> {
+    if (this.pending.size > 0) {
+      let values = this.pending;
+      this.pending = new Map();
+      while (this.levels.length > 0 && this.levels[this.levels.length - 1].values.size <= values.size) {
+        values = new Map([...this.levels.pop()!.values, ...values]);
+      }
+      this.levels.push({ values, automaton: buildAutomaton(values) });
+    }
+    return this.levels;
+  }
+
   /** The length of the longest end of text that begins a known value (what a cut through that value left behind). */
   danglingPrefix(text: string): number {
-    if (this.values.size === 0) return 0;
-    const automaton = (this.automaton ??= buildAutomaton(this.values));
-    let state = 0;
-    // A dangling end is shorter than the longest spelling, so the scan starts that far back and covers every form.
-    for (let i = Math.max(0, text.length - this.longest); i < text.length; i += 1) {
-      const code = text.charCodeAt(i);
-      let next = automaton.edges.get(state * 65_536 + code);
-      while (next === undefined && state !== 0) {
-        state = automaton.fail[state];
-        next = automaton.edges.get(state * 65_536 + code);
+    let longest = 0;
+    for (const { automaton } of this.automata()) {
+      let state = 0;
+      // A dangling end is shorter than the longest spelling, so the scan starts that far back and covers every form.
+      for (let i = Math.max(0, text.length - this.longest); i < text.length; i += 1) {
+        const code = text.charCodeAt(i);
+        let next = automaton.edges.get(state * 65_536 + code);
+        while (next === undefined && state !== 0) {
+          state = automaton.fail[state];
+          next = automaton.edges.get(state * 65_536 + code);
+        }
+        state = next ?? 0;
       }
-      state = next ?? 0;
+      longest = Math.max(longest, automaton.depth[state]);
     }
-    return automaton.depth[state];
+    return longest;
   }
 
   /** Whether a host holds a known value, compared without case (a host is case-insensitive and the parser lowercases it). */
   inHost(host: string): boolean {
     if (this.values.size === 0 || host.length < MIN_VALUE_LENGTH) return false;
-    this.lowerAutomaton ??= buildAutomaton(new Map([...this.values].map(([value, bounded]) => [value.toLowerCase(), bounded])));
-    return this.spans(host.toLowerCase(), this.lowerAutomaton).length > 0;
+    const lower = host.toLowerCase();
+    return this.automata().some((level) => {
+      level.lower ??= buildAutomaton(new Map([...level.values].map(([value, bounded]) => [value.toLowerCase(), bounded])));
+      return spansOf(lower, level.lower).length > 0;
+    });
   }
 
   /** The merged [start, end) ranges of known values in text. */
-  spans(text: string, using?: Automaton): Array<[number, number]> {
+  spans(text: string): Array<[number, number]> {
     if (this.values.size === 0 || text.length < MIN_VALUE_LENGTH) return [];
-    const automaton = using ?? (this.automaton ??= buildAutomaton(this.values));
-    const intervals: Array<[number, number]> = [];
-    let state = 0;
-    let budget = 4 * text.length + 1_000_000;
-    for (let i = 0; i < text.length; i += 1) {
-      const code = text.charCodeAt(i);
-      let next = automaton.edges.get(state * 65_536 + code);
-      while (next === undefined && state !== 0) {
-        state = automaton.fail[state];
-        next = automaton.edges.get(state * 65_536 + code);
-        if ((budget -= 1) < 0) throw new Error("credential scrub budget exceeded");
-      }
-      state = next ?? 0;
-      let start = automaton.long[state] > 0 ? i - automaton.long[state] + 1 : i + 1;
-      for (let node = automaton.bounded[state] > 0 ? state : automaton.boundedLink[state]; node > 0; node = automaton.boundedLink[node]) {
-        if ((budget -= 1) < 0) throw new Error("credential scrub budget exceeded");
-        const from = i - automaton.bounded[node] + 1;
-        if (from < start && !isWordCode(text.charCodeAt(from - 1)) && !isWordCode(text.charCodeAt(i + 1))) start = from;
-      }
-      if (start > i) continue;
-      while (intervals.length > 0 && intervals[intervals.length - 1][1] >= start - 1) {
-        start = Math.min(start, intervals.pop()![0]);
-      }
-      intervals.push([start, i]);
+    const levels = this.automata();
+    if (levels.length === 1) return spansOf(text, levels[0].automaton);
+    const all = levels.flatMap(({ automaton }) => spansOf(text, automaton)).sort((a, b) => a[0] - b[0]);
+    const merged: Array<[number, number]> = [];
+    // Adjacent ranges merge, as one automaton's do.
+    for (const [start, end] of all) {
+      const last = merged[merged.length - 1];
+      if (last && last[1] >= start) last[1] = Math.max(last[1], end);
+      else merged.push([start, end]);
     }
-    return intervals.map(([start, end]) => [start, end + 1]);
+    return merged;
   }
 }
 
@@ -482,6 +509,8 @@ function urlText(ref: string): string {
 const schemeOf = (ref: string): string | undefined => /^[A-Za-z][A-Za-z0-9+.-]*:/.exec(urlText(ref))?.[0].toLowerCase();
 
 const MAX_NESTING = 3;
+/** Most later segments of a keyed tail read as URL starts; past them the tail is unparsed. */
+const MAX_TAIL_URLS = 8;
 /**
  * How a decoded parameter value is read: as a URL reference when it is rooted as one (a scheme with slashes, a
  * leading slash, ? or #) or the WHATWG parser reads it as an absolute URL (https:u:t=V@host, a leading space or tab,
@@ -582,33 +611,37 @@ function redactParams(raw: string, ctx: Context, depth = 0, split = false): stri
     .join("&");
 }
 
-/** Path matrix parameters (/x;jsessionid=V): a credential-named or base body key (;passcode=V) loses its value. */
-function redactMatrix(segment: string, ctx: Context): string {
-  if (!segment.includes(";")) return segment;
-  const [head, ...params] = segment.split(";");
-  const redacted = params.map((param) => {
-    const eq = param.indexOf("=");
-    const key = percentDecode(param.slice(0, Math.max(eq, 0)));
-    const value = param.slice(eq + 1);
-    if (eq <= 0 || value === REDACTED || !(isParamName(key, ctx.names) || isBaseBodyKey(key))) return param;
-    ctx.capture?.found(key, [percentDecode(value), value]);
-    return `${param.slice(0, eq)}=${REDACTED}`;
-  });
-  return [head, ...redacted].join(";");
+/**
+ * A key=value part of a path (a matrix parameter or an opaque path's part): a credential-named or base body key
+ * (;passcode=V) loses its value, and any other value gets a query value's nested readings (a URL or list in it,
+ * depth-bounded); with capture, a credential value's nested values are recorded too.
+ */
+function redactPathParam(part: string, ctx: Context, depth: number, decode: (text: string) => string): string {
+  const eq = part.indexOf("=");
+  const value = part.slice(eq + 1);
+  if (eq <= 0 || value === "" || value === REDACTED) return part;
+  const key = decode(part.slice(0, eq));
+  if (!(isParamName(key, ctx.names) || isBaseBodyKey(key))) {
+    const redacted = redactPiece(value, ctx, depth);
+    return redacted === value ? part : `${part.slice(0, eq)}=${redacted}`;
+  }
+  ctx.capture?.found(key, [decode(value), value]);
+  if (ctx.capture) redactPiece(value, ctx, depth);
+  return `${part.slice(0, eq)}=${REDACTED}`;
 }
 
-/** The key=value parts of an opaque path (mailto:token=V&x=1): a credential or base body key loses its value; other text stays. */
-function redactOpaquePath(path: string, ctx: Context): string {
+/** Path matrix parameters (/x;jsessionid=V), each read as a path key=value part. */
+function redactMatrix(segment: string, ctx: Context, depth: number): string {
+  if (!segment.includes(";")) return segment;
+  const [head, ...params] = segment.split(";");
+  return [head, ...params.map((param) => redactPathParam(param, ctx, depth, percentDecode))].join(";");
+}
+
+/** The key=value parts of an opaque path (mailto:token=V&x=1), each read as a path key=value part; other text stays. */
+function redactOpaquePath(path: string, ctx: Context, depth: number): string {
   return path
     .split("&")
-    .map((part) => {
-      const eq = part.indexOf("=");
-      const name = formDecode(part.slice(0, Math.max(eq, 0)));
-      const value = part.slice(eq + 1);
-      if (eq <= 0 || value === "" || value === REDACTED || !(isParamName(name, ctx.names) || isBaseBodyKey(name))) return part;
-      ctx.capture?.found(name, [formDecode(value), value]);
-      return `${part.slice(0, eq)}=${REDACTED}`;
-    })
+    .map((part) => redactPathParam(part, ctx, depth, formDecode))
     .join("&");
 }
 
@@ -647,17 +680,27 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
     // matrix parameters (/token=A;sid=V2), every later keyed segment (/password=A/access_token=V2), and the tail as a
     // nested list or URL (/token=a&client_secret=V, /token= then a URL with userinfo, /token=a/next=%2Fcb%3Fcode%3DV).
     if (ctx.capture) {
-      redactMatrix(segments[keyed].slice(eq + 1 + own.length), ctx);
+      redactMatrix(segments[keyed].slice(eq + 1 + own.length), ctx, depth);
       redactPiece(tail, ctx, depth);
-      for (const segment of segments.slice(keyed + 1)) {
-        redactSegments(segment, ctx, depth);
-        redactParams(segment, ctx, depth);
+      let rooted = 0;
+      for (let j = keyed + 1; j < segments.length; j += 1) {
+        redactSegments(segments[j], ctx, depth);
+        redactParams(segments[j], ctx, depth);
+        // A later segment that starts a URL (a scheme, or an empty segment before an authority, as in /token=a//host)
+        // is read to the end of the path as that URL, userinfo included; past a few such starts, as unparsed.
+        const from = segments[j] === "" ? `/${segments.slice(j).join("/")}` : schemeOf(percentDecode(segments[j])) ? segments.slice(j).join("/") : undefined;
+        if (from === undefined) continue;
+        if ((rooted += 1) > MAX_TAIL_URLS) {
+          ctx.capture.unparsed();
+          break;
+        }
+        if (isRootedUrl(percentDecode(from))) redactPiece(from, ctx, depth);
       }
     }
     segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${REDACTED}`;
     segments.length = keyed + 1;
   }
-  let path = segments.map((segment) => scrubPiece(redactMatrix(segment, ctx), ctx, percentDecode)).join("/");
+  let path = segments.map((segment) => scrubPiece(redactMatrix(segment, ctx, depth), ctx, percentDecode)).join("/");
   const decoded = percentDecode(path);
   const scrubbed = ctx.registry.scrub(decoded);
   if (scrubbed !== decoded) path = scrubbed.split("/").map(encodePiece).join("/");
@@ -749,7 +792,7 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
   let opaque: string | undefined;
   if (!url.pathname.startsWith("/")) {
     // An opaque path (mailto:token=V?subject=x, urn:x:token=V): its key=value pairs are read as parameters.
-    const path = redactOpaquePath(url.pathname, ctx);
+    const path = redactOpaquePath(url.pathname, ctx, depth);
     if (scrubPiece(path, ctx, percentDecode) !== path) return url.protocol + REDACTED;
     if (path !== url.pathname) [opaque, changed] = [path, true];
   } else {
@@ -831,12 +874,26 @@ function redactRef(ref: string, ctx: Context, depth: number, base?: string): str
     const relative = redactRef(ref, ctx, depth, `${scheme}//${STAND_IN_HOST}/`);
     return own === ref && relative !== ref ? relative : own;
   }
-  const stand = base ?? (special ? `${scheme}//${STAND_IN_HOST}/` : DUMMY_BASE);
-  const redacted = urlIn(ref, ctx, stand, depth);
-  if (!isRelativeRef(ref, schemeOf(stand)) || redacted === ref || !redacted.startsWith(stand)) return redacted;
+  const root = base ?? (special ? `${scheme}//${STAND_IN_HOST}/` : DUMMY_BASE);
   const text = urlText(ref);
   const rest = scheme === undefined ? text : text.slice(scheme.length);
-  return (scheme ?? "") + (/^[\\/]/.test(rest) ? "/" : "") + redacted.slice(stand.length);
+  const relative = isRelativeRef(ref, schemeOf(root));
+  // A relative-path reference (../callback) is read in a stand-in directory as deep as its .. segments can climb,
+  // so the levels it climbs above itself survive the parser's dot-segment removal and are written back as ../.
+  const pathRelative = relative && !/^[\\/]/.test(rest) && !/^[?#]/.test(rest);
+  const climbs = pathRelative ? rawPath(rest, SPECIAL_SCHEMES.has(schemeOf(root) ?? "")).split("/").filter((segment) => /^(?:\.|%2e){2}$/i.test(segment)).length : 0;
+  const stand = root + STAND_IN_DIR.repeat(climbs);
+  const redacted = urlIn(ref, ctx, stand, depth);
+  if (!relative || redacted === ref || !redacted.startsWith(root)) return redacted;
+  if (!pathRelative) return (scheme ?? "") + (/^[\\/]/.test(rest) ? "/" : "") + redacted.slice(root.length);
+  let path = redacted.slice(root.length);
+  let kept = 0;
+  while (kept < climbs && path.startsWith(STAND_IN_DIR)) [path, kept] = [path.slice(STAND_IN_DIR.length), kept + 1];
+  path = "../".repeat(climbs - kept) + path;
+  // ./ keeps a reference to the directory itself (.) and a first segment with a colon from reading as a scheme.
+  if ((path === "" || /^[?#]/.test(path)) && !/^[?#]/.test(rest) && rest !== "") path = `./${path}`;
+  else if (/^[^/?#]*:/.test(path)) path = `./${path}`;
+  return (scheme ?? "") + path;
 }
 
 /**
@@ -848,8 +905,7 @@ export function redactUrl(ref: string, options: RedactionOptions & { base?: stri
   return urlIn(ref, contextOf(options), options.base);
 }
 
-/** The URL a response came from: the request URL resolved through each redirect hop's Location. */
-/** @internal Shared with report-redaction.ts. */
+/** @internal Shared with report-redaction.ts. The URL a response came from: the request URL resolved through each redirect hop's Location. */
 export function finalUrl(requestUrl: unknown, redirects: readonly unknown[]): string | undefined {
   let url = typeof requestUrl === "string" ? requestUrl : undefined;
   for (const record of redirects as Array<Record<string, unknown> | undefined>) {
@@ -869,9 +925,8 @@ export function headerValue(headers: Array<[string, string]>, name: string): str
   return headers.find(([key]) => key.toLowerCase() === name)?.[1];
 }
 
-/** @internal Shared with report-redaction.ts. */
 /**
- * Redacts each header field on its own; repeated fields (a pair list, Set-Cookie) are joined only for display, after
+ * @internal Shared with report-redaction.ts. Redacts each header field on its own; repeated fields (a pair list, Set-Cookie) are joined only for display, after
  * redaction (Set-Cookie with a line break, as the fetch client joins it, others with a comma). Names are own data
  * properties, so __proto__ or toString stays a header.
  */
@@ -1047,31 +1102,34 @@ export function redactTextIn(text: string, ctx: Context): string {
   return ctx.registry.scrub(baseKeywordRule(output, ctx));
 }
 
+/** What ends a value the base rule reads: & or whitespace (a URL or prose delimiter does not). */
+const VALUE_BOUNDARY = /[&\s]/;
 /** The base runner's text body rule: (key=)([^&\s]+) for each of its body keys, anywhere, case-insensitive. */
-/** What ends a value the base rule reads, or a URL or prose delimiter after a kept marker. */
-const VALUE_BOUNDARY = /[&\s#?/\\;,)"'<>\]}]/;
 const BASE_KEYWORD = /(apikey|api_key|authorization|bearer|handoffcode|code|otp|password|refreshtoken|sessiontoken|token)=([^&\s]+)/gi;
 
 /**
  * The URL-token and keyword passes only add to what the base rule removed: every value it masked (inside a URL token
- * too: a path, matrix, opaque path or host) is masked, and captured, unless it is exactly a marker up to a value
- * boundary, so applying the rule to its own output changes nothing.
+ * too: a path, matrix, opaque path or host) is masked to the base extent (a path or fragment after it is lost, as in
+ * the base), and captured, unless it is exactly a marker up to & whitespace or the end, so applying the rule to its
+ * own output changes nothing.
  */
 function baseKeywordRule(text: string, ctx: Context): string {
   if (!text.includes("=")) return text;
   return text.replace(BASE_KEYWORD, (match: string, key: string, value: string, offset: number) => {
     const start = offset + key.length + 1;
-    // Already masked only when a marker is the whole value, up to a value boundary (& whitespace, the end) or a URL
-    // delimiter an earlier pass kept (token=[REDACTED]#top); text right after a marker (token=[REDACTED]V) is masked.
+    // Already masked only when a marker is the whole value, up to & whitespace or the end; anything after a marker
+    // (token=[REDACTED]V, token=[REDACTED]/V#top) is masked to the base extent, as the base masked it.
     const marker = MARKERS.find((item) => text.startsWith(item, start));
     if (marker !== undefined && (start + marker.length === text.length || VALUE_BOUNDARY.test(text[start + marker.length]))) return match;
-    const own = marker !== undefined && value.startsWith(marker) ? value.slice(marker.length) : value;
-    // The value's head before a URL or prose delimiter (token=V#top, token=V/path; what the weak-name gate judges) and the value as the rule masks it.
-    const values = [value, own].flatMap((item) => {
+    // After a marker, the value is what follows it past any delimiter (token=[REDACTED]/V#top holds V#top).
+    const own = marker !== undefined && value.startsWith(marker) ? value.slice(marker.length).replace(/^[#?/\\;,]+/, "") : value;
+    // The value's head before a URL or prose delimiter (token=V#top, token=V/path) and the value as the rule masks it,
+    // each judged on its own by the weak-name gate (a base64 value with a slash looks generated only whole).
+    for (const item of [own, value]) {
       const head = item.split(/[#?/\\;,)"'<>\]}]/)[0];
-      return [head, percentDecode(head), item, percentDecode(item)];
-    });
-    ctx.capture?.found(key, values);
+      ctx.capture?.found(key, [head, percentDecode(head)]);
+      ctx.capture?.found(key, [item, percentDecode(item)]);
+    }
     return `${key}=${REDACTED}`;
   });
 }

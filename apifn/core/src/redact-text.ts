@@ -57,6 +57,9 @@ export type UrlRange = [number, number];
  * Bearer/Basic. A key inside a URL token is left to the structured URL pass, so a key after the token on the same
  * line is still found. Line starts and ends are cached, so the scan stays linear.
  */
+/** A report marker ([REDACTED], [REDACTED: reason]) followed by & whitespace or the end. */
+const MASKED_VALUE = /^\[REDACTED(?:: [a-z ]{1,50})?\](?=[&\s]|$)/;
+
 export function keywordSpans(text: string, names: ReadonlySet<string>, urls: readonly UrlRange[] = []): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   let url = 0;
@@ -140,6 +143,13 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
     if (keyword && separator >= 0 && start >= keyCovered) {
       let valueStart = separator;
       while (text[valueStart] === " " || text[valueStart] === "\t") valueStart += 1;
+      // A key=value whose value is exactly a marker up to & whitespace or the end is already masked (the base rule's
+      // test), so a sanitized text redacted again keeps what follows it.
+      const marked = text[end] === "=" && valueStart === end + 1 ? MASKED_VALUE.exec(text.slice(valueStart, valueStart + 64)) : null;
+      if (marked) {
+        keyCovered = valueStart + marked[0].length;
+        continue;
+      }
       let valueEnd = lineEnd(valueStart);
       if (/^[\s"'{[(<\\]*$/.test(text.slice(valueStart, valueEnd))) {
         let next = valueEnd;

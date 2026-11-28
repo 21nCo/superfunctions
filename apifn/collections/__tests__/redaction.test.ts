@@ -874,10 +874,11 @@ describe("round 8 boundary families", () => {
   const echoing = (respond: (req: Request) => Response | Promise<Response>): typeof fetch =>
     (async (input: RequestInfo | URL, init?: RequestInit) => respond(new Request(input, init))) as typeof fetch;
 
-  it("keeps a safe suffix after a redacted URL value, also when the text is redacted again", () => {
+  it("masks a URL value to the base extent (& or whitespace), also when the text is redacted again", () => {
     const secret = fake("suffix-token");
     const once = redactText(`see https://h.example.test/x?token=${secret}#frag and https://h.example.test/y?api_key=${secret}&page=2`);
-    expect(once).toBe("see https://h.example.test/x?token=[REDACTED]#frag and https://h.example.test/y?api_key=[REDACTED]&page=2");
+    // The base rule masked a value up to & or whitespace, so a fragment after it goes with it (round 19).
+    expect(once).toBe("see https://h.example.test/x?token=[REDACTED] and https://h.example.test/y?api_key=[REDACTED]&page=2");
     expect(redactText(once)).toBe(once);
     // Metadata members are not credentials: token_type and a JSON state member stay.
     expect(JSON.parse(redactBody(JSON.stringify({ token_type: "Bearer", state: "completed", id_token_hint: secret }), { contentType: "application/json" })!)).toEqual({ token_type: "Bearer", state: "completed", id_token_hint: "[REDACTED]" });
@@ -1133,7 +1134,7 @@ describe("round 9 boundary families", () => {
       }
     }
     expect(redactText(`GET https://h.example.test/x?token=abcd1234&page=2 password=${secret}`)).toBe("GET https://h.example.test/x?token=[REDACTED]&page=2 password=[REDACTED]");
-    expect(redactText(`see https://h.example.test/x?access_token=abcd1234#frag client_secret=${secret}`)).toBe("see https://h.example.test/x?access_token=[REDACTED]#frag client_secret=[REDACTED]");
+    expect(redactText(`see https://h.example.test/x?access_token=abcd1234#frag client_secret=${secret}`)).toBe("see https://h.example.test/x?access_token=[REDACTED] client_secret=[REDACTED]");
     // A URL token owns only its own extent (round 12): text after the whitespace that ends it is kept.
     expect(redactText(`https://h.example.test/x?token=${secret} more words`)).toBe("https://h.example.test/x?token=[REDACTED] more words");
   });
@@ -1656,7 +1657,7 @@ describe("round 11 boundary families", () => {
       }
       expect(redactText(`note ${key}=${secret}`), key).not.toContain(secret);
     }
-    expect(redactText(`see https://h.example.test/path/token=${secret}?view=full`)).toBe("see https://h.example.test/path/token=[REDACTED]?view=full");
+    expect(redactText(`see https://h.example.test/path/token=${secret}?view=full`)).toBe("see https://h.example.test/path/token=[REDACTED]");
   });
 });
 
@@ -1881,7 +1882,7 @@ describe("round 12 boundary families", () => {
         expect(redactUrl(token), token).not.toContain(secret);
       }
     }
-    expect(redactText(`see mailto:token=${secret}?subject=safe`)).toBe("see mailto:token=[REDACTED]?subject=safe");
+    expect(redactText(`see mailto:token=${secret}?subject=safe`)).toBe("see mailto:token=[REDACTED]");
   });
 
   it("sanitizes a result whose hop host holds a known value identically on every pass, keeping port, path, query and safe references", () => {
@@ -2758,7 +2759,7 @@ describe("round 17 boundary families", () => {
         expect(registered((registry) => registry.collectRequest({ body: text, headers: { "content-type": "text/plain" } }), value), text).toBe(true);
       }
     }
-    for (const text of ["see https://h.example.test/x/a=1&page=2#top", "see https://h.example.test/x?token=[REDACTED]#top"]) {
+    for (const text of ["see https://h.example.test/x/a=1&page=2#top", "see https://h.example.test/x?token=[REDACTED]&page=2#top"]) {
       expect(redactBody(text, { contentType: "text/plain" })).toBe(text);
     }
 
@@ -2972,7 +2973,7 @@ describe("round 18 boundary families", () => {
       expect(redactBody(once, { contentType: "text/plain" }), text).toBe(once);
       expect(registered((registry) => registry.collectRequest({ body: text, headers: { "content-type": "text/plain" } }), value), text).toBe(true);
     }
-    for (const text of ["see https://h.example.test/x?token=[REDACTED]#top", "see https://h.example.test/x?code=[REDACTED]&page=2", "see https://h.example.test/token=[REDACTED]"]) {
+    for (const text of ["see https://h.example.test/x?token=[REDACTED] now", "see https://h.example.test/x?code=[REDACTED]&page=2", "see https://h.example.test/token=[REDACTED]"]) {
       expect(redactBody(text, { contentType: "text/plain" }), text).toBe(text);
     }
 
@@ -3057,5 +3058,150 @@ describe("round 18 boundary families", () => {
     expect(sent[0]!.headers.authorization).toBeUndefined();
     expect(report.results[0]?.warnings).toContain(PROVENANCE_WARNINGS.collection);
     expectAbsent(outputs, [value]);
+  });
+});
+
+describe("round 19 boundary families", () => {
+  const reply = (status: number, body: string, headers: unknown = {}): HttpClientResponse => ({ status, headers: headers as Record<string, string>, body, size: body.length, duration: 1 });
+  const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+  const expectAbsent = (outputs: Record<string, string>, values: string[]) => {
+    for (const [name, text] of Object.entries(outputs)) for (const value of values) expect(text, `${name} ${value}`).not.toContain(value);
+  };
+  const registered = (collect: (registry: ReturnType<typeof createCredentialRegistry>) => void, value: string) => {
+    const registry = createCredentialRegistry();
+    try {
+      collect(registry);
+    } catch {
+      // An incomplete source still registers what it read before the collection throws.
+    }
+    return registry.scrub(`echo ${value} end`) !== `echo ${value} end`;
+  };
+  const sanitized = (url: string, value: string, request?: Record<string, string>, response: Record<string, string> = {}) =>
+    sanitizeRequestResult({
+      name: "n",
+      status: "failed",
+      url,
+      ...(request ? { request: { method: "GET", url, headers: request } } : {}),
+      response: { status: 200, headers: response, body: `echo ${value}` },
+      assertions: [{ name: "echo", passed: false, actual: value }],
+    } as never) as { url: string };
+
+  it("captures every value a structured position masks: nested matrix values, keyed-tail URLs, a top-level URL and extra header tokens", async () => {
+    const value = fake("structured-leaf");
+    const nested = encodeURIComponent(`https://cb.example.test/x?client_secret=${value}`);
+    const urls = [
+      `https://h.example.test/a;access_token=${nested}/b`,
+      `https://h.example.test/a;next=${nested}/b`,
+      `mailto:x@example.test?access_token=${nested}`,
+      `https://h.example.test/token=a/https://u:${value}@o.example.test/cb`,
+      `https://h.example.test/token=a//u:${value}@o.example.test/cb`,
+      `https:alice:${value}@host.example.test/p`,
+    ];
+    for (const url of urls) {
+      const result = sanitized(url, value);
+      expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [value]);
+      expect(result.url, url).not.toBe(WITHHELD);
+    }
+    // The matrix value keeps its key, and a non-credential matrix value loses only its nested credential.
+    expect(sanitized(urls[0]!, value).url).toBe("https://h.example.test/a;access_token=[REDACTED]/b");
+    expect(decodeURIComponent(sanitized(urls[1]!, value).url)).toBe("https://h.example.test/a;next=https://cb.example.test/x?client_secret=[REDACTED]/b");
+    expect(sanitized(urls[5]!, value).url).toBe("https://host.example.test/p");
+    for (const header of [`Bearer ${value} extra`, `Bearer ${value} extra words`]) {
+      for (const [request, response] of [[{ authorization: header }, {}], [undefined, { authorization: header }]] as const) {
+        const result = sanitized("https://h.example.test/x", value, request, response);
+        expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [value]);
+      }
+    }
+    // The scheme of an Authorization header is not a credential, and auth-params stay to their own rule.
+    const digest = createCredentialRegistry();
+    digest.collectRequest({ url: "https://h.example.test/", headers: { authorization: `Digest username="u", realm="r", extra` } });
+    expect(digest.scrub("Digest realm")).toBe("Digest realm");
+
+    const httpClient: HttpClient = { send: async (req) => reply(200, `echo ${decodeURIComponent(req.url).split("client_secret=")[1]?.split("/")[0]} ${req.headers.authorization}`) };
+    const items = [request("matrix", { method: "GET", url: `{{baseUrl}}/a;access_token=${nested}/b`, headers: [{ name: "Authorization", value: `Bearer ${value} extra` }] }, failing)];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
+    expect(report.results[0]).toMatchObject({ status: "failed", statusCode: 200 });
+    expectAbsent(outputs, [value]);
+  });
+
+  it("masks every base span to & or whitespace, after a value or a literal marker, and stays idempotent", async () => {
+    const value = fake("base-extent");
+    const shapes: Array<[string, string]> = [];
+    for (const delimiter of ["/", ";", ",", "#", "?"]) {
+      shapes.push([`see https://h.example.test/x;token=AbC${delimiter}${value}?page=2 now`, "see https://h.example.test/x;token=[REDACTED] now"]);
+      shapes.push([`see https://h.example.test/a;token=[REDACTED]${delimiter}${value}#top now`, "see https://h.example.test/a;token=[REDACTED] now"]);
+      // Outside a URL token the line keyword rule (unchanged) masks the rest of the line.
+      shapes.push([`token=[REDACTED]${delimiter}${value}&page=2`, "token=[REDACTED]"]);
+      shapes.push([`note token=AbC${delimiter}${value}`, "note token=[REDACTED]"]);
+    }
+    for (const [text, expected] of shapes) {
+      const once = redactBody(text, { contentType: "text/plain" })!;
+      expect(once, text).toBe(expected);
+      expect(redactBody(once, { contentType: "text/plain" }), text).toBe(once);
+    }
+    // What follows a marker is captured on its own (here under a strong name, which the weak-name gate never holds back).
+    for (const delimiter of ["/", ";", "#"]) {
+      expect(registered((registry) => registry.collectRequest({ body: `password=[REDACTED]${delimiter}${value}#top`, headers: { "content-type": "text/plain" } }), value), delimiter).toBe(true);
+    }
+
+    const httpClient: HttpClient = { send: async () => reply(500, shapes.map(([text]) => text).join("\n"), { "content-type": "text/plain" }) };
+    const { report, outputs } = await runAndReportAll([request("extent", { method: "GET", url: "{{baseUrl}}/m" }, failing)], { environment: "test", allowScripts: true, httpClient });
+    expect(report.results[0]).toMatchObject({ statusCode: 500 });
+    expectAbsent(outputs, [value]);
+  });
+
+  it("emits a relative reference that resolves against its hop to the original target", async () => {
+    const value = fake("dot-ref");
+    const hop = "https://example.test/a/b/c/d";
+    const refs = [
+      `../callback?access_token=${value}&page=2`,
+      `./x/../cb?code=${value}&page=2`,
+      `../../cb?code=${value}`,
+      `../x/../../cb?code=${value}`,
+      `./?code=${value}`,
+      `.?code=${value}`,
+      `..?code=${value}`,
+      `cb?code=${value}`,
+    ];
+    for (const name of ["location", "content-location", "referer"]) {
+      for (const ref of refs) {
+        const once = redactHeaders({ [name]: ref }, { base: hop })[name]!;
+        expect(once, ref).not.toContain(value);
+        expect(new URL(once, hop).pathname, `${name} ${ref} -> ${once}`).toBe(new URL(ref, hop).pathname);
+        expect(redactHeaders({ [name]: once }, { base: hop })[name], ref).toBe(once);
+      }
+    }
+    expect(redactHeaders({ location: refs[0]! }, { base: hop }).location).toBe("../callback?access_token=[REDACTED]&page=2");
+
+    const httpClient: HttpClient = { send: async () => reply(302, `moved ${value}`, { location: refs[0] }) };
+    const { report, outputs } = await runAndReportAll([request("dots", { method: "GET", url: "{{baseUrl}}/a/b/c" }, failing)], { environment: "test", allowScripts: true, httpClient });
+    expect(JSON.stringify(report.results[0])).toContain("../callback?access_token=[REDACTED]&page=2");
+    expectAbsent(outputs, [value]);
+  });
+
+  it("keeps interleaved registry adds and scrubs near linear in the values registered", () => {
+    const run = (n: number) => {
+      const registry = createCredentialRegistry();
+      for (let i = 0; i < n; i += 1) {
+        registry.add(`credential-${i}-${fake("grow")}`);
+        registry.scrub(`fixed diagnostic text ${i}`);
+      }
+      return registry;
+    };
+    const timed = (n: number) => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let sample = 0; sample < 3; sample += 1) {
+        const started = performance.now();
+        run(n);
+        best = Math.min(best, performance.now() - started);
+      }
+      return Math.max(best, 1);
+    };
+    // 4x the values: about 4-5x for O(n log n), 16x for a rebuild per scrub.
+    expect(timed(2_048) / timed(512)).toBeLessThan(9);
+    // Every value stays known across the levels the registry merges.
+    const registry = run(300);
+    for (const i of [0, 1, 127, 128, 255, 299]) expect(registry.scrub(`x credential-${i}-${fake("grow")} y`), String(i)).toBe("x [REDACTED] y");
+    expect(registry.scrub("x credential-300 y")).toBe("x credential-300 y");
   });
 });
