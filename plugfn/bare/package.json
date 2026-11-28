@@ -32,6 +32,11 @@
   "devDependencies": {
     "@plugfn/cli": "0.3.1"
   },
+  "superfunctions": {
+    "initFunction": "plugFn",
+    "schemaVersion": 9,
+    "namespace": "plugfn"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
