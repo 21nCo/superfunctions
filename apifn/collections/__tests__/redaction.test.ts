@@ -3461,9 +3461,10 @@ describe("round 22 boundary families", () => {
         expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, secrets);
       }
     }
-    // The gates hold: a JSON piece is read with the credential-key gates, a count and a weak name's text stay known text.
+    // The gates hold: a count and a weak name's text stay known text (a credential header's JSON leaves are registered
+    // whatever their key since round 23).
     const registry = createCredentialRegistry();
-    registry.collectRequest({ url: "https://h.example.test/", headers: { "x-api-key": JSON.stringify({ page: "pending-page" }), "x-ratelimit-remaining-tokens": "149984" } });
+    registry.collectRequest({ url: "https://h.example.test/", headers: { "x-ratelimit-remaining-tokens": "149984" } });
     expect(registry.scrub("page pending-page 149984")).toBe("page pending-page 149984");
     const weak = createCredentialRegistry();
     weak.collectResponse({ headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending" } });
@@ -3525,5 +3526,92 @@ describe("round 22 boundary families", () => {
     };
     // 8x the spaces: about 8x when linear, 64x for the lazy unquote regex.
     for (const newline of [false, true]) for (const response of [false, true]) expect(timed(80_000, newline, response) / timed(10_000, newline, response), `${newline} ${response}`).toBeLessThan(16);
+  });
+});
+
+describe("round 23 boundary families", () => {
+  const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+  const expectAbsent = (outputs: Record<string, string>, values: string[]) => {
+    for (const [name, text] of Object.entries(outputs)) for (const value of values) expect(text, `${name} ${value}`).not.toContain(value);
+  };
+  const sanitized = (echo: string, request: Record<string, string> | undefined, response: Record<string, string> | undefined) =>
+    sanitizeRequestResult({
+      name: "n",
+      status: "failed",
+      url: "https://h.example.test/x",
+      ...(request ? { request: { method: "GET", url: "https://h.example.test/x", headers: request } } : {}),
+      response: { status: 200, headers: response ?? {}, body: `echo ${echo}` },
+      assertions: [{ name: "echo", passed: false, actual: echo }],
+    } as never);
+
+  it("registers every value of a credential header as the union of a plain and a quote-aware reading", async () => {
+    const value = fake("union");
+    const other = fake("union-other");
+    // [header, value, what a body echo and the assertion actual repeat, what must not appear]
+    const cases: Array<[string, string, string, string]> = [
+      ["x-api-key", `x"y ${value}`, value, value],
+      ["authorization", `Bearer x"y ${value}`, value, value],
+      ["x-api-key", `"unclosed ${value}`, value, value],
+      ["authorization", `Bearer "${value},${other}" extra`, value, value],
+      ["authorization", `Bearer "${value},${other}" extra`, other, other],
+      ["authorization", `Bearer "${value},${other}" extra`, `${value},${other}`, value],
+      ["x-api-key", `"xxxx,https://u:${value}@o.example.test/" y`, value, value],
+      ["authorization", `Custom aaaa bbbb {"access_token": "${value}",`, value, value],
+      ["x-api-key", `"${value}\\\\" second`, `${value}\\`, value],
+      ["authorization", `Custom ["${value}"]`, value, value],
+      ["x-api-key", JSON.stringify({ note: value }), value, value],
+      ["x-api-key", `${other};${value}`, value, value],
+    ];
+    for (const [name, header, echo, secret] of cases) {
+      for (const [request, response] of [[{ [name]: header }, undefined], [undefined, { [name]: header }]] as const) {
+        const result = sanitized(echo, request, response);
+        expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [secret]);
+      }
+    }
+    // A JSON container anywhere in the value that does not parse leaves provenance incomplete; one that parses does not.
+    expect(() => createCredentialRegistry().collectRequest({ headers: { authorization: `Custom aaaa bbbb {"access_token": "${value}",` } })).toThrow();
+    expect(() => createCredentialRegistry().collectRequest({ headers: { "x-api-key": `a {"note": "${value}", "x": 1} b` } })).not.toThrow();
+    // The weak gates hold.
+    const weak = createCredentialRegistry();
+    weak.collectRequest({ url: "https://h.example.test/", headers: { "x-ratelimit-remaining-tokens": "149984" } });
+    weak.collectResponse({ headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending" } });
+    expect(weak.scrub("pending 149984")).toBe("pending 149984");
+    const digest = createCredentialRegistry();
+    digest.collectRequest({ url: "https://h.example.test/", headers: { authorization: `Digest realm="api.example.test", uri="/x", response="${value}"` } });
+    expect(digest.scrub(`api.example.test /x ${value}`)).toBe("api.example.test /x [REDACTED]");
+
+    const httpClient: HttpClient = { send: async (req) => ({ status: 200, headers: {}, body: `echo ${req.url.endsWith("/w") ? other : value}`, size: 1, duration: 1 }) };
+    const items = [
+      request("stray", { method: "GET", url: "{{baseUrl}}/x", headers: [{ name: "X-Api-Key", value: `x"y ${value}` }] }, failing),
+      request("quoted", { method: "GET", url: "{{baseUrl}}/w", headers: [{ name: "Authorization", value: `Bearer "${value},${other}" extra` }] }, failing),
+      request("json", { method: "GET", url: "{{baseUrl}}/x", headers: [{ name: "X-Api-Key", value: JSON.stringify({ note: value }) }] }, failing),
+      request("semicolon", { method: "GET", url: "{{baseUrl}}/w", headers: [{ name: "X-Api-Key", value: `${value};${other}` }] }, failing),
+    ];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
+    expect(report.results.map((result) => result.status)).toEqual(["failed", "failed", "failed", "failed"]);
+    expectAbsent(outputs, [value, other]);
+  });
+
+  it("reads a credential header of stray quotes, short tokens and open containers in linear time", () => {
+    const shapes: Array<(n: number) => string> = [(n) => 'x"y '.repeat(n), (n) => '"a '.repeat(n), (n) => '{"a" [1 '.repeat(n), (n) => "a;b,".repeat(n)];
+    for (const shape of shapes) {
+      const timed = (n: number) => {
+        const header = { "x-api-key": shape(n) };
+        let best = Number.POSITIVE_INFINITY;
+        for (let sample = 0; sample < 3; sample += 1) {
+          const registry = createCredentialRegistry();
+          const started = performance.now();
+          try {
+            registry.collectRequest({ url: "https://h.example.test/", headers: header });
+          } catch {
+            // An open container leaves provenance incomplete; only the time matters here.
+          }
+          best = Math.min(best, performance.now() - started);
+        }
+        return Math.max(best, 1);
+      };
+      // 8x the length: about 8x when linear, 64x when quadratic.
+      expect(timed(16_000) / timed(2_000), shape(1)).toBeLessThan(16);
+    }
   });
 });

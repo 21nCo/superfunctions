@@ -98,31 +98,53 @@ export function isRelativeRef(ref: string, baseScheme: string | undefined): bool
   return special && scheme === baseScheme && !authority.test(text.slice(scheme.length));
 }
 
+const isSpace = (char: string): boolean => char === " " || char === "\t" || char === "\n" || char === "\r" || char === "\f" || char === "\v" || /\s/.test(char);
+const WRAPPERS = new Set(['"', "'", "[", "]", "{", "}"]);
+
 /**
- * The pieces of a credential header by one index scan (linear whatever the input): its whitespace tokens, trailing
- * commas trimmed, and each token's comma parts. A quoted string (spaces and commas included, an unclosed one to the
- * end) stays inside one token and one part.
+ * The plain reading of a credential header (one index scan): pieces split on whitespace, commas and semicolons with
+ * no quote state, each without the quotes, brackets and braces around it. No quote, however placed, hides a piece.
  */
-export function credentialTokens(value: string): { tokens: string[]; parts: string[] } {
-  const tokens: string[] = [];
-  const parts: string[] = [];
-  let tokenStart = -1;
-  let partStart = -1;
-  let quoted = false;
+export function plainPieces(value: string): string[] {
+  const pieces: string[] = [];
+  let start = -1;
   for (let index = 0; index <= value.length; index++) {
     const char = value[index];
-    if (quoted && index < value.length) {
-      if (char === "\\" && index + 1 < value.length) index += 1;
-      else if (char === '"') quoted = false;
-      continue;
-    }
-    const space = index === value.length || /\s/.test(char);
-    if (space || char === ",") {
+    if (index === value.length || char === "," || char === ";" || isSpace(char)) {
+      if (start >= 0) {
+        let from = start;
+        let to = index;
+        while (from < to && WRAPPERS.has(value[from])) from += 1;
+        while (to > from && WRAPPERS.has(value[to - 1])) to -= 1;
+        if (to > from) pieces.push(value.slice(from, to));
+      }
+      start = -1;
+    } else if (start < 0) start = index;
+  }
+  return pieces;
+}
+
+/**
+ * The quote-aware reading of a credential header (one index scan): its whitespace tokens (trailing commas and
+ * semicolons trimmed), their comma and semicolon parts, and each quoted string's content without its escapes, with
+ * the name of the param it is the value of. A quoted string opens only at the start of a token or part or right after
+ * =, keeps spaces, commas and semicolons inside its piece, and an unclosed one runs to the end.
+ */
+export function quotedPieces(value: string): { tokens: string[]; parts: string[]; quoted: Array<{ name?: string; text: string }> } {
+  const tokens: string[] = [];
+  const parts: string[] = [];
+  const quoted: Array<{ name?: string; text: string }> = [];
+  let tokenStart = -1;
+  let partStart = -1;
+  for (let index = 0; index <= value.length; index++) {
+    const char = value[index];
+    const space = index === value.length || isSpace(char);
+    if (space || char === "," || char === ";") {
       if (partStart >= 0) parts.push(value.slice(partStart, index));
       partStart = -1;
       if (space && tokenStart >= 0) {
         let end = index;
-        while (end > tokenStart && value[end - 1] === ",") end -= 1;
+        while (end > tokenStart && (value[end - 1] === "," || value[end - 1] === ";")) end -= 1;
         tokens.push(value.slice(tokenStart, end));
         tokenStart = -1;
       }
@@ -130,23 +152,69 @@ export function credentialTokens(value: string): { tokens: string[]; parts: stri
     }
     if (tokenStart < 0) tokenStart = index;
     if (partStart < 0) partStart = index;
-    if (char === '"') quoted = true;
+    if (char !== '"' || (index !== partStart && value[index - 1] !== "=")) continue;
+    let end = index + 1;
+    while (end < value.length && value[end] !== '"') end += value[end] === "\\" ? 2 : 1;
+    const name = value[index - 1] === "=" ? value.slice(partStart, index - 1).trim().toLowerCase() : undefined;
+    quoted.push({ ...(name === undefined ? {} : { name }), text: value.slice(index + 1, Math.min(end, value.length)).replace(/\\([\s\S])/g, "$1") });
+    // The closing quote is the last character of this piece; an unclosed string ends the value.
+    index = Math.min(end, value.length - 1);
   }
-  return { tokens, parts };
+  return { tokens, parts, quoted };
+}
+
+/**
+ * Each JSON container in a credential header (one index scan): a { or [ that starts the value, a token or a part, or
+ * follows =, read string-aware to its matching close. A span is undefined when it never closes (the rest of the value).
+ */
+export function jsonSpans(value: string): Array<string | undefined> {
+  const spans: Array<string | undefined> = [];
+  for (let index = 0; index < value.length; index++) {
+    const char = value[index];
+    if (char !== "{" && char !== "[") continue;
+    const before = index === 0 ? " " : value[index - 1];
+    if (!isSpace(before) && before !== "," && before !== ";" && before !== "=") continue;
+    let next = index + 1;
+    while (next < value.length && isSpace(value[next])) next += 1;
+    const follow = value[next] ?? "";
+    if (char === "{" ? follow !== '"' && follow !== "}" : !/^[[{"\]\d-]$/.test(follow)) continue;
+    let depth = 0;
+    let end = index;
+    for (; end < value.length; end++) {
+      const inner = value[end];
+      if (inner === '"') {
+        end += 1;
+        while (end < value.length && value[end] !== '"') end += value[end] === "\\" ? 2 : 1;
+      } else if (inner === "{" || inner === "[") depth += 1;
+      else if ((inner === "}" || inner === "]") && --depth === 0) break;
+    }
+    if (end >= value.length) {
+      spans.push(undefined);
+      break;
+    }
+    spans.push(value.slice(index, end + 1));
+    index = end;
+  }
+  return spans;
 }
 
 /**
  * A quoted header value or piece without its quotes and escapes (surrounding whitespace trimmed by index, one leading
- * quote required, one trailing quote stripped when present), or undefined when it does not start with a quote.
+ * quote required, one trailing quote stripped unless an odd run of backslashes escapes it), or undefined when it does
+ * not start with a quote.
  */
 export function unquote(value: string): string | undefined {
   let start = 0;
   let end = value.length;
-  while (start < end && /\s/.test(value[start])) start += 1;
-  while (end > start && /\s/.test(value[end - 1])) end -= 1;
+  while (start < end && isSpace(value[start])) start += 1;
+  while (end > start && isSpace(value[end - 1])) end -= 1;
   if (value[start] !== '"') return undefined;
   start += 1;
-  if (end > start && value[end - 1] === '"' && value[end - 2] !== "\\") end -= 1;
+  if (end > start && value[end - 1] === '"') {
+    let slashes = 0;
+    while (end - 2 - slashes >= start && value[end - 2 - slashes] === "\\") slashes += 1;
+    if (slashes % 2 === 0) end -= 1;
+  }
   return value.slice(start, end).replace(/\\([\s\S])/g, "$1");
 }
 
@@ -196,6 +264,9 @@ export function isRootedUrl(value: string): boolean {
   const kind = nestedKind(value);
   return (kind === "url" || kind === "both") && safe(() => new URL(value), undefined) !== undefined;
 }
+
+/** A credential-header piece the URL collector reads: a rooted URL, or scheme: text that parses as a URL. */
+export const isUrlPiece = (text: string): boolean => isRootedUrl(text) || (schemeOf(text) !== undefined && safe(() => new URL(text), undefined) !== undefined);
 
 /**
  * A URL's query and fragment as serialized, an explicit empty ? or # included (url.search and url.hash are "" both

@@ -50,12 +50,15 @@ import {
   SPECIAL_SCHEMES,
   rawPath,
   isRelativeRef,
-  credentialTokens,
+  jsonSpans,
+  plainPieces,
+  quotedPieces,
   unquote,
   jsonScalarAt,
   safe,
   nestedKind,
   isRootedUrl,
+  isUrlPiece,
   suffixOf,
   isFormBody,
 } from "./redact-syntax.js";
@@ -320,12 +323,8 @@ class Registry implements CredentialRegistry {
           else this.add(scheme[2]);
           if (/^basic$/i.test(scheme[1])) basicPasswords(scheme[2]).forEach((password) => this.add(password));
         }
-        if (strong) {
-          // A credential header is masked whole: a value that is a URL or JSON is read by its own collector too.
-          this.collectStructure(value, true);
-          if (unquoted !== undefined) this.collectStructure(unquoted, true);
-          this.collectTokens(lower, value);
-        }
+        // A credential header is masked whole: every piece, URL and JSON container in it is read by its collector too.
+        if (strong) this.collectTokens(lower, value);
       } else if (URL_HEADERS.has(lower)) {
         refIn(value, this.collecting(), base);
       } else {
@@ -337,50 +336,44 @@ class Registry implements CredentialRegistry {
   }
 
   /**
-   * A credential header is masked whole, so one reader takes every piece of it: each whitespace token (a quoted
-   * string, spaces and commas included, stays one) and each comma part (Bearer V extra, Bearer abc,def extra,
-   * X-Api-Key: "V,W" second), after a known auth scheme only in Authorization and Proxy-Authorization, and the text
-   * after the first token (Custom {"access_token": "V"}). A quoted piece is read without its quotes too, and the
-   * Basic password whatever follows the token.
+   * A credential header is masked whole, so every value in it is registered on its own as the union of two readings,
+   * so no reading hides another: the plain reading (whitespace, comma and semicolon pieces, no quote state, wrappers
+   * stripped) and the quote-aware one (tokens, their parts and each quoted string's content, read again plainly). A
+   * known auth scheme is skipped only in Authorization and Proxy-Authorization; the whole value is the whole-value
+   * rule's (a count under x-ratelimit-remaining-tokens is never registered), and so are a descriptive Digest param's
+   * quoted text. Each JSON container is read with every string leaf registered, and one that does not parse leaves
+   * provenance incomplete.
    */
   private collectTokens(lower: string, value: string): void {
-    const { tokens, parts } = credentialTokens(value);
-    // One value is the whole-value rule's (a count under x-ratelimit-remaining-tokens is never registered).
-    if (tokens.length < 2 && parts.length < 2) return;
+    const whole = value.trim();
+    const { tokens, parts, quoted } = quotedPieces(value);
     const schemed = AUTH_HEADERS.has(lower) && tokens.length > 1 && KNOWN_AUTH_SCHEMES.has(tokens[0].toLowerCase());
-    const pieces = new Set([...tokens.slice(schemed ? 1 : 0), ...parts.slice(schemed ? 1 : 0)]);
-    for (const piece of pieces) {
-      this.collectPiece(piece);
-      const unquoted = unquote(piece);
-      if (unquoted !== undefined) this.collectPiece(unquoted);
+    const pieces = new Set<string>([...plainPieces(value).slice(schemed ? 1 : 0), ...tokens.slice(schemed ? 1 : 0), ...parts.slice(schemed ? 1 : 0)]);
+    const texts = [value];
+    for (const { name, text } of quoted) {
+      if (name !== undefined && DESCRIPTIVE_PARAMS.has(name)) continue;
+      pieces.add(text);
+      plainPieces(text).forEach((piece) => pieces.add(piece));
+      texts.push(text);
     }
-    if (tokens.length > 1) {
-      const trimmed = value.trim();
-      this.collectStructure(trimmed.slice(trimmed.indexOf(tokens[0]) + tokens[0].length), true);
-    }
+    pieces.delete(whole);
+    for (const piece of pieces) this.collectPiece(piece);
     if (schemed && /^basic$/i.test(tokens[0])) basicPasswords(tokens[1]).forEach((password) => this.add(password));
+    for (const text of texts) {
+      for (const span of jsonSpans(text)) {
+        const parsed = span === undefined ? undefined : safe(() => ({ value: JSON.parse(span) as unknown }), undefined);
+        if (parsed === undefined || parsed.value === null || typeof parsed.value !== "object") this.incompleteSeen = true;
+        else this.collectJson(parsed.value, false, true);
+      }
+    }
+    if (isUrlPiece(whole)) this.collectUrl(whole);
   }
 
-  /** A piece of a credential header: registered (under the usual floor) and read as a URL or as JSON when it is one. */
+  /** A piece of a credential header: registered (under the usual floor) and read as a URL when it is one. */
   private collectPiece(piece: string): void {
     this.add(piece);
-    this.collectStructure(piece, false);
-  }
-
-  /**
-   * A rooted URL (scheme: or //) goes through the URL collector, a JSON object or array through the JSON collector
-   * with the credential-key gates; a whole value that starts like a JSON container ({" or [{, not a marker such as
-   * [REDACTED] or a {{template}}) but does not parse leaves provenance incomplete.
-   */
-  private collectStructure(piece: string, whole: boolean): void {
     const text = piece.trim();
-    if (text.startsWith("{") || text.startsWith("[")) {
-      const parsed = safe(() => ({ value: JSON.parse(text) as unknown }), undefined);
-      if (parsed !== undefined && parsed.value !== null && typeof parsed.value === "object") this.collectJson(parsed.value, false);
-      else if (whole && /^(?:\{\s*["}]|\[\s*[[{"\]\d-])/.test(text)) this.incompleteSeen = true;
-    } else if (isRootedUrl(text) || (schemeOf(text) !== undefined && safe(() => new URL(text), undefined) !== undefined)) {
-      this.collectUrl(text);
-    }
+    if (isUrlPiece(text)) this.collectUrl(text);
   }
 
   /** A text body by its content, a parsed one (an object a direct result carries) as JSON; a function or symbol is unreadable. */
@@ -415,7 +408,7 @@ class Registry implements CredentialRegistry {
   }
 
   /** Collects credential-keyed leaves whatever their length; a leaf nested deeper under a credential member only when token-shaped. */
-  private collectJson(root: unknown, oauth: boolean): void {
+  private collectJson(root: unknown, oauth: boolean, header = false): void {
     const pending: Array<{ value: unknown; key?: string; inherited?: boolean }> = [{ value: root }];
     // A parsed object a direct result carries may share references or be cyclic: each object is read once, and a
     // tree larger than walkJson copies is not read completely.
@@ -433,6 +426,8 @@ class Registry implements CredentialRegistry {
       if (value === null || typeof value !== "object") {
         // walkJson runs the text passes on every string leaf ({"msg":"token=V"}): what they redact is registered.
         if (typeof value === "string") redactTextIn(value, this.collecting());
+        // A credential header's JSON is masked whole: every string leaf is registered whatever its key.
+        if (header && typeof value === "string") this.collectPiece(value);
         if (key === undefined || !collectable(key, value, this.names, oauth)) continue;
         if (typeof value === "string" ? !inherited || isTokenShaped(value) : !inherited) this.add(value);
         continue;
