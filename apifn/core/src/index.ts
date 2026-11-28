@@ -160,5 +160,5 @@ export {
   redactUrl,
 } from "./redact.js";
 export type { CredentialRegistry, RedactionOptions } from "./redact.js";
-export { sanitizeRequestResult, sanitizeRunReport, truncateUtf8 } from "./report-redaction.js";
-export type { SanitizeOptions } from "./report-redaction.js";
+export { createReportBoundary, sanitizeRequestResult, sanitizeRunReport, truncateUtf8 } from "./report-redaction.js";
+export type { ReportBoundary, SanitizeOptions } from "./report-redaction.js";

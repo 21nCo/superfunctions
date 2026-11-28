@@ -2,7 +2,7 @@
  * Console reporter — colored pass/fail output per request with summary at end.
  */
 
-import { redactText, sanitizeRequestResult } from "@apifn/core";
+import { createReportBoundary } from "@apifn/core";
 import pc from "picocolors";
 import type { Collection, CollectionItem, RequestResult, RunOptions, RunReport, RunReporter } from "../../types.js";
 
@@ -46,19 +46,22 @@ export function createConsoleReporter(options: ConsoleReporterOptions = {}): Run
     dim: (s: string) => (useColor ? pc.dim(s) : s),
   };
 
+  // Every callback sanitizes at its own boundary, with one registry per run seeded from its own arguments.
+  const boundary = createReportBoundary();
   return {
-    onStart(collection: Collection, _options: RunOptions): void {
-      write(`\n${c.bold("apifn test")} — ${c.cyan(redactText(String(collection.info.name)))}\n`);
-      const envName = typeof _options.environment === "string" ? _options.environment : _options.environment.name;
-      write(`${c.dim(`Environment: ${redactText(String(envName))}`)}\n\n`);
+    onStart(collection: Collection, options: RunOptions): void {
+      const names = boundary.start(collection, options);
+      write(`\n${c.bold("apifn test")} — ${c.cyan(names.collection)}\n`);
+      write(`${c.dim(`Environment: ${names.environment}`)}\n\n`);
     },
 
-    onRequestStart(_item: CollectionItem): void {
-      // No per-request start output; results shown on complete
+    onRequestStart(item: CollectionItem): void {
+      // No per-request start output (results show on complete); the item's request seeds the registry.
+      boundary.item(item);
     },
 
     onRequestComplete(unsanitized: RequestResult): void {
-      const result = sanitizeRequestResult(unsanitized);
+      const result = boundary.result(unsanitized);
       const duration = `${result.duration}ms`;
       const statusCode = result.statusCode ? ` ${result.statusCode}` : "";
       write(`  ${badge(result.status, useColor)}  ${result.method}${statusCode}  ${result.name}  ${c.dim(duration)}\n`);
@@ -88,7 +91,7 @@ export function createConsoleReporter(options: ConsoleReporterOptions = {}): Run
     },
 
     onComplete(report: RunReport): void {
-      const { summary } = report;
+      const { summary } = boundary.report(report);
       write("\n");
       write(`${"─".repeat(60)}\n`);
       write(`${c.bold("Results")}\n`);

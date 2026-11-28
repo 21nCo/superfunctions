@@ -6,6 +6,8 @@
  * from redact.ts, which owns the engine. Every function is linear.
  */
 
+export const REDACTED = "[REDACTED]";
+
 export const DEFAULT_REDACT_HEADERS = [
   "authorization",
   "proxy-authorization",
@@ -29,8 +31,8 @@ const EXACT_KEYS = new Set([
 ]);
 /** Names redacted as credentials whose values are collected only when token-shaped (they also name plain data). */
 const WEAK_KEYS = new Set(["key", "auth", "sig", "state", "nonce"]);
-/** Request body parameters that make it an OAuth token-endpoint exchange, where a code member is an authorization code. */
-export const OAUTH_EXCHANGE_KEYS = new Set(["grant_type", "code_verifier", "redirect_uri"]);
+/** The request body parameter that makes it an OAuth token-endpoint exchange, where a code member is an authorization code. */
+export const OAUTH_EXCHANGE_KEYS = new Set(["grant_type"]);
 const KEY_SUFFIXES = [
   "accesskey", "apikey", "assertion", "authorization", "backupcode", "codeverifier", "cookie", "credential",
   "credentials", "jwt", "passphrase", "passwd", "password", "privatekey", "recoverycode", "secret", "secretkey",
@@ -46,6 +48,8 @@ const TEXT_WORDS = [
 const TEXT_EXACT = new Set(["code", "codes", "sid", "state", "auth", "pwd"]);
 /** The base runner's body keys: key= anywhere in a word (xtoken=V) stays a keyword, as it was on the base. */
 const BASE_TEXT_KEYS = /(?:apikey|api_key|authorization|bearer|code|handoffcode|otp|password|refreshtoken|sessiontoken|token)$/i;
+/** A form body key the base runner's body rule masked (totp, passcode, barcode), whatever the classifier says. */
+export const isBaseBodyKey = (key: string): boolean => BASE_TEXT_KEYS.test(key);
 /** Prose words that are credential keys but do not mark a quoted name in value position. */
 export const BARE_WORDS = new Set(["token", "tokens", "secret", "secrets", "key", "keys", "code", "codes", "state", "auth", "bearer"]);
 export const NAME_KEYS = new Set(["name", "key", "header", "field", "param", "parameter"]);
@@ -164,7 +168,7 @@ export function collectable(key: string, value: unknown, names: ReadonlySet<stri
   const form = lastForm(key);
   if (form === "code") return oauth;
   if (names.has(key.trim().toLowerCase()) || (isCredentialName(key, names) && !WEAK_KEYS.has(form))) return true;
-  return typeof value === "string" && value.length >= 8 && isTokenShaped(value);
+  return typeof value === "string" && value.length >= 8 && isOpaqueValue(value);
 }
 
 /** Layer 2: a word that, followed by a separator, starts a credential value (followed by =, a base body key too). */
@@ -180,6 +184,10 @@ export function isTextKeyword(token: string, names: ReadonlySet<string>, equals 
     });
   });
 }
+
+/** A token-shaped value beyond identifier syntax: a digit, mixed case or base64 punctuation (not created_at or VALIDATION_ERROR). */
+const isOpaqueValue = (value: string): boolean =>
+  isTokenShaped(value) && (/[0-9+/]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)));
 
 /** A value shaped like a token: 8+ token68 characters, not a plain word. */
 export const isTokenShaped = (value: string): boolean =>

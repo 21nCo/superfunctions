@@ -1,5 +1,4 @@
-import { redactText, WITHHELD } from "../redact.js";
-import { sanitizeRequestResult } from "../report-redaction.js";
+import { createReportBoundary } from "../report-redaction.js";
 import type { LogFnClient } from "../types.js";
 
 // Duck-typed interfaces to avoid circular dependency with @apifn/collections
@@ -52,29 +51,26 @@ export interface LogfnRunReporter {
  * @param logfn The configured logfn client
  */
 export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
-    // Collection, environment, request names and paths come from the collection and may carry credentials.
-    const text = (value: unknown): unknown => {
-        try {
-            return typeof value === "string" ? redactText(value) : value;
-        } catch {
-            return WITHHELD;
-        }
-    };
+    // Every callback sanitizes at its own boundary, with one registry seeded from the run's own arguments
+    // (environment variables, overrides, redactHeaders, each item's request), so a direct call logs no credential.
+    const boundary = createReportBoundary();
     return {
         onStart(collection: LogfnCollection, options: LogfnRunOptions) {
+            const names = boundary.start(collection, options);
             logfn.info("collection_run_start", {
-                collection: text(collection?.info?.name),
-                environment: text(typeof options?.environment === "string" ? options.environment : options?.environment?.name),
+                collection: names.collection,
+                environment: names.environment,
             });
         },
         onRequestStart(item: LogfnCollectionItem) {
+            const names = boundary.item(item);
             logfn.debug("collection_request_start", {
-                name: text(item?.name),
-                path: text(item?.path),
+                name: names.name,
+                path: names.path,
             });
         },
         onRequestComplete(unsanitized: LogfnRequestResult) {
-            const result = sanitizeRequestResult(unsanitized);
+            const result = boundary.result(unsanitized);
             // Use child() for per-request context
             const ctx = logfn.child({
                 request_name: result.name,
@@ -88,7 +84,7 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
             } else if (result.status === "failed") {
                 ctx.error("collection_request_complete", "Request failed assertions", {
                     status: "failed",
-                    failed_assertions: result.assertions.filter((a: any) => !a.passed),
+                    failed_assertions: Array.isArray(result.assertions) ? result.assertions.filter((a: any) => !a?.passed) : result.assertions,
                 });
             } else if (result.status === "error") {
                 ctx.error("collection_request_complete", result.error ?? "Unknown error", {
@@ -98,7 +94,8 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
                 ctx.info("collection_request_complete", { status: result.status });
             }
         },
-        onComplete(report: LogfnRunReport) {
+        onComplete(unsanitized: LogfnRunReport) {
+            const report = boundary.report(unsanitized);
             logfn.info("collection_run_complete", {
                 duration_ms: report.duration,
                 summary: report.summary,

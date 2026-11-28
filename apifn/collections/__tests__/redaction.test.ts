@@ -1062,3 +1062,165 @@ describe("round 8 boundary families", () => {
     expect(truncateUtf8("\ud800界", 4)).toBe("\ud800");
   });
 });
+
+describe("round 9 boundary families", () => {
+  const reply = (status: number, body: string, headers: Record<string, string> = {}): HttpClientResponse => ({ status, headers, body, size: body.length, duration: 1 });
+  const withValues = (...values: string[]) => {
+    const registry = createCredentialRegistry();
+    for (const value of values) registry.add(value);
+    return registry;
+  };
+  /** Every value a WHATWG parser reads from a URL, its query and fragment lists and the lists or URLs nested in them. */
+  const parsedValues = (href: string, depth = 0): string[] => {
+    const url = new URL(href, "https://base.example.test/");
+    const lists = [url.searchParams, new URLSearchParams(url.hash.slice(1))];
+    const values = [decodeURIComponent(url.pathname), ...lists.flatMap((list) => [...list.keys(), ...list.values()])];
+    return depth > 2 ? values : [...values, ...values.filter((value) => /[?#=]/.test(value)).flatMap((value) => parsedValues(value, depth + 1))];
+  };
+
+  it("never lets a known value hide the syntax a structured pass needs, and matches raw and decoded forms in one piece", () => {
+    const secret = fake("nested-registry-token");
+    const known = fake("known-path-segment");
+    const encoded = [...secret].map((char) => `%${char.charCodeAt(0).toString(16)}`).join("");
+    const cases: Array<[string, ReturnType<typeof createCredentialRegistry>]> = [
+      [`https://h.example.test/x?next=%2Fcb%3Ftoken%3D${secret}`, withValues("token")],
+      [`https://h.example.test/x?next=${encodeURIComponent(`https://h.example.test/${known}/cb?code=${secret}`)}`, withValues(known)],
+      [`https://h.example.test/${known}-${encoded}/x`, withValues(known, secret)],
+    ];
+    for (const [ref, registry] of cases) {
+      const redacted = redactUrl(ref, { registry });
+      for (const value of parsedValues(redacted)) expect(value, ref).not.toContain(secret);
+      expect(redactUrl(redacted, { registry }), ref).toBe(redacted);
+    }
+    expect(redactBody(`next=/${known}/cb?access_token=${secret}`, { contentType: "application/x-www-form-urlencoded", registry: withValues(known) })).toBe("next=/[REDACTED]/cb?access_token=[REDACTED]");
+    expect(redactUrl(`https://h.example.test/x;jsessionid=${secret}?a=1`)).toBe("https://h.example.test/x;jsessionid=[REDACTED]?a=1");
+  });
+
+  it("redacts a Set-Cookie field whose quoting is unbalanced after its first =, and registers the quoted value", () => {
+    const secret = fake("quoted-cookie");
+    const fields = [
+      `sid="a; Path=/${secret}"; HttpOnly`,
+      `sid="a; Domain=${secret}"; Secure`,
+      `sid="a; Expires=${secret}"`,
+      `sid="a; Path=/${secret}`,
+      `sid="a\\"; Path=/${secret}"; HttpOnly`,
+      `sid=a; Path=/"${secret}"`,
+    ];
+    for (const field of fields) {
+      const redacted = redactHeaders({ "set-cookie": field })["set-cookie"];
+      // RFC 6265 reads name=value before the first ; and attributes after it: none carries the value.
+      for (const part of redacted.split(";")) expect(part, field).not.toContain(secret);
+      expect(redacted, field).toBe("sid=[REDACTED]");
+    }
+    expect(redactHeaders({ "set-cookie": 'sid="kept-quoted"; Path=/app; HttpOnly' })["set-cookie"]).toBe("sid=[REDACTED]; Path=/app; HttpOnly");
+    const registry = createCredentialRegistry();
+    registry.collectResponse({ headers: { "set-cookie": fields[0] } });
+    expect(registry.scrub(`echo a; Path=/${secret}`)).toBe("echo [REDACTED]");
+  });
+
+  it("keeps the base body-key rule for form bodies and finds a key after a URL token on the same line", () => {
+    const secret = fake("one-time-code");
+    for (const key of ["totp", "mfaotp", "passcode", "barcode"]) {
+      for (const contentType of ["application/x-www-form-urlencoded", undefined]) {
+        expect(redactBody(`user=a&${key}=${secret}`, { contentType }), `${key} ${contentType}`).toBe(`user=a&${key}=[REDACTED]`);
+      }
+    }
+    expect(redactText(`GET https://h.example.test/x?token=abcd1234&page=2 password=${secret}`)).toBe("GET https://h.example.test/x?token=[REDACTED]&page=2 password=[REDACTED]");
+    expect(redactText(`see https://h.example.test/x?access_token=abcd1234#frag client_secret=${secret}`)).toBe("see https://h.example.test/x?access_token=[REDACTED]#frag client_secret=[REDACTED]");
+    // A value with spaces that ends the URL still runs past it.
+    expect(redactText(`https://h.example.test/x?token=${secret} more words`)).toBe("https://h.example.test/x?token=[REDACTED]");
+  });
+
+  it("seeds every LogFn callback from its own arguments, before the runner names an item", async () => {
+    const secret = fake("logfn-environment-token");
+    const inline = fake("inline-access-token");
+    const logs = logCollector();
+    logs.reporter.onStart?.({ info: { name: `c ${secret}` } } as never, { environment: { name: `env ${secret}`, variables: { api_token: secret } } } as never);
+    logs.reporter.onRequestStart?.({ name: `call ${inline}`, path: `${inline}.yml`, request: { http: { method: "GET", url: `https://h.example.test/x?access_token=${inline}` } } } as never);
+    logs.reporter.onComplete?.({ duration: 1, summary: { total: 1, passed: 1, note: `api_token=${secret}` } } as never);
+    const logged = JSON.stringify(logs.records);
+    expect(logged).toContain("c [REDACTED]");
+    for (const value of [secret, inline]) expect(logged).not.toContain(value);
+
+    const started: string[] = [];
+    const item = request(`call ${inline}`, { method: "GET", url: `{{baseUrl}}/x?access_token=${inline}` });
+    const httpClient: HttpClient = { send: async () => reply(200, "{}") };
+    await runCollection(collection([item]), { environment: "test", httpClient, reporter: { onRequestStart: (entry) => started.push(`${entry.name}|${entry.path}`) } });
+    expect(started).toEqual(["call [REDACTED]|call [REDACTED].yml"]);
+  });
+
+  it("withholds every response header value when the response's provenance is incomplete", async () => {
+    const echo = fake("echoed-header");
+    const httpClient: HttpClient = {
+      async send() {
+        const headers = { "x-echo": echo } as Record<string, string>;
+        Object.defineProperty(headers, "authorization", { enumerable: true, get: () => { throw new Error("header unavailable"); } });
+        return { ...reply(200, "{}"), headers };
+      },
+    };
+    const item = request("echo", { method: "GET", url: "{{baseUrl}}/e" }, testScript(`test("fails", function() { expect(res.status).to.equal(201); });`));
+    const { report, outputs } = await runAndReport([item], { environment: "test", allowScripts: true, httpClient });
+    expect(report.results[0]).toMatchObject({ status: "failed", response: { headers: { "x-echo": WITHHELD } } });
+    for (const [name, output] of Object.entries(outputs)) expect(output, name).not.toContain(echo);
+  });
+
+  it("collects no error code or snake_case identifier as a credential", async () => {
+    const items = [
+      request("1-error", { method: "GET", url: "{{baseUrl}}/a" }),
+      request("2-expects VALIDATION_ERROR by created_at", { method: "GET", url: "{{baseUrl}}/b" }),
+    ];
+    const bodies: Record<string, string> = {
+      "/a": JSON.stringify({ code: "VALIDATION_ERROR", redirect_uri: "https://cb.example.test/x", sort_key: "created_at" }),
+      "/b": "VALIDATION_ERROR sorted by created_at",
+    };
+    const httpClient: HttpClient = { send: async (req) => reply(400, bodies[new URL(req.url).pathname] ?? "{}", { "content-type": "application/json" }) };
+    const { report } = await runAndReport(items, { environment: "test", httpClient });
+    expect(report.results[1]).toMatchObject({ name: "2-expects VALIDATION_ERROR by created_at", response: { body: "VALIDATION_ERROR sorted by created_at" } });
+  });
+
+  it("registers a header one pre-request script set before a later one replaced it and threw", async () => {
+    const first = fake("first-script-bearer");
+    const pre = (code: string) => ({ type: "pre-request" as const, code });
+    const item = request("rotate", { method: "GET", url: "{{baseUrl}}/r" }, {
+      runtime: {
+        scripts: [
+          pre(`req.headers["Authorization"] = "Bearer " + ${JSON.stringify(first)};`),
+          pre(`const old = req.headers["Authorization"]; req.headers["Authorization"] = "Bearer replaced"; throw new Error("rejected " + old.slice(7));`),
+        ],
+      },
+    });
+    const httpClient: HttpClient = { send: async () => reply(200, "{}") };
+    const { report, outputs } = await runAndReport([item], { environment: "test", allowScripts: true, httpClient });
+    expect(report.results[0]).toMatchObject({ status: "error", error: "Pre-request script failed: Error: rejected [REDACTED]" });
+    for (const [name, output] of Object.entries(outputs)) expect(output, name).not.toContain(first);
+  });
+
+  it("keeps the round-9 scans linear and visits a shared or cyclic object once", () => {
+    const elapsed = (work: () => unknown) => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let run = 0; run < 3; run += 1) {
+        const started = performance.now();
+        work();
+        best = Math.min(best, performance.now() - started);
+      }
+      return Math.max(best, 5);
+    };
+    const linear = (label: string, run: (scale: number) => unknown) => expect(elapsed(() => run(4)) / elapsed(() => run(1)), label).toBeLessThan(8);
+    linear("closed containers", (scale) => redactText('{"X-Api-Key"}'.repeat(4_000 * scale)));
+    const begin = `${"-".repeat(5)}BEGIN ${["PRIVATE", "KEY"].join(" ")}${"-".repeat(5)}\n`;
+    linear("unmatched BEGIN", (scale) => redactText(begin.repeat(4_000 * scale)));
+    linear("URL tokens with keys", (scale) => redactText("https://h.example.test/?token=a&b=1 ".repeat(2_000 * scale)));
+    const dag = (depth: number) => {
+      let node: Record<string, unknown> = {};
+      for (let level = 0; level < depth; level += 1) node = { x: node, y: node };
+      return node;
+    };
+    const result = (actual: unknown) => ({ name: "n", status: "failed", request: { method: "GET", url: "https://h.example.test/", headers: {} }, assertions: [{ name: "a", passed: false, actual }] });
+    linear("shared references", (scale) => sanitizeRequestResult(result(dag(2_000 * scale))));
+    const cyclic: Record<string, unknown> = { keep: "kept" };
+    cyclic.self = cyclic;
+    const sanitized = sanitizeRequestResult(result(cyclic));
+    expect(sanitized.assertions[0]?.actual).toEqual({ keep: "kept", self: "[REDACTED: repeated reference]" });
+    expect(() => JSON.stringify(sanitized)).not.toThrow();
+  });
+});

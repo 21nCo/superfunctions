@@ -265,17 +265,19 @@ function withheldResult(result: RequestResult): RequestResult {
   };
 }
 
-function sanitizeResult(result: RequestResult, redactHeaders: string[], registry: CredentialRegistry, provenanceIncomplete = false): RequestResult {
+function sanitizeResult(result: RequestResult, redactHeaders: string[], registry: CredentialRegistry, provenanceIncomplete = false, resanitize = false): RequestResult {
   try {
-    return sanitizeRequestResult(result, { redactHeaders, registry, provenanceIncomplete });
+    return sanitizeRequestResult(result, { redactHeaders, registry, provenanceIncomplete, resanitize });
   } catch {
     return withheldResult(result);
   }
 }
 
-/** A finished request: the raw result (kept for the final report), whether its provenance is incomplete, and its sanitized form. */
+/**
+ * A finished request: its sanitized form (bodies capped, so a run keeps no uncapped body) and whether its
+ * provenance is incomplete. The final report sanitizes it again with the registry as it stands at completion.
+ */
 interface Finished {
-  raw: RequestResult;
   incomplete: boolean;
   result: RequestResult;
 }
@@ -299,10 +301,23 @@ async function executeRequest(
   }
 ): Promise<Finished> {
   const { scripts, registry, metadata } = options;
-  options.reporter?.onRequestStart?.({ ...entry.item, name: metadata(entry.item.name), path: metadata(entry.item.path) });
-
   const requestContext = options.isolateContext ? { ...options.context } : options.context;
-  const interpolated = interpolateRequest(entry.request, requestContext, options.processEnv);
+  // The item's request is interpolated and its credentials registered before the reporter is told its name.
+  let interpolated: ReturnType<typeof interpolateRequest> | undefined;
+  let interpolationError: unknown;
+  try {
+    interpolated = interpolateRequest(entry.request, requestContext, options.processEnv);
+  } catch (error) {
+    interpolationError = error;
+  }
+  remember(() => {
+    const http = entry.request.http;
+    registry.collectRequest({ url: http.url, headers: Object.fromEntries((http.headers ?? []).map((header) => [header.name, header.value])), body: http.body?.data });
+  });
+  if (interpolated) remember(() => registry.collectRequest(interpolated!));
+  options.reporter?.onRequestStart?.({ ...entry.item, name: metadata(entry.item.name), path: metadata(entry.item.path) });
+  if (!interpolated) throw interpolationError;
+
   const mutableRequest: ScriptRequestContext = {
     method: interpolated.method,
     url: interpolated.url,
@@ -310,9 +325,10 @@ async function executeRequest(
     body: interpolated.body,
   };
   const assertionResults: RequestResult["assertions"] = [];
-  // Scripts may set variables and cookies; the registry records them after every script, before any result is built.
+  // Scripts may set variables, cookies and the request; the registry records them after every script, before any result is built.
   const collectState = (): void => {
     remember(() => registry.collectNamed(requestContext));
+    remember(() => registry.collectRequest(snapshot()));
     remember(() => {
       for (const cookie of options.cookieJar?.toJSON() ?? []) registry.collectRequest({ headers: { cookie: `${cookie.name}=${cookie.value}` } });
     });
@@ -322,7 +338,7 @@ async function executeRequest(
     collectState();
     const sanitized = sanitizeResult(result, options.redactHeaders, registry, incomplete);
     options.reporter?.onRequestComplete?.(sanitized);
-    return { raw: result, incomplete, result: sanitized };
+    return { incomplete, result: sanitized };
   };
   const snapshot = (): RequestResult["request"] => ({
     method: mutableRequest.method,
@@ -648,8 +664,7 @@ export async function runCollection(
   reporter?.onStart?.({ ...collection, info: { ...collection.info, name: metadata(collection.info.name) } }, { ...options, environment: environmentOption });
 
   const skip = (entry: RequestEntry): Finished => {
-    const raw = skippedResult(entry);
-    return { raw, incomplete: false, result: sanitizeResult(raw, redactList, registry) };
+    return { incomplete: false, result: sanitizeResult(skippedResult(entry), redactList, registry) };
   };
   const skipAndReport = (index: number): void => {
     const skipped = skip(entries[index]);
@@ -675,7 +690,7 @@ export async function runCollection(
       isolateContext,
       scripts,
     });
-  const failed = (finished: Finished): boolean => finished.raw.status === "failed" || finished.raw.status === "error";
+  const failed = (finished: Finished): boolean => finished.result.status === "failed" || finished.result.status === "error";
 
   if (options.parallel) {
     const concurrency = Math.max(1, options.concurrency ?? 4);
@@ -739,11 +754,11 @@ export async function runCollection(
     }
   }
 
-  // The report is built from the raw results with the registry as it stands at completion, so a value a later
-  // (or parallel) request revealed is scrubbed from every earlier result too.
+  // Each sanitized result is sanitized again with the registry as it stands at completion (idempotent), so a value
+  // a later (or parallel) request revealed is scrubbed from every earlier result too.
   const reported = results.map((finished, index) => {
-    const { raw, incomplete } = finished!;
-    const sanitized = sanitizeResult(raw, redactList, registry, incomplete);
+    const { result, incomplete } = finished!;
+    const sanitized = sanitizeResult(result, redactList, registry, incomplete, true);
     resultItems.set(sanitized, entries[index].item);
     return sanitized;
   });

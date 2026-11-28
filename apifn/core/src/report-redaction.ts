@@ -43,6 +43,11 @@ export interface SanitizeOptions extends RedactionOptions {
   bodyLimit?: number;
   /** The caller could not read part of the exchange's credential provenance: withhold every derived value. */
   provenanceIncomplete?: boolean;
+  /**
+   * The result is one this module already sanitized (a runner applying a later registry): bodies, which may have
+   * been cut at bodyLimit, are only scrubbed of known values instead of being parsed again.
+   */
+  resanitize?: boolean;
 }
 
 type Loose = Record<string, unknown>;
@@ -93,7 +98,7 @@ function prepare(result: unknown, ctx: Context): Prepared {
   };
   const list = (value: unknown): unknown[] | undefined => {
     if (!Array.isArray(value)) return undefined;
-    const items = safe(() => Array.from(value as unknown[]), undefined);
+    const items = safe(() => Array.from(value as unknown[], (item) => (isRecord(item) ? (read(item) ?? {}) : item)), undefined);
     if (!items) broken = true;
     return items ?? [];
   };
@@ -142,7 +147,7 @@ const STATUSES = new Set(["passed", "failed", "skipped", "error"]);
  * part of the result's credential provenance could not be read, every value derived from the exchange (bodies,
  * assertion names and expected/actual/error, error texts) is withheld.
  */
-function emit(prepared: Prepared, ctx: Context, bodyLimit: number): Loose {
+function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = false): Loose {
   const { source, request, response, requestHeaders, responseHeaders, redirects, lists, requestUrl, broken } = prepared;
   const value = (item: unknown): unknown => field(() => sanitizeValue(item, ctx));
   const kept = (item: unknown, type: string): unknown => (typeof item === type ? item : value(item));
@@ -160,6 +165,7 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number): Loose {
   const body = (item: unknown, headers: Record<string, string> | undefined, limit?: number): unknown => {
     if (item === undefined || broken) return item === undefined ? item : WITHHELD;
     if (typeof item !== "string") return value(item);
+    if (resanitize) return field(() => ctx.registry.scrub(item));
     const contentType = headerValue(Object.entries(headers ?? {}), "content-type");
     return field(() => truncateUtf8(redactBodyIn(item, ctx, contentType), limit ?? Number.POSITIVE_INFINITY));
   };
@@ -207,7 +213,12 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number): Loose {
     out.response = {
       ...rest(response, ["status", "headers", "body", "size", "redirects"]),
       ...Object.fromEntries(["status", "size"].filter((key) => key in response).map((key) => [key, kept(response[key], "number")])),
-      headers: field(() => redactHeaderMap(responseHeaders ?? {}, ctx, finalUrl(requestUrl, redirects ?? []))),
+      // Under incomplete provenance every response header value is derived from the response: only names stay.
+      headers: field(() =>
+        broken
+          ? Object.fromEntries(Object.keys(responseHeaders ?? {}).map((name) => [ctx.registry.scrub(name), WITHHELD]))
+          : redactHeaderMap(responseHeaders ?? {}, ctx, finalUrl(requestUrl, redirects ?? [])),
+      ),
       body: body(response.body, responseHeaders, bodyLimit),
       ...(redirects
         ? {
@@ -237,7 +248,7 @@ export function sanitizeRequestResult<T extends object>(result: T, options: Sani
   const ctx = contextOf(options);
   const prepared = prepare(result, ctx);
   prepared.broken ||= options.provenanceIncomplete === true;
-  return emit(prepared, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT) as T;
+  return emit(prepared, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT, options.resanitize === true) as T;
 }
 
 /**
@@ -263,4 +274,68 @@ export function sanitizeRunReport<T extends object>(report: T, options: Sanitize
   }
   if (prepared) out.results = prepared.map((item) => emit(item, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT));
   return out as T;
+}
+
+/** The options a reporter callback receives at the start of a run (the runner's RunOptions, duck-typed). */
+interface StartOptions {
+  environment?: unknown;
+  redactHeaders?: unknown;
+  overrides?: unknown;
+  processEnv?: unknown;
+}
+
+/**
+ * The reporting boundary of a reporter used on its own (LogFn, console): one registry per run, seeded at onStart
+ * from every credential in the callback's arguments (environment and collection variables, overrides, the
+ * configured redactHeaders) and from each item's request before it is named, so every callback sanitizes what it
+ * receives whether or not the runner already did.
+ */
+export interface ReportBoundary {
+  start(collection: unknown, options: unknown): { collection: string; environment: string };
+  item(item: unknown): { name: string; path: string };
+  result<T extends object>(result: T): T;
+  report<T extends object>(report: T): T;
+}
+
+export function createReportBoundary(): ReportBoundary {
+  let ctx = contextOf();
+  let options: SanitizeOptions = { registry: ctx.registry };
+  const text = (value: unknown): string => {
+    const sanitized = field(() => sanitizeValue(typeof value === "string" ? value : value === undefined ? "" : String(value), ctx));
+    return typeof sanitized === "string" ? sanitized : WITHHELD;
+  };
+  const seed = (values: unknown): void => {
+    if (isRecord(values)) safe(() => ctx.registry.collectNamed(values), undefined);
+  };
+  return {
+    start(collection, raw) {
+      const start = (isRecord(raw) ? raw : {}) as StartOptions;
+      const headers = safe(() => (Array.isArray(start.redactHeaders) ? start.redactHeaders.filter((name): name is string => typeof name === "string") : []), []);
+      options = { redactHeaders: headers };
+      ctx = contextOf(options);
+      options.registry = ctx.registry;
+      const environment = start.environment;
+      seed(isRecord(environment) ? environment.variables : undefined);
+      seed(isRecord(collection) ? collection.variables : undefined);
+      seed(start.overrides);
+      seed(start.processEnv);
+      const info = isRecord(collection) && isRecord(collection.info) ? collection.info : {};
+      return { collection: text(info.name), environment: text(isRecord(environment) ? environment.name : environment) };
+    },
+    item(item) {
+      const source = isRecord(item) ? item : {};
+      const http = isRecord(source.request) && isRecord(source.request.http) ? source.request.http : undefined;
+      if (http) {
+        safe(() => {
+          const headers = Array.isArray(http.headers)
+            ? Object.fromEntries(http.headers.filter(isRecord).map((header) => [String(header.name), String(header.value)]))
+            : undefined;
+          ctx.registry.collectRequest({ url: http.url, headers, body: isRecord(http.body) ? http.body.data : undefined });
+        }, undefined);
+      }
+      return { name: text(source.name), path: text(source.path) };
+    },
+    result: (result) => sanitizeRequestResult(result, options),
+    report: (report) => sanitizeRunReport(report, options),
+  };
 }
