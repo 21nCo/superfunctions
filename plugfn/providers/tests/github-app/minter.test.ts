@@ -769,6 +769,7 @@ describe('GitHub App minter: retried mint', () => {
 
 describe('GitHub App minter: an idempotency key never issues a second live token', () => {
   const posts = (calls: { method: string }[]) => calls.filter((c) => c.method === 'POST').length;
+  const deletes = (calls: { method: string }[]) => calls.filter((c) => c.method === 'DELETE').length;
 
   // Each fake issues a live token on the first POST, then loses or garbles the answer.
   const lostAnswers: [string, (token: string) => Response][] = [
@@ -1156,6 +1157,90 @@ describe('GitHub App minter: an idempotency key never issues a second live token
       }
     });
   }
+
+  it('holds the key a lifetime from a 201 that arrives long after the abort, and hands same-key mints its handle when revoking it fails', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let hold = 0;
+      let deliver!: () => void;
+      let sent!: () => void;
+      const posted = new Promise<void>((resolve) => (sent = resolve));
+      const github = statefulGitHub({ onDelete: (n) => (n <= 3 ? new Response(JSON.stringify({ message: 'Service unavailable' }), { status: 503 }) : undefined) });
+      const fake = ((input: string, init?: RequestInit) => {
+        if (init!.method !== 'POST' || posts(github.calls) > 0) return github.fetch(input, init);
+        sent();
+        // The transport ignores the abort and GitHub issues the token minutes later.
+        return new Promise<Response>((resolve) => (deliver = () => resolve(github.fetch(input, init))));
+      }) as typeof fetch;
+      const tasks: Promise<unknown>[] = [];
+      const { minter: m } = minter([], { fetch: fake, now: () => NOW_MS, monotonicNow: () => hold, waitUntil: (task) => tasks.push(task) });
+      const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-late-issue' };
+      const outcome = rejection(m.mint(request));
+      await posted;
+      hold = POST_TIMEOUT_MS;
+      await vi.advanceTimersByTimeAsync(POST_TIMEOUT_MS);
+      expect((await outcome).code).toBe('mint_outcome_unknown');
+      const issuedAt = 6 * 60 * 1000 + 10 * 1000;
+      hold = issuedAt;
+      deliver();
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.all(tasks);
+      expect([deletes(github.calls), github.live.size]).toEqual([3, 1]);
+      // Past the timeout's own hold, but not a lifetime from the 201: no second POST, and the handle is offered.
+      for (const at of [POST_TIMEOUT_MS + 3600 * 1000 + SKEW_MS, issuedAt + 3600 * 1000 + SKEW_MS - 1]) {
+        hold = at;
+        const error = await rejection(m.mint(request));
+        expect([error.code, error.revokeHandle === undefined, posts(github.calls)]).toEqual(['rejected_credential_not_revoked', false, 1]);
+      }
+      const error = await rejection(m.mint(request));
+      await m.revoke(error.revokeHandle as GitHubAppRevokeHandle);
+      expect(github.live.size).toBe(0);
+      await m.mint(request);
+      expect(posts(github.calls)).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('revokes a leading token of a late 201 within one budget from the abort, cancelling the stalled body', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let deliver!: () => void;
+      let sent!: () => void;
+      const posted = new Promise<void>((resolve) => (sent = resolve));
+      const body = controlledBody();
+      let issued = '';
+      const github = statefulGitHub({
+        onPost: (token) => {
+          issued = token;
+          return new Response(body.stream, { status: 201 });
+        },
+      });
+      const fake = ((input: string, init?: RequestInit) => {
+        if (init!.method !== 'POST') return github.fetch(input, init);
+        sent();
+        return new Promise<Response>((resolve) => (deliver = () => resolve(github.fetch(input, init))));
+      }) as typeof fetch;
+      const tasks: Promise<unknown>[] = [];
+      const { minter: m } = minter([], { fetch: fake, waitUntil: (task) => tasks.push(task) });
+      const outcome = rejection(m.mint({ installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-late-stall' }));
+      await posted;
+      await vi.advanceTimersByTimeAsync(POST_TIMEOUT_MS);
+      expect((await outcome).code).toBe('mint_outcome_unknown');
+      // The headers come 19 s after the abort, with only the token; the rest of the body stalls.
+      await vi.advanceTimersByTimeAsync(19_000);
+      deliver();
+      await vi.advanceTimersByTimeAsync(0);
+      body.push(`{"token":"${issued}",`, false);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(deletes(github.calls)).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      await Promise.all(tasks);
+      expect([deletes(github.calls), github.live.size, body.cancelled]).toEqual([1, 0, true]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   // Each hold starts at hold-clock 0 and ends exactly an hour plus the skew tolerance (plus `extraMs`) later.
   const heldCases: [string, () => { fetch: typeof fetch; settle: (m: GitHubAppMinter, request: object) => Promise<unknown>; extraMs?: number }][] = [
