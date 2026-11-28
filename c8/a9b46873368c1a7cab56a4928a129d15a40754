@@ -1,0 +1,77 @@
+reviewfn/core/src/panel/coordinator.ts
+  s_d1ae0f74f55e76::t_12c06e41bfe14d 13,18,157-160,350-352,361,376,584,802-804,847,858-866,879-880,890,939-943
+reviewfn/docs/content/docs/reference/index.md
+  s_d1ae0f74f55e76::t_860309cd5d54a3 14
+reviewfn/docs/content/docs/reference/meta.json
+  s_d1ae0f74f55e76::t_bc465cbbae442f 3
+reviewfn/docs/panel-report-schema.md
+  s_d1ae0f74f55e76::t_fe51eeb9e2f93a 11,17,43,53,56-57,81,85,94,96,104,106
+reviewfn/docs/scripts/sync-references.mjs
+  s_d1ae0f74f55e76::t_b3cf7406c61937 16
+reviewfn/testing/test/panel-gates.test.ts
+  s_39a868e1585a27::t_972cb82e8e1c8b 1-183
+reviewfn/README.md
+  s_39a868e1585a27::t_967823cffe6961 57
+reviewfn/cli/test/gates-isolated.test.ts
+  s_39a868e1585a27::t_d12c171467bd61 1-48
+reviewfn/core/src/index.ts
+  s_39a868e1585a27::t_e66631a09e6ea1 29-30
+reviewfn/core/src/panel/gates.ts
+  s_39a868e1585a27::t_4689df846455c8 1-241
+reviewfn/core/src/panel/policy.ts
+  s_39a868e1585a27::t_f74945e35d55f3 9,35-55,58-59,85
+reviewfn/core/src/panel/prompt.ts
+  s_39a868e1585a27::t_649b936dcffe54 6,10,54-55,71,74-77,108,112,117,131
+reviewfn/core/src/panel/render.ts
+  s_39a868e1585a27::t_0bd6532e8def8e 2,57,171-175
+reviewfn/core/src/panel/sarif.ts
+  s_39a868e1585a27::t_9f022095ca2118 1-145
+reviewfn/core/src/panel/schema.ts
+  s_39a868e1585a27::t_4a25693a84127f 7-8,28,104-122,163,193
+reviewfn/core/src/panel/types.ts
+  s_39a868e1585a27::t_ff7a053365d0eb 60-123,141-142,217,277,279-282,314-315
+reviewfn/core/src/panel/validate.ts
+  s_39a868e1585a27::t_89828abe88e3e1 8-10,16,101,165-175,181,211,222,385,602-635,639,654,740
+reviewfn/core/test/gates.test.ts
+  s_39a868e1585a27::t_17f6dd90b28ebc 1-248
+reviewfn/core/test/panel.test.ts
+  s_39a868e1585a27::t_e89fb77fa45dbb 139,976-981
+reviewfn/docs/content/docs/reference/gates.md
+  s_39a868e1585a27::t_90e5a4f8b3ce9f 1-76
+reviewfn/docs/content/docs/reference/panel-report-schema.md
+  s_39a868e1585a27::t_d66bf7659e0062 14,20,46,56,59-60,84,88,97,99,107,109
+reviewfn/docs/content/docs/reference/panel.md
+  s_39a868e1585a27::t_2767c78fdca856 6
+reviewfn/docs/gates.md
+  s_39a868e1585a27::t_e7e837494f7d34 1-73
+reviewfn/docs/panel.md
+  s_39a868e1585a27::t_27551e0375da0b 3
+reviewfn/docs/static/llms-full.txt
+  s_39a868e1585a27::t_4d8f34d8a49d55 167-246,290,311,317,343,353,356-357,381,385,394,396,404,406,419
+reviewfn/docs/static/llms.txt
+  s_39a868e1585a27::t_5ecd7c413add40 14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c8a9b46873368c1a7cab56a4928a129d15a40754",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_d1ae0f74f55e76": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a222bd-d2f8-7cd3-9891-4f6d30154d04",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
