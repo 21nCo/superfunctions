@@ -24,11 +24,14 @@ export interface ScriptResponseContext {
 /**
  * A value a script wrote to a store the run reads: a variable, a part of the request (its URL, body or one header,
  * or a cookie set in the jar, as a Cookie header), or Set-Cookie fields stored in the jar (as a response's headers).
+ * unobserved: a write whose value the observer could not read without running script code (an accessor, an object
+ * value, a frozen store): the run cannot collect it, so its report treats the exchange's provenance as incomplete.
  */
 export type ScriptAssignment =
   | { kind: "variable"; name: string; value: string }
   | { kind: "request"; request: { url?: unknown; headers?: unknown; body?: unknown } }
-  | { kind: "response"; response: { headers?: unknown } };
+  | { kind: "response"; response: { headers?: unknown } }
+  | { kind: "unobserved" };
 
 interface BaseScriptOptions {
   code: string;
@@ -40,94 +43,174 @@ interface BaseScriptOptions {
   onAssign?: (assignment: ScriptAssignment) => void;
 }
 
-/** Reports an assignment; a throwing observer never changes what the script does. */
-function notify(onAssign: BaseScriptOptions["onAssign"], assignment: ScriptAssignment): void {
+type Observer = BaseScriptOptions["onAssign"];
+const UNOBSERVED: ScriptAssignment = { kind: "unobserved" };
+
+/**
+ * Reports an assignment built inside the guard: building it never changes what the script does (a throw while
+ * reading the value reports it as unobserved), and a throwing observer is ignored.
+ */
+function notify(onAssign: Observer, build: () => ScriptAssignment | undefined): void {
+  if (!onAssign) return;
+  let assignment: ScriptAssignment | undefined;
   try {
-    onAssign?.(assignment);
+    assignment = build();
+  } catch {
+    assignment = UNOBSERVED;
+  }
+  try {
+    if (assignment !== undefined) onAssign(assignment);
   } catch {
     // The runner also collects the request and variables after every script.
   }
 }
 
-/** A property definition through Object.defineProperty: a data value is reported; an accessor (a getter whose value the run never sees) is refused. */
-function defineObserved(target: object, prop: string | symbol, descriptor: PropertyDescriptor, report: (value: unknown) => void): boolean {
-  if ("get" in descriptor || "set" in descriptor) return false;
-  if (typeof prop === "string" && "value" in descriptor) report(descriptor.value);
+/** Thrown inside a guard for a value the observer must not read or coerce (an object's toString is script code). */
+class Unobservable extends Error {}
+
+/** A written value as text without running script code: a primitive's text, undefined for null or undefined; an object or a symbol is unobservable. */
+function textOf(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "object" || typeof value === "function" || typeof value === "symbol") throw new Unobservable();
+  return String(value);
+}
+
+/** The own enumerable data values of a headers object, read by descriptor (a getter is never called; an accessor is unobservable). */
+function ownHeaderPairs(headers: unknown): Array<[string, string]> {
+  if (headers === undefined || headers === null) return [];
+  if (typeof headers !== "object") throw new Unobservable();
+  const pairs: Array<[string, string]> = [];
+  for (const name of Reflect.ownKeys(headers)) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(headers, name);
+    if (typeof name !== "string" || !descriptor?.enumerable) continue;
+    if (!("value" in descriptor)) throw new Unobservable();
+    const text = textOf(descriptor.value);
+    if (text !== undefined) pairs.push([name, text]);
+  }
+  return pairs;
+}
+
+/** A property definition through Object.defineProperty: a data value is reported, an accessor as unobserved (the observer never calls its getter). */
+function reportDefinition(descriptor: PropertyDescriptor, report: (value: unknown) => ScriptAssignment | undefined, onAssign: Observer): void {
+  if ("get" in descriptor || "set" in descriptor) notify(onAssign, () => UNOBSERVED);
+  else if ("value" in descriptor) notify(onAssign, () => report(descriptor.value));
+}
+
+/** Reports a definition, then forwards it as written (accessor and data definitions alike). */
+function defineObserved(target: object, prop: string | symbol, descriptor: PropertyDescriptor, report: (value: unknown) => ScriptAssignment | undefined, onAssign: Observer): boolean {
+  if (typeof prop === "string") reportDefinition(descriptor, report, onAssign);
   return Reflect.defineProperty(target, prop, descriptor);
 }
 
+/** Whether a get trap must return the target's own value unchanged (a frozen property: the proxy invariant). */
+function isFrozenMember(target: object, prop: string | symbol): boolean {
+  const descriptor = Reflect.getOwnPropertyDescriptor(target, prop);
+  return descriptor !== undefined && descriptor.configurable === false && (descriptor.writable === false || !("value" in descriptor));
+}
+
 /**
- * The request as a script sees it: reads and writes go to req itself, and each write to its URL, body or headers (a
- * header set on req.headers or defined on it, or a new headers object) is reported first, through any API (an
- * assignment, Object.assign, Reflect.set or Object.defineProperty). An accessor property is refused on both.
+ * The request as a script sees it: every operation goes to req itself, unchanged (assignments, accessor and data
+ * definitions, freeze), and each write to its URL, body or headers (a header set on req.headers or defined on it,
+ * or a new headers object) is reported first, read by descriptor so no getter or toString runs for the observer.
  */
-function observeRequest(req: ScriptRequestContext, onAssign: BaseScriptOptions["onAssign"]): ScriptRequestContext {
+function observeRequest(req: ScriptRequestContext, onAssign: Observer): ScriptRequestContext {
   if (!onAssign) return req;
   const headerViews = new WeakMap<object, object>();
+  const header = (prop: string, value: unknown): ScriptAssignment => {
+    const text = textOf(value);
+    return { kind: "request", request: { headers: text === undefined ? [] : [[prop, text]] } };
+  };
   const viewOf = (headers: unknown): unknown => {
     if (headers === null || typeof headers !== "object") return headers;
     let view = headerViews.get(headers);
     if (!view) {
       view = new Proxy(headers, {
         set(target, prop, value, receiver) {
-          if (typeof prop === "string") notify(onAssign, { kind: "request", request: { headers: [[prop, String(value)]] } });
+          if (typeof prop === "string") notify(onAssign, () => header(prop, value));
           return Reflect.set(target, prop, value, receiver);
         },
         defineProperty(target, prop, descriptor) {
-          return defineObserved(target, prop, descriptor, (value) => notify(onAssign, { kind: "request", request: { headers: [[prop as string, String(value)]] } }));
+          return defineObserved(target, prop, descriptor, (value) => header(prop as string, value), onAssign);
         },
       });
       headerViews.set(headers, view);
     }
     return view;
   };
+  const report = (prop: string | symbol, value: unknown): ScriptAssignment | undefined => {
+    if (prop === "url" || prop === "body") {
+      const text = textOf(value);
+      return text === undefined ? undefined : { kind: "request", request: { [prop]: text } };
+    }
+    return prop === "headers" ? { kind: "request", request: { headers: ownHeaderPairs(value) } } : undefined;
+  };
   return new Proxy(req, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
-      return prop === "headers" ? viewOf(value) : value;
+      if (prop !== "headers") return value;
+      // A frozen req must return its own headers object: writes to it are then not seen as they happen.
+      if (isFrozenMember(target, prop)) {
+        notify(onAssign, () => UNOBSERVED);
+        return value;
+      }
+      return viewOf(value);
     },
     set(target, prop, value, receiver) {
-      report(prop, value);
+      if (prop === "url" || prop === "body" || prop === "headers") notify(onAssign, () => report(prop, value));
       return Reflect.set(target, prop, value, receiver);
     },
     defineProperty(target, prop, descriptor) {
-      return defineObserved(target, prop, descriptor, (value) => report(prop, value));
+      return defineObserved(target, prop, descriptor, (value) => report(prop, value), onAssign);
     },
   });
-  function report(prop: string | symbol, value: unknown): void {
-    if (prop === "url" || prop === "body") notify(onAssign, { kind: "request", request: { [prop]: value } });
-    if (prop === "headers") notify(onAssign, { kind: "request", request: { headers: value } });
-  }
 }
 
 /**
- * The cookie jar as a script sees it: every method goes to the jar, and a cookie it sets (set, or Set-Cookie fields
- * through storeFromResponse) is reported first, so a script that stores a credential and deletes it cannot detach it.
+ * The cookie jar as a script sees it: every operation goes to the jar unchanged, and a cookie it sets (set, or
+ * Set-Cookie fields through storeFromResponse) is reported first, so a script that stores a credential and deletes
+ * it cannot detach it. A frozen jar's methods are returned as they are, and their writes reported as unobserved.
  */
-function observeCookies(jar: CookieJar | undefined, onAssign: BaseScriptOptions["onAssign"]): CookieJar | undefined {
+function observeCookies(jar: CookieJar | undefined, onAssign: Observer): CookieJar | undefined {
   if (!jar || !onAssign) return jar;
   return new Proxy(jar, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver) as unknown;
       if (typeof value !== "function") return value;
+      const writes = prop === "set" || prop === "storeFromResponse";
+      if (isFrozenMember(target, prop)) {
+        if (writes) notify(onAssign, () => UNOBSERVED);
+        return value;
+      }
+      const method = value as (...args: unknown[]) => unknown;
       if (prop === "set") {
         return (name: unknown, cookie: unknown, ...rest: unknown[]) => {
-          notify(onAssign, { kind: "request", request: { headers: [["cookie", `${String(name)}=${String(cookie)}`]] } });
-          return (value as (...args: unknown[]) => unknown).call(target, name, cookie, ...rest);
+          notify(onAssign, () => ({ kind: "request", request: { headers: [["cookie", `${textOf(name) ?? ""}=${textOf(cookie) ?? ""}`]] } }));
+          return method.call(target, name, cookie, ...rest);
         };
       }
       if (prop === "storeFromResponse") {
         return (url: unknown, fields: unknown, ...rest: unknown[]) => {
-          const list = Array.isArray(fields) ? fields.map((field): [string, string] => ["set-cookie", String(field)]) : fields;
-          notify(onAssign, { kind: "response", response: { headers: list } });
-          return (value as (...args: unknown[]) => unknown).call(target, url, fields, ...rest);
+          notify(onAssign, () => ({ kind: "response", response: { headers: setCookieFields(fields) } }));
+          return method.call(target, url, fields, ...rest);
         };
       }
-      return (...args: unknown[]) => (value as (...args: unknown[]) => unknown).apply(target, args);
+      return (...args: unknown[]) => method.apply(target, args);
     },
-    set: () => false,
-    defineProperty: () => false,
   });
+}
+
+/** Set-Cookie fields given to storeFromResponse, read by descriptor (a list of text, or one text field). */
+function setCookieFields(fields: unknown): Array<[string, string]> {
+  if (typeof fields === "string") return [["set-cookie", fields]];
+  if (!Array.isArray(fields)) throw new Unobservable();
+  const list: Array<[string, string]> = [];
+  for (let index = 0; index < fields.length; index += 1) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(fields, index);
+    if (descriptor && !("value" in descriptor)) throw new Unobservable();
+    const text = textOf(descriptor?.value);
+    if (text !== undefined) list.push(["set-cookie", text]);
+  }
+  return list;
 }
 
 export interface ExecutePreRequestScriptOptions extends BaseScriptOptions {}
@@ -154,7 +237,7 @@ function createEnvProxy(env: EnvStore, onAssign?: BaseScriptOptions["onAssign"])
     },
     set(name: string, value: unknown): void {
       const text = String(value);
-      notify(onAssign, { kind: "variable", name: String(name), value: text });
+      notify(onAssign, () => ({ kind: "variable", name: String(name), value: text }));
       env[name] = text;
     },
     unset(name: string): void {
@@ -178,20 +261,22 @@ function createEnvProxy(env: EnvStore, onAssign?: BaseScriptOptions["onAssign"])
     set(target, prop, value, receiver) {
       if (typeof prop === "string" && !(prop in target)) {
         const text = String(value);
-        notify(onAssign, { kind: "variable", name: prop, value: text });
+        notify(onAssign, () => ({ kind: "variable", name: prop, value: text }));
         env[prop] = text;
         return true;
       }
       return Reflect.set(target, prop, value, receiver);
     },
     defineProperty(target, prop, descriptor) {
-      // A variable defined on env is stored like an assigned one; an accessor is refused.
-      if (typeof prop !== "string" || prop in target) return Reflect.defineProperty(target, prop, descriptor);
-      if ("get" in descriptor || "set" in descriptor) return false;
-      const text = String(descriptor.value);
-      notify(onAssign, { kind: "variable", name: prop, value: text });
-      env[prop] = text;
-      return true;
+      // Forwarded as the base did (the property lands on the helper and scripts read it there); a data value is
+      // reported as a variable and an accessor as unobserved (its getter is never called by the observer).
+      if (typeof prop === "string" && !(prop in target)) {
+        reportDefinition(descriptor, (value) => {
+          const text = textOf(value);
+          return text === undefined ? undefined : { kind: "variable", name: prop, value: text };
+        }, onAssign);
+      }
+      return Reflect.defineProperty(target, prop, descriptor);
     },
     ownKeys(target) {
       return [...new Set([...Reflect.ownKeys(target), ...Object.keys(env)])];

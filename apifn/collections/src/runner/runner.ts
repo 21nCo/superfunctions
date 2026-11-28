@@ -184,6 +184,57 @@ function readNumber(read: () => unknown): number | undefined {
 }
 
 /**
+ * The request scripts left in req, each field read at most once. With invoke false (collecting between scripts) no
+ * getter is called and an accessor's field is left out; with invoke true (the one read the send uses) a getter is
+ * called once. Either way an accessor, or a field the request inherits, marks the read incomplete (its value can
+ * change on every read, so the run cannot know what a script or the send saw), and a throwing getter is kept as error.
+ */
+function readRequest(req: ScriptRequestContext, invoke: boolean): { request: RequestResult["request"]; incomplete: boolean; error?: unknown } {
+  let incomplete = false;
+  let error: unknown;
+  const member = (target: object, name: string): unknown => {
+    const descriptor = Reflect.getOwnPropertyDescriptor(target, name);
+    if (descriptor && "value" in descriptor) return descriptor.value;
+    if (!descriptor && !(name in target)) return undefined;
+    incomplete = true;
+    if (!invoke) return undefined;
+    try {
+      return Reflect.get(target, name);
+    } catch (thrown) {
+      error ??= thrown;
+      return undefined;
+    }
+  };
+  // A descriptor read can still run script code (a Proxy's traps): what it throws is kept like a getter's.
+  const safe = <T>(work: () => T): T | undefined => {
+    try {
+      return work();
+    } catch (thrown) {
+      incomplete = true;
+      error ??= thrown;
+      return undefined;
+    }
+  };
+  const read = (name: string): unknown => safe(() => member(req, name));
+  const method = read("method");
+  const url = read("url");
+  const body = read("body");
+  const source = read("headers");
+  const headers: Record<string, string> = {};
+  if (source !== null && typeof source === "object") {
+    for (const name of safe(() => Object.keys(source)) ?? []) {
+      const value = safe(() => member(source, name));
+      if (value !== undefined) Object.defineProperty(headers, name, { value, enumerable: true, writable: true, configurable: true });
+    }
+  } else if (source !== undefined) incomplete = true;
+  return {
+    request: { method: method as string, url: url as string, headers, ...(body === undefined ? {} : { body: body as string }) },
+    incomplete,
+    error,
+  };
+}
+
+/**
  * A plain header record (prototype Object or null) read once: each own property's value, or what its getter threw.
  * pairs is what the report collects; view is what scripts see, with the same prototype. Other shapes: undefined.
  */
@@ -398,15 +449,26 @@ async function executeRequest(
   };
   const assertionResults: RequestResult["assertions"] = [];
   // Scripts may set variables, cookies and the request; the registry records them after every script, before any result is built.
+  const unobserved = (): void => {
+    incomplete = true;
+    provenanceWarnings.add(PROVENANCE_WARNINGS.collection);
+  };
+  // The request as scripts left it, read by descriptor: no getter runs for the report.
+  const peek = (): RequestResult["request"] => {
+    const read = readRequest(mutableRequest, false);
+    if (read.incomplete) unobserved();
+    return read.request;
+  };
   const collectState = (): void => {
     remember(() => registry.collectNamed(requestContext));
-    track(() => registry.collectRequest(snapshot()));
+    track(() => registry.collectRequest(peek()));
     remember(() => collectCookieJar(registry, options.cookieJar));
   };
   // A value a script assigns (a variable, the request URL, body or a header) is registered when it is assigned, so a
   // script that sets a credential, removes it and throws an error echoing it cannot detach it from the registry.
   const onAssign = (assignment: ScriptAssignment): void => {
-    if (assignment.kind === "variable") remember(() => registry.collectNamed(Object.fromEntries([[assignment.name, assignment.value]])));
+    if (assignment.kind === "unobserved") unobserved();
+    else if (assignment.kind === "variable") remember(() => registry.collectNamed(Object.fromEntries([[assignment.name, assignment.value]])));
     else if (assignment.kind === "response") track(() => registry.collectResponse(assignment.response));
     else {
       track(() => registry.collectRequest(assignment.request));
@@ -428,12 +490,6 @@ async function executeRequest(
     options.reporter?.onRequestComplete?.(sanitized);
     return { incomplete, result: sanitized };
   };
-  const snapshot = (): RequestResult["request"] => ({
-    method: mutableRequest.method,
-    url: mutableRequest.url,
-    headers: { ...mutableRequest.headers },
-    ...(mutableRequest.body === undefined ? {} : { body: mutableRequest.body }),
-  });
 
   for (const script of scripts) {
     if (script.type !== "pre-request") {
@@ -450,25 +506,29 @@ async function executeRequest(
     collectState();
 
     if (preRequestResult.error) {
+      const request = peek();
       return finish({
         name: entry.request.info.name,
         path: entry.item.path,
-        method: mutableRequest.method,
-        url: mutableRequest.url,
+        method: request.method,
+        url: request.url,
         status: "error",
         duration: 0,
         assertions: [],
         warnings: interpolated.warnings.length ? interpolated.warnings : undefined,
         error: preRequestResult.error.message,
-        request: snapshot(),
+        request,
       });
     }
   }
 
   const attempts: NonNullable<RequestResult["attempts"]> = [];
   let lastError: string | undefined;
-  // The request as the runner sends it; scripts that run later cannot change what the report shows.
-  const sent = snapshot();
+  // The request as the runner sends it, read once (each getter called once): every attempt sends it and the report
+  // collects it, and scripts that run later cannot change what the report shows.
+  const read = readRequest(mutableRequest, true);
+  if (read.incomplete) unobserved();
+  const sent = read.request;
   track(() => registry.collectRequest(sent));
   const responseWarnings: string[] = [];
 
@@ -479,12 +539,14 @@ async function executeRequest(
     let response: HttpClientResponse;
 
     try {
+      // A getter that threw while the request was read fails each attempt, as a send that read it would.
+      if (read.error !== undefined) throw read.error;
       response = await withTimeout(
         options.httpClient.send({
-          method: mutableRequest.method,
-          url: mutableRequest.url,
-          headers: mutableRequest.headers,
-          body: mutableRequest.body,
+          method: sent.method,
+          url: sent.url,
+          headers: sent.headers,
+          body: sent.body,
           timeout: options.timeout,
           followRedirects: entry.request.settings?.followRedirects,
           maxRedirects: entry.request.settings?.maxRedirects,

@@ -154,6 +154,8 @@ function prepare(result: unknown, ctx: Context): Prepared {
   const response = read(source.response);
   // A response that is there but is not an object (a primitive) cannot be read: its credentials are unknown.
   if (source.response !== undefined && (source.response === null || typeof source.response !== "object")) broken = true;
+  // A client that could not read its response says so (HttpClientResponse.incomplete), whoever passes the response on.
+  if (response?.incomplete === true) broken = true;
   const redirects = response && list(response.redirects)?.map((record) => read(record) ?? {});
   if (response && (response.headers === null || typeof response.headers !== "object" || (response.redirects !== undefined && !redirects))) broken = true;
   if (request && request.headers !== undefined && (request.headers === null || typeof request.headers !== "object")) broken = true;
@@ -357,6 +359,7 @@ export function sanitizeRunReport<T extends object>(report: T, options: Sanitize
     wasCut: isRecord(result) && cutBodies.has(result),
     item: prepare(result, ctx),
   }));
+  if (options.provenanceIncomplete === true) for (const entry of prepared ?? []) entry.item.broken = true;
   // Every member but the results is sanitized as JSON (names and values, a credential-named member by key), with the
   // run's counts and duration kept as numbers.
   const counts = (entry: unknown): Loose =>

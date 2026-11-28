@@ -523,24 +523,31 @@ function redactPiece(written: string, ctx: Context, depth: number): string {
     let nested = kind === "params" ? redactParams(decoded, ctx, depth + 1) : redactRef(decoded, ctx, depth + 1);
     if (kind === "both") {
       // The union: the list reading of what the URL reading left, and (for the registry) of the value as written.
-      if (ctx.capture) redactParams(decoded, recordOnly(ctx), depth + 1);
-      nested = redactParams(nested, ctx, depth + 1);
+      if (ctx.capture) redactParams(decoded, recordOnly(ctx), depth + 1, true);
+      nested = redactParams(nested, ctx, depth + 1, true);
     }
     if (nested !== decoded) out = decoded === written ? nested : encodePiece(nested);
   }
   return scrubPiece(out, ctx, formDecode);
 }
 
+/** An absolute or scheme-relative URL (an = in its userinfo too, after leading C0 and spaces), as nestedKind reads one. */
+function isRootedUrl(value: string): boolean {
+  const kind = nestedKind(value);
+  return (kind === "url" || kind === "both") && (/^[\\/]{2}/.test(value.replace(/^[\u0000- ]+/, "")) || safe(() => new URL(value), undefined) !== undefined);
+}
+
 /**
  * Redacts parameters split on & only, keys decoded as URLSearchParams decodes them (a malformed escape stays
- * literal). A part without = and every other key's value go through redactPiece (next=/cb?code=V, a fragment URL with userinfo).
+ * literal). A part without =, a part that is an absolute or scheme-relative URL (unless split: a URL reading read it)
+ * and every other key's value go through redactPiece (next=/cb?code=V, a fragment URL with userinfo).
  */
-function redactParams(raw: string, ctx: Context, depth = 0): string {
+function redactParams(raw: string, ctx: Context, depth = 0, split = false): string {
   return raw
     .split("&")
     .map((part) => {
       const eq = part.indexOf("=");
-      if (eq < 0) return redactPiece(part, ctx, depth);
+      if (eq < 0 || (!split && isRootedUrl(formDecode(part)))) return redactPiece(part, ctx, depth);
       const key = part.slice(0, eq);
       const value = part.slice(eq + 1);
       // A key is a piece too: a URL with userinfo in it (a fragment URL before ?code=1) loses the userinfo whatever the value.
@@ -656,8 +663,8 @@ function redactComponent(raw: string, ctx: Context, depth: number): string {
     ctx.capture?.found(undefined, [raw]);
     return REDACTED;
   }
-  if (ctx.capture) redactParams(raw, recordOnly(ctx), depth);
-  return redactParams(redactRef(raw, ctx, depth + 1), ctx, depth);
+  if (ctx.capture) redactParams(raw, recordOnly(ctx), depth, true);
+  return redactParams(redactRef(raw, ctx, depth + 1), ctx, depth, true);
 }
 
 /** Whether a host holds a known value; this module's registry compares without case, as hosts are. */
@@ -730,34 +737,26 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
   return ctx.registry.scrub(changed ? href : ref);
 }
 
-/** A base parsed once for many references (a header map's URL fields): as written, and its scheme and host alone. */
-interface Base {
-  href: string | undefined;
-  short: string | undefined;
-}
-
-function baseOf(base: string | undefined): Base {
+/** A header map's base, parsed once: its scheme and host (DUMMY_BASE when hostless or unparseable; none without a base). */
+function baseOf(base: string | undefined): string | undefined {
   const url = base === undefined ? undefined : safe(() => new URL(base), undefined);
-  return { href: base, short: url?.host ? `${url.protocol}//${url.host}/` : undefined };
+  return base === undefined ? undefined : url?.host ? `${url.protocol}//${url.host}/` : DUMMY_BASE;
 }
 
 /**
- * A reference against a parsed base, in work linear in the reference: it is read against the base's scheme and host
- * (what decides its userinfo, host and credential positions) and resolved against the whole base only when that
- * reading changes it, so a long request path is not parsed again for every unchanged Location field.
+ * A reference in work and output linear in it: a relative one is read against the base's scheme and host and kept
+ * relative (as the base runner emitted Location); without a base it is read on its own and fails closed.
  */
-function refIn(ref: string, ctx: Context, base: Base): string {
-  if (base.short === undefined) return urlIn(ref, ctx, base.href);
-  const quick = urlIn(ref, ctx, base.short);
-  return quick === ref ? ref : urlIn(ref, ctx, base.href);
+function refIn(ref: string, ctx: Context, short: string | undefined): string {
+  return short === undefined ? urlIn(ref, ctx, undefined) : redactRef(ref, ctx, 0, short);
 }
 
 /** A nested reference keeps its relative form when it has nothing to redact or was relative. */
-function redactRef(ref: string, ctx: Context, depth: number): string {
+function redactRef(ref: string, ctx: Context, depth: number, base = DUMMY_BASE): string {
   if (safe(() => new URL(ref), undefined)) return urlIn(ref, ctx, undefined, depth);
-  const redacted = urlIn(ref, ctx, DUMMY_BASE, depth);
-  if (redacted === ref || !redacted.startsWith(DUMMY_BASE)) return redacted;
-  return (/^[\\/]/.test(ref) ? "/" : "") + redacted.slice(DUMMY_BASE.length);
+  const redacted = urlIn(ref, ctx, base, depth);
+  if (redacted === ref || !redacted.startsWith(base)) return redacted;
+  return (/^[\\/]/.test(ref.replace(/^[\u0000- ]+/, "")) ? "/" : "") + redacted.slice(base.length);
 }
 
 /**
@@ -865,7 +864,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     for (const [key, value] of entries) {
       let next: unknown;
       if (isArray ? container && key === 1 : isCredentialMember(key as string, container, ctx.names)) {
-        next = value === null || typeof value === "boolean" || isCount(String(key), value) ? value : REDACTED;
+        next = isCount(String(key), value) ? value : REDACTED;
       } else if (value !== null && typeof value === "object") {
         if (seen.has(value)) next = REPEATED;
         else if (seen.size >= MAX_JSON_NODES) next = TOO_LARGE;
