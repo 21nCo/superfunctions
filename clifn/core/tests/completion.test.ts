@@ -949,9 +949,23 @@ describe("fish completion script", () => {
     // whose value is at the cursor only when it is the last word before it.
     const path = fn("path");
     expect(path).toContain(`        if test $skip = value; or begin; test $skip = optional; and not string match -q -- '-*' "$word"; end\n            set skip none\n            continue\n        end\n        set skip none\n`);
-    expect(path).toContain(`    if set -q argv[1]\n        test $skip = optional; or return 1\n        echo $flag\n        return 0\n    end\n    echo $path`);
+    expect(path).toContain(`    if set -q argv[1]\n        test $skip = optional; or return 1\n        printf '%s\\n' "$flag"\n        return 0\n    end\n    echo $path`);
     // So a subcommand is not offered where the walk would read it as the value.
     expect(fn("at")).toContain(`    string match -q -- '-*' "$cur"; or not __clifn_demo_path optional >/dev/null`);
+  });
+
+  it("hands a flag that fish's echo would read as its own option, such as -n or -e, to the value line intact", () => {
+    const flags = ["-n", "-e", "-s", "-E"];
+    const { script } = renderCompletion(
+      { name: "tool", options: flags.map((short) => ({ short, takesValue: true, choices: ["dev"], valueOptional: true })), commands: [] },
+      "fish",
+    );
+    for (const flag of flags) {
+      expect(script).toContain(`complete -c tool -n '__clifn_tool_value "" ${flag}' -f -a 'dev'\n`);
+    }
+    // `echo -n` prints nothing and `echo -e` an empty line, so a user-typed word never reaches echo.
+    expect(script).toContain(`        printf '%s\\n' "$flag"\n`);
+    expect(script).not.toMatch(/echo[^\n]*\$flag/);
   });
 
   it("completes files after an optional flag without choices and leaves old-style names to fish", () => {

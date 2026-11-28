@@ -1358,7 +1358,8 @@ function renderFish(root: Level): string {
     `    end`,
     `    if set -q argv[1]`,
     `        test $skip = optional; or return 1`,
-    `        echo $flag`,
+    // printf, not echo: fish's echo reads a flag such as -n or -e as its own option.
+    `        printf '%s\\n' "$flag"`,
     `        return 0`,
     `    end`,
     `    echo $path`,
@@ -1406,17 +1407,24 @@ function renderFish(root: Level): string {
       }
     }
   }
-  // Whether a flag's names resolve to this definition at exactly the same levels, so one line gated on its first
-  // name completes both; otherwise each name gets its own line gated on that name.
-  const together = (flag: Flag): boolean =>
-    levels.every((level) => {
-      const owners = new Set((active.get(level) ?? []).filter((entry) => entry.flag === flag).map(({ name }) => name));
-      return owners.size === 0 || owners.size === flagNames(flag).length;
-    });
+  // The flags whose names do not resolve to their definition at exactly the same levels: each of their names gets its
+  // own line gated on that name, while one line gated on its first name completes every name of any other flag.
+  const split = new Set<Flag>();
+  for (const entries of active.values()) {
+    const counts = new Map<Flag, number>();
+    for (const { flag } of entries) {
+      counts.set(flag, (counts.get(flag) ?? 0) + 1);
+    }
+    for (const [flag, count] of counts) {
+      if (count !== flagNames(flag).length) {
+        split.add(flag);
+      }
+    }
+  }
   for (const level of levels) {
     for (const flag of level.ownFlags) {
       // A flag line holds while this level's definition is the one in effect at the command line's path.
-      const groups = together(flag) ? [flagNames(flag)] : flagNames(flag).map((name) => [name]);
+      const groups = split.has(flag) ? flagNames(flag).map((name) => [name]) : [flagNames(flag)];
       const choices = flag.choices.length > 0 ? [`-a ${fishQuote(flag.choices.join(" "))}`] : [];
       // The flag's choices, or files when it has none.
       const values = choices.length > 0 ? ["-f", ...choices] : ["-F"];
