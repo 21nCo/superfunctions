@@ -1,0 +1,43 @@
+apifn/collections/src/runner/http-client.ts
+  s_3cd1781bc5da74::t_fac12fdab80ab0 20-21,24,30,44,48-91,364-372,380,422-423
+apifn/collections/src/runner/runner.ts
+  s_3cd1781bc5da74::t_9f35bd826ce0dd 243-253,408,733-736
+apifn/collections/src/runner/script-sandbox.ts
+  s_3cd1781bc5da74::t_63d35a45b412c6 24-27,30-31,52-58,60-62,77,90,93-129,187-195,313,344
+apifn/collections/src/types.ts
+  s_3cd1781bc5da74::t_c4bed860767c5d 156-157
+apifn/core/src/header-map.ts
+  s_3cd1781bc5da74::t_e7149723e30071 31-35,54-55
+apifn/core/src/redact-keys.ts
+  s_3cd1781bc5da74::t_db13b3ccfe79ac 60-61,152,156,163,182-184
+apifn/core/src/redact.ts
+  s_3cd1781bc5da74::t_0896064c0f45a9 128-130,137-138,160,172-176,189,195,197-201,203-219,224-228,234-235,238-241,243-244,254,263-264,270-274,278,287-293,317-319,322-329,371-377,379,381,466-467,574-618,621-622,657-661,678,684-705,752,758
+apifn/core/src/report-redaction.ts
+  s_3cd1781bc5da74::t_bad294d21aff7c 63-71,250
+apifn/collections/__tests__/redaction.test.ts
+  s_4a6dd7317dcdb8::t_908f1c79ce1e42 2131-2323
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0b3827ebc289e551e7690ea9dcea5e12426943e5",
+  "prompts": {},
+  "sessions": {
+    "s_3cd1781bc5da74": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "32b2d246-9da6-41b7-a70e-621afd95dc4d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_4a6dd7317dcdb8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "605c09c2-63e3-4dcc-9458-f795b3950252",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
