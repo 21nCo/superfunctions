@@ -22,13 +22,6 @@
   "dependencies": {
     "@filefn/server": "0.7.2"
   },
-  "superfunctions": {
-    "initFunction": "createFileFn",
-    "schemaVersion": 1,
-    "libraryNames": [
-      "filefn"
-    ]
-  },
   "license": "MIT",
   "repository": {
     "type": "git",

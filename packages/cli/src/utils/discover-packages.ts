@@ -39,27 +39,7 @@ export function discoverSuperfunctionsPackages(
     scanDirectory(nodeModulesPath, discovered, seenPackageNames);
   }
 
-  return preferCanonicalPackages(discovered);
-}
-
-/**
- * One package per init function. A product's unscoped front-door package (such as `filefn`) re-exports its scoped
- * core and carries the same metadata, so both can be installed, possibly at different versions when the project also
- * depends on the core directly. The scoped package is the canonical one and wins; otherwise the first package found
- * wins, which is the one in the nearest node_modules.
- */
-export function preferCanonicalPackages(
-  packages: SuperfunctionsPackageMetadata[]
-): SuperfunctionsPackageMetadata[] {
-  const byInitFunction = new Map<string, SuperfunctionsPackageMetadata>();
-  for (const pkg of packages) {
-    const existing = byInitFunction.get(pkg.initFunction);
-    if (!existing || (!existing.packageName.startsWith("@") && pkg.packageName.startsWith("@"))) {
-      byInitFunction.set(pkg.initFunction, pkg);
-    }
-  }
-  const kept = new Set(byInitFunction.values());
-  return packages.filter((pkg) => kept.has(pkg));
+  return discovered;
 }
 
 export function findNodeModulesPaths(startDir: string): string[] {

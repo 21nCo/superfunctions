@@ -23,33 +23,6 @@ describe("discoverSuperfunctionsPackages", () => {
     }
   });
 
-  it("prefers a scoped core over the unscoped front-door package with the same init function", () => {
-    const write = (dir: string, manifest: Record<string, unknown>) => {
-      fs.mkdirSync(path.join(TEST_DIR, "node_modules", dir), { recursive: true });
-      fs.writeFileSync(path.join(TEST_DIR, "node_modules", dir, "package.json"), JSON.stringify(manifest));
-    };
-    // The project depends on @fixture/server 0.6.0 directly and on the fixture front door, which pins 0.7.2.
-    write("@fixture/server", { name: "@fixture/server", version: "0.6.0", superfunctions: { initFunction: "createFixture", libraryNames: ["fixture"] } });
-    write("fixture", { name: "fixture", version: "0.7.2", superfunctions: { initFunction: "createFixture", libraryNames: ["fixture"] } });
-
-    const result = discoverSuperfunctionsPackages(TEST_DIR);
-    expect(result.filter((pkg) => pkg.initFunction === "createFixture")).toEqual([
-      expect.objectContaining({ packageName: "@fixture/server" }),
-    ]);
-  });
-
-  it("keeps the unscoped front-door package when it is the only one installed", () => {
-    fs.mkdirSync(path.join(TEST_DIR, "node_modules/fixture"), { recursive: true });
-    fs.writeFileSync(
-      path.join(TEST_DIR, "node_modules/fixture/package.json"),
-      JSON.stringify({ name: "fixture", superfunctions: { initFunction: "createFixture" } })
-    );
-
-    expect(discoverSuperfunctionsPackages(TEST_DIR).filter((pkg) => pkg.initFunction === "createFixture")).toEqual([
-      expect.objectContaining({ packageName: "fixture" }),
-    ]);
-  });
-
   it("should discover regular packages", () => {
     const pkgPath = path.join(TEST_DIR, "node_modules/my-lib");
     fs.mkdirSync(pkgPath, { recursive: true });
