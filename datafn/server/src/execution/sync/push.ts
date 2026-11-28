@@ -52,6 +52,13 @@ import {
 } from "../mutation/share.js";
 import type { DatafnLogger } from "../../logger.js";
 import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
+import {
+  COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+  ensureCommitEventTables,
+  takeCommitEventFence,
+  withCommitEvents,
+  type DatafnCommitEventsConfig,
+} from "../commit-events.js";
 import { validateShareableOperationAccess } from "../../validation/authz.js";
 import type { DatafnPushRevision } from "@datafn/core";
 import {
@@ -272,6 +279,8 @@ export async function executePush(
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
   postWriteRead?: { read: PostWriteRowReader; concurrency: number },
+  /** DATA-54: commit events installed by the host, if any. */
+  commitEvents: DatafnCommitEventsConfig | null = null,
 ): Promise<PushResult> {
   const readPostWriteRows = postWriteRead?.read;
   // DFN-01: idempotency records belong to the request's namespace and actor.
@@ -375,6 +384,7 @@ export async function executePush(
     });
   } else {
     await changeTracking.ensureReady();
+    if (commitEvents) await ensureCommitEventTables(db, namespace);
   }
   await changeTracking.ensureRevisionsReady();
 
@@ -1382,8 +1392,10 @@ export async function executePush(
       const pendingChangeEvents: number[] = [];
       try {
         await (db as any).transaction(async (txAdapter: Adapter) => {
+          // DATA-54: the fence first, so commit-event decisions never interleave.
+          if (commitEvents) await takeCommitEventFence(txAdapter, namespace);
           // DATA-41: the write's own statements decide which revisions it raises.
-          const txDb = withWriteEvidence(txAdapter, true);
+          const txDb = withWriteEvidence(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
           // Execute operation inside transaction
           const opResult = await executeMutationOp(mut, txDb);
           if (!opResult.ok) {
@@ -1468,8 +1480,14 @@ export async function executePush(
         await recordMutationSuccess(mut, mutationRevision);
       }
     } else {
+      if (commitEvents && mut.operation === "delete") {
+        // DATA-54: a delete's commit events must commit with it, which needs
+        // a transaction. Refuse before any statement.
+        await recordMutationFailure(mut, "DFQL_UNSUPPORTED", COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE, "operation");
+        continue;
+      }
       // Non-transaction path: execute operation, then record changes separately (best-effort)
-      const writeDb = withWriteEvidence(db, false);
+      const writeDb = withWriteEvidence(withCommitEvents(db, commitEvents, namespace, false), false);
       let opResult: ExecuteMutationResult;
       let failedShareCompensationDeferred = false;
       try {

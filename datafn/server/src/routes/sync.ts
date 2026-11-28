@@ -22,6 +22,7 @@ import type { MutationValidationOpts } from "../validation/mutation.js";
 import { resolveCapabilities } from "@datafn/core";
 import { stripReadonlyCapabilityFields } from "../execution/mutation/execute.js";
 import { getDatafnMultiRegionRuntimeConfig } from "../plugins/multi-region.js";
+import { getDatafnCommitEventsConfig } from "../execution/commit-events.js";
 
 /**
  * Options for push handler (VAL-001, VAL-006–009)
@@ -477,6 +478,7 @@ export function createPushHandler(
         logger,
         getDatafnMultiRegionRuntimeConfig(plugins),
         postWriteReadOf(options.readPostWriteRows, handlerOpts?.maxPostWriteReadConcurrency),
+        getDatafnCommitEventsConfig(plugins),
         );
 
         timer?.startPhase("changeLog");

@@ -10,7 +10,7 @@ import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { toHono } from "@superfunctions/http-hono";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { Adapter } from "@superfunctions/db";
-import { createDatafnServer } from "../../src/index.js";
+import { createDatafnServer, datafnCommitEventsPlugin, drainCommitEvents } from "../../src/index.js";
 import { isDatafnE2eeEnvelope, resolveTemporalPeriodRange, time, TIMEZONE_CHANGE_RESOURCE_NAME } from "@datafn/core";
 import { executeQuery } from "../../src/execution/query/execute.js";
 import { MemoryStore } from "../../src/execution/memory-store.js";
@@ -59,13 +59,17 @@ export function describeDrizzleSqliteConformance(
     });
 
     /** Serves DataFn over the harness database the way the Workers deploy guide wires it. */
-    async function serve(wrap: (adapter: Adapter) => Adapter = (adapter) => adapter): Promise<Started> {
+    async function serve(
+      wrap: (adapter: Adapter) => Adapter = (adapter) => adapter,
+      plugins: Parameters<typeof createDatafnServer>[0]["plugins"] = [],
+    ): Promise<Started> {
       const server = await createDatafnServer({
         schema: conformanceSchema,
         db: wrap(drizzleAdapter({ db: harness.db, dialect: "sqlite" })),
         authorize: async () => true,
         allowUnknownResources: true,
         rest: true,
+        plugins,
       });
       const app = new Hono();
       app.route("/", toHono(server.router));
@@ -146,6 +150,48 @@ export function describeDrizzleSqliteConformance(
         );
         const pulled = await app.call("POST", "/datafn/pull", { clientId: "c1", cursor: "0" });
         expect(pulled.body.result.changes.map((change: Json) => change.id)).toEqual(["task:a"]);
+      });
+    });
+
+    describe("commit events (DATA-54)", () => {
+      it("refuses deletes it cannot commit with their events and keeps other writes working", async () => {
+        await harness.exec(createTableStatements(allTables));
+        const enqueued: string[] = [];
+        const app = await serve(undefined, [
+          datafnCommitEventsPlugin({
+            resources: ["task"],
+            async onDelete(ctx) {
+              enqueued.push(await ctx.enqueueCommitEvent({ type: "task.deleted", payload: { id: ctx.id } }));
+            },
+          }),
+        ]);
+        expect((await app.call("POST", "/datafn/mutation", insertTask("task:a", "Alpha", 1))).body.result.ok).toBe(true);
+        const deleteTask = (mutationId: string) => ({
+          resource: "task",
+          version: 1,
+          operation: "delete",
+          id: "task:a",
+          clientId: "c1",
+          mutationId,
+        });
+
+        const viaMutation = await app.call("POST", "/datafn/mutation", deleteTask("m-delete"));
+        expect(viaMutation.body.result).toMatchObject({ ok: false, errors: [{ code: "DFQL_UNSUPPORTED" }] });
+        const viaPush = await app.call("POST", "/datafn/push", { clientId: "c1", mutations: [deleteTask("p-delete")] });
+        expect(viaPush.body.result.errors[0]).toMatchObject({ code: "DFQL_UNSUPPORTED" });
+        const viaTransact = await app.call("POST", "/datafn/transact", { atomic: false, steps: [{ mutation: deleteTask("t-delete") }] });
+        expect(JSON.stringify(viaTransact.body)).toContain("DFQL_UNSUPPORTED");
+
+        expect(await count("task")).toBe(1);
+        expect(enqueued).toEqual([]);
+        const tables = await harness.all(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '__datafn_commit_event*'`);
+        expect(tables).toEqual([]);
+        await expect(
+          drainCommitEvents(drizzleAdapter({ db: harness.db, dialect: "sqlite" }), {
+            resolve: async () => ({ action: "skip" }),
+            deliver: async () => {},
+          }),
+        ).rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS" });
       });
     });
 

@@ -1,0 +1,674 @@
+/**
+ * DATA-54: durable commit events.
+ *
+ * A host installs `datafnCommitEventsPlugin` to learn about permanent deletes
+ * of chosen resources. Its `onDelete` hook runs inside the deleting write's
+ * database transaction and may call `enqueueCommitEvent`, which inserts the
+ * event in that same transaction: a rolled-back write leaves no event, and a
+ * committed one always has its event. A worker then calls
+ * `drainCommitEvents` to claim due events (with a generation fence and a
+ * lease), ask the application's `resolve` to recheck ownership and
+ * references inside a transaction that holds the namespace's commit-event
+ * fence, record the decision durably, and hand authorized events to the
+ * application's idempotent `deliver`.
+ *
+ * DataFn stores no file or object semantics: the mapping from a record to an
+ * external object, the reference check and the external call all stay with
+ * the application.
+ */
+import { randomUUID } from "crypto";
+import type { Adapter } from "@superfunctions/db";
+
+import type { DatafnPlugin } from "../core-types.js";
+import type { DatafnLogger } from "../logger.js";
+import { adapterIdentity, ensureInternalTable, registerAdapterWrapper } from "./internal-tables.js";
+
+export const COMMIT_EVENT_OUTBOX_TABLE = "__datafn_commit_events";
+export const COMMIT_EVENT_FENCE_TABLE = "__datafn_commit_event_fences";
+
+export const DATAFN_COMMIT_EVENTS_CAPABILITY = Symbol.for("datafn.commit-events");
+
+const DEFAULT_DRAIN_LIMIT = 50;
+const DEFAULT_LEASE_MS = 5 * 60 * 1000;
+const DEFAULT_RETRY_BASE_MS = 1_000;
+const DEFAULT_RETRY_MAX_MS = 5 * 60 * 1000;
+const MAX_EVENT_TYPE_LENGTH = 200;
+const MAX_ERROR_LENGTH = 1_000;
+
+export type CommitEventJson =
+  | null
+  | boolean
+  | number
+  | string
+  | CommitEventJson[]
+  | { [key: string]: CommitEventJson };
+
+/** An event a hook asks DataFn to persist with the write. */
+export interface CommitEventInput {
+  /** Application-defined event type, such as "attachment.object-orphaned". */
+  type: string;
+  /** JSON data the resolver and sink need, such as the object key. */
+  payload?: CommitEventJson;
+}
+
+export interface CommitDeleteContext {
+  /** The DataFn namespace of the write. */
+  namespace: string;
+  resource: string;
+  id: string;
+  /** The row as it was stored just before the delete, read in the deleting transaction. */
+  record: Record<string, unknown>;
+  /**
+   * Persists `event` in the deleting write's transaction and returns its
+   * stable id. A rolled-back write discards it. Usable only until the hook
+   * returns.
+   */
+  enqueueCommitEvent(event: CommitEventInput): Promise<string>;
+}
+
+export interface DatafnCommitEventsConfig {
+  /** Resources whose permanent deletes call `onDelete`. Trash and archive are not deletes. */
+  resources: readonly string[];
+  /**
+   * Runs inside the deleting write's database transaction, once for each
+   * record of a watched resource the write deletes (cascades included). It
+   * must not call external services: a throw rolls the write back.
+   */
+  onDelete(context: CommitDeleteContext): void | Promise<void>;
+}
+
+export type DatafnCommitEventsPlugin = DatafnPlugin & {
+  readonly [DATAFN_COMMIT_EVENTS_CAPABILITY]: DatafnCommitEventsConfig;
+};
+
+export type DatafnCommitEventsErrorCode =
+  | "DATAFN_COMMIT_EVENTS_INVALID"
+  | "DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS";
+
+export class DatafnCommitEventsError extends Error {
+  readonly code: DatafnCommitEventsErrorCode;
+
+  constructor(code: DatafnCommitEventsErrorCode, message: string) {
+    super(message);
+    this.name = "DatafnCommitEventsError";
+    this.code = code;
+  }
+}
+
+/** The message a delete gets when the adapter cannot commit its event with it. */
+export const COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE =
+  "Deletes need database transactions while commit events are enabled, and this adapter does not support them";
+
+function invalid(message: string): never {
+  throw new DatafnCommitEventsError("DATAFN_COMMIT_EVENTS_INVALID", message);
+}
+
+/**
+ * Installs commit events on a DataFn server. Pass the result in the
+ * server's `plugins`.
+ */
+export function datafnCommitEventsPlugin(config: DatafnCommitEventsConfig): DatafnCommitEventsPlugin {
+  if (!config || typeof config.onDelete !== "function") invalid("commit events need an onDelete function");
+  if (!Array.isArray(config.resources) || config.resources.length === 0) {
+    invalid("commit events need at least one resource");
+  }
+  for (const resource of config.resources) {
+    if (typeof resource !== "string" || resource.length === 0) invalid("commit event resources must be non-empty strings");
+  }
+  const frozen: DatafnCommitEventsConfig = {
+    resources: Object.freeze([...config.resources]),
+    onDelete: config.onDelete,
+  };
+  return {
+    name: "datafn-commit-events",
+    runsOn: ["server"],
+    [DATAFN_COMMIT_EVENTS_CAPABILITY]: frozen,
+  };
+}
+
+export function getDatafnCommitEventsConfig(
+  plugins: readonly DatafnPlugin[] | undefined,
+): DatafnCommitEventsConfig | null {
+  for (const plugin of plugins ?? []) {
+    const config = (plugin as Partial<DatafnCommitEventsPlugin>)[DATAFN_COMMIT_EVENTS_CAPABILITY];
+    if (config) return config;
+  }
+  return null;
+}
+
+/** Whether `db` can run the callback-style transactions commit events need. */
+export function supportsCommitEventTransactions(db: Adapter): boolean {
+  return db.capabilities?.transactions?.supported !== false && typeof db.transaction === "function";
+}
+
+const OUTBOX_COLUMNS_READY = new WeakMap<object, Promise<void>>();
+const FENCE_ROWS_READY = new WeakMap<object, Set<string>>();
+
+/**
+ * Creates the commit-event tables (outside any transaction) and, when a
+ * namespace is given, its fence row. Safe to call repeatedly.
+ */
+export async function ensureCommitEventTables(db: Adapter, namespace?: string): Promise<void> {
+  const key = adapterIdentity(db);
+  let ready = OUTBOX_COLUMNS_READY.get(key);
+  if (!ready) {
+    ready = (async () => {
+      await ensureInternalTable(db, COMMIT_EVENT_OUTBOX_TABLE);
+      await ensureInternalTable(db, COMMIT_EVENT_FENCE_TABLE);
+    })();
+    OUTBOX_COLUMNS_READY.set(key, ready);
+    ready.catch(() => {
+      if (OUTBOX_COLUMNS_READY.get(key) === ready) OUTBOX_COLUMNS_READY.delete(key);
+    });
+  }
+  await ready;
+  if (namespace === undefined) return;
+  let namespaces = FENCE_ROWS_READY.get(key);
+  if (namespaces?.has(namespace)) return;
+  const where = [{ field: "id", op: "eq" as const, value: namespace }];
+  if (!(await db.internal.findOne(COMMIT_EVENT_FENCE_TABLE, where))) {
+    try {
+      await db.internal.create(COMMIT_EVENT_FENCE_TABLE, {
+        id: namespace,
+        namespace,
+        token: randomUUID(),
+        updated_at: new Date().toISOString(),
+      });
+    } catch (error) {
+      // A concurrent writer created it first.
+      if (!(await db.internal.findOne(COMMIT_EVENT_FENCE_TABLE, where))) throw error;
+    }
+  }
+  if (!namespaces) {
+    namespaces = new Set();
+    FENCE_ROWS_READY.set(key, namespaces);
+  }
+  namespaces.add(namespace);
+}
+
+/**
+ * Takes the namespace's commit-event fence in the transaction `tx`: an update
+ * of its fence row, which the database holds locked until `tx` ends. DataFn
+ * writes take it as their transaction's first statement while commit events
+ * are installed, and `drainCommitEvents` takes it before calling `resolve`, so
+ * the two never interleave. An application that writes references outside
+ * DataFn takes it in those transactions too.
+ */
+export async function takeCommitEventFence(tx: Adapter, namespace: string): Promise<void> {
+  const now = new Date().toISOString();
+  // A fresh token, so drivers that count only changed rows (MySQL) report it.
+  const updated = await tx.internal.update(
+    COMMIT_EVENT_FENCE_TABLE,
+    [{ field: "id", op: "eq", value: namespace }],
+    { token: randomUUID(), updated_at: now },
+  );
+  if (updated > 0) return;
+  // Inserting the row holds it as well; a concurrent insert fails the write.
+  await tx.internal.create(COMMIT_EVENT_FENCE_TABLE, {
+    id: namespace,
+    namespace,
+    token: randomUUID(),
+    updated_at: now,
+  });
+}
+
+function validateEventInput(event: CommitEventInput): { type: string; payload: string } {
+  if (!event || typeof event.type !== "string" || event.type.length === 0) {
+    invalid("a commit event needs a non-empty type");
+  }
+  if (event.type.length > MAX_EVENT_TYPE_LENGTH) invalid(`a commit event type is at most ${MAX_EVENT_TYPE_LENGTH} characters`);
+  let payload: string | undefined;
+  try {
+    payload = JSON.stringify(event.payload ?? null);
+  } catch (error) {
+    invalid(`a commit event payload must be JSON: ${String(error)}`);
+  }
+  if (payload === undefined) invalid("a commit event payload must be JSON");
+  return { type: event.type, payload };
+}
+
+async function insertCommitEvent(
+  tx: Adapter,
+  namespace: string,
+  resource: string,
+  recordId: string,
+  event: CommitEventInput,
+): Promise<string> {
+  const { type, payload } = validateEventInput(event);
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  await tx.internal.create(COMMIT_EVENT_OUTBOX_TABLE, {
+    id,
+    namespace,
+    type,
+    resource,
+    record_id: recordId,
+    payload,
+    state: "queued",
+    decision: "",
+    generation: 0,
+    attempts: 0,
+    next_attempt_at: now,
+    last_error: "",
+    created_at: now,
+    updated_at: now,
+  });
+  return id;
+}
+
+type ModelWhere = Array<{ field: string; operator: string; value: unknown }>;
+interface DeleteParams {
+  model: string;
+  where: ModelWhere;
+  namespace?: string;
+}
+
+/**
+ * `db` for one DataFn write, reporting each deleted record of a watched
+ * resource to the plugin's `onDelete` with an enqueue bound to `db`. Inside a
+ * transaction (`inTransaction`) the events commit or roll back with the
+ * write. Without one a watched delete is refused: callers reject such
+ * deletes up front, so this is only a backstop.
+ *
+ * A watched delete reads the rows it matches, then deletes each by id and
+ * reports only the rows its own statement removed (a row a concurrent
+ * transaction deleted first is reported by that transaction).
+ */
+export function withCommitEvents(
+  db: Adapter,
+  config: DatafnCommitEventsConfig | null,
+  namespace: string,
+  inTransaction: boolean,
+): Adapter {
+  if (!config) return db;
+  const watched = new Set(config.resources);
+
+  const report = async (resource: string, row: Record<string, unknown>) => {
+    let open = true;
+    const id = String(row.id);
+    try {
+      await config.onDelete({
+        namespace,
+        resource,
+        id,
+        record: { ...row },
+        enqueueCommitEvent: async (event) => {
+          if (!open) invalid("enqueueCommitEvent was called after its onDelete hook returned");
+          return insertCommitEvent(db, namespace, resource, id, event);
+        },
+      });
+    } finally {
+      open = false;
+    }
+  };
+
+  const deleteWatched = async (p: DeleteParams): Promise<number> => {
+    if (!inTransaction) {
+      throw new DatafnCommitEventsError(
+        "DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS",
+        COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+      );
+    }
+    const rows = await db.findMany({ model: p.model, where: p.where, namespace: p.namespace } as any);
+    let removed = 0;
+    for (const row of rows as Array<Record<string, unknown>>) {
+      if (row.id === undefined || row.id === null) continue;
+      const count = await db.deleteMany({
+        model: p.model,
+        where: [...p.where, { field: "id", operator: "eq", value: row.id }],
+        namespace: p.namespace,
+      } as any);
+      if (count <= 0) continue;
+      removed += count;
+      await report(p.model, row);
+    }
+    return removed;
+  };
+
+  const target = db as Adapter & Record<string, unknown>;
+  const overrides: Record<string, (...args: any[]) => Promise<unknown>> = {
+    async delete(p: DeleteParams) {
+      if (!watched.has(p.model)) return db.delete(p as any);
+      // Nothing removed: the adapter's own delete keeps its behaviour for a
+      // missing row (a no-op or a not-found error).
+      if ((await deleteWatched(p)) === 0) return db.delete(p as any);
+    },
+    async deleteMany(p: DeleteParams) {
+      if (!watched.has(p.model)) return db.deleteMany(p as any);
+      return deleteWatched(p);
+    },
+    async transaction(fn: (tx: Adapter) => Promise<unknown>, ...rest: unknown[]) {
+      return (db.transaction as (...a: unknown[]) => Promise<unknown>).call(
+        db,
+        (tx: Adapter) => fn(withCommitEvents(tx, config, namespace, true)),
+        ...rest,
+      );
+    },
+  };
+  const wrapped = new Proxy(target, {
+    get(obj, key) {
+      const value = Reflect.get(obj, key, obj);
+      if (typeof value !== "function") return value;
+      if (typeof key === "string" && Object.prototype.hasOwnProperty.call(overrides, key)) return overrides[key];
+      return value.bind(obj);
+    },
+  });
+  registerAdapterWrapper(wrapped, db);
+  return wrapped;
+}
+
+// ---------------------------------------------------------------------------
+// Draining
+// ---------------------------------------------------------------------------
+
+export interface DatafnCommitEvent {
+  /** Stable id assigned when the event was enqueued with its write. */
+  id: string;
+  namespace: string;
+  type: string;
+  resource: string;
+  recordId: string;
+  payload: CommitEventJson;
+  createdAt: string;
+  /** Claims so far, this one included. */
+  attempts: number;
+  /** The current claim's fencing token; it rises with every claim. */
+  generation: number;
+}
+
+export interface DatafnAuthorizedCommitEvent extends DatafnCommitEvent {
+  /** The payload `resolve` returned with its "cleanup" decision. */
+  decision: CommitEventJson;
+}
+
+export type DatafnCommitEventDecision =
+  /** Authorized: record it durably and deliver. Final for this event. */
+  | { action: "cleanup"; payload?: CommitEventJson }
+  /** Nothing to do (for example, the object is referenced again): drop the event. */
+  | { action: "skip" }
+  /** Ask again later, after `delayMs` (default: the retry backoff). */
+  | { action: "defer"; delayMs?: number };
+
+export interface DrainCommitEventsOptions {
+  /**
+   * Rechecks authoritative ownership and references and decides the event.
+   * Runs inside a database transaction on `ctx.db` that has already fenced
+   * this event's claim and taken the namespace's commit-event fence; the
+   * decision is written in the same transaction. Every DataFn write in the
+   * namespace takes that fence first in its own transaction, so a write
+   * committed before the fence was taken is visible to reads through
+   * `ctx.db`, and one not yet committed waits until the decision commits (it
+   * is ordered after it). Read through `ctx.db` only; a throw retries the
+   * event with backoff.
+   */
+  resolve(event: DatafnCommitEvent, ctx: { db: Adapter }): Promise<DatafnCommitEventDecision>;
+  /**
+   * Performs the authorized external cleanup. Called outside any transaction
+   * and again with the same `idempotencyKey` after a failure, a lost
+   * acknowledgment or an expired lease, so it must be idempotent. A throw
+   * retries the delivery with backoff; the decision is not re-resolved.
+   */
+  deliver(
+    event: DatafnAuthorizedCommitEvent,
+    ctx: { idempotencyKey: string; generation: number; attempt: number },
+  ): Promise<void>;
+  /** Only events of this namespace (default: every namespace). */
+  namespace?: string;
+  /** Most events claimed in one call (default 50). */
+  limit?: number;
+  /** How long a claim keeps other drainers away (default 5 minutes). */
+  leaseMs?: number;
+  /** Exponential retry backoff: first delay and cap (defaults 1 second and 5 minutes). */
+  retry?: { baseMs?: number; maxMs?: number };
+  /** Clock in epoch milliseconds (default Date.now). */
+  now?: () => number;
+  logger?: DatafnLogger;
+}
+
+export interface DrainCommitEventsResult {
+  /** Events this call claimed. */
+  claimed: number;
+  /** Delivered and acknowledged. */
+  delivered: number;
+  /** Resolved as "skip" and dropped. */
+  skipped: number;
+  /** Resolved as "defer". */
+  deferred: number;
+  /** Failed to resolve or deliver; scheduled for retry. */
+  retried: number;
+  /** Claim lost to another drainer (its lease expired), so not acknowledged here. */
+  lost: number;
+}
+
+interface ClaimedEvent {
+  event: DatafnCommitEvent;
+  state: string;
+  decision: CommitEventJson;
+}
+
+class LostClaimError extends Error {}
+
+function parseJson(text: unknown): CommitEventJson {
+  if (typeof text !== "string" || text.length === 0) return null;
+  try {
+    return JSON.parse(text) as CommitEventJson;
+  } catch {
+    return null;
+  }
+}
+
+function positive(value: number | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (!Number.isFinite(value) || value <= 0) invalid(`${name} must be a positive number`);
+  return value;
+}
+
+function normalizeDecision(decision: DatafnCommitEventDecision): DatafnCommitEventDecision {
+  const action = (decision as { action?: unknown } | null | undefined)?.action;
+  if (action === "skip") return { action };
+  if (action === "cleanup") {
+    const payload = (decision as { payload?: CommitEventJson }).payload ?? null;
+    JSON.stringify(payload);
+    return { action, payload };
+  }
+  if (action === "defer") {
+    const delayMs = (decision as { delayMs?: number }).delayMs;
+    if (delayMs !== undefined && (!Number.isFinite(delayMs) || delayMs < 0)) {
+      invalid("a defer decision's delayMs must be a non-negative number");
+    }
+    return { action, delayMs };
+  }
+  return invalid(`resolve returned an unknown decision: ${JSON.stringify(decision)}`);
+}
+
+/**
+ * Claims due commit events and settles each: unresolved events are resolved
+ * in a fenced transaction, authorized events are delivered and then
+ * acknowledged by deleting them. Every state change is conditional on the
+ * claim's generation, so a drainer whose lease expired cannot overwrite or
+ * acknowledge an event another drainer has claimed since.
+ *
+ * Requires an adapter with transactions; it throws
+ * DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS otherwise, before claiming.
+ */
+export async function drainCommitEvents(
+  db: Adapter,
+  options: DrainCommitEventsOptions,
+): Promise<DrainCommitEventsResult> {
+  if (typeof options?.resolve !== "function" || typeof options.deliver !== "function") {
+    invalid("drainCommitEvents needs resolve and deliver functions");
+  }
+  if (!supportsCommitEventTransactions(db)) {
+    throw new DatafnCommitEventsError(
+      "DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS",
+      "Draining commit events needs database transactions, and this adapter does not support them",
+    );
+  }
+  const limit = Math.floor(positive(options.limit, DEFAULT_DRAIN_LIMIT, "limit"));
+  const leaseMs = positive(options.leaseMs, DEFAULT_LEASE_MS, "leaseMs");
+  const baseMs = positive(options.retry?.baseMs, DEFAULT_RETRY_BASE_MS, "retry.baseMs");
+  const maxMs = positive(options.retry?.maxMs, DEFAULT_RETRY_MAX_MS, "retry.maxMs");
+  const clock = options.now ?? Date.now;
+  const at = (offsetMs = 0) => new Date(clock() + offsetMs).toISOString();
+  const backoff = (attempts: number) => Math.min(baseMs * 2 ** Math.min(Math.max(attempts - 1, 0), 30), maxMs);
+  const result: DrainCommitEventsResult = { claimed: 0, delivered: 0, skipped: 0, deferred: 0, retried: 0, lost: 0 };
+
+  await ensureCommitEventTables(db);
+  const due = await db.internal.findMany(
+    COMMIT_EVENT_OUTBOX_TABLE,
+    [
+      { field: "next_attempt_at", op: "lte", value: at() },
+      ...(options.namespace !== undefined
+        ? [{ field: "namespace", op: "eq" as const, value: options.namespace }]
+        : []),
+    ],
+    { orderBy: "next_attempt_at", limit },
+  );
+
+  const owned = (id: string, generation: number) => [
+    { field: "id", op: "eq" as const, value: id },
+    { field: "generation", op: "eq" as const, value: generation },
+  ];
+
+  const scheduleRetry = async (claimed: ClaimedEvent, error: unknown, delayMs?: number) => {
+    const { event } = claimed;
+    try {
+      await db.internal.update(COMMIT_EVENT_OUTBOX_TABLE, owned(event.id, event.generation), {
+        last_error: String(error).slice(0, MAX_ERROR_LENGTH),
+        next_attempt_at: at(delayMs ?? backoff(event.attempts)),
+        updated_at: at(),
+      });
+    } catch (updateError) {
+      // The lease still expires, so another drain retries the event.
+      options.logger?.error("Commit event retry could not be scheduled", {
+        error: String(updateError),
+        operation: "commit-events.drain",
+        eventId: event.id,
+      });
+    }
+  };
+
+  for (const row of due) {
+    const claimed = await claim(row);
+    if (!claimed) continue;
+    result.claimed += 1;
+    try {
+      if (claimed.state !== "authorized") {
+        const outcome = await resolveClaimed(claimed);
+        if (outcome === "skipped" || outcome === "deferred") {
+          result[outcome] += 1;
+          continue;
+        }
+      }
+      await deliverClaimed(claimed);
+    } catch (error) {
+      if (error instanceof LostClaimError) {
+        result.lost += 1;
+        continue;
+      }
+      options.logger?.error("Commit event deferred for retry", {
+        error: String(error),
+        operation: "commit-events.drain",
+        eventId: claimed.event.id,
+        type: claimed.event.type,
+      });
+      await scheduleRetry(claimed, error);
+      result.retried += 1;
+    }
+  }
+  return result;
+
+  async function claim(row: Record<string, unknown>): Promise<ClaimedEvent | null> {
+    const id = String(row.id);
+    const generation = Number(row.generation ?? 0);
+    const attempts = Number(row.attempts ?? 0) + 1;
+    const claimedCount = await db.internal.update(
+      COMMIT_EVENT_OUTBOX_TABLE,
+      [
+        ...owned(id, generation),
+        { field: "next_attempt_at", op: "eq", value: row.next_attempt_at },
+      ],
+      {
+        generation: generation + 1,
+        attempts,
+        next_attempt_at: at(leaseMs),
+        updated_at: at(),
+      },
+    );
+    if (claimedCount === 0) return null;
+    return {
+      state: String(row.state),
+      decision: parseJson(row.decision),
+      event: {
+        id,
+        namespace: String(row.namespace),
+        type: String(row.type),
+        resource: String(row.resource),
+        recordId: String(row.record_id),
+        payload: parseJson(row.payload),
+        createdAt: String(row.created_at),
+        attempts,
+        generation: generation + 1,
+      },
+    };
+  }
+
+  async function resolveClaimed(claimed: ClaimedEvent): Promise<"authorized" | "skipped" | "deferred"> {
+    const { event } = claimed;
+    return db.transaction(
+      async (trx): Promise<"authorized" | "skipped" | "deferred"> => {
+        const tx = trx as unknown as Adapter;
+        const where = owned(event.id, event.generation);
+        // Fences the claim first: holds the event row until the decision
+        // commits, and fails if a later claim superseded this one.
+        if ((await tx.internal.update(COMMIT_EVENT_OUTBOX_TABLE, where, { updated_at: at() })) === 0) {
+          throw new LostClaimError();
+        }
+        await takeCommitEventFence(tx, event.namespace);
+        const decision = normalizeDecision(await options.resolve({ ...event }, { db: tx }));
+        if (decision.action === "skip") {
+          if ((await tx.internal.delete(COMMIT_EVENT_OUTBOX_TABLE, where)) === 0) throw new LostClaimError();
+          return "skipped";
+        }
+        if (decision.action === "defer") {
+          if ((await tx.internal.update(COMMIT_EVENT_OUTBOX_TABLE, where, {
+            next_attempt_at: at(decision.delayMs ?? backoff(event.attempts)),
+            last_error: "",
+            updated_at: at(),
+          })) === 0) throw new LostClaimError();
+          return "deferred";
+        }
+        claimed.decision = decision.payload ?? null;
+        if ((await tx.internal.update(COMMIT_EVENT_OUTBOX_TABLE, where, {
+          state: "authorized",
+          decision: JSON.stringify(claimed.decision),
+          updated_at: at(),
+        })) === 0) throw new LostClaimError();
+        return "authorized";
+      },
+    );
+  }
+
+  async function deliverClaimed(claimed: ClaimedEvent): Promise<void> {
+    const { event } = claimed;
+    await options.deliver(
+      { ...event, decision: claimed.decision },
+      { idempotencyKey: event.id, generation: event.generation, attempt: event.attempts },
+    );
+    let acknowledged = 0;
+    try {
+      acknowledged = await db.internal.delete(COMMIT_EVENT_OUTBOX_TABLE, owned(event.id, event.generation));
+    } catch (error) {
+      // Delivered but not acknowledged: the lease expires and the event is
+      // delivered again with the same idempotency key.
+      options.logger?.error("Commit event delivered but not acknowledged", {
+        error: String(error),
+        operation: "commit-events.drain",
+        eventId: event.id,
+      });
+      throw new LostClaimError();
+    }
+    if (acknowledged === 0) throw new LostClaimError();
+    result.delivered += 1;
+  }
+}

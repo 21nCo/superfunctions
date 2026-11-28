@@ -27,7 +27,7 @@
     "test:watch": "vitest watch"
   },
   "dependencies": {
-    "@datafn/core": "0.1.5",
+    "@datafn/core": "0.1.6",
     "@datafn/client": "0.1.12"
   },
   "devDependencies": {

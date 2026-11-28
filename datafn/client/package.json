@@ -20,7 +20,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@datafn/core": "0.1.5",
+    "@datafn/core": "0.1.6",
     "@superfunctions/http": "0.2.0",
     "minisearch": "^7.1.0"
   },

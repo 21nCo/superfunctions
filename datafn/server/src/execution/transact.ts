@@ -14,6 +14,7 @@ import { DbDataStore } from "./db-store.js";
 import { ChangeTrackingService } from "./sync/change-tracking.js";
 import type { DatafnLogger } from "../logger.js";
 import { getDatafnMultiRegionRuntimeConfig } from "../plugins/multi-region.js";
+import { ensureCommitEventTables, getDatafnCommitEventsConfig, takeCommitEventFence } from "./commit-events.js";
 import {
   drainPermissionDirectorySync,
   enqueuePermissionDirectorySync,
@@ -81,6 +82,7 @@ export async function executeTransaction(
     };
   }
   const multiRegionRuntime = getDatafnMultiRegionRuntimeConfig(plugins);
+  const commitEvents = getDatafnCommitEventsConfig(plugins);
   const needsPermissionDirectoryOutbox = Boolean(
     hasMutations &&
     multiRegionRuntime &&
@@ -284,9 +286,13 @@ export async function executeTransaction(
         await changeTracking.ensureReady();
         // DATA-41: every write inside raises a revision, so its table too.
         await changeTracking.ensureRevisionsReady();
+        if (commitEvents) await ensureCommitEventTables(db, namespace);
       }
       await (db as any).transaction(async (tx: Adapter) => {
         deferredPermissionDirectorySyncs.length = 0;
+        // DATA-54: the fence first, so commit-event decisions never interleave
+        // with the steps (each step's mutation runs in this transaction).
+        if (commitEvents && hasMutations) await takeCommitEventFence(tx, namespace);
         for (let i = 0; i < steps.length; i++) {
           const step = steps[i];
           const result = await executeStep(

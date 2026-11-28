@@ -2,7 +2,8 @@ name: DataFn Postgres Integration
 
 # DATA-41: per-record revisions under truly concurrent PostgreSQL sessions
 # (overlapping writers and deletes at READ COMMITTED, clone and
-# versioned-query snapshots).
+# versioned-query snapshots). DATA-54: commit-event fencing, concurrent
+# drainers and restart recovery.
 # PGlite has one session, so these suites need a PostgreSQL server.
 
 on:
@@ -90,3 +91,4 @@ jobs:
           __tests__/revisions-postgres-writes.test.ts
           __tests__/revisions-postgres-server.test.ts
           __tests__/revisions-postgres.test.ts
+          __tests__/commit-events-postgres.test.ts

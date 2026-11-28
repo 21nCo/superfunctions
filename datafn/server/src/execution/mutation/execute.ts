@@ -43,6 +43,14 @@ import {
   type FailedShareCompensation,
 } from "./share.js";
 import { getDatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
+import {
+  COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+  ensureCommitEventTables,
+  getDatafnCommitEventsConfig,
+  supportsCommitEventTransactions,
+  takeCommitEventFence,
+  withCommitEvents,
+} from "../commit-events.js";
 import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import {
   ChangeTrackingService,
@@ -1176,6 +1184,8 @@ export async function executeMutation(
   // DFN-01: idempotency records belong to the request's namespace and actor.
   idempotencyStore = scopeIdempotencyStore(idempotencyStore, { namespace, actorId });
   const multiRegionRuntime = getDatafnMultiRegionRuntimeConfig(plugins);
+  // DATA-54: commit events installed by the host, if any.
+  const commitEvents = getDatafnCommitEventsConfig(plugins);
   let permissionDirectoryTaskId: string | null =
     prequeuedPermissionDirectoryTaskId ?? null;
   let permissionDirectoryTaskPending = Boolean(
@@ -1362,6 +1372,30 @@ export async function executeMutation(
     return result;
   }
 
+  // DATA-54: a delete's commit events must commit with it. Without a
+  // transaction they cannot, so refuse before any statement (a cascade
+  // could otherwise stop part way). Not stored for idempotency: the
+  // adapter or plugin may change before a retry.
+  if (
+    commitEvents &&
+    mutation.operation === "delete" &&
+    !insideTransaction &&
+    !supportsCommitEventTransactions(db)
+  ) {
+    return {
+      ok: false,
+      mutationId: effectiveMutationId,
+      affectedIds: [],
+      errors: [{
+        code: "DFQL_UNSUPPORTED",
+        message: COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+        path: "operation",
+        retryable: false,
+      }],
+      deduped: false,
+    };
+  }
+
   // PHASE_11: Shareable mutation authorization by access level.
   const resolvedCapabilities = resolveCapabilitiesForResource(schema, mutation.resource);
   if (hasShareableCapability(resolvedCapabilities)) {
@@ -1439,9 +1473,12 @@ export async function executeMutation(
     try {
       await changeTracking.ensureReady();
       await changeTracking.ensureRevisionsReady();
+      if (commitEvents) await ensureCommitEventTables(db, namespace);
       await (db as any).transaction(async (txAdapter: Adapter) => {
+        // DATA-54: the fence first, so commit-event decisions never interleave.
+        if (commitEvents) await takeCommitEventFence(txAdapter, namespace);
         // DATA-41: the write's own statements decide which revisions it raises.
-        const txDb = withWriteEvidence(txAdapter, true);
+        const txDb = withWriteEvidence(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
         // DI-002: Re-read record inside transaction to prevent TOCTOU
         const guardResult = await evaluateGuard(
           txDb,
@@ -1585,8 +1622,10 @@ export async function executeMutation(
     try {
       await changeTracking.ensureReady();
       await changeTracking.ensureRevisionsReady();
+      if (commitEvents) await ensureCommitEventTables(db, namespace);
       await (db as any).transaction(async (txAdapter: Adapter) => {
-        const txDb = withWriteEvidence(txAdapter, true);
+        if (commitEvents) await takeCommitEventFence(txAdapter, namespace);
+        const txDb = withWriteEvidence(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
         txMutationResult = await executeMutationCore(
           mutation,
           txDb,
@@ -1658,7 +1697,11 @@ export async function executeMutation(
     if (!insideTransaction) {
       await changeTracking.ensureRevisionsReady();
     }
-    const writeDb = withWriteEvidence(db, insideTransaction);
+    // DATA-54: inside /transact the route took the commit-event fence.
+    const writeDb = withWriteEvidence(
+      withCommitEvents(db, commitEvents, namespace, insideTransaction),
+      insideTransaction,
+    );
     result = await executeMutationCore(
       mutation,
       writeDb,

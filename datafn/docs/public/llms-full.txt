@@ -11019,6 +11019,8 @@ DataFn uses several internal tables managed via the `adapter.internal` API:
 | `__datafn_idempotency` | Mutation deduplication records |
 | `__datafn_seed` | Seed tracking metadata |
 | `__datafn_revisions` | Per-record [revisions](/docs/documentation/sync/revisions) and delete tombstones; never pruned, keep it when copying or backing up a namespace |
+| `__datafn_commit_events` | Durable [commit events](/docs/documentation/server/commit-events) awaiting cleanup; only with the commit events plugin |
+| `__datafn_commit_event_fences` | Per-namespace fence rows that order writes with [commit event](/docs/documentation/server/commit-events) decisions; only with the commit events plugin |
 
 Internal tables are created automatically on first use via `CREATE TABLE IF NOT EXISTS`. Every write path creates `__datafn_revisions`, with revisions on or off, and a server with revisions on adds the `rev` and `rev_certified` columns to an existing `__datafn_changes` table. Create them before the first upgraded worker writes, whether or not revisions are on, when you deploy on MySQL, apply migrations in a separate step, or (with revisions on) run workers whose role may not alter `__datafn_changes`. Creating them first does not remove the worker's need to create tables in the schema DataFn uses, since `CREATE TABLE IF NOT EXISTS` still runs on first use; when another role creates `__datafn_revisions`, grant the worker role read and write access to it. See [Upgrading an existing deployment](/docs/documentation/sync/revisions#upgrading-an-existing-deployment) for the privileges and the statements for each database.
 
@@ -15610,6 +15612,147 @@ In the Python SDK, each DataFn route is backed by a handler module in `datafn/ha
 | `handle_push` | `POST /datafn/push` | Apply client-side mutations with change tracking. |
 
 Error codes match the TypeScript implementation: `SCHEMA_INVALID`, `DFQL_INVALID`, `DFQL_UNKNOWN_RESOURCE`, `DFQL_UNKNOWN_FIELD`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `LIMIT_EXCEEDED`, `INTERNAL`.
+
+
+
+--------------------------------------------------------------------------------
+### Commit Events
+
+URL: https://datafn.dev/docs/documentation/server/commit-events
+Description: Schedule external cleanup, such as deleting stored files, from committed DataFn deletes.
+--------------------------------------------------------------------------------
+
+## Overview
+
+Commit events let an application clean up things DataFn does not store, such as the object behind an attachment record, after a delete commits. DataFn persists each event in the deleting write's own database transaction and gives it a stable id. A worker drains the events: the application rechecks ownership and references, DataFn records the decision durably, and the application's idempotent sink performs the cleanup.
+
+DataFn knows nothing about files or objects. The mapping from a record to an external object, the reference check and the external call stay in your application. Recovering a failed object delete inside the storage service (FileFn) is the sink's concern.
+
+Commit events need an adapter with transactions, such as Kysely, Prisma or Drizzle on PostgreSQL or MySQL. See [Adapters without transactions](#adapters-without-transactions).
+
+## Enqueue events with the delete
+
+Install `datafnCommitEventsPlugin` and name the resources whose permanent deletes you want to hear about. `onDelete` runs once for every record of those resources a write deletes, including records a relation `cascade` deletes, inside the write's transaction, with the row as it was stored just before the delete:
+
+```ts
+import { createDatafnServer, datafnCommitEventsPlugin } from "@datafn/server";
+
+const server = await createDatafnServer({
+  schema,
+  db,
+  plugins: [
+    datafnCommitEventsPlugin({
+      resources: ["attachment"],
+      async onDelete({ record, enqueueCommitEvent }) {
+        if (typeof record.objectKey !== "string") return;
+        await enqueueCommitEvent({
+          type: "attachment.object-unreferenced",
+          payload: { objectKey: record.objectKey },
+        });
+      },
+    }),
+  ],
+});
+```
+
+- `enqueueCommitEvent` inserts the event in the write's transaction and returns its id. If the write rolls back (a later `/transact` step fails, a guard fails, the database aborts), the event is gone with it. A committed delete always has its event, on push, `/mutation`, `/transact` and the REST routes.
+- `onDelete` must not call external services. If it throws, the write fails and rolls back. `enqueueCommitEvent` works only until `onDelete` returns.
+- Only permanent deletes count. `trash` and `archive` keep the row and enqueue nothing.
+- A delete that removed nothing (the record was already gone) enqueues nothing. A replayed mutation (same client and mutation id) is not run again, so it enqueues nothing either.
+
+## Drain events in a worker
+
+Call `drainCommitEvents` from a scheduled job or a loop. Each call claims up to `limit` due events and settles each one:
+
+```ts
+import { drainCommitEvents } from "@datafn/server";
+
+const result = await drainCommitEvents(db, {
+  // Runs in a database transaction: recheck references, then decide.
+  async resolve(event, { db: tx }) {
+    const { objectKey } = event.payload as { objectKey: string };
+    const references = await tx.findMany({
+      model: "attachment",
+      where: [{ field: "objectKey", operator: "eq", value: objectKey }],
+      namespace: event.namespace,
+    });
+    if (references.length > 0) return { action: "skip" };
+    return { action: "cleanup", payload: { objectKey } };
+  },
+  // Runs outside any transaction, possibly more than once: be idempotent.
+  async deliver(event, { idempotencyKey }) {
+    const { objectKey } = event.decision as { objectKey: string };
+    await storage.deleteObject(objectKey, { idempotencyKey });
+  },
+});
+// { claimed, delivered, skipped, deferred, retried, lost }
+```
+
+`resolve` returns one of:
+
+| Decision | Effect |
+| --- | --- |
+| `{ action: "cleanup", payload? }` | Recorded durably with the event; `deliver` is then called with `event.decision` set to `payload`. The decision is final: later attempts deliver it without calling `resolve` again. |
+| `{ action: "skip" }` | The event is dropped (for example, the object is referenced again). |
+| `{ action: "defer", delayMs? }` | The event is resolved again after `delayMs` (default: the retry backoff). |
+
+When `deliver` returns, the event is acknowledged and removed. Options: `namespace` (drain one namespace), `limit` (default 50), `leaseMs` (default 5 minutes), `retry: { baseMs, maxMs }` (default 1 second, doubling up to 5 minutes), `now` and `logger`.
+
+### Retries, leases and idempotency
+
+- **Claims.** A drainer claims an event by raising its `generation` and setting a lease. Two drainers never hold one event at once: the claim is a compare-and-swap on the event row. Every later state change (the decision, a retry, the acknowledgment) is conditional on the claim's generation, so a drainer whose lease expired cannot overwrite or acknowledge an event another drainer has claimed since; its call reports it under `lost`.
+- **Failures.** If `resolve` or `deliver` throws, the event is retried after an exponential backoff, and `attempts` and `last_error` are recorded on the row. If the drainer dies, the event is retried when its lease expires.
+- **Ambiguous delivery.** `deliver` can run more than once for one event: after a timeout or a reply the sink sent but the drainer never received, after a lost acknowledgment, or when the lease expires during a slow delivery and another drainer takes over. Every call for an event passes the same `idempotencyKey` (the event id). The sink must treat a repeated key as already done, so the external deletion happens once. `ctx.generation` is the claim's fencing token if the sink can use one.
+- **Leases.** Keep `deliver` well within `leaseMs`; a delivery that outlives its lease is delivered again by the next drainer.
+
+### The resolver's concurrency guarantee
+
+Checking references and recording the cleanup decision happen in one database transaction, and no DataFn write in the event's namespace can commit in between:
+
+1. DataFn first updates the event row by its claim generation, which holds it until the decision commits.
+2. It then takes the namespace's **commit-event fence**: an update of the namespace's row in `__datafn_commit_event_fences`. While the plugin is installed, every DataFn write transaction in the namespace (push, `/mutation`, `/transact`, REST) takes the same fence as its first statement.
+3. `resolve` reads through `ctx.db`, and DataFn writes the decision in the same transaction.
+
+So a write that reattached a reference and committed before the fence was taken is visible to `resolve`, which skips or defers the event. A write that has not committed yet holds the fence, and `resolve` waits for it to commit or roll back. A write that reaches the fence while `resolve` runs waits until the decision commits, so it is ordered after the decision. A cleanup decision is never based on a reference check that a concurrent DataFn write invalidated.
+
+This needs `READ COMMITTED` (the PostgreSQL default) or MySQL InnoDB's default `REPEATABLE READ`, where the resolver's first read comes after the fence. Under PostgreSQL `REPEATABLE READ` or `SERIALIZABLE`, a conflicting write makes the resolve transaction fail with a serialization error, and the event is retried.
+
+What the fence does not cover:
+
+- **Writes after the decision.** Once a cleanup is authorized it is delivered. If your application can attach a new reference to an object after its cleanup was decided (for example by reusing an object key), it must refuse that, for example by checking for an `authorized` event, or by never reusing keys.
+- **Writes outside DataFn.** If your application writes references directly to the database, call `takeCommitEventFence(tx, namespace)` as the first statement of those transactions.
+- **References in other namespaces.** The fence covers the event's namespace. Take the other namespaces' fences in `resolve` with `takeCommitEventFence(ctx.db, namespace)` if references can live there.
+
+While the plugin is installed, DataFn writes in one namespace commit one at a time, since each holds the fence until it commits.
+
+## Adapters without transactions
+
+On an adapter that declares no transactions (Drizzle on SQLite, Cloudflare D1), a delete cannot commit with its event. While the plugin is installed, DataFn refuses every delete there, of any resource (a cascade could reach a watched one), with `DFQL_UNSUPPORTED` at `operation`, before anything is written. Other writes keep working. `drainCommitEvents` throws a `DatafnCommitEventsError` with code `DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS` before claiming anything. An adapter whose transactions reject async callbacks (better-sqlite3 through Drizzle) cannot drain either.
+
+## Tables
+
+| Table | Purpose |
+| --- | --- |
+| `__datafn_commit_events` | One row per event until it is acknowledged or skipped: `id`, `namespace`, `type`, `resource`, `record_id`, `payload`, `state` (`queued` or `authorized`), `decision`, `generation`, `attempts`, `next_attempt_at`, `last_error`, `created_at`, `updated_at` |
+| `__datafn_commit_event_fences` | One row per namespace (`id` is the namespace): `id`, `namespace`, `token`, `updated_at` |
+
+DataFn creates both with `CREATE TABLE IF NOT EXISTS` before the first write that needs them, and creates a namespace's fence row on its first write (inside the write if it went missing). Enabling the plugin on an existing database needs no migration, except on MySQL, which rejects DataFn's `TEXT` primary keys. To create them in a migration step instead (on PostgreSQL, SQLite and D1, use `TEXT` for `id`):
+
+```sql
+CREATE TABLE IF NOT EXISTS `__datafn_commit_events` (
+  `id` VARCHAR(191) NOT NULL PRIMARY KEY,
+  `namespace` TEXT, `type` TEXT, `resource` TEXT, `record_id` TEXT,
+  `payload` TEXT, `state` TEXT, `decision` TEXT,
+  `generation` INTEGER, `attempts` INTEGER,
+  `next_attempt_at` TEXT, `last_error` TEXT, `created_at` TEXT, `updated_at` TEXT
+);
+CREATE TABLE IF NOT EXISTS `__datafn_commit_event_fences` (
+  `id` VARCHAR(191) NOT NULL PRIMARY KEY,
+  `namespace` TEXT, `token` TEXT, `updated_at` TEXT
+);
+```
+
+On MySQL a fence row's `id` is the namespace, so namespaces longer than 191 characters need a longer key. Grant the worker role `SELECT`, `INSERT`, `UPDATE` and `DELETE` on both tables. Both are namespace tables in the [namespace storage manifest](/docs/reference/core/namespace-storage) (roles `commit_events` and `commit_event_fences`): they are copied, verified, fenced, backed up and cleaned up with the namespace. Stop the namespace's drainers during a move; events copied to the target are delivered there.
 
 
 
@@ -24056,6 +24199,7 @@ DataFn follows [semver](https://semver.org/): until 1.0 minor versions may inclu
 
 - Canonical structural resource-selector extraction: `parseDatafnRequest`, `collectStructuralResourceSelectors`, and `extractStructuralResourceSelectors` in `@datafn/core` (re-exported from `@datafn/server`). Gateways and `authorize` plugins should use this API instead of traversing request JSON. Unsupported `protocolVersion` values return `DATAFN_UNSUPPORTED_PROTOCOL_VERSION`.
 - Record revisions (`@datafn/server` 0.5.0, `@datafn/core` 0.1.5, `@datafn/client` 0.1.12): every record has a server-managed revision, returned on clone, pull, push and versioned queries when the server is created with `revisions: { enabled: true }`. See [Record revisions](/docs/documentation/sync/revisions). **Upgrade step before deploying:** this release adds the internal table `__datafn_revisions` and the `rev` and `rev_certified` columns of `__datafn_changes`. Every write path creates `__datafn_revisions`, with revisions on or off, so a worker that cannot create it fails its writes. Create them before the first upgraded worker writes on every MySQL deployment, with revisions on or off (DataFn cannot create `__datafn_revisions` there), and on any database when you apply migrations in a separate step or (with revisions on) when the worker role may not alter `__datafn_changes`, with the statements in [Upgrading an existing deployment](/docs/documentation/sync/revisions#upgrading-an-existing-deployment). `@datafn/server` 0.5.0 is a minor release because of this step, so a `^0.4` range does not pick it up: upgrade to it deliberately, after provisioning.
+- Commit events (`@datafn/server` 0.5.1, `@datafn/core` 0.1.6): `datafnCommitEventsPlugin` persists application events in the same transaction as a permanent delete, and `drainCommitEvents` claims them with a generation fence, leases and retry backoff, asks an application resolver to recheck references under a namespace fence, records the decision, and calls an idempotent sink. For cleanup such as deleting the files behind deleted records. See [Commit events](/docs/documentation/server/commit-events). Adds the internal tables `__datafn_commit_events` and `__datafn_commit_event_fences`, created on first use when the plugin is installed (on MySQL create them first), and the `commit_events` and `commit_event_fences` namespace storage roles. With the plugin installed, deletes on an adapter without transactions (Drizzle SQLite, D1) are refused with `DFQL_UNSUPPORTED`.
 - Versioned namespace storage contract: `DATAFN_NAMESPACE_STORAGE_MANIFEST` in `@datafn/core` and `resolveNamespaceStoragePlan` / `inspectPostgresNamespaceStorage` / `drainNamespaceStorage` in `@datafn/server`. This is the supported integration point for tenant copy, checksum, cleanup, write fencing, outbox drain, backup, and physical-ownership checks.
 
 **Bug fixes**
@@ -26150,6 +26294,7 @@ Logical roles:
 - `permissions_global`, `permissions_legacy`, `principal_memberships`, `principal_hierarchy`
 - `sync_meta`, `sync_changes`, `idempotency`, `seed`, `revisions`
 - `permission_directory_outbox`
+- `commit_events`, `commit_event_fences` ([commit events](/docs/documentation/server/commit-events); not drained by namespace tooling)
 
 Operations: `copy`, `verify`, `cleanup`, `fence`, `drain`, `backup`.
 
