@@ -1,0 +1,29 @@
+clifn/docs/static/llms-full.txt
+  s_8110adaa2fbb7f::t_2df787c3ad7f11 631
+clifn/core/CHANGELOG.md
+  s_8110adaa2fbb7f::t_1b027ffcc13cb2 5
+clifn/core/README.md
+  s_8110adaa2fbb7f::t_4f45cadb78d2c8 297
+clifn/core/src/completion.ts
+  s_8110adaa2fbb7f::t_c9950ca6e0823e 345-355,358-363,366-389,392-393,395-398,400-432,434-449,452-468,470-481,485-506,512-513,518,523,532-536,539-545,547-548,550-574
+clifn/core/tests/completion.test.ts
+  s_8110adaa2fbb7f::t_d54bd5d61fd8e3 512-689
+clifn/docs/content/docs/reference/core-readme.md
+  s_8110adaa2fbb7f::t_8828145b35cb45 300
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8391d7168322c51fcf9bfff8bfed4becd6825d22",
+  "prompts": {},
+  "sessions": {
+    "s_8110adaa2fbb7f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "36e4830f-6f01-41cb-a1d8-ab63820da5ef",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
