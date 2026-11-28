@@ -121,7 +121,8 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
 
       let response: Response;
       try {
-        const bearerToken = await resolveBearerToken();
+        // An abort settles the request without waiting for the credential and never dispatches it.
+        const bearerToken = await untilAborted(resolveBearerToken(), request.signal);
         if (bearerToken) {
           headers.set('authorization', `Bearer ${bearerToken}`);
         }
@@ -584,4 +585,20 @@ function isAuthFnEnvelope(value: unknown): value is { ok: boolean; requestId: st
     && typeof envelopeError.message === 'string'
     && typeof envelopeError.retryable === 'boolean'
   );
+}
+
+/** `pending`, or a rejection with the signal's reason as soon as `signal` aborts. */
+function untilAborted<T>(pending: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) {
+    return pending;
+  }
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason ?? new Error('The request was aborted'));
+    if (signal.aborted) {
+      abort();
+    } else {
+      signal.addEventListener('abort', abort, { once: true });
+    }
+    pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
 }
