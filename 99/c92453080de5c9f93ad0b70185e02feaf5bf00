@@ -1,0 +1,19 @@
+filefn/bare/README.md
+  s_55e5f468704045::t_126f0f687da319 7-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "99c92453080de5c9f93ad0b70185e02feaf5bf00",
+  "prompts": {},
+  "sessions": {
+    "s_55e5f468704045": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ac668747-fa8e-47e4-81bb-cee50bc61cf2",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
