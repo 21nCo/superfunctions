@@ -8,159 +8,33 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import {
+  derivePkceS256Challenge,
   generateStateId,
   redactOAuthValue,
 } from "@superfunctions/oauth-core";
-import type { TokenCipher } from "@superfunctions/oauth-storage";
 
+import {
+  MemoryMcpFnOAuthSessionStore,
+  type McpFnOAuthCredentialScope,
+  type McpFnOAuthSessionStore,
+  type McpFnPendingAuthorization,
+} from "./oauth-session-store.js";
 import {
   matchMcpRedirectUri,
   type McpFnRedirectPolicy,
 } from "./redirects.js";
 
-export type McpFnOAuthCredentialScope =
-  | "all"
-  | "client"
-  | "tokens"
-  | "verifier"
-  | "discovery"
-  | "state";
-
-export interface McpFnOAuthSessionStore {
-  readonly security: "memory" | "encrypted";
-  getClientInformation(): Promise<OAuthClientInformationMixed | undefined>;
-  setClientInformation(value: OAuthClientInformationMixed): Promise<void>;
-  getTokens(): Promise<OAuthTokens | undefined>;
-  setTokens(value: OAuthTokens): Promise<void>;
-  getCodeVerifier(): Promise<string | undefined>;
-  setCodeVerifier(value: string): Promise<void>;
-  getState(): Promise<string | undefined>;
-  setState(value: string): Promise<void>;
-  clear(scope: McpFnOAuthCredentialScope): Promise<void>;
-}
-
-export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
-  readonly security = "memory" as const;
-  private client?: OAuthClientInformationMixed;
-  private tokenSet?: OAuthTokens;
-  private verifier?: string;
-  private pendingState?: string;
-
-  async getClientInformation(): Promise<OAuthClientInformationMixed | undefined> {
-    return this.client ? structuredClone(this.client) : undefined;
-  }
-
-  async setClientInformation(value: OAuthClientInformationMixed): Promise<void> {
-    this.client = structuredClone(value);
-  }
-
-  async getTokens(): Promise<OAuthTokens | undefined> {
-    return this.tokenSet ? structuredClone(this.tokenSet) : undefined;
-  }
-
-  async setTokens(value: OAuthTokens): Promise<void> {
-    this.tokenSet = structuredClone(value);
-  }
-
-  async getCodeVerifier(): Promise<string | undefined> {
-    return this.verifier;
-  }
-
-  async setCodeVerifier(value: string): Promise<void> {
-    this.verifier = value;
-  }
-
-  async getState(): Promise<string | undefined> {
-    return this.pendingState;
-  }
-
-  async setState(value: string): Promise<void> {
-    this.pendingState = value;
-  }
-
-  async clear(scope: McpFnOAuthCredentialScope): Promise<void> {
-    if (scope === "all" || scope === "client") this.client = undefined;
-    if (scope === "all" || scope === "tokens") this.tokenSet = undefined;
-    if (scope === "all" || scope === "verifier") this.verifier = undefined;
-    if (scope === "all" || scope === "state") this.pendingState = undefined;
-  }
-}
-
-export interface McpFnEncryptedSessionRecord {
-  ciphertext: string;
-  keyRef: string;
-}
-
-export interface McpFnEncryptedSessionRecordStore {
-  get(key: string): Promise<McpFnEncryptedSessionRecord | null>;
-  put(key: string, value: McpFnEncryptedSessionRecord): Promise<void>;
-  delete(key: string): Promise<void>;
-}
-
-const ENCRYPTED_SESSION_ENVELOPE_KIND = "mcpfn.oauth-session-envelope";
-
-/** Encrypts client registration, tokens, and the transient verifier at rest. */
-export function createEncryptedMcpFnOAuthSessionStore(options: {
-  namespace: string;
-  keyRef: string;
-  cipher: TokenCipher;
-  store: McpFnEncryptedSessionRecordStore;
-}): McpFnOAuthSessionStore {
-  if (!options.namespace || !options.keyRef) {
-    throw new Error("Encrypted McpFn OAuth storage requires namespace and keyRef");
-  }
-  const key = (part: string) => `${options.namespace}:${part}`;
-  const get = async <T>(part: string): Promise<T | undefined> => {
-    const record = await options.store.get(key(part));
-    if (!record) return undefined;
-    const parsed = JSON.parse(await options.cipher.decrypt(record.ciphertext, record.keyRef)) as unknown;
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      (parsed as { formatVersion?: unknown }).formatVersion === 1 &&
-      Object.hasOwn(parsed, "value") &&
-      (
-        (parsed as { kind?: unknown }).kind === ENCRYPTED_SESSION_ENVELOPE_KIND ||
-        isLegacyEncryptedSessionEnvelope(parsed)
-      )
-    ) {
-      return (parsed as { value: T }).value;
-    }
-    return parsed as T;
-  };
-  const put = async (part: string, value: unknown): Promise<void> => {
-    await options.store.put(key(part), {
-      ciphertext: await options.cipher.encrypt(JSON.stringify({
-        kind: ENCRYPTED_SESSION_ENVELOPE_KIND,
-        formatVersion: 1,
-        value,
-      }), options.keyRef),
-      keyRef: options.keyRef,
-    });
-  };
-  return {
-    security: "encrypted",
-    getClientInformation: () => get("client"),
-    setClientInformation: (value) => put("client", value),
-    getTokens: () => get("tokens"),
-    setTokens: (value) => put("tokens", value),
-    getCodeVerifier: () => get("verifier"),
-    setCodeVerifier: (value) => put("verifier", value),
-    getState: () => get("state"),
-    setState: (value) => put("state", value),
-    async clear(scope) {
-      if (scope === "all" || scope === "client") await options.store.delete(key("client"));
-      if (scope === "all" || scope === "tokens") await options.store.delete(key("tokens"));
-      if (scope === "all" || scope === "verifier") await options.store.delete(key("verifier"));
-      if (scope === "all" || scope === "state") await options.store.delete(key("state"));
-    },
-  };
-}
-
-function isLegacyEncryptedSessionEnvelope(value: object): boolean {
-  const keys = Object.keys(value);
-  return keys.length === 2 && keys.includes("formatVersion") && keys.includes("value");
-}
+export {
+  MemoryMcpFnOAuthSessionStore,
+  createEncryptedMcpFnOAuthSessionStore,
+  type McpFnEncryptedSessionRecord,
+  type McpFnEncryptedSessionRecordPutOptions,
+  type McpFnEncryptedSessionRecordStore,
+  type McpFnOAuthCredentialScope,
+  type McpFnOAuthSessionStore,
+  type McpFnPendingAuthorization,
+  type McpFnVersionedTokens,
+} from "./oauth-session-store.js";
 
 export type McpFnOAuthClientPhase =
   | "client-registration"
@@ -187,11 +61,55 @@ export interface McpFnOAuthClientProviderOptions {
   openAuthorization(url: URL): void | Promise<void>;
   diagnostics?(event: McpFnOAuthClientDiagnostic): void | Promise<void>;
   state?: () => string | Promise<string>;
+  /**
+   * How long an authorization started by `state()` can be completed, in
+   * milliseconds. Defaults to 10 minutes.
+   */
+  pendingAuthorizationTtlMs?: number;
   addClientAuthentication?: AddClientAuthentication;
   validateResourceURL?(serverUrl: string | URL, resource?: string): Promise<URL | undefined>;
   revoke?(tokens: OAuthTokens): void | Promise<void>;
   clock?: () => Date;
 }
+
+export type McpFnOAuthStateErrorCode = "MCPFN_STATE_UNKNOWN" | "MCPFN_STATE_EXPIRED";
+
+/** A callback whose `state` names no pending authorization, or an expired one. */
+export class McpFnOAuthStateError extends Error {
+  readonly code: McpFnOAuthStateErrorCode;
+
+  constructor(code: McpFnOAuthStateErrorCode, message: string) {
+    super(message);
+    this.name = "McpFnOAuthStateError";
+    this.code = code;
+  }
+}
+
+/**
+ * The authorization server rejected a refresh because another worker already
+ * rotated the refresh token. The stored tokens are the current ones and were
+ * kept; retrying the request uses them.
+ */
+export class McpFnOAuthRefreshSupersededError extends Error {
+  readonly code = "MCPFN_OAUTH_REFRESH_SUPERSEDED" as const;
+  readonly retryable = true as const;
+
+  constructor() {
+    super(
+      "Another worker refreshed these OAuth tokens first; the stored tokens were kept. Retry the request.",
+    );
+    this.name = "McpFnOAuthRefreshSupersededError";
+  }
+}
+
+export const DEFAULT_MCPFN_PENDING_AUTHORIZATION_TTL_MS = 10 * 60_000;
+
+// A refresh request still in flight when another refresh stores new tokens is
+// expected to settle within this window; a rejection of tokens this provider
+// first saw longer ago than this is attributed to those tokens.
+const CONCURRENT_REFRESH_WINDOW_MS = 60_000;
+const RECENT_VERIFIER_LIMIT = 8;
+const SEEN_TOKEN_VERSION_LIMIT = 16;
 
 export class McpFnOAuthClientProvider implements OAuthClientProvider {
   readonly redirectUrl: string | URL;
@@ -201,6 +119,21 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   readonly validateResourceURL: McpFnOAuthClientProviderOptions["validateResourceURL"] | undefined;
   private readonly options: McpFnOAuthClientProviderOptions;
   private readonly store: McpFnOAuthSessionStore;
+  private readonly pendingTtlMs: number;
+  private readonly perFlow: boolean;
+  private readonly versioned: boolean;
+  /** Most recent state this instance issued whose authorization is not complete. */
+  private lastIssuedState?: string;
+  private lastIssuedHasVerifier = false;
+  /** A verifier saved before `state()`; the next issued state takes it. */
+  private unboundVerifier?: string;
+  private readonly recentVerifiers: string[] = [];
+  /** The authorization whose callback this instance validated and is exchanging. */
+  private activeAuthorization?: McpFnPendingAuthorization;
+  private verifierHandedOut = false;
+  private lastReadTokenVersion?: string;
+  /** Token versions this instance has read or written, with when it first did. */
+  private readonly seenTokenVersions = new Map<string, number>();
 
   constructor(options: McpFnOAuthClientProviderOptions) {
     this.options = options;
@@ -213,11 +146,45 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     if (!this.clientMetadata.redirect_uris?.length) {
       throw new Error("McpFn OAuth client metadata requires registered redirect_uris");
     }
+    const ttl = options.pendingAuthorizationTtlMs ?? DEFAULT_MCPFN_PENDING_AUTHORIZATION_TTL_MS;
+    if (!Number.isSafeInteger(ttl) || ttl <= 0) {
+      throw new Error("McpFn OAuth pendingAuthorizationTtlMs must be a positive integer");
+    }
+    this.pendingTtlMs = ttl;
+    const store = this.store;
+    this.perFlow = typeof store.savePendingAuthorization === "function" &&
+      typeof store.getPendingAuthorization === "function" &&
+      typeof store.takePendingAuthorization === "function" &&
+      typeof store.deletePendingAuthorization === "function";
+    this.versioned = store.consistency === "compare-and-set";
+    if (
+      this.versioned &&
+      (typeof store.getTokenRecord !== "function" || typeof store.compareAndSetTokens !== "function")
+    ) {
+      throw new Error(
+        "A compare-and-set McpFn OAuth session store must implement getTokenRecord and compareAndSetTokens",
+      );
+    }
   }
 
   async state(): Promise<string> {
     const value = await (this.options.state?.() ?? generateStateId("mcpfn_state"));
-    await this.store.setState(value);
+    if (!this.perFlow) {
+      await this.store.setState(value);
+      return value;
+    }
+    const now = this.now();
+    const verifier = this.unboundVerifier;
+    await this.store.savePendingAuthorization!({
+      state: value,
+      createdAt: now,
+      expiresAt: now + this.pendingTtlMs,
+      ...(verifier ? { codeVerifier: verifier } : {}),
+    });
+    this.unboundVerifier = undefined;
+    this.lastIssuedState = value;
+    this.lastIssuedHasVerifier = Boolean(verifier);
+    this.verifierHandedOut = false;
     return value;
   }
 
@@ -259,7 +226,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   async tokens(): Promise<OAuthTokens | undefined> {
-    const tokens = await this.store.getTokens();
+    const tokens = await this.readTokens();
     // Tokens saved before the MCP SDK recorded the authorization server's
     // issuer cannot prove where their refresh token belongs. Withhold it, so a
     // malicious MCP server naming another authorization server cannot receive
@@ -274,20 +241,46 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   async saveTokens(value: OAuthTokens): Promise<void> {
     let phase: "token-exchange" | "token-refresh" = "token-exchange";
     try {
-      const [previous, verifier, pendingState] = await Promise.all([
-        this.store.getTokens(),
-        this.store.getCodeVerifier(),
-        this.store.getState(),
-      ]);
-      const completesAuthorizationCodeExchange = Boolean(verifier) && !pendingState;
+      let completesAuthorizationCodeExchange: boolean;
+      let previous: OAuthTokens | undefined;
+      let previousVersion: string | undefined;
+      if (this.versioned) {
+        const record = await this.store.getTokenRecord!();
+        previous = record.tokens;
+        previousVersion = record.version;
+      } else {
+        previous = await this.store.getTokens();
+      }
+      if (this.perFlow) {
+        completesAuthorizationCodeExchange = this.activeAuthorization !== undefined || this.verifierHandedOut;
+      } else {
+        const [verifier, pendingState] = await Promise.all([
+          this.store.getCodeVerifier(),
+          this.store.getState(),
+        ]);
+        completesAuthorizationCodeExchange = Boolean(verifier) && !pendingState;
+      }
       phase = previous && !completesAuthorizationCodeExchange
         ? "token-refresh"
         : "token-exchange";
       await this.emit(phase, "started", undefined, { storage: this.store.security });
-      await this.store.setTokens(value);
-      if (completesAuthorizationCodeExchange) {
-        await this.store.clear("verifier");
+      if (phase === "token-refresh" && this.versioned) {
+        // Replace only the tokens this refresh started from. When another
+        // worker stored newer tokens first, keep theirs and read them back.
+        const expected = this.lastReadTokenVersion ?? previousVersion;
+        if (!await this.store.compareAndSetTokens!(value, expected)) {
+          await this.readTokens();
+          await this.emit(phase, "succeeded", "MCPFN_OAUTH_REFRESH_SUPERSEDED", {
+            superseded: true,
+            storage: this.store.security,
+          });
+          return;
+        }
+      } else {
+        await this.store.setTokens(value);
       }
+      if (this.versioned) await this.readTokens();
+      if (completesAuthorizationCodeExchange) await this.finishAuthorization();
       await this.emit(phase, "succeeded", undefined, {
         tokenType: value.token_type,
         hasRefreshToken: Boolean(value.refresh_token),
@@ -316,6 +309,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         ? (client as { redirect_uris: string[] }).redirect_uris
         : this.clientMetadata.redirect_uris;
       const match = matchMcpRedirectUri(requested, registered, this.options.redirectPolicy);
+      await this.bindRequestedAuthorization(authorizationUrl);
       await this.options.openAuthorization(authorizationUrl);
       await this.emit("authorization-request", "succeeded", undefined, {
         redirect: match,
@@ -330,35 +324,98 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     }
   }
 
-  saveCodeVerifier(value: string): Promise<void> {
-    return this.store.setCodeVerifier(value);
+  async saveCodeVerifier(value: string): Promise<void> {
+    if (!this.perFlow) return this.store.setCodeVerifier(value);
+    this.recentVerifiers.push(value);
+    if (this.recentVerifiers.length > RECENT_VERIFIER_LIMIT) this.recentVerifiers.shift();
+    if (this.lastIssuedState && !this.lastIssuedHasVerifier) {
+      const pending = await this.store.getPendingAuthorization!(this.lastIssuedState);
+      if (pending) {
+        await this.store.savePendingAuthorization!({ ...pending, codeVerifier: value });
+        this.lastIssuedHasVerifier = true;
+        return;
+      }
+    }
+    this.unboundVerifier = value;
   }
 
   async codeVerifier(): Promise<string> {
-    const value = await this.store.getCodeVerifier();
+    let value: string | undefined;
+    if (!this.perFlow) {
+      value = await this.store.getCodeVerifier();
+    } else if (this.activeAuthorization) {
+      value = this.activeAuthorization.codeVerifier;
+    } else {
+      // No callback was validated on this instance (the SDK's own finishAuth):
+      // use the authorization this instance started.
+      if (this.lastIssuedState) {
+        const pending = await this.store.getPendingAuthorization!(this.lastIssuedState);
+        if (pending && this.now() < pending.expiresAt) value = pending.codeVerifier;
+      }
+      value ??= this.unboundVerifier;
+    }
     if (!value) throw new Error("No PKCE verifier is available for this MCP authorization session");
+    this.verifierHandedOut = true;
     return value;
   }
 
+  /**
+   * Takes the pending authorization the callback's `state` names. Each one is
+   * accepted once and only before it expires; any worker sharing the store
+   * can complete it.
+   */
   async validateAuthorizationState(value: string | undefined): Promise<void> {
-    const expected = await this.store.getState();
-    if (!expected || !value || expected !== value) {
-      await this.emit("authorization-callback", "failed", "MCPFN_STATE_MISMATCH");
-      throw new Error("MCP authorization callback state does not match the pending session");
+    if (!this.perFlow) {
+      const expected = await this.store.getState();
+      if (!expected || !value || expected !== value) {
+        await this.rejectState(new McpFnOAuthStateError(
+          "MCPFN_STATE_UNKNOWN",
+          "MCP authorization callback state does not match the pending session",
+        ));
+      }
+      await this.store.clear("state");
+      await this.emit("authorization-callback", "succeeded");
+      return;
     }
-    await this.store.clear("state");
+    const pending = value ? await this.store.takePendingAuthorization!(value) : undefined;
+    if (!pending || pending.state !== value) {
+      await this.rejectState(new McpFnOAuthStateError(
+        "MCPFN_STATE_UNKNOWN",
+        "MCP authorization callback state does not match a pending authorization",
+      ));
+    }
+    if (this.now() >= pending!.expiresAt) {
+      await this.rejectState(new McpFnOAuthStateError(
+        "MCPFN_STATE_EXPIRED",
+        "MCP authorization callback state belongs to an expired authorization",
+      ));
+    }
+    if (this.lastIssuedState === value) this.lastIssuedState = undefined;
+    this.activeAuthorization = pending;
+    this.verifierHandedOut = false;
     await this.emit("authorization-callback", "succeeded");
   }
 
-  invalidateCredentials(scope: McpFnOAuthCredentialScope): Promise<void> {
+  async invalidateCredentials(scope: McpFnOAuthCredentialScope): Promise<void> {
+    if (scope === "tokens" && this.versioned) return this.invalidateTokens();
+    if (this.perFlow && (scope === "all" || scope === "verifier" || scope === "state")) {
+      await this.forgetAuthorization(true);
+    }
     return this.store.clear(scope);
   }
 
   async invalidatePendingAuthorization(): Promise<void> {
-    await Promise.all([
-      this.store.clear("verifier"),
-      this.store.clear("state"),
-    ]);
+    if (!this.perFlow) {
+      await Promise.all([
+        this.store.clear("verifier"),
+        this.store.clear("state"),
+      ]);
+      return;
+    }
+    // Only the authorization this callback was completing is abandoned; other
+    // pending authorizations of the session stay valid.
+    this.activeAuthorization = undefined;
+    this.verifierHandedOut = false;
   }
 
   async revoke(): Promise<void> {
@@ -387,6 +444,110 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       });
       throw error;
     }
+  }
+
+  private async readTokens(): Promise<OAuthTokens | undefined> {
+    if (!this.versioned) return this.store.getTokens();
+    const record = await this.store.getTokenRecord!();
+    this.lastReadTokenVersion = record.version;
+    if (record.version !== undefined && !this.seenTokenVersions.has(record.version)) {
+      this.seenTokenVersions.set(record.version, this.now());
+      for (const version of this.seenTokenVersions.keys()) {
+        if (this.seenTokenVersions.size <= SEEN_TOKEN_VERSION_LIMIT) break;
+        this.seenTokenVersions.delete(version);
+      }
+    }
+    return record.tokens;
+  }
+
+  /**
+   * The SDK calls this after the authorization server answers `invalid_grant`.
+   * Remove the stored tokens only when they can be the ones it rejected; tokens
+   * another refresh stored meanwhile are kept.
+   */
+  private async invalidateTokens(): Promise<void> {
+    // During a code exchange the rejected grant is the authorization code.
+    if (this.activeAuthorization || this.verifierHandedOut) return;
+    const neverRead = this.seenTokenVersions.size === 0;
+    const current = await this.store.getTokenRecord!();
+    if (current.version === undefined) return;
+    const firstSeen = this.seenTokenVersions.get(current.version);
+    const sawOlder = [...this.seenTokenVersions].some(([version, at]) =>
+      version !== current.version && at <= (firstSeen ?? Number.POSITIVE_INFINITY));
+    const rotatedElsewhere = !neverRead && (
+      firstSeen === undefined ||
+      (sawOlder && this.now() - firstSeen < CONCURRENT_REFRESH_WINDOW_MS)
+    );
+    if (rotatedElsewhere || !await this.store.compareAndSetTokens!(undefined, current.version)) {
+      await this.readTokens();
+      const error = new McpFnOAuthRefreshSupersededError();
+      await this.emit("token-refresh", "failed", error.code, {
+        superseded: true,
+        storage: this.store.security,
+      });
+      throw error;
+    }
+    this.lastReadTokenVersion = undefined;
+  }
+
+  /** Binds the PKCE verifier whose challenge this request carries to its state. */
+  private async bindRequestedAuthorization(authorizationUrl: URL): Promise<void> {
+    const state = authorizationUrl.searchParams.get("state");
+    if (!this.perFlow || !state) return;
+    const pending = await this.store.getPendingAuthorization!(state);
+    if (!pending) {
+      throw new McpFnOAuthStateError(
+        "MCPFN_STATE_UNKNOWN",
+        "MCP authorization request state does not match a pending authorization",
+      );
+    }
+    const challenge = authorizationUrl.searchParams.get("code_challenge");
+    if (!challenge || authorizationUrl.searchParams.get("code_challenge_method") !== "S256") return;
+    if (pending.codeVerifier && derivePkceS256Challenge(pending.codeVerifier) === challenge) return;
+    // Concurrent authorizations on one instance can pair a verifier with the
+    // wrong state; the challenge in the request identifies the right one.
+    const verifier = this.recentVerifiers.find((candidate) =>
+      derivePkceS256Challenge(candidate) === challenge);
+    if (!verifier) {
+      throw Object.assign(
+        new Error("No PKCE verifier matches this MCP authorization request"),
+        { code: "MCPFN_PKCE_VERIFIER_MISSING" },
+      );
+    }
+    await this.store.savePendingAuthorization!({ ...pending, codeVerifier: verifier });
+  }
+
+  private async finishAuthorization(): Promise<void> {
+    if (!this.perFlow) {
+      await this.store.clear("verifier");
+      return;
+    }
+    if (this.activeAuthorization) {
+      // The callback already took its pending authorization from the store.
+      this.activeAuthorization = undefined;
+      this.verifierHandedOut = false;
+      return;
+    }
+    await this.forgetAuthorization(true);
+  }
+
+  private async forgetAuthorization(deleteIssued: boolean): Promise<void> {
+    const issued = this.lastIssuedState;
+    this.activeAuthorization = undefined;
+    this.verifierHandedOut = false;
+    this.unboundVerifier = undefined;
+    this.lastIssuedState = undefined;
+    this.lastIssuedHasVerifier = false;
+    if (deleteIssued && issued) await this.store.deletePendingAuthorization!(issued);
+  }
+
+  private async rejectState(error: McpFnOAuthStateError): Promise<never> {
+    await this.emit("authorization-callback", "failed", error.code);
+    throw error;
+  }
+
+  private now(): number {
+    return (this.options.clock?.() ?? new Date()).getTime();
   }
 
   private async emit(

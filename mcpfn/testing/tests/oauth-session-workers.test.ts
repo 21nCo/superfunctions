@@ -1,0 +1,309 @@
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createEncryptedMcpFnOAuthSessionStore,
+  createMcpFnOAuthClientProvider,
+  createOAuthResourceServerHandler,
+  DEFAULT_MCPFN_PENDING_AUTHORIZATION_TTL_MS,
+  type McpFnEncryptedSessionRecord,
+  type McpFnEncryptedSessionRecordStore,
+  type McpFnOAuthClientProviderOptions,
+} from "@mcpfn/auth";
+import { createMcpFnClient, streamableHttpTarget } from "@mcpfn/client";
+import { McpFnRegistry, createMcpFnServer, structuredResult } from "@mcpfn/core";
+import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
+
+import {
+  startMockOAuthAuthorizationServer,
+  type McpFnStartedMockOAuthServer,
+} from "../src/index.js";
+
+/** One session's records, shared by every worker; `versioned` honours expectedVersion. */
+function sharedRecords(versioned: boolean): McpFnEncryptedSessionRecordStore {
+  const records = new Map<string, McpFnEncryptedSessionRecord>();
+  let writes = 0;
+  return {
+    versioned,
+    async get(key) {
+      await Promise.resolve();
+      const record = records.get(key);
+      return record ? { ...record } : null;
+    },
+    async put(key, value, options) {
+      await Promise.resolve();
+      if (versioned && options?.expectedVersion !== undefined &&
+        (records.get(key)?.version ?? null) !== options.expectedVersion) {
+        return false;
+      }
+      records.set(key, { ...value, ...(versioned ? { version: `v${++writes}` } : {}) });
+      return true;
+    },
+    async delete(key) {
+      await Promise.resolve();
+      records.delete(key);
+    },
+  };
+}
+
+interface Fixture {
+  server: McpFnStartedMockOAuthServer;
+  resource: string;
+  refreshTokensPresented: string[];
+  /** Holds refresh requests until this many have arrived, so they race. */
+  holdRefreshesUntil(count: number): void;
+  close(): Promise<void>;
+}
+
+async function startFixture(): Promise<Fixture> {
+  let protectedHandler: ((request: Request) => Promise<Response>) | undefined;
+  const refreshTokensPresented: string[] = [];
+  let hold: { count: number; release: () => void; arrived: Promise<void> } | undefined;
+  const server = await startMockOAuthAuthorizationServer({
+    handle: async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/mcp" || url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        return protectedHandler?.(request);
+      }
+      if (request.method === "POST" && url.pathname === "/token") {
+        const form = new URLSearchParams(await request.text());
+        if (form.get("grant_type") === "refresh_token") {
+          refreshTokensPresented.push(form.get("refresh_token") ?? "");
+          if (hold) {
+            if (refreshTokensPresented.length >= hold.count) hold.release();
+            await Promise.race([hold.arrived, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+          }
+        }
+      }
+      return undefined;
+    },
+  });
+  const resource = `${server.origin}/mcp`;
+  const mcp = createMcpFnServer({
+    info: { name: "oauth-session-workers", version: "1.0.0" },
+    registry: new McpFnRegistry().register({
+      name: "identity",
+      description: "Return a fixed identity.",
+      inputSchema: { type: "object", additionalProperties: false },
+      handler: async () => structuredResult({ ok: true }),
+    }),
+  });
+  protectedHandler = createOAuthResourceServerHandler(
+    await mcp.createWebStandardHandler({ enableJsonResponse: true }),
+    {
+      resource,
+      authorizationServers: [server.origin],
+      allowInsecureLoopbackAuthorizationServers: true,
+      scopesSupported: ["mcp:read"],
+      requiredScopes: ["mcp:read"],
+      verifier: server.oauth,
+    },
+  );
+  return {
+    server,
+    resource,
+    refreshTokensPresented,
+    holdRefreshesUntil(count) {
+      let release!: () => void;
+      const arrived = new Promise<void>((resolve) => { release = resolve; });
+      hold = { count, release, arrived };
+    },
+    close: async () => {
+      await mcp.close();
+      await server.close();
+    },
+  };
+}
+
+/** A worker: its own provider and encrypted-store view over the shared records. */
+function worker(
+  fixture: Fixture,
+  records: McpFnEncryptedSessionRecordStore,
+  overrides: Partial<McpFnOAuthClientProviderOptions> = {},
+) {
+  return createMcpFnOAuthClientProvider({
+    redirectUrl: fixture.server.oauth.callbackUrl,
+    clientMetadata: {
+      redirect_uris: [fixture.server.oauth.callbackUrl],
+      response_types: ["code"],
+      grant_types: ["authorization_code", "refresh_token"],
+      token_endpoint_auth_method: "none",
+      scope: "mcp:read",
+    },
+    store: createEncryptedMcpFnOAuthSessionStore({
+      namespace: "session-1",
+      keyRef: "test-key-ref",
+      cipher: {
+        encrypt: async (plaintext) => `sealed:${plaintext}`,
+        decrypt: async (ciphertext) => ciphertext.slice("sealed:".length),
+      },
+      store: records,
+    }),
+    openAuthorization: () => undefined,
+    ...overrides,
+  });
+}
+
+async function approve(url: URL): Promise<URL> {
+  const approval = new URL(url);
+  approval.searchParams.set("decision", "approve");
+  const response = await fetch(approval, { redirect: "manual" });
+  expect(response.status).toBe(302);
+  return new URL(response.headers.get("location")!);
+}
+
+describe("OAuth sessions across workers and restarts", () => {
+  const fixtures: Fixture[] = [];
+  afterEach(async () => {
+    await Promise.allSettled(fixtures.splice(0).map((fixture) => fixture.close()));
+  });
+
+  async function setup(): Promise<Fixture> {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+    return fixture;
+  }
+
+  for (const versioned of [true, false]) {
+    it(`completes on worker B a callback that worker A started, after A is discarded (${versioned ? "versioned" : "unversioned"} store)`, async () => {
+      const fixture = await setup();
+      const records = sharedRecords(versioned);
+      let callback: URL | undefined;
+      let providerA: ReturnType<typeof worker> | undefined = worker(fixture, records, {
+        openAuthorization: async (url) => { callback = await approve(url); },
+      });
+      await providerA.saveClientInformation({ client_id: fixture.server.oauth.clientId });
+      let clientA: ReturnType<typeof createMcpFnClient> | undefined = createMcpFnClient({
+        target: streamableHttpTarget(fixture.resource, { authProvider: providerA }),
+      });
+      await expect(clientA.connect()).rejects.toMatchObject({ code: "MCPFN_AUTHORIZATION_REQUIRED" });
+      await clientA.close();
+      clientA = undefined;
+      providerA = undefined;
+      expect(callback?.searchParams.get("state")).toBeTruthy();
+
+      // Worker B starts its own authorization first, as a fresh worker serving
+      // the session would, then receives A's callback.
+      const opened: URL[] = [];
+      const providerB = worker(fixture, records, { openAuthorization: (url) => { opened.push(url); } });
+      const clientB = createMcpFnClient({
+        target: streamableHttpTarget(fixture.resource, { authProvider: providerB }),
+      });
+      try {
+        await expect(clientB.connect()).rejects.toMatchObject({ code: "MCPFN_AUTHORIZATION_REQUIRED" });
+        expect(opened).toHaveLength(1);
+        expect(opened[0].searchParams.get("state")).not.toBe(callback!.searchParams.get("state"));
+        await clientB.completeAuthorization({
+          code: callback!.searchParams.get("code")!,
+          state: callback!.searchParams.get("state")!,
+        });
+        await expect(clientB.tools.call("identity")).resolves.toMatchObject({
+          structuredContent: { ok: true },
+        });
+      } finally {
+        await clientB.close();
+      }
+
+      // A retried callback is not accepted a second time.
+      await expect(worker(fixture, records).validateAuthorizationState(callback!.searchParams.get("state")!))
+        .rejects.toMatchObject({ code: "MCPFN_STATE_UNKNOWN" });
+    });
+  }
+
+  it("rejects an expired and an unknown callback state with distinct errors", async () => {
+    const fixture = await setup();
+    const records = sharedRecords(true);
+    let callback: URL | undefined;
+    const starter = worker(fixture, records, {
+      openAuthorization: async (url) => { callback = await approve(url); },
+    });
+    await starter.saveClientInformation({ client_id: fixture.server.oauth.clientId });
+    await expect(auth(starter, { serverUrl: fixture.resource })).resolves.toBe("REDIRECT");
+
+    const late = worker(fixture, records, {
+      clock: () => new Date(Date.now() + DEFAULT_MCPFN_PENDING_AUTHORIZATION_TTL_MS + 1_000),
+    });
+    const clientB = createMcpFnClient({
+      target: streamableHttpTarget(fixture.resource, { authProvider: late }),
+    });
+    const unknownClient = createMcpFnClient({
+      target: streamableHttpTarget(fixture.resource, { authProvider: worker(fixture, records) }),
+    });
+    try {
+      await expect(clientB.connect()).rejects.toMatchObject({ code: "MCPFN_AUTHORIZATION_REQUIRED" });
+      await expect(clientB.completeAuthorization({
+        code: callback!.searchParams.get("code")!,
+        state: callback!.searchParams.get("state")!,
+      })).rejects.toMatchObject({
+        code: "MCPFN_AUTH_CALLBACK_FAILED",
+        cause: { code: "MCPFN_STATE_EXPIRED" },
+      });
+      await expect(unknownClient.connect()).rejects.toMatchObject({ code: "MCPFN_AUTHORIZATION_REQUIRED" });
+      await expect(unknownClient.completeAuthorization({
+        code: callback!.searchParams.get("code")!,
+        state: "test-unknown-state",
+      })).rejects.toMatchObject({
+        code: "MCPFN_AUTH_CALLBACK_FAILED",
+        cause: { code: "MCPFN_STATE_UNKNOWN" },
+      });
+    } finally {
+      await clientB.close();
+      await unknownClient.close();
+    }
+    await expect(worker(fixture, records).tokens()).resolves.toBeUndefined();
+  });
+
+  it("uses exactly one refresh-token rotation when two workers race a refresh", async () => {
+    const fixture = await setup();
+    const records = sharedRecords(true);
+    let callback: URL | undefined;
+    const a = worker(fixture, records, {
+      openAuthorization: async (url) => { callback = await approve(url); },
+    });
+    await a.saveClientInformation({ client_id: fixture.server.oauth.clientId });
+    await expect(auth(a, { serverUrl: fixture.resource })).resolves.toBe("REDIRECT");
+    await a.validateAuthorizationState(callback!.searchParams.get("state")!);
+    await expect(auth(a, {
+      serverUrl: fixture.resource,
+      authorizationCode: callback!.searchParams.get("code")!,
+    })).resolves.toBe("AUTHORIZED");
+    const issued = (await a.tokens())!;
+    expect(issued.refresh_token).toBeTruthy();
+
+    // Both workers read the same refresh token before either refresh is answered.
+    const b = worker(fixture, records);
+    fixture.holdRefreshesUntil(2);
+    const results = await Promise.allSettled([
+      auth(a, { serverUrl: fixture.resource }),
+      auth(b, { serverUrl: fixture.resource }),
+    ]);
+
+    expect(fixture.refreshTokensPresented).toEqual([issued.refresh_token, issued.refresh_token]);
+    expect(results.filter((result) => result.status === "fulfilled")).toEqual([
+      { status: "fulfilled", value: "AUTHORIZED" },
+    ]);
+    expect(results.find((result) => result.status === "rejected")).toMatchObject({
+      reason: { code: "MCPFN_OAUTH_REFRESH_SUPERSEDED", retryable: true },
+    });
+    const current = (await a.tokens())!;
+    await expect(b.tokens()).resolves.toEqual(current);
+    expect(current.refresh_token).toBeTruthy();
+    expect(current.refresh_token).not.toBe(issued.refresh_token);
+    await expect(fixture.server.oauth.verifyAccessToken(current.access_token)).resolves.toMatchObject({
+      clientId: fixture.server.oauth.clientId,
+    });
+
+    // The worker whose refresh lost calls the MCP server with the current tokens
+    // and spends no further rotation.
+    const clientB = createMcpFnClient({
+      target: streamableHttpTarget(fixture.resource, { authProvider: b }),
+    });
+    try {
+      await clientB.connect();
+      await expect(clientB.tools.call("identity")).resolves.toMatchObject({
+        structuredContent: { ok: true },
+      });
+    } finally {
+      await clientB.close();
+    }
+    expect(fixture.refreshTokensPresented).toHaveLength(2);
+  });
+});

@@ -149,6 +149,51 @@ Pass it to `streamableHttpTarget`. Complete interactive authorization with
 fails before token exchange. Dynamic loopback ports are accepted only when the
 registered URI omits the port. Other redirect URIs require exact equality.
 
+### Several workers and restarts
+
+Every worker that serves a session builds its own provider over the same
+store, for example `createEncryptedMcpFnOAuthSessionStore()` over a shared
+database table. Each `state()` call stores its own pending authorization
+(state and PKCE verifier), keyed by a hash of the state value, so any worker
+can complete the callback, including after the worker that started it
+restarted, and starting another authorization does not replace it. A pending
+authorization expires after 10 minutes (`pendingAuthorizationTtlMs`) and is
+accepted once: an expired state fails with `MCPFN_STATE_EXPIRED`, and an
+unknown, already completed, or retried state with `MCPFN_STATE_UNKNOWN`
+(both `McpFnOAuthStateError`). A failed callback leaves the session's other
+pending authorizations in place. The record store receives each pending
+record's `expiresAt` as a put option so it can expire abandoned ones. One
+provider instance completes one callback at a time.
+
+Token writes are safe across workers when the record store is versioned:
+set `versioned: true`, return each record's `version` from `get()`, and make
+`put(key, record, { expectedVersion })` write only while the stored version
+matches (`null`: no record) and resolve `false` otherwise. Versions must
+change on every write and never repeat for a key. A refreshed token set then
+replaces only the tokens the refresh started from: when another worker stored
+newer tokens first, they are kept and read back. When the authorization
+server rejects a refresh because another worker already rotated the refresh
+token, the provider keeps the rotated tokens instead of clearing them and the
+SDK `auth()` call fails with the retryable `McpFnOAuthRefreshSupersededError`
+(`MCPFN_OAUTH_REFRESH_SUPERSEDED`); the next request uses the current tokens
+without another rotation. A rejected refresh token is removed (so the client
+authorizes again) once no refresh based on older tokens can still be in
+flight on that worker, at most a minute after the worker first saw it.
+`MemoryMcpFnOAuthSessionStore` is versioned within its process.
+
+> **Warning:** a record store without `versioned: true` is last-writer-wins.
+> Concurrent refreshes can overwrite a rotated refresh token, a rejected
+> refresh clears tokens another worker just stored, and two workers can both
+> accept one callback. Use it for a single worker only.
+
+A custom `McpFnOAuthSessionStore` gets these guarantees by implementing the
+optional `savePendingAuthorization`, `getPendingAuthorization`,
+`takePendingAuthorization` and `deletePendingAuthorization` operations, and by
+declaring `consistency: "compare-and-set"` with `getTokenRecord()` and
+`compareAndSetTokens()`. Without the pending-authorization operations it keeps
+one pending authorization per session in `setState()`/`setCodeVerifier()`,
+without expiry.
+
 Native private-use redirects use RFC 8252's reverse-domain scheme policy by
 default, accepting values such as `com.example.app:/oauth/callback`. Hosts can
 set `redirectPolicy.privateUseSchemePolicy: "disabled"` to reject all native
