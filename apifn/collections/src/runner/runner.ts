@@ -187,11 +187,22 @@ function readNumber(read: () => unknown): number | undefined {
  * The request scripts left in req, each field read at most once. With invoke false (collecting between scripts) no
  * getter is called and an accessor's field is left out; with invoke true (the one read the send uses) a getter is
  * called once. Either way an accessor, or a field the request inherits, marks the read incomplete (its value can
- * change on every read, so the run cannot know what a script or the send saw), and a throwing getter is kept as error.
+ * change on every read, so the run cannot know what a script or the send saw), and a throwing getter marks the read
+ * failed, whatever it threw.
  */
-function readRequest(req: ScriptRequestContext, invoke: boolean): { request: RequestResult["request"]; incomplete: boolean; error?: unknown } {
+function readRequest(
+  req: ScriptRequestContext,
+  invoke: boolean
+): { request: RequestResult["request"]; incomplete: boolean; failed: boolean; error?: unknown } {
   let incomplete = false;
+  // A failed read is its own flag: a script can throw undefined, null or any other value.
+  let failed = false;
   let error: unknown;
+  const fail = (thrown: unknown): undefined => {
+    if (!failed) error = thrown;
+    failed = true;
+    return undefined;
+  };
   const member = (target: object, name: string): unknown => {
     const descriptor = Reflect.getOwnPropertyDescriptor(target, name);
     if (descriptor && "value" in descriptor) return descriptor.value;
@@ -201,8 +212,7 @@ function readRequest(req: ScriptRequestContext, invoke: boolean): { request: Req
     try {
       return Reflect.get(target, name);
     } catch (thrown) {
-      error ??= thrown;
-      return undefined;
+      return fail(thrown);
     }
   };
   // A descriptor read can still run script code (a Proxy's traps): what it throws is kept like a getter's.
@@ -211,8 +221,7 @@ function readRequest(req: ScriptRequestContext, invoke: boolean): { request: Req
       return work();
     } catch (thrown) {
       incomplete = true;
-      error ??= thrown;
-      return undefined;
+      return fail(thrown);
     }
   };
   const read = (name: string): unknown => safe(() => member(req, name));
@@ -230,6 +239,7 @@ function readRequest(req: ScriptRequestContext, invoke: boolean): { request: Req
   return {
     request: { method: method as string, url: url as string, headers, ...(body === undefined ? {} : { body: body as string }) },
     incomplete,
+    failed,
     error,
   };
 }
@@ -540,7 +550,7 @@ async function executeRequest(
 
     try {
       // A getter that threw while the request was read fails each attempt, as a send that read it would.
-      if (read.error !== undefined) throw read.error;
+      if (read.failed) throw read.error;
       response = await withTimeout(
         options.httpClient.send({
           method: sent.method,

@@ -2,7 +2,7 @@
  * URL and credential-header syntax shared by the redaction passes: how the WHATWG parser reads a reference before
  * tokenizing it, and the auth-scheme and auth-param vocabulary of credential headers. Pure functions, no registry.
  */
-import { REDACTED, formDecode } from "./redact-keys.js";
+import { REDACTED, formDecode, percentDecode } from "./redact-keys.js";
 
 /** Headers whose value starts with an auth scheme (RFC 9110 credentials). */
 export const AUTH_HEADERS = new Set(["authorization", "proxy-authorization"]);
@@ -10,6 +10,9 @@ export const AUTH_HEADERS = new Set(["authorization", "proxy-authorization"]);
 export const KNOWN_AUTH_SCHEMES = new Set(["basic", "bearer", "digest", "dpop", "gnap", "hoba", "mutual", "negotiate", "ntlm", "oauth", "privatetoken", "scram-sha-1", "scram-sha-256", "vapid", "concealed", "aws4-hmac-sha256", "ssws", "apikey", "token", "mac", "hawk"]);
 /** Digest auth-params that describe the request rather than carry the credential (RFC 7616): never registered by name alone. */
 export const DESCRIPTIVE_PARAMS = new Set(["realm", "uri", "algorithm", "qop", "nc", "charset", "userhash"]);
+const DESCRIPTIVE_PARAM = new RegExp(`(^|[\\s,])(?:${[...DESCRIPTIVE_PARAMS].join("|")})\\s*=\\s*(?:"(?:[^"\\\\]|\\\\.)*"?|[^\\s,]*)`, "gi");
+/** A credential header without its descriptive Digest params (realm="api.example.test"), which name no credential. */
+export const withoutDescriptiveParams = (value: string): string => value.replace(DESCRIPTIVE_PARAM, "$1");
 /** An auth scheme token and the single credential after it (RFC 9110 credentials in token68 form). */
 export const AUTH_SCHEME = /^\s*([A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*)\s+(\S+)\s*$/;
 
@@ -102,6 +105,24 @@ const isSpace = (char: string): boolean => char === " " || char === "\t" || char
 const WRAPPERS = new Set(['"', "'", "[", "]", "{", "}"]);
 
 /**
+ * The segments from index from on that start a URL: a scheme segment (https:), or an empty segment before an
+ * authority (//host). A start's authority (the empty segment after its scheme and the host) is part of it.
+ */
+export function tailUrlStarts(segments: string[], from: number): number[] {
+  const starts: number[] = [];
+  for (let j = from; j < segments.length; j += 1) {
+    if (segments[j] === "") {
+      starts.push(j);
+      j += 1;
+    } else if (schemeOf(percentDecode(segments[j]))) {
+      starts.push(j);
+      if (segments[j + 1] === "") j += 2;
+    }
+  }
+  return starts;
+}
+
+/**
  * The plain reading of a credential header (one index scan): pieces split on whitespace, commas and semicolons with
  * no quote state, each without the quotes, brackets and braces around it. No quote, however placed, hides a piece.
  */
@@ -122,6 +143,37 @@ export function plainPieces(value: string): string[] {
     } else if (start < 0) start = index;
   }
   return pieces;
+}
+
+const isRunChar = (code: number): boolean =>
+  (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 45 || code === 46 || code === 95 || code === 126 || code === 43 || code === 47 || code === 61;
+
+/**
+ * The run reading of a credential header (one index scan): every maximal run of credential characters (letters,
+ * digits and - . _ ~ + / =), so no delimiter outside that class hides a value. A name is left out: a run directly
+ * followed by : ({access_token:V}), or a name and its = directly followed by its value (key='V', key=(V)); in a run
+ * key=V, V is a run too.
+ */
+export function credentialRuns(value: string): string[] {
+  const runs: string[] = [];
+  let start = -1;
+  for (let index = 0; index <= value.length; index++) {
+    if (index < value.length && isRunChar(value.charCodeAt(index))) {
+      if (start < 0) start = index;
+      continue;
+    }
+    if (start >= 0) {
+      const run = value.slice(start, index);
+      const next = value[index];
+      const named = next === ":" || (next !== undefined && !isSpace(next) && next !== "," && next !== ";" && /^[A-Za-z_][A-Za-z0-9_.-]*=$/.test(run));
+      if (!named) runs.push(run);
+      // A name and its value in one run (response=V): the value is a run on its own too.
+      const pair = /^[A-Za-z_][A-Za-z0-9_.-]*=(?!=)/.exec(run);
+      if (!named && pair && pair[0].length < run.length) runs.push(run.slice(pair[0].length));
+    }
+    start = -1;
+  }
+  return runs;
 }
 
 /**
@@ -259,8 +311,11 @@ export function nestedKind(value: string): "url" | "params" | "both" | undefined
  * removed, C0 and spaces stripped): a scheme followed by a slash or two slashes is one even when it does not parse
  * (userinfo with '=' before a host like [bad), so it fails closed instead of being split at =.
  */
+/** A URL written with a path or authority after its scheme (https://h, file:/x), or a scheme-relative one (//h). */
+export const hasRootedSyntax = (value: string): boolean => /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/]{2}/.test(urlText(value));
+
 export function isRootedUrl(value: string): boolean {
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/]{2}/.test(urlText(value))) return true;
+  if (hasRootedSyntax(value)) return true;
   const kind = nestedKind(value);
   return (kind === "url" || kind === "both") && safe(() => new URL(value), undefined) !== undefined;
 }

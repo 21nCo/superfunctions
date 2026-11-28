@@ -51,6 +51,9 @@ import {
   rawPath,
   isRelativeRef,
   jsonSpans,
+  credentialRuns,
+  hasRootedSyntax,
+  withoutDescriptiveParams,
   plainPieces,
   quotedPieces,
   unquote,
@@ -60,6 +63,7 @@ import {
   isRootedUrl,
   isUrlPiece,
   suffixOf,
+  tailUrlStarts,
   isFormBody,
 } from "./redact-syntax.js";
 import { applyEdits, applySpans, keywordSpans, mergeSpans, type UrlRange } from "./redact-text.js";
@@ -336,9 +340,10 @@ class Registry implements CredentialRegistry {
   }
 
   /**
-   * A credential header is masked whole, so every value in it is registered on its own as the union of two readings,
+   * A credential header is masked whole, so every value in it is registered on its own as the union of three readings,
    * so no reading hides another: the plain reading (whitespace, comma and semicolon pieces, no quote state, wrappers
-   * stripped) and the quote-aware one (tokens, their parts and each quoted string's content, read again plainly). A
+   * stripped), the quote-aware one (tokens, their parts and each quoted string's content, read again plainly) and the
+   * run reading (each maximal run of credential characters, names left out). A
    * known auth scheme is skipped only in Authorization and Proxy-Authorization; the whole value is the whole-value
    * rule's (a count under x-ratelimit-remaining-tokens is never registered), and so are a descriptive Digest param's
    * quoted text. Each JSON container is read with every string leaf registered, and one that does not parse leaves
@@ -349,6 +354,10 @@ class Registry implements CredentialRegistry {
     const { tokens, parts, quoted } = quotedPieces(value);
     const schemed = AUTH_HEADERS.has(lower) && tokens.length > 1 && KNOWN_AUTH_SCHEMES.has(tokens[0].toLowerCase());
     const pieces = new Set<string>([...plainPieces(value).slice(schemed ? 1 : 0), ...tokens.slice(schemed ? 1 : 0), ...parts.slice(schemed ? 1 : 0)]);
+    // Runs of a piece that is a rooted URL are the URL reading's, with its gates (?state=pending).
+    const runs = plainPieces(withoutDescriptiveParams(value)).flatMap((piece) => (hasRootedSyntax(piece) ? [] : credentialRuns(piece)));
+    if (schemed && runs[0] === tokens[0]) runs.shift();
+    runs.forEach((run) => pieces.add(run));
     const texts = [value];
     for (const { name, text } of quoted) {
       if (name !== undefined && DESCRIPTIVE_PARAMS.has(name)) continue;
@@ -666,20 +675,20 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
     if (ctx.capture) {
       redactMatrix(segments[keyed].slice(eq + 1 + own.length), ctx, depth);
       redactPiece(tail, ctx, depth);
-      let rooted = 0;
       for (let j = keyed + 1; j < segments.length; j += 1) {
         redactSegments(segments[j], ctx, depth);
         redactParams(segments[j], ctx, depth);
-        // A later segment that starts a URL (a scheme, or an empty segment before an authority, as in /token=a//host)
-        // is read to the end of the path as that URL, userinfo included; past a few such starts, as unparsed.
-        const from = segments[j] === "" ? `/${segments.slice(j).join("/")}` : schemeOf(percentDecode(segments[j])) ? segments.slice(j).join("/") : undefined;
-        if (from === undefined) continue;
-        if ((rooted += 1) > MAX_TAIL_URLS) {
-          ctx.capture.unparsed();
-          break;
-        }
-        if (isRootedUrl(percentDecode(from))) redactPiece(from, ctx, depth);
       }
+      // A later segment that starts a URL (a scheme, or an empty segment before an authority, as in /token=a//host)
+      // is read as that URL, userinfo included, to its own end: the next start, found in the same pass. Each segment
+      // is read as a URL piece once, so the work stays linear at every level; past a few starts the tail is unparsed.
+      const starts = tailUrlStarts(segments, keyed + 1);
+      if (starts.length > MAX_TAIL_URLS) ctx.capture.unparsed();
+      starts.slice(0, MAX_TAIL_URLS).forEach((j, index) => {
+        const own = segments.slice(j, starts[index + 1] ?? segments.length).join("/");
+        const from = segments[j] === "" ? `/${own}` : own;
+        if (isRootedUrl(percentDecode(from))) redactPiece(from, ctx, depth);
+      });
     }
     segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${REDACTED}`;
     segments.length = keyed + 1;

@@ -3615,3 +3615,131 @@ describe("round 23 boundary families", () => {
     }
   });
 });
+
+describe("round 24 boundary families", () => {
+  const failing = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+  const expectAbsent = (outputs: Record<string, string>, values: string[]) => {
+    for (const [name, text] of Object.entries(outputs)) for (const value of values) expect(text, `${name} ${value}`).not.toContain(value);
+  };
+  const sanitized = (echo: string, request: Record<string, string> | undefined, response: Record<string, string> | undefined) =>
+    sanitizeRequestResult({
+      name: "n",
+      status: "failed",
+      url: "https://h.example.test/x",
+      ...(request ? { request: { method: "GET", url: "https://h.example.test/x", headers: request } } : {}),
+      response: { status: 200, headers: response ?? {}, body: `echo ${echo}` },
+      assertions: [{ name: "echo", passed: false, actual: echo }],
+    } as never);
+  const best = (work: () => void) => {
+    let fastest = Number.POSITIVE_INFINITY;
+    for (let sample = 0; sample < 3; sample += 1) {
+      const started = performance.now();
+      try {
+        work();
+      } catch {
+        // Past the URL-start cap provenance is incomplete; only the time matters here.
+      }
+      fastest = Math.min(fastest, performance.now() - started);
+    }
+    return Math.max(fastest, 1);
+  };
+
+  it("reads a keyed tail of many URL starts in linear time on every URL position", () => {
+    const positions: Array<[string, (url: string) => void]> = [
+      ["url", (url) => createCredentialRegistry().collectRequest({ url, headers: {} })],
+      ["location", (url) => createCredentialRegistry().collectResponse({ url: "https://h.example.test/", headers: { location: url } })],
+      ["referer", (url) => createCredentialRegistry().collectRequest({ url: "https://h.example.test/", headers: { referer: url } })],
+    ];
+    // [repeated shape, its form with no keyed segment (the plain-path baseline), repeats]
+    const shapes: Array<[string, string, number]> = [
+      ["/https:/token=a", "/https:/plain-a", 40],
+      ["//h.example.test/token=a", "//h.example.test/plain-a", 50],
+    ];
+    for (const [name, collect] of positions) {
+      for (const [shape, plain, n] of shapes) {
+        const url = (piece: string, count: number) => `https://h.example.test/token=a${piece.repeat(count)}`;
+        // The keyed tail costs a small multiple of the same path read without a key, and 4x the length about 4x.
+        const keyed = best(() => collect(url(shape, n)));
+        expect(keyed / best(() => collect(url(plain, n))), `${name} ${shape}`).toBeLessThan(25);
+        expect(best(() => collect(url(shape, 4 * n))) / keyed, `${name} ${shape}`).toBeLessThan(12);
+      }
+    }
+    // Each start's URL is still read to its own end: userinfo and keyed segments in it are captured.
+    const value = fake("tail-start");
+    const registry = createCredentialRegistry();
+    registry.collectRequest({ url: `https://h.example.test/token=a/https://u:${value}@o.example.test/cb/https:/x//h.example.test/password=${value}-2/c`, headers: {} });
+    expect(registry.scrub(`${value} ${value}-2`)).toBe("[REDACTED] [REDACTED]");
+  });
+
+  it("registers every run of credential characters in a credential header", async () => {
+    const value = fake("run");
+    const other = fake("run-other");
+    // [header, value, what a body echo and the assertion actual repeat]
+    const cases: Array<[string, string, string]> = [
+      ["authorization", `Custom {access_token:${value}}`, value],
+      ["authorization", `Custom key='${value}'`, value],
+      ["x-api-key", `(${value}) second`, value],
+      ["x-api-key", `<${value}> second`, value],
+      ["authorization", `Bearer ${value}|${other}`, other],
+      ["x-api-key", `${value}:${other}`, other],
+    ];
+    for (const [name, header, echo] of cases) {
+      for (const [request, response] of [[{ [name]: header }, undefined], [undefined, { [name]: header }]] as const) {
+        const result = sanitized(echo, request, response);
+        expectAbsent({ result: JSON.stringify(result), ...reportDirectly([result]) }, [echo]);
+      }
+    }
+    // A name is not a value: the key before : or =' is never registered, nor the skipped scheme; the weak gates hold.
+    const names = createCredentialRegistry();
+    names.collectRequest({ url: "https://h.example.test/", headers: { authorization: `Bearer {access_token:${value}} key='${other}'` } });
+    expect(names.scrub(`Bearer access_token key= ${value} ${other}`)).toBe("Bearer access_token key= [REDACTED] [REDACTED]");
+    const weak = createCredentialRegistry();
+    weak.collectRequest({ url: "https://h.example.test/", headers: { "x-ratelimit-remaining-tokens": "149984" } });
+    weak.collectResponse({ headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending" } });
+    expect(weak.scrub("pending 149984")).toBe("pending 149984");
+    // One linear scan: 8x the runs, about 8x the time.
+    const runs = (n: number) => best(() => createCredentialRegistry().collectRequest({ url: "https://h.example.test/", headers: { "x-api-key": "ab|cd:".repeat(n) } }));
+    expect(runs(16_000) / runs(2_000)).toBeLessThan(16);
+
+    const httpClient: HttpClient = { send: async (req) => ({ status: 200, headers: {}, body: `echo ${req.url.endsWith("/w") ? other : value}`, size: 1, duration: 1 }) };
+    const items = [
+      request("braced", { method: "GET", url: "{{baseUrl}}/x", headers: [{ name: "Authorization", value: `Custom {access_token:${value}}` }] }, failing),
+      request("angle", { method: "GET", url: "{{baseUrl}}/x", headers: [{ name: "X-Api-Key", value: `<${value}> second` }] }, failing),
+      request("pipe", { method: "GET", url: "{{baseUrl}}/w", headers: [{ name: "Authorization", value: `Bearer ${value}|${other}` }] }, failing),
+      request("colon", { method: "GET", url: "{{baseUrl}}/w", headers: [{ name: "X-Api-Key", value: `${value}:${other}` }] }, failing),
+    ];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
+    expect(report.results.map((result) => result.status)).toEqual(["failed", "failed", "failed", "failed"]);
+    expectAbsent(outputs, [value, other]);
+  });
+
+  it("never sends a request whose read failed, whatever the read threw", async () => {
+    const value = fake("read-failed");
+    const v = JSON.stringify(value);
+    let sends = 0;
+    const httpClient: HttpClient = { send: async () => ((sends += 1), { status: 200, headers: {}, body: `echo ${value}`, size: 1, duration: 1 }) };
+    const pre = (code: string) => ({ runtime: { scripts: [{ type: "pre-request" as const, code: `req.headers.authorization = "Bearer " + ${v}; ${code}` }] } });
+    const cases: Array<[string, string]> = [
+      ["body-undefined", `Object.defineProperty(req, "body", { get() { throw undefined; }, enumerable: true, configurable: true });`],
+      ["body-null", `Object.defineProperty(req, "body", { get() { throw null; }, enumerable: true, configurable: true });`],
+      ["header-undefined", `Object.defineProperty(req.headers, "x-sig", { get() { throw undefined; }, enumerable: true, configurable: true });`],
+      ["proxy-undefined", `req.headers = new Proxy({ authorization: "Bearer " + ${v} }, { ownKeys() { throw undefined; } });`],
+      ["header-false", `Object.defineProperty(req.headers, "x-sig", { get() { throw false; }, enumerable: true, configurable: true });`],
+    ];
+    for (const [name, code] of cases) {
+      sends = 0;
+      const { report, outputs } = await runAndReportAll([request(name, { method: "GET", url: "{{baseUrl}}/r" }, pre(code))], {
+        environment: "test",
+        allowScripts: true,
+        httpClient,
+        retries: 1,
+      });
+      expect([name, sends]).toEqual([name, 0]);
+      const result = report.results[0]!;
+      expect([name, result.status]).toEqual([name, "error"]);
+      expect(result.response, name).toBeUndefined();
+      expect(result.warnings?.includes(PROVENANCE_WARNINGS.collection), name).toBe(true);
+      expectAbsent(outputs, [value]);
+    }
+  });
+});
