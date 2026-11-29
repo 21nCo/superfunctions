@@ -13,7 +13,7 @@ import { Duplex, PassThrough, Readable, Writable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMcpFnClient, streamableHttpTarget, type McpFnClient } from "@mcpfn/client";
 import { stdioTarget } from "@mcpfn/client/stdio";
-import { isOwnHost, LineTransport, LOADER_KILL_GRACE_MS, ownHosts, runMcpCommand, waitForShutdown } from "../src/commands/mcp.js";
+import { isOwnHost, LineTransport, LOADER_KILL_GRACE_MS, MAX_STDIO_FRAME, ownHosts, runMcpCommand, STDIN_EOF_LOAD_GRACE_MS, waitForShutdown } from "../src/commands/mcp.js";
 import { parseMcpArgv } from "../src/commands/mcp-args.js";
 import { assertPlainData } from "../src/commands/mcp-plain-data.js";
 import { runCli } from "../src/index.js";
@@ -105,11 +105,10 @@ async function stdioClient(args: string[], cwd = FIXTURE_DIR): Promise<McpFnClie
 }
 
 /** Runs the built CLI to completion. */
-function runBin(args: string[], options: { cwd?: string; env?: Record<string, string>; openStdin?: boolean } = {}) {
+function runBin(args: string[], options: { cwd?: string; env?: Record<string, string> } = {}) {
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-    // A connected stdio client keeps stdin open; an ended stdin stops loading (the client is gone).
-    const stdin = options.openStdin ? "pipe" : "ignore";
-    const child = spawn(process.execPath, [BIN, ...args], { cwd: options.cwd ?? FIXTURE_DIR, env: options.env ?? childEnv(), stdio: [stdin, "pipe", "pipe"] });
+    // stdin from /dev/null: setup errors are still reported while it has ended.
+    const child = spawn(process.execPath, [BIN, ...args], { cwd: options.cwd ?? FIXTURE_DIR, env: options.env ?? childEnv(), stdio: ["ignore", "pipe", "pipe"] });
     children.push(child);
     let stdout = "";
     let stderr = "";
@@ -327,7 +326,7 @@ describe("apifn mcp --list and setup errors (built CLI)", () => {
   it("exits 2 naming a missing --header-env variable, never another header's value", async () => {
     const result = await runBin(
       ["mcp", "--base-url", apiUrl, "--header-env", `X-Upstream-Key=${KEY_ENV}`, "--header-env", "X-Other=APIFN_MCP_TEST_MISSING"],
-      { env: childEnv({ [KEY_ENV]: UPSTREAM_KEY }), openStdin: true }
+      { env: childEnv({ [KEY_ENV]: UPSTREAM_KEY }) }
     );
     expect(result.code).toBe(2);
     expect(result.stderr).toContain("Environment variable APIFN_MCP_TEST_MISSING (for header X-Other) is not set");
@@ -1136,9 +1135,59 @@ describe("apifn mcp loader and stdio framing", () => {
     );
     // The client leaves with stdout still open: only the end of stdin says so.
     child.stdin.end();
-    const outcome = await Promise.race([exited, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), LOADER_KILL_GRACE_MS + 3_000))]);
+    const limit = STDIN_EOF_LOAD_GRACE_MS + LOADER_KILL_GRACE_MS + 3_000;
+    const outcome = await Promise.race([exited, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), limit))]);
     expect(outcome).toBe(0);
     expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+  }, 30_000);
+
+  it("fails, leaving no loader, when a client sends more than the read-ahead limit while a router import never settles", async () => {
+    const dir = await configDir("apifn-mcp-read-ahead-", `export default { router: "./never.ts" };\n`);
+    await writeFile(path.join(dir, "never.ts"), `console.error("loader-pid=" + process.pid);\nawait new Promise(() => {});\nexport default {};\n`);
+    const protocolInput = new PassThrough();
+    let stderr = "";
+    let pid = 0;
+    let loading!: () => void;
+    const started = new Promise<void>((resolve) => (loading = resolve));
+    const run = runCli(["mcp", "--base-url", BASE], {
+      cwd: dir,
+      stdout: () => {},
+      stderr: (text) => {
+        stderr += text;
+        const match = /loader-pid=(\d+)/.exec(stderr);
+        if (match && !pid) {
+          pid = Number(match[1]);
+          loading();
+        }
+      },
+      protocolInput,
+      protocolOutput: new PassThrough(),
+    });
+    await started;
+    // More than the limit, then the end: the end can never be read past the bytes left queued.
+    protocolInput.end(Buffer.alloc(MAX_STDIO_FRAME + 2, 0x20));
+    const outcome = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), LOADER_KILL_GRACE_MS + 3_000))]);
+    expect(outcome).toBe(0);
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+  }, 30_000);
+
+  it("leaves the protocol input's bytes and flow to the caller when the config selects list", async () => {
+    const dir = await configDir(
+      "apifn-mcp-list-input-",
+      `await new Promise((resolve) => setTimeout(resolve, 300));\nexport default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)}, list: true } };\n`
+    );
+    const protocolInput = new PassThrough();
+    protocolInput.write("caller data\n");
+    let stdout = "";
+    const code = await runCli(["mcp"], { cwd: dir, stdout: (text) => (stdout += text), stderr: () => {}, protocolInput, protocolOutput: new PassThrough() });
+    expect({ code, listed: stdout.startsWith("Tools (") }).toEqual({ code: 0, listed: true });
+    // Node hands a readable back to its unset flow on the tick after its last "readable" listener goes.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect({ flowing: protocolInput.readableFlowing, listeners: ["readable", "data", "end", "close", "error"].map((event) => protocolInput.listenerCount(event)) }).toEqual({
+      flowing: null,
+      listeners: [0, 0, 0, 0, 0],
+    });
+    expect(String(protocolInput.read())).toBe("caller data\n");
   }, 30_000);
 
   it("answers the frames a client writes while the config is still loading", async () => {
@@ -1407,6 +1456,12 @@ describe("apifn mcp loader and stdio framing", () => {
       `const meta = { operationId: "getSecret", security: [{ keyAuth: [] }], responses: ${lateDescription("delete meta.security", "Secret")} };\n` +
         `export default { getRoutes: () => [{ method: "GET", path: "/secret", handler: async () => Response.json({}), meta }] };\n`
     );
+    // Router code inside the document runs once: checking the generated security reads no response again.
+    await writeFile(
+      path.join(dir, "read-once.ts"),
+      `let reads = 0;\nconst meta = { operationId: "getSecret", security: [{ keyAuth: [] }], responses: ${lateDescription('if (++reads > 1) throw new Error("read twice")', "Secret")} };\n` +
+        `export default { getRoutes: () => [{ method: "GET", path: "/secret", handler: async () => Response.json({}), meta }] };\n`
+    );
     const securedRoute = (routePath: string, meta: string) => `{ method: "GET", path: "${routePath}", handler: async () => Response.json({}), meta: ${meta} }`;
     const accessorRouters: Array<[string, string, string]> = [
       [
@@ -1464,7 +1519,7 @@ describe("apifn mcp loader and stdio framing", () => {
 
     // A well-formed requirement reaches mcpFn as written: it names a scheme the router's document
     // does not define, so mcpFn skips the operation rather than serving it as anonymous.
-    for (const file of ["valid.ts", "reread.ts", "late-delete.ts"]) {
+    for (const file of ["valid.ts", "reread.ts", "late-delete.ts", "read-once.ts"]) {
       const valid = await runSplit(["mcp", file, "--base-url", BASE, "--list"], dir);
       expect({ file, code: valid.code }).toEqual({ file, code: 0 });
       expect(valid.stdout).toMatch(/^Tools \(0\):\n/);

@@ -100,11 +100,13 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
   });
   // The document used the snapshot; a meta that gained security meanwhile disagrees with it.
   for (const [meta, route] of unsecured) {
-    if ("security" in meta) throw new Error(`Route ${route}: its meta gained security while the document was built; declare it up front`);
+    if (ownData(meta, "security", `Route ${route}: meta`)) {
+      throw new Error(`Route ${route}: its meta gained security while the document was built; declare it up front`);
+    }
   }
-  const plain = plainDocument(doc, "The router's OpenAPI document");
-  assertSecurityAsChecked(snapshot!, plain);
-  return { doc: plain, mcp };
+  assertSecurityAsChecked(snapshot!, doc as unknown as Record<string, unknown>);
+  // Last: no router code runs after the document is checked.
+  return { doc: plainDocument(doc, "The router's OpenAPI document"), mcp };
 }
 
 /**
@@ -122,7 +124,8 @@ function snapshotRouter(router: Router<unknown>, unsecured: Array<[object, strin
     const route = ownData(listed, String(index), "getRoutes()")?.value;
     if (route === null || typeof route !== "object") throw new Error(`${where} is not a route object`);
     const [method, routePath, meta] = ["method", "path", "meta"].map((key) => ownData(route, key, where)?.value);
-    const name = `${String(method).toUpperCase()} ${String(routePath)}`;
+    if (typeof method !== "string" || typeof routePath !== "string") throw new Error(`${where}: method and path must be strings`);
+    const name = `${method.toUpperCase()} ${routePath}`;
     return { method, path: routePath, meta: snapshotMeta(meta, name, unsecured) };
   });
   return { getRoutes: () => routes } as unknown as Router<unknown>;
@@ -203,11 +206,16 @@ function deepFreeze<T>(value: T): T {
 
 /**
  * Fails unless every operation in the document carries exactly the security checked for its route
- * in the snapshot (the generator keeps a non-empty list only), read from the plain document.
+ * (the generator keeps a non-empty list only). Introspects only each route's method, path and
+ * frozen checked security, so no router code runs (a getter inside a response would run again).
  */
 function assertSecurityAsChecked(snapshot: Router<unknown>, doc: Record<string, unknown>): void {
+  const checked = snapshot.getRoutes().map(({ method, path: routePath, meta }) => {
+    const security = meta !== null && typeof meta === "object" && !Array.isArray(meta) ? (meta as { security?: unknown }).security : undefined;
+    return { method, path: routePath, meta: security === undefined ? {} : { security } };
+  });
   const paths = (doc.paths ?? {}) as Record<string, Record<string, { security?: unknown } | undefined> | undefined>;
-  for (const route of introspectRouter(snapshot)) {
+  for (const route of introspectRouter({ getRoutes: () => checked } as unknown as Router<unknown>)) {
     const expected = route.security?.length ? route.security : undefined;
     if (!isDeepStrictEqual(paths[route.path]?.[route.method.toLowerCase()]?.security, expected)) {
       throw new Error(`Route ${route.method} ${route.path}: the document's security differs from the security checked for the route`);
