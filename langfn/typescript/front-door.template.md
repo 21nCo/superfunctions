@@ -12,8 +12,8 @@ Current release targets: TypeScript `0.2.3`, Python `0.1.0`.
 npm install langfn@0.2.3
 ```
 
-The Python package releases on its own schedule. Its PyPI release (0.0.1) predates this SDK and isn't usable as
-published, so there is no Python install to recommend yet.
+The Python package releases on its own schedule. Its only PyPI release (0.0.1) is an early build that fails on
+import, so there is no Python install to recommend yet.
 
 ## Quick start
 

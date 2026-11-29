@@ -14,7 +14,7 @@ TypeScript:
 npm install langfn@0.2.3
 ```
 
-Python:
+Python (the 0.1.0 release target; it isn't on PyPI yet, and PyPI's 0.0.1 fails on import):
 
 ```bash
 pip install langfn==0.1.0
