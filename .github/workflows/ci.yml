@@ -85,6 +85,9 @@ jobs:
       - name: Verify Turbo cache merge
         run: node --test scripts/turbo-cache-merge.test.mjs
 
+      - name: Verify the Vitest JUnit preload
+        run: node --test scripts/ci-vitest-junit.test.mjs
+
       # Every file a cacheable Turbo task reads from outside its package must be in that task's Turbo hash (SFNS-311).
       # The guard asks Turbo, and this job installs no workspace dependencies, so it installs only the locked Turbo.
       - name: Install Turbo
@@ -178,7 +181,14 @@ jobs:
     name: JavaScript
     needs: plan
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
-    runs-on: ubuntu-latest
+    # An 8 vCPU, 32 GB Blacksmith runner: this job is the longest required check, and a full run takes about 11 minutes
+    # there against 30-48 on a GitHub-hosted runner. Blacksmith serves actions/cache (the npm and Turbo caches) from its
+    # own cache store, so the steps are the same as on a GitHub-hosted runner.
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    # Turbo reads and writes only the local cache this job restores and saves, even if a Turbo remote cache is ever
+    # switched on for the runner (Blacksmith offers one): a push run must run every task, never replay another run's.
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -287,15 +297,33 @@ jobs:
           node scripts/turbo-cache-merge.mjs --record typecheck --steps-dir "$RUNNER_TEMP/turbo-steps" || true
           exit "$status"
 
-      # Avoid oversubscribing hosted runners with many concurrent Vitest pools. The filters exclude every DevFn
-      # package, even on a full run: the DevFn tests job runs those.
+      # Four packages' tests at a time on the 8 vCPU runner (two on the 4 vCPU GitHub-hosted runner before), so the
+      # concurrent Vitest pools don't oversubscribe it. The filters exclude every DevFn package, even on a full run: the
+      # DevFn tests job runs those. scripts/ci-vitest-junit.mjs, loaded into every Node process of the step, makes each
+      # Vitest run also write a JUnit report under test-results/vitest-junit/ without changing its console output; the
+      # next step uploads them, and javascript-test-results.yml reports them to Depot. A task Turbo replays from its cache
+      # runs no Vitest and writes no report, so a pull request's reports cover the tasks it ran; a full run (a push, the
+      # nightly run, a manual run) replays nothing, so its reports cover every task.
       - name: Test
         if: needs.plan.outputs.has_js_test == 'true'
+        env:
+          NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
         run: |
           status=0
-          ./node_modules/.bin/turbo run test --concurrency=2 --summarize ${{ needs.plan.outputs.js_test_filters }} || status=$?
+          ./node_modules/.bin/turbo run test --concurrency=4 --summarize ${{ needs.plan.outputs.js_test_filters }} || status=$?
           node scripts/turbo-cache-merge.mjs --record test --steps-dir "$RUNNER_TEMP/turbo-steps" || true
           exit "$status"
+
+      - name: Upload test results
+        if: ${{ !cancelled() && needs.plan.outputs.has_js_test == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # One artifact per attempt: a rerun's reports never mix with an earlier attempt's.
+          name: javascript-test-results-${{ github.run_attempt }}
+          path: test-results/vitest-junit/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Lint
         if: needs.plan.outputs.has_js_lint == 'true'
