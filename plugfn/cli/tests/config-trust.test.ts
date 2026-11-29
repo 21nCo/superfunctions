@@ -114,7 +114,9 @@ describe('workspace config trust in the PlugFn binary', () => {
         for (const flags of [[], ['--trust-config'], ['--config', config]]) {
           const run = runCli(cwd, [...args, ...flags]);
           expectConfigFailure(run, args, hint);
-          expect(run.stdout + run.stderr).not.toContain('a .json config');
+          const output = run.stdout + run.stderr;
+          expect(output).toContain(config);
+          expect(output).not.toContain('a .json config');
           expect(existsSync(observer)).toBe(false);
         }
 

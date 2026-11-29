@@ -1,4 +1,6 @@
 import { ConfigLoaderError, loadConfig } from '@clifn/core';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 export interface ConfigFileOptions {
   config?: string;
@@ -7,15 +9,16 @@ export interface ConfigFileOptions {
 
 export const TRUSTED_CONFIG_HINT = 'To run a config module you trust, pass --config <path> --trust-config.';
 
-const DEFAULT_CONFIG_FILES = [
-  'plugfn.config.json',
+const EXECUTABLE_CONFIG_FILES = [
   'plugfn.config.ts',
   'plugfn.config.js',
   'plugfn.config.mjs',
   'plugfn.config.cjs',
 ];
 
-export async function loadConfigFile(options: ConfigFileOptions, cwd?: string) {
+const DEFAULT_CONFIG_FILES = ['plugfn.config.json', ...EXECUTABLE_CONFIG_FILES];
+
+export async function loadConfigFile(options: ConfigFileOptions, cwd = process.cwd()) {
   const { config: configPath, trustConfig } = options;
   try {
     return await loadConfig<unknown>({
@@ -28,7 +31,9 @@ export async function loadConfigFile(options: ConfigFileOptions, cwd?: string) {
     });
   } catch (error) {
     if (error instanceof ConfigLoaderError && error.code === 'CLIFN_CONFIG_UNTRUSTED') {
-      const location = configPath ? `at ${JSON.stringify(configPath)}` : 'found in the workspace';
+      // CliFn decides trust. Look up the discovered filename only to report the refusal.
+      const blockedPath = configPath || EXECUTABLE_CONFIG_FILES.find((name) => existsSync(resolve(cwd, name)));
+      const location = blockedPath ? `at ${JSON.stringify(blockedPath)}` : 'found in the workspace';
       throw new ConfigLoaderError(
         error.code,
         `Refusing to run executable config ${location} without explicit trust. ${TRUSTED_CONFIG_HINT}`
