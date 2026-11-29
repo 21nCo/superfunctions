@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   DEFAULT_MCPFN_PENDING_AUTHORIZATION_TTL_MS,
+  MCPFN_DISPATCHED_REFRESH_CLAIM_RETENTION_MS,
   MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS,
   MemoryMcpFnOAuthSessionStore,
   McpFnOAuthStateError,
@@ -25,9 +26,15 @@ const START = Date.parse("2026-11-21T00:00:00.000Z");
 /**
  * A shared record store; `versioned` models a conditional-write backend such
  * as a SQL row version. With `evictAt`, records are gone once their retention
- * hint has passed, as a TTL-evicting backend would do.
+ * hint has passed, as a TTL-evicting backend would do. With
+ * `keepOmittedRetention`, a put without a hint keeps the record's earlier one,
+ * as an upsert that only writes the columns it is given would.
  */
-function recordStore(versioned: boolean, evictAt?: () => number) {
+function recordStore(
+  versioned: boolean,
+  evictAt?: () => number,
+  options: { keepOmittedRetention?: boolean } = {},
+) {
   const records = new Map<string, McpFnEncryptedSessionRecord>();
   const retention = new Map<string, number | undefined>();
   let writes = 0;
@@ -43,13 +50,15 @@ function recordStore(versioned: boolean, evictAt?: () => number) {
       const record = live(key);
       return record ? { ...record } : null;
     },
-    async put(key, value, options?: McpFnEncryptedSessionRecordPutOptions) {
+    async put(key, value, putOptions?: McpFnEncryptedSessionRecordPutOptions) {
       await Promise.resolve();
-      if (versioned && options?.expectedVersion !== undefined) {
+      if (versioned && putOptions?.expectedVersion !== undefined) {
         const current = live(key)?.version ?? null;
-        if (current !== options.expectedVersion) return false;
+        if (current !== putOptions.expectedVersion) return false;
       }
-      retention.set(key, options?.retainUntil);
+      if (putOptions?.retainUntil !== undefined || !options.keepOmittedRetention) {
+        retention.set(key, putOptions?.retainUntil);
+      }
       records.set(key, { ...value, ...(versioned ? { version: `v${++writes}` } : {}) });
       return true;
     },
@@ -69,12 +78,16 @@ const cipher = {
 type StoreKind = "memory" | "encrypted-versioned" | "encrypted-unversioned";
 
 /** Returns a factory: every call is a new worker's view of the same session. */
-function sharedSession(kind: StoreKind, evictAt?: () => number): () => McpFnOAuthSessionStore {
+function sharedSession(
+  kind: StoreKind,
+  evictAt?: () => number,
+  backendOptions?: { keepOmittedRetention?: boolean },
+): () => McpFnOAuthSessionStore {
   if (kind === "memory") {
     const store = new MemoryMcpFnOAuthSessionStore({ consistency: "compare-and-set" });
     return () => store;
   }
-  const backend = recordStore(kind === "encrypted-versioned", evictAt);
+  const backend = recordStore(kind === "encrypted-versioned", evictAt, backendOptions);
   return () => createEncryptedMcpFnOAuthSessionStore({
     namespace: "session-1",
     keyRef: "test-key-ref",
@@ -1465,9 +1478,59 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(store.claimTokenRefresh!(successor, START + 10)).resolves.toBe(false);
     at = START + 1_000;
     await expect(store.claimTokenRefresh!(successor, at)).resolves.toBe("dispatched");
-    // Another token version is not held back by it.
-    await expect(store.claimTokenRefresh!({ ...successor, tokenVersion: "test-other-version" }, at))
-      .resolves.toBe(true);
+    // A claim for another token version does not replace it while its version is stored.
+    const stale = { ...successor, tokenVersion: "test-other-version" };
+    await expect(store.claimTokenRefresh!(stale, at)).resolves.toBe(false);
+    // Once the session moved on, it no longer holds anything back.
+    await worker(store).saveTokens(tokenSet("two"));
+    await expect(store.claimTokenRefresh!(stale, at)).resolves.toBe(true);
+  });
+
+  it("never lets a claim made from a stale token version drop the dispatched claim of the stored version", async () => {
+    const session = await authorized();
+    const server = authorizationServer({ consumeFirst: true });
+    let now = START;
+    const clock = () => new Date(now);
+    // W reads version one and stalls before claiming; its claim is then made
+    // at the time it resumes.
+    let resume!: () => void;
+    const resumed = new Promise<void>((resolve) => { resume = resolve; });
+    let stalled!: () => void;
+    const reachedClaim = new Promise<void>((resolve) => { stalled = resolve; });
+    const shared = session();
+    let firstClaim = true;
+    const w = worker(override(shared, {
+      claimTokenRefresh: async (claim, at) => {
+        if (!firstClaim) return shared.claimTokenRefresh!(claim, at);
+        firstClaim = false;
+        stalled();
+        await resumed;
+        return shared.claimTokenRefresh!({ ...claim, expiresAt: now + 40 }, now);
+      },
+    }), { clock, refreshClaimTtlMs: 40 });
+    const stale = sdkRefresh(w, server.fetchFn);
+    await reachedClaim;
+
+    // Meanwhile the session rotates to version two, whose refresh H sends;
+    // H's renewals fail and its answer is late.
+    await expect(sdkRefresh(worker(session(), { clock }), server.fetchFn)).resolves.toBe("AUTHORIZED");
+    const release = server.hold();
+    const h = worker(afterDispatch(session(), async () => false), { clock, refreshClaimTtlMs: 40 });
+    const held = sdkRefresh(h, server.fetchFn);
+    await vi.waitFor(() => expect(server.presented).toEqual(["test-refresh-one", "test-refresh-r2"]));
+    now = START + 100;
+
+    resume();
+    await expect(stale).resolves.toBe("AUTHORIZED");
+    const x = worker(session(), { clock, refreshClaimTtlMs: 40 });
+    const third = sdkRefresh(x, server.fetchFn);
+    await sleep(50);
+    expect(server.presented).toEqual(["test-refresh-one", "test-refresh-r2"]);
+    release();
+    await expect(Promise.all([held, third])).resolves.toEqual(["AUTHORIZED", "AUTHORIZED"]);
+    expect(server.presented).toEqual(["test-refresh-one", "test-refresh-r2"]);
+    await expect(x.tokens()).resolves.toEqual(rotated(3));
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(3));
   });
 
   it("answers a refresh of an already-rotated refresh token with the stored tokens", async () => {
@@ -1948,6 +2011,48 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await worker(session()).saveTokens(tokenSet("two"));
     await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("two"));
     await expect(worker(session()).clientInformation()).resolves.toMatchObject({ issuer: ISSUER });
+  });
+});
+
+describe("dispatched refresh claim retention (encrypted versioned store)", () => {
+  it("keeps a dispatched claim on a backend that keeps an earlier retention hint when a put omits one", async () => {
+    let now = START;
+    const clock = () => new Date(now);
+    const session = sharedSession("encrypted-versioned", () => now, { keepOmittedRetention: true });
+    await worker(session()).saveTokens(tokenSet("one"));
+    const server = authorizationServer({ consumeFirst: true });
+    const release = server.hold();
+    const a = worker(afterDispatch(session(), async () => false), { clock, refreshClaimTtlMs: 40 });
+    const first = sdkRefresh(a, server.fetchFn);
+    await server.firstArrival;
+    // Well past the claim's first expiry, where an inherited hint would evict it.
+    now = START + 1_000;
+    const b = worker(session(), { clock, refreshClaimTtlMs: 40 });
+    const second = sdkRefresh(b, server.fetchFn);
+    await sleep(50);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+    release();
+    await expect(Promise.all([first, second])).resolves.toEqual(["AUTHORIZED", "AUTHORIZED"]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+  });
+
+  it("retains a dispatched claim well past its expiry and a claim not yet sent until its expiry", async () => {
+    const backend = recordStore(true);
+    const store = createEncryptedMcpFnOAuthSessionStore({
+      namespace: "session-1",
+      keyRef: "test-key-ref",
+      cipher,
+      store: backend.store,
+    });
+    await worker(store).saveTokens(tokenSet("one"));
+    const { version } = await store.getTokenRecord!();
+    const claim = { holder: "test-sending-worker", tokenVersion: version!, expiresAt: START + 40 };
+    await store.claimTokenRefresh!(claim, START);
+    expect(backend.retention.get("session-1:refresh-claim")).toBe(START + 40);
+    await store.renewTokenRefresh!({ ...claim, dispatched: true }, START);
+    expect(backend.retention.get("session-1:refresh-claim"))
+      .toBe(START + 40 + MCPFN_DISPATCHED_REFRESH_CLAIM_RETENTION_MS);
   });
 });
 

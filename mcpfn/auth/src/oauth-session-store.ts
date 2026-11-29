@@ -184,7 +184,12 @@ export interface McpFnOAuthSessionStore {
    * `now` (resolves `false`), or another holder's expired claim for the same
    * `tokenVersion` is stored with `dispatched` set (resolves `"dispatched"`:
    * that refresh token may already be consumed and must not be presented
-   * again). Resolves `true` when it stored `claim`. Atomic across every
+   * again). A claim for a different token version never replaces another
+   * holder's expired dispatched claim while that claim's `tokenVersion` is
+   * still the stored token version, or is the `rejectedVersion` of a stored
+   * removal (which that holder's rotation may still replace): it resolves
+   * `false` and writes nothing, judged against the store's current token
+   * record. Resolves `true` when it stored `claim`. Atomic across every
    * worker. A store keeps a dispatched claim until it is released or
    * replaced, rather than evicting it when it expires. Required when
    * `consistency` is `"compare-and-set"`.
@@ -278,6 +283,14 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
   async claimTokenRefresh(claim: McpFnTokenRefreshClaim, now: number): Promise<boolean | "dispatched"> {
     if (isHeldByAnother(this.refreshClaim, claim.holder, now)) return false;
     if (isUnansweredDispatch(this.refreshClaim, claim)) return "dispatched";
+    // Read in the same turn as the claim, so no token write interleaves.
+    if (isOutstandingDispatchOfStoredVersion(this.refreshClaim, claim, {
+      tokens: this.tokenSet,
+      version: this.tokenVersion,
+      rejectedVersion: this.rejectedVersion,
+    })) {
+      return false;
+    }
     this.refreshClaim = { ...claim };
     return true;
   }
@@ -403,8 +416,13 @@ export interface McpFnEncryptedSessionRecordPutOptions {
   expectedVersion?: string | null;
   /**
    * Epoch milliseconds after which the record is no longer needed; stores may
-   * delete it then. Pending authorizations are retained
-   * `MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS` past their expiry.
+   * delete it then. Each `put()` replaces the record's retention hint: a put
+   * without `retainUntil` means the record is kept until it is deleted, and
+   * never inherits the hint of an earlier put. Pending authorizations are
+   * retained `MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS` past their
+   * expiry. Every refresh-claim put carries an explicit hint, so a backend
+   * that keeps an earlier hint when a put omits it still keeps a dispatched
+   * claim (`MCPFN_DISPATCHED_REFRESH_CLAIM_RETENTION_MS` past its expiry).
    */
   retainUntil?: number;
 }
@@ -625,6 +643,15 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       const current = asRefreshClaim(stored.value);
       if (isHeldByAnother(current, claim.holder, now)) return false;
       if (isUnansweredDispatch(current, claim)) return "dispatched";
+      // Read after the claim: once a token version is neither stored nor the
+      // rejected version of a stored removal it never becomes either again
+      // (versions never repeat, and a removal names the version it replaces),
+      // so the claim write below, conditional on the claim read, cannot drop
+      // a dispatched claim whose version is still outstanding.
+      if (current?.dispatched === true && current.tokenVersion !== claim.tokenVersion) {
+        const record = await readTokenRecord();
+        if (isOutstandingDispatchOfStoredVersion(current, claim, record)) return false;
+      }
       // Conditional on the claim read, so of concurrent claimants one lands.
       return write("refresh-claim", claim, {
         expectedVersion: versioned ? conditionOf(stored) : undefined,
@@ -801,9 +828,37 @@ function isUnansweredDispatch(
     stored.tokenVersion === claim.tokenVersion;
 }
 
-/** A dispatched claim outlives its expiry: it is kept until released or replaced. */
+/**
+ * Another holder's expired dispatched claim on a different token version that
+ * is still stored, or was removed by a rejection that the holder's rotation
+ * may still replace. Its refresh token may be consumed, so the marker stays
+ * until that holder settles the outcome or the session moves on.
+ */
+function isOutstandingDispatchOfStoredVersion(
+  stored: McpFnTokenRefreshClaim | undefined,
+  claim: McpFnTokenRefreshClaim,
+  record: { tokens?: OAuthTokens; version?: string; rejectedVersion?: string },
+): boolean {
+  if (stored?.dispatched !== true || stored.holder === claim.holder) return false;
+  if (stored.tokenVersion === claim.tokenVersion) return false;
+  return record.version === stored.tokenVersion ||
+    (record.tokens === undefined && record.rejectedVersion === stored.tokenVersion);
+}
+
+/**
+ * A dispatched claim outlives its expiry: it is kept until released or
+ * replaced, and retained this long past its expiry in case it is neither.
+ * The hint is explicit rather than omitted, so it does not depend on whether
+ * a backend keeps an earlier put's hint when a later put omits it.
+ */
+export const MCPFN_DISPATCHED_REFRESH_CLAIM_RETENTION_MS = 24 * 60 * 60_000;
+
 function claimRetention(claim: McpFnTokenRefreshClaim): McpFnEncryptedSessionRecordPutOptions {
-  return claim.dispatched ? {} : { retainUntil: claim.expiresAt };
+  return {
+    retainUntil: claim.dispatched
+      ? claim.expiresAt + MCPFN_DISPATCHED_REFRESH_CLAIM_RETENTION_MS
+      : claim.expiresAt,
+  };
 }
 
 function asRefreshClaim(value: unknown): McpFnTokenRefreshClaim | undefined {

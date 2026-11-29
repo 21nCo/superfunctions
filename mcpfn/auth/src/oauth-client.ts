@@ -42,6 +42,7 @@ export {
   type McpFnTokenRefreshClaim,
   type McpFnTokenWriteOptions,
   type McpFnVersionedTokens,
+  MCPFN_DISPATCHED_REFRESH_CLAIM_RETENTION_MS,
   MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS,
 } from "./oauth-session-store.js";
 

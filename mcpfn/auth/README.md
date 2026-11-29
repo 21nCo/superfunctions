@@ -224,7 +224,15 @@ token: it waits one more claim lifetime, re-reading the tokens, and uses the
 holder's rotation if it is stored meanwhile. Otherwise it answers
 `invalid_grant` and reports `MCPFN_OAUTH_REAUTHORIZATION_REQUIRED`; the
 SDK's invalidation removes that token version and the session authorizes
-again (a rotation the holder stores later still replaces the removal). A response lost in transit after the server accepted the
+again (a rotation the holder stores later still replaces the removal). A
+claim made for an older token version never replaces such a claim while its
+token version is still stored, or was removed by a rejection the holder's
+rotation may still replace; that worker answers with the stored tokens
+instead. A request that fails without a usable response (a transport error,
+an unreadable or malformed body, or an error other than `invalid_grant`)
+releases its claim, so another worker may present that refresh token again:
+if the server never received it the retry succeeds, otherwise it ends in the
+same new authorization. A response lost in transit after the server accepted the
 refresh is a limit of the protocol: that rotation is lost and the session
 needs a new authorization. Claim expiry compares the clocks of different
 workers: keep them within a quarter of `refreshClaimTtlMs` of each other. The other workers wait until the
@@ -266,7 +274,13 @@ Make the record store versioned: set `versioned: true`, return each record's
 `version` from `get()`, and make `put(key, record, { expectedVersion })` write
 only while the stored version matches (`null`: no record) and resolve `false`
 otherwise. Versions must change on every write and never repeat for a key,
-even after a delete. `new MemoryMcpFnOAuthSessionStore({ consistency:
+even after a delete. Each `put()` replaces the record's `retainUntil` hint: a
+put without one keeps the record until it is deleted. The encrypted session
+passes an explicit hint on every refresh-claim write, so a claim that records
+a sent request is retained 24 hours
+(`MCPFN_DISPATCHED_REFRESH_CLAIM_RETENTION_MS`) past its expiry even on a
+backend that keeps an earlier hint when a put omits it.
+`new MemoryMcpFnOAuthSessionStore({ consistency:
 "compare-and-set" })` is versioned within its process; by default it is
 last-writer-wins, as in 0.1.0, so the SDK's own refreshes through it need no
 `coordinateFetch()`. A versioned encrypted session keeps its pending-authorization
@@ -299,8 +313,12 @@ left by an earlier version), and by declaring `consistency:
 `claimTokenRefresh()`, `renewTokenRefresh()` and `releaseTokenRefresh()`.
 `claimTokenRefresh()` must resolve `"dispatched"`, storing nothing, while
 another holder's expired claim for the same token version records
-`dispatched`, and keep such a claim until it is released or replaced;
-`renewTokenRefresh()` must store every field of the claim it is given.
+`dispatched`, and keep such a claim until it is released or replaced. It
+must also resolve `false`, storing nothing, for a claim on a different token
+version while another holder's expired dispatched claim names the token
+version still stored (or the `rejectedVersion` of a stored removal), judged
+against the current token record; `renewTokenRefresh()` must store every
+field of the claim it is given.
 `clear("all" | "state" | "verifier")` must empty the single state/verifier
 slots it covers before it retires the pending authorizations, and with
 `"all"` retire them and remove the tokens in one write.
