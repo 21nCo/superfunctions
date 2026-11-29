@@ -1,5 +1,6 @@
 /**
- * Shell completion scripts (CLI-15): bash from a spec written by hand or read from a commander or cac program (CLI-40).
+ * Shell completion scripts (CLI-15): bash (CLI-15) and fish (CLI-41) from a spec written by hand or read from a commander or
+ * cac program (CLI-40).
  *
  * A `CompletionSpec` describes a program's subcommands and flags. `fromCommander` and `fromCac` read one from the
  * parser's own objects (D6: ask the tool) without importing either library, and `renderCompletion` turns it into a
@@ -7,7 +8,7 @@
  * `completionInstructions`.
  */
 
-export type CompletionShell = "bash";
+export type CompletionShell = "bash" | "fish";
 
 export interface CompletionOption {
   /** The long flag with its dashes, such as `--format`. */
@@ -106,7 +107,7 @@ const MAX_SPEC_DEPTH = 32;
 /** A spec that would list more names than this in `skipped` is invalid. */
 const MAX_SKIPPED = 100_000;
 const MAX_DESCRIPTION_LENGTH = 80;
-const SHELLS: readonly CompletionShell[] = ["bash"];
+const SHELLS: readonly CompletionShell[] = ["bash", "fish"];
 
 function isShell(value: unknown): value is CompletionShell {
   return typeof value === "string" && (SHELLS as readonly string[]).includes(value);
@@ -115,7 +116,7 @@ function isShell(value: unknown): value is CompletionShell {
 function assertShell(shell: unknown): asserts shell is CompletionShell {
   if (!isShell(shell)) {
     const shown = typeof shell === "string" ? JSON.stringify(shell) : `a value of type ${typeof shell}`;
-    throw new CompletionError("CLIFN_COMPLETION_UNSUPPORTED_SHELL", `Unsupported shell ${shown}: expected bash`);
+    throw new CompletionError("CLIFN_COMPLETION_UNSUPPORTED_SHELL", `Unsupported shell ${shown}: expected bash or fish`);
   }
 }
 
@@ -993,9 +994,9 @@ function casePatterns(patterns: string[]): string {
 
 /**
  * Each flag a level defines itself, split into those its subcommands inherit and those offered only at the level.
- * bash's `_flag` looks a name up at the path's own level and then among the inherited definitions from the path
- * upwards, so each flag name at a level follows one definition: the level's own, else the nearest ancestor's that
- * passes down.
+ * bash's `_flag` and fish's `_definer` look a name up at the path's own level and then among the inherited
+ * definitions from the path upwards, so each flag name at a level follows one definition: the level's own, else the
+ * nearest ancestor's that passes down (the definition `splitFlags` follows).
  */
 function ownFlagsBy(levels: Level[], inherited: boolean): { level: Level; flag: Flag }[] {
   return levels.flatMap((level) => level.ownFlags.filter((flag) => flag.inherited === inherited).map((flag) => ({ level, flag })));
@@ -1238,6 +1239,345 @@ function renderBash(root: Level): string {
   return lines.join("\n");
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// fish renderer.
+
+/** fish single quotes: only `\` and `'` are escaped. */
+function fishQuote(text: string): string {
+  return `'${text.replace(/[\\']/g, "\\$&")}'`;
+}
+
+/**
+ * The flags whose names do not all resolve to them at the same levels. Each flag name at a level follows one
+ * definition, the level's own or else the one the nearest ancestor passes down (the lookup bash's `_flag` and fish's
+ * `_definer` make at completion time), so a flag is split when at some level some but not all of its names resolve to
+ * it. That happens where a level redefines some of the names passed down, and below a level that passes down only part
+ * of a flag: one that redefines a name with a flag it passes down and another with one it keeps (`inherited: false`).
+ * One walk with a single map of the names passed down, restored on the way back up, keeps this linear in the number of
+ * flag names rather than copying every inherited name into every level: a level checks only the flags its own names
+ * shadow and the flags passed down in part, and each of the latter is either split (and never checked again) or has all
+ * the names still passed down shadowed by the level's own names.
+ */
+function splitFlags(root: Level): Set<Flag> {
+  const split = new Set<Flag>();
+  const passed = new Map<string, Flag>();
+  // How many of each flag's names `passed` maps to it, and the unsplit flags it maps some but not all of them to.
+  const counts = new Map<Flag, number>();
+  const partial = new Set<Flag>();
+  const count = (flag: Flag, delta: number): void => {
+    const next = (counts.get(flag) ?? 0) + delta;
+    counts.set(flag, next);
+    if (!split.has(flag) && next > 0 && next < flagNames(flag).length) {
+      partial.add(flag);
+    } else {
+      partial.delete(flag);
+    }
+  };
+  const check = (flag: Flag, ownNames: ReadonlySet<string>): void => {
+    const names = flagNames(flag);
+    const resolved = names.filter((name) => !ownNames.has(name) && passed.get(name) === flag).length;
+    if (resolved > 0 && resolved < names.length) {
+      split.add(flag);
+      partial.delete(flag);
+    }
+  };
+  const visit = (level: Level): void => {
+    const ownNames = new Set(level.ownFlags.flatMap((flag) => flagNames(flag)));
+    const candidates = new Set(partial);
+    for (const name of ownNames) {
+      const shadowed = passed.get(name);
+      if (shadowed !== undefined) {
+        candidates.add(shadowed);
+      }
+    }
+    for (const flag of candidates) {
+      if (!split.has(flag)) {
+        check(flag, ownNames);
+      }
+    }
+    const previous: [string, Flag | undefined][] = [];
+    for (const flag of level.ownFlags.filter((candidate) => candidate.inherited)) {
+      for (const name of flagNames(flag)) {
+        const before = passed.get(name);
+        previous.push([name, before]);
+        passed.set(name, flag);
+        if (before !== undefined) {
+          count(before, -1);
+        }
+        count(flag, 1);
+      }
+    }
+    for (const child of level.children) {
+      visit(child);
+    }
+    for (const [name, flag] of previous.reverse()) {
+      count(passed.get(name) as Flag, -1);
+      if (flag === undefined) {
+        passed.delete(name);
+      } else {
+        passed.set(name, flag);
+        count(flag, 1);
+      }
+    }
+  };
+  visit(root);
+  return split;
+}
+
+/** fish `case` lines printing `<path>|<kind>` for each flag, grouped by kind. */
+function fishFlagCases(entries: { level: Level; flag: Flag }[], indent: string): string[] {
+  return (["none", "value", "optional"] as const).flatMap((kind) => {
+    const patterns = entries
+      .filter(({ flag }) => flag.value === kind)
+      .flatMap(({ level, flag }) => flagNames(flag).map((name) => fishQuote(`${level.key}|${name}`)));
+    return patterns.length === 0
+      ? []
+      : [`${indent}case ${patterns.join(" ")}`, `${indent}    echo "$path|${kind}"`, `${indent}    return 0`];
+  });
+}
+
+/** A single-dash flag longer than one character, which fish calls an old-style option (`complete -o`). */
+function isOldStyle(name: string): boolean {
+  return !name.startsWith("--") && name.length > 2;
+}
+
+function renderFish(root: Level): string {
+  const prefix = `__clifn_${identifier(root.name)}`;
+  const levels = allLevels(root);
+  const split = splitFlags(root);
+  const lines: string[] = [
+    `# fish completion for ${root.name}, generated by @clifn/core.`,
+    ``,
+    `function ${prefix}_definer --description ${fishQuote("Print <path>|<kind> for the level that defines a flag at a subcommand path")}`,
+    `    set -l path $argv[1]`,
+    ...wrapIfAny(fishFlagCases(ownFlagsBy(levels, false), "        "), `    switch "$path|$argv[2]"`, `    end`),
+    `    while true`,
+    `        switch "$path|$argv[2]"`,
+    ...fishFlagCases(ownFlagsBy(levels, true), "            "),
+    `        end`,
+    `        if test -z "$path"`,
+    `            return 1`,
+    `        end`,
+    `        set path (string replace -r -- '/?[^/]*$' '' "$path")`,
+    `    end`,
+    `end`,
+    ``,
+    // A single-dash word that names no flag, such as -vp, is a group of flags (fish offers these, as the flag lines use
+    // -s). Commander reads its first letter, when a flag without a value, and then the rest of the word again as a word
+    // of its own (-p, a declared -op, or --out after -v-), by the level that defines that letter or one below it, never
+    // by an ancestor, whose parse is over. A letter that takes a value, or that the spec does not hold there, ends the
+    // reading (-p80, -xp).
+    `function ${prefix}_group --description ${fishQuote(
+      "Print the flag a group of one-letter flags such as -vp names at a subcommand path as commander reads it, and its <path>|<kind>",
+    )}`,
+    `    set -l path $argv[1]`,
+    `    set -l rest $argv[2]`,
+    `    set -l from ''`,
+    `    while string match -qr -- '^-[^-].' "$rest"`,
+    `        set -l kind (${prefix}_definer "$path" -(string sub -s 2 -l 1 -- "$rest"))`,
+    `        test -z "$from"; or string match -q -- "$from|*" "$kind"; or string match -q -- "$from/*" "$kind"; or return 1`,
+    `        string match -q -- '*|none' "$kind"; or return 1`,
+    `        set from (string replace -r -- '[|][^|]*$' '' "$kind")`,
+    `        set rest -(string sub -s 3 -- "$rest")`,
+    `        set -l found (${prefix}_definer "$path" "$rest")`,
+    `        if test -n "$found"; and begin; test -z "$from"; or string match -q -- "$from|*" "$found"; or string match -q -- "$from/*" "$found"; end`,
+    `            printf '%s\\n' "$rest" "$found"`,
+    `            return 0`,
+    `        end`,
+    `    end`,
+    `    return 1`,
+    `end`,
+    ``,
+    // The spec does not say which parser built it, so the walk reads the command line as commander does (c) or as
+    // cac/mri does (m), and each condition below holds where either reading does: the cursor gets what each reading
+    // would offer, and neither hides the other's. Both read a declared name such as -port whole first and end the flags
+    // at a literal --. Commander reads a group with the helper above and takes the word after a flag with a required
+    // value as that value even when it starts with - (-v-config --format, --config --). mri reads each letter of a
+    // single-dash word as a flag and gives the last letter, like any flag it does not know, the next word unless that
+    // starts with -, or the flag's word holds =; a switch, or a negation such as --no-color even when declared, takes none.
+    `function ${prefix}_path --description ${fishQuote(
+      `Print the ${root.name} subcommand path on the command line as commander (c) or cac (m) reads it, whether the word at the cursor is a value, and the flags it is a value of; fail after --`,
+    )}`,
+    `    set -l words (commandline -opc)`,
+    `    set -e words[1]`,
+    `    set -l path ''`,
+    `    set -l flags`,
+    `    set -l skip none`,
+    `    for word in $words`,
+    `        if test $skip = value; or begin; test $skip = optional; and not string match -q -- '-*' "$word"; end`,
+    `            set skip none`,
+    `            continue`,
+    `        end`,
+    `        set skip none`,
+    `        if test "$word" = '--'`,
+    `            return 1`,
+    `        end`,
+    `        if string match -q -- '-*' "$word"`,
+    `            set flags "$word"`,
+    `            set -l found (${prefix}_definer "$path" "$word")`,
+    `            if test $argv[1] = m; and string match -qr -- '^-+no-' "$word"`,
+    `                set found ''`,
+    `            else if test -n "$found"`,
+    `            else if test $argv[1] = c`,
+    `                set -l read (${prefix}_group "$path" "$word"); and set flags $read[1]; and set found $read[2]`,
+    `            else if not string match -q -- '*=*' "$word"`,
+    `                string match -qr -- '^-[^-]' "$word"; and set flags -(string sub -s -1 -- "$word")`,
+    `                set found (${prefix}_definer "$path" "$flags"); or set found '|optional'`,
+    `            end`,
+    `            string match -q -- '*|value' "$found"; and set skip value`,
+    `            string match -q -- '*|optional' "$found"; and set skip optional`,
+    `            test $argv[1] = m; and test $skip = value; and set skip optional`,
+    `            continue`,
+    `        end`,
+    `        switch "$path|$word"`,
+  ];
+  for (const level of levels) {
+    for (const child of level.children) {
+      lines.push(
+        `            case ${[child.name, ...child.aliases].map((word) => fishQuote(`${level.key}|${word}`)).join(" ")}`,
+        `                set path ${fishQuote(child.key)}`,
+      );
+    }
+  }
+  lines.push(
+    `        end`,
+    `    end`,
+    // printf, not echo: fish's echo reads a flag such as -n or -e as its own option.
+    `    printf '%s\\n' "$path" $skip $flags`,
+    `end`,
+    ``,
+    `function ${prefix}_at --description ${fishQuote(
+      "Test whether a reading of the command line is at this subcommand path and the word at the cursor is not a value",
+    )}`,
+    `    for reading in c m`,
+    `        set -l state (${prefix}_path $reading); or continue`,
+    `        test "$state[1]" = "$argv[1]"; and test $state[2] = none; and return 0`,
+    `    end`,
+    `    return 1`,
+    `end`,
+    ``,
+    `function ${prefix}_owns --description ${fishQuote("Test whether this subcommand path defines the flag at a reading's path")}`,
+    `    for reading in c m`,
+    `        set -l state (${prefix}_path $reading); or continue`,
+    `        string match -q -- "$argv[1]|*" (${prefix}_definer "$state[1]" "$argv[2]"); and return 0`,
+    `    end`,
+    `    return 1`,
+    `end`,
+    ``,
+    // A value commander requires is the word at the cursor even when it starts with -; one mri reads only when not.
+    `function ${prefix}_value --description ${fishQuote(
+      "Test whether the word at the cursor is, in a reading, the value of one of these flags this subcommand path defines",
+    )}`,
+    `    set -l cur (commandline -ct)`,
+    `    for reading in c m`,
+    `        set -l state (${prefix}_path $reading); or continue`,
+    `        test $state[2] = value; or begin; test $state[2] = optional; and not string match -q -- '-*' "$cur"; end; or continue`,
+    `        for flag in $state[3..-1]`,
+    `            contains -- "$flag" $argv[2..-1]; and string match -q -- "$argv[1]|*" (${prefix}_definer "$state[1]" "$flag"); and return 0`,
+    `        end`,
+    `    end`,
+    `    return 1`,
+    `end`,
+    ``,
+    `function ${prefix}_ended --description ${fishQuote("Test whether a reading of the command line has passed a standalone --")}`,
+    `    not ${prefix}_path c >/dev/null; or not ${prefix}_path m >/dev/null`,
+    `end`,
+    ``,
+  );
+
+  // Every line is gated on a function that fails once both readings pass a standalone --, so no flags, subcommands or
+  // choices are offered there. Deliberately no unconditional `complete -c <name> -f` line: fish's default file
+  // completion still applies after --, as bash's `complete -o default` does, and -F keeps it where only one reading has
+  // passed one (-v-config --: commander reads -- as --config's value, mri as the end of the flags).
+  const complete = (condition: string, parts: string[], description: string): string =>
+    [
+      `complete -c ${root.name} -n ${fishQuote(condition)}`,
+      ...parts,
+      ...(description === "" ? [] : [`-d ${fishQuote(description)}`]),
+    ].join(" ");
+  const at = (level: Level): string => (level.key === "" ? '""' : level.key);
+
+  lines.push(complete(`${prefix}_ended`, ["-F"], ""));
+  for (const level of levels) {
+    for (const child of level.children) {
+      for (const word of [child.name, ...child.aliases]) {
+        lines.push(complete(`${prefix}_at ${at(level)}`, ["-f", `-a ${fishQuote(word)}`], child.description));
+      }
+    }
+  }
+  // A split flag (see splitFlags) gets one line per name gated on that name; one line gated on its first name
+  // completes every name of any other flag.
+  // The last letters of the old-style names at each level: its own, those it passes down, and those below it.
+  type Ends = { own: Set<string>; passed: Set<string>; below: Set<string> };
+  const ends = new Map<string, Ends>();
+  for (const level of levels) {
+    const names = level.ownFlags.flatMap((flag) => flagNames(flag).filter(isOldStyle).map((name) => ({ flag, last: name.slice(-1) })));
+    const passed = names.filter(({ flag }) => flag.inherited);
+    ends.set(level.key, { own: new Set(names.map(({ last }) => last)), passed: new Set(passed.map(({ last }) => last)), below: new Set() });
+  }
+  const endsAt = (key: string): Ends => ends.get(key) as Ends;
+  // A child that redefines -x keeps the parent's -x from its own old-style names, and from those below it when its -x
+  // passes down.
+  const shortNames = (flags: Flag[]): Set<string> =>
+    new Set(flags.flatMap((flag) => flagNames(flag)).filter((name) => !name.startsWith("--") && !isOldStyle(name)).map((name) => name.slice(1)));
+  for (const level of [...levels].reverse()) {
+    for (const child of level.children) {
+      const atChild = shortNames(child.ownFlags);
+      const belowChild = shortNames(child.ownFlags.filter((flag) => flag.inherited));
+      [...endsAt(child.key).own].filter((last) => !atChild.has(last)).forEach((last) => endsAt(level.key).below.add(last));
+      [...endsAt(child.key).below].filter((last) => !belowChild.has(last)).forEach((last) => endsAt(level.key).below.add(last));
+    }
+  }
+  // A one-letter name of this flag that ends an old-style name in effect at some path where this flag is too: at its
+  // level, passed down from an ancestor (at most three), or below it when the flag passes down.
+  const endsOldStyle = (level: Level, flag: Flag, name: string): boolean => {
+    const last = name.slice(1);
+    return (
+      !name.startsWith("--") &&
+      !isOldStyle(name) &&
+      (endsAt(level.key).own.has(last) ||
+        (flag.inherited && endsAt(level.key).below.has(last)) ||
+        level.path.some((_, depth) => endsAt(level.path.slice(0, depth).join("/")).passed.has(last)))
+    );
+  };
+  for (const level of levels) {
+    for (const flag of level.ownFlags) {
+      // A flag line holds while this level's definition is the one in effect at the command line's path.
+      // A flag with a name that ends an old-style name (see below) also gets a line per name.
+      const groups =
+        split.has(flag) || flagNames(flag).some((name) => endsOldStyle(level, flag, name))
+          ? flagNames(flag).map((name) => [name])
+          : [flagNames(flag)];
+      const choices = flag.choices.length > 0 ? [`-a ${fishQuote(flag.choices.join(" "))}`] : [];
+      // The flag's choices, or files when it has none.
+      const values = choices.length > 0 ? ["-f", ...choices] : ["-F"];
+      for (const names of groups) {
+        const parts = names.map((name) =>
+          name.startsWith("--") ? `-l ${fishQuote(name.slice(2))}` : `${isOldStyle(name) ? "-o" : "-s"} ${fishQuote(name.slice(1))}`,
+        );
+        // -r (-x is -r -f) reads the next word as a required value, and fish then offers that flag's values alone and
+        // no group running past it (-fv). After a group whose last letter fish reads as such a flag, commander may read
+        // a declared old-style name instead (-vop: -v -op, where fish and mri read -v -o -p), so a one-letter name that
+        // ends an old-style name at a path it shares gets no -r on its own line, and the value line offers both; there
+        // fish may offer a group running past it. A flag whose value may be left out has no
+        // -r either, so a following word that starts with - completes as a flag; without -r fish offers the values in
+        // --name=value and -nvalue form and after an old-style name, and the value line after a separate flag or a group.
+        if (flag.value === "value" && !names.some((name) => endsOldStyle(level, flag, name))) {
+          parts.push(...(choices.length > 0 ? ["-x", ...choices] : ["-r", "-F"]));
+        } else if (flag.value !== "none") {
+          parts.push(...values);
+        }
+        lines.push(complete(`${prefix}_owns ${at(level)} ${names[0]}`, parts, flag.description));
+        if (flag.value !== "none") {
+          lines.push(complete(`${prefix}_value ${at(level)} ${names.join(" ")}`, values, flag.description));
+        }
+      }
+    }
+  }
+  lines.push(``);
+  return lines.join("\n");
+}
+
 /**
  * Renders the completion script for one shell. Names outside the grammar, duplicates and commands below the third
  * level are left out of the script and listed in `skipped`; a command whose name is outside the grammar is completed
@@ -1247,7 +1587,7 @@ function renderBash(root: Level): string {
 export function renderCompletion(spec: CompletionSpec, shell: CompletionShell): CompletionResult {
   assertShell(shell);
   const { root, skipped } = normalizeSpec(spec);
-  const script = renderBash(root);
+  const script = shell === "bash" ? renderBash(root) : renderFish(root);
   return { script, skipped };
 }
 
@@ -1268,6 +1608,12 @@ export function completionInstructions(
         `  ${command} > ~/.local/share/bash-completion/completions/${name}`,
         `Or source it from ~/.bashrc:`,
         `  eval "$(${command})"`,
+      ];
+    case "fish":
+      return [
+        `To load ${name} completions in fish, save the script:`,
+        `  mkdir -p ~/.config/fish/completions`,
+        `  ${command} > ~/.config/fish/completions/${name}.fish`,
       ];
   }
 }
