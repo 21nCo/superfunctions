@@ -8,7 +8,11 @@ import { defineScopeGrammar, SCOPE_LIMITS, type ScopeRisk } from '../../src/scop
  *
  * Only the issue's acceptance vectors (10k covered, 10k uncovered and 10k
  * classified items) keep an absolute bound: best of three under 50 ms, about
- * ten times what they take idle. Every adversarial vector is instead measured
+ * ten times what they take idle, or {@link ACCEPTANCE_LIMIT_MS} on CI, whose
+ * shared runners have measured 70 ms for the same work. Either bound still
+ * fails the defect these vectors guard against: a matcher that compares every
+ * request item with every envelope pattern does 5 x 10^7 comparisons and takes
+ * seconds. Every adversarial vector is instead measured
  * against an equal-size control that is not adversarial, interleaved in the
  * same test, and must stay under {@link RATIO_LIMIT} times it: uniform machine
  * load slows both alike, while each defect these vectors guard against (a
@@ -16,6 +20,9 @@ import { defineScopeGrammar, SCOPE_LIMITS, type ScopeRisk } from '../../src/scop
  * strings, a sorted index) costs tens to hundreds of times its control.
  */
 const RATIO_LIMIT = 3;
+
+/** The acceptance vectors' absolute bound: 50 ms locally, 250 ms on CI runners (`CI` set). */
+const ACCEPTANCE_LIMIT_MS = process.env.CI ? 250 : 50;
 
 // Every timed workload holds exactly 10k requested items, the acceptance bound.
 const n = 10_000;
@@ -70,7 +77,7 @@ function shuffle<T>(items: readonly T[], seed: number): T[] {
 
 const globGrammar = (provider: string) => defineScopeGrammar({ provider, dimensions: { paths: { kind: 'prefixGlobSet' } } });
 
-describe('acceptance: 10k items in under 50 ms', () => {
+describe(`acceptance: 10k items in under ${ACCEPTANCE_LIMIT_MS} ms`, () => {
   const big = defineScopeGrammar({
     provider: 'big',
     dimensions: { ids: { kind: 'exactSet' }, paths: { kind: 'prefixGlobSet' }, ttl: { kind: 'ttlMax' } },
@@ -89,41 +96,41 @@ describe('acceptance: 10k items in under 50 ms', () => {
   // 10k items whose highest risk is the last id, so every item is classified.
   const writeLast = { ids: [...ids.slice(0, -1), 'w-last'], paths: requestPaths, ttl: 60 };
 
-  it('evaluates 10k requested items against 10k envelope globs in under 50 ms', () => {
+  it(`evaluates 10k requested items against 10k envelope globs in under ${ACCEPTANCE_LIMIT_MS} ms`, () => {
     let result: ReturnType<typeof big.isSubset> | undefined;
     const elapsed = bestOfThree(() => {
       result = big.isSubset(request, env);
     });
     expect(result).toEqual({ ok: true, violations: [], scope: expect.objectContaining({ ttl: 60 }) });
-    expect(elapsed).toBeLessThan(50);
+    expect(elapsed).toBeLessThan(ACCEPTANCE_LIMIT_MS);
   });
 
-  it('reports 10k uncovered items in under 50 ms', () => {
+  it(`reports 10k uncovered items in under ${ACCEPTANCE_LIMIT_MS} ms`, () => {
     let result: ReturnType<typeof big.isSubset> | undefined;
     const elapsed = bestOfThree(() => {
       result = big.isSubset(uncovered, { ids: [], paths: ['other/*'], ttl: 60 });
     });
     expect(result?.violations).toHaveLength(n);
-    expect(elapsed).toBeLessThan(50);
+    expect(elapsed).toBeLessThan(ACCEPTANCE_LIMIT_MS);
   });
 
-  it('classifies 10k items in under 50 ms', () => {
+  it(`classifies 10k items in under ${ACCEPTANCE_LIMIT_MS} ms`, () => {
     let risk: ScopeRisk | undefined;
     const elapsed = bestOfThree(() => {
       risk = big.classifyRisk(writeLast);
     });
     expect(risk).toBe('write');
-    expect(elapsed).toBeLessThan(50);
+    expect(elapsed).toBeLessThan(ACCEPTANCE_LIMIT_MS);
   });
 
-  it('classifies a 10k-item snapshot in under 50 ms', () => {
+  it(`classifies a 10k-item snapshot in under ${ACCEPTANCE_LIMIT_MS} ms`, () => {
     const scope = big.normalize(writeLast).scope!;
     let risk: ScopeRisk | undefined;
     const elapsed = bestOfThree(() => {
       risk = big.classifyScope(scope);
     });
     expect(risk).toBe('write');
-    expect(elapsed).toBeLessThan(50);
+    expect(elapsed).toBeLessThan(ACCEPTANCE_LIMIT_MS);
   });
 });
 
