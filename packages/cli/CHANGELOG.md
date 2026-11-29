@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4
+
+- PostgreSQL migrations (Drizzle and Prisma SQL): a column name that PostgreSQL would fold to lowercase (camelCase, as the ORMs create it) is double-quoted in `CREATE TABLE`, `ADD COLUMN` and `CREATE INDEX`, so an index on an ORM-created column such as `"idempotencyKey"` no longer fails with `column "idempotencykey" does not exist`. Lowercase names, and every name on MySQL and SQLite, are emitted unquoted as before. A table this CLI created on PostgreSQL before 0.2.4 holds such columns in lowercase, which the ORMs cannot query by their camelCase names; recreate or rename those columns before upgrading.
+
 ## 0.2.3
 
 - Released with the bare `superfunctions` package, the Superfunctions front door: `npx superfunctions` runs this CLI at the same version (and so does the `sfs` alias once `superfunctions` is installed). A project that adds `superfunctions` should drop a direct `@superfunctions/cli` dependency or keep it at the same version, since both provide the `superfunctions` and `sfs` commands.
