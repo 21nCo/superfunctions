@@ -6,9 +6,12 @@ name: JavaScript test results
 # apart from it, so a reporting job waiting for a Depot runner never holds a CI run open (the release CI gate reads CI
 # runs) and never decides a check.
 #
-# The job runs only when the repository variable DEPOT_TEST_RESULTS is "true" (Depot's runners must first be allowed to
-# take this public repository's jobs) and only for CI runs of pushes and of pull requests from branches of this
-# repository, never for a fork's. It reads the reports as data: nothing from the artifact is executed.
+# Depot files a report under the reporting job's own commit and branch (its OIDC token), and this job runs on the
+# default branch. So it reports only CI runs of pushes to the default branch whose tested commit is still the branch's
+# tip: those are the runs whose commit and branch the token names. Pull request results stay in the CI run and its
+# javascript-test-results artifact. The job also runs only when the repository variable DEPOT_TEST_RESULTS is "true"
+# (Depot's runners must first be allowed to take this public repository's jobs) and never for a fork's run. It reads the
+# reports as data: nothing from the artifact is executed.
 
 on:
   workflow_run:
@@ -26,7 +29,9 @@ jobs:
       github.repository == '21nCo/superfunctions' && (vars.DEPOT_TEST_RESULTS == 'true' &&
       github.event.workflow_run.conclusion != 'cancelled' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'pull_request'))
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      github.event.workflow_run.head_sha == github.sha)
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 10
     permissions:
