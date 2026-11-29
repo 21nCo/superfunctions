@@ -12,11 +12,11 @@ import type {
  */
 
 /**
- * Called before each directory creation, write, commit and content read
+ * Called before each directory or file creation, write, commit and content read
  * (`read`: a blob's text() or arrayBuffer()); throw to inject a fault (a
  * crash, a full disk, a transient NotReadableError).
  */
-export type StorageFault = (path: string, step: 'mkdir' | 'write' | 'close' | 'read') => void;
+export type StorageFault = (path: string, step: 'mkdir' | 'create' | 'write' | 'close' | 'read') => void;
 
 interface Storage {
   fault?: StorageFault;
@@ -49,6 +49,7 @@ export class MemoryDirectory implements OfflineQueueDirectoryHandle {
   async getFileHandle(name: string, options?: { create?: boolean }): Promise<MemoryFile> {
     let entry = this.entries.get(name);
     if (!entry && options?.create) {
+      this.storage.fault?.(`${this.path}/${name}`, 'create');
       entry = new MemoryFile(name, `${this.path}/${name}`, this.storage);
       this.entries.set(name, entry);
     }

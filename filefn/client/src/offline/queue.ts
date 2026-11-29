@@ -620,6 +620,20 @@ function cancelMarker(operationId: string): string {
   return `cancelled.${operationId}`;
 }
 
+/**
+ * An empty file in the partition directory, `revision.<n>`, that raises the
+ * partition revision to at least `n` when storage is too full for the meta
+ * write (see `bumpRevision`): it takes no room, and the revision read is the
+ * highest of the meta's and these. A later meta write above them clears them.
+ */
+const REVISION_MARK_PREFIX = 'revision.';
+
+function revisionMarkValue(name: string): number | undefined {
+  if (!name.startsWith(REVISION_MARK_PREFIX)) return undefined;
+  const value = Number(name.slice(REVISION_MARK_PREFIX.length));
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 type StepKind = 'upload' | 'verify' | 'publish' | 'reconcile-publication';
 
 type Plan =
@@ -1256,6 +1270,8 @@ interface TxRevision {
   epoch: string;
   value: number;
   bumped: boolean;
+  /** The revision marks present, cleared once a meta write commits above them. */
+  marks: string[];
 }
 
 /** A revision as compared: the same number in another epoch is another revision. */
@@ -1858,14 +1874,26 @@ export class OfflineQueue {
             await this.removePath(found.dir, record.current.dataFile);
             await this.noteRemoval(partitionDir, [record]);
           } else {
-            // Out of storage: the cancellation is recorded first, in a file
-            // that takes no room. From then on every tab and reload reads the
-            // generation as absent (it is never uploaded, verified or published
-            // again) while its journal keeps a migration's legacy source and
-            // key from being admitted again. If even that cannot be written,
-            // the generation and its bytes stay, and the error propagates.
-            await this.txFence?.();
-            await found.dir.getFileHandle(cancelMarker(record.current.operationId), { create: true });
+            // Out of storage: the cancellation is committed first, in files
+            // that take no room. The partition revision is raised (a revision
+            // mark), so a preview or listing read before it is never
+            // delivered after it; then the generation's cancel marker makes
+            // every tab and reload read it as absent (it is never uploaded,
+            // verified or published again) while its journal keeps a
+            // migration's legacy source and key from being admitted again.
+            // If either cannot be created, the generation and its bytes stay.
+            try {
+              await this.bumpRevision();
+              await this.txFence?.();
+              await found.dir.getFileHandle(cancelMarker(record.current.operationId), { create: true });
+            } catch (markError) {
+              if (!isQuotaError(markError)) throw markError;
+              throw new OfflineQueueError(
+                'FILEFN_QUEUE_STORAGE_UNAVAILABLE',
+                'Storage is too full to record the cancellation; the entry and its data are kept',
+                { entryId, generation: record.current.generation, reason: 'quota' },
+              );
+            }
             cancelled = true;
           }
         }
@@ -2745,7 +2773,7 @@ export class OfflineQueue {
         // `seenRevision`); a change raises it before its first write.
         const partitionDir = await this.partitionDir(root);
         const read = await this.readRevision(partitionDir);
-        const tx: TxRevision = { partitionDir, epoch: read.epoch, value: read.value, bumped: false };
+        const tx: TxRevision = { partitionDir, epoch: read.epoch, value: read.value, bumped: false, marks: read.marks };
         this.seenRevision = revisionToken(tx);
         this.txFence = fence;
         this.txRevision = tx;
@@ -2898,6 +2926,7 @@ export class OfflineQueue {
     }
     await writeFile(partitionDir, PARTITION_META_FILE, JSON.stringify(meta), this.txFence);
     if (tx && !tx.bumped) this.noteRevision(tx, meta);
+    if (tx) await this.clearRevisionMarks(tx);
   }
 
   /**
@@ -2911,8 +2940,36 @@ export class OfflineQueue {
     if (!tx || tx.bumped) return;
     const meta = await this.loadMeta(tx.partitionDir);
     raiseRevision(tx, meta);
-    await writeFile(tx.partitionDir, PARTITION_META_FILE, JSON.stringify(meta), this.txFence);
+    try {
+      await writeFile(tx.partitionDir, PARTITION_META_FILE, JSON.stringify(meta), this.txFence);
+    } catch (error) {
+      if (!isQuotaError(error)) throw error;
+      // Out of storage: raised by an empty revision mark instead, above every
+      // revision read so far (the transaction read every mark), so no read
+      // after this change shares a token with one before it. If even the mark
+      // cannot be created, the quota error propagates and nothing changed.
+      const value = Math.max(tx.value + 1, meta.revision);
+      await this.txFence?.();
+      await tx.partitionDir.getFileHandle(`${REVISION_MARK_PREFIX}${value}`, { create: true });
+      tx.marks.push(`${REVISION_MARK_PREFIX}${value}`);
+      tx.value = value;
+      tx.bumped = true;
+      this.seenRevision = revisionToken(tx);
+      return;
+    }
     this.noteRevision(tx, meta);
+    await this.clearRevisionMarks(tx);
+  }
+
+  /** Removes the revision marks a committed meta write now covers (its revision is above them). */
+  private async clearRevisionMarks(tx: TxRevision): Promise<void> {
+    for (const mark of tx.marks.splice(0)) {
+      try {
+        await removeEntry(tx.partitionDir, mark);
+      } catch {
+        // A mark left behind only keeps the revision at or below the meta's.
+      }
+    }
   }
 
   private noteRevision(tx: TxRevision, meta: PartitionMeta): void {
@@ -2931,22 +2988,32 @@ export class OfflineQueue {
    */
   private async readRevision(
     partitionDir: OfflineQueueDirectoryHandle,
-  ): Promise<{ epoch: string; value: number; corrupt?: true }> {
+  ): Promise<{ epoch: string; value: number; marks: string[]; corrupt?: true }> {
+    // Revision marks (see `REVISION_MARK_PREFIX`) raise the meta's revision.
+    const marks: string[] = [];
+    let marked = 0;
+    for (const name of await listNames(partitionDir, 'file')) {
+      const value = revisionMarkValue(name);
+      if (value === undefined) continue;
+      marks.push(name);
+      marked = Math.max(marked, value);
+    }
     const blob = await getFile(partitionDir, PARTITION_META_FILE);
-    if (!blob) return { epoch: '', value: 0 };
+    if (!blob) return { epoch: '', value: marked, marks };
     const text = await blob.text();
     let meta: Partial<PartitionMeta>;
     try {
       meta = JSON.parse(text) as Partial<PartitionMeta>;
     } catch {
-      return { epoch: randomId('unread'), value: 0, corrupt: true };
+      return { epoch: randomId('unread'), value: marked, marks, corrupt: true };
     }
     if (!meta || meta.partitionId !== (await this.partitionId()) || !Number.isSafeInteger(meta.lastGeneration)) {
-      return { epoch: randomId('unread'), value: 0, corrupt: true };
+      return { epoch: randomId('unread'), value: marked, marks, corrupt: true };
     }
     return {
       epoch: typeof meta.epoch === 'string' ? meta.epoch : '',
-      value: Number.isSafeInteger(meta.revision) ? meta.revision! : 0,
+      value: Math.max(Number.isSafeInteger(meta.revision) ? meta.revision! : 0, marked),
+      marks,
     };
   }
 

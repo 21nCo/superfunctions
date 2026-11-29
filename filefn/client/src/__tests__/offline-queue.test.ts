@@ -1704,6 +1704,95 @@ describe('legacy migration admission', () => {
     a.dispose();
   });
 
+  // An out-of-storage cancel commits in files that take no room: a revision
+  // mark first, so a preview read before it is never delivered after it.
+  it('never delivers a preview read before another tab’s out-of-storage cancel', async () => {
+    const id = 'offline_1731000000000_legacy024';
+    await writeLegacy(id, 'test-legacy-key-0024');
+    let created = 0;
+    vi.stubGlobal('URL', { createObjectURL: () => `blob:preview-${++created}`, revokeObjectURL: () => {} });
+    let watching = false;
+    let readSeen = false;
+    let calls = 0;
+    const paused = deferred<void>();
+    const resume = deferred<void>();
+    const a = tab('a', {
+      currentPrincipal: async () => {
+        // The disclosure fence after the read's transaction (outside the partition lock).
+        if (readSeen && ++calls === 2) {
+          readSeen = false;
+          paused.resolve();
+          await resume.promise;
+        }
+        return ALICE.principal;
+      },
+    });
+    expect(await a.migrateLegacyUpload(id, { ownershipVerified: true })).toMatchObject({ status: 'staged' });
+    const metaBefore = JSON.parse(new TextDecoder().decode(((await partitionDir()).entries.get('partition.json') as MemoryFile).content));
+    storage.storage.fault = (path, step) => {
+      if (watching && step === 'read' && path.endsWith('.bin')) readSeen = true;
+    };
+    watching = true;
+    const older = a.getPendingLocalDescriptor(FILE_ID);
+    await paused.promise;
+    watching = false;
+    storage.storage.fault = (path, step) => {
+      if (step === 'write' && path.endsWith('partition.json')) throw quotaExceeded();
+    };
+    const b = tab('b');
+    try {
+      expect(await b.cancel(FILE_ID)).toBe(true);
+      expect(await a.getPendingLocalDescriptor(FILE_ID)).toBeNull();
+    } finally {
+      storage.storage.fault = undefined;
+    }
+    resume.resolve();
+    await expect(older).resolves.toBeNull();
+    expect(created).toBe(0);
+    expect(await b.list()).toEqual([]);
+    // A later reclamation finishes the removal above every revision seen before, and clears the marks.
+    expect(await b.reclaim()).toMatchObject({ removedEntries: 1 });
+    expect(() => journalOf(FILE_ID)).toThrow();
+    const dir = await partitionDir();
+    const metaAfter = JSON.parse(new TextDecoder().decode((dir.entries.get('partition.json') as MemoryFile).content));
+    expect(metaAfter.epoch).toBe(metaBefore.epoch);
+    expect(metaAfter.revision).toBeGreaterThan(metaBefore.revision + 1);
+    expect([...dir.entries.keys()].filter((name) => name.startsWith('revision.'))).toEqual([]);
+    await writeLegacy(id, 'test-legacy-key-0024');
+    expect(await b.migrateLegacyUpload(id, { ownershipVerified: true })).toEqual({ status: 'refused', reason: 'already-migrated' });
+    a.dispose();
+    b.dispose();
+  });
+
+  it.each([
+    ['revision mark', (path: string) => path.split('/').pop()!.startsWith('revision.')],
+    ['cancel marker', (path: string) => path.split('/').pop()!.startsWith('cancelled.')],
+  ])('keeps the generation and its bytes when the %s of an out-of-storage cancel cannot be created', async (_label, refused) => {
+    const id = 'offline_1731000000000_legacy025';
+    await writeLegacy(id, 'test-legacy-key-0025');
+    const uploader = recordingUploader();
+    const a = tab('a', { uploader });
+    expect(await a.migrateLegacyUpload(id, { ownershipVerified: true })).toMatchObject({ status: 'staged' });
+    storage.storage.fault = (path, step) => {
+      if (step === 'write' && path.endsWith('partition.json')) throw quotaExceeded();
+      if (step === 'create' && refused(path)) throw quotaExceeded();
+    };
+    try {
+      await expect(a.cancel(FILE_ID)).rejects.toMatchObject({
+        name: 'OfflineQueueError',
+        code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE',
+        details: { entryId: FILE_ID, reason: 'quota' },
+      });
+    } finally {
+      storage.storage.fault = undefined;
+    }
+    expect(dataFiles().filter((path) => path.includes('filefn-offline-queue'))).toHaveLength(1);
+    expect(await a.get(FILE_ID)).toMatchObject({ phase: 'staged' });
+    await a.processAll();
+    expect(uploader.calls.map((call) => call.idempotencyKey)).toEqual(['test-legacy-key-0025']);
+    a.dispose();
+  });
+
   it('keeps a published generation’s result when its cancel runs out of storage', async () => {
     const a = tab('a');
     await stage(a);
