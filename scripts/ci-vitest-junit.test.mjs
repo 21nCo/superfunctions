@@ -74,7 +74,7 @@ test("the preload rewrites a Vitest CLI process's arguments and leaves other pro
 
     const args = run(bin);
     assert.deepEqual(args.slice(0, 3), ["run", "--reporter=default", "--reporter=junit"]);
-    assert.match(args[3], /^--outputFile\.junit=.*[/\\]test-results[/\\]vitest-junit[/\\].*-\d+\.xml$/);
+    assert.match(args[3], /^--outputFile\.junit=.*[/\\]test-results[/\\]vitest-junit-partial[/\\].*-\d+\.xml$/);
     assert.deepEqual(run(other), ["run"]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -157,4 +157,34 @@ test("guardReportWrites makes a failing close of the report handle a warning", a
   assert.equal(await opened.close(), undefined);
   assert.match(warnings[0], /EIO on close/);
   assert.equal(exits.length, 1);
+});
+
+test("guardReportWrites publishes the report only after its handle closes with every write successful", async () => {
+  const published = [];
+  const run = async (failWrite) => {
+    const handle = { close: async () => {} };
+    const promises = {
+      mkdir: async () => {},
+      open: async () => handle,
+      writeFile: async () => {
+        if (failWrite) throw new Error("ENOSPC");
+      },
+    };
+    guardReportWrites(promises, {
+      dir: "/stage",
+      file: "/stage/a.xml",
+      publishTo: "/final/a.xml",
+      warn: () => {},
+      atExit: () => {},
+      publish: (from, to) => published.push([from, to]),
+    });
+    const opened = await promises.open("/stage/a.xml", "w+");
+    await promises.writeFile(opened, "<testsuites/>\n");
+    assert.deepEqual(published, failWrite ? [["/stage/a.xml", "/final/a.xml"]] : [], "nothing is published before close");
+    await opened.close();
+  };
+  await run(false);
+  assert.deepEqual(published, [["/stage/a.xml", "/final/a.xml"]]);
+  await run(true);
+  assert.deepEqual(published, [["/stage/a.xml", "/final/a.xml"]], "a report with a failed write is never published");
 });

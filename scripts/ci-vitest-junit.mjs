@@ -1,7 +1,10 @@
 // CI's JavaScript Test step loads this file into every Node process through NODE_OPTIONS (`--import`), so each Vitest
-// run of every package also writes a JUnit XML report, whatever the package's test script runs around it. The
-// reports go to test-results/vitest-junit/ at the repository root (ignored by Git, so the Turbo cache merge never sees
-// them as drift), one file per Vitest process; the job uploads that directory and the test-results job reports it.
+// run of every package also writes a JUnit XML report, whatever the package's test script runs around it. Vitest
+// writes each report into test-results/vitest-junit-partial/ at the repository root, and the report moves to
+// test-results/vitest-junit/ only once Vitest has written it whole and closed it, so a Vitest run that is stopped
+// midway (Turbo stops the other tasks when one fails) never leaves a truncated report where the job uploads them. Both
+// are ignored by Git, so the Turbo cache merge never sees them as drift; there is one report per Vitest process, and
+// javascript-test-results.yml reports them to Depot.
 //
 // Only a Vitest CLI process is changed: its arguments gain `--reporter=default --reporter=junit
 // --outputFile.junit=<file>`, plus `--reporter=github-actions` where Vitest would add that reporter itself (3.x and
@@ -14,8 +17,8 @@
 // (by path, or line by line through the open handle) with fs.promises.mkdir, .open and .writeFile of node:fs, and an
 // error in any of them would fail the run. In a Vitest process this preload changed, those calls for exactly this
 // report's directory and file, or a handle opened on it (its close included), turn an error into one warning: a failed
-// open hands back a handle that takes the writes and drops them. After such an error the file is removed when the
-// process exits, so a truncated report is never uploaded. Every other call goes through unchanged.
+// open hands back a handle that takes the writes and drops them. After such an error the report is never published and
+// is removed when the process exits. Every other call goes through unchanged.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,11 +57,25 @@ export function reportFileName(repoRoot, cwd, pid) {
   return `${relative.replace(/[^A-Za-z0-9_.@-]/g, "_")}-${pid}.xml`;
 }
 
+function publishReport(from, to) {
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.renameSync(from, to);
+}
+
 // Wraps fs.promises.mkdir, .open and .writeFile so that a failure on exactly `dir`, `file` or a handle opened on
-// `file` (writes and close) is a single warning instead of an error; after one, `file` is removed at exit.
+// `file` (writes and close) is a single warning instead of an error; after one, `file` is removed at exit. When a
+// handle on `file` closes with every call on it successful, `file` moves to `publishTo`.
 export function guardReportWrites(
   promises,
-  { dir, file, warn = console.warn, atExit = (fn) => process.once("exit", fn), remove = (where) => fs.rmSync(where, { force: true }) },
+  {
+    dir,
+    file,
+    publishTo,
+    warn = console.warn,
+    atExit = (fn) => process.once("exit", fn),
+    remove = (where) => fs.rmSync(where, { force: true }),
+    publish = publishReport,
+  },
 ) {
   const target = { dir: path.resolve(dir), file: path.resolve(file) };
   const handles = new WeakSet();
@@ -96,7 +113,9 @@ export function guardReportWrites(
       const close = handle.close;
       handle.close = async function guardedClose(...args) {
         try {
-          return await close.apply(this, args);
+          const closed = await close.apply(this, args);
+          if (!warned && publishTo !== undefined) publish(target.file, path.resolve(publishTo));
+          return closed;
         } catch (error) {
           swallow(error);
           return undefined;
@@ -128,15 +147,20 @@ function apply() {
   if (!vitestDir) return;
   const { version } = JSON.parse(fs.readFileSync(path.join(vitestDir, "package.json"), "utf8"));
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const reportDir = path.join(repoRoot, "test-results", "vitest-junit");
-  const outputFile = path.join(reportDir, reportFileName(repoRoot, process.cwd(), process.pid));
+  const name = reportFileName(repoRoot, process.cwd(), process.pid);
+  const stagingDir = path.join(repoRoot, "test-results", "vitest-junit-partial");
+  const outputFile = path.join(stagingDir, name);
   const args = junitArgs(process.argv.slice(2), {
     vitestMajor: Number.parseInt(version, 10),
     githubActions: process.env.GITHUB_ACTIONS === "true",
     outputFile,
   });
   if (!args) return;
-  guardReportWrites(fs.promises, { dir: reportDir, file: outputFile });
+  guardReportWrites(fs.promises, {
+    dir: stagingDir,
+    file: outputFile,
+    publishTo: path.join(repoRoot, "test-results", "vitest-junit", name),
+  });
   process.argv.splice(2, process.argv.length - 2, ...args);
 }
 
