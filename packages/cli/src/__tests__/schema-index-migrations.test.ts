@@ -2174,6 +2174,25 @@ describe("PostgreSQL identifiers that case folding would change", () => {
     },
   );
 
+  it.each(Object.keys(allGenerators) as Array<keyof typeof allGenerators>)(
+    "refuses a %s migration when more than one field owns a column an earlier CLI folded",
+    (name) => {
+      const legacy = postgresTable(["id", "idempotencyKey", "claimtoken", "admission"], []);
+      const field = { type: "string", required: false, maxLength: 64 };
+      // (a) claimtoken may hold v1 claimToken data, but the schema now also owns it.
+      const owned = { ...sessions, indexes: [], fields: { ...sessions.fields, claimtoken: field } } as unknown as TableSchema;
+      // (b) Two missing fields fold to the one legacy column.
+      const twice = { ...sessions, indexes: [], fields: { ...sessions.fields, ClaimToken: field } } as unknown as TableSchema;
+      for (const [schema, fields] of [[owned, "claimToken, claimtoken"], [twice, "claimToken, ClaimToken"]] as const) {
+        const plan = createMigrationPlan("filefn", 1, 2, diffTables([schema], [legacy], "filefn"));
+        const error = (() => { try { allGenerators[name](plan, [schema], "postgres"); } catch (e) { return String(e); } })();
+        expect(error).toContain(`filefn_upload_sessions: fields ${fields} all fold to the existing column claimtoken`);
+        expect(error).not.toContain("RENAME");
+        expect(allGenerators[name](plan, [schema], "sqlite").content).toContain("claimToken");
+      }
+    },
+  );
+
   it.each(Object.keys(generators) as Array<keyof typeof generators>)(
     "quotes a mixed-case %s index name in CREATE and DROP INDEX and never adopts a folded index",
     (name) => {
