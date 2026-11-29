@@ -2166,8 +2166,8 @@ describe("PostgreSQL identifiers that case folding would change", () => {
         "Cannot generate PostgreSQL migration for filefn_upload_sessions: an earlier CLI created columns unquoted",
       );
       expect(() => allGenerators[name](plan, [required], "postgres")).toThrow(
-        'ALTER TABLE filefn_upload_sessions RENAME COLUMN idempotencykey TO "idempotencyKey"; ' +
-        'ALTER TABLE filefn_upload_sessions RENAME COLUMN claimtoken TO "claimToken";',
+        'ALTER TABLE public.filefn_upload_sessions RENAME COLUMN idempotencykey TO "idempotencyKey"; ' +
+        'ALTER TABLE public.filefn_upload_sessions RENAME COLUMN claimtoken TO "claimToken";',
       );
       // Only a missing column whose fold is an extra column stops PostgreSQL.
       expect(allGenerators[name](plan, [required], "sqlite").content).toContain("claimToken");

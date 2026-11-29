@@ -344,8 +344,12 @@ function assertNoLegacyFoldedColumns(diff: TableDiff, schema: TableSchema | unde
         '. An earlier CLI may have stored any of them there unquoted; move the data and rename the columns by hand, then generate again.',
     );
   }
+  // The CLI inspects only the public schema, so the rename names it rather
+  // than whichever table search_path resolves first.
+  const table = `public.${sqlIdentifier(diff.tableName, dialect)}`;
   const renames = [...claims].map(
-    ([folded, [column]]) => `ALTER TABLE ${diff.tableName} RENAME COLUMN ${folded} TO ${sqlIdentifier(column, dialect)};`,
+    ([folded, [column]]) =>
+      `ALTER TABLE ${table} RENAME COLUMN ${sqlIdentifier(folded, dialect)} TO ${sqlIdentifier(column, dialect)};`,
   );
   if (renames.length === 0) return;
   throw new Error(
