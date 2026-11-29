@@ -304,9 +304,10 @@ function parseJson(text: string | undefined): Record<string, unknown> | undefine
 
 /**
  * Cloudflare's `errors` as `code: message; …` (or only the codes, with
- * `codesOnly`), redacted and truncated, or '' when the body has none. Answers
- * about an existing child token (delete, list) use `codesOnly`: the minter
- * no longer knows the child's value there, so it cannot redact an echo of it.
+ * `codesOnly`), redacted and truncated, or '' when the body has none. Every
+ * answer from the tokens API (create, delete, list) uses `codesOnly`: an echo
+ * of a child value of any shape in Cloudflare's prose cannot be redacted
+ * reliably.
  */
 function providerMessage(text: string | undefined, secrets: readonly string[], codesOnly = false): string {
   const errors = parseJson(text)?.errors;
@@ -382,7 +383,7 @@ interface MintOutcome {
 type KeyEvent =
   /** A POST answer with a readable result object, whatever its status: a token may be live until `expiresAtMs` (with none, until a confirmed delete). */
   | { readonly kind: 'evidence'; readonly token: TokenState | undefined; readonly expiresAtMs: number | undefined }
-  /** A 4xx answer with no readable non-empty result object: no token from the POST exists. */
+  /** A 4xx JSON answer whose result is null, missing or empty: no token from the POST exists. */
   | { readonly kind: 'notIssued' }
   | { readonly kind: 'settled'; readonly outcome?: MintOutcome; readonly error?: unknown };
 
@@ -442,10 +443,11 @@ function keyFree(entry: KeyedMint, at: number, nowMs: number): boolean {
  * One POST answer, whatever its status, read once before any status branch
  * decides what it means. `fields`: a readable result object, evidence for the
  * key's hold. `issuance`: that object is not empty, so a token may exist
- * whatever the status says (a 4xx without it issued nothing). `secrets`: the
- * parent token and any value the answer names, used by every error built from
- * it; an answer naming a value shows only Cloudflare's error codes (`detail`),
- * since an echo of an odd-shaped value cannot be redacted reliably.
+ * whatever the status says. `nothingIssued`: the body is a JSON object whose
+ * result is null, missing or empty, the only answer a 4xx frees a key with (an
+ * unreadable body, or an array or scalar result, proves nothing). `secrets`:
+ * the parent token and any value the answer names, used by every error built
+ * from it. `detail` shows only Cloudflare's error codes, whatever the shape.
  */
 async function observeAnswer(response: Response, status: number, apiToken: string) {
   const text = await readBody(response);
@@ -456,10 +458,11 @@ async function observeAnswer(response: Response, status: number, apiToken: strin
   const id = fields?.id;
   const value = fields?.value;
   const secrets: readonly string[] = typeof value === 'string' && value ? [apiToken, value] : [apiToken];
+  const issuance = fields !== undefined && Object.keys(fields).length > 0;
   return {
-    status, record, fields, secrets,
-    issuance: fields !== undefined && Object.keys(fields).length > 0,
-    detail: providerMessage(text, secrets, value !== undefined && value !== null),
+    status, record, fields, secrets, issuance,
+    nothingIssued: record !== undefined && (result === undefined || result === null || (fields !== undefined && !issuance)),
+    detail: providerMessage(text, secrets, true),
     tokenId: typeof id === 'string' && CLOUDFLARE_ID.test(id) ? id : undefined,
     reportedExpiresAtMs: Number.isNaN(reported) ? undefined : reported,
   };
@@ -494,15 +497,17 @@ interface ListedToken {
  * skew has passed). A 404 never proves a delete (until OMR-56 verifies
  * Cloudflare's token-not-found answer): before expiry it rejects retryably.
  * `list({ namePrefix })` pages through `GET /accounts/{id}/tokens` and keeps
- * the tokens with that name prefix.
+ * the tokens with that name prefix (a name holding a secret is shown redacted).
  *
  * Every POST answer, whatever its status, is read once before its status is
  * judged. A readable non-empty result object holds an `idempotencyKey` until
  * its reported `expires_on` plus skew (never less than the requested one), or
  * until a confirmed delete when it reports none; a later `list` that reports a
- * later or no expiry for the token extends the hold the same way. A 4xx frees
- * the key only when its result is null, missing or empty, and a token named
- * in any non-2xx answer is deleted like any rejected token. A same-key mint
+ * later or no expiry for the token extends the hold the same way, whatever its
+ * prefix. A 4xx frees the key only when its body is a JSON object whose result
+ * is null, missing or empty (an unreadable one, or an array or scalar result,
+ * keeps the requested expiry), and a token named in any non-2xx answer is
+ * deleted like any rejected token. A same-key mint
  * waits for a pending one until that mint's own deadlines (POST, body and
  * three cleanup DELETEs) have passed, then rejects with `mint_outcome_unknown`
  * while the key stays held; a later same-key mint gets its own credential
@@ -520,7 +525,8 @@ interface ListedToken {
  * `A-Z a-z 0-9 _ -`); a token with any other value is deleted and the mint
  * fails. Neither the parent token nor a child token value is ever logged, and
  * no error message, field or cause contains them: scope violations never
- * quote the caller's input.
+ * quote the caller's input, Cloudflare answers show only their error codes,
+ * and an unreadable request field is a fixed `invalid_request`.
  */
 export function createCloudflareTokenMinter(options: CloudflareTokenMinterOptions): CloudflareTokenMinter {
   if (typeof options !== 'object' || options === null) throw new TypeError('Cloudflare token minter: options are required');
@@ -750,13 +756,14 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     const answer = await observeAnswer(sent.response, sent.status, apiToken);
     const { status, fields, secrets, detail, tokenId, reportedExpiresAtMs: reported } = answer;
     const ok = status >= 200 && status < 300;
-    if (status >= 400 && status < 500 && !answer.issuance) {
-      emit({ kind: 'notIssued' });
+    // A keyed 4xx frees its key only on proof that nothing was issued; an unkeyed one keeps its refusal whenever no token shows.
+    if (status >= 400 && status < 500 && (answer.nothingIssued || (!keyed && !answer.issuance))) {
+      if (answer.nothingIssued) emit({ kind: 'notIssued' });
       throw statusFailure(status, 'creating the token', detail, secrets, true);
     }
     // A readable result object is evidence whatever the status: a token from this POST may be live until the later of the
-    // requested and reported expiry, and with none reported, until a confirmed delete. Only an answer with no readable
-    // result (unparseable, or a transport failure) keeps the requested expiry.
+    // requested and reported expiry, and with none reported, until a confirmed delete. An answer with no readable result
+    // object (unparseable, an array or scalar result, or a transport failure) keeps the requested expiry.
     const token = tokenId === undefined ? undefined : tokenState(tokenId, reported === undefined ? Number.POSITIVE_INFINITY : Math.max(reported, expiresOnMs));
     if (fields) emit({ kind: 'evidence', token, expiresAtMs: reported });
     if (token === undefined) {
@@ -783,14 +790,20 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   }
 
   /**
-   * Frees every key `keyFree` frees, and forgets token states only once
-   * inactive by time: a state with no known expiry stays indexed (one per ID).
+   * Frees every key `keyFree` frees, then forgets token states only once
+   * inactive by time and named by no held key (a key holds on the hold clock,
+   * which may run behind the wall clock): a state with no known expiry stays
+   * indexed, so there is one state per ID while a key can still use it.
    */
   function pruneHolds(): void {
     const at = holdClock();
     const nowMs = now();
-    for (const [key, entry] of keyedMints) if (keyFree(entry, at, nowMs)) keyedMints.delete(key);
-    for (const [id, token] of tokens) if (nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS) tokens.delete(id);
+    const held = new Set<TokenState>();
+    for (const [key, entry] of keyedMints) {
+      if (keyFree(entry, at, nowMs)) keyedMints.delete(key);
+      else if (entry.token) held.add(entry.token);
+    }
+    for (const [id, token] of tokens) if (!held.has(token) && nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS) tokens.delete(id);
   }
 
   async function joinKeyed(entry: KeyedMint): Promise<MintedCredential<CloudflareTokenRevokeHandle>> {
@@ -828,10 +841,16 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
     async mint(request: CredentialMintRequest<CloudflareTokenInstallation, CloudflareTokenMintScope>): Promise<MintedCredential<CloudflareTokenRevokeHandle>> {
       if (typeof request !== 'object' || request === null) throw fail('invalid_request', 'mint needs { installation, scope, ttl }', parentOnly);
-      // Read each field once: a getter could answer differently on a second read.
-      const { installation, scope, ttl, idempotencyKey } = request;
-      const accountId: unknown = typeof installation === 'object' && installation !== null ? installation.accountId : undefined;
-      const sessionId: unknown = typeof installation === 'object' && installation !== null ? installation.sessionId : undefined;
+      // Read each field once (a getter could answer differently on a second read), and keep nothing a throwing getter said.
+      let fields: { scope: unknown; ttl: unknown; idempotencyKey: unknown; accountId: unknown; sessionId: unknown };
+      try {
+        const { installation, scope, ttl, idempotencyKey } = request as { [K in keyof typeof request]: unknown };
+        const known = typeof installation === 'object' && installation !== null ? (installation as Record<string, unknown>) : undefined;
+        fields = { scope, ttl, idempotencyKey, accountId: known?.accountId, sessionId: known?.sessionId };
+      } catch {
+        throw fail('invalid_request', 'mint could not read its request', parentOnly);
+      }
+      const { scope, ttl, idempotencyKey, accountId, sessionId } = fields;
       if (accountId !== parentAccount) throw fail('invalid_request', 'installation.accountId must be the parent token’s account', parentOnly);
       if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) {
         throw fail('invalid_request', 'installation.sessionId must be 1 to 64 of A-Z a-z 0-9 . _ -', parentOnly);
@@ -923,20 +942,31 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     },
 
     async list(listOptions: { readonly namePrefix: string }): Promise<CloudflareTokenListing[]> {
-      const prefix: unknown = typeof listOptions === 'object' && listOptions !== null ? listOptions.namePrefix : undefined;
+      let prefix: unknown;
+      try {
+        prefix = typeof listOptions === 'object' && listOptions !== null ? listOptions.namePrefix : undefined;
+      } catch {
+        throw fail('invalid_request', 'list could not read its options', parentOnly);
+      }
       if (typeof prefix !== 'string' || !prefix.startsWith(namePrefix)) {
         throw fail('invalid_request', `list needs a namePrefix that starts with ${JSON.stringify(namePrefix)}`, parentOnly);
       }
       pruneHolds();
       const found: CloudflareTokenListing[] = [];
       for (const token of await listTokens(parentOnly)) {
+        const liveUntilMs = token.expiresAtMs ?? Number.POSITIVE_INFINITY;
+        // The validated scan's expiry reaches a token the minter already tracks, whatever its name: it extends that
+        // token's key holds and handles. The prefix only chooses the listings returned.
+        if (tokens.has(token.id)) tokenState(token.id, liveUntilMs);
         if (!token.name.startsWith(prefix)) continue;
+        // The prefix matches the raw name; a name holding the parent token or a run shaped like a token is shown redacted.
+        const name = redact(token.name, parentOnly);
         found.push(Object.freeze({
           id: token.id,
-          name: token.name,
+          name,
           status: typeof token.status === 'string' && LISTED_STATUSES.has(token.status) ? token.status : 'unknown',
           expiresAt: token.expiresAtMs === undefined ? undefined : new Date(token.expiresAtMs),
-          revokeHandle: handle(tokenState(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY), token.name, token.expiresAtMs),
+          revokeHandle: handle(tokenState(token.id, liveUntilMs), name, token.expiresAtMs),
         }));
       }
       return found;

@@ -1146,3 +1146,128 @@ describe('Cloudflare token minter: evidence from answers and listings', () => {
     expect(listed!.status).toBe('unknown');
   });
 });
+
+describe('Cloudflare token minter: listing evidence, codes-only create errors and guarded input', () => {
+  const keyed = { installation: INSTALLATION, scope: SCOPE, ttl: 600, idempotencyKey: 'test-operation-round-9' };
+  const posts = (calls: { method: string }[]) => calls.filter((c) => c.method === 'POST');
+  const requestedHold = 15 * 60_000; // the requested expires_on (12:10) plus the five-minute tolerance
+  /** A one-token listing of the minted token (named for SESSION) with the given `expires_on`. */
+  const listing = (expiresOn: string | null) =>
+    envelope([{ id: TOKEN_ID, name: `plugfn:${SESSION}`, status: 'active', expires_on: expiresOn, policies: [] }], {
+      result_info: { page: 1, per_page: 50, count: 1, total_count: 1, total_pages: 1 },
+    });
+  /** A getter that throws an error quoting the parent token. */
+  const throwing = (target: object, key: string) =>
+    Object.defineProperty(target, key, {
+      enumerable: true,
+      get() {
+        throw new Error(`boom ${PARENT_TOKEN}`);
+      },
+    });
+
+  it.each<[string, string | null]>([
+    ['a later expires_on', '2026-11-28T13:10:00Z'],
+    ['no expires_on', null],
+  ])('extends a held key and its handles when a list with another prefix reports %s for its token', async (_label, expiresOn) => {
+    const { minter, calls, advance } = minterWith([{ echo: {} }, { status: 200, body: listing(expiresOn) }, { status: 503, body: failure(1000, 'unavailable') }]);
+    const minted = await minter.mint(keyed);
+    expect(await minter.list({ namePrefix: 'plugfn:session-2' })).toEqual([]);
+    advance(requestedHold + 1);
+    expect((await rejection(minter.mint(keyed))).code).toBe('provider_unavailable');
+    expect(posts(calls)).toHaveLength(1);
+    // The token may still be live, so a revoke of the mint's handle still asks Cloudflare.
+    expect((await rejection(minter.revoke(minted.revokeHandle))).code).toBe('provider_unavailable');
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE']);
+  });
+
+  it('keeps the token state a held key names after the wall clock passes its expiry, so a listed handle frees the key', async () => {
+    let wall = 0;
+    const { minter, calls } = minterWith(
+      [{ echo: {} }, { status: 200, body: listing('2026-11-28T13:10:00Z') }, { status: 200, body: envelope({ id: TOKEN_ID }) }, { echo: { id: cfId(0x71) } }],
+      { now: () => NOW_MS + wall },
+    );
+    const minted = await minter.mint(keyed);
+    wall = requestedHold + 60_000; // only the wall clock moves: the key is still held on the hold clock
+    const [listed] = await minter.list({ namePrefix: 'plugfn:' });
+    await minter.revoke(listed!.revokeHandle);
+    await minter.revoke(minted.revokeHandle);
+    expect((await minter.mint(keyed)).revokeHandle.tokenId).toBe(cfId(0x71));
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE', 'POST']);
+  });
+
+  it.each<[string, number, unknown, boolean]>([
+    ['a 400 with a null result', 400, null, false],
+    ['a 400 with an array result', 400, ['test-short-child-value'], false],
+    ['a 500 with no result', 500, undefined, true],
+  ])('shows only Cloudflare error codes for %s, never an echoed value', async (_label, status, result, omit) => {
+    const echoed = 'test-short-child-value';
+    const body = { success: false, errors: [{ code: 1001, message: `rejected token ${echoed}` }], messages: [], ...(omit ? {} : { result }) };
+    const { minter } = minterWith([{ status, body }]);
+    const error = await minter.mint({ installation: INSTALLATION, scope: SCOPE, ttl: 600 }).then(
+      () => undefined,
+      (e: unknown) => e as Error & { status?: number },
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(error!.status).toBe(status);
+    expect(error!.message).toContain('1001');
+    for (const text of [error!.message, String(error!.stack), JSON.stringify(error)]) expect(text).not.toContain(echoed);
+  });
+
+  it('redacts a listed name holding the parent token or a token-shaped run, and still revokes by ID', async () => {
+    const shaped = `test-${'x'.repeat(40)}`;
+    const names = [`plugfn:${PARENT_TOKEN}`, `plugfn:${shaped}`];
+    const ids = [cfId(0x81), cfId(0x82)];
+    const { minter, calls } = minterWith([
+      { status: 200, body: listPage(names.map((name, i) => ({ id: ids[i]!, name })), 1, 1) },
+      { status: 200, body: envelope({ id: ids[0] }) },
+      { status: 200, body: envelope({ id: ids[1] }) },
+    ]);
+    const listed = await minter.list({ namePrefix: 'plugfn:' });
+    expect(listed.map((l) => l.id)).toEqual(ids);
+    for (const entry of listed) {
+      for (const text of [entry.name, entry.revokeHandle.name, JSON.stringify(entry.revokeHandle), JSON.stringify(entry)]) {
+        expect(text).not.toContain(PARENT_TOKEN);
+        expect(text).not.toContain(shaped);
+      }
+      expect(entry.name.startsWith('plugfn:')).toBe(true);
+      await minter.revoke(entry.revokeHandle);
+    }
+    expect(calls.slice(1).map((c) => c.url)).toEqual(ids.map((id) => `${BASE}/accounts/${ACCOUNT}/tokens/${id}`));
+  });
+
+  it.each<[string, (minter: ReturnType<typeof minterWith>['minter']) => Promise<unknown>]>([
+    ['request.scope', (minter) => minter.mint(throwing({ installation: INSTALLATION, ttl: 600 }, 'scope') as never)],
+    ['installation.sessionId', (minter) => minter.mint({ installation: throwing({ accountId: ACCOUNT }, 'sessionId') as never, scope: SCOPE, ttl: 600 })],
+    ['listOptions.namePrefix', (minter) => minter.list(throwing({}, 'namePrefix') as never)],
+  ])('turns a throwing getter on %s into a fixed invalid_request with no request', async (_label, call) => {
+    const { minter, calls } = minterWith();
+    const error = await rejection(call(minter));
+    expect(error.code).toBe('invalid_request');
+    expect(error.cause).toBeUndefined();
+    for (const text of [error.message, String(error.stack), JSON.stringify(error)]) {
+      expect(text).not.toContain(PARENT_TOKEN);
+      expect(text).not.toContain('boom');
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each<[string, RecordedResponse]>([
+    ['a 429 with a text body', { status: 429, body: 'Too Many Requests' }],
+    ['a 400 with an array result', { status: 400, body: { success: false, errors: [{ code: 1001, message: 'refused' }], messages: [], result: [] } }],
+  ])('holds the key to the requested expiry after %s: nothing proves no token was issued', async (_label, response) => {
+    const { minter, calls, advance } = minterWith([response, { echo: { id: cfId(0x71) } }]);
+    expect((await rejection(minter.mint(keyed))).code).toBe('mint_outcome_unknown');
+    advance(requestedHold - 1);
+    expect((await rejection(minter.mint(keyed))).code).toBe('mint_outcome_unknown');
+    expect(posts(calls)).toHaveLength(1);
+    advance(2);
+    expect((await minter.mint(keyed)).revokeHandle.tokenId).toBe(cfId(0x71));
+  });
+
+  it('still frees the key at once after a 400 error envelope with a null result', async () => {
+    const { minter, calls } = minterWith([{ status: 400, body: failure(1001, 'refused') }, { echo: { id: cfId(0x71) } }]);
+    await expect(minter.mint(keyed)).rejects.toBeInstanceOf(ScopeNotGrantable);
+    expect((await minter.mint(keyed)).revokeHandle.tokenId).toBe(cfId(0x71));
+    expect(posts(calls)).toHaveLength(2);
+  });
+});
