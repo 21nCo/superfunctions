@@ -47,6 +47,7 @@ import {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
   commitEventsWriteMayDelete,
   COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+  commitEventsUnavailable,
   DatafnCommitEventsError,
   ensureCommitEventTables,
   getDatafnCommitEventsConfig,
@@ -1357,7 +1358,12 @@ export async function executeMutation(
   /** Returns true when a stored result settles this write inside the transaction. */
   const replayInsideTransaction = async (txAdapter: Adapter): Promise<boolean> => {
     if (!txIdempotencyStore) return false;
-    const stored = await txIdempotencyStore.withDb!(txAdapter).get(mutation.clientId!, mutation.mutationId!);
+    let stored: MutationResult | null;
+    try {
+      stored = await txIdempotencyStore.withDb!(txAdapter).get(mutation.clientId!, mutation.mutationId!);
+    } catch (error) {
+      throw commitEventsUnavailable(error);
+    }
     if (!stored || isRetryableMutationResult(stored)) return false;
     txReplay = stored;
     return true;
@@ -1366,11 +1372,17 @@ export async function executeMutation(
   const storeInsideTransaction = async (txAdapter: Adapter, result: MutationResult): Promise<void> => {
     if (!txIdempotencyStore || !result.ok) return;
     const txStore = txIdempotencyStore.withDb!(txAdapter);
-    await txStore.set(mutation.clientId!, mutation.mutationId!, withRevisionTarget(result, mutation));
     // A store may log and swallow a failed write; the write must not commit
     // without its result, so read it back and roll back when it is missing.
-    const stored = await txStore.get(mutation.clientId!, mutation.mutationId!);
-    if (!stored?.ok) throw new Error("The mutation result could not be stored with the write");
+    // Either failure (a deadlock or lost connection, say) leaves nothing
+    // written: retryable, and not stored.
+    try {
+      await txStore.set(mutation.clientId!, mutation.mutationId!, withRevisionTarget(result, mutation));
+      const stored = await txStore.get(mutation.clientId!, mutation.mutationId!);
+      if (!stored?.ok) throw new Error("The mutation result could not be stored with the write");
+    } catch (error) {
+      throw commitEventsUnavailable(error);
+    }
     txIdempotencyStored = true;
   };
   /** The reply to a replay found inside the transaction, after it committed nothing. */
@@ -1871,15 +1883,22 @@ export async function executeMutation(
 
   // Store for idempotency only when IDs were provided
   if (mutation.clientId && mutation.mutationId) {
-    await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(result, mutation));
     // DATA-54: inside atomic /transact the store is bound to the transaction.
     // A store may log and swallow a failed write (on MySQL the transaction
     // survives a failed statement), so with commit events installed read a
     // success back and throw when it is missing: the transact rolls back
-    // rather than commit a delete without its result.
-    if (commitEvents && insideTransaction && result.ok) {
-      const stored = await idempotencyStore.get(mutation.clientId, mutation.mutationId);
-      if (!stored?.ok) throw new Error("The mutation result could not be stored with the write");
+    // rather than commit a delete without its result, and reports it as
+    // retryable (nothing was written), as it does a failed store or read.
+    const storedWithWrite = commitEvents && insideTransaction && result.ok;
+    try {
+      await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(result, mutation));
+      if (storedWithWrite) {
+        const stored = await idempotencyStore.get(mutation.clientId, mutation.mutationId);
+        if (!stored?.ok) throw new Error("The mutation result could not be stored with the write");
+      }
+    } catch (error) {
+      if (storedWithWrite) throw commitEventsUnavailable(error);
+      throw error;
     }
   }
 

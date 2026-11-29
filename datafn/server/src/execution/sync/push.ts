@@ -56,6 +56,7 @@ import {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
   commitEventsWriteMayDelete,
   COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+  commitEventsUnavailable,
   DatafnCommitEventsError,
   ensureCommitEventTables,
   isCommitEventsInvalid,
@@ -1447,7 +1448,12 @@ export async function executePush(
           if (commitEvents) await takeCommitEventFence(txAdapter, namespace);
           const txStore = txIdempotency?.withDb!(txAdapter);
           if (txStore) {
-            const stored = await txStore.get(mut.clientId, mut.mutationId);
+            let stored: MutationResult | null;
+            try {
+              stored = await txStore.get(mut.clientId, mut.mutationId);
+            } catch (error) {
+              throw commitEventsUnavailable(error);
+            }
             if (settlesReplay(stored)) {
               txReplay = stored;
               return;
@@ -1498,11 +1504,16 @@ export async function executePush(
           await recordWriteChangesWithRetry(txChangeTracking, recorded, txDb, 2, logger);
           mutationRevision = await postWriteRevision(mut, txDb, recorded, true);
           if (txStore) {
-            await txStore.set(mut.clientId, mut.mutationId, successResult(mut, mutationRevision));
             // A store may log and swallow a failed write; the mutation must
-            // not commit without its result, so read it back.
-            if (!(await txStore.get(mut.clientId, mut.mutationId))?.ok) {
-              throw new Error("The mutation result could not be stored with the write");
+            // not commit without its result, so read it back. Either failure
+            // leaves nothing written: retryable, and not stored.
+            try {
+              await txStore.set(mut.clientId, mut.mutationId, successResult(mut, mutationRevision));
+              if (!(await txStore.get(mut.clientId, mut.mutationId))?.ok) {
+                throw new Error("The mutation result could not be stored with the write");
+              }
+            } catch (error) {
+              throw commitEventsUnavailable(error);
             }
             storedWithWrite = true;
           }

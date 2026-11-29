@@ -131,17 +131,20 @@ export class DatafnCommitEventsError extends Error {
   }
 }
 
-/** The message a write gets when it could not prepare or take its commit-event fence. */
+/** The message a write gets when it could not prepare or take its commit-event fence, or store its event or result. */
 export const COMMIT_EVENTS_UNAVAILABLE_MESSAGE =
-  "The write could not prepare or take its commit-event fence; retry it";
+  "The write could not prepare or take its commit-event fence, or store its commit event or result; retry it";
 
 /**
- * A failure to create the commit-event tables or fence row, or to take the
+ * A failure to create the commit-event tables or fence row, to take the
  * fence (a lock wait that ends in a serialization failure or deadlock under
- * PostgreSQL REPEATABLE READ or SERIALIZABLE, say). Nothing was written: the
- * write reports it as retryable and does not store it for idempotency.
+ * PostgreSQL REPEATABLE READ or SERIALIZABLE, say), or of the database
+ * statement that stores or reads back a commit event or the write's result
+ * in its transaction (a deadlock, lock-wait timeout or lost connection).
+ * Nothing was written: the write reports it as retryable and does not store
+ * it for idempotency.
  */
-function unavailable(error: unknown): DatafnCommitEventsError {
+export function commitEventsUnavailable(error: unknown): DatafnCommitEventsError {
   if (error instanceof DatafnCommitEventsError && error.code === "DATAFN_COMMIT_EVENTS_UNAVAILABLE") return error;
   return new DatafnCommitEventsError(
     "DATAFN_COMMIT_EVENTS_UNAVAILABLE",
@@ -414,7 +417,7 @@ export async function ensureCommitEventTables(db: Adapter, namespace?: string): 
   } catch (error) {
     // Neither is a commit-event table on a nontransactional MySQL engine.
     if (error instanceof DatafnCommitEventsError && error.code === "DATAFN_COMMIT_EVENTS_INVALID") throw error;
-    throw unavailable(error);
+    throw commitEventsUnavailable(error);
   }
 }
 
@@ -514,7 +517,7 @@ export async function takeCommitEventFence(tx: Adapter, namespace: string): Prom
   try {
     await holdOrCreateFence(tx, namespace);
   } catch (error) {
-    throw unavailable(error);
+    throw commitEventsUnavailable(error);
   }
 }
 
@@ -586,20 +589,27 @@ async function insertCommitEvent(
     payload,
     state: "queued",
   };
-  await tx.internal.create(COMMIT_EVENT_OUTBOX_TABLE, {
-    ...identity,
-    decision: "",
-    generation: 0,
-    fence_token: "",
-    attempts: 0,
-    next_attempt_at: now,
-    last_error: "",
-    created_at: now,
-    updated_at: now,
-  });
-  // Read back in the write's transaction: a column the database cut short
-  // (or changed) fails the write instead of reaching the resolver changed.
-  const stored = await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: id }]);
+  let stored: Record<string, unknown> | null;
+  try {
+    await tx.internal.create(COMMIT_EVENT_OUTBOX_TABLE, {
+      ...identity,
+      decision: "",
+      generation: 0,
+      fence_token: "",
+      attempts: 0,
+      next_attempt_at: now,
+      last_error: "",
+      created_at: now,
+      updated_at: now,
+    });
+    // Read back in the write's transaction: a column the database cut short
+    // (or changed) fails the write instead of reaching the resolver changed.
+    stored = await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: id }]);
+  } catch (error) {
+    // A statement that failed (a deadlock, lock-wait timeout or lost
+    // connection) rolls the write back: retryable, and not stored.
+    throw commitEventsUnavailable(error);
+  }
   assertStoredRow(stored, identity);
   return id;
 }
@@ -700,6 +710,11 @@ export function withCommitEvents(
     // (or did not wait for it). Every enqueue settles first, so none is
     // still running in the transaction when it ends.
     const settled = await Promise.allSettled(enqueues);
+    // An enqueue whose statement failed is reported as such even when the
+    // hook then failed too (it rethrew or wrapped the rejection, or its own
+    // query hit the aborted transaction): the write stays retryable.
+    const failure = enqueueFailure as { error: unknown } | null;
+    if (failure && isCommitEventsUnavailable(failure.error)) throw failure.error;
     if (hookFailure) throw hookFailure.error;
     const failed = settled.find((outcome): outcome is PromiseRejectedResult => outcome.status === "rejected");
     if (failed) throw failed.reason;

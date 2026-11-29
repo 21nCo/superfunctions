@@ -1511,6 +1511,130 @@ describe.each(variants)("DATA-54 commit events and a replay after a stop between
   });
 });
 
+describe.each(variants)("DATA-54 commit events and a transient failure storing the event or result (%s)", { timeout: 60_000 }, (_name, makeDb) => {
+  type App = Awaited<ReturnType<typeof serveCleanup>>;
+  type Outcome = { ok: boolean; deduped?: boolean; retryable?: boolean };
+  // Each sends the same delete of att:1 under `mutationId`, and returns what the client sees.
+  const deletes: Array<[string, (app: App, mutationId: string) => Promise<Outcome>]> = [
+    ["/mutation", async (app, mutationId) => {
+      const result = (await app.send("mutation", app.mutation({ resource: "attachment", operation: "delete", id: "att:1", mutationId }))).body.result;
+      return { ok: result.ok === true, deduped: result.deduped, retryable: result.errors?.[0]?.retryable };
+    }],
+    ["/transact", async (app, mutationId) => {
+      const body = (await app.send("transact", {
+        steps: [{ mutation: app.mutation({ resource: "attachment", operation: "delete", id: "att:1", mutationId }) }],
+      })).body;
+      const step = body.result?.results?.[0];
+      return { ok: body.ok === true && body.result?.ok === true, deduped: step?.deduped, retryable: body.error?.details?.retryable };
+    }],
+    ["/push", async (app, mutationId) => {
+      const result = (await app.send("push", {
+        clientId: "c",
+        mutations: [{ version: 1, clientId: "c", mutationId, resource: "attachment", operation: "delete", id: "att:1" }],
+      })).body.result;
+      return { ok: result?.applied?.includes(mutationId) === true, retryable: result?.errors?.[0]?.retryable };
+    }],
+  ];
+  /** Stored idempotency results that name `mutationId`. */
+  const receipts = async (db: Adapter, mutationId: string) =>
+    (await db.internal.findMany("__datafn_idempotency", [])).filter((row: any) => String(row.result).includes(mutationId));
+
+  it.each(deletes)("%s: a failed outbox insert is retryable and not stored, and the same request applies after recovery", async (_route, remove) => {
+    const base = await makeDb();
+    let failNext = false;
+    const db = interceptInternal(base, async (method, table, args, call) => {
+      if (failNext && method === "create" && table === COMMIT_EVENT_OUTBOX_TABLE) {
+        failNext = false;
+        throw Object.assign(new Error("Deadlock found when trying to get lock; try restarting transaction"), { code: "ER_LOCK_DEADLOCK" });
+      }
+      return call(...args);
+    });
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    const mutationId = `transient-enqueue-${Math.random().toString(36).slice(2)}`;
+
+    failNext = true;
+    const failed = await remove(app, mutationId);
+    expect(failed, JSON.stringify(failed)).toMatchObject({ ok: false, retryable: true });
+    expect(await attachmentIds(base)).toEqual(["att:1"]);
+    expect(await events(base)).toEqual([]);
+    expect(await receipts(base, mutationId)).toEqual([]);
+
+    const retried = await remove(app, mutationId);
+    expect(retried.ok, JSON.stringify(retried)).toBe(true);
+    expect(retried.deduped).toBeFalsy();
+    expect(await attachmentIds(base)).toEqual([]);
+    expect(objectIdsOf(await events(base))).toEqual(["obj-1"]);
+    expect(await receipts(base, mutationId)).toHaveLength(1);
+  });
+
+  it.each(deletes)("%s: a result the store dropped inside the write is retryable and not stored, and the same request applies after recovery", async (_route, remove) => {
+    const db = await makeDb();
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    const mutationId = `dropped-receipt-${Math.random().toString(36).slice(2)}`;
+    const proto = DbIdempotencyStore.prototype as any;
+    const set = proto.set;
+    // The store logs and swallows its first failed write of this request's
+    // result, as on MySQL after a lock-wait timeout.
+    let dropNext = true;
+    proto.set = async function (this: unknown, clientId: string, id: string, ...rest: unknown[]) {
+      if (dropNext && id === mutationId) {
+        dropNext = false;
+        return;
+      }
+      return set.call(this, clientId, id, ...rest);
+    };
+    try {
+      const failed = await remove(app, mutationId);
+      expect(failed, JSON.stringify(failed)).toMatchObject({ ok: false, retryable: true });
+      expect(dropNext).toBe(false);
+      expect(await attachmentIds(db)).toEqual(["att:1"]);
+      expect(await events(db)).toEqual([]);
+      expect(await receipts(db, mutationId)).toEqual([]);
+
+      const retried = await remove(app, mutationId);
+      expect(retried.ok, JSON.stringify(retried)).toBe(true);
+      expect(retried.deduped).toBeFalsy();
+      expect(await attachmentIds(db)).toEqual([]);
+      expect(objectIdsOf(await events(db))).toEqual(["obj-1"]);
+      expect(await receipts(db, mutationId)).toHaveLength(1);
+    } finally {
+      proto.set = set;
+    }
+  });
+
+  it("keeps a failed enqueue retryable when the hook rethrows it wrapped in its own error", async () => {
+    const base = await makeDb();
+    let failNext = false;
+    const db = interceptInternal(base, async (method, table, args, call) => {
+      if (failNext && method === "create" && table === COMMIT_EVENT_OUTBOX_TABLE) {
+        failNext = false;
+        throw new Error("Connection lost: The server closed the connection.");
+      }
+      return call(...args);
+    });
+    const app = await serveCleanup(db, [datafnCommitEventsPlugin({
+      resources: ["attachment"],
+      async onDelete(ctx) {
+        try {
+          await ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: { objectId: String(ctx.record.objectId) } });
+        } catch (error) {
+          throw new Error(`cleanup not scheduled: ${String(error)}`);
+        }
+      },
+    })]);
+    await app.attach("att:1", "obj-1");
+    const mutationId = `wrapped-enqueue-${Math.random().toString(36).slice(2)}`;
+
+    failNext = true;
+    expect(await deletes[0][1](app, mutationId)).toMatchObject({ ok: false, retryable: true });
+    expect(await receipts(base, mutationId)).toEqual([]);
+    expect((await deletes[0][1](app, mutationId)).ok).toBe(true);
+    expect(objectIdsOf(await events(base))).toEqual(["obj-1"]);
+  });
+});
+
 describe("DATA-54 commit event contract", () => {
   it("validates the plugin and finds it among the server plugins", () => {
     expect(() => datafnCommitEventsPlugin({ resources: [], onDelete: () => {} })).toThrow(DatafnCommitEventsError);
