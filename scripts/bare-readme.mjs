@@ -71,7 +71,30 @@ export function linkProblems(text) {
   }
   for (const match of text.matchAll(/\]:/g)) report(match.index, 'a "]:" (a reference definition, or text that reads as one); write links inline, [text](url)');
   for (const match of text.matchAll(/<[A-Za-z][\w-]*[\s/]/g)) report(match.index, 'a raw HTML tag with attributes; use Markdown instead');
+  for (const match of text.matchAll(/<\/?(?:pre|textarea|script|style|xmp|plaintext|listing|noscript|template|iframe|noembed|noframes|title)>/gi)) report(match.index, `a raw HTML ${match[0]} tag, which changes how the Markdown inside it renders; use a code block instead`);
+  for (const match of text.matchAll(/\[[^\]\n]*!\[/g)) report(match.index, 'an image inside a link (a badge); link the page in text instead');
+  // An in-page anchor must name a heading of this README: one copied from a product README may not.
+  const anchors = headingAnchors(text);
+  for (const match of text.matchAll(/\]\(\s*#([^\s)]*)\)/g)) {
+    if (!anchors.has(match[1])) report(match.index, `an in-page link to #${match[1]}, which is not a heading of this README; link the source README on GitHub instead`);
+  }
   return problems;
+}
+
+/** GitHub-style anchors of the README's headings (outside code blocks), with -1, -2 for repeats. */
+function headingAnchors(text) {
+  const anchors = new Set();
+  const seen = new Map();
+  mapLines(text.split('\n'), (line, inFence) => {
+    const heading = !inFence && /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+    if (!heading) return line;
+    const slug = heading[1].replace(/`/g, '').toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+    const count = seen.get(slug) ?? 0;
+    seen.set(slug, count + 1);
+    anchors.add(count === 0 ? slug : `${slug}-${count}`);
+    return line;
+  });
+  return anchors;
 }
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -88,15 +111,19 @@ export function githubBase(repository) {
 /** The lines of a region of a Markdown file, without its markers. */
 export function extractRegion(text, region, file) {
   const lines = text.split('\n');
-  const start = lines.findIndex(line => line.trim() === `<!-- region:${region} -->`);
-  const end = lines.findIndex(line => line.trim() === `<!-- endregion:${region} -->`);
+  const starts = lines.flatMap((line, index) => (line.trim() === `<!-- region:${region} -->` ? [index] : []));
+  const ends = lines.flatMap((line, index) => (line.trim() === `<!-- endregion:${region} -->` ? [index] : []));
+  // A marker shown in an example (a code block, say) would make the region ambiguous, so each must appear exactly once.
+  if (starts.length > 1 || ends.length > 1) throw new BareReadmeError(`${file} marks region "${region}" more than once; each marker must appear exactly once`);
+  const [start = -1] = starts;
+  const [end = -1] = ends;
   if (start === -1 || end === -1 || end < start) throw new BareReadmeError(`${file} has no region "${region}" (<!-- region:${region} --> ... <!-- endregion:${region} -->)`);
   return lines.slice(start + 1, end);
 }
 
 /**
  * Calls fn(line, inFence, info) for each line, telling it whether the line is inside (or is) a fenced code block and
- * the block's language. Fences inside blockquotes are refused before this runs (see `quotedFence`).
+ * the block's language. Fences inside blockquotes or on a list-marker line are refused before this runs (see `quotedFence`).
  */
 function mapLines(lines, fn) {
   let fence = null;
@@ -119,7 +146,9 @@ function mapLines(lines, fn) {
 
 /** The first line holding a code fence inside a blockquote, which the generator does not support. */
 function quotedFence(lines) {
-  return lines.find(line => /^\s*>.*(?:`{3,}|~{3,})/.test(line));
+  // A fence opened after a blockquote or list marker (`> ```, `- > ```, `1. ```) is refused: only a fence with nothing
+  // but indentation before it is tracked. The marker may also be the start of a line holding a quote marker anywhere.
+  return lines.find(line => /^\s*>.*(?:`{3,}|~{3,})/.test(line) || /^\s*(?:[>*+-]|\d+[.)])[\s>*+\-\d.)]*(?:`{3,}|~{3,})/.test(line));
 }
 
 /** Whether a code block opened in these lines is still open after the last one. */
@@ -193,16 +222,22 @@ export function absolutizeLinks(lines, from, base, root) {
 }
 
 /** Rewrites imports, installs and npx runs of the core and CLI to name the front-door package. */
+const INSTALL = /^(\s*(?:\$\s+)?(?:npm\s+(?:install|i|add)|pnpm\s+(?:add|install|i)|yarn\s+add|bun\s+(?:add|install|i))\b)(.*)$/;
+/** A command line (not prose) that runs a package. */
+const RUN = /^\s*(?:\$\s+)?(?:npx|npm\s+exec|pnpm\s+dlx|bunx|yarn\s+dlx)\b/;
+
 export function frontDoorSpecifiers(lines, { name, core, cli }) {
+  const installed = [core, cli].filter(Boolean);
+  // Install lines are rewritten on their own (their comments stay as written), so imports are renamed on other lines only.
+  const isInstall = line => installed.length > 0 && INSTALL.test(line);
   let out = lines;
   if (core) {
     const quoted = `(['"])${escape(core)}\\2`;
     const imports = new RegExp(`(\\bfrom\\s+|\\bimport\\s*\\(\\s*|\\brequire\\s*\\(\\s*|^\\s*import\\s+)${quoted}`, 'g');
-    out = out.map(line => line.replace(imports, (_, lead, quote) => `${lead}${quote}${name}${quote}`));
+    out = out.map(line => (isInstall(line) ? line : line.replace(imports, (_, lead, quote) => `${lead}${quote}${name}${quote}`)));
   }
-  const installed = [core, cli].filter(Boolean);
   if (installed.length > 0) {
-    const install = /^(\s*(?:\$\s+)?(?:npm\s+(?:install|i|add)|pnpm\s+(?:add|install|i)|yarn\s+add|bun\s+(?:add|install|i))\b)(.*)$/;
+    const install = INSTALL;
     const token = new RegExp(`(^|\\s)(?:${installed.map(escape).join('|')})(@[^\\s@]+)?(?=$|\\s)`, 'g');
     out = out.map(line => {
       const match = install.exec(line);
@@ -229,6 +264,12 @@ export function frontDoorSpecifiers(lines, { name, core, cli }) {
     const run = new RegExp(`(\\bnpx\\s+(?:(?:-y|--yes)\\s+)?|\\bnpm\\s+exec\\s+(?:(?:-y|--yes)\\s+)?--package[= ])${escape(cli)}(@[^\\s\`'"@]+)?(?=$|[\\s\`'"])`, 'g');
     out = out.map(line => line.replace(run, (_, lead, selector = '') => `${lead}${name}${selector}`));
   }
+  // An install or run that still names the core or CLI is a form the rewriter does not handle (quoted, say): refuse it.
+  for (const line of out) {
+    if ((INSTALL.test(line) || RUN.test(line)) && installed.some(pkg => new RegExp(`(?<![\\w@/.-])${escape(pkg)}(?![\\w/-])`).test(line.replace(/(?:^|\s)#.*$/, '')))) {
+      throw new BareReadmeError(`an install or run of ${installed.join(' or ')} in a form the generator does not rewrite; write it unquoted, e.g. npx ${cli ?? name}: ${line.trim()}`);
+    }
+  }
   return out;
 }
 
@@ -248,7 +289,7 @@ export function renderReadme({ root, dir, name, core, cli, base, included = new 
   let inComment = false;
   const templateLines = template.replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n');
   const quotedInTemplate = quotedFence(templateLines);
-  if (quotedInTemplate !== undefined) throw new BareReadmeError(`${dir}/${TEMPLATE_FILE} has a code block inside a blockquote, which the generator does not support: ${quotedInTemplate.trim()}`);
+  if (quotedInTemplate !== undefined) throw new BareReadmeError(`${dir}/${TEMPLATE_FILE} has a code block inside a blockquote or on a list-marker line, which the generator does not support: ${quotedInTemplate.trim()}`);
   for (const line of templateLines) {
     const directive = /^\s*<!--\s*include\b/.test(line);
     const include = /^<!--\s*include\s+(\S+?)#([\w-]+)(?:\s+shift=(-?\d+))?\s*-->$/.exec(line.trimEnd());
@@ -274,7 +315,7 @@ export function renderReadme({ root, dir, name, core, cli, base, included = new 
     if (!existsSync(sourcePath)) throw new BareReadmeError(`${dir}/${TEMPLATE_FILE} includes ${include[1]}, which does not exist`);
     const region = extractRegion(readFileSync(sourcePath, 'utf8').replace(/\r\n/g, '\n'), include[2], source);
     const quotedInRegion = quotedFence(region);
-    if (quotedInRegion !== undefined) throw new BareReadmeError(`${source} region "${include[2]}" has a code block inside a blockquote, which the generator does not support: ${quotedInRegion.trim()}`);
+    if (quotedInRegion !== undefined) throw new BareReadmeError(`${source} region "${include[2]}" has a code block inside a blockquote or on a list-marker line, which the generator does not support: ${quotedInRegion.trim()}`);
     if (fenceOpenAtEnd(region)) throw new BareReadmeError(`${source} region "${include[2]}" leaves a code block open`);
     const prose = [];
     mapLines(region, (regionLine, inFence) => (inFence ? regionLine : prose.push(regionLine.replace(CODE_SPAN, ''))));
@@ -311,7 +352,9 @@ export function readmeProblems(text, manifest, { core = null, cli = null } = {})
   if (manifest.bin !== undefined && !new RegExp(`\\bnpx\\s+(?:(?:-y|--yes)\\s+)?${escape(name)}(?:@[^\\s@]+)?(?=$|\\s)`, 'm').test(codeText)) {
     problems.push(`shows no \`npx ${name}\` in a code block, though the package has a command`);
   }
-  const imports = new RegExp(`(?:\\bfrom\\s+|\\bimport\\s*\\(\\s*|\\brequire\\s*\\(\\s*|^\\s*import\\s+)(['"])${escape(name)}\\1`, 'm');
+  // An import statement, or a declaration assigned from import()/require(); line-anchored, so comments and strings don't count.
+  const spec = `(['"])${escape(name)}\\1`;
+  const imports = new RegExp(`^\\s*(?:(?:import|export)\\b[^;/]*?\\bfrom\\s+${spec}|\\}\\s*from\\s+${spec}|import\\s+${spec}|(?:const|let|var)\\s[^;/]*?=\\s*(?:await\\s+)?(?:import|require)\\s*\\(\\s*${spec})`, 'm');
   if (manifest.exports !== undefined && !imports.test(script.join('\n'))) {
     problems.push(`shows no import from "${name}" in a JavaScript or TypeScript code block, though the package exports modules`);
   }
@@ -333,7 +376,7 @@ export function readmeProblems(text, manifest, { core = null, cli = null } = {})
 }
 
 /** Every front-door package: bare release targets and the facades, with the core and CLI npm names it fronts. */
-export async function frontDoorPackages({ root = repoRoot } = {}) {
+export async function frontDoorPackages({ root = repoRoot, facades = FACADES } = {}) {
   const targets = await loadReleaseTargets({ root });
   const bySlug = new Map(targets.map(target => [target.slug, target]));
   // Only this repository's own release targets: an overlay's packages live in another repository and branch.
@@ -350,17 +393,27 @@ export async function frontDoorPackages({ root = repoRoot } = {}) {
         ...(target.bare.core ? [{ kind: 'core', region: `${bySlug.get(target.bare.core).path}/README.md#usage` }] : []),
       ],
     }));
-  for (const [dir, regions] of Object.entries(FACADES)) {
+  for (const [dir, regions] of Object.entries(facades)) {
     const target = targets.find(t => t.path === dir && own(t));
-    if (target && existsSync(path.join(root, dir))) packages.push({ dir, name: target.name, core: null, cli: null, requires: regions.map(region => ({ kind: 'product', region })) });
+    // A facade whose release target or folder moved is reported, not dropped: its README would go unchecked.
+    if (!target || !existsSync(path.join(root, dir))) throw new BareReadmeError(`FACADES lists ${dir}, which is not a release target of this repository with that folder; update FACADES`);
+    packages.push({ dir, name: target.name, core: null, cli: null, requires: regions.map(region => ({ kind: 'product', region })) });
   }
   return packages;
 }
 
-export async function run({ root = repoRoot, check = false } = {}) {
+export async function run({ root = repoRoot, check = false, facades = FACADES } = {}) {
   const problems = [];
   const changed = [];
-  for (const pkg of await frontDoorPackages({ root })) {
+  let packages;
+  try {
+    packages = await frontDoorPackages({ root, facades });
+  } catch (error) {
+    if (!(error instanceof BareReadmeError)) throw error;
+    return { problems: [error.message], changed };
+  }
+  for (const pkg of packages) {
+    const before = problems.length;
     const where = `${pkg.dir} (${pkg.name})`;
     if (!existsSync(path.join(root, pkg.dir, TEMPLATE_FILE))) {
       problems.push(`${where}: has no ${TEMPLATE_FILE}; a front-door package's README is generated from one`);
@@ -386,7 +439,8 @@ export async function run({ root = repoRoot, check = false } = {}) {
     const current = existsSync(readmePath) ? readFileSync(readmePath, 'utf8') : undefined;
     if (current === text) continue;
     if (check) problems.push(`${where}: README.md is out of date; run \`npm run readmes:bare\``);
-    else {
+    // A README that breaks the rules is reported, never written over the last good one.
+    else if (problems.length === before) {
       writeFileSync(readmePath, text);
       changed.push(posix(path.join(pkg.dir, 'README.md')));
     }
