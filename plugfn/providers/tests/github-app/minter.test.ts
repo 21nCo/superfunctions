@@ -2025,6 +2025,31 @@ describe('GitHub App minter: a revocation reaches every caller, whenever GitHub 
     expect(posts(github.calls)).toBe(2);
   });
 
+  for (const cancelled of [false, true]) {
+    it(`keeps a DELETE 403 whose error body stalls a non-retryable provider_error for the first and a joined revoke${cancelled ? ', after the first request was cancelled' : ''}`, async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      const github = statefulGitHub();
+      const body = controlledBody();
+      const fake = ((input: string, init?: RequestInit) => {
+        if (init!.method !== 'DELETE') return github.fetch(input, init);
+        github.calls.push({ method: 'DELETE', url: String(input), headers: {}, body: undefined });
+        return Promise.resolve(new Response(body.stream, { status: 403 }));
+      }) as typeof fetch;
+      const { minter: m } = minter([], { fetch: fake, monotonicNow: () => performance.now() });
+      const minted = await m.mint({ installation: 42, scope: SCOPE, ttl: 3600 });
+      const first = rejection(m.revoke(minted.revokeHandle));
+      await vi.advanceTimersByTimeAsync(0);
+      // A cancelled request's timers, including its error-body limit, never fire.
+      if (cancelled) vi.clearAllTimers();
+      await vi.advanceTimersByTimeAsync(9_000);
+      const joined = rejection(m.revoke(minted.revokeHandle));
+      await vi.advanceTimersByTimeAsync(12_000);
+      const outcomes = cancelled ? [await joined] : [await first, await joined];
+      expect(outcomes.map((error) => [error.code, error.status, error.retryable])).toEqual(outcomes.map(() => ['provider_error', 403, false]));
+      expect(deletes(github.calls)).toBe(1);
+    });
+  }
+
   const keyedPaths: [string, RecordedResponse[], string][] = [
     ['a 4xx in time', [{ status: 422, body: RECORDED_ERRORS[422] }], 'scope_not_grantable'],
     ['a 5xx', [{ status: 503, body: { message: 'Service unavailable' } }], 'mint_outcome_unknown'],

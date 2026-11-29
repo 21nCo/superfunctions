@@ -50,6 +50,8 @@ const CLEANUP_ATTEMPTS = 3;
 /** How long one `DELETE` (a cleanup attempt or a `revoke`) waits for its response before it counts as a retryable failure. */
 const DELETE_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_CLEANUP_RETRY_DELAY_MS = 250;
+/** How much longer than the error-body limit a joined `revoke()` waits for the `DELETE` that read it. */
+const DELETE_BODY_GRACE_MS = 1_000;
 /** How long the minter waits for a response body before treating it as unreadable. */
 const BODY_READ_TIMEOUT_MS = 10_000;
 /**
@@ -135,10 +137,18 @@ interface HandleState {
   readonly expiresAtMs: number;
   /** Set only by {@link recordRevoked}, from any `DELETE` answer that proves the token no longer works, whenever it arrives. */
   revoked: boolean;
-  /** The latest `revoke()` `DELETE`, which another `revoke()` joins only until `deadlineMs` on the hold clock. */
-  attempt: { readonly deadlineMs: number; readonly promise: Promise<void> } | undefined;
+  /** The latest `revoke()` `DELETE`, which another `revoke()` joins only until its `deadlineMs` on the hold clock. */
+  attempt: RevokeAttempt | undefined;
   /** Run once, when the token is recorded as revoked. */
   readonly listeners: (() => void)[];
+}
+
+interface RevokeAttempt {
+  /** {@link DELETE_REQUEST_TIMEOUT_MS} from the `DELETE`; once its headers arrive, the error-body limit plus {@link DELETE_BODY_GRACE_MS} from them. */
+  deadlineMs: number;
+  /** The `DELETE`'s status, once its headers arrived: a caller still waiting at the deadline gets the failure it means. */
+  status: number | undefined;
+  promise: Promise<void>;
 }
 
 const handleStates = new WeakMap<GitHubAppRevokeHandle, HandleState>();
@@ -294,6 +304,12 @@ function validateClock(clock: unknown): (() => number) | undefined {
 function validateWaitUntil(waitUntil: unknown): ((task: Promise<unknown>) => void) | undefined {
   if (waitUntil !== undefined && typeof waitUntil !== 'function') throw new TypeError('GitHub App minter: waitUntil must be a function');
   return waitUntil as ((task: Promise<unknown>) => void) | undefined;
+}
+
+/** The failure a `DELETE /installation/token` status other than 204 or 401 means. */
+function deleteFailure(status: number, detail: string): CredentialMinterError {
+  if (status === 429 || status >= 500) return fail('provider_unavailable', `GitHub is unavailable (${status})${detail}`, { status, retryable: true });
+  return fail('provider_error', `GitHub did not revoke the installation token (${status})${detail}`, { status });
 }
 
 function sleep(ms: number): Promise<void> {
@@ -813,7 +829,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
    * unread. The wait is bounded by {@link DELETE_REQUEST_TIMEOUT_MS}; an
    * answer after it still counts: a late 204 or 401 records the revocation.
    */
-  async function deleteToken(state: HandleState): Promise<void> {
+  async function deleteToken(state: HandleState, onStatus?: (status: number) => void): Promise<void> {
     const revokedBy = (response: Response): boolean => {
       if (response.status !== 204 && response.status !== 401) return false;
       discardBody(response);
@@ -830,11 +846,9 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     };
     const token = state.token;
     const response = await send('DELETE', `${baseUrl}/installation/token`, token, undefined, [token], { ms: DELETE_REQUEST_TIMEOUT_MS, late });
+    onStatus?.(response.status);
     if (revokedBy(response)) return;
-    const status = response.status;
-    const detail = providerMessage((await readBody(response)) ?? '', [token]);
-    if (status === 429 || status >= 500) throw fail('provider_unavailable', `GitHub is unavailable (${status})${detail}`, { status, retryable: true });
-    throw fail('provider_error', `GitHub did not revoke the installation token (${status})${detail}`, { status });
+    throw deleteFailure(response.status, providerMessage((await readBody(response)) ?? '', [token]));
   }
 
   /** {@link deleteToken}, retried after a retryable failure (429, 5xx, network, no answer) up to {@link CLEANUP_ATTEMPTS} attempts, and stopped once the token is recorded as revoked. */
@@ -1070,12 +1084,19 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     }
     const dispatchedAt = elapsed();
     let response: Response;
+    const unanswered = 'The connection to GitHub failed, or did not answer in time, after the mint request was sent';
+    let abandoned: CredentialMinterError | undefined;
     try {
       const url = `${baseUrl}/app/installations/${installationId}/access_tokens`;
-      const late = (sent: Promise<Response>): void => cleanUpLateResponse(sent, installationId, emit);
+      const late = (sent: Promise<Response>): void => {
+        // The key settles on this failure before a late response can publish one, so this caller and its waiters agree.
+        abandoned = outcomeUnknown(unanswered, undefined, new Error(`No response within ${MINT_REQUEST_TIMEOUT_MS} ms`));
+        emit({ kind: 'held', error: abandoned });
+        cleanUpLateResponse(sent, installationId, emit);
+      };
       response = await send('POST', url, jwt, JSON.stringify(grant), [jwt], keyed ? { ms: MINT_REQUEST_TIMEOUT_MS, late } : undefined);
     } catch (error) {
-      if (keyed) throw outcomeUnknown('The connection to GitHub failed, or did not answer in time, after the mint request was sent', undefined, error);
+      if (keyed) throw abandoned ?? outcomeUnknown(unanswered, undefined, error);
       throw error;
     }
     const status = response.status;
@@ -1407,20 +1428,26 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
       // DELETE still within its deadline is joined; a stale one is replaced.
       let attempt = state.attempt;
       if (attempt === undefined || elapsed() >= attempt.deadlineMs) {
-        const current = { deadlineMs: elapsed() + DELETE_REQUEST_TIMEOUT_MS, promise: deleteToken(state) };
+        const current: RevokeAttempt = { deadlineMs: elapsed() + DELETE_REQUEST_TIMEOUT_MS, status: undefined, promise: Promise.resolve() };
+        current.promise = deleteToken(state, (status) => {
+          // Headers arrived: an error body is read within its own limit, so joined callers wait that long from now.
+          current.status = status;
+          current.deadlineMs = elapsed() + BODY_READ_TIMEOUT_MS + DELETE_BODY_GRACE_MS;
+        });
         const clear = (): void => {
           if (state.attempt === current) state.attempt = undefined;
         };
         current.promise.then(clear, clear);
         state.attempt = attempt = current;
       }
-      const deadlineMs = attempt.deadlineMs;
+      const joined = attempt;
       try {
-        if ((await untilHoldDeadline(attempt.promise, () => deadlineMs)) !== TIMED_OUT || state.revoked) return;
+        if ((await untilHoldDeadline(joined.promise, () => joined.deadlineMs)) !== TIMED_OUT || state.revoked) return;
       } catch (error) {
         if (state.revoked) return;
         throw error;
       }
+      if (joined.status !== undefined) throw deleteFailure(joined.status, '');
       throw fail('provider_unavailable', 'GitHub did not answer the revocation in time (DELETE /installation/token)', { retryable: true });
     },
   };
