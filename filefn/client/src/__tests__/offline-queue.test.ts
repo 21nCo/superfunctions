@@ -3976,3 +3976,53 @@ describe('PR round 4: principal re-checks, outcome snapshots, legacy store names
   });
 
 });
+
+describe('PR round 5: a refused admission never withdraws a mark a sibling admission relies on', () => {
+  it('keeps the dispatched mark when a parallel admission of the same step sent its request', async () => {
+    let principal = ALICE.principal;
+    let armed = false;
+    const firstReturned = deferred<void>();
+    const releaseFirst = deferred<void>();
+    const inner = locks.forTab('a');
+    const coordinator: OfflineQueueOptions['coordinator'] = {
+      async request(name, options, callback) {
+        const hold = armed && !name.includes(':entry:') && !name.includes(':admission:') && !name.startsWith('filefn-offline-legacy:');
+        if (hold) armed = false;
+        const result = await inner.request(name, options, callback);
+        if (hold) {
+          firstReturned.resolve();
+          await releaseFirst.promise;
+        }
+        return result;
+      },
+    };
+    const sent: string[] = [];
+    const uploader: OfflineQueueUploader = {
+      async upload(input) {
+        armed = true;
+        // The first admission marks the generation; its coordinator return is held back.
+        const first = input.assertPrincipal();
+        void first.catch(() => {});
+        await firstReturned.promise;
+        // A parallel admission of the same step passes and sends its request.
+        await input.assertPrincipal();
+        sent.push('second');
+        // Then the account switches before the first admission's final check.
+        principal = BOB.principal;
+        releaseFirst.resolve();
+        await first;
+        sent.push('first');
+        return { fileId: input.fileId, versionId: 'ver_1' };
+      },
+    };
+    const a = tab('a', { uploader, coordinator, currentPrincipal: () => principal });
+    await stage(a);
+    expect(await a.process(FILE_ID)).toMatchObject({ status: 'stopped', reason: 'principal-mismatch' });
+    expect(sent).toEqual(['second']);
+    principal = ALICE.principal;
+    // A request went out under the replay key: the generation, bytes and key stay.
+    await expect(a.abortStaged(FILE_ID, 1)).rejects.toMatchObject({ code: 'FILEFN_QUEUE_UPLOAD_STARTED' });
+    expect(await a.get(FILE_ID)).toMatchObject({ generation: 1 });
+    a.dispose();
+  });
+});
