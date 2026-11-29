@@ -326,7 +326,12 @@ test('readmeProblems enforces the front-door README rules', () => {
   const requireOnly = { name: 'fixture', exports: { './operator': { require: './operator.cjs' } } };
   assert.match(readmeProblems(good.replace("import { a } from 'fixture';", "import { a } from 'fixture/operator';"), requireOnly).join(), /no import from "fixture\/<subpath>"/);
   assert.equal(targetResolves({ types: './o.d.ts', import: './o.js' }, IMPORT_CONDITIONS), true);
-  assert.equal(targetResolves([null, './o.js'], IMPORT_CONDITIONS), true);
+  assert.equal(targetResolves(['./o.js', null], IMPORT_CONDITIONS), true);
+  // Arrays follow Node: an empty array or a null entry blocks; unmatched entries are skipped.
+  assert.equal(targetResolves([null, './o.js'], IMPORT_CONDITIONS), false);
+  assert.equal(targetResolves({ node: [], default: './o.js' }, IMPORT_CONDITIONS), false);
+  assert.equal(targetResolves({ node: [null, { browser: './b.js' }], default: './o.js' }, IMPORT_CONDITIONS), false);
+  assert.equal(targetResolves([{ browser: './b.js' }, './o.js'], IMPORT_CONDITIONS), true);
   // A nested target that matches nothing falls through to later conditions; an explicit null stops resolution.
   assert.equal(targetResolves({ node: { browser: './b.js' }, default: './o.js' }, IMPORT_CONDITIONS), true);
   assert.equal(targetResolves({ node: { import: null }, default: './o.js' }, IMPORT_CONDITIONS), false);
