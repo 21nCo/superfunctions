@@ -1,0 +1,31 @@
+clifn/create/src/create.ts
+  s_95dd5406947046::t_4b1bf32d941d8d 1-2,128-132,134,136,143-150,324-326
+clifn/create/README.md
+  s_846bfd5c0c5243::t_c53f52a2eacd97 50
+clifn/create/tests/create.test.ts
+  s_95dd5406947046::t_1a43d2f69a0f9c 254-312
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "262e9249f73ca7ec9300b9838e5ceb677604f7d2",
+  "prompts": {},
+  "sessions": {
+    "s_846bfd5c0c5243": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b036a126-7781-4967-9187-1a50ea473ac4",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_95dd5406947046": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4bc74b63-bef4-4f47-a5c7-3402169d110e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
