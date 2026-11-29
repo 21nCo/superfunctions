@@ -2283,3 +2283,72 @@ describe("refresh claim release racing the holder's renewal (encrypted versioned
     await expect(store.claimTokenRefresh!(next, START + 20)).resolves.toBe(true);
   });
 });
+
+describe.each<StoreKind>(["memory", "encrypted-versioned"])(
+  "concurrent refreshes on one provider ending with the same tokens (%s store)",
+  (kind) => {
+    /** The SDK's auth() refresh split at its save: the response is read, the save comes later. */
+    async function sendRefresh(provider: ReturnType<typeof worker>, fetchFn: FetchLike, refreshToken: string) {
+      const response = await provider.coordinateFetch(fetchFn)(TOKEN_URL, refreshRequest(refreshToken));
+      expect(response.ok).toBe(true);
+      const body = await response.json() as Record<string, string>;
+      return async () => {
+        try {
+          await provider.saveTokens({ refresh_token: refreshToken, ...body, issuer: ISSUER } as never);
+          return "AUTHORIZED";
+        } catch (error) {
+          return (error as { code?: string }).code ?? "REDIRECT";
+        }
+      };
+    }
+
+    it.each(["stored first", "current first"])(
+      "saves both a refresh that stored the tokens and one answered with them (%s)",
+      async (order) => {
+        const session = sharedSession(kind);
+        await worker(session()).saveTokens(tokenSet("one"));
+        const server = authorizationServer();
+        server.live.add("test-refresh-two");
+        let releaseGate: (() => void) | undefined;
+        let stored!: () => void;
+        const storedSignal = new Promise<void>((resolve) => { stored = resolve; });
+        const base = session();
+        // In "current first", the refresh that stored the tokens pauses
+        // before recording its outcome (while releasing its claim).
+        const gated = order === "current first"
+          ? override(base, {
+            releaseTokenRefresh: async (claim) => {
+              stored();
+              await new Promise<void>((resolve) => { releaseGate = resolve; });
+              return base.releaseTokenRefresh!(claim);
+            },
+          })
+          : base;
+        const provider = worker(gated);
+        // The provider hands out RT(one), then another worker stores RT(two)
+        // and the provider hands that out: RT(one) is now from an older version.
+        await expect(provider.tokens()).resolves.toMatchObject({ refresh_token: "test-refresh-one" });
+        await worker(session()).saveTokens(tokenSet("two"));
+        await expect(provider.tokens()).resolves.toMatchObject({ refresh_token: "test-refresh-two" });
+
+        let saves: Array<() => Promise<string>>;
+        if (order === "stored first") {
+          const storedSave = await sendRefresh(provider, server.fetchFn, "test-refresh-two");
+          const currentSave = await sendRefresh(provider, server.fetchFn, "test-refresh-one");
+          saves = [storedSave, currentSave];
+        } else {
+          const storing = sendRefresh(provider, server.fetchFn, "test-refresh-two");
+          await storedSignal;
+          const currentSave = await sendRefresh(provider, server.fetchFn, "test-refresh-one");
+          releaseGate!();
+          saves = [await storing, currentSave];
+        }
+        // Neither save fails with MCPFN_OAUTH_REFRESH_SUPERSEDED.
+        await expect(Promise.all(saves.map((save) => save()))).resolves.toEqual(["AUTHORIZED", "AUTHORIZED"]);
+        expect(server.presented).toEqual(["test-refresh-two"]);
+        await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+        await expect(provider.tokens()).resolves.toEqual(rotated(2));
+      },
+    );
+  },
+);

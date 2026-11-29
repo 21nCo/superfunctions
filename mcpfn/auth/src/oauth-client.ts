@@ -170,6 +170,14 @@ interface RecordedOutcome {
   exchange?: ExchangeContext;
 }
 
+/**
+ * The outcomes recorded for one token response, one count per kind in
+ * recording order: concurrent responses carrying the same tokens (a refresh
+ * that stored them and one answered with them as the current tokens) each
+ * keep their save.
+ */
+type RecordedOutcomes = RecordedOutcome[];
+
 interface HandedOutRefreshToken {
   version: string | undefined;
   issuer: unknown;
@@ -207,7 +215,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private readonly handedOut = new Map<string, HandedOutRefreshToken>();
   private readonly refreshFlights = new Map<string, Promise<CoordinatedResult>>();
   /** Outcomes of coordinated token requests, by the token response the SDK will save. */
-  private readonly outcomes = new Map<string, RecordedOutcome>();
+  private readonly outcomes = new Map<string, RecordedOutcomes>();
   /** Coordinated requests the authorization server rejected, latest last. */
   private readonly rejections: TokenRejection[] = [];
 
@@ -914,22 +922,36 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     if (!parsed) return;
     // The SDK keeps the presented refresh token when a refresh response has none.
     const key = tokenResponseKey(presented === undefined ? parsed : { refresh_token: presented, ...parsed });
-    const recorded = this.outcomes.get(key);
-    remember(this.outcomes, key, {
+    // Recording an outcome never discards another response's pending outcome
+    // for the same tokens: each kind keeps its own count.
+    const recorded = this.outcomes.get(key) ?? [];
+    const same = recorded.find((entry) => entry.outcome === result.outcome);
+    const entry: RecordedOutcome = {
       outcome: result.outcome,
-      remaining: (recorded?.outcome === result.outcome ? recorded.remaining : 0) + 1,
+      remaining: (same?.remaining ?? 0) + 1,
       ...(result.exchange ? { exchange: result.exchange } : {}),
-    });
+    };
+    remember(
+      this.outcomes,
+      key,
+      same ? recorded.map((existing) => (existing === same ? entry : existing)) : [...recorded, entry],
+    );
   }
 
   private takeOutcome(value: OAuthTokens): RecordedOutcome | undefined {
     const { issuer: _issuer, ...response } = value as OAuthTokens & { issuer?: unknown };
     const key = tokenResponseKey(response);
     const recorded = this.outcomes.get(key);
-    if (!recorded) return undefined;
-    if (recorded.remaining <= 1) this.outcomes.delete(key);
-    else recorded.remaining -= 1;
-    return recorded;
+    const first = recorded?.[0];
+    if (!recorded || !first) return undefined;
+    if (first.remaining > 1) {
+      recorded[0] = { ...first, remaining: first.remaining - 1 };
+    } else if (recorded.length > 1) {
+      recorded.shift();
+    } else {
+      this.outcomes.delete(key);
+    }
+    return first;
   }
 
   private recordHandOut(refreshToken: string, version: string | undefined, issuer: unknown): void {
