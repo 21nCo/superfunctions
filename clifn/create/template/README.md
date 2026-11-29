@@ -26,7 +26,7 @@ npm test
 
 Every command takes these flags:
 
-- `--json`: print exactly one JSON document on stdout, `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message"}}`; messages go to stderr as JSON lines.
+- `--json`: print exactly one JSON document on stdout, `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message"}}`, also for a mistyped command, option or argument (code `USAGE_ERROR`); messages go to stderr as JSON lines.
 - `-q, --quiet`: print errors only.
 - `--verbose`: print debug messages.
 - `--no-color`: turn off colour (`NO_COLOR` and `FORCE_COLOR` work too).
@@ -38,7 +38,7 @@ Every command takes these flags:
 {{bin}} completion bash   # or zsh, fish
 ```
 
-The script goes to stdout and the install instructions to stderr. `--json` returns both in the result document.
+The script goes to stdout and the install instructions to stderr (not with `--quiet`). `--json` returns both in the result document.
 
 ## Update notice
 

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -183,9 +183,67 @@ describe("create-clifn", () => {
     const result = await run(["linked", "--force", "--json"]);
 
     expect(result.code).toBe(1);
-    expect(parseDocument(result.stdout)).toMatchObject({ ok: false, error: { code: "CLIFN_SCAFFOLD_INVALID_PATH" } });
+    expect(parseDocument(result.stdout)).toMatchObject({
+      ok: false,
+      error: { code: "CLIFN_CREATE_TARGET_CONFLICT", details: { entries: ["src"] } },
+    });
     expect(await readdir(outside)).toEqual([]);
     expect((await readdir(directory)).sort()).toEqual(["src"]);
+  });
+
+  /** Each case leaves one entry at `entry` in the directory `conflict`; `--force` must refuse it and write nothing. */
+  it.each([
+    [
+      "a dangling link to a path outside the directory",
+      "package.json",
+      async (entry: string) => symlink(path.join(root, "outside.json"), entry),
+    ],
+    [
+      "a link to another file in the directory",
+      "README.md",
+      async (entry: string) => {
+        await writeFile(path.join(path.dirname(entry), "notes.md"), "keep me");
+        await symlink("notes.md", entry);
+      },
+    ],
+    ["a directory where the template has a file", "README.md", async (entry: string) => mkdir(entry)],
+    ["a file where the template has a directory", "src", async (entry: string) => writeFile(entry, "keep me")],
+    [
+      "a file with a second hard link",
+      "tsconfig.json",
+      async (entry: string) => {
+        await writeFile(path.join(root, "shared.json"), "keep me");
+        await link(path.join(root, "shared.json"), entry);
+      },
+    ],
+  ])("with --force refuses %s and writes nothing inside or outside the directory", async (_case, entry, make) => {
+    const directory = path.join(root, "conflict");
+    await mkdir(directory);
+    await make(path.join(directory, entry));
+    const before = await filesUnder(root);
+
+    const result = await run(["conflict", "--force", "--json"]);
+
+    expect(result.code).toBe(1);
+    expect(parseDocument(result.stdout)).toMatchObject({
+      ok: false,
+      error: { code: "CLIFN_CREATE_TARGET_CONFLICT", details: { entries: [entry] } },
+    });
+    expect(await filesUnder(root)).toEqual(before);
+    expect(existsSync(path.join(root, "outside.json"))).toBe(false);
+    // No file's content changed either, through a link or not.
+    for (const file of before) {
+      if ((await lstat(path.join(root, file))).isFile()) {
+        expect(await readFile(path.join(root, file), "utf8")).toBe("keep me");
+      }
+    }
+  });
+
+  it("prints a next step that cd cannot read as an option", async () => {
+    const result = await run(["--yes", "--name", "tool", "--json", "--", "-P"]);
+
+    expect(result.code).toBe(0);
+    expect(parseDocument(result.stdout).data.nextSteps[0]).toBe("cd ./-P");
   });
 
   it("refuses a target that is a file", async () => {

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { mkdir, readdir, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -151,14 +151,80 @@ async function checkTarget(directory: string, force: boolean): Promise<void> {
   }
 }
 
+type EntryKind = "missing" | "file" | "directory" | "other";
+
+async function entryKind(file: string): Promise<EntryKind> {
+  try {
+    const entry = await lstat(file);
+    // A file with more than one hard link shares its content with a path that may be outside the directory.
+    if (entry.isFile()) {
+      return entry.nlink > 1 ? "other" : "file";
+    }
+    return entry.isDirectory() ? "directory" : "other";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return "missing";
+    }
+    throw error;
+  }
+}
+
+/**
+ * Before anything is written, refuses every template path that exists as something other than a regular file (a
+ * symbolic link, dangling or not, a directory or a hard-linked file) and every existing parent that is not a real
+ * directory, so a write can neither follow a link nor fail halfway and leave a partial project.
+ */
+async function checkTemplatePaths(directory: string, paths: readonly string[]): Promise<void> {
+  const kinds = new Map<string, EntryKind>();
+  const kindOf = async (relative: string): Promise<EntryKind> => {
+    let kind = kinds.get(relative);
+    if (kind === undefined) {
+      kind = await entryKind(path.join(directory, ...relative.split("/")));
+      kinds.set(relative, kind);
+    }
+    return kind;
+  };
+  const conflicts = new Set<string>();
+  for (const file of paths) {
+    const parts = file.split("/");
+    let blocked = false;
+    for (let depth = 1; depth < parts.length && !blocked; depth += 1) {
+      const parent = parts.slice(0, depth).join("/");
+      const kind = await kindOf(parent);
+      if (kind !== "directory") {
+        blocked = true;
+        if (kind !== "missing") {
+          conflicts.add(parent);
+        }
+      }
+    }
+    if (!blocked && !["missing", "file"].includes(await kindOf(file))) {
+      conflicts.add(file);
+    }
+  }
+  if (conflicts.size > 0) {
+    const entries = [...conflicts].sort();
+    throw new CreateError(
+      "CLIFN_CREATE_TARGET_CONFLICT",
+      `Nothing was written: ${entries.join(", ")} in ${directory} must be a regular file or a directory (not a link). Move ${entries.length === 1 ? "it" : "them"} away and run again`,
+      { details: { directory, entries } },
+    );
+  }
+}
+
 function shellQuote(value: string): string {
   return /^[A-Za-z0-9@%+=:,./_-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** `./-P` rather than `-P`, which `cd` would read as an option. */
+function cdPath(directory: string): string {
+  return directory.startsWith("-") ? `./${directory}` : directory;
 }
 
 function nextSteps(cwd: string, directory: string): string[] {
   const relative = path.relative(cwd, directory);
   return [
-    ...(relative === "" ? [] : [`cd ${shellQuote(relative.startsWith("..") ? directory : relative)}`]),
+    ...(relative === "" ? [] : [`cd ${shellQuote(cdPath(relative.startsWith("..") ? directory : relative))}`]),
     "npm install",
     "npm run build",
     "node dist/cli.js hello",
@@ -207,6 +273,10 @@ async function create(flags: ParsedFlags, options: CreateOptions, ctx: RunnerCon
     ifExists: flags.force ? "overwrite" : "error",
   }));
 
+  await checkTemplatePaths(
+    directory,
+    files.map((file) => file.path),
+  );
   await mkdir(directory, { recursive: true });
   const scaffold = createScaffold();
   // The dry run checks every path (containment, existing files) before anything is written.

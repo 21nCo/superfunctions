@@ -47,7 +47,11 @@ function run(...args: string[]): Promise<Run> {
 }
 
 /** `--json` prints exactly one JSON document on stdout. */
-function parseDocument(stdout: string): { ok: boolean; data?: any; error?: { code: string; message: string } } {
+function parseDocument(stdout: string): {
+  ok: boolean;
+  data?: any;
+  error?: { code: string; message: string; details?: unknown };
+} {
   expect(stdout.endsWith("\n")).toBe(true);
   expect(stdout.trimEnd().split("\n")).toHaveLength(1);
   return JSON.parse(stdout);
@@ -90,6 +94,40 @@ describe("{{bin}}", () => {
     const document = parseDocument(result.stdout);
     expect(document.data.shell).toBe("zsh");
     expect(document.data.script).toContain("compdef");
+  });
+
+  it("prints only the script with --quiet", async () => {
+    const result = await run("completion", "bash", "--quiet");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("complete ");
+    expect(result.stderr).toBe("");
+  });
+
+  it.each([
+    ["a missing argument", ["config", "set", "greeting", "--json"], "commander.missingArgument"],
+    ["an unknown option", ["hello", "--bogus", "--json"], "commander.unknownOption"],
+    ["an unknown command", ["nope", "--json"], "commander.unknownCommand"],
+  ])("reports %s as one error document with --json", async (_case, args, reason) => {
+    const result = await run(...args);
+    expect(result.code).toBe(1);
+    expect(parseDocument(result.stdout)).toMatchObject({
+      ok: false,
+      error: { code: "USAGE_ERROR", details: { reason } },
+    });
+    expect(result.stderr).not.toContain("error:");
+  });
+
+  it("reports a parse error on stderr without --json", async () => {
+    const result = await run("hello", "--bogus");
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("unknown option '--bogus'");
+  });
+
+  it("prints the help on stdout with --help, also with --json", async () => {
+    const result = await run("--help", "--json");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Usage: {{bin}}");
   });
 
   it("reports an unknown shell as an error document", async () => {

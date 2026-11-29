@@ -1,3 +1,5 @@
+import { fromCommander, renderCompletion } from "@clifn/core";
+import { Command } from "commander";
 import { describe, expect, it } from "vitest";
 import { CreateError } from "../src/errors.js";
 import { MAX_NAME_LENGTH, parsePackageName } from "../src/name.js";
@@ -20,8 +22,9 @@ describe("parsePackageName", () => {
     ["tool_2", "tool_2"],
     ["@acme/my-cli", "my-cli"],
     ["@my.org~x/deploy", "deploy"],
-    // A core module name is fine under a scope.
+    // npm checks reserved and core module names against the whole name, so they are fine under a scope.
     ["@acme/http", "http"],
+    ["@acme/node_modules", "node_modules"],
   ])("accepts %s with the command %s", (name, bin) => {
     expect(parsePackageName(name)).toEqual({ name, bin });
   });
@@ -45,14 +48,23 @@ describe("parsePackageName", () => {
     ["an empty scope", "@/cli", /@scope\/name/],
     ["a space", "my cli", /may hold only/],
     ["a character npm no longer allows in new names", "my!cli", /may hold only/],
+    ["a tilde in the name, which npm no longer allows", "my~cli", /may hold only/],
     ["a path separator", "my/cli", /may hold only/],
     ["a non-ASCII letter", "café", /may hold only/],
     ["a reserved name", "node_modules", /reserved/],
     ["a core module name", "http", /core module/],
+    // npm allows these; the starter's completion and config directory cannot use them.
     ["a command name with a dot", "my.cli", /command name/],
     ["a command name starting with a dash", "-cli", /command name/],
     ["a command name longer than 64 characters", "c".repeat(65), /command name/],
   ])("rejects %s", (_rule, name, reason) => {
     expect(reasonFor(name)).toMatch(reason);
+  });
+
+  it("refuses a dot because core's shell completion refuses it in a program name", () => {
+    expect(() => renderCompletion(fromCommander(new Command("my.cli")), "bash")).toThrow(
+      expect.objectContaining({ code: "CLIFN_COMPLETION_INVALID_SPEC" }),
+    );
+    expect(renderCompletion(fromCommander(new Command("my_cli-2")), "bash").script).toContain("my_cli-2");
   });
 });

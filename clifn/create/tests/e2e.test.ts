@@ -41,7 +41,11 @@ function spawnRun(command: string, args: string[], options: { cwd: string; env: 
 function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (!/^(VITEST|CI$|NO_UPDATE_NOTIFIER$|MY_CLI_NO_UPDATE_CHECK$|NO_COLOR$|FORCE_COLOR$|NODE_OPTIONS$)/.test(key)) {
+    // A registry set by npm or the user would change the update-check URL the tests expect.
+    if (
+      !/^(VITEST|CI$|NO_UPDATE_NOTIFIER$|MY_CLI_NO_UPDATE_CHECK$|NO_COLOR$|FORCE_COLOR$|NODE_OPTIONS$)/.test(key) &&
+      key.toLowerCase() !== "npm_config_registry"
+    ) {
       env[key] = value;
     }
   }
@@ -133,7 +137,7 @@ describe("a generated project", () => {
       env: quietEnv(),
     });
     expect(result.code, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).toMatch(/Tests\s+6 passed/);
+    expect(result.stdout).toMatch(/Tests\s+12 passed/);
   });
 
   it("prints one JSON document for hello --json", async () => {

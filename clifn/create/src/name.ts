@@ -6,16 +6,20 @@ export const MAX_NAME_LENGTH = 214;
 
 /**
  * npm's package name rules for a new package, as a closed set: lowercase letters, digits and the URL-safe `-`, `.`,
- * `_` and `~`, with an optional `@scope/`; neither the scope nor the name starts with `.` or `_`. Uppercase, spaces,
- * `!*'()` and every other character are refused, as npm refuses them for new packages.
+ * `_` and `~`, with an optional `@scope/`; neither the scope nor the name starts with `.` or `_`, and the name (the
+ * part after the scope) holds none of npm's retired special characters, `~` among them. Uppercase, spaces, `!*'()`
+ * and every other character are refused, as npm refuses them for new packages.
  */
-const PART = "[a-z0-9~-][a-z0-9._~-]*";
-const NAME_PATTERN = new RegExp(`^(?:@(${PART})/)?(${PART})$`);
+const SCOPE = "[a-z0-9~-][a-z0-9._~-]*";
+const PART = "[a-z0-9-][a-z0-9._-]*";
+const NAME_PATTERN = new RegExp(`^(?:@(${SCOPE})/)?(${PART})$`);
 
 /**
- * The command name the CLI is installed as: the name without its scope. It also names the CLI's config and cache
- * directories and its completion functions, so it must start with a letter or digit, hold only lowercase letters,
- * digits, `-` and `_`, and be at most 64 characters.
+ * What the starter needs of the command name (the name without its scope), beyond npm's rules. It names the CLI's
+ * config and cache directories, which `@clifn/core` allows to start with a letter or digit and hold at most 64
+ * lowercase letters, digits, `.`, `-` and `_`, and its shell completion, which core's completion scripts allow only
+ * letters, digits, `-`, `_` and `:` in. Together: a letter or digit, then at most 63 lowercase letters, digits, `-` and
+ * `_`; a `.` would make `completion` fail in every generated project.
  */
 const BIN_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
@@ -59,10 +63,11 @@ export function parsePackageName(name: string): PackageName {
         throw invalid(name, "its scope or name starts with . or _");
       }
     }
-    throw invalid(name, "it may hold only lowercase letters, digits, -, ., _ and ~ (and @scope/)");
+    throw invalid(name, "it may hold only lowercase letters, digits, -, . and _ (and @scope/, which may also hold ~)");
   }
   const bin = match[2];
-  if (RESERVED_NAMES.has(bin)) {
+  // npm compares the whole name, so a scoped `@acme/node_modules` or `@acme/http` is allowed.
+  if (match[1] === undefined && RESERVED_NAMES.has(bin)) {
     throw invalid(name, `${bin} is reserved`);
   }
   if (match[1] === undefined && CORE_MODULES.has(bin)) {
@@ -71,7 +76,7 @@ export function parsePackageName(name: string): PackageName {
   if (!BIN_PATTERN.test(bin)) {
     throw invalid(
       name,
-      `its command name ${JSON.stringify(bin)} must start with a letter or digit and hold at most 64 lowercase letters, digits, - and _`,
+      `npm allows it, but its command name ${JSON.stringify(bin)} must start with a letter or digit and hold at most 64 lowercase letters, digits, - and _, so that shell completion and the config directory can use it`,
     );
   }
   return { name, bin };
