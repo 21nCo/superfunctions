@@ -23,6 +23,7 @@
   { "slug": "authfn-social-oauth", "path": "authfn/social-oauth", "name": "@authfn/social-oauth" },
   { "slug": "authfn-two-factor", "path": "authfn/two-factor", "name": "@authfn/two-factor" },
   { "slug": "clifn-core", "path": "clifn/core", "name": "@clifn/core" },
+  { "slug": "clifn-create", "path": "clifn/create", "name": "@clifn/create" },
   { "slug": "devfn-cli", "path": "devfn/cli", "name": "@devfn/cli" },
   { "slug": "devfn-compose", "path": "devfn/compose", "name": "@devfn/compose" },
   { "slug": "devfn-config", "path": "devfn/config", "name": "@devfn/config" },

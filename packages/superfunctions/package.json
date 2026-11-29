@@ -1,6 +1,6 @@
 {
   "name": "superfunctions",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "The Superfunctions command line: npx superfunctions runs @superfunctions/cli at the same version",
   "type": "module",
   "bin": {
@@ -19,7 +19,7 @@
     "test": "node --test test/front-door.test.mjs"
   },
   "dependencies": {
-    "@superfunctions/cli": "0.2.4"
+    "@superfunctions/cli": "0.2.5"
   },
   "engines": {
     "node": ">=20"

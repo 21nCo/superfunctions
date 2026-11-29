@@ -93,6 +93,7 @@
     "catchfn": "public",
     "clifn-admin": "public",
     "clifn-core": "public",
+    "clifn-create": "public",
     "datafn-admin": "public",
     "datafn-cli": "public",
     "datafn-client": "public",
