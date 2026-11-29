@@ -53,7 +53,7 @@ const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
 export interface CloudflareTokenInstallation {
   /** The account ID; it must be the parent scope's account. */
   readonly accountId: string;
-  /** The session the child token serves (1 to 64 of `A-Z a-z 0-9 . _ -`); the token is named `<namePrefix><sessionId>`. */
+  /** The session the child token serves (1 to 64 of `A-Z a-z 0-9 . _ -`); the token is named `<namePrefix><sessionId>`, so it must not contain the parent token or anything shaped like an API token. */
   readonly sessionId: string;
 }
 
@@ -716,8 +716,12 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     const fields = typeof result === 'object' && result !== null && !Array.isArray(result) ? (result as Record<string, unknown>) : undefined;
     const reported = parseCloudflareTime(fields?.expires_on);
     const reportedExpiresAtMs = Number.isNaN(reported) ? undefined : reported;
-    // Any readable expiry raises the hold before the mint settles, whatever the outcome: a token from this POST may be live until then.
-    if (entry && reportedExpiresAtMs !== undefined) entry.holdUntil = Math.max(entry.holdUntil, entry.holdFor(reportedExpiresAtMs));
+    // A readable result object sets the hold before the mint settles, whatever the outcome: a token from this POST may be
+    // live until the expiry it reports (raised, never lowered), and with none readable the requested one is not assumed,
+    // so the key stays held until a confirmed delete. Only an answer with no readable result keeps the requested expiry.
+    if (entry && fields) {
+      entry.holdUntil = reportedExpiresAtMs === undefined ? Number.POSITIVE_INFINITY : Math.max(entry.holdUntil, entry.holdFor(reportedExpiresAtMs));
+    }
     const tokenId = fields?.id;
     if (typeof tokenId !== 'string' || !CLOUDFLARE_ID.test(tokenId)) {
       throw fail('mint_outcome_unknown', `Cloudflare answered ${status} without a readable token; a token may exist until its expires_on, and list() finds it by name`, parentOnly, {
@@ -808,6 +812,11 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) {
         throw fail('invalid_request', 'installation.sessionId must be 1 to 64 of A-Z a-z 0-9 . _ -', parentOnly);
       }
+      // The token name is sent to Cloudflare and carried on revoke handles (including an error's), so it may hold
+      // nothing redaction would remove: not the parent token, and no run shaped like an API token.
+      if (redact(`${namePrefix}${sessionId}`, parentOnly) !== `${namePrefix}${sessionId}`) {
+        throw fail('invalid_request', 'installation.sessionId must not contain the parent token or anything shaped like an API token', parentOnly);
+      }
       if (typeof ttl !== 'number' || !Number.isSafeInteger(ttl) || ttl < CLOUDFLARE_TOKEN_MIN_LIFETIME_SECONDS) {
         throw fail('invalid_request', `ttl must be a whole number of seconds, at least ${CLOUDFLARE_TOKEN_MIN_LIFETIME_SECONDS}`, parentOnly);
       }
@@ -893,7 +902,13 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
         releaseDeleted(revokeHandle.tokenId);
         return;
       }
-      await deleteToken(revokeHandle.tokenId, revokeHandle.expiresAt?.getTime(), parentOnly);
+      try {
+        await deleteToken(revokeHandle.tokenId, revokeHandle.expiresAt?.getTime(), parentOnly);
+      } catch (error) {
+        // A concurrent revoke of another handle for this token may have confirmed the delete meanwhile.
+        if (!isDeleted(revokeHandle.tokenId)) throw error;
+        releaseDeleted(revokeHandle.tokenId);
+      }
       revokedHandles.add(revokeHandle);
     },
 

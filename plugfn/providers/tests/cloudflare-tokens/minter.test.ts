@@ -150,6 +150,20 @@ describe('Cloudflare token minter: the child is a subset of the parent', () => {
     }
     expect(calls).toHaveLength(0);
   });
+
+  it.each([
+    ['the parent token', PARENT_TOKEN],
+    ['a session holding the parent token', `s.${PARENT_TOKEN}.1`],
+    ['a value shaped like an API token', childToken(7)],
+  ])('refuses %s as a session ID before any request, without quoting it', async (_label, sessionId) => {
+    const { minter, calls } = minterWith();
+    const error = await rejection(minter.mint({ installation: { accountId: ACCOUNT, sessionId }, scope: SCOPE, ttl: 600, idempotencyKey: 'k' }));
+    expect(error.code).toBe('invalid_request');
+    const serialized = `${error.message} ${error.stack} ${JSON.stringify(error)}`;
+    expect(serialized).not.toContain(sessionId);
+    expect(serialized).not.toContain(PARENT_TOKEN);
+    expect(calls).toHaveLength(0);
+  });
 });
 
 describe('Cloudflare token minter: expires_on is required', () => {
@@ -676,6 +690,24 @@ describe('Cloudflare token minter: round-2 invariants', () => {
     expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE']);
   });
 
+  it('resolves a revoke whose delete failed when a concurrent revoke of another handle confirmed it', async () => {
+    const denied = gate();
+    const { minter, calls } = minterWith([
+      { echo: {} },
+      { status: 200, body: listPage([{ id: TOKEN_ID, name: `plugfn:${SESSION}` }], 1, 1) },
+      { after: denied.opened, then: { status: 403, body: failure(9109, 'Unauthorized to access requested resource') } },
+      { status: 200, body: envelope({ id: TOKEN_ID }) },
+    ]);
+    const minted = await minter.mint({ installation: INSTALLATION, scope: SCOPE, ttl: 600 });
+    const [listed] = await minter.list({ namePrefix: `plugfn:${SESSION}` });
+    const first = minter.revoke(minted.revokeHandle);
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE']));
+    await minter.revoke(listed!.revokeHandle);
+    denied.open();
+    await expect(first).resolves.toBeUndefined();
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE', 'DELETE']);
+  });
+
   it('keeps its deadlines when fetch ignores the abort signal and never settles', async () => {
     const { minter, calls } = minterWith([
       { status: 200, body: listPage([{ id: TOKEN_ID, name: `plugfn:${SESSION}` }], 1, 1) },
@@ -917,6 +949,27 @@ describe('Cloudflare token minter: round-4 invariants', () => {
     expect((await rejection(minter.mint(keyed))).code).toBe('mint_outcome_unknown');
     expect(posts(calls)).toHaveLength(1);
     advance(60 * 60_000); // past 13:10 plus the tolerance
+    expect((await minter.mint(keyed)).revokeHandle.tokenId).toBe(cfId(0x71));
+    expect(posts(calls)).toHaveLength(2);
+  });
+
+  it('holds the key until a confirmed delete when the answer has neither a readable token ID nor a readable expires_on', async () => {
+    const { minter, calls, advance } = minterWith([{ echo: { id: null, expires_on: null } }, { echo: { id: cfId(0x71) } }]);
+    expect((await rejection(minter.mint(keyed))).code).toBe('mint_outcome_unknown');
+    advance(15 * 60_000 + 1); // past the requested expires_on (12:10) plus the five-minute tolerance: not assumed
+    expect((await rejection(minter.mint(keyed))).code).toBe('mint_outcome_unknown');
+    advance(2 * 86_400_000); // two days later
+    expect((await rejection(minter.mint(keyed))).code).toBe('mint_outcome_unknown');
+    expect(posts(calls)).toHaveLength(1);
+  });
+
+  it('keeps the requested hold when the answer has no readable result at all', async () => {
+    const { minter, calls, advance } = minterWith([{ status: 200, body: 'not json' }, { echo: { id: cfId(0x71) } }]);
+    expect((await rejection(minter.mint(keyed))).code).toBe('mint_outcome_unknown');
+    advance(15 * 60_000 - 1);
+    expect((await rejection(minter.mint(keyed))).code).toBe('mint_outcome_unknown');
+    expect(posts(calls)).toHaveLength(1);
+    advance(2); // past the requested expires_on plus the tolerance
     expect((await minter.mint(keyed)).revokeHandle.tokenId).toBe(cfId(0x71));
     expect(posts(calls)).toHaveLength(2);
   });
