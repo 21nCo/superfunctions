@@ -50,7 +50,8 @@ const fileFn = createFileFn({
   },
 });
 
-// A fetch-style server (Bun, Deno, Cloudflare Workers): requests under /filefn reach FileFn, for example
+// A fetch-style server on Bun (the local storage adapter needs a writable disk; on Cloudflare Workers use the R2
+// adapter, @superfunctions/storage-r2): requests under /filefn reach FileFn, for example
 // POST /filefn/upload/init. fileFn.router.handle returns null for a route it does not own.
 export default {
   async fetch(request: Request): Promise<Response> {

@@ -25,8 +25,8 @@ npx @plugfn/cli providers inspect github
 npx @plugfn/cli connections list --user-id user-123 --provider github
 echo '{"owner":"acme","repo":"app"}' > params.json   # the action's input
 npx @plugfn/cli test --provider github --user-id user-123 --action issues.list --params-file ./params.json
-npx @plugfn/cli test --provider github --user-id user-123 --action issues.list --params-file ./params.json --connection-id conn-123 --live
-npx @plugfn/cli sync backfill --provider gmail --connection conn-123 --resource messages
+npx @plugfn/cli test --provider github --user-id user-123 --action issues.list --params-file ./params.json --connection-id conn-123
+npx @plugfn/cli sync backfill --provider gmail --connection gmail-conn-456 --resource messages
 npx @plugfn/cli webhooks replay --receipt receipt-123
 ```
 
@@ -37,8 +37,8 @@ npx @plugfn/cli webhooks replay --receipt receipt-123
 | `doctor` | Validates the PlugFn runtime wiring |
 | `providers list`, `providers inspect <provider>` | Lists the providers the runtime registers, or describes one |
 | `connections list` | Lists a user's connections (`--user-id`, optional `--provider`) |
-| `test` | Tests a provider action for a user's connection: `--provider`, `--user-id` and `--action` are required; `--connection-id` picks one of the user's connections, `--params-file` supplies the action's input, plus `--webhook-fixture` and `--live` |
-| `sync backfill` | Starts a full backfill sync job (`--provider`, `--connection`, `--resource`: a resource the provider syncs, such as Gmail's `messages`) |
+| `test` | Tests a provider action for a user's connection: `--provider`, `--user-id` and `--action` are required; `--connection-id` picks one of the user's connections, `--params-file` supplies the action's input, `--webhook-fixture` a webhook diagnostic fixture; `--live` is accepted but for now only recorded in the report |
+| `sync backfill` | Starts a full backfill sync job (`--provider`, `--connection`, `--resource`: a resource the provider syncs, such as Gmail's `messages`, which needs the Gmail provider registered and a tenant-scoped Gmail connection) |
 | `webhooks replay` | Inspects a persisted webhook receipt and its deliveries (`--receipt`) |
 
 `test` is still being hardened; don't treat a passing run as proof that a provider is production-ready.

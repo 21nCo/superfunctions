@@ -50,7 +50,7 @@ A URL configured with `kind: 'pg'` creates an owned client; `memory.close()` clo
 ## Scope and forgetting
 
 <!-- region:scope -->
-Every operation requires an explicit tenant ID and tag array. All supplied tags must match; an empty array selects the entire explicit tenant. Tags are retrieval filters, not membership or sharing authority. Model-extracted tags are stored as descriptive metadata and cannot expand the caller's container tags.
+Every operation requires an explicit tenant ID and tag array. For memory operations, all supplied tags must match and an empty array selects the entire explicit tenant; document source operations (`upsertDocument`, `forgetBySource`) instead match the exact tag set a source was stored with. Tags are retrieval filters, not membership or sharing authority. Model-extracted tags are stored as descriptive metadata and cannot expand the caller's container tags.
 
 `update({ tenantId, containerTags, id, expectedRevision, content })` uses compare-and-update and replaces the embedding. Failed re-embedding leaves the prior revision intact. `forget({ tenantId, containerTags, id, expectedRevision? })` scrubs content, vector and metadata, removes relationships and retains an immutable-ID tombstone. Concurrent stale updates cannot resurrect a tombstone. Forget can be retried; Postgres performs scrubbing and relationship cleanup in one transaction. A failed transaction reports failure and can be retried.
 <!-- endregion:scope -->

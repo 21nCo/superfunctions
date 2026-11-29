@@ -92,13 +92,19 @@ export default defineConfig({
 });
 ```
 
-**Option C: Custom auto-discovery patterns**
+**Option C: Custom auto-discovery patterns** (Option B with `autoDiscover` narrowed)
 
 ```javascript
 import { defineConfig } from '@superfunctions/cli';
 
 export default defineConfig({
-  adapter: { /* ... */ },
+  adapter: {
+    type: 'drizzle',
+    drizzle: {
+      dialect: 'postgres',
+      connectionString: process.env.DATABASE_URL,
+    }
+  },
   
   // Custom patterns
   autoDiscover: {
@@ -129,10 +135,36 @@ It connects to the database, compares each library's schema with the tables ther
 ### 4. Apply Migrations
 
 Review the generated files, then apply them to the database `generate-migration` connected to. Each migration also
-records the library's new version in the CLI's schema-version table, which `generate-migration` creates there. The format depends on the adapter:
+records the library's new version in the CLI's schema-version table. The format depends on the adapter:
 
-- **Drizzle** writes plain SQL files (`<timestamp>_<library>_v<version>.sql`). Apply each one, in order, with your
-  database client, stopping at the first error. For PostgreSQL, substituting the generated filename:
+- **Drizzle** writes plain SQL files (`<timestamp>_<library>_v<version>.sql`). They update the
+  `_superfunctions_schema_versions` table, which the Drizzle connection neither creates nor reads unless you give it the
+  table. Create it once, before the first migration:
+
+  ```sql
+  CREATE TABLE IF NOT EXISTS _superfunctions_schema_versions (
+    namespace TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  ```
+
+  and pass its Drizzle definition as `adapter.drizzle.schemaVersionsTable`, so `generate-migration` and `status` read
+  each library's current version (without it they plan every run from version 0):
+
+  ```javascript
+  import { integer, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
+
+  const schemaVersionsTable = pgTable('_superfunctions_schema_versions', {
+    namespace: text('namespace').primaryKey(),
+    version: integer('version').notNull(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  });
+  // adapter: { type: 'drizzle', drizzle: { dialect: 'postgres', connectionString, schemaVersionsTable } }
+  ```
+
+  Then apply each file, in order, with your database client, stopping at the first error. For PostgreSQL, substituting
+  the generated filename:
 
   ```bash
   psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -f "migrations/1700000000000_authfn_v1.sql"
