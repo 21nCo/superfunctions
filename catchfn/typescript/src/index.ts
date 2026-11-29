@@ -20,6 +20,7 @@ export {
   type BreadcrumbLevel,
   type BreadcrumbType,
   type ConsoleEvidenceEvent,
+  type LegacyConsoleEvidenceEvent,
   type ConsoleLevel,
   type ErrorEvidenceEvent,
   type ErrorSource,

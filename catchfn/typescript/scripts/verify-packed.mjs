@@ -31,6 +31,19 @@ const esmConsumer = `
 import assert from "node:assert/strict";
 import { BreadcrumbCollector, ConsoleCollector, ErrorCollector, NetworkCollector, WebSocketCollector, validateEvidenceEvent, redactUrl, EVIDENCE_SCHEMA_VERSION } from "catchfn";
 assert.equal(EVIDENCE_SCHEMA_VERSION, 1);
+const globalError = Object.getOwnPropertyDescriptor(globalThis, "Error");
+let errorReads = 0;
+Object.defineProperty(globalThis, "Error", { configurable: true, get() {
+  errorReads += 1;
+  throw new globalError.value("test-global-error-read");
+} });
+try {
+  // A distinct module URL forces the bundled module to initialize again.
+  await import(import.meta.resolve("catchfn") + "?fresh");
+} finally {
+  Object.defineProperty(globalThis, "Error", globalError);
+}
+assert.equal(errorReads, 0);
 const page = globalThis.fetch = async () => new Response("ok", { status: 200 });
 const original = console.info;
 const consoleCollector = new ConsoleCollector(5);

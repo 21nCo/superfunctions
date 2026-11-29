@@ -13,7 +13,7 @@ export const EVIDENCE_SCHEMA_VERSION = 1 as const;
 export const EVIDENCE_KINDS = ["console", "network", "breadcrumb", "error", "websocket"] as const;
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 
-export const CONSOLE_LEVELS = ["log", "info", "warn", "error", "debug"] as const;
+export const CONSOLE_LEVELS = Object.freeze(["log", "info", "warn", "error", "debug"] as const);
 export type ConsoleLevel = (typeof CONSOLE_LEVELS)[number];
 
 export const NETWORK_TRANSPORTS = ["fetch", "xhr"] as const;
@@ -44,6 +44,16 @@ export interface EvidenceEventBase {
 }
 
 export interface ConsoleEvidenceEvent extends EvidenceEventBase {
+  kind: "console";
+  level: ConsoleLevel;
+  argumentCount: number;
+  source: "console";
+  lineno?: number;
+  colno?: number;
+}
+
+/** Console evidence saved before catchfn 0.2.0. Current collectors emit metadata. */
+export interface LegacyConsoleEvidenceEvent extends EvidenceEventBase {
   kind: "console";
   level: ConsoleLevel;
   args: SerializedValue[];
@@ -111,6 +121,7 @@ export interface WebSocketEvidenceEvent extends EvidenceEventBase {
 
 export type EvidenceEvent =
   | ConsoleEvidenceEvent
+  | LegacyConsoleEvidenceEvent
   | NetworkEvidenceEvent
   | BreadcrumbEvidenceEvent
   | ErrorEvidenceEvent
@@ -133,6 +144,20 @@ export const evidenceEventSchema = {
   $id: "urn:catchfn:evidence-event:v1",
   title: "catchfn evidence event v1",
   oneOf: [
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["schemaVersion", "kind", "seq", "timestamp", "level", "argumentCount", "source"],
+      properties: {
+        ...base,
+        kind: { const: "console" },
+        level: { enum: [...CONSOLE_LEVELS] },
+        argumentCount: safeInteger,
+        source: { const: "console" },
+        lineno: safeInteger,
+        colno: safeInteger,
+      },
+    },
     {
       type: "object",
       additionalProperties: false,
@@ -261,8 +286,8 @@ interface Shape {
 
 const shapes: Record<EvidenceKind, Shape> = {
   console: {
-    required: { ...common, level: oneOf(CONSOLE_LEVELS), args: (value) => Array.isArray(value) && isJsonValue(value) },
-    optional: {},
+    required: { ...common, level: oneOf(CONSOLE_LEVELS), argumentCount: isNonNegativeInteger, source: (value) => value === "console" },
+    optional: { lineno: isNonNegativeInteger, colno: isNonNegativeInteger },
   },
   network: {
     required: { ...common, transport: oneOf(NETWORK_TRANSPORTS), method: isString, url: isString },
@@ -306,6 +331,11 @@ const shapes: Record<EvidenceKind, Shape> = {
   },
 };
 
+const legacyConsole: Shape = {
+  required: { ...common, level: oneOf(CONSOLE_LEVELS), args: (value) => Array.isArray(value) && isJsonValue(value) },
+  optional: {},
+};
+
 /**
  * Check a value against the v1 event format. Returns the list of problems;
  * an empty list means the value is a valid v1 event.
@@ -343,7 +373,7 @@ function problems(value: unknown): string[] {
   if (typeof kind !== "string" || !(EVIDENCE_KINDS as readonly string[]).includes(kind)) {
     return [`kind must be one of ${EVIDENCE_KINDS.join(", ")}`];
   }
-  const shape = shapes[kind as EvidenceKind];
+  const shape = kind === "console" && Object.hasOwn(fields, "args") ? legacyConsole : shapes[kind as EvidenceKind];
   const errors: string[] = [];
   for (const [field, check] of Object.entries(shape.required)) {
     if (!Object.hasOwn(fields, field)) errors.push(`${field} is required`);

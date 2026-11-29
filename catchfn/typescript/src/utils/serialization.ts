@@ -160,8 +160,7 @@ function readProperty(source: object, key: string): unknown {
 /**
  * Serialize one entry under the closed set and the per-entry caps.
  *
- * `rootDepth` is the container level the value itself occupies; collectors
- * pass 0 for an argument list so that each argument keeps all five levels.
+ * `rootDepth` is the container level the value itself occupies.
  */
 export function serializeEntry(value: unknown, rootDepth = 1): SerializedValue {
   const ancestors = new Set<object>();

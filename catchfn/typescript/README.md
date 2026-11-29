@@ -51,19 +51,28 @@ milliseconds, plus the fields of its kind. The format is closed: extra fields
 are invalid. Check an event with `validateEvidenceEvent(event)` (returns a list
 of problems, empty when valid) or with any JSON Schema 2020-12 validator and
 the exported `evidenceEventSchema`. Integer fields (`seq`, `timestamp`,
-`status`, `lineno`, `colno`, `size`, `code`) are safe integers in both, and nested records (`data`, header
-records, objects in `args`) must be plain or null-prototype objects without a
+`argumentCount`, `status`, `lineno`, `colno`, `size`, `code`) are safe integers in both, and nested records (`data`, header
+records, and objects in legacy `args`) must be plain or null-prototype objects without a
 callable `toJSON`.
 
 | kind | fields |
 | --- | --- |
-| `console` | `level` (`log`, `info`, `warn`, `error`, `debug`), `args` |
+| `console` | `level` (`log`, `info`, `warn`, `error`, `debug`), `argumentCount`, `source` (`console`), optional `lineno` and `colno` |
 | `network` | `transport` (`fetch`, `xhr`), `method`, `url`, optional `status`, `statusText`, `duration`, `requestHeaders`, `responseHeaders` |
 | `breadcrumb` | `type` (`navigation`, `console`, `network`, `user`, `custom`), optional `message`, `data`, `category`, `level` (`debug`, `info`, `warning`, `error`) |
 | `error` | `source` (`error`, `unhandledrejection`), `message`, optional `name`, `stack`, `filename`, `lineno`, `colno`, `value` |
 | `websocket` | `type` (`open`, `message`, `close`, `error`), `url`, optional `direction` (`sent`, `received`) and `size` (messages), `code` and `wasClean` (close) |
 
 Captured events are frozen.
+
+Starting with 0.2.0, console collectors record metadata. Use `argumentCount`
+to show how many arguments were passed. The original console call receives
+the arguments unchanged, and the collector never inspects their contents.
+Wrapped calls omit coordinates and never request a stack. If your instrumentation
+already knows the numeric call site, use `collector.record(level, argumentCount,
+lineno, colno)` to record it directly. This method can be used without starting
+the console wrappers. V1 validators still accept saved events with `args`
+from earlier releases.
 
 ## Time-window queries
 
@@ -184,9 +193,11 @@ uncaught error while it runs.
   not a `PromiseRejectionEvent` is ignored. Only on a runtime without that
   class is the reason read from the event's own `reason` data property.
 - A thrown value or reason that is an `Error` gives `name`, `message` and
-  `stack`, serialized as one entry; reading them can run the error's own
-  getters, as for a console argument. Each URL in the stack goes through
-  `redactUrl`, keeping its `:line:column` suffix. Any other value is serialized into
+  `stack`, serialized as one entry; reading diagnostics can run the error's own
+  getters. A linear scan replaces absolute stack URLs with
+  `[REDACTED_URL]` before applying the size limit. Recognizable frames
+  may retain numeric positions when the URL has an unambiguous boundary
+  with those digits. Any other value is serialized into
   `value`, and `message` holds it as text (a string as is, anything else as
   its JSON). An uncaught error whose `ErrorEvent.error` is `null` or
   `undefined` has no `value`: a cross-origin `"Script error."` and an
@@ -273,7 +284,7 @@ constructs through the page's own class and is not observed.
   or adding a listener) is a no-op, and a `stop()` during that install leaves
   the session at once: a socket constructed meanwhile is never observed, also
   after a restart. Each collector holds at most one subscription.
-- Timestamps of the error and WebSocket collectors come from the `Date.now`
+- Timestamps of the console, error and WebSocket collectors come from the `Date.now`
   captured at load. An observation whose clock gives anything but a
   nonnegative safe integer is dropped; the event or send itself is unchanged.
   Loading never throws: with no `Date.now` to capture then (a throwing
@@ -307,8 +318,7 @@ Captured values are snapshotted under a closed set of forms:
 One entry is at most 10 KB of UTF-8 JSON; strings are cut and containers stop
 early with a `"[Truncated]"` marker (the last array item, or a record key
 whose value counts the omitted keys; `"[Truncated 2]"`, ... when the record
-already holds that key). A console event's argument list is one
-entry, and each argument counts its depth from 1. A breadcrumb's `data` and
+already holds that key). A breadcrumb's `data` and
 `message`, a network event's `url` and each header record, an error event's
 `message`, `filename` and thrown value (an `Error`'s name, message and stack
 together, or `value`), and a websocket event's `url`, are entries.
