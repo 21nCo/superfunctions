@@ -85,6 +85,9 @@ jobs:
       - name: Verify Turbo cache merge
         run: node --test scripts/turbo-cache-merge.test.mjs
 
+      - name: Verify the Vitest JUnit preload
+        run: node --test scripts/ci-vitest-junit.test.mjs
+
       # Every file a cacheable Turbo task reads from outside its package must be in that task's Turbo hash (SFNS-311).
       # The guard asks Turbo, and this job installs no workspace dependencies, so it installs only the locked Turbo.
       - name: Install Turbo
@@ -294,7 +297,9 @@ jobs:
       # concurrent Vitest pools don't oversubscribe it. The filters exclude every DevFn package, even on a full run: the
       # DevFn tests job runs those. scripts/ci-vitest-junit.mjs, loaded into every Node process of the step, makes each
       # Vitest run also write a JUnit report under test-results/vitest-junit/ without changing its console output; the
-      # next step uploads them for the JavaScript test results job.
+      # next step uploads them, and javascript-test-results.yml reports them to Depot. A task Turbo replays from its cache
+      # runs no Vitest and writes no report, so a pull request's reports cover the tasks it ran; a full run (a push, the
+      # nightly run, a manual run) replays nothing, so its reports cover every task.
       - name: Test
         if: needs.plan.outputs.has_js_test == 'true'
         env:
@@ -350,40 +355,6 @@ jobs:
         with:
           path: .turbo/cache
           key: ${{ steps.turbo-cache-restore.outputs.cache-primary-key }}
-
-  # Reports the JavaScript job's JUnit results to Depot's test results. Depot's report action uploads only from a job on
-  # a Depot runner, so this small job takes the results the JavaScript job uploaded and reports them; the action signs
-  # in to Depot with the job's GitHub OIDC token (no secret). It never decides a check: a missing artifact or a failed
-  # upload is a warning, and the job runs whatever the JavaScript job's result, so failed tests are reported too. It runs
-  # only when the repository variable DEPOT_TEST_RESULTS is "true": Depot's runners must first be allowed to take this
-  # public repository's jobs, or the job would wait in the queue and hold the whole run open. It never runs for a pull
-  # request from a fork: only pushes and pull requests from branches of this repository use the Depot runner.
-  javascript-test-results:
-    name: JavaScript test results
-    needs: javascript
-    if: >-
-      github.repository == '21nCo/superfunctions' && (!cancelled() && needs.javascript.result != 'skipped' &&
-      vars.DEPOT_TEST_RESULTS == 'true' &&
-      (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository))
-    runs-on: depot-ubuntu-24.04
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - name: Download test results
-        id: download
-        continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: javascript-test-results
-          path: test-results
-
-      - name: Report test results to Depot
-        if: steps.download.outcome == 'success'
-        continue-on-error: true
-        uses: depot/test-report-action@2ad5779840a9c63e884fa26f11d019768a27a941 # v1.0.1
-        with:
-          path: test-results
 
   # DevFn's real-process tests (SFNS-293) run one package at a time, apart from every other package's tests. The plan
   # selects the DevFn part of the JavaScript test selection: a full run selects every DevFn package. Like the JavaScript

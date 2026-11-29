@@ -1,0 +1,52 @@
+name: JavaScript test results
+
+# Reports the JUnit results of CI's JavaScript job (the javascript-test-results artifact, written by
+# scripts/ci-vitest-junit.mjs) to Depot's test results once a CI run completes. Depot's report action uploads only from
+# a job on a Depot runner and signs in to Depot with the job's GitHub OIDC token (no secret). It runs here, after CI and
+# apart from it, so a reporting job waiting for a Depot runner never holds a CI run open (the release CI gate reads CI
+# runs) and never decides a check.
+#
+# The job runs only when the repository variable DEPOT_TEST_RESULTS is "true" (Depot's runners must first be allowed to
+# take this public repository's jobs) and only for CI runs of pushes and of pull requests from branches of this
+# repository, never for a fork's. It reads the reports as data: nothing from the artifact is executed.
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+
+permissions: {}
+
+jobs:
+  report:
+    name: Report JavaScript test results to Depot
+    if: >-
+      github.repository == '21nCo/superfunctions' && (vars.DEPOT_TEST_RESULTS == 'true' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'pull_request'))
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      # A CI run whose JavaScript job was skipped or never reached its upload has no artifact: nothing to report.
+      - name: Download test results
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: javascript-test-results
+          path: test-results
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Report test results to Depot
+        if: steps.download.outcome == 'success'
+        continue-on-error: true
+        uses: depot/test-report-action@2ad5779840a9c63e884fa26f11d019768a27a941 # v1.0.1
+        with:
+          path: test-results
