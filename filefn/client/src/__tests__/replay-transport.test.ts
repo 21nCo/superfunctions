@@ -617,3 +617,64 @@ describe('replay-transport hooks', () => {
     expect(await replayScopeOf({ principalId: 'user-test-1' })).not.toBe(scope);
   });
 });
+
+describe('client-replay-response-validation-lax: an init or completion naming another file moves nothing', () => {
+  const OTHER_FILE_ID = 'file_00000000000000000000000000000002';
+
+  it('startUpload refuses an in-progress init whose completion started for another file: no sign, no completion', async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', status: 'in_progress', completionStarted: true, fileId: OTHER_FILE_ID, totalParts: 1, chunkSizeBytes: 100 } }));
+
+    const error = await manager().startUpload(replayInput).catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe(UPLOAD_RESULT_INVALID_ERROR);
+    expect(requestUrls()).toEqual(['https://api.test/files/upload/init']);
+  });
+
+  it.each([
+    ['whose completion started, for the file the caller names', { completionStarted: true, recordedParts: [] }, { fileId: FILE_ID }],
+    ['with every part recorded, for the file its status names', { recordedParts: [1, 2], fileId: FILE_ID }, {}],
+  ])('resumeUpload refuses a completion naming another file, session %s, and keeps the handle file', async (_label, status, options) => {
+    const client = createFileFnClient({ baseUrl: 'https://api.test/files' });
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { status: 'in_progress', totalParts: 2, chunkSizeBytes: 5, fileSize: 10, ...status } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { fileId: OTHER_FILE_ID, versionId: 'ver_1' } }));
+    const handle = client.resumeUpload('ups_1', blob(10), options);
+
+    const error = await handle.done().catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe('FILEFN_CLIENT_FILE_ID_MISMATCH');
+    expect(handle.fileId).toBe(FILE_ID);
+    expect(requestUrls()).toEqual(['https://api.test/files/upload/ups_1/status', 'https://api.test/files/upload/ups_1/complete']);
+  });
+});
+
+describe('replay-progress-partial-status-layout: a status repeating a part moves nothing', () => {
+  it('refuses recordedParts [1, 1] after a keyed init: no part signed, no completion, no progress past the file', async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', chunkSizeBytes: 5, totalParts: 2 } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { status: 'in_progress', recordedParts: [1, 1] } }));
+    const m = manager();
+    const handle = m.createHandle(replayInput, (h) => m.startUpload(replayInput, h));
+    const bytes: number[] = [];
+    handle.onProgress((progress) => bytes.push(progress.bytesUploaded));
+
+    const error = await handle.done().catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe(UPLOAD_RESULT_INVALID_ERROR);
+    expect(bytes).toEqual([]);
+    expect(requestUrls()).toEqual(['https://api.test/files/upload/init', 'https://api.test/files/upload/ups_1/status']);
+  });
+});
+
+describe('session-id-caret-roundtrip-runtime-dependent: resumeUpload sends nothing for a malformed session ID', () => {
+  it.each(['session^test', 'ups/1', '..'])('refuses %j from the public client and the manager before any request', async (id) => {
+    const client = createFileFnClient({ baseUrl: 'https://api.test/files' });
+
+    const fromClient = await client.resumeUpload(id, blob(10)).done().catch((e: unknown) => e);
+    const fromManager = await manager().resumeUpload(id, blob(10)).catch((e: unknown) => e);
+
+    expect((fromClient as { code?: string }).code).toBe('FILEFN_INVALID_UPLOAD_SESSION_ID');
+    expect((fromManager as { code?: string }).code).toBe('FILEFN_INVALID_UPLOAD_SESSION_ID');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+});

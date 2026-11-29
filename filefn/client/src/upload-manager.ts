@@ -1,4 +1,4 @@
-import type { HttpClient } from "./client.js";
+import { isWellFormedId, type HttpClient } from "./client.js";
 import type {
   InitUploadResponse,
   PendingLocalDescriptor,
@@ -447,6 +447,9 @@ export class UploadManager {
     if (initResponse.status === "completed") {
       return this.reconcileCompletedSession(initResponse, prepared.fileId, signal);
     }
+    if (initResponse.fileId !== undefined && initResponse.fileId !== prepared.fileId) {
+      throw createClientError(UPLOAD_RESULT_INVALID_ERROR, 'The upload session names another file', { uploadSessionId });
+    }
     if (initResponse.status === "aborted" || initResponse.status === "expired") {
       // A decoded success with a well-formed session confirms the end (and
       // retires the key).
@@ -591,6 +594,9 @@ export class UploadManager {
     uploadSessionToken?: string,
     handle?: UploadHandle,
   ): Promise<UploadResult> {
+    if (!isWellFormedId(uploadSessionId)) {
+      throw createClientError('FILEFN_INVALID_UPLOAD_SESSION_ID', 'uploadSessionId is not a well-formed session ID', { uploadSessionId });
+    }
     const signal = this.abortController.signal;
     this.file = file;
     this.uploadSessionToken = uploadSessionToken;
@@ -615,6 +621,7 @@ export class UploadManager {
         handle.fileId = status.fileId;
       }
     }
+    const knownFileId = handle?.fileId || status.fileId;
 
     const recordedParts = status.recordedParts || status.uploadedParts || [];
     this.completedParts = new Set(recordedParts);
@@ -635,6 +642,12 @@ export class UploadManager {
       this.uploadSessionToken,
       signal,
     );
+    if (knownFileId && result.fileId !== knownFileId) {
+      throw createClientError(FILE_ID_MISMATCH_ERROR, 'Server completed upload with a different fileId than the client requested', {
+        expectedFileId: knownFileId,
+        actualFileId: result.fileId,
+      });
+    }
     if (handle) {
       handle.fileId = result.fileId;
     }
@@ -665,9 +678,10 @@ export class UploadManager {
     }
   }
 
-  /** A status read is used only when its IDs, layout and parts (1..totalParts) fit this session. */
+  /** A status read is used only when its IDs, layout and distinct parts (1..totalParts) fit this session. */
   private checkStatusSnapshot(status: UploadStatusResponse, expectedFileId?: string): void {
     const s = this.session!;
+    const parts = status.recordedParts || status.uploadedParts || [];
     const differs = (value: unknown, expected: unknown) => value !== undefined && value !== expected;
     if (
       differs(status.uploadSessionId, s.uploadSessionId) ||
@@ -675,7 +689,8 @@ export class UploadManager {
       differs(status.totalParts, s.totalParts) ||
       differs(status.fileSize, s.fileSize) ||
       (s.totalParts > 1 && differs(status.chunkSizeBytes, s.chunkSizeBytes)) ||
-      !(status.recordedParts || status.uploadedParts || []).every((part) => part >= 1 && part <= s.totalParts)
+      new Set(parts).size !== parts.length ||
+      !parts.every((part) => Number.isInteger(part) && part >= 1 && part <= s.totalParts)
     ) {
       throw createClientError(UPLOAD_RESULT_INVALID_ERROR, 'The upload status does not describe this session', {
         uploadSessionId: s.uploadSessionId,
