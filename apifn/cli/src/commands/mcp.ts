@@ -341,9 +341,11 @@ export const MAX_STDIO_FRAME = 10 * 1024 * 1024;
  * MCP's stdio framing: one JSON-RPC message per line, read from `input` and written to `output`.
  * A line longer than `maxFrame` characters is reported through `onerror` and dropped up to its
  * newline, so a client cannot grow the buffer without bound; the lines after it still count.
- * An output that fails, closes, finishes or is already gone at start, or a stream failure seen
- * before start (`earlierFailure`), is reported through `onerror` and closes the transport: every pending and later send rejects, and `closed` settles. After the
- * close the output keeps a no-op "error" listener, so a late write failure is never uncaught.
+ * An output that fails, closes, finishes or is already gone at start, an input already errored, or
+ * a stream failure the stdio owner saw before start (`earlier`), is reported through `onerror` and
+ * closes the transport: every pending and later send rejects, and `closed` settles. What the owner
+ * read before start is framed first, ahead of anything read later. After the close the output
+ * keeps a no-op "error" listener, so a late write failure is never uncaught.
  */
 export class LineTransport implements McpTransport {
   onclose?: () => void;
@@ -364,8 +366,8 @@ export class LineTransport implements McpTransport {
     private readonly input: Readable,
     private readonly output: Writable,
     private readonly maxFrame = MAX_STDIO_FRAME,
-    /** A failure of the input or output seen before the transport took them over (while the config loaded). */
-    private readonly earlierFailure?: () => Error | undefined
+    /** The streams' owner before the transport took them over (while the config loaded). */
+    private readonly earlier?: Pick<StdioWatch, "failure" | "take">
   ) {
     this.closed = new Promise((resolve) => (this.markClosed = resolve));
   }
@@ -442,15 +444,20 @@ export class LineTransport implements McpTransport {
   }
 
   async start(): Promise<void> {
+    const buffered = this.earlier?.take() ?? [];
     this.input.on("data", this.onData);
     this.input.on("error", this.onInputError);
     this.output.on("error", this.onOutputError);
     this.output.on("close", this.onOutputEnd);
     this.output.on("finish", this.onOutputEnd);
     // An output that went away before serving started (while the config loaded, say) emits nothing more.
-    const earlier = this.earlierFailure?.();
+    const earlier = this.earlier?.failure();
     if (earlier) this.fail(earlier);
     else if (this.outputGone()) this.fail(this.output.errored ?? new Error("The stdio output closed before serving started"));
+    else if (this.input.errored) this.fail(this.input.errored);
+    // No data event can come between these: the owner's chunks are framed before any later one.
+    for (const chunk of buffered) if (!this.isClosed) this.onData(chunk);
+    if (!this.isClosed) this.input.resume();
   }
 
   async send(message: JsonRpcMessage): Promise<void> {
@@ -511,12 +518,17 @@ function ignoreOutputError(): void {}
  */
 function releaseErrors(stream: Readable | Writable, listener: (error: Error) => void): void {
   stream.off("error", listener);
-  type DestroyState = { errorEmitted?: boolean; closeEmitted?: boolean } | undefined;
+  type DestroyState = { errorEmitted?: boolean; closeEmitted?: boolean; closed?: boolean } | undefined;
   const state = ((stream as { _readableState?: DestroyState })._readableState ??
     (stream as { _writableState?: DestroyState })._writableState) as DestroyState;
+  // Nothing more can be emitted once the error or close was, or a destroy finished with no error.
+  const settled = () => Boolean(state?.errorEmitted || state?.closeEmitted || (state?.closed && !stream.errored));
   // Destroyed, or errored without autoDestroy (its error comes on a later tick, not destroyed).
-  if ((!stream.destroyed && !stream.errored) || state?.errorEmitted || state?.closeEmitted) return;
+  if ((!stream.destroyed && !stream.errored) || settled()) return;
+  // A stream with emitClose:false emits nothing after a clean destroy: the sink goes once it settles.
+  const timer = setInterval(() => settled() && release(), 10).unref();
   const release = () => {
+    clearInterval(timer);
     stream.off("error", release);
     stream.off("close", release);
   };
@@ -550,7 +562,7 @@ async function serveStdio(
   signal: AbortSignal | undefined,
   watch: StdioWatch | undefined
 ): Promise<void> {
-  const transport = new LineTransport(stdin, stdout, MAX_STDIO_FRAME, watch?.failure);
+  const transport = new LineTransport(stdin, stdout, MAX_STDIO_FRAME, watch);
   // The server also stops when its output fails or closes (a client gone: EPIPE).
   const stopped = new AbortController();
   void transport.closed.then(() => stopped.abort());
@@ -770,16 +782,24 @@ interface StdioWatch {
   readonly failure: () => Error | undefined;
   /** Aborts at the first failure, or once the input ends or closes. */
   readonly signal: AbortSignal;
+  /** Hands over what was read from the input so far; the owner reads no more. */
+  readonly take: () => Array<Buffer | string>;
   readonly stop: () => void;
 }
 
+/** How much the stdio owner reads ahead while loading before it pauses the input. */
+const MAX_READ_AHEAD = MAX_STDIO_FRAME;
+
 /**
- * The stdio streams' one owner from command start until the transport takes them over: records
- * the first failure (an input error, or an output error, close or finish) and whether the input
- * ended or closed, and aborts `signal` at either, so loading stops (its loader killed, once the
- * config leaves stdio as the mode) and serving never starts on a gone client. A failure before start is then neither uncaught nor lost: the
- * transport fails with it at start. `stop()` is idempotent and leaves the streams' listeners as
- * they were (a stream mid-destroy keeps an error sink until that destroy has emitted).
+ * The stdio streams' one owner from command start until the transport takes them over: reads the
+ * input from the start (a paused pipe reports its end only once read), keeping what it reads for
+ * the transport (`take()`; up to MAX_READ_AHEAD, then it pauses), records the first failure (an
+ * input error, or an output error, close or finish) and whether the input ended or closed, and
+ * aborts `signal` at either, so loading stops (its loader killed, once the config leaves stdio as
+ * the mode) and serving never starts on a gone client. A failure before start is then neither
+ * uncaught nor lost: the transport fails with it at start. `stop()` is idempotent and leaves the
+ * streams' listeners as they were (a stream mid-destroy keeps an error sink until that destroy
+ * has emitted), pausing the input again unless the transport took it over.
  */
 function watchStdio(input: Readable, output: Writable): StdioWatch {
   let failure: Error | undefined;
@@ -790,6 +810,23 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
   };
   const onOutputEnd = () => onError(new Error("The stdio output closed before serving started"));
   const onInputEnd = () => controller.abort();
+  let chunks: Array<Buffer | string> = [];
+  let readAhead = 0;
+  const onData = (chunk: Buffer | string) => {
+    chunks.push(chunk);
+    readAhead += chunk.length;
+    if (readAhead > MAX_READ_AHEAD) input.pause();
+  };
+  let taken = false;
+  const take = () => {
+    taken = true;
+    input.off("data", onData);
+    const read = chunks;
+    chunks = [];
+    return read;
+  };
+  input.on("data", onData);
+  input.resume();
   input.on("error", onError);
   input.on("end", onInputEnd);
   input.on("close", onInputEnd);
@@ -799,14 +836,20 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
   // A stream already gone before the command started emits nothing more.
   if (output.destroyed || output.writableEnded || output.writableFinished || output.errored) {
     onError(output.errored ?? new Error("The stdio output closed before serving started"));
-  } else if (input.readableEnded || input.destroyed) onInputEnd();
+  } else if (input.errored) onError(input.errored);
+  else if (input.readableEnded || input.destroyed) onInputEnd();
   let stopped = false;
   return {
     failure: () => failure,
     signal: controller.signal,
+    take,
     stop() {
       if (stopped) return;
       stopped = true;
+      if (!taken) {
+        take();
+        if (input.listenerCount("data") === 0) input.pause();
+      }
       releaseErrors(input, onError);
       input.off("end", onInputEnd);
       input.off("close", onInputEnd);

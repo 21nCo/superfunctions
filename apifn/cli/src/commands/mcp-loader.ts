@@ -14,7 +14,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { loadConfig, snapshotMcpConfig, type ApifnMcpConfig } from "../config.js";
-import { types } from "node:util";
+import { isDeepStrictEqual, types } from "node:util";
+import { introspectRouter } from "@apifn/core";
 import { buildSpecFromRouter } from "./generate.js";
 import type { Router } from "@superfunctions/http";
 import { assertPlainData, assertSecurityRequirements } from "./mcp-plain-data.js";
@@ -89,31 +90,60 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
     );
   }
   const unsecured: Array<[object, string]> = [];
+  let snapshot: Router<unknown> | undefined;
   const { doc } = await buildSpecFromRouter({
     routerPath: request.routerPath,
     cwd,
     config,
-    prepareRouter: (router) => snapshotRouter(router, unsecured),
+    prepareRouter: (router) => (snapshot = snapshotRouter(router, unsecured)),
     securitySchemes: mcp.securitySchemes,
   });
   // The document used the snapshot; a meta that gained security meanwhile disagrees with it.
   for (const [meta, route] of unsecured) {
     if ("security" in meta) throw new Error(`Route ${route}: its meta gained security while the document was built; declare it up front`);
   }
-  return { doc: plainDocument(doc, "The router's OpenAPI document"), mcp };
+  const plain = plainDocument(doc, "The router's OpenAPI document");
+  assertSecurityAsChecked(snapshot!, plain);
+  return { doc: plain, mcp };
 }
 
 /**
- * The routes as read once, each declared `security` checked and copied: the document is built from
- * this snapshot, so a router that answers differently on a later read (its getRoutes or a security
- * getter) cannot change what was checked. Fails unless every `security` is absent or well-formed.
+ * The routes as read once, with no code the router supplies running while they are read (no
+ * getter, no Proxy trap: see {@link ownData}), each declared `security` checked, copied and
+ * frozen. The document is built from this snapshot alone, so nothing the router does before or
+ * after can change what was checked. Fails unless every `security` is absent or well-formed.
  */
 function snapshotRouter(router: Router<unknown>, unsecured: Array<[object, string]>): Router<unknown> {
-  const routes = Array.from(router.getRoutes(), (route) => {
-    const { method, path: routePath, meta } = route;
-    return { method, path: routePath, meta: snapshotMeta(meta, `${String(method).toUpperCase()} ${routePath}`, unsecured) };
+  const listed: unknown = router.getRoutes();
+  if (!Array.isArray(listed) || types.isProxy(listed)) throw new Error("The router's getRoutes() must return an array");
+  const length = ownData(listed, "length", "getRoutes()")!.value as number;
+  const routes = Array.from({ length }, (_, index) => {
+    const where = `getRoutes()[${index}]`;
+    const route = ownData(listed, String(index), "getRoutes()")?.value;
+    if (route === null || typeof route !== "object") throw new Error(`${where} is not a route object`);
+    const [method, routePath, meta] = ["method", "path", "meta"].map((key) => ownData(route, key, where)?.value);
+    const name = `${String(method).toUpperCase()} ${String(routePath)}`;
+    return { method, path: routePath, meta: snapshotMeta(meta, name, unsecured) };
   });
   return { getRoutes: () => routes } as unknown as Router<unknown>;
+}
+
+/**
+ * `{ value }` of `object`'s own data property `key`, or `undefined` when nothing on its prototype
+ * chain has `key`, read without running code the router supplies. Refuses (naming `where`) a Proxy
+ * anywhere on the chain, an accessor (its getter could answer each read differently, or change
+ * another field), and a key found only on a prototype.
+ */
+function ownData(object: object, key: string, where: string): { value: unknown } | undefined {
+  for (let current: object | null = object; current !== null; current = Object.getPrototypeOf(current) as object | null) {
+    if (types.isProxy(current)) throw new Error(`${where} ${current === object ? "is" : "inherits from"} a Proxy; use a plain object`);
+    const descriptor = Object.getOwnPropertyDescriptor(current, key);
+    if (!descriptor) continue;
+    if (current !== object) throw new Error(`${where}: ${key} is inherited; declare it on the object itself`);
+    if (!("value" in descriptor)) throw new Error(`${where}: ${key} is a getter or setter; use a data property`);
+    return { value: descriptor.value };
+  }
+  return undefined;
 }
 
 /** The fields the introspector reads from a route's meta (KNOWN_DESCRIPTOR_KEYS in @apifn/core's introspect.ts). */
@@ -133,33 +163,56 @@ const DESCRIPTOR_KEYS = [
 
 function snapshotMeta(meta: unknown, route: string, unsecured: Array<[object, string]>): unknown {
   if (meta === null || (typeof meta !== "object" && typeof meta !== "function")) return meta;
-  // A Proxy could answer the checks below differently from the generator's later reads.
-  if (types.isProxy(meta)) throw new Error(`Route ${route}: meta is a Proxy; use a plain object`);
-  const declared = "security" in meta;
-  if (!declared) unsecured.push([meta, route]);
-  const fields = meta as Record<string, unknown>;
+  const where = `Route ${route}: meta`;
+  const security = ownData(meta, "security", where);
+  const named = (copy: Record<string, unknown>) => (typeof copy.operationId === "string" ? ` (${copy.operationId})` : "");
   // The introspector reads a descriptor only from a non-array object; any other container
   // would have its security ignored.
   if (typeof meta === "function" || Array.isArray(meta)) {
-    if (!declared) return meta;
-    const operationId = typeof fields.operationId === "string" ? ` (${fields.operationId})` : "";
+    if (!security) {
+      unsecured.push([meta, route]);
+      return meta;
+    }
+    const operationId = named({ operationId: ownData(meta, "operationId", where)?.value });
     throw new Error(
       `Route ${route}${operationId}: meta is ${typeof meta === "function" ? "a function" : "an array"}, so its security is not read; use a plain object`
     );
   }
-  // Each field the introspector reads, read once from meta itself (so its getters see their own
-  // receiver): the document is built from these values, never from meta again.
   const copy: Record<string, unknown> = {};
-  for (const key of DESCRIPTOR_KEYS) if (key in meta) copy[key] = fields[key];
-  if (!declared) return copy;
+  for (const key of DESCRIPTOR_KEYS) {
+    const field = key === "security" ? security : ownData(meta, key, where);
+    if (field) copy[key] = field.value;
+  }
+  if (!security) {
+    unsecured.push([meta, route]);
+    return copy;
+  }
   try {
     assertSecurityRequirements(copy.security, "security");
   } catch (error) {
-    const operationId = typeof copy.operationId === "string" ? ` (${copy.operationId})` : "";
-    throw new Error(`Route ${route}${operationId}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`Route ${route}${named(copy)}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  copy.security = structuredClone(copy.security);
+  copy.security = deepFreeze(structuredClone(copy.security));
   return copy;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object") for (const each of Object.values(value)) deepFreeze(each);
+  return Object.freeze(value);
+}
+
+/**
+ * Fails unless every operation in the document carries exactly the security checked for its route
+ * in the snapshot (the generator keeps a non-empty list only), read from the plain document.
+ */
+function assertSecurityAsChecked(snapshot: Router<unknown>, doc: Record<string, unknown>): void {
+  const paths = (doc.paths ?? {}) as Record<string, Record<string, { security?: unknown } | undefined> | undefined>;
+  for (const route of introspectRouter(snapshot)) {
+    const expected = route.security?.length ? route.security : undefined;
+    if (!isDeepStrictEqual(paths[route.path]?.[route.method.toLowerCase()]?.security, expected)) {
+      throw new Error(`Route ${route.method} ${route.path}: the document's security differs from the security checked for the route`);
+    }
+  }
 }
 
 /**
