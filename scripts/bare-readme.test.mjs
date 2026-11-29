@@ -317,6 +317,11 @@ test('readmeProblems enforces the front-door README rules', () => {
   const atKey = { name: 'fixture', exports: { './operator@v1': './operator.js' } };
   assert.deepEqual(readmeProblems(good.replace("from 'fixture'", "from 'fixture/operator@v1'"), atKey), []);
   assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/operator@v2'"), atKey).join(), /no import from "fixture\/<subpath>"/);
+  // Up to the matching quote: spaces and the other quote character are part of the subpath.
+  const oddKeys = { name: 'fixture', exports: { './operator guide': './o.js', "./it's": './i.js' } };
+  assert.deepEqual(readmeProblems(good.replace("from 'fixture'", "from 'fixture/operator guide'"), oddKeys), []);
+  assert.deepEqual(readmeProblems(good.replace("from 'fixture'", 'from "fixture/it\'s"'), oddKeys), []);
+  assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/operator  guide'"), oddKeys).join(), /no import from "fixture\/<subpath>"/);
   // The closing quote must match the opening quote of the same import form, in every form.
   for (const line of ['const op = await import("fixture/operator@oops");', 'import "fixture/operator@oops";', '} from "fixture/operator@oops";', "import { a } from 'fixture/operator@oops';"]) {
     assert.match(readmeProblems(good.replace("import { a } from 'fixture';", line), subpaths).join(), /no import from "fixture\/<subpath>"/, line);
