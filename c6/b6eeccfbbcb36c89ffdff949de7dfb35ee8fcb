@@ -62,6 +62,8 @@ catchfn/typescript/src/events.ts
   s_39a868e1585a27::t_25041b387faed0 47-48
   s_233d11e8c99fe5::t_f30b2dd3542d23 49-56,124,147-160,289-290,334-338,376
   s_233d11e8c99fe5::t_942c459fc48479 16
+catchfn/typescript/front-door.template.md
+  s_233d11e8c99fe5::t_3bec641a6c8cca 52-53,58,66-74,194-198,285,319
 ---
 {
   "schema_version": "authorship/3.0.0",
