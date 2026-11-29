@@ -1255,8 +1255,8 @@ describe("fish completion script", () => {
     expect(script).toContain(`complete -c tool -n '__clifn_tool_value "" -p' -f -a 'b1'\n`);
     expect(script).toContain(`complete -c tool -n '__clifn_tool_value "" --out' -f -a 'json table'\n`);
     expect(script).toContain(`complete -c tool -n '__clifn_tool_at ""' -f -a 'run'\n`);
-    // Only where the two can meet: a long alias keeps -r on its own line, and an -op in a sibling or kept to its own
-    // level leaves -p alone.
+    // Only where the two can meet: a long alias keeps -r on its own line, and an -op in a sibling, kept to its own
+    // level, or below a child that redefines the short name (c's -s and -os) leaves the short name alone.
     const scoped = renderCompletion(
       {
         name: "tool",
@@ -1264,10 +1264,12 @@ describe("fish completion script", () => {
           { short: "-v", takesValue: false },
           { long: "--port", short: "-p", takesValue: true, choices: ["dev"] },
           { long: "--root", short: "-r", takesValue: true, inherited: false },
+          { short: "-s", takesValue: true },
         ],
         commands: [
           { name: "near", options: [{ short: "-op", takesValue: true }] },
           { name: "a", options: [{ long: "--peer", short: "-q", takesValue: true }] },
+          { name: "c", options: [{ short: "-s", takesValue: false }, { short: "-os", takesValue: true }] },
           { name: "b", options: [{ short: "-oq", takesValue: true }, { short: "-xr", takesValue: true }] },
         ],
       },
@@ -1278,8 +1280,11 @@ describe("fish completion script", () => {
       `complete -c tool -n '__clifn_tool_owns "" --port' -l 'port' -x -a 'dev'`,
       `complete -c tool -n '__clifn_tool_owns "" -p' -s 'p' -f -a 'dev'`,
       `complete -c tool -n '__clifn_tool_owns "" --root' -l 'root' -s 'r' -r -F`,
+      `complete -c tool -n '__clifn_tool_owns "" -s' -s 's' -r -F`,
       `complete -c tool -n '__clifn_tool_owns near -op' -o 'op' -r -F`,
       `complete -c tool -n '__clifn_tool_owns a --peer' -l 'peer' -s 'q' -r -F`,
+      `complete -c tool -n '__clifn_tool_owns c -s' -s 's'`,
+      `complete -c tool -n '__clifn_tool_owns c -os' -o 'os' -r -F`,
       `complete -c tool -n '__clifn_tool_owns b -oq' -o 'oq' -r -F`,
       `complete -c tool -n '__clifn_tool_owns b -xr' -o 'xr' -r -F`,
     ]);

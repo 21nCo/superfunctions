@@ -1516,11 +1516,16 @@ function renderFish(root: Level): string {
     ends.set(level.key, { own: new Set(names.map(({ last }) => last)), passed: new Set(passed.map(({ last }) => last)), below: new Set() });
   }
   const endsAt = (key: string): Ends => ends.get(key) as Ends;
+  // A child that redefines -x keeps the parent's -x from its own old-style names, and from those below it when its -x
+  // passes down.
+  const shortNames = (flags: Flag[]): Set<string> =>
+    new Set(flags.flatMap((flag) => flagNames(flag)).filter((name) => !name.startsWith("--") && !isOldStyle(name)).map((name) => name.slice(1)));
   for (const level of [...levels].reverse()) {
     for (const child of level.children) {
-      for (const last of [...endsAt(child.key).own, ...endsAt(child.key).below]) {
-        endsAt(level.key).below.add(last);
-      }
+      const atChild = shortNames(child.ownFlags);
+      const belowChild = shortNames(child.ownFlags.filter((flag) => flag.inherited));
+      [...endsAt(child.key).own].filter((last) => !atChild.has(last)).forEach((last) => endsAt(level.key).below.add(last));
+      [...endsAt(child.key).below].filter((last) => !belowChild.has(last)).forEach((last) => endsAt(level.key).below.add(last));
     }
   }
   // A one-letter name of this flag that ends an old-style name in effect at some path where this flag is too: at its
