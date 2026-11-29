@@ -1,0 +1,23 @@
+README.md
+  s_1f198051595749::t_1fa39a0365a97f 278-281
+scripts/bare-readme.mjs
+  s_1f198051595749::t_b704e39f6c8b95 74-80,84-99,114-119,126,149-151,225-228,230-232,237,240,267-272,292,318,355-357,379,396,398-400,405,408-416,442-443
+scripts/bare-readme.test.mjs
+  s_1f198051595749::t_d441c8aecb2c13 100-101,216-221,227,232,240,274-280,287,323,328,330,333,341,344,348,353,361,365,367,370,373,377,379-381,384,388-400,406
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "49a56c2eb237540085d2dc5794739aac62e7ca2a",
+  "prompts": {},
+  "sessions": {
+    "s_1f198051595749": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5bafa47f-5538-4597-877b-4fc410e33515",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

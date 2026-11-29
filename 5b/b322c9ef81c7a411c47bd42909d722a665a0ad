@@ -1,0 +1,37 @@
+apifn/cli/src/commands/mcp.ts
+  s_b1eef171f203fc::t_482fffcbf0783a 1-3,6,9,12,14,19,21,24,27-29,59-77,89-91,95-100,102-161,236,246,280,311-317,425-426,430-434,436-475,477-480,483-487
+apifn/cli/README.md
+  s_b1eef171f203fc::t_e317059d80d897 315
+apifn/cli/__tests__/config.test.ts
+  s_b1eef171f203fc::t_af7f6a5ab16e90 84-93
+apifn/cli/__tests__/fixtures/mcp/apifn.config.ts
+  s_b1eef171f203fc::t_495d4af6dce637 1-4,7
+apifn/cli/__tests__/fixtures/mcp/router.ts
+  s_b1eef171f203fc::t_55d20418a748d6 1-2,4-6,10-15
+apifn/cli/__tests__/mcp-command.test.ts
+  s_b1eef171f203fc::t_71e47da06d0504 16-17,48-49,51,164,168,180-181,183,190-192,196-198,269-270,272,325,338,355,422-471
+apifn/cli/src/commands/mcp-loader.ts
+  s_b1eef171f203fc::t_b830a5c994f018 1-66
+apifn/cli/src/config.ts
+  s_b1eef171f203fc::t_bd82267f3161fb 121-129,131
+apifn/cli/src/index.ts
+  s_b1eef171f203fc::t_7f952ef80733d3 17,576-577
+apifn/cli/tsup.config.ts
+  s_b1eef171f203fc::t_726f6b5db238b0 4-5,10-11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5bb322c9ef81c7a411c47bd42909d722a665a0ad",
+  "prompts": {},
+  "sessions": {
+    "s_b1eef171f203fc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "477deda7-2939-4669-8bf2-85528861cbfb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
