@@ -1,0 +1,31 @@
+apifn/cli/README.md
+  s_39ebc4ced6e70c::t_409adcea9ddf06 331
+apifn/cli/__tests__/mcp-command.test.ts
+  s_39ebc4ced6e70c::t_e81cff6daa846c 1372,1376,1378-1383,1387-1388,1390-1391,1393-1400,1413,1418-1419,1423-1435
+apifn/cli/src/commands/mcp.ts
+  s_238b44db5a2b4e::t_71f9f0f27ff78e 353-355,469,833-836,844,877-878,890,892-894,898,921-922,924,927,942
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ce56ad4e88cd7b77ebc5e529bcc8ac872d95df0d",
+  "prompts": {},
+  "sessions": {
+    "s_238b44db5a2b4e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5f62d7d2-2372-49d3-bbd7-2bb0ef51740f",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_39ebc4ced6e70c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22903-e58e-7673-9ffe-205960c22314",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

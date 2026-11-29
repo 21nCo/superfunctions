@@ -1,0 +1,21 @@
+.github/workflows/ci.yml
+  s_d5a293352a5ea5::t_53369de0dbec79 363-365,369
+apifn/cli/src/commands/check-publish.ts
+  s_d5a293352a5ea5::t_8bf0a978bf0bcc 418-420
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "941f648bd93b006c0a77252d7f3497c8155fab39",
+  "prompts": {},
+  "sessions": {
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,55 @@
+catchfn/typescript/README.md
+  s_233d11e8c99fe5::t_12a30c1cff8672 7-10,46-47,52,60-66,186-188
+  s_233d11e8c99fe5::t_775fd177245c01 309,326-329
+catchfn/typescript/src/events.ts
+  s_233d11e8c99fe5::t_f30b2dd3542d23 49-56,124,147-160,289-290,334-338,376
+  s_39a868e1585a27::t_25041b387faed0 47-48
+catchfn/typescript/src/utils/redaction.ts
+  s_233d11e8c99fe5::t_a2ec22d6e2647a 93-104
+catchfn/typescript/src/index.ts
+  s_233d11e8c99fe5::t_f30b2dd3542d23 23
+catchfn/typescript/test/schema.test.ts
+  s_233d11e8c99fe5::t_576661f09a8103 8,30-33
+catchfn/typescript/package.json
+  s_233d11e8c99fe5::t_576661f09a8103 3
+catchfn/typescript/test/console.test.ts
+  s_233d11e8c99fe5::t_576661f09a8103 32,38-42,44-58,71-74,77-92,97,100-101,116,119-120
+  s_233d11e8c99fe5::t_85ac925bb99731 59-69
+  s_233d11e8c99fe5::t_b620c664d8cbb8 171
+catchfn/typescript/src/utils/stack.ts
+  s_233d11e8c99fe5::t_a2ec22d6e2647a 1-59
+catchfn/typescript/src/collectors/console.ts
+  s_233d11e8c99fe5::t_f30b2dd3542d23 2,4,7-42,62,65-70,73,123,132-134
+catchfn/typescript/test/errors.test.ts
+  s_233d11e8c99fe5::t_12a30c1cff8672 4,122-159
+  s_233d11e8c99fe5::t_453eef33b94172 160
+catchfn/typescript/src/collectors/errors.ts
+  s_233d11e8c99fe5::t_f30b2dd3542d23 6
+  s_233d11e8c99fe5::t_a2ec22d6e2647a 5,42-47,52,60-67,73
+package-lock.json
+  s_233d11e8c99fe5::t_2290c5a4106489 7540
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5512ee65d6ce0c919f60cb8ac8e1d01b259635f6",
+  "prompts": {},
+  "sessions": {
+    "s_233d11e8c99fe5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22838-82b5-7b50-b7e3-9a0c46a52173",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
