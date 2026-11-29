@@ -14,8 +14,13 @@
  * shows DataFn's own tables need no particular one. Every write, drain and cleanup is scoped to a namespace
  * unique to this run. Each "process" is its own connection pool; a restart
  * is a new pool over the same database. DATAFN_TEST_MYSQL_ENGINE_DATABASE
- * names a second scratch database on the same server, whose commit-event
- * tables the engine test converts to MyISAM and drops again.
+ * names a second, empty scratch database on the same server for the engine
+ * test. Before any DDL there, the test checks through the server that it is
+ * not the suite's database (as the server compares names, letter case
+ * included) and holds no table, and refuses it otherwise. It then creates the
+ * commit-event tables, DataFn's internal tables and this run's attachment
+ * table there, converts the commit-event tables to MyISAM and back, and
+ * teardown drops exactly the tables it created; the database itself is kept.
  */
 import { INTERNAL_TABLE_SCHEMAS } from "../src/execution/internal-tables.js";
 import { CompiledQuery, Kysely, MysqlDialect } from "kysely";
@@ -74,7 +79,7 @@ function guideDdl(): string[] {
 // Loaded at run time: the driver is not a dependency of @datafn/server.
 let createPool: (config: Record<string, unknown>) => unknown;
 let createConnection: (config: Record<string, unknown>) => {
-  promise(): { query(sql: string, params?: unknown[]): Promise<unknown>; end(): Promise<void> };
+  promise(): { query(sql: string, params?: unknown[]): Promise<unknown>; end(): Promise<void>; destroy(): void };
 };
 const run = `${process.pid}_${Date.now()}`;
 const noteTable = `data54_note_${run}`;
@@ -221,6 +226,33 @@ let engineAdmin: Adapter | undefined;
 function engineTables(): string[] {
   return [COMMIT_EVENT_OUTBOX_TABLE, COMMIT_EVENT_FENCE_TABLE, attachmentTable, ...Object.keys(INTERNAL_TABLE_SCHEMAS)];
 }
+/** The tables teardown drops from the engine test's database: set once the test has claimed it. */
+let engineOwned: string[] = [];
+
+/**
+ * Claims DATAFN_TEST_MYSQL_ENGINE_DATABASE for the engine test, reading only:
+ * it must be another database than the suite's, as the server resolves and
+ * compares names (case-insensitively when lower_case_table_names is 1 or 2),
+ * and hold no table, so every table there afterwards is one this run created.
+ */
+async function claimEngineDatabase(target: Adapter): Promise<void> {
+  const [suite] = await admin.rawSql!.query("SELECT DATABASE() AS name, @@lower_case_table_names AS folding");
+  const [engine] = await target.rawSql!.query(
+    "SELECT DATABASE() AS name, (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()) AS tables",
+  );
+  const fold = (name: unknown) => (Number(suite.folding) === 0 ? String(name) : String(name).toLowerCase());
+  if (engine.name == null || fold(engine.name) === fold(suite.name)) {
+    throw new Error(
+      `DATAFN_TEST_MYSQL_ENGINE_DATABASE (${engineDatabase}) is the suite's database ${String(suite.name)}; name a disposable one`,
+    );
+  }
+  if (Number(engine.tables) !== 0) {
+    throw new Error(
+      `DATAFN_TEST_MYSQL_ENGINE_DATABASE (${engineDatabase}) holds ${String(engine.tables)} table(s); name an empty disposable database`,
+    );
+  }
+  engineOwned = engineTables();
+}
 
 /** DataFn's internal tables as the suite creates them on MySQL (string keys, InnoDB). */
 function internalTableDdl(): string[] {
@@ -320,8 +352,8 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
             { label: `delete fence ${key}`, run: sql(`DELETE FROM \`${COMMIT_EVENT_FENCE_TABLE}\` WHERE \`id\` = ?`, [key]) },
           ];
         }),
-        // The engine test's database is dedicated to it: drop what it created.
-        ...engineTables().map((table) => ({
+        // Only the tables the engine test created, in the empty database it claimed.
+        ...engineOwned.map((table) => ({
           label: `drop ${engineDatabase}.${table}`,
           run: () => engineAdmin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${table}\``),
         })),
@@ -733,16 +765,11 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
   });
 
   it.skipIf(!engineDatabase)("refuses a delete, keeping the record, while a commit-event table is MyISAM", async () => {
-    // The test converts and drops that database's commit-event tables, so it
-    // must be a disposable one, never the suite's shared database.
-    if (engineDatabase === connection().database) {
-      throw new Error(
-        `DATAFN_TEST_MYSQL_ENGINE_DATABASE (${engineDatabase}) must name a disposable database other than DATAFN_TEST_MYSQL_URL's`,
-      );
-    }
+    // The test creates, converts and drops tables there, so before any DDL
+    // the database must be a disposable empty one, never the suite's.
     engineAdmin = startProcess(1, engineDatabase);
+    await claimEngineDatabase(engineAdmin);
     const exec = (statement: string) => engineAdmin!.rawSql!.execute(statement);
-    for (const table of engineTables()) await exec(`DROP TABLE IF EXISTS \`${table}\``);
     for (const statement of [...guideDdl(), ...internalTableDdl(), attachmentDdl()]) await exec(statement);
     const attachments = async () =>
       (await engineAdmin!.rawSql!.query(`SELECT id FROM \`${attachmentTable}\``)).map((row) => String(row.id));
@@ -780,5 +807,8 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     expect(await attachments()).toEqual([]);
     expect(await storedEvents()).toBe(1);
     await stopProcess(db);
+    // Teardown drops engineOwned, which covers every table now there.
+    const present = await engineAdmin!.rawSql!.query("SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()");
+    expect(present.map((row) => String(row.name)).filter((name) => !engineOwned.includes(name))).toEqual([]);
   });
 });

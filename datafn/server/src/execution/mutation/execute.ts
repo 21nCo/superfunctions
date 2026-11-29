@@ -998,6 +998,10 @@ async function executeMutationCore(
         };
     }
   } catch (error: any) {
+    // DATA-54: a commit-event refusal inside the write (a cascade the
+    // database would finish without events, say) goes to the transaction's
+    // handler, which reports its message and does not store it.
+    if (isCommitEventsInvalid(error)) throw error;
     if (mutation.operation === "share") {
       failedShareCompensation = getFailedShareCompensation(error);
     }

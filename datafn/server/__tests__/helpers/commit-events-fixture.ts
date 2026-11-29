@@ -268,12 +268,12 @@ const RUN = `${process.pid}-${Date.now()}`;
 export async function serveCleanup(
   db: Adapter,
   plugins: unknown[] = [attachmentCleanupPlugin()],
-  options: { tenant?: string; track?: <T>(work: Promise<T>) => Promise<T> } = {},
+  options: { tenant?: string; track?: <T>(work: Promise<T>) => Promise<T>; schema?: unknown } = {},
 ) {
   const tenant = options.tenant;
   const track = options.track ?? (<T>(work: Promise<T>) => work);
   const server = await createDatafnServer({
-    schema: cleanupSchema,
+    schema: options.schema ?? cleanupSchema,
     db,
     authorize: async () => true,
     allowUnknownResources: true,

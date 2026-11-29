@@ -22,6 +22,7 @@ import {
 import type { Adapter, TransactionAdapter } from "@superfunctions/db";
 import type { DFQLMutation } from "./dfql.js";
 import { fkResourceFieldForRelation, htreeFkField } from "../relations/foreign-key.js";
+import { commitEventsCascadeCycle, hasCommitEvents } from "../commit-events.js";
 
 // Local alias — avoids TS2709 ("Cannot use namespace as type") for the @datafn/core re-export.
 type RelationSimpleCapability = "timestamps" | "audit";
@@ -631,6 +632,8 @@ async function applyFkDeletePolicy(options: {
   deletedId: string;
   namespace: string;
   visited: Set<string>;
+  /** Records whose cascade is still running (the current path), each `${resource}:${id}`. */
+  pending: Set<string>;
   changes: RelationMutationChange[];
   extraNullFields?: Record<string, unknown>;
   resourceField?: string;
@@ -646,6 +649,7 @@ async function applyFkDeletePolicy(options: {
     deletedId,
     namespace,
     visited,
+    pending,
     changes,
     extraNullFields,
     resourceField,
@@ -698,6 +702,20 @@ async function applyFkDeletePolicy(options: {
       for (const row of rows) {
         const rowId = String(row.id ?? "");
         if (!rowId) continue;
+        // DATA-54: a row whose own cascade is still running references the
+        // deleted row (a cycle). When the database cascades this relation
+        // too, deleting the deleted row makes the database remove that row
+        // (and what cascades from it) out of DataFn's sight, so commit
+        // events, which report each removed watched row, refuse the delete.
+        // A row that references itself is removed by its own statement.
+        if (
+          pending.has(`${resource}:${rowId}`) &&
+          !(resource === deletedResource && rowId === deletedId) &&
+          (relation.integrity ?? schema.relationIntegrity ?? "application") === "database" &&
+          hasCommitEvents(adapter)
+        ) {
+          throw commitEventsCascadeCycle(resource, rowId, relation.relation ?? relation.inverse ?? relation.type);
+        }
         const cascadeResult = await deleteRecordWithRelationPolicies({
           adapter,
           schema,
@@ -705,6 +723,7 @@ async function applyFkDeletePolicy(options: {
           id: rowId,
           namespace,
           visited,
+          pending,
           changes,
         });
         if (!cascadeResult.ok) return cascadeResult;
@@ -722,21 +741,31 @@ async function deleteRecordWithRelationPolicies(options: {
   id: string;
   namespace: string;
   visited: Set<string>;
+  pending: Set<string>;
   changes: RelationMutationChange[];
 }): Promise<{ ok: true } | { ok: false; code: string; message: string; path: string }> {
-  const { adapter, schema, resource, id, namespace, visited, changes } = options;
+  const { adapter, schema, resource, id, namespace, visited, pending, changes } = options;
   const visitKey = `${resource}:${id}`;
   if (visited.has(visitKey)) return { ok: true };
   visited.add(visitKey);
 
-  const policyResult = await applyRelationDeletePolicies(
-    adapter,
-    schema,
-    resource,
-    id,
-    namespace,
-    visited,
-  );
+  // On the path while its own cascade runs (the root is added by the caller).
+  const alreadyPending = pending.has(visitKey);
+  pending.add(visitKey);
+  let policyResult: Awaited<ReturnType<typeof applyRelationDeletePolicies>>;
+  try {
+    policyResult = await applyRelationDeletePolicies(
+      adapter,
+      schema,
+      resource,
+      id,
+      namespace,
+      visited,
+      pending,
+    );
+  } finally {
+    if (!alreadyPending) pending.delete(visitKey);
+  }
   if (!policyResult.ok) return policyResult;
 
   await adapter.delete({
@@ -934,6 +963,7 @@ export async function applyRelationDeletePolicies(
   id: string,
   namespace: string,
   visited: Set<string> = new Set(),
+  pending: Set<string> = new Set([`${resource}:${id}`]),
 ): Promise<
   | { ok: true; changes: RelationMutationChange[] }
   | { ok: false; code: string; message: string; path: string }
@@ -1023,6 +1053,7 @@ export async function applyRelationDeletePolicies(
         deletedId: id,
         namespace,
         visited,
+        pending,
         changes,
         extraNullFields: fkResourcePatch(relation, "to", null),
         resourceField: endpointIsPolymorphic(relation.to)
@@ -1044,6 +1075,7 @@ export async function applyRelationDeletePolicies(
         deletedId: id,
         namespace,
         visited,
+        pending,
         changes,
         extraNullFields: fkResourcePatch(relation, "from", null),
         resourceField: endpointIsPolymorphic(relation.from)
@@ -1065,6 +1097,7 @@ export async function applyRelationDeletePolicies(
         deletedId: id,
         namespace,
         visited,
+        pending,
         changes,
         extraNullFields: {
           [htreePathField(relation)]: "",

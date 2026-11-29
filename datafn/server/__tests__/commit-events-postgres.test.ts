@@ -157,7 +157,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
       steps: [
         { label: `drop ${noteTable}`, run: ddl(`DROP TABLE IF EXISTS "${noteTable}"`) },
         { label: `drop ${attachmentTable}`, run: ddl(`DROP TABLE IF EXISTS "${attachmentTable}"`) },
-        { label: "delete the run's events", run: sql(`DELETE FROM "${COMMIT_EVENT_OUTBOX_TABLE}" WHERE "namespace" = ?`, [NS]) },
+        { label: "delete the run's events", run: sql(`DELETE FROM "${COMMIT_EVENT_OUTBOX_TABLE}" WHERE "namespace_key" = ?`, [commitEventNamespaceKey(NS)]) },
         { label: "delete the run's fence", run: sql(`DELETE FROM "${COMMIT_EVENT_FENCE_TABLE}" WHERE "id" = ?`, [commitEventNamespaceKey(NS)]) },
       ],
       terminate: terminateSessions,
@@ -170,11 +170,11 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     await admin.rawSql!.execute(`DELETE FROM "${attachmentTable}"`);
     await admin.rawSql!.execute(`DELETE FROM "${noteTable}"`);
     await ensureCommitEventTables(admin);
-    await admin.rawSql!.query(`DELETE FROM "${COMMIT_EVENT_OUTBOX_TABLE}" WHERE "namespace" = ?`, [NS]);
+    await admin.rawSql!.query(`DELETE FROM "${COMMIT_EVENT_OUTBOX_TABLE}" WHERE "namespace_key" = ?`, [commitEventNamespaceKey(NS)]);
   }
 
   const events = async () =>
-    (await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "namespace", op: "eq", value: NS }]));
+    (await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "namespace_key", op: "eq", value: commitEventNamespaceKey(NS) }]));
 
   /** This run's server on `db`. */
   const serve = (db: Adapter, plugins?: unknown[]) => serveCleanup(db, plugins, { tenant: NS, track });

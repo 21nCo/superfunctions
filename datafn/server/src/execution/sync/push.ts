@@ -57,6 +57,7 @@ import {
   COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   DatafnCommitEventsError,
   ensureCommitEventTables,
+  isCommitEventsInvalid,
   isCommitEventsUnavailable,
   takeCommitEventFence,
   withCommitEvents,
@@ -1218,12 +1219,12 @@ export async function executePush(
     code: string,
     message: string,
     path: string,
-    options: { remember?: boolean } = {},
+    options: { remember?: boolean; retryable?: boolean } = {},
   ) {
-    const retryable = code === "INTERNAL" ||
+    const retryable = options.retryable ?? (code === "INTERNAL" ||
       code === "MUTATION_FAILED" ||
       code === "NOT_FOUND" ||
-      (code === "CONFLICT" && path === "id" && mut.operation === "insert");
+      (code === "CONFLICT" && path === "id" && mut.operation === "insert"));
     errors.push({ mutationId: mut.mutationId, code, message, path, retryable });
     const failResult: MutationResult = {
       ok: false, mutationId: mut.mutationId, affectedIds: [],
@@ -1496,6 +1497,16 @@ export async function executePush(
             logger?.error("Push commit-event fence unavailable", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource });
             await recordMutationFailure(mut, "MUTATION_FAILED", COMMIT_EVENTS_UNAVAILABLE_MESSAGE, `mutations[${mut.mutationId}]`, {
               remember: false,
+            });
+          } else if (isCommitEventsInvalid(err)) {
+            // DATA-54: a commit-event refusal inside the write (a cascade
+            // the database would finish without events, say) rolled it back.
+            // It holds until the data or deployment changes, so it is not
+            // retryable as it stands and is not stored for idempotency.
+            logger?.error("Push commit-event refusal", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource });
+            await recordMutationFailure(mut, "MUTATION_FAILED", err.message, `mutations[${mut.mutationId}]`, {
+              remember: false,
+              retryable: false,
             });
           } else {
             logger?.error("Push atomic mutation failed", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource });

@@ -165,6 +165,32 @@ export function isCommitEventsInvalid(error: unknown): error is DatafnCommitEven
   return error instanceof DatafnCommitEventsError && error.code === "DATAFN_COMMIT_EVENTS_INVALID";
 }
 
+/** Answered by an adapter `withCommitEvents` wrapped (and by wrappers that forward it). */
+const COMMIT_EVENTS_WRAPPED = Symbol.for("datafn.commitEvents.wrapped");
+
+/** Whether the write running on `db` reports watched deletes to commit events. */
+export function hasCommitEvents(db: Adapter): boolean {
+  return (db as unknown as Record<symbol, unknown>)[COMMIT_EVENTS_WRAPPED] === true;
+}
+
+/**
+ * Refuses a cascade delete that reached `resource` `id` again through a
+ * relation the database also cascades (a reference cycle): deleting a later
+ * row would make the database remove that still-pending row, and the rows a
+ * database cascade removes from there, without a commit event (and without
+ * DataFn reading them). Thrown inside the write's transaction, so nothing it
+ * deleted commits; not stored for idempotency, so the same write applies
+ * once the cycle is broken.
+ */
+export function commitEventsCascadeCycle(resource: string, id: string, relation: string): DatafnCommitEventsError {
+  return new DatafnCommitEventsError(
+    "DATAFN_COMMIT_EVENTS_INVALID",
+    `Cannot delete: the cascade reaches ${resource} ${id} again through relation "${relation}", which the database ` +
+      `also cascades (integrity "database"), so the database would delete rows without their commit events. ` +
+      `Break the reference cycle first`,
+  );
+}
+
 /** The message a delete gets when the adapter cannot commit its event with it. */
 export const COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE =
   "Deletes need database transactions while commit events are enabled, and this adapter does not support them";
@@ -590,6 +616,7 @@ export function withCommitEvents(
   };
   const wrapped = new Proxy(target, {
     get(obj, key) {
+      if (key === COMMIT_EVENTS_WRAPPED) return true;
       const value = Reflect.get(obj, key, obj);
       if (typeof value !== "function") return value;
       if (typeof key === "string" && Object.prototype.hasOwnProperty.call(overrides, key)) return overrides[key];
