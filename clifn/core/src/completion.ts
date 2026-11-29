@@ -1390,36 +1390,49 @@ function renderFish(root: Level): string {
     `end`,
     ``,
     `function ${prefix}_path --description ${fishQuote(
-      `Print the ${root.name} subcommand path on the command line, or with an argument the flag whose value is at the cursor; fail after --`,
+      `Print the ${root.name} subcommand path on the command line, or with an argument the flags whose value is at the cursor; fail after --`,
     )}`,
     `    set -l words (commandline -opc)`,
     `    set -e words[1]`,
     `    set -l path ''`,
     `    set -l flag ''`,
-    `    set -l group ''`,
+    `    set -l values`,
+    `    set -l take ''`,
     `    set -l skip none`,
     `    for word in $words`,
-    `        set group ''`,
+    `        set -l after $take`,
+    `        set values`,
+    `        set take ''`,
     `        if test $skip = value; or begin; test $skip = optional; and not string match -q -- '-*' "$word"; end`,
     `            set skip none`,
     `            continue`,
     `        end`,
     `        set skip none`,
+    // Commander reads a -- after a group naming a flag with a required value (-v-out --) as that value.
     `        if test "$word" = '--'`,
+    `            test -n "$after"; and continue`,
     `            return 1`,
     `        end`,
     `        if string match -q -- '-*' "$word"`,
     `            set flag "$word"`,
     `            set -l found (${prefix}_definer "$path" "$word")`,
-    // The walk skips the next word only where every reading of a group agrees it is a value (-vp start). Where only
-    // commander reads a flag with a value (-v-out, -vop with a declared -op), the walk goes on as the other reading does
-    // and keeps that flag, so its values are offered at the cursor besides the rest.
+    // Where commander reads a longer flag with a value (-v-out, -vop with a declared -op), cac/mri read the last letter,
+    // which takes the next word that does not start with - unless it is a switch. The walk skips that word only where
+    // both readings take it as a value (-v-out run), and keeps both flags, so the values of each are offered at the
+    // cursor; where only commander does, the subcommands are offered too.
     `            if test -z "$found"; and set -l read (${prefix}_group "$path" "$word")`,
     `                set flag $read[1]`,
     `                if string match -qr -- '^-[^-]$' "$flag"`,
     `                    set found $read[2]`,
     `                else if not string match -q -- '*|none' $read[2]`,
-    `                    set group $flag`,
+    `                    string match -q -- '*|value' $read[2]; and set take 1`,
+    `                    set values $flag`,
+    `                    set -l last -(string sub -s -1 -- "$word")`,
+    `                    set -l kind (${prefix}_definer "$path" $last)`,
+    `                    if not string match -q -- '*|none' "$kind"`,
+    `                        set skip optional`,
+    `                        test -n "$kind"; and set -a values $last`,
+    `                    end`,
     `                end`,
     `            end`,
     `            string match -q -- '*|value' "$found"; and set skip value`,
@@ -1439,15 +1452,13 @@ function renderFish(root: Level): string {
   lines.push(
     `        end`,
     `    end`,
-    // With optional, only a flag whose optional value the walk reads at the cursor; with value, also one a group
-    // reading leaves pending.
+    // With optional, succeed only where the word at the cursor is a value for every reading; with value, also where it
+    // is one for commander alone.
     `    if set -q argv[1]`,
-    `        if test $skip != optional`,
-    `            test $argv[1] = value; and test -n "$group"; or return 1`,
-    `            set flag $group`,
-    `        end`,
+    `        test $skip = optional; or begin; test $argv[1] = value; and set -q values[1]; end; or return 1`,
+    `        set -q values[1]; or set values $flag`,
     // printf, not echo: fish's echo reads a flag such as -n or -e as its own option.
-    `        printf '%s\\n' "$flag"`,
+    `        printf '%s\\n' $values`,
     `        return 0`,
     `    end`,
     `    echo $path`,
@@ -1473,9 +1484,10 @@ function renderFish(root: Level): string {
     )}`,
     `    set -l cur (commandline -ct)`,
     `    string match -q -- '-*' "$cur"; and return 1`,
-    `    set -l flag (${prefix}_path value); or return 1`,
-    `    contains -- "$flag" $argv[2..-1]; or return 1`,
-    `    ${prefix}_owns $argv[1] "$flag"`,
+    `    for flag in (${prefix}_path value)`,
+    `        contains -- "$flag" $argv[2..-1]; and ${prefix}_owns $argv[1] "$flag"; and return 0`,
+    `    end`,
+    `    return 1`,
     `end`,
     ``,
   );
