@@ -2129,13 +2129,16 @@ describe('createRestorableSession: abort callbacks of an authority change or dis
       nested = session.refresh();
     }, { once: true });
     const moved = session.setAuthority(US);
-    expect(moved).toBe(nested);
+    expect(nested).not.toBeNull();
     await settle();
     const destination = authority.calls.filter((call) => call.authority === US);
     expect(destination).toHaveLength(1);
     expect(destination[0]!.signal.aborted).toBe(false);
     destination[0]!.resolve(answer(userSession('user-b', 'session-b')));
-    expect(await moved).toMatchObject({ status: 'authenticated', authority: US, session: { actorId: 'user-b' } });
+    // Both resolve with the state the destination refresh published.
+    const result = await moved;
+    expect(result).toMatchObject({ status: 'authenticated', authority: US, session: { actorId: 'user-b' } });
+    expect(await nested!).toBe(result);
   });
 
   it('refuses a sign-in an abort listener reports while the session is disposed', async () => {
@@ -3431,5 +3434,110 @@ describe('createRestorableSession: the first readable record after an answer sho
       expect(await shared.read(EU), name).toMatchObject({ revision: 1, hint: { actorId: 'user-b' } });
     }
     session.dispose();
+  });
+});
+
+describe('createRestorableSession: results current when the promise settles', () => {
+  /** Runs `act` after `depth` microtask turns, as a host state listener might. */
+  const queue = (depth: number, act: () => void): void => {
+    let chain: Promise<void> = Promise.resolve();
+    for (let turn = 1; turn < depth; turn += 1) {
+      chain = chain.then(() => undefined);
+    }
+    void chain.then(act);
+  };
+
+  /** A tab that runs `act` in a microtask the first time it shows `when` after `arm()`. */
+  function reacting(respond: () => AuthFnSessionEnvelope, when: string, depth: number) {
+    const shared = createMemorySessionHintStore();
+    const authority = answeringAuthority(respond);
+    const { session, statuses } = tab({ fetchSession: authority.fetchSession, store: shared });
+    let act: ((target: typeof session) => void) | null = null;
+    session.subscribe((state) => {
+      if (act && label(state) === when) {
+        const run = act;
+        act = null;
+        queue(depth, () => run(session));
+      }
+    });
+    return { shared, session, statuses, arm: (next: (target: typeof session) => void) => { act = next; } };
+  }
+
+  const expectCurrent = (session: ReturnType<typeof createRestorableSession>, result: AuthFnRestorableSessionState) => {
+    expect(result).toBe(session.getState());
+    expect(session.isCurrent(result.generation)).toBe(result.status !== 'disposed');
+  };
+
+  it.each([1, 2, 6])('refresh() resolves with a sign-out a state listener queued %i microtask(s) deep', async (depth) => {
+    let who: AuthFnSession | null = null;
+    const { session, arm } = reacting(() => answer(who), 'authenticated:user-a', depth);
+    expect(label(await session.start())).toBe('signed-out:authority');
+    who = userSession('user-a', 'session-a');
+    arm((target) => void target.signedOut());
+    const result = await session.refresh();
+    expect(label(result)).toBe('signed-out:sign-out');
+    expectCurrent(session, result);
+  });
+
+  it.each([1, 2, 6])('start() resolves with a sign-out a state listener queued %i microtask(s) deep, and so does a later start()', async (depth) => {
+    const { session, arm } = reacting(() => answer(userSession('user-a', 'session-a')), 'authenticated:user-a', depth);
+    arm((target) => void target.signedOut());
+    const result = await session.start();
+    expect(label(result)).toBe('signed-out:sign-out');
+    expectCurrent(session, result);
+    await session.signedIn(userSession('user-b', 'session-b'));
+    const again = await session.start();
+    expect(label(again)).toBe('authenticated:user-b');
+    expectCurrent(session, again);
+  });
+
+  it.each([1, 2, 6])('refresh() resolves disposed when a state listener queued dispose() %i microtask(s) deep', async (depth) => {
+    let who: AuthFnSession | null = null;
+    const { session, arm } = reacting(() => answer(who), 'authenticated:user-a', depth);
+    await session.start();
+    who = userSession('user-a', 'session-a');
+    arm((target) => target.dispose());
+    const result = await session.refresh();
+    expect(result.status).toBe('disposed');
+    expectCurrent(session, result);
+  });
+
+  it.each([1, 2, 6])('refresh() resolves with a sign-in as another account a state listener queued %i microtask(s) deep', async (depth) => {
+    let who: AuthFnSession | null = null;
+    const { session, shared, arm } = reacting(() => answer(who), 'authenticated:user-a', depth);
+    await session.start();
+    who = userSession('user-a', 'session-a');
+    arm((target) => void target.signedIn(userSession('user-b', 'session-b')));
+    const result = await session.refresh();
+    expect(label(result)).toBe('authenticated:user-b');
+    expectCurrent(session, result);
+    await settle();
+    expect(await shared.read(EU)).toMatchObject({ hint: { actorId: 'user-b' } });
+  });
+
+  it.each([1, 2, 6])('signedOut() resolves with a sign-in its signed-out listener queued %i microtask(s) deep', async (depth) => {
+    const { session, shared, arm } = reacting(() => answer(userSession('user-a', 'session-a')), 'signed-out:sign-out', depth);
+    expect(label(await session.start())).toBe('authenticated:user-a');
+    arm((target) => void target.signedIn(userSession('user-b', 'session-b')));
+    const result = await session.signedOut();
+    expect(label(result)).toBe('authenticated:user-b');
+    expectCurrent(session, result);
+    await settle();
+    expect(await shared.read(EU)).toMatchObject({ hint: { actorId: 'user-b' } });
+  });
+
+  it('setAuthority() and signedIn() resolve with a sign-out a state listener queued', async () => {
+    const { session, arm } = reacting(() => answer(userSession('user-a', 'session-a')), 'authenticated:user-a', 1);
+    await session.start();
+    await session.signedOut();
+    arm((target) => void target.signedOut());
+    const signedIn = await session.signedIn(userSession('user-a', 'session-a'));
+    expect(label(signedIn)).toBe('signed-out:sign-out');
+    expectCurrent(session, signedIn);
+    arm((target) => void target.signedOut());
+    const moved = await session.setAuthority(US);
+    expect(label(moved)).toBe('signed-out:sign-out');
+    expect(moved.authority).toBe(US);
+    expectCurrent(session, moved);
   });
 });

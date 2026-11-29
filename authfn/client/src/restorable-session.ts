@@ -189,6 +189,13 @@ export interface AuthFnRestorableSessionOptions {
   onError?(error: unknown): void;
 }
 
+/**
+ * Every method returning a promise resolves with the session state current
+ * when the promise settles, after a short chain of microtasks queued meanwhile
+ * (for example by a state listener) has run, never with a snapshot its work
+ * took earlier. A callback queued later can still change the state before the
+ * caller resumes, so check `isCurrent(result.generation)` before acting on it.
+ */
 export interface AuthFnRestorableSession {
   getState(): AuthFnRestorableSessionState;
   /** Calls `listener` now and after every change (the Svelte store contract). */
@@ -246,6 +253,8 @@ const STORE_ERROR: AuthFnErrorEnvelope['error'] = Object.freeze({
 });
 /** How many writes this tab remembers per authority, for host transitions to supersede. */
 const MAX_OWN_WRITES = 16;
+/** Microtask turns a public method waits after its work, so host callbacks queued meanwhile run first. */
+const SETTLE_HOPS = 4;
 
 type Outcome =
   | { kind: 'authenticated'; session: AuthFnSession }
@@ -1141,6 +1150,20 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     !disposed && latestRefresh && latestRefresh.seq === refreshSeq ? latestRefresh.run : Promise.resolve(state);
 
   /**
+   * What a public method resolves with: the session state current when its
+   * promise settles, never the snapshot its work captured. A state listener
+   * can queue a transition or `dispose` in a microtask while that work
+   * finishes; the read waits for a short chain of them to run first.
+   */
+  const settled = async (work: Promise<AuthFnRestorableSessionState>): Promise<AuthFnRestorableSessionState> => {
+    await work;
+    for (let hop = 0; hop < SETTLE_HOPS; hop += 1) {
+      await undefined;
+    }
+    return state;
+  };
+
+  /**
    * Reads the record the answer will be compared against, applies it if it
    * is newer than what this tab reflects, then asks the authority. `restore`
    * shows the record as restored; `revalidating` marks a refresh that
@@ -1297,7 +1320,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     isCurrent: (value) => !disposed && value === generation,
     start() {
       if (disposed) {
-        return Promise.resolve(state);
+        return settled(Promise.resolve(state));
       }
       if (!starting) {
         // Assigned before the restore runs, so a `start()` from a host callback joins it.
@@ -1307,19 +1330,19 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
         });
         begin(runRefresh({ restore: true }));
       }
-      return starting;
+      return settled(starting);
     },
-    refresh: () => runRefresh(),
+    refresh: () => settled(runRefresh()),
     signedIn(session) {
       if (!isUserSession(session)) {
         throw new TypeError('signedIn needs an AuthFn user session');
       }
       if (disposed) {
-        return Promise.resolve(state);
+        return settled(Promise.resolve(state));
       }
       const transition = beginTransition(undefined);
       if (!follow(transition)) {
-        return Promise.resolve(state);
+        return settled(Promise.resolve(state));
       }
       const hint = buildHint(session, transition.scope);
       // Shown again whenever its authority becomes current while it is unsettled.
@@ -1328,29 +1351,29 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       if (!disposed && transition.gen === generation) {
         setState({ status: 'authenticated', ...base(), session, hint });
       }
-      return enqueue(() => persistTransition({ ...transition, hint }));
+      return settled(enqueue(() => persistTransition({ ...transition, hint })));
     },
     signedOut() {
       if (disposed) {
-        return Promise.resolve(state);
+        return settled(Promise.resolve(state));
       }
       const transition = beginTransition(null);
       if (!follow(transition)) {
-        return Promise.resolve(state);
+        return settled(Promise.resolve(state));
       }
       // An abort listener may have reported a later transition or disposed the session.
       if (!fenced(transition.gen)) {
         setState({ status: 'signed-out', ...base(), cause: 'sign-out' });
       }
-      return enqueue(() => persistTransition({ ...transition, hint: null }));
+      return settled(enqueue(() => persistTransition({ ...transition, hint: null })));
     },
     setAuthority(next) {
       const resolved = requireAuthority(next);
       if (disposed) {
-        return Promise.resolve(state);
+        return settled(Promise.resolve(state));
       }
       if (resolved === authority) {
-        return runRefresh();
+        return settled(runRefresh());
       }
       const held = heldHint();
       authority = resolved;
@@ -1372,7 +1395,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       // hint stays shown until the new authority's record or answer replaces it.
       const shown = transition ? showTransition(transition) : showRestored(held);
       // A refresh an abort or state listener started for the new authority replaces the restore.
-      return shown && fence.seq === refreshSeq ? runRefresh({ restore: true }) : yieldToLatest();
+      return settled(shown && fence.seq === refreshSeq ? runRefresh({ restore: true }) : yieldToLatest());
     },
     dispose() {
       if (disposed) {
