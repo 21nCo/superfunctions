@@ -581,7 +581,12 @@ instead. A request that fails without a usable response (a transport error,
 an unreadable or malformed body, or an error other than `invalid_grant`)
 releases its claim, so another worker may present that refresh token again:
 if the server never received it the retry succeeds, otherwise it ends in the
-same new authorization. A response lost in transit after the server accepted the
+same new authorization. The holder's release first waits for its own claim
+renewal still in flight (at most until the claim's held-until), so that
+renewal cannot leave the claim in place. If the release still fails (a store
+error), the claim lapses after one claim lifetime; when its request was
+dispatched, the session then needs a new authorization, because no worker
+presents that refresh token again. A response lost in transit after the server accepted the
 refresh is a limit of the protocol: that rotation is lost and the session
 needs a new authorization. Claim expiry compares the clocks of different
 workers: keep them within a quarter of `refreshClaimTtlMs` of each other. The other workers wait until the
@@ -667,7 +672,9 @@ must also resolve `false`, storing nothing, for a claim on a different token
 version while another holder's expired dispatched claim names the token
 version still stored (or the `rejectedVersion` of a stored removal), judged
 against the current token record; `renewTokenRefresh()` must store every
-field of the claim it is given.
+field of the claim it is given, and `releaseTokenRefresh()` must remove the
+holder's claim even when a write to it (such as that holder's renewal) lands
+while the release runs, rejecting only when it could not remove it.
 `clear("all" | "state" | "verifier")` must empty the single state/verifier
 slots it covers before it retires the pending authorizations, and with
 `"all"` retire them and remove the tokens in one write.

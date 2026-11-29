@@ -203,7 +203,14 @@ export interface McpFnOAuthSessionStore {
    * including `dispatched`. Required with `claimTokenRefresh`.
    */
   renewTokenRefresh?(claim: McpFnTokenRefreshClaim, now: number): Promise<boolean>;
-  /** Removes the claim if `holder` still holds it. Required with `claimTokenRefresh`. */
+  /**
+   * Removes the claim if `holder` still holds it, expired or not. A write to
+   * the claim that lands while the release runs (such as the same holder's
+   * renewal) must not leave the claim in place: the release retries, or is
+   * atomic, until the stored claim no longer names `holder`. It rejects only
+   * when it could not remove the claim (for example a store error); the claim
+   * then lapses at its `expiresAt`. Required with `claimTokenRefresh`.
+   */
   releaseTokenRefresh?(holder: string): Promise<void>;
 }
 
@@ -482,6 +489,8 @@ interface TokenRecordWrite {
 }
 
 const TOKEN_RECORD_WRITE_ATTEMPTS = 16;
+/** Conditional deletes a refresh-claim release tries before it reports failure. */
+const REFRESH_CLAIM_RELEASE_ATTEMPTS = 8;
 
 /**
  * Encrypts client registration, tokens, and pending authorizations at rest.
@@ -667,11 +676,19 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       });
     },
     async releaseTokenRefresh(holder) {
-      const stored = await read<McpFnTokenRefreshClaim>("refresh-claim");
-      if (asRefreshClaim(stored.value)?.holder !== holder) return;
-      await write("refresh-claim", undefined, {
-        expectedVersion: versioned ? conditionOf(stored) : undefined,
-      });
+      // Conditional on the claim read; a write that lands in between (the
+      // holder's own renewal) is retried while the claim still names
+      // `holder`, so the release is not lost to it.
+      for (let attempt = 0; attempt < REFRESH_CLAIM_RELEASE_ATTEMPTS; attempt += 1) {
+        const stored = await read<McpFnTokenRefreshClaim>("refresh-claim");
+        if (asRefreshClaim(stored.value)?.holder !== holder) return;
+        if (await write("refresh-claim", undefined, {
+          expectedVersion: versioned ? conditionOf(stored) : undefined,
+        })) {
+          return;
+        }
+      }
+      throw new Error("The McpFn OAuth refresh claim changed during every release attempt");
     },
     getCodeVerifier: () => get("verifier"),
     setCodeVerifier: async (value) => { await write("verifier", value); },

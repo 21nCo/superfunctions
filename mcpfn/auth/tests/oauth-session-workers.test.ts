@@ -2137,3 +2137,149 @@ describe("stores without versioning", () => {
     await expect(store.getTokenRecord!()).rejects.toThrow(/without a version/);
   });
 });
+
+/**
+ * An encrypted versioned session whose backend pauses the holder's first
+ * claim renewal (the third claim write: claim, dispatch mark, renewal) after
+ * it read the claim. A claim read made while it is paused (a release) sees
+ * the claim before the renewal, and the renewal is written before that read
+ * returns, so a delete conditional on that read loses to it. Without such a
+ * read the renewal waits for `resume()`.
+ */
+function renewalRaceSession() {
+  const backend = recordStore(true);
+  const claimKey = "session-1:refresh-claim";
+  let claimWrites = 0;
+  let paused: { resume: () => void; written: Promise<boolean | void> } | undefined;
+  let signalPaused!: () => void;
+  const renewalPaused = new Promise<void>((resolve) => { signalPaused = resolve; });
+  const resume = async () => {
+    const pending = paused;
+    paused = undefined;
+    if (!pending) return;
+    pending.resume();
+    await pending.written;
+  };
+  const store: McpFnEncryptedSessionRecordStore = {
+    ...backend.store,
+    async get(key) {
+      const record = await backend.store.get(key);
+      if (key === claimKey) await resume();
+      return record;
+    },
+    async put(key, value, putOptions) {
+      if (key === claimKey && ++claimWrites === 3) {
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        const written = gate.then(() => backend.store.put(key, value, putOptions));
+        paused = { resume: release, written };
+        signalPaused();
+        return written;
+      }
+      return backend.store.put(key, value, putOptions);
+    },
+  };
+  return {
+    session: () => createEncryptedMcpFnOAuthSessionStore({
+      namespace: "session-1",
+      keyRef: "test-key-ref",
+      cipher,
+      store,
+    }),
+    renewalPaused,
+    resume,
+    /** The stored refresh claim, or `null` once released. */
+    storedClaim(): unknown {
+      const record = backend.records.get(claimKey);
+      if (!record) return null;
+      return (JSON.parse(record.ciphertext.slice("sealed:".length)) as { value: unknown }).value;
+    },
+  };
+}
+
+describe("refresh claim release racing the holder's renewal (encrypted versioned store)", () => {
+  /** Answers the first refresh once the renewal is paused, then rotates. */
+  function racingServer(race: ReturnType<typeof renewalRaceSession>, first: "503" | "transport" | "rotate") {
+    let issued = 1;
+    const presented: string[] = [];
+    const fetchFn: FetchLike = async (_url, init) => {
+      presented.push((init!.body as URLSearchParams).get("refresh_token")!);
+      if (presented.length === 1) {
+        await race.renewalPaused;
+        // Lets a release that does not wait for the renewal race it.
+        setTimeout(() => { void race.resume(); }, 30);
+        if (first === "503") return json(503, { error: "temporarily_unavailable" });
+        if (first === "transport") throw new TypeError("test transport failure");
+      }
+      issued += 1;
+      return json(200, {
+        access_token: `test-access-r${issued}`,
+        refresh_token: `test-refresh-r${issued}`,
+        token_type: "Bearer",
+      });
+    };
+    return { fetchFn, presented };
+  }
+
+  it.each([
+    ["answers 503", "503", "temporarily_unavailable"],
+    ["throws a transport error", "transport", "THREW"],
+  ] as const)(
+    "removes the claim when the endpoint %s during a renewal, so another worker may present the refresh token again",
+    async (_label, failure, outcome) => {
+      const race = renewalRaceSession();
+      await worker(race.session()).saveTokens(tokenSet("one"));
+      const server = racingServer(race, failure);
+      const clock = () => new Date();
+      const a = worker(race.session(), { clock, refreshClaimTtlMs: 400 });
+      await expect(sdkRefresh(a, server.fetchFn).catch(() => "THREW")).resolves.toBe(outcome);
+      expect(race.storedClaim()).toBeNull();
+
+      const diagnostics: McpFnOAuthClientDiagnostic[] = [];
+      const b = worker(race.session(), {
+        clock,
+        refreshClaimTtlMs: 40,
+        diagnostics: (event) => { diagnostics.push(event); },
+      });
+      await expect(sdkRefresh(b, server.fetchFn)).resolves.toBe("AUTHORIZED");
+      expect(server.presented).toEqual(["test-refresh-one", "test-refresh-one"]);
+      expect(diagnostics.map((event) => event.code)).not.toContain("MCPFN_OAUTH_REAUTHORIZATION_REQUIRED");
+      await expect(worker(race.session()).tokens()).resolves.toEqual(rotated(2));
+    },
+  );
+
+  it("removes the claim after a stored rotation during a renewal, so a refresh of the new version does not wait for it", async () => {
+    const race = renewalRaceSession();
+    await worker(race.session()).saveTokens(tokenSet("one"));
+    const server = racingServer(race, "rotate");
+    const clock = () => new Date();
+    const a = worker(race.session(), { clock, refreshClaimTtlMs: 400 });
+    await expect(sdkRefresh(a, server.fetchFn)).resolves.toBe("AUTHORIZED");
+    expect(race.storedClaim()).toBeNull();
+
+    // Gives up after two of its claim lifetimes, well before the holder's would end.
+    const b = worker(race.session(), { clock, refreshClaimTtlMs: 40 });
+    await expect(sdkRefresh(b, server.fetchFn)).resolves.toBe("AUTHORIZED");
+    expect(server.presented).toEqual(["test-refresh-one", "test-refresh-r2"]);
+    await expect(worker(race.session()).tokens()).resolves.toEqual(rotated(3));
+  });
+
+  it("releases a claim whose holder's renewal lands between the release's read and its delete, and a later renewal never recreates it", async () => {
+    const race = renewalRaceSession();
+    const store = race.session();
+    const claim = { holder: "test-holder-a", tokenVersion: "test-version-1", expiresAt: START + 1_000 };
+    await expect(store.claimTokenRefresh!(claim, START)).resolves.toBe(true);
+    await expect(store.renewTokenRefresh!({ ...claim, dispatched: true }, START)).resolves.toBe(true);
+    const renewing = store.renewTokenRefresh!({ ...claim, dispatched: true, expiresAt: START + 2_000 }, START + 10);
+    await race.renewalPaused;
+
+    await store.releaseTokenRefresh!("test-holder-a");
+    await expect(renewing).resolves.toBe(true);
+    expect(race.storedClaim()).toBeNull();
+    await expect(store.renewTokenRefresh!({ ...claim, dispatched: true, expiresAt: START + 3_000 }, START + 20))
+      .resolves.toBe(false);
+    expect(race.storedClaim()).toBeNull();
+    const next = { holder: "test-holder-b", tokenVersion: "test-version-1", expiresAt: START + 1_000 };
+    await expect(store.claimTokenRefresh!(next, START + 20)).resolves.toBe(true);
+  });
+});

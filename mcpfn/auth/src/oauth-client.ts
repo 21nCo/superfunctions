@@ -838,12 +838,28 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       heldUntil: () => heldUntil,
       /** Leaves the claim to expire on its own instead of releasing it. */
       keep: () => { kept = true; },
+      /**
+       * Removes the claim. A renewal (or dispatch mark) of this holder still
+       * in flight is awaited first, so its conditional write cannot land
+       * between the release's read and its delete and leave the claim live;
+       * the wait ends at the claim's held-until, after which the claim lapses
+       * anyway, so a stalled store cannot hold the release longer. A renewal
+       * that lands after the release never recreates the claim.
+       */
       release: async () => {
         clearInterval(timer);
         renewing = false;
-        // A renewal still in flight never recreates a released claim, so the
-        // release does not wait for it (a stalled store would hold it up).
         if (kept) return;
+        const inFlight = renewal;
+        if (inFlight) {
+          const bound = Math.max(0, heldUntil - this.now());
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            inFlight,
+            new Promise<void>((resolve) => { timeout = setTimeout(resolve, bound); }),
+          ]);
+          clearTimeout(timeout);
+        }
         await this.store.releaseTokenRefresh!(claim.holder).catch(() => undefined);
       },
     };
