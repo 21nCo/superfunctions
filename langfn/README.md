@@ -14,11 +14,8 @@ TypeScript:
 npm install langfn@0.2.3
 ```
 
-Python:
-
-```bash
-pip install langfn==0.1.0
-```
+Python: the Python SDK's release target is 0.1.0, which isn't on PyPI yet, and PyPI's only release (0.0.1) is an
+early build that fails on import, so there is no Python install to recommend yet.
 
 ## Package surfaces
 
