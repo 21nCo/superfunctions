@@ -261,7 +261,29 @@ SDK usage importing from `"<name>"` when it exports a core; configuration; and
 links to the docs. The scoped packages appear only in a short `## Packages` section
 near the end, never as a redirect. It is kept in step with the product's own
 READMEs (CLI usage from the CLI's README, SDK usage from the core's), with links as
-absolute GitHub URLs, since npm cannot resolve relative ones. A README change
+absolute GitHub URLs, since npm cannot resolve relative ones.
+
+`scripts/bare-readme.mjs` builds it, and the `mailfn` facade's, from the package's
+`README.template.md`: a line `<!-- include <path>#<region> -->` brings in the lines
+between `<!-- region:<region> -->` and `<!-- endregion:<region> -->` of a product
+README, with relative links pointed at GitHub and the core's imports, installs and
+`npx <cli>` runs renamed to the bare package. A template must include the CLI
+README's `commands` region and the core README's `usage` region when it fronts
+them. The generator reads a small subset of Markdown and fails closed outside it:
+includes start at column 0, no code block sits inside a blockquote, and links are
+inline, `[text](path)` or `![alt](path)` (no title, or a double-quoted one), with a
+plain relative path (letters, digits, `.`, `_`, `-`, `/` and an optional `#fragment`)
+or an absolute URL. The check scans the whole generated README as text, code
+examples included, and fails on any relative target left there, on any `]:` (so no
+reference definitions), on an image after a `[` in its paragraph (it may sit
+inside a link), on in-page `#anchor` links
+(link the heading on GitHub instead), and on raw HTML tags with attributes or that change how Markdown
+renders (`<pre>` and the like), and on an HTML comment left open. Each region
+marker appears once in its README, at column 0 and outside code blocks, and a
+README that breaks a rule is reported, not written. The Packages section
+must name the scoped core and CLI. Edit the template or the source READMEs, then run
+`npm run readmes:bare`; CI runs `node --test scripts/bare-readme.test.mjs`, which
+fails on an out-of-date README or one that breaks these rules. A README change
 reaches npm only with a release of the bare package together with whichever of its
 core and CLI it has: with the feature it documents, or as a patch for a README-only
 change.
