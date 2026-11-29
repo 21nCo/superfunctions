@@ -1369,24 +1369,35 @@ describe("apifn mcp loader and stdio framing", () => {
     expect(await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), LOADER_KILL_GRACE_MS + 3_000))])).toBe(0);
   }, 30_000);
 
-  it("never pauses a stream another reader attached after stdio was confirmed, at the read-ahead limit", async () => {
+  it("never pauses a stream another reader attached after stdio was confirmed, and loses no frame when that reader leaves before serving", async () => {
     const dir = await configDir("apifn-mcp-read-ahead-shared-", `export default { router: "./slow.ts" };\n`);
     await writeFile(path.join(dir, "slow.ts"), `await new Promise((resolve) => setTimeout(resolve, 3_000));\nexport { default } from ${JSON.stringify(ROUTER)};\n`);
     const protocolInput = new PassThrough();
+    const protocolOutput = new PassThrough();
     const controller = new AbortController();
-    const run = runCli(["mcp", "--base-url", BASE], { cwd: dir, signal: controller.signal, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput: new PassThrough() });
+    let out = "";
+    protocolOutput.on("data", (chunk: Buffer) => {
+      out += chunk.toString();
+      if (/"id":1[,}]/.test(out)) controller.abort();
+    });
+    const run = runCli(["mcp", "--base-url", BASE], { cwd: dir, signal: controller.signal, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput });
     for (let waited = 0; protocolInput.listenerCount("data") !== 1 && waited < 10_000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
     let callerRead = 0;
     let pauses = 0;
-    protocolInput.on("data", (chunk: Buffer) => (callerRead += chunk.length));
+    const reader = (chunk: Buffer) => (callerRead += chunk.length);
+    protocolInput.on("data", reader);
     protocolInput.on("pause", () => pauses++);
-    protocolInput.write(Buffer.alloc(MAX_STDIO_FRAME + 1, 0x20));
-    protocolInput.write(Buffer.alloc(1024 * 1024, 0x20));
+    // Past the limit, as one line the transport drops for its length.
+    protocolInput.write(`${" ".repeat(MAX_STDIO_FRAME + 1)}\n`);
     await new Promise((resolve) => setTimeout(resolve, 200));
-    // The read-ahead is left to the other reader: no pause, and only that reader still listens.
-    expect({ pauses, flowing: protocolInput.readableFlowing, callerRead, readers: protocolInput.listenerCount("data") }).toEqual({ pauses: 0, flowing: true, callerRead: MAX_STDIO_FRAME + 1 + 1024 * 1024, readers: 1 });
-    controller.abort();
-    expect(await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), LOADER_KILL_GRACE_MS + 3_000))])).toBe(0);
+    expect({ pauses, flowing: protocolInput.readableFlowing, callerRead, readers: protocolInput.listenerCount("data") }).toEqual({ pauses: 0, flowing: true, callerRead: MAX_STDIO_FRAME + 2, readers: 2 });
+    // The other reader leaves: the next frame is still read ahead, and the run, now the sole reader, pauses at the limit.
+    protocolInput.off("data", reader);
+    protocolInput.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } })}\n`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect({ pauses, flowing: protocolInput.readableFlowing, readers: protocolInput.listenerCount("data") }).toEqual({ pauses: 1, flowing: false, readers: 0 });
+    expect(await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("not answered"), 15_000))])).toBe(0);
+    expect(/"id":1[,}]/.test(out)).toBe(true);
   }, 30_000);
 
   it("takes the input over when the transport starts, whoever paused it, and pauses it again on close only without another reader", async () => {
@@ -1399,13 +1410,29 @@ describe("apifn mcp loader and stdio framing", () => {
     expect({ flowing: input.readableFlowing, queued: input.readableLength }).toEqual({ flowing: true, queued: 0 });
     await transport.close();
     expect(input.readableFlowing).toBe(false);
+    // Another reader sets the pace: start leaves its pause, and close leaves it reading.
     const reader = () => {};
     input.on("data", reader);
     const shared = new LineTransport(input, new PassThrough());
     await shared.start();
+    expect(input.readableFlowing).toBe(false);
+    input.resume();
     await shared.close();
     expect({ flowing: input.readableFlowing, readers: input.listenerCount("data") }).toEqual({ flowing: true, readers: 1 });
     input.off("data", reader);
+    // A pipe destination's backpressure is kept.
+    const source = new PassThrough();
+    const slow = new Writable({ highWaterMark: 1, write: (_chunk, _encoding, callback) => setTimeout(callback, 50) });
+    source.pipe(slow);
+    source.write("ab");
+    source.write("cd");
+    await new Promise((resolve) => setImmediate(resolve));
+    const piped = new LineTransport(source, new PassThrough());
+    await piped.start();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect({ flowing: source.readableFlowing, queued: source.readableLength }).toEqual({ flowing: false, queued: 2 });
+    await piped.close();
+    source.unpipe(slow);
   });
 
   it("serves a stdio input whoever paused it, by one per-run contract: a caller's pause, an unpipe, a pause after an earlier run's setup error", async () => {

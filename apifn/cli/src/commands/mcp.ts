@@ -350,8 +350,9 @@ export const MAX_STDIO_FRAME = 10 * 1024 * 1024;
  * a stream failure the stdio owner saw before start (`earlier`), is reported through `onerror` and
  * closes the transport: every pending and later send rejects, and `closed` settles. What the owner
  * read before start is framed first, ahead of anything read later, with the same per-line rule.
- * Serving owns the input (as the MCP SDK's stdio transport takes its stdin): start resumes it, whoever
- * paused it, and close pauses it again unless another "data" consumer still reads it.
+ * Serving owns the input (as the MCP SDK's stdio transport takes its stdin): as its only "data" reader,
+ * start resumes it whoever paused it; another reader (a pipe included) sets its pace. Close pauses it
+ * again unless another "data" reader still reads it.
  * After the close the output keeps a no-op "error" listener, so a late write failure is never uncaught.
  */
 export class LineTransport implements McpTransport {
@@ -465,7 +466,7 @@ export class LineTransport implements McpTransport {
     else if (this.input.errored) this.fail(this.input.errored);
     // No data event can come between these: the owner's chunks are framed before any later one.
     for (const chunk of buffered) if (!this.isClosed) this.onData(chunk);
-    if (!this.isClosed) this.input.resume();
+    if (!this.isClosed && this.input.listenerCount("data") === 1) this.input.resume();
   }
 
   async send(message: JsonRpcMessage): Promise<void> {
@@ -829,9 +830,10 @@ export const STDIN_EOF_LOAD_GRACE_MS = 5_000;
  * error, an output error, close or finish) and whether the input ended or closed, never reading,
  * resuming or pausing the caller's input. After `confirm()` the input is this run's, whoever paused
  * it: it reads the input ahead for the transport (`take()`), as a paused pipe reports its end only
- * once read. At MAX_READ_AHEAD it stops reading ahead (backpressure, never a failure) and pauses the
- * input unless another consumer reads it, leaving the rest queued for the transport to frame; the
- * end can then be seen only once serving reads it, so a load that never finishes is stopped only by
+ * once read (resuming it only as its sole reader). At MAX_READ_AHEAD, as the sole reader, it stops
+ * reading ahead and pauses the input (backpressure, never a failure), leaving the rest queued for
+ * the transport to frame; while another reader keeps the stream flowing it reads on. After that
+ * pause the end can be seen only once serving reads it, so a load that never finishes is stopped only by
  * a signal, as a config that never finishes is. A failure aborts `signal` and `loadSignal`, so loading stops (its loader
  * killed once stdio is the mode) and serving never starts on a gone client; an end aborts
  * `signal` at once and `loadSignal` after STDIN_EOF_LOAD_GRACE_MS. A failure before start is
@@ -839,7 +841,7 @@ export const STDIN_EOF_LOAD_GRACE_MS = 5_000;
  * leaves the streams' listeners as they were (a stream mid-destroy keeps an error sink until
  * that destroy has emitted); unless the transport took the input over (a setup error, say), it
  * pauses an input it read, so stdin's handle stops reading and the process can exit, and puts
- * back what it read (an input that ended keeps nothing).
+ * back what it read (an input that ended, or another reader also got, keeps nothing).
  */
 function watchStdio(input: Readable, output: Writable): StdioWatch {
   let failure: Error | undefined;
@@ -872,6 +874,8 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
   let chunks: Array<Buffer | string> = [];
   let readAhead = 0;
   let reading = false;
+  /** Another reader (a pipe included) got what this run read: it is never put back. */
+  let shared = false;
   const take = () => {
     if (reading) input.off("data", onData);
     reading = false;
@@ -883,12 +887,15 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
   const onData = (chunk: Buffer | string) => {
     chunks.push(chunk);
     readAhead += chunk.length;
+    if (input.listenerCount("data") > 1) shared = true;
     if (readAhead < MAX_READ_AHEAD) return;
+    // Another reader keeps the stream flowing at its own pace: it is never paused, and this run
+    // keeps reading, so no frame is lost when that reader leaves before serving.
+    if (input.listenerCount("data") > 1) return;
     // Backpressure only, never a failure or an end: the rest waits in the input for the transport.
-    // A stream another consumer reads is never paused: the read-ahead is left to that consumer.
     input.off("data", onData);
     reading = false;
-    if (input.listenerCount("data") === 0) input.pause();
+    input.pause();
   };
   input.on("error", onError);
   input.on("end", onInputEnd);
@@ -911,11 +918,13 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
     confirm() {
       if (confirmed || stopped) return;
       confirmed = true;
-      // Stdio is the mode: the input is this run's from now on, whoever paused it (unpipe() pauses too).
+      // Stdio is the mode: the input is this run's from now on. As its only reader, it is resumed
+      // whoever paused it (unpipe() pauses too); another reader (a pipe included) sets the pace.
       if (!input.readableEnded && !input.destroyed) {
+        shared = input.listenerCount("data") > 0;
         reading = true;
         input.on("data", onData);
-        input.resume();
+        if (!shared) input.resume();
       }
       armGrace();
     },
@@ -930,7 +939,7 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
       const sole = input.listenerCount("data") === (reading ? 1 : 0);
       const owned = reading || chunks.length > 0;
       const read = take();
-      if (!taken && sole && owned) {
+      if (!taken && sole && owned && !shared) {
         input.pause();
         if (!input.readableEnded && !input.destroyed) for (const chunk of read.reverse()) input.unshift(chunk);
       }
