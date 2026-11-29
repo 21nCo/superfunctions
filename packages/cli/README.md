@@ -128,7 +128,7 @@ It connects to the database, compares each library's schema with the tables ther
 #### 4. Apply Migrations
 
 Review the generated files, then apply them to the database `generate-migration` connected to. These steps are for the
-Drizzle setup above; Prisma and Kysely projects follow [Adapter Support](./README.md#adapter-support). Every migration also
+Drizzle setup above; this guide does not cover applying migrations with Prisma or Kysely yet. Every migration also
 records the library's new version in the `_superfunctions_schema_versions` table, which nothing creates for you. Create
 it once per database, before the first migration (PostgreSQL and SQLite; on MySQL make `namespace` a `VARCHAR(255)`):
 
@@ -422,7 +422,7 @@ export default defineConfig({
   adapter: {
     type: 'drizzle',
     drizzle: {
-      dialect: 'postgres',  // or 'mysql', 'sqlite'
+      dialect: 'postgres',  // or 'mysql'; for 'sqlite', pass `filename` instead of connectionString
       connectionString: process.env.DATABASE_URL,
     }
   },
@@ -467,21 +467,20 @@ The repository includes a local harness proving this path in `packages/cli/src/_
 ### Prisma
 
 ```javascript
+import { PrismaClient } from '@prisma/client';
+
 export default defineConfig({
   adapter: {
     type: 'prisma',
     prisma: {
-      // Prisma client instance will be used
+      prisma: new PrismaClient(),
     }
   },
 });
 ```
 
-Generated migrations are Prisma migration folders (`<timestamp>_<library>_v<version>/migration.sql`), applied with
-`npx prisma migrate deploy` when `migrationsDir` is `prisma/migrations`. They write to `_superfunctions_schema_versions`:
-create that table in your first Prisma migration (on a database Prisma does not manage yet, a table made by hand makes
-`migrate deploy` refuse to start, P3005; baseline it first), and map a Prisma model to it, setting
-`adapter.prisma.schemaVersionsTable` to that model's Prisma Client name so the CLI reads each library's version.
+Generated migrations are Prisma migration folders (`<timestamp>_<library>_v<version>/migration.sql`) that also write to
+`_superfunctions_schema_versions`. Setting up Prisma's migration history and that table is not covered here yet.
 
 ### Kysely
 
@@ -490,17 +489,15 @@ export default defineConfig({
   adapter: {
     type: 'kysely',
     kysely: {
-      dialect: 'postgres',  // or 'mysql', 'sqlite'
+      dialect: 'postgres',  // or 'mysql'; for 'sqlite', pass `filename` instead of connectionString
       connectionString: process.env.DATABASE_URL,
     }
   },
 });
 ```
 
-Generated migrations are Kysely migration modules with `up` and `down`, which also write to
-`_superfunctions_schema_versions` (create it first, as in quick start step 4). Apply them with your Kysely migrator, such
-as `kysely-ctl` with its own `kysely.config.ts` pointing at the same database and with `migrations.migrationFolder` set
-to `migrationsDir`, then `npx kysely-ctl migrate latest` (which applies every pending migration).
+Generated migrations are Kysely migration modules with `up` and `down` that also write to
+`_superfunctions_schema_versions`. Running them with a Kysely migrator is not covered here yet.
 
 ---
 

@@ -135,7 +135,7 @@ It connects to the database, compares each library's schema with the tables ther
 ### 4. Apply Migrations
 
 Review the generated files, then apply them to the database `generate-migration` connected to. These steps are for the
-Drizzle setup above; Prisma and Kysely projects follow [Adapter Support](https://github.com/21nCo/superfunctions/blob/dev/packages/cli/README.md#adapter-support). Every migration also
+Drizzle setup above; this guide does not cover applying migrations with Prisma or Kysely yet. Every migration also
 records the library's new version in the `_superfunctions_schema_versions` table, which nothing creates for you. Create
 it once per database, before the first migration (PostgreSQL and SQLite; on MySQL make `namespace` a `VARCHAR(255)`):
 
