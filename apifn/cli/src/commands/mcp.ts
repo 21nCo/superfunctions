@@ -129,8 +129,11 @@ async function loadInChild(
   request: McpLoadRequest,
   writeStderr: (text: string) => void,
   signal: AbortSignal | undefined,
-  /** Aborted once the stdio client is gone: stops loading only when the config leaves stdio as the mode. */
-  stdioGone?: AbortSignal
+  /**
+   * The stdio owner: told once the config leaves stdio as the mode, and its `loadSignal` (aborted
+   * once the client is gone) stops loading only then.
+   */
+  stdio?: Pick<StdioWatch, "loadSignal" | "confirm">
 ): Promise<{ doc: Record<string, unknown>; mcp: ApifnMcpConfig } | undefined> {
   if (signal?.aborted) return undefined;
   const child = spawn(process.execPath, loaderArgs(loaderFile()), {
@@ -199,6 +202,7 @@ async function loadInChild(
   // A config-selected --list or --http does not use the protocol streams, so wait for the
   // loader's report of the mode before acting on them.
   let servesStdio = false;
+  const stdioGone = stdio?.loadSignal;
   const stopIfStdioGone = () => {
     if (servesStdio && stdioGone?.aborted) terminate();
   };
@@ -212,6 +216,7 @@ async function loadInChild(
           if (result === undefined && isLoadResult(message)) result = message;
           if (isLoadMode(message)) {
             servesStdio = message.stdio === true;
+            if (servesStdio) stdio?.confirm();
             stopIfStdioGone();
           }
         });
@@ -344,8 +349,9 @@ export const MAX_STDIO_FRAME = 10 * 1024 * 1024;
  * An output that fails, closes, finishes or is already gone at start, an input already errored, or
  * a stream failure the stdio owner saw before start (`earlier`), is reported through `onerror` and
  * closes the transport: every pending and later send rejects, and `closed` settles. What the owner
- * read before start is framed first, ahead of anything read later. After the close the output
- * keeps a no-op "error" listener, so a late write failure is never uncaught.
+ * read before start is framed first, ahead of anything read later, with the same per-line rule.
+ * The input is resumed only to undo the owner's own backpressure pause, never a caller's pause.
+ * After the close the output keeps a no-op "error" listener, so a late write failure is never uncaught.
  */
 export class LineTransport implements McpTransport {
   onclose?: () => void;
@@ -444,7 +450,8 @@ export class LineTransport implements McpTransport {
   }
 
   async start(): Promise<void> {
-    const buffered = this.earlier?.take() ?? [];
+    const { chunks: buffered, paused } = this.earlier?.take() ?? { chunks: [], paused: false };
+    // Readable resumes an input on a "data" listener unless it was paused.
     this.input.on("data", this.onData);
     this.input.on("error", this.onInputError);
     this.output.on("error", this.onOutputError);
@@ -457,7 +464,7 @@ export class LineTransport implements McpTransport {
     else if (this.input.errored) this.fail(this.input.errored);
     // No data event can come between these: the owner's chunks are framed before any later one.
     for (const chunk of buffered) if (!this.isClosed) this.onData(chunk);
-    if (!this.isClosed) this.input.resume();
+    if (!this.isClosed && paused) this.input.resume();
   }
 
   async send(message: JsonRpcMessage): Promise<void> {
@@ -702,7 +709,8 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
     return fail(error);
   }
   // Unless the flags already choose --list or --http, stdio may be served on: watch its streams
-  // from now on, so a failure while the config loads is never an uncaught "error".
+  // from now on (reading the input only once the loader confirms stdio), so a failure while the
+  // config loads is never an uncaught "error".
   const protocolOutput = options.stdout ?? process.stdout;
   const watch = args.list || args.http !== undefined ? undefined : watchStdio(options.stdin ?? process.stdin, protocolOutput);
   try {
@@ -733,10 +741,18 @@ async function loadAndServe(
       { cwd, configPath: args.configPath, routerPath: args.routerPath, specPath: args.specPath },
       options.writeStderr,
       options.signal,
-      // A stream failure, or an input that ended (after a grace), stops loading too when stdio would be served.
-      watch?.loadSignal
+      // A stream failure, or an input that ended (after a grace), stops loading too when stdio is the mode.
+      watch
     );
-    if (!loaded) return 0;
+    if (!loaded) {
+      // Setup was never checked: an ended input that stopped loading is not a silent success.
+      if (watch?.graceExpired() && !options.signal?.aborted) {
+        throw new McpUsageError(
+          `The stdio input ended while loading, which had not finished ${STDIN_EOF_LOAD_GRACE_MS} ms later: loading stopped`
+        );
+      }
+      return 0;
+    }
     const { doc, mcp } = loaded;
     settings = resolveSettings(args, flags, mcp);
     list = args.list || mcp.list === true;
@@ -784,75 +800,93 @@ interface StdioWatch {
   readonly failure: () => Error | undefined;
   /** Aborts at the first failure, or once the input ends or closes: serving stops. */
   readonly signal: AbortSignal;
-  /** Aborts at the first failure, or STDIN_EOF_LOAD_GRACE_MS after the input ended or closed: loading stops. */
+  /**
+   * Aborts at the first failure, or STDIN_EOF_LOAD_GRACE_MS after the input ended and stdio was
+   * confirmed as the mode (whichever came later): loading stops.
+   */
   readonly loadSignal: AbortSignal;
-  /** Hands over what was read from the input so far; the owner reads no more. */
-  readonly take: () => Array<Buffer | string>;
+  /** True when loading was stopped by that grace (the input ended; no stream failed). */
+  readonly graceExpired: () => boolean;
+  /** The loader reported stdio as the mode: from now on the input is read ahead for the transport. */
+  readonly confirm: () => void;
+  /** Hands over what was read so far, and whether the owner paused the input; it reads no more. */
+  readonly take: () => { chunks: Array<Buffer | string>; paused: boolean };
   readonly stop: () => void;
 }
 
-/** How much the stdio owner reads ahead while loading; a client that sends more fails the run. */
+/** How much the stdio owner reads ahead before serving; there it pauses the input (backpressure). */
 const MAX_READ_AHEAD = MAX_STDIO_FRAME;
 /**
- * How long loading may go on once the stdio input ended (stdin from /dev/null, or a client gone),
- * so a setup error is still reported (exit 2) and a load that never finishes cannot hold the command.
+ * How long loading may go on once the stdio input ended (stdin from /dev/null, or a client gone)
+ * and stdio was confirmed as the mode, so a setup error is still reported (exit 2); a load still
+ * running then is stopped and the command exits 2, so a load that never finishes cannot hold it.
  */
 export const STDIN_EOF_LOAD_GRACE_MS = 5_000;
 
 /**
- * The stdio streams' one owner from command start until the transport takes them over. Unless the
- * caller paused the input or already consumes it, it reads the input from the start (a paused pipe
- * reports its end only once read), keeping what it reads for the transport (`take()`). It records
- * the first failure (an input error, an output error, close or finish, or more than MAX_READ_AHEAD
- * read, after which it pauses) and whether the input ended or closed: a failure aborts `signal` and
- * `loadSignal`, so loading stops (its loader killed, once the config leaves stdio as the mode) and
- * serving never starts on a gone client; an end aborts `signal` at once and `loadSignal` after
- * STDIN_EOF_LOAD_GRACE_MS. A failure before start is neither uncaught nor lost: the transport fails
- * with it at start. `stop()` is idempotent and leaves the streams' listeners as they were (a
- * stream mid-destroy keeps an error sink until that destroy has emitted); unless the transport
- * took the input over (list or http, say), it pauses an input it read, so stdin's handle stops
- * reading and the process can exit, and puts back what it read (an input that ended keeps nothing).
+ * The stdio streams' one owner from command start until the transport takes them over. Until the
+ * loader confirms stdio as the mode (`confirm()`), it only observes: the first failure (an input
+ * error, an output error, close or finish) and whether the input ended or closed, never reading,
+ * resuming or pausing the caller's input. After `confirm()` it reads the input ahead for the
+ * transport (`take()`), unless the caller paused it or reads it itself: a paused pipe reports its
+ * end only once read. At MAX_READ_AHEAD it pauses the input, leaving the rest queued for the
+ * transport to frame. A failure aborts `signal` and `loadSignal`, so loading stops (its loader
+ * killed once stdio is the mode) and serving never starts on a gone client; an end aborts
+ * `signal` at once and `loadSignal` after STDIN_EOF_LOAD_GRACE_MS. A failure before start is
+ * neither uncaught nor lost: the transport fails with it at start. `stop()` is idempotent and
+ * leaves the streams' listeners as they were (a stream mid-destroy keeps an error sink until
+ * that destroy has emitted); unless the transport took the input over (a setup error, say), it
+ * pauses an input it read, so stdin's handle stops reading and the process can exit, and puts
+ * back what it read (an input that ended keeps nothing).
  */
 function watchStdio(input: Readable, output: Writable): StdioWatch {
   let failure: Error | undefined;
   const ended = new AbortController();
   const loading = new AbortController();
+  let confirmed = false;
+  let inputEnded = false;
   let grace: NodeJS.Timeout | undefined;
+  let expired = false;
   const onError = (error: Error) => {
     failure ??= error;
     ended.abort();
     loading.abort();
   };
   const onOutputEnd = () => onError(new Error("The stdio output closed before serving started"));
+  // Config loading never counts: the grace starts once the input ended and stdio is the mode.
+  const armGrace = () => {
+    if (!confirmed || !inputEnded || grace || loading.signal.aborted) return;
+    grace = setTimeout(() => {
+      expired = true;
+      loading.abort();
+    }, STDIN_EOF_LOAD_GRACE_MS);
+  };
   const onInputEnd = () => {
-    if (ended.signal.aborted) return;
+    if (inputEnded) return;
+    inputEnded = true;
     ended.abort();
-    grace = setTimeout(() => loading.abort(), STDIN_EOF_LOAD_GRACE_MS);
+    armGrace();
   };
   let chunks: Array<Buffer | string> = [];
   let readAhead = 0;
+  let paused = false;
+  let reading = false;
   const onData = (chunk: Buffer | string) => {
     chunks.push(chunk);
     readAhead += chunk.length;
-    if (readAhead <= MAX_READ_AHEAD) return;
+    if (readAhead < MAX_READ_AHEAD || paused) return;
+    paused = true;
     input.pause();
-    onError(new Error(`The stdio client sent more than ${MAX_READ_AHEAD} characters before serving started`));
   };
-  // Only the input's sole consumer reads it: a caller's pause or its own reader stays as it was.
-  const reads = input.readableFlowing !== false && input.listenerCount("data") === 0;
-  let reading = reads;
   const take = () => {
     if (reading) input.off("data", onData);
     reading = false;
     clearTimeout(grace);
-    const read = chunks;
+    const read = { chunks, paused };
     chunks = [];
+    paused = false;
     return read;
   };
-  if (reads) {
-    input.on("data", onData);
-    input.resume();
-  }
   input.on("error", onError);
   input.on("end", onInputEnd);
   input.on("close", onInputEnd);
@@ -870,6 +904,17 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
     failure: () => failure,
     signal: ended.signal,
     loadSignal: loading.signal,
+    graceExpired: () => expired && failure === undefined,
+    confirm() {
+      if (confirmed || stopped) return;
+      confirmed = true;
+      // Only the input's sole consumer reads it: a caller's pause or its own reader stays as it was.
+      if (input.readableFlowing !== false && input.listenerCount("data") === 0 && !input.readableEnded && !input.destroyed) {
+        reading = true;
+        input.on("data", onData);
+      }
+      armGrace();
+    },
     take() {
       taken = true;
       return take();
@@ -879,7 +924,7 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
       stopped = true;
       // Not served on stdio: the input is the caller's again, paused with what was read put back.
       const sole = reading && input.listenerCount("data") === 1;
-      const read = take();
+      const { chunks: read } = take();
       if (!taken && sole) {
         input.pause();
         if (!input.readableEnded && !input.destroyed) for (const chunk of read.reverse()) input.unshift(chunk);

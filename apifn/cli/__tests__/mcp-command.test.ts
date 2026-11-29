@@ -1119,7 +1119,7 @@ describe("apifn mcp loader and stdio framing", () => {
     }
   }, 60_000);
 
-  it("exits, leaving no loader, when the client closes a real stdin pipe while a router import never settles", async () => {
+  it("exits 2 saying so, leaving no loader, when the client closes a real stdin pipe while a router import never settles", async () => {
     const dir = await configDir("apifn-mcp-pipe-eof-", `export default { router: "./never.ts" };\n`);
     await writeFile(path.join(dir, "never.ts"), `console.error("loader-pid=" + process.pid);\nawait new Promise(() => {});\nexport default {};\n`);
     const child = spawn(process.execPath, [BIN, "mcp", "--base-url", BASE], { cwd: dir, env: childEnv(), stdio: ["pipe", "pipe", "pipe"] });
@@ -1137,20 +1137,33 @@ describe("apifn mcp loader and stdio framing", () => {
     child.stdin.end();
     const limit = STDIN_EOF_LOAD_GRACE_MS + LOADER_KILL_GRACE_MS + 3_000;
     const outcome = await Promise.race([exited, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), limit))]);
-    expect(outcome).toBe(0);
+    expect(outcome).toBe(2);
+    expect(stderr).toContain("The stdio input ended while loading");
     expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
   }, 30_000);
 
-  it("fails, leaving no loader, when a client sends more than the read-ahead limit while a router import never settles", async () => {
-    const dir = await configDir("apifn-mcp-read-ahead-", `export default { router: "./never.ts" };\n`);
-    await writeFile(path.join(dir, "never.ts"), `console.error("loader-pid=" + process.pid);\nawait new Promise(() => {});\nexport default {};\n`);
-    const protocolInput = new PassThrough();
+  it("never turns an ended stdin into a silent exit 0: a slow config is still set-up-checked, a slow router exits 2 saying so", async () => {
+    const slowConfig = await configDir("apifn-mcp-slow-config-", `await new Promise((resolve) => setTimeout(resolve, 6_000));\nexport default { router: ${JSON.stringify(ROUTER)} };\n`);
+    const slowRouter = await configDir("apifn-mcp-slow-router-", `export default { router: "./slow.ts" };\n`);
+    await writeFile(path.join(slowRouter, "slow.ts"), `await new Promise((resolve) => setTimeout(resolve, 6_000));\nexport { default } from ${JSON.stringify(ROUTER)};\n`);
+    const args = ["mcp", "--base-url", BASE, "--header-env", "X-Other=APIFN_MCP_TEST_MISSING"];
+    // stdin from /dev/null: ended from the start.
+    const [config, router] = await Promise.all([runBin(args, { cwd: slowConfig }), runBin(args, { cwd: slowRouter })]);
+    expect({ code: config.code, named: config.stderr.includes("APIFN_MCP_TEST_MISSING") }).toEqual({ code: 2, named: true });
+    expect({ code: router.code, said: router.stderr.includes("The stdio input ended while loading") }).toEqual({ code: 2, said: true });
+  }, 40_000);
+
+  it("stops a config import that never settles only on a signal, as in every mode, even when the protocol output goes away", async () => {
+    const dir = await configDir("apifn-mcp-never-config-", `console.error("loader-pid=" + process.pid);\nawait new Promise(() => {});\nexport default {};\n`);
+    const protocolOutput = new PassThrough();
+    const controller = new AbortController();
     let stderr = "";
     let pid = 0;
     let loading!: () => void;
     const started = new Promise<void>((resolve) => (loading = resolve));
     const run = runCli(["mcp", "--base-url", BASE], {
       cwd: dir,
+      signal: controller.signal,
       stdout: () => {},
       stderr: (text) => {
         stderr += text;
@@ -1160,48 +1173,119 @@ describe("apifn mcp loader and stdio framing", () => {
           loading();
         }
       },
-      protocolInput,
-      protocolOutput: new PassThrough(),
+      protocolInput: new PassThrough(),
+      protocolOutput,
     });
     await started;
-    // More than the limit, then the end: the end can never be read past the bytes left queued.
-    protocolInput.end(Buffer.alloc(MAX_STDIO_FRAME + 2, 0x20));
-    const outcome = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), LOADER_KILL_GRACE_MS + 3_000))]);
-    expect(outcome).toBe(0);
+    protocolOutput.destroy();
+    // The mode is still unknown (the config selects it), so the loader keeps running.
+    expect(await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), 1_500))])).toBe("still loading");
+    controller.abort();
+    expect(await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), LOADER_KILL_GRACE_MS + 3_000))])).toBe(0);
     expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
   }, 30_000);
 
-  it("leaves the protocol input's bytes, pause and readers to the caller when the config selects list", async () => {
-    const dir = await configDir(
-      "apifn-mcp-list-input-",
-      `await new Promise((resolve) => setTimeout(resolve, 300));\nexport default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)}, list: true } };\n`
-    );
-    const list = async (protocolInput: PassThrough) => {
-      let stdout = "";
-      const code = await runCli(["mcp"], { cwd: dir, stdout: (text) => (stdout += text), stderr: () => {}, protocolInput, protocolOutput: new PassThrough() });
-      expect({ code, listed: stdout.startsWith("Tools (") }).toEqual({ code: 0, listed: true });
-    };
-    // Read while loading (its end would show a gone client), then paused with the bytes put back.
-    const unread = new PassThrough();
-    unread.write("caller data\n");
-    await list(unread);
-    expect({ flowing: unread.readableFlowing, listeners: ["data", "end", "close", "error"].map((event) => unread.listenerCount(event)) }).toEqual({ flowing: false, listeners: [0, 0, 0, 0] });
-    expect(String(unread.read())).toBe("caller data\n");
-    // A caller's own reader gets each chunk once; a caller's pause stays.
-    const consumed = new PassThrough();
-    let seen = "";
-    consumed.on("data", (chunk: Buffer) => (seen += chunk.toString()));
-    // Written while the config loads, when the command could also be reading.
-    setTimeout(() => consumed.write("once\n"), 100);
-    await list(consumed);
+  /** Serves `frames` written before serving starts (or right after initialize), returning the ids answered in order. */
+  async function serveEarly(dir: string, frames: string[], phase: "before" | "after", last: number): Promise<{ ids: unknown[]; code: unknown }> {
+    const protocolInput = new PassThrough();
+    const protocolOutput = new PassThrough();
+    const controller = new AbortController();
+    let out = "";
+    let answered!: () => void;
+    const done = new Promise<void>((resolve) => (answered = resolve));
+    protocolOutput.on("data", (chunk: Buffer) => {
+      out += chunk.toString();
+      if (out.includes(`"id":${last},`) || out.includes(`"id":${last}}`)) answered();
+    });
+    const initialize = { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } };
+    protocolInput.write(`${JSON.stringify(initialize)}\n${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+    const rest = () => frames.forEach((frame) => protocolInput.write(frame));
+    if (phase === "before") rest();
+    else protocolOutput.once("data", rest);
+    const run = runCli(["mcp", "--spec", path.join(FIXTURE_DIR, "one-server.yml")], { cwd: dir, signal: controller.signal, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput });
+    await Promise.race([done, run, new Promise((resolve) => setTimeout(resolve, 40_000))]);
+    controller.abort();
+    const code = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 5_000))]);
+    const ids = out.trim().split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { id?: unknown }).id);
+    return { ids, code };
+  }
+  const ping = (id: number, pad = "") => `${JSON.stringify({ jsonrpc: "2.0", id, method: "ping", params: { _meta: { pad } } })}\n`;
+
+  it("answers, in order, more than the read-ahead limit of small frames sent before serving starts", async () => {
+    const dir = await configDir("apifn-mcp-read-ahead-", `await new Promise((resolve) => setTimeout(resolve, 1_000));\nexport default {};\n`);
+    const count = Math.ceil(MAX_STDIO_FRAME / 1_000) + 500;
+    const frames = Array.from({ length: count }, (_, index) => ping(index + 1, "x".repeat(1_000)));
+    const { ids, code } = await serveEarly(dir, frames, "before", count);
+    expect({ code, answered: ids.length, inOrder: ids.every((id, index) => id === index) }).toEqual({ code: 0, answered: count + 1, inOrder: true });
+  }, 60_000);
+
+  it("frames a multibyte frame over the limit in bytes, and drops an oversized line, the same before and after serving starts", async () => {
+    const dir = await configDir("apifn-mcp-early-framing-", `await new Promise((resolve) => setTimeout(resolve, 1_000));\nexport default {};\n`);
+    // Within the frame limit in characters, past MAX_STDIO_FRAME (and the read-ahead) in UTF-8 bytes.
+    const multibyte = ping(1, "\u00e9".repeat(Math.ceil(MAX_STDIO_FRAME * 0.6)));
+    const frames = [multibyte, `${"x".repeat(MAX_STDIO_FRAME + 10)}\n`, ping(2)];
+    for (const phase of ["before", "after"] as const) {
+      expect({ phase, ...(await serveEarly(dir, frames, phase, 2)) }).toEqual({ phase, ids: [0, 1, 2], code: 0 });
+    }
+  }, 90_000);
+
+  it("leaves the protocol input's bytes, end, pause and readers to the caller when the config selects list or http", async () => {
+    for (const mode of ["list: true", "http: 0"]) {
+      const dir = await configDir(
+        "apifn-mcp-list-input-",
+        `await new Promise((resolve) => setTimeout(resolve, 300));\nexport default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)}, ${mode} } };\n`
+      );
+      const run = async (protocolInput: PassThrough, callerReaders = 0) => {
+        const controller = new AbortController();
+        let stdout = "";
+        const code = await runCli(["mcp"], {
+          cwd: dir,
+          signal: controller.signal,
+          stdout: (text) => (stdout += text),
+          stderr: (text) => text.includes("MCP server listening") && controller.abort(),
+          protocolInput,
+          protocolOutput: new PassThrough(),
+        });
+        expect({ mode, code, ran: mode === "http: 0" || stdout.startsWith("Tools (") }).toEqual({ mode, code: 0, ran: true });
+        expect({ mode, listeners: ["data", "end", "close", "error"].map((event) => protocolInput.listenerCount(event)) }).toEqual({ mode, listeners: [callerReaders, 0, 0, 0] });
+      };
+      // Never read while the mode is unknown: its bytes and its end are still the caller's.
+      const ended = new PassThrough();
+      ended.end("caller data\n");
+      await run(ended);
+      expect({ mode, flowing: ended.readableFlowing }).toEqual({ mode, flowing: null });
+      let rest = "";
+      ended.on("data", (chunk: Buffer) => (rest += chunk.toString()));
+      await new Promise((resolve) => ended.once("end", resolve));
+      expect({ mode, rest }).toEqual({ mode, rest: "caller data\n" });
+      // A caller's own reader, attached while the config loads, gets each chunk once.
+      const consumed = new PassThrough();
+      let seen = "";
+      setTimeout(() => {
+        consumed.on("data", (chunk: Buffer) => (seen += chunk.toString()));
+        consumed.write("once\n");
+      }, 100);
+      await run(consumed, 1);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect({ mode, seen, flowing: consumed.readableFlowing }).toEqual({ mode, seen: "once\n", flowing: true });
+      // A caller's pause stays.
+      const paused = new PassThrough();
+      paused.pause();
+      paused.write("kept\n");
+      await run(paused);
+      expect({ mode, flowing: paused.readableFlowing, data: String(paused.read()) }).toEqual({ mode, flowing: false, data: "kept\n" });
+    }
+  }, 60_000);
+
+  it("leaves a caller's pause on the input when the transport starts", async () => {
+    const input = new PassThrough();
+    input.pause();
+    const transport = new LineTransport(input, new PassThrough());
+    await transport.start();
     await new Promise((resolve) => setImmediate(resolve));
-    expect({ seen, flowing: consumed.readableFlowing }).toEqual({ seen: "once\n", flowing: true });
-    const paused = new PassThrough();
-    paused.pause();
-    paused.write("kept\n");
-    await list(paused);
-    expect({ flowing: paused.readableFlowing, data: String(paused.read()) }).toEqual({ flowing: false, data: "kept\n" });
-  }, 30_000);
+    expect(input.readableFlowing).toBe(false);
+    await transport.close();
+  });
 
   it("exits on a setup error or a config-selected list while stdin stays open", async () => {
     const listDir = await configDir("apifn-mcp-open-stdin-", `export default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)}, list: true } };\n`);
