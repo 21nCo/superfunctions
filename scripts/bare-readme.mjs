@@ -430,6 +430,7 @@ export function renderReadme({ root, dir, name, core, cli, base, included = new 
 /**
  * True when `subpath` ("./x/y") is literally one of the keys of an `exports` map. Patterns ("./x/*") and what a key's
  * target resolves to are not modelled: a README shows a subpath import only through an exact export key.
+ * Deliberately out of scope: a key whose target is null or blocked for `import` (no front-door package has one).
  */
 export function exportsSubpath(exports, subpath) {
   return !subpath.includes('*') && Object.hasOwn(exports, subpath);
