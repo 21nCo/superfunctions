@@ -3540,4 +3540,62 @@ describe('createRestorableSession: results current when the promise settles', ()
     expect(moved.authority).toBe(US);
     expectCurrent(session, moved);
   });
+
+  /** A tab with a pending EU revalidation, whose abort listener runs `abort` when `setAuthority` supersedes it. */
+  async function abortReporting(abort: (session: ReturnType<typeof createRestorableSession>) => void) {
+    const shared = createMemorySessionHintStore();
+    await seed(shared, 'user-a', 'session-a');
+    const authority = fakeAuthority();
+    const { session, statuses } = tab({ fetchSession: authority.fetchSession, store: shared });
+    void session.start();
+    await settle();
+    let act: { when: string; depth: number; run: () => void } | null = null;
+    session.subscribe((state) => {
+      if (act && label(state) === act.when) {
+        const { depth, run } = act;
+        act = null;
+        queue(depth, run);
+      }
+    });
+    authority.last().signal.addEventListener('abort', () => abort(session), { once: true });
+    return { shared, authority, session, statuses, arm: (when: string, depth: number, run: () => void) => { act = { when, depth, run }; } };
+  }
+
+  it.each([1, 2])('setAuthority() resolves with a sign-out queued %i microtask(s) after a sign-in its abort listener reported', async (depth) => {
+    let arm: (when: string, depth: number, run: () => void) => void = () => undefined;
+    const tabbed = await abortReporting((target) => {
+      // Armed before the sign-in publishes, so the listener sees it.
+      arm('authenticated:user-b', depth, () => void target.signedOut());
+      void target.signedIn(userSession('user-b', 'session-b'));
+    });
+    arm = tabbed.arm;
+    const result = await tabbed.session.setAuthority(US);
+    expect(label(result)).toBe('signed-out:sign-out');
+    expect(result.authority).toBe(US);
+    expectCurrent(tabbed.session, result);
+  });
+
+  it('setAuthority() resolves disposed when a refresh its abort listener started publishes and a listener queues dispose()', async () => {
+    const tabbed = await abortReporting((target) => {
+      void target.signedIn(userSession('user-b', 'session-b'));
+      void target.refresh();
+    });
+    const moved = tabbed.session.setAuthority(US);
+    await settle();
+    const destination = tabbed.authority.calls.filter((call) => call.authority === US);
+    expect(destination).toHaveLength(1);
+    tabbed.arm('authenticated:user-c', 1, () => tabbed.session.dispose());
+    destination[0]!.resolve(answer(userSession('user-c', 'session-c')));
+    const result = await moved;
+    expect(result.status).toBe('disposed');
+    expectCurrent(tabbed.session, result);
+    expect(tabbed.statuses).toContain('authenticated:user-c');
+  });
+
+  it('setAuthority() resolves disposed when its abort listener disposes the session', async () => {
+    const tabbed = await abortReporting((target) => target.dispose());
+    const result = await tabbed.session.setAuthority(US);
+    expect(result.status).toBe('disposed');
+    expectCurrent(tabbed.session, result);
+  });
 });

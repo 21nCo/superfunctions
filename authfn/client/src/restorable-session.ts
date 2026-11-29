@@ -1389,7 +1389,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       answered = transition !== undefined;
       const fence = advance();
       if (fenced(fence.gen)) {
-        return yieldToLatest();
+        return settled(yieldToLatest());
       }
       // Otherwise the host's policy decides whether the previous authority's
       // hint stays shown until the new authority's record or answer replaces it.
