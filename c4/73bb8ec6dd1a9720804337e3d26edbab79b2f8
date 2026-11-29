@@ -1,0 +1,33 @@
+plugfn/cli/README.md
+  s_b62914e6e0f9ab::t_49c0900f877edd 32,39-40
+plugfn/cli/tests/test-command.test.ts
+  s_b62914e6e0f9ab::t_49c0900f877edd 1,33,35-38,62,64,68-74,76-81
+plugfn/cli/src/index.ts
+  s_b62914e6e0f9ab::t_aea89efe186ebd 33-38,56,66,69,72-73,77,80,85,88,95,98,102,104,107,109-113
+plugfn/cli/src/commands/test.ts
+  s_b62914e6e0f9ab::t_aea89efe186ebd 3,5,183,444-445,454-455,459
+plugfn/cli/tests/config-trust.test.ts
+  s_b62914e6e0f9ab::t_75d8e11ccf6b3e 1-160
+plugfn/cli/src/utils/load-config-file.ts
+  s_b62914e6e0f9ab::t_aea89efe186ebd 1,3-34
+plugfn/docs/content/docs/cli-and-admin.md
+  s_b62914e6e0f9ab::t_49c0900f877edd 6
+plugfn/cli/src/commands/runtime.ts
+  s_b62914e6e0f9ab::t_aea89efe186ebd 3,5,18,30,43,58,76,99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c473bb8ec6dd1a9720804337e3d26edbab79b2f8",
+  "prompts": {},
+  "sessions": {
+    "s_b62914e6e0f9ab": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22037-8a9d-7c03-8736-34292adec001",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
