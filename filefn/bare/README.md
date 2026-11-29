@@ -26,6 +26,7 @@ import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
 const fileFn = createFileFn({
+  basePath: "/filefn", // the path the routes are served under
   db: memoryAdapter({ debug: false }),
   storage: createLocalStorageAdapter({ rootDir: "./.filefn-storage" }),
   policies: [
@@ -49,14 +50,19 @@ const fileFn = createFileFn({
   },
 });
 
-// fileFn.router handles a Request and returns a Response (or null for a route it does not own).
-const response = await fileFn.router.handle(request);
+// A fetch-style server (Bun, Deno, Cloudflare Workers): requests under /filefn reach FileFn, for example
+// POST /filefn/upload/init. fileFn.router.handle returns null for a route it does not own.
+export default {
+  async fetch(request: Request): Promise<Response> {
+    return (await fileFn.router.handle(request)) ?? new Response("Not found", { status: 404 });
+  },
+};
 ```
 
 `createFileFn()` registers the policies (every upload names one), creates the schema (`files`, `fileVersions`,
 `uploadSessions`, `uploadParts`, `filePermissions`, `fileShares`, `fileArtifacts`), wires the upload, file,
 share-link, grant, processing, policy and quota routes into `fileFn.router`, and exposes `fileFn.events` for
-observability. Mount the router under a path such as `/filefn` on Hono, Express, Bun, SvelteKit or Next.js, and
+observability. Serve it under the path `basePath` names, on Hono, Express, Bun, SvelteKit or Next.js, and
 upload from the browser with `@filefn/client`.
 
 Share-link routes are on by default; `shares: { enabled: false }` removes them. The grant, processing, policy and quota

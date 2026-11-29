@@ -29,8 +29,12 @@ npx reviewfn review --base origin/main --head HEAD --issue ENG-123
 ```
 
 `npx reviewfn` runs `@superfunctions/reviewfn-cli` at the `reviewfn` package's own version: a copy installed in the
-repository when it is that version, or else one npm fetches. To pin the CLI in the repository, install it:
-`npm install --save-dev @superfunctions/reviewfn-cli`.
+repository when it is that version, or else one npm fetches. To pin the version in the repository, install the front
+door at that version (`npm install --save-dev reviewfn@<version>`).
+
+Publishing to a pull request is a separate step: generate the report for that pull request (`--pull-request N`) with
+the PR authentication described in [GitHub setup](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/github-action.md), then run `reviewfn publish` in its own job
+with `GITHUB_TOKEN`.
 
 Reports are written to `.reviewfn/output/report.json` and `.reviewfn/output/report.md`, with content-addressed evidence under `.reviewfn/output/artifacts` (`--output` moves all three). `reviewfn panel` keeps its evidence under `.reviewfn/artifacts`. Add `.reviewfn/output` and `.reviewfn/artifacts` to the consumer repository's ignore rules.
 
@@ -58,7 +62,7 @@ reviewfn evaluate --input evaluation.json
 | `review` | Reviews one change with one harness and writes the report |
 | `panel` | Runs several harness slots over the same frozen change and combines their findings |
 | `report` | Re-renders a stored report (`--panel` for a panel report) |
-| `publish` | Publishes a report to the pull request as one summary and a neutral check |
+| `publish` | Publishes a report generated for a pull request (`--pull-request` with PR authentication) to it as one summary and a neutral check, in its own job with `GITHUB_TOKEN` |
 | `render` | Renders a report JSON file as Markdown |
 | `evaluate` | Scores frozen evaluation cases against observed outcomes (see [evaluation](https://github.com/21nCo/superfunctions/blob/dev/reviewfn/docs/evaluation.md)) |
 

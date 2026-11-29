@@ -24,8 +24,8 @@ npm install kysely              # For Kysely
 #### 1. Initialize Your Libraries
 
 Configure your libraries once in your application code. The CLI finds each library's initialization call by the
-function its package names in the `superfunctions` field of its `package.json` (for example `authfn` for AuthFn and
-`plugFn` for PlugFn):
+function its package names in the `superfunctions` field of its `package.json` (for example `authfn` for AuthFn, after
+`npm install authfn`):
 
 ```typescript
 // src/auth.ts
@@ -34,23 +34,12 @@ import { authfn } from 'authfn';
 export const authApp = authfn({ namespace: 'authfn', plugins: [] });
 ```
 
-```typescript
-// src/integrations.ts
-import { plugFn } from 'plugfn';
-import { adapter } from './db';
-
-export const plug = plugFn({
-  database: adapter,
-  auth: authProvider,
-  baseUrl: 'https://app.example.com',
-  encryptionKey: process.env.ENCRYPTION_KEY!,
-  integrations: {},
-});
-```
+Other libraries work the same way, each with its own initialization function (`plugFn` for PlugFn, for example).
 
 #### 2. Configure CLI
 
-Create `superfunctions.config.js`:
+Create `superfunctions.config.js`. It is an ES module: in a project whose `package.json` has `"type": "commonjs"`
+(or no `type`), name it `superfunctions.config.mjs` and pass `--config superfunctions.config.mjs` to each command.
 
 **Option A: Explicit file paths (recommended for production)**
 
@@ -69,7 +58,6 @@ export default defineConfig({
   // Point to files that initialize libraries
   libraries: [
     './src/auth.ts',
-    './src/integrations.ts',
   ],
   
   migrationsDir: './migrations',

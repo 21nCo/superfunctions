@@ -14,6 +14,8 @@ npm install plugfn @plugfn/providers @superfunctions/db@0.3.4 @superfunctions/ht
 ```ts
 import { createPlugFnRouter, plugFn } from 'plugfn';
 import { githubProvider, linearProvider } from '@plugfn/providers';
+// From your app: `adapter` is its @superfunctions/db adapter, `authProvider` resolves who a request acts for.
+import { adapter, authProvider } from './app';
 
 const plug = plugFn({
   database: adapter,
@@ -37,6 +39,9 @@ plug.providers.register(linearProvider);
 
 const router = createPlugFnRouter(plug);
 ```
+
+The PlugFn CLI loads this runtime from `plugfn.config.ts`: put the setup there and export it, as `export const plug` or
+as the default export.
 <!-- endregion:usage -->
 
 ## Shared foundations

@@ -26,7 +26,7 @@ reviewfn evaluate --input evaluation.json
 | `review` | Reviews one change with one harness and writes the report |
 | `panel` | Runs several harness slots over the same frozen change and combines their findings |
 | `report` | Re-renders a stored report (`--panel` for a panel report) |
-| `publish` | Publishes a report to the pull request as one summary and a neutral check |
+| `publish` | Publishes a report generated for a pull request (`--pull-request` with PR authentication) to it as one summary and a neutral check, in its own job with `GITHUB_TOKEN` |
 | `render` | Renders a report JSON file as Markdown |
 | `evaluate` | Scores frozen evaluation cases against observed outcomes (see [evaluation](../docs/evaluation.md)) |
 

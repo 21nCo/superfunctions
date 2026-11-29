@@ -31,6 +31,8 @@ that Workers code can load without the rest of PlugFn), come from `@plugfn/core`
 ```ts
 import { createPlugFnRouter, plugFn } from 'plugfn';
 import { githubProvider, linearProvider } from '@plugfn/providers';
+// From your app: `adapter` is its @superfunctions/db adapter, `authProvider` resolves who a request acts for.
+import { adapter, authProvider } from './app';
 
 const plug = plugFn({
   database: adapter,
@@ -54,6 +56,9 @@ plug.providers.register(linearProvider);
 
 const router = createPlugFnRouter(plug);
 ```
+
+The PlugFn CLI loads this runtime from `plugfn.config.ts`: put the setup there and export it, as `export const plug` or
+as the default export.
 
 ## Mounting routes
 
@@ -100,8 +105,9 @@ app.route('/api/plugfn', toHono(createPlugFnRouter(plug)));
 
 ## Command line
 
-Commands that inspect or exercise a runtime load it from the project's `plugfn.config.ts` (or `.js`, `.mjs`, `.cjs`).
-Every inspection command takes `--json` for machine-readable output.
+Commands that inspect or exercise a runtime load it from the project's `plugfn.config.ts` (or `.js`, `.mjs`, `.cjs`),
+which exports the configured `plugFn(...)` runtime as `plug` or as its default export (the file `init` writes leaves the
+database and auth to fill in). Every inspection command takes `--json` for machine-readable output.
 
 ```bash
 npx plugfn init                                          # project structure, plugfn.config.ts, .env.example, example code
@@ -111,10 +117,10 @@ npx plugfn doctor                                        # validate the runtime 
 npx plugfn providers list
 npx plugfn providers inspect github
 npx plugfn connections list --user-id user-123 --provider github
-npx plugfn test --provider github
-npx plugfn test --provider github --action issues.create --params-file ./params.json
-npx plugfn test --provider github --connection-id conn-123 --live
-npx plugfn sync backfill --provider github --connection conn-123 --resource issues
+echo '{"owner":"acme","repo":"app"}' > params.json   # the action's input
+npx plugfn test --provider github --user-id user-123 --action issues.list --params-file ./params.json
+npx plugfn test --provider github --user-id user-123 --action issues.list --params-file ./params.json --connection-id conn-123 --live
+npx plugfn sync backfill --provider gmail --connection conn-123 --resource messages
 npx plugfn webhooks replay --receipt receipt-123
 ```
 
@@ -125,8 +131,8 @@ npx plugfn webhooks replay --receipt receipt-123
 | `doctor` | Validates the PlugFn runtime wiring |
 | `providers list`, `providers inspect <provider>` | Lists the providers the runtime registers, or describes one |
 | `connections list` | Lists a user's connections (`--user-id`, optional `--provider`) |
-| `test` | Tests connections and actions (`--provider`, `--user-id`, `--action`, `--connection-id`, `--params-file`, `--webhook-fixture`, `--live`) |
-| `sync backfill` | Starts a full backfill sync job (`--provider`, `--connection`, `--resource`) |
+| `test` | Tests a provider action for a user's connection: `--provider`, `--user-id` and `--action` are required; `--connection-id` picks one of the user's connections, `--params-file` supplies the action's input, plus `--webhook-fixture` and `--live` |
+| `sync backfill` | Starts a full backfill sync job (`--provider`, `--connection`, `--resource`: a resource the provider syncs, such as Gmail's `messages`) |
 | `webhooks replay` | Inspects a persisted webhook receipt and its deliveries (`--receipt`) |
 
 `test` is still being hardened; don't treat a passing run as proof that a provider is production-ready.

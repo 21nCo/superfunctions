@@ -34,12 +34,17 @@ Every operation takes an explicit tenant ID and container tags.
 
 Apply [`migrations/0001-initial.sql`](https://github.com/21nCo/superfunctions/blob/dev/memoryfn/typescript/migrations/0001-initial.sql), [`0002-memory-lifecycle.sql`](https://github.com/21nCo/superfunctions/blob/dev/memoryfn/typescript/migrations/0002-memory-lifecycle.sql) and [`0003-document-sources.sql`](https://github.com/21nCo/superfunctions/blob/dev/memoryfn/typescript/migrations/0003-document-sources.sql) in order (they ship in the `@memoryfn/core` package, at `node_modules/@memoryfn/core/migrations/`), using a migration role against the intended application schema. Existing installations apply 0002 after confirming their baseline matches 0001, and apply 0003 before upgrading to a release that includes it: the PostgreSQL adapter reads its columns. Migrations are additive and repeatable. They do not provision a database, grants, or Hyperdrive. The vector dimension is 1536. An approximate vector index is an operational choice after data loading; exact search works without one.
 
+This example uses the `postgres` and `drizzle-orm` packages directly, so install them in the app
+(`npm install postgres drizzle-orm`).
+
 ```ts
 import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { memoryfn } from 'memoryfn';
 import { PostgresAdapter, memories, memoryRelationships } from '@memoryfn/core/storage/pg';
 
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) throw new Error('DATABASE_URL is required');
 const client = postgres(connectionString, { prepare: false, max: 5 });
 const storage = new PostgresAdapter(drizzle(client, { schema: { memories, memoryRelationships } }));
 const memory = memoryfn({ storage: { kind: 'adapter', adapter: storage } });

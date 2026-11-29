@@ -32,7 +32,7 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Upl
 | Multipart uploads | Session-based multipart uploads with signed-URL or proxy modes, anonymous session tokens, part dedup, and idempotency | bundled in `@filefn/server` |
 | Resumable / offline uploads | OPFS staging in the browser, automatic resume on reconnect, HEIC → JPEG transcoding | bundled in `@filefn/client` |
 | Versioning | Every upload becomes a new `fileVersion`; downloads can target a specific version | bundled |
-| Share links | Tokenised, time-limited, optionally auth-required, optionally download-capped public links | on by default; `shares: { enabled: false }` removes the routes, `shares.requireAuth` requires sign-in |
+| Share links | Tokenised, time-limited, optionally auth-required, optionally download-capped public links | on by default; `shares: { enabled: false }` removes the routes; `shares.requireAuth` makes links created from then on require sign-in; links never expire unless given `expiresAt` or capped by `shares.maxTtlSeconds` |
 | Permissions / grants | Per-user / per-tenant grants (`canRead`, `canWrite`, `canDelete`, `canShare`) with TTLs | always mounted; only the file's owner manages its grants |
 | Storage policies | Named policies that gate `contentTypes`, `maxSizeBytes`, `visibility`, storage targets, and storage path layout | bundled |
 | Quotas | Pluggable `QuotaProvider` that participates in upload-session sizing checks and emits `FILEFN_QUOTA_EXCEEDED` | opt-in via `quota` |

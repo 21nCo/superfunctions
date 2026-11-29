@@ -35,8 +35,12 @@ npx reviewfn review --base origin/main --head HEAD --issue ENG-123
 ```
 
 `npx reviewfn` runs `@superfunctions/reviewfn-cli` at the `reviewfn` package's own version: a copy installed in the
-repository when it is that version, or else one npm fetches. To pin the CLI in the repository, install it:
-`npm install --save-dev @superfunctions/reviewfn-cli`.
+repository when it is that version, or else one npm fetches. To pin the version in the repository, install the front
+door at that version (`npm install --save-dev reviewfn@<version>`).
+
+Publishing to a pull request is a separate step: generate the report for that pull request (`--pull-request N`) with
+the PR authentication described in [GitHub setup](./docs/github-action.md), then run `reviewfn publish` in its own job
+with `GITHUB_TOKEN`.
 
 Reports are written to `.reviewfn/output/report.json` and `.reviewfn/output/report.md`, with content-addressed evidence under `.reviewfn/output/artifacts` (`--output` moves all three). `reviewfn panel` keeps its evidence under `.reviewfn/artifacts`. Add `.reviewfn/output` and `.reviewfn/artifacts` to the consumer repository's ignore rules.
 
