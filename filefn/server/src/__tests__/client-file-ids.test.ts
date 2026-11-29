@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { instrumentAdapter, type Adapter } from '@superfunctions/db';
 import { normalizeObservability } from '@superfunctions/observability';
@@ -3778,6 +3779,9 @@ describe('idempotency key admission of overlapping inits', () => {
         ...(dialect === 'mysql' ? { engine: 'InnoDB', rowFormat: 'Dynamic', innodbPageSize: 16_384, serverVersion: '8.4.3', characterSetMaxBytes: 4 } : {}),
       };
       const { version, schemas } = getSchema();
+      // The version the CLI discovers from the package manifest is the schema's.
+      const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+      expect(manifest.superfunctions.schemaVersion).toBe(version);
       const migrated = createPendingMigration({
         adapterType: 'kysely',
         dialect,

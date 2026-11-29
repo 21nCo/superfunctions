@@ -9081,8 +9081,9 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `storageUploadId` | string? | Adapter-specific multipart id. |
 | `ownerId` | string | Or anonymous principal id. |
 | `tenantId` | string? | |
-| `idempotencyKey` | string? | Per (owner, tenant). |
+| `idempotencyKey` | string? (max 255) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. |
 | `idempotencyPayloadHash` | string? | |
+| `idempotencyAdmission` | string? | `"pending"` while a keyed init has not admitted its session, otherwise null. Added in `@filefn/server` 0.8.0 (schema version 2); add this nullable column to existing tables before the first 0.8 instance takes keyed inits. |
 | `completionClaim` | string? | `<ISO time> <random>` (with ` retake` appended once the session was claimed before, then the comma-separated nonces of earlier retakes whose objects may remain): the claim of the completion call holding the session (`completing`) or that moved it to `publishing`, or of the last call that stitched an object and released it. A `publishing` session's claim carries its publication revision after the time (`<ISO time>/<revision> ...`), renewed with every rewrite of the publication. `file-deleted` on a completed session whose file was deleted: kept for good, the expiry sweep's record of the publication whose late rows it removes. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `completionPublication` | json? | Set with the move to `publishing`: `{ versionId, storageKey, checksumSha256Base64, baseVersionId, unusedKeys }`, what the completion publishes (`baseVersionId` is the file version it replaces, `null` for a new file), plus `finishedBy` (the call that completed it) and `fileDeleted` and `fileDeletedAt` (set by a file delete). Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `expiresAt` | string | ISO. |
@@ -9091,7 +9092,7 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 Indexes:
 
 - PK on `uploadSessionId`.
-- Unique partial: `(ownerId, COALESCE(tenantId, ''), idempotencyKey)` where `idempotencyKey IS NOT NULL`.
+- Unique `<namespace>_sessions_idem_idx` on `idempotencyKey` (many null keys allowed); the column is also declared unique, which Prisma emits as `@unique`.
 - `(expiresAt)` for sweepers.
 
 ## `filefn_upload_parts`
