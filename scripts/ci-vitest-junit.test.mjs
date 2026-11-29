@@ -89,7 +89,15 @@ test("guardReportWrites turns failures on the report's directory, file or handle
   };
   const promises = { mkdir: fail("mkdir"), open: fail("open"), writeFile: fail("writeFile") };
   const warnings = [];
-  guardReportWrites(promises, { dir: "/out/junit", file: "/out/junit/a.xml", warn: (text) => warnings.push(text) });
+  const exits = [];
+  const removed = [];
+  guardReportWrites(promises, {
+    dir: "/out/junit",
+    file: "/out/junit/a.xml",
+    warn: (text) => warnings.push(text),
+    atExit: (fn) => exits.push(fn),
+    remove: (where) => removed.push(where),
+  });
 
   assert.equal(await promises.mkdir("/out/junit", { recursive: true }), undefined);
   const handle = await promises.open("/out/junit/a.xml", "w+");
@@ -99,6 +107,9 @@ test("guardReportWrites turns failures on the report's directory, file or handle
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /\/out\/junit\/a\.xml was not written \(mkdir failed\)/);
   assert.deepEqual(calls, ["mkdir", "open", "writeFile"]);
+  assert.equal(exits.length, 1);
+  exits[0]();
+  assert.deepEqual(removed, ["/out/junit/a.xml"]);
 
   await assert.rejects(promises.writeFile("/out/junit/other.xml", "x"), /writeFile failed/);
   await assert.rejects(promises.open("/out/junit/other.xml", "w"), /open failed/);
@@ -118,7 +129,8 @@ test("guardReportWrites passes successful calls through and guards writes throug
     },
   };
   const warnings = [];
-  guardReportWrites(promises, { dir: "/out", file: "/out/a.xml", warn: (text) => warnings.push(text) });
+  const exits = [];
+  guardReportWrites(promises, { dir: "/out", file: "/out/a.xml", warn: (text) => warnings.push(text), atExit: (fn) => exits.push(fn) });
   assert.equal(await promises.mkdir("/out"), "made /out");
   assert.equal(await promises.open("/out/a.xml", "w+"), opened);
   assert.equal(await promises.writeFile(opened, "line"), "handle:line");
@@ -128,4 +140,21 @@ test("guardReportWrites passes successful calls through and guards writes throug
   assert.equal(await promises.writeFile(opened, "line"), undefined);
   await assert.rejects(promises.writeFile("/elsewhere", "d"), /disk full/);
   assert.equal(warnings.length, 1);
+  assert.equal(exits.length, 1, "a failed write removes the partial report at exit");
+});
+
+test("guardReportWrites makes a failing close of the report handle a warning", async () => {
+  const handle = {
+    close: async () => {
+      throw new Error("EIO on close");
+    },
+  };
+  const promises = { mkdir: async () => {}, open: async () => handle, writeFile: async () => {} };
+  const warnings = [];
+  const exits = [];
+  guardReportWrites(promises, { dir: "/out", file: "/out/a.xml", warn: (text) => warnings.push(text), atExit: (fn) => exits.push(fn) });
+  const opened = await promises.open("/out/a.xml", "w+");
+  assert.equal(await opened.close(), undefined);
+  assert.match(warnings[0], /EIO on close/);
+  assert.equal(exits.length, 1);
 });

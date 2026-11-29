@@ -13,8 +13,9 @@
 // The report never decides the run. Vitest (1.x to 4.x) creates the report's directory, opens the file and writes it
 // (by path, or line by line through the open handle) with fs.promises.mkdir, .open and .writeFile of node:fs, and an
 // error in any of them would fail the run. In a Vitest process this preload changed, those calls for exactly this
-// report's directory and file, or a handle opened on it, turn an error into one warning: a failed open hands back a
-// handle that takes the writes and drops them. Every other call goes through unchanged.
+// report's directory and file, or a handle opened on it (its close included), turn an error into one warning: a failed
+// open hands back a handle that takes the writes and drops them. After such an error the file is removed when the
+// process exits, so a truncated report is never uploaded. Every other call goes through unchanged.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,17 +55,26 @@ export function reportFileName(repoRoot, cwd, pid) {
 }
 
 // Wraps fs.promises.mkdir, .open and .writeFile so that a failure on exactly `dir`, `file` or a handle opened on
-// `file` is a single warning instead of an error.
-export function guardReportWrites(promises, { dir, file, warn = console.warn }) {
+// `file` (writes and close) is a single warning instead of an error; after one, `file` is removed at exit.
+export function guardReportWrites(
+  promises,
+  { dir, file, warn = console.warn, atExit = (fn) => process.once("exit", fn), remove = (where) => fs.rmSync(where, { force: true }) },
+) {
   const target = { dir: path.resolve(dir), file: path.resolve(file) };
   const handles = new WeakSet();
   const dropped = new WeakSet();
   let warned = false;
   const swallow = (error) => {
-    if (!warned) {
-      warned = true;
-      warn(`ci-vitest-junit: the JUnit report ${target.file} was not written (${error?.message ?? error}); the run's result is unchanged`);
-    }
+    if (warned) return;
+    warned = true;
+    warn(`ci-vitest-junit: the JUnit report ${target.file} was not written (${error?.message ?? error}); the run's result is unchanged`);
+    atExit(() => {
+      try {
+        remove(target.file);
+      } catch {
+        // Nothing more to do: the warning already names the report.
+      }
+    });
   };
   const isPath = (where, expected) => typeof where === "string" && path.resolve(where) === expected;
   const { mkdir, open, writeFile } = promises;
@@ -83,6 +93,15 @@ export function guardReportWrites(promises, { dir, file, warn = console.warn }) 
     try {
       const handle = await open.call(this, where, ...rest);
       handles.add(handle);
+      const close = handle.close;
+      handle.close = async function guardedClose(...args) {
+        try {
+          return await close.apply(this, args);
+        } catch (error) {
+          swallow(error);
+          return undefined;
+        }
+      };
       return handle;
     } catch (error) {
       swallow(error);
