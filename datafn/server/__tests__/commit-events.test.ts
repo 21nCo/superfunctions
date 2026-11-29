@@ -1404,6 +1404,29 @@ describe.each(variants)("DATA-54 commit events and a replay after a stop between
     }
   });
 
+  it("/transact rolls the delete back when the store bound to its transaction silently drops the result", async () => {
+    const db = await makeDb();
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    const proto = DbIdempotencyStore.prototype as any;
+    const set = proto.set;
+    // The store logs and swallows a failed write, as on MySQL, where the
+    // transaction survives the failed statement. An atomic /transact writes
+    // its result only inside its transaction.
+    proto.set = async () => {};
+    try {
+      const mutationId = `dropped-receipt-${Math.random().toString(36).slice(2)}`;
+      const res = await app.send("transact", {
+        steps: [{ mutation: app.mutation({ resource: "attachment", operation: "delete", id: "att:1", mutationId }) }],
+      });
+      expect(res.body.ok === true && res.body.result?.results?.[0]?.ok === true, JSON.stringify(res.body)).toBe(false);
+      expect(await attachmentIds(db)).toEqual(["att:1"]);
+      expect(await events(db)).toEqual([]);
+    } finally {
+      proto.set = set;
+    }
+  });
+
   it("stores the result once, with the write, so a replay without a stop is deduplicated", async () => {
     const db = await makeDb();
     const app = await serveCleanup(db);

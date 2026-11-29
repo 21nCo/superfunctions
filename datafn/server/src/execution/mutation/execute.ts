@@ -1872,6 +1872,15 @@ export async function executeMutation(
   // Store for idempotency only when IDs were provided
   if (mutation.clientId && mutation.mutationId) {
     await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(result, mutation));
+    // DATA-54: inside atomic /transact the store is bound to the transaction.
+    // A store may log and swallow a failed write (on MySQL the transaction
+    // survives a failed statement), so with commit events installed read a
+    // success back and throw when it is missing: the transact rolls back
+    // rather than commit a delete without its result.
+    if (commitEvents && insideTransaction && result.ok) {
+      const stored = await idempotencyStore.get(mutation.clientId, mutation.mutationId);
+      if (!stored?.ok) throw new Error("The mutation result could not be stored with the write");
+    }
   }
 
   return result;

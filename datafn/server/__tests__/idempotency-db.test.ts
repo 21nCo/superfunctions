@@ -6,6 +6,7 @@
 import { describe, it, expect } from "vitest";
 import { createDatafnServer } from "../src/server.js";
 import { memoryAdapter } from "@superfunctions/db/adapters";
+import { DbIdempotencyStore } from "../src/execution/idempotency-db.js";
 
 const testSchema = {
   resources: [
@@ -157,5 +158,56 @@ describe("DB-backed Idempotency", () => {
     );
 
     expect((await res4.json()).result.deduped).toBe(true); // Deduped!
+  });
+});
+
+describe("DATA-54: DbIdempotencyStore replaces only the retryable record it read", () => {
+  const retryable = (message: string) => ({ ok: false, errors: [{ code: "INTERNAL", message, path: "$" }] }) as any;
+  const success = { ok: true, mutationId: "m1", affectedIds: ["task:1"] } as any;
+
+  it("keeps a success another attempt stored between its read and its update", async () => {
+    const base = memoryAdapter();
+    await base.initialize();
+    const store = new DbIdempotencyStore(base as any);
+    await store.set("c", "m1", retryable("first attempt failed"));
+
+    // Another attempt commits its write and its success receipt right after
+    // this attempt read the retryable record, before it updates it.
+    let interposed = false;
+    const internal = new Proxy(base.internal as any, {
+      get(target, method) {
+        const value = Reflect.get(target, method, target);
+        if (typeof value !== "function") return value;
+        if (method !== "findOne") return value.bind(target);
+        return async (table: string, where: any) => {
+          const row = await value.call(target, table, where);
+          if (table === "__datafn_idempotency" && row && !interposed) {
+            interposed = true;
+            await target.update(table, where, { result: JSON.stringify(success) });
+          }
+          return row;
+        };
+      },
+    });
+    const racing = new Proxy(base as any, {
+      get(obj, key) {
+        if (key === "internal") return internal;
+        const value = Reflect.get(obj, key, obj);
+        return typeof value === "function" ? value.bind(obj) : value;
+      },
+    });
+    await new DbIdempotencyStore(racing, "datafn", undefined, true).set("c", "m1", retryable("second attempt failed"));
+
+    expect(interposed).toBe(true);
+    expect(await store.get("c", "m1")).toEqual(success);
+  });
+
+  it("still replaces a retryable record nobody changed", async () => {
+    const base = memoryAdapter();
+    await base.initialize();
+    const store = new DbIdempotencyStore(base as any);
+    await store.set("c", "m1", retryable("first attempt failed"));
+    await store.set("c", "m1", success);
+    expect(await store.get("c", "m1")).toEqual(success);
   });
 });
