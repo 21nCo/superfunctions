@@ -137,7 +137,9 @@ export interface McpFnOAuthSessionStore {
   /**
    * Takes, at most once, an authorization a version before 0.2.0 left in the
    * single `state`/`verifier` slots, when its state is `state`, and empties
-   * both slots.
+   * both slots. Such a slot records no age: it stays acceptable only until
+   * the session starts its next authorization (`savePendingAuthorization`
+   * empties the `state` slot) or clears its pending authorizations.
    */
   takeLegacyPendingAuthorization?(state: string): Promise<{ codeVerifier: string } | undefined>;
   /** Required when `consistency` is `"compare-and-set"`. */
@@ -155,12 +157,19 @@ export interface McpFnOAuthSessionStore {
     options?: McpFnTokenWriteOptions,
   ): Promise<boolean>;
   /**
-   * Stores `claim` unless another holder's claim for the same token version is
-   * stored and has not expired at `now`; resolves whether it was stored. The
-   * holder renews its claim by claiming again. Required when `consistency` is
-   * `"compare-and-set"`.
+   * The session has one refresh claim. Stores `claim` unless another
+   * holder's claim, for any token version, is stored and has not expired at
+   * `now`; resolves whether it was stored. Atomic across every worker.
+   * Required when `consistency` is `"compare-and-set"`.
    */
   claimTokenRefresh?(claim: McpFnTokenRefreshClaim, now: number): Promise<boolean>;
+  /**
+   * Extends the holder's claim to `claim.expiresAt` only while the stored
+   * claim belongs to `claim.holder` and has not expired at `now`; resolves
+   * whether it did. It never takes a claim that lapsed or was released.
+   * Required with `claimTokenRefresh`.
+   */
+  renewTokenRefresh?(claim: McpFnTokenRefreshClaim, now: number): Promise<boolean>;
   /** Removes the claim if `holder` still holds it. Required with `claimTokenRefresh`. */
   releaseTokenRefresh?(holder: string): Promise<void>;
 }
@@ -219,15 +228,13 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
   }
 
   async claimTokenRefresh(claim: McpFnTokenRefreshClaim, now: number): Promise<boolean> {
-    const held = this.refreshClaim;
-    if (
-      held &&
-      held.holder !== claim.holder &&
-      held.tokenVersion === claim.tokenVersion &&
-      held.expiresAt > now
-    ) {
-      return false;
-    }
+    if (isHeldByAnother(this.refreshClaim, claim.holder, now)) return false;
+    this.refreshClaim = { ...claim };
+    return true;
+  }
+
+  async renewTokenRefresh(claim: McpFnTokenRefreshClaim, now: number): Promise<boolean> {
+    if (!isHeldBy(this.refreshClaim, claim.holder, now)) return false;
     this.refreshClaim = { ...claim };
     return true;
   }
@@ -259,6 +266,8 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
     };
     this.pending.delete(value.state);
     this.pending.set(value.state, record);
+    // A newer authorization retires one a version before 0.2.0 left behind.
+    this.pendingState = undefined;
     // Abandoned authorizations would otherwise accumulate for the life of the
     // process; the oldest are dropped first.
     for (const state of this.pending.keys()) {
@@ -306,14 +315,14 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
   }
 
   async clear(scope: McpFnOAuthCredentialScope): Promise<void> {
-    if (scope === "all" || scope === "client") this.client = undefined;
-    if (scope === "all" || scope === "tokens") this.writeTokens(undefined);
-    if (scope === "all" || scope === "verifier") this.verifier = undefined;
-    if (scope === "all" || scope === "state") this.pendingState = undefined;
     if (scope === "all" || scope === "state" || scope === "verifier") {
       this.pending.clear();
       this.pendingGeneration += 1;
     }
+    if (scope === "all" || scope === "client") this.client = undefined;
+    if (scope === "all" || scope === "tokens") this.writeTokens(undefined);
+    if (scope === "all" || scope === "verifier") this.verifier = undefined;
+    if (scope === "all" || scope === "state") this.pendingState = undefined;
   }
 
   private writeTokens(value: OAuthTokens | undefined, rejectedVersion?: string): void {
@@ -470,15 +479,16 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     },
     async claimTokenRefresh(claim, now) {
       const stored = await read<McpFnTokenRefreshClaim>("refresh-claim");
-      const held = asRefreshClaim(stored.value);
-      if (
-        held &&
-        held.holder !== claim.holder &&
-        held.tokenVersion === claim.tokenVersion &&
-        held.expiresAt > now
-      ) {
-        return false;
-      }
+      if (isHeldByAnother(asRefreshClaim(stored.value), claim.holder, now)) return false;
+      // Conditional on the claim read, so of concurrent claimants one lands.
+      return write("refresh-claim", claim, {
+        expectedVersion: versioned ? conditionOf(stored) : undefined,
+        retainUntil: claim.expiresAt,
+      });
+    },
+    async renewTokenRefresh(claim, now) {
+      const stored = await read<McpFnTokenRefreshClaim>("refresh-claim");
+      if (!isHeldBy(asRefreshClaim(stored.value), claim.holder, now)) return false;
       return write("refresh-claim", claim, {
         expectedVersion: versioned ? conditionOf(stored) : undefined,
         retainUntil: claim.expiresAt,
@@ -501,6 +511,8 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       const generation = await currentGeneration();
       const { codeVerifier: _unbound, ...created } = value;
       await write(pendingPart(value.state), { ...created, generation }, retention(value));
+      // A newer authorization retires one a version before 0.2.0 left behind.
+      await options.store.delete(key("state")).catch(() => undefined);
     },
     async getPendingAuthorization(state) {
       return (await readPending(state)).value;
@@ -550,15 +562,23 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
         return undefined;
       }
       const codeVerifier = await get<string>("verifier");
-      await options.store.delete(key("verifier"));
       try {
+        await options.store.delete(key("verifier"));
         await options.store.delete(key("state"));
       } catch (error) {
+        // A versioned take already landed its removal marker; only cleanup failed.
         if (!versioned) throw error;
       }
       return typeof codeVerifier === "string" && codeVerifier ? { codeVerifier } : undefined;
     },
     async clear(scope) {
+      if (scope === "all" || scope === "state" || scope === "verifier") {
+        // Pending authorizations are keyed by state and cannot be listed:
+        // starting a new generation retires all of them for every worker. It
+        // comes first, so a callback that passes its generation check before
+        // it still writes its tokens before the removal below.
+        await write("pending-generation", { id: generateStateId("mcpfn_generation") });
+      }
       if (scope === "all" || scope === "client") await options.store.delete(key("client"));
       if (scope === "all" || scope === "tokens") {
         // A versioned store keeps a removal marker so token versions never repeat.
@@ -567,13 +587,16 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       }
       if (scope === "all" || scope === "verifier") await options.store.delete(key("verifier"));
       if (scope === "all" || scope === "state") await options.store.delete(key("state"));
-      if (scope === "all" || scope === "state" || scope === "verifier") {
-        // Pending authorizations are keyed by state and cannot be listed:
-        // starting a new generation retires all of them for every worker.
-        await write("pending-generation", { id: generateStateId("mcpfn_generation") });
-      }
     },
   };
+}
+
+function isHeldBy(claim: McpFnTokenRefreshClaim | undefined, holder: string, now: number): boolean {
+  return claim !== undefined && claim.holder === holder && claim.expiresAt > now;
+}
+
+function isHeldByAnother(claim: McpFnTokenRefreshClaim | undefined, holder: string, now: number): boolean {
+  return claim !== undefined && claim.holder !== holder && claim.expiresAt > now;
 }
 
 function asRefreshClaim(value: unknown): McpFnTokenRefreshClaim | undefined {

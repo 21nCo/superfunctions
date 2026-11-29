@@ -88,22 +88,39 @@ tokens afterwards. The record store receives `retainUntil` as a put option,
 24 hours (`MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS`) after the
 authorization expires, and may delete the record then; a callback later than
 that is reported as unknown. One provider instance completes one callback at
-a time.
+a time: `@mcpfn/client` targets run the callbacks of every target sharing a
+provider one after another; when calling the SDK's `finishAuth()` directly,
+do the same. A clear made through a provider also refuses the exchange that
+provider has under way, and a clear committed between an exchange's check and
+its token write puts the previous tokens back.
 
 An authorization still pending in the single state and verifier slots of a
 version before 0.2.0 when the upgrade is deployed is completed once, by the
-callback presenting its state; both slots are then emptied.
+callback presenting its state; both slots are then emptied. Those slots record
+no start time, so the legacy authorization stays acceptable only until the
+session starts its next authorization (or clears its pending
+authorizations), which empties the state slot, as starting another
+authorization did before 0.2.0.
 
 Token refresh is single-flight per session. Token requests the MCP SDK sends
 through `provider.coordinateFetch()` are coordinated: concurrent refreshes
 from one token version on a provider share one request, and with a versioned
 store only the worker holding the session's refresh claim presents the
-refresh token. The holder renews its claim while its request is outstanding
-and abandons the request if it can no longer renew it, so no other worker
-presents the same refresh token meanwhile. The other workers wait until the
+refresh token. The session has one claim: no worker takes it while another
+holder's claim on any token version is live. The holder sends only while its
+claim is held with a quarter of its lifetime to spare, renews it while its
+request is outstanding (only while it still holds it), and abandons the
+request when it can no longer renew it or the session moved on, so no other
+worker presents the same refresh token meanwhile. Claim expiry compares the
+clocks of different workers: keep them within a quarter of
+`refreshClaimTtlMs` of each other. A request abandoned after the
+authorization server accepted it loses that rotation; the claim lifetime
+bounds how long a slow request can run before that happens. The other workers wait until the
 stored token version moves on and then use the stored tokens, whether or not
 the refresh token changed, so their `auth()` also ends `AUTHORIZED` without a
-second request. A response is checked against the OAuth token schema before
+second request. A worker whose token version was removed by another worker's
+rejection keeps waiting while a claim is live, since the holder's accepted
+rotation can still replace the removal. A response is checked against the OAuth token schema before
 anything is stored, and stored only over the token version its request
 started from; a response that arrives after a sign-out or a newer
 authorization is not stored, and the request is answered with the session's
@@ -122,11 +139,11 @@ worker is taken over once it expires.
 
 `invalidateCredentials("tokens")` is how the SDK reports a rejected grant. A
 rejection that came through `coordinateFetch()` removes the version it was
-rejected at. Otherwise it removes the tokens the provider handed out, when it
-handed out a single version since its last token write, or the stored tokens
-when it handed out none; when it handed out several, the newer tokens are
-kept. To remove tokens unconditionally, use `invalidateCredentials("all")` or
-the store's `clear("tokens")`.
+rejected at, and a rejected code exchange removes nothing. Otherwise it
+removes the stored tokens, recording their version so that a coordinated
+refresh of that version the server accepted can still store its rotation. To
+remove tokens so that nothing restores them, use `invalidateCredentials("all")`,
+`revoke()` or the store's `clear("tokens")`.
 
 Make the record store versioned: set `versioned: true`, return each record's
 `version` from `get()`, and make `put(key, record, { expectedVersion })` write
@@ -140,14 +157,16 @@ process.
 > overwrite each other's rotation, and two workers can both accept one
 > callback. Use it for a single worker only.
 
-> **Warning:** without `coordinateFetch()`, refresh is not single-flight. A
-> refresh response is stored only when the provider can tell the token
-> version it started from: the version its unrotated refresh token was handed
-> out at, or the only version the provider handed out since its last token
-> write. When the session moved on while the request was outstanding, the
-> response is not stored (diagnostic `MCPFN_OAUTH_REFRESH_UNATTRIBUTED`), and
-> with a rotating authorization server the session may have to authorize
-> again.
+> **Warning:** the compare-and-set guarantees for refreshes and code
+> exchanges hold only for token requests sent through `coordinateFetch()`.
+> Without it a provider cannot tell which request a response belongs to, so
+> its refreshes are last-writer-wins among themselves, as on a store without
+> versioning, with two limits: a response is never stored after the tokens
+> were removed (the SDK then authorizes again), and never over tokens whose
+> refresh token this provider did not hand out, that is, tokens another worker
+> stored after every refresh this provider could have sent (diagnostic
+> `MCPFN_OAUTH_REFRESH_SUPERSEDED`). A response saved while a code exchange
+> that bypassed `coordinateFetch()` is under way is taken as that exchange.
 
 A custom `McpFnOAuthSessionStore` gets these guarantees by implementing the
 optional `savePendingAuthorization`, `getPendingAuthorization`,
@@ -156,7 +175,9 @@ optional `savePendingAuthorization`, `getPendingAuthorization`,
 operations (and `takeLegacyPendingAuthorization` to complete authorizations
 left by an earlier version), and by declaring `consistency:
 "compare-and-set"` with `getTokenRecord()`, `compareAndSetTokens()`,
-`claimTokenRefresh()` and `releaseTokenRefresh()`. Removing tokens must write
+`claimTokenRefresh()`, `renewTokenRefresh()` and `releaseTokenRefresh()`.
+`clear("all" | "state" | "verifier")` must retire the pending authorizations
+before it removes anything else. Removing tokens must write
 a new version, and a removal written with `rejectedVersion` reports it from
 `getTokenRecord()`. Without the pending-authorization operations it keeps one
 pending authorization per session in `setState()`/`setCodeVerifier()`,

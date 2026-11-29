@@ -123,9 +123,23 @@ type CoordinatedOutcome =
   /** The request was answered with the tokens the session already holds. */
   | "current";
 
+/**
+ * One code exchange: the authorization whose verifier it uses and the local
+ * clear epoch it started in. It is carried with the attempt, so a clear or
+ * another callback on this instance cannot turn its save into another one.
+ */
+interface ExchangeContext {
+  authorization?: McpFnPendingAuthorization;
+  epoch: number;
+  /** The callback already took the authorization from the store. */
+  taken: boolean;
+  /** Its token request went through `coordinateFetch()`, which recognises its response. */
+  coordinated?: boolean;
+}
+
 /** How the SDK's next `invalidateCredentials("tokens")` is to be read. */
 type TokenRejection =
-  | { kind: "exchange" }
+  | { kind: "exchange"; context?: ExchangeContext }
   /** `version`: the token version whose refresh token was rejected, if any is to be removed. */
   | { kind: "refresh"; version: string | undefined };
 
@@ -139,7 +153,15 @@ interface TokenResponseSnapshot {
 interface CoordinatedResult {
   snapshot: TokenResponseSnapshot;
   outcome?: CoordinatedOutcome;
+  /** With an `"exchange"` outcome: the exchange its save completes. */
+  exchange?: ExchangeContext;
   rejection?: TokenRejection;
+}
+
+interface RecordedOutcome {
+  outcome: CoordinatedOutcome;
+  remaining: number;
+  exchange?: ExchangeContext;
 }
 
 interface HandedOutRefreshToken {
@@ -163,25 +185,23 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private lastIssuedState?: string;
   /** Verifiers saved by this instance; each request binds the one its challenge names. */
   private readonly recentVerifiers: string[] = [];
-  /** The authorization whose callback this instance validated and is exchanging. */
-  private activeAuthorization?: McpFnPendingAuthorization;
+  /** The authorization whose callback this instance validated and has not exchanged yet. */
+  private activeAuthorization?: ExchangeContext;
   /**
    * Set when `codeVerifier()` hands out a verifier: a code exchange is under
    * way until its tokens are saved or it fails.
    */
-  private exchange?: { authorization?: McpFnPendingAuthorization };
-  /** Refresh tokens `tokens()` handed out, with the stored version they were read at. */
-  private readonly handedOut = new Map<string, HandedOutRefreshToken>();
+  private exchange?: ExchangeContext;
   /**
-   * Token versions whose refresh token `tokens()` handed out and that no
-   * refresh outcome has settled yet, oldest first: the versions a refresh not
-   * sent through `coordinateFetch()` can have started from.
+   * Counts `invalidateCredentials("all" | "state" | "verifier")` calls on this
+   * instance. An exchange started in an earlier epoch never stores tokens.
    */
-  private unsettled: string[] = [];
-  private refreshTokenHandedOut = false;
+  private clearEpoch = 0;
+  /** Refresh tokens `tokens()` handed out, with the stored version they were last read at. */
+  private readonly handedOut = new Map<string, HandedOutRefreshToken>();
   private readonly refreshFlights = new Map<string, Promise<CoordinatedResult>>();
   /** Outcomes of coordinated token requests, by the token response the SDK will save. */
-  private readonly outcomes = new Map<string, { outcome: CoordinatedOutcome; remaining: number }>();
+  private readonly outcomes = new Map<string, RecordedOutcome>();
   /** Coordinated requests the authorization server rejected, latest last. */
   private readonly rejections: TokenRejection[] = [];
 
@@ -218,11 +238,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         typeof store.getTokenRecord !== "function" ||
         typeof store.compareAndSetTokens !== "function" ||
         typeof store.claimTokenRefresh !== "function" ||
+        typeof store.renewTokenRefresh !== "function" ||
         typeof store.releaseTokenRefresh !== "function"
       )
     ) {
       throw new Error(
-        "A compare-and-set McpFn OAuth session store must implement getTokenRecord, compareAndSetTokens, claimTokenRefresh and releaseTokenRefresh",
+        "A compare-and-set McpFn OAuth session store must implement getTokenRecord, compareAndSetTokens, claimTokenRefresh, renewTokenRefresh and releaseTokenRefresh",
       );
     }
   }
@@ -252,7 +273,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
    * the session's refresh claim presents the refresh token, renewing the
    * claim while its request is outstanding, and the others reuse the tokens
    * it stores. Each outcome is bound to the token version its request
-   * started from. `@mcpfn/client` targets use it automatically; pass it as
+   * started from, and each code exchange to the authorization it completes.
+   * The compare-and-set guarantees for refreshes hold only for requests sent
+   * through it. `@mcpfn/client` targets use it automatically; pass it as
    * `fetchFn` when calling the SDK's `auth()`, or as the transport's
    * `fetch`. Other requests pass through unchanged.
    */
@@ -338,7 +361,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   async saveTokens(value: OAuthTokens): Promise<void> {
-    const outcome = this.takeOutcome(value);
+    const recorded = this.takeOutcome(value);
+    const outcome = recorded?.outcome;
     if (outcome === "stored" || outcome === "current") {
       // A coordinated refresh already stored these tokens, or answered with
       // the tokens the session holds: nothing is left to store.
@@ -351,9 +375,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       });
       return;
     }
-    const refreshesHandedOut = value.refresh_token !== undefined && this.handedOut.has(value.refresh_token);
-    if (outcome === "exchange" || (!refreshesHandedOut && await this.exchangeInProgress())) {
-      await this.saveExchange(value);
+    const exchange = outcome === "exchange" ? recorded!.exchange! : await this.uncoordinatedExchange(value);
+    if (exchange) {
+      await this.saveExchange(value, exchange);
       return;
     }
     await this.saveRefresh(value);
@@ -398,33 +422,30 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
 
   async codeVerifier(): Promise<string> {
     let value: string | undefined;
-    let authorization: McpFnPendingAuthorization | undefined;
+    let context: ExchangeContext = { epoch: this.clearEpoch, taken: false };
     if (!this.perFlow) {
       value = await this.store.getCodeVerifier();
     } else if (this.activeAuthorization) {
-      authorization = this.activeAuthorization;
-      if (!await this.isCurrentGeneration(authorization)) {
+      context = this.activeAuthorization;
+      if (!await this.isExchangeCurrent(context)) {
         // The session's pending authorizations were cleared after this
         // callback took its own: it does not exchange its code.
-        this.abandonExchange();
-        throw new McpFnOAuthStateError(
-          "MCPFN_STATE_UNKNOWN",
-          "MCP authorization was invalidated before its code was exchanged",
-        );
+        this.abandon(context);
+        throw invalidatedAuthorization("before its code was exchanged");
       }
-      value = authorization.codeVerifier;
+      value = context.authorization?.codeVerifier;
     } else if (this.lastIssuedState) {
       // No callback was validated on this instance (the SDK's own finishAuth):
       // use the authorization this instance started, or the verifier it
       // prepared for it when no request was bound yet.
       const pending = await this.store.getPendingAuthorization!(this.lastIssuedState);
       if (pending && this.now() < pending.expiresAt) {
-        authorization = pending;
+        context = { authorization: pending, epoch: context.epoch, taken: false };
         value = pending.codeVerifier ?? this.recentVerifiers.at(-1);
       }
     }
     if (!value) throw new Error("No PKCE verifier is available for this MCP authorization session");
-    this.exchange = { authorization };
+    this.exchange = context;
     return value;
   }
 
@@ -446,6 +467,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       await this.emit("authorization-callback", "succeeded");
       return;
     }
+    const epoch = this.clearEpoch;
     const pending = value
       ? await this.store.takePendingAuthorization!(value) ?? await this.takeLegacyAuthorization(value)
       : undefined;
@@ -461,7 +483,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         "MCP authorization callback state belongs to an expired authorization",
       ));
     }
-    if (!await this.isCurrentGeneration(pending!)) {
+    if (epoch !== this.clearEpoch || !await this.isCurrentGeneration(pending!)) {
       // Taken while the session's pending authorizations were being cleared.
       await this.rejectState(new McpFnOAuthStateError(
         "MCPFN_STATE_UNKNOWN",
@@ -469,20 +491,20 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       ));
     }
     if (this.lastIssuedState === value) this.lastIssuedState = undefined;
-    this.activeAuthorization = pending;
+    this.activeAuthorization = { authorization: pending!, epoch, taken: true };
     this.exchange = undefined;
     await this.emit("authorization-callback", "succeeded");
   }
 
   async invalidateCredentials(scope: McpFnOAuthCredentialScope): Promise<void> {
     if (scope === "tokens") return this.invalidateTokens();
-    if (scope === "all") {
-      this.unsettled = [];
-      this.rejections.length = 0;
-    }
+    if (scope === "all") this.rejections.length = 0;
     if (scope === "all" || scope === "verifier" || scope === "state") {
-      // The store retires every pending authorization of the session.
-      this.forgetAuthorization();
+      // The store retires every pending authorization of the session. An
+      // exchange this instance started keeps its context, so its late
+      // response is recognised and refused rather than stored.
+      this.clearEpoch += 1;
+      this.lastIssuedState = undefined;
     }
     return this.store.clear(scope);
   }
@@ -500,10 +522,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       ]);
       return;
     }
-    if (state !== undefined && this.activeAuthorization?.state !== state) return;
+    const active = this.activeAuthorization;
+    if (state !== undefined && active?.authorization?.state !== state) return;
     // Only that authorization is abandoned; other pending authorizations of
     // the session stay valid.
-    this.abandonExchange();
+    if (active) this.abandon(active);
+    else this.abandon();
   }
 
   async revoke(): Promise<void> {
@@ -534,21 +558,26 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     }
   }
 
-  /** A coordinated authorization-code exchange: its outcome is recognised when saved. */
+  /**
+   * A coordinated authorization-code exchange: its response carries the
+   * exchange it belongs to, so its save completes that exchange and no other.
+   */
   private async coordinatedExchange(send: () => Promise<Response>): Promise<CoordinatedResult> {
+    const context = this.exchange ?? { epoch: this.clearEpoch, taken: false };
+    context.coordinated = true;
     let snapshot: TokenResponseSnapshot;
     try {
       snapshot = await snapshotOf(await send());
     } catch (error) {
-      this.abandonExchange();
+      this.abandon(context);
       throw error;
     }
-    if (parseTokenResponse(snapshot)) return { snapshot, outcome: "exchange" };
+    if (parseTokenResponse(snapshot)) return { snapshot, outcome: "exchange", exchange: context };
     // A failed exchange leaves no exchange in progress: later saves and
     // invalidations are read as refreshes again.
-    this.abandonExchange();
+    this.abandon(context);
     return oauthErrorOf(snapshot) === "invalid_grant"
-      ? { snapshot, rejection: { kind: "exchange" } }
+      ? { snapshot, rejection: { kind: "exchange", context } }
       : { snapshot };
   }
 
@@ -579,17 +608,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     let delay = REFRESH_WAIT_FIRST_DELAY_MS;
     for (;;) {
       const current = await this.store.getTokenRecord!();
-      if (current.version !== version) return this.answerWithCurrent(base, current);
-      const claim: McpFnTokenRefreshClaim = {
-        holder: generateStateId("mcpfn_refresh"),
-        tokenVersion: version,
-        expiresAt: this.now() + this.refreshClaimTtlMs,
-      };
-      if (await this.store.claimTokenRefresh!(claim, this.now())) {
-        const result = await this.refreshUnderClaim(refreshToken, base, claim, send);
-        if (result) return result;
-        continue;
-      }
+      // Removed because a worker outside the claim had this version's refresh
+      // token rejected: a refresh of it still under way may restore it.
+      const rejectedHere = !current.tokens && current.rejectedVersion === version;
+      if (current.version !== version && !rejectedHere) return this.answerWithCurrent(base, current);
       if (this.now() >= deadline) {
         return {
           snapshot: oauthErrorSnapshot(
@@ -598,6 +620,20 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           ),
         };
       }
+      const claim: McpFnTokenRefreshClaim = {
+        holder: generateStateId("mcpfn_refresh"),
+        tokenVersion: version,
+        expiresAt: this.now() + this.refreshClaimTtlMs,
+      };
+      if (await this.store.claimTokenRefresh!(claim, this.now())) {
+        if (rejectedHere) {
+          // No refresh of this version is under way: the removal stands.
+          await this.store.releaseTokenRefresh!(claim.holder).catch(() => undefined);
+          return this.answerWithCurrent(base, current);
+        }
+        const result = await this.refreshUnderClaim(refreshToken, base, claim, send);
+        if (result) return result;
+      }
       await sleep(delay);
       delay = Math.min(delay * 2, REFRESH_WAIT_MAX_DELAY_MS);
     }
@@ -605,8 +641,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
 
   /**
    * Sends the refresh while holding the claim, and binds its outcome to the
-   * version it started from. Resolves `undefined` when the session moved on
-   * before the claim landed.
+   * version it started from. Resolves `undefined`, sending nothing, when the
+   * session moved on before the claim landed or the claim is no longer
+   * certainly held when the request would leave.
    */
   private async refreshUnderClaim(
     refreshToken: string,
@@ -619,13 +656,20 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     try {
       const confirmed = await this.store.getTokenRecord!();
       if (confirmed.version !== version) return undefined;
+      // A claim acknowledged late may already have lapsed, and another worker
+      // may have taken it: send only while it is held with a margin to spare.
+      if (!lease.usable()) return undefined;
       let snapshot: TokenResponseSnapshot;
       try {
         snapshot = await snapshotOf(await send(lease.signal));
       } catch (error) {
         if (!lease.lost) throw error;
-        // The claim could no longer be renewed: another worker may take it
+        // The claim could no longer be kept: another worker may take it
         // over, so this request was abandoned.
+        const after = await this.store.getTokenRecord!();
+        if (after.version !== version && !(!after.tokens && after.rejectedVersion === version)) {
+          return this.answerWithCurrent(base, after);
+        }
         return {
           snapshot: oauthErrorSnapshot(
             "temporarily_unavailable",
@@ -640,10 +684,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           ...parsed,
           ...(typeof base.issuer === "string" ? { issuer: base.issuer } : {}),
         } as OAuthTokens;
-        if (await this.storeRefresh(next, version)) {
-          this.settleThrough(version);
-          return { snapshot, outcome: "stored" };
-        }
+        if (await this.storeRefresh(next, version)) return { snapshot, outcome: "stored" };
         // The session changed while the request was outstanding (sign-out or
         // a new authorization): its tokens win over this response.
         return this.answerWithCurrent(base, await this.store.getTokenRecord!());
@@ -663,40 +704,48 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
 
   /**
    * Keeps `claim` while a token request is outstanding: renews it every
-   * quarter of its lifetime, and aborts the request before the claim could
-   * expire without a renewal, or once another holder has it.
+   * quarter of its lifetime while this holder still owns it and its token
+   * version is still stored, and aborts the request before the claim could
+   * lapse, once another holder has it, or once the session moved on.
    */
   private holdClaim(claim: McpFnTokenRefreshClaim) {
     const controller = new AbortController();
     const ttl = this.refreshClaimTtlMs;
-    const period = Math.max(1, Math.floor(ttl / 4));
+    const margin = Math.max(1, Math.floor(ttl / 4));
     let heldUntil = claim.expiresAt;
     let lost = false;
     let renewal: Promise<void> | undefined;
     const abandon = () => {
+      if (lost) return;
       lost = true;
-      controller.abort(new Error("McpFn OAuth refresh claim could not be renewed"));
+      controller.abort(new Error("McpFn OAuth refresh claim could not be kept"));
+    };
+    const renew = async () => {
+      const current = await this.store.getTokenRecord!();
+      const rejectedHere = !current.tokens && current.rejectedVersion === claim.tokenVersion;
+      if (current.version !== claim.tokenVersion && !rejectedHere) {
+        abandon();
+        return;
+      }
+      const renewed = { ...claim, expiresAt: this.now() + ttl };
+      if (await this.store.renewTokenRefresh!(renewed, this.now())) heldUntil = renewed.expiresAt;
+      else abandon();
     };
     const timer = setInterval(() => {
       if (lost) return;
-      if (this.now() >= heldUntil - period) {
+      if (this.now() >= heldUntil - margin) {
         abandon();
         return;
       }
       if (renewal) return;
-      const renewed = { ...claim, expiresAt: this.now() + ttl };
-      renewal = this.store.claimTokenRefresh!(renewed, this.now()).then(
-        (held) => {
-          if (held) heldUntil = renewed.expiresAt;
-          else abandon();
-        },
-        () => undefined,
-      ).finally(() => { renewal = undefined; });
-    }, period);
+      renewal = renew().catch(() => undefined).finally(() => { renewal = undefined; });
+    }, margin);
     (timer as { unref?: () => void }).unref?.();
     return {
       signal: controller.signal,
       get lost() { return lost; },
+      /** Held, by this worker's clock, for longer than the renewal margin. */
+      usable: () => !lost && this.now() < heldUntil - margin,
       release: async () => {
         clearInterval(timer);
         await renewal;
@@ -758,46 +807,61 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     remember(this.outcomes, key, {
       outcome: result.outcome,
       remaining: (recorded?.outcome === result.outcome ? recorded.remaining : 0) + 1,
+      ...(result.exchange ? { exchange: result.exchange } : {}),
     });
   }
 
-  private takeOutcome(value: OAuthTokens): CoordinatedOutcome | undefined {
+  private takeOutcome(value: OAuthTokens): RecordedOutcome | undefined {
     const { issuer: _issuer, ...response } = value as OAuthTokens & { issuer?: unknown };
     const key = tokenResponseKey(response);
     const recorded = this.outcomes.get(key);
     if (!recorded) return undefined;
     if (recorded.remaining <= 1) this.outcomes.delete(key);
     else recorded.remaining -= 1;
-    return recorded.outcome;
+    return recorded;
   }
 
   private recordHandOut(refreshToken: string, version: string | undefined, issuer: unknown): void {
     remember(this.handedOut, refreshToken, { version, issuer });
-    this.refreshTokenHandedOut = true;
-    if (!this.versioned || version === undefined || this.unsettled.includes(version)) return;
-    this.unsettled.push(version);
-    // Keep the oldest: dropping it could let a late response pass as current.
-    if (this.unsettled.length > TOKEN_MEMORY_LIMIT) this.unsettled.splice(1, 1);
   }
 
-  /** A refresh from `version` has its outcome: it and older hand-outs are settled. */
-  private settleThrough(version: string): void {
-    const index = this.unsettled.indexOf(version);
-    if (index >= 0) this.unsettled.splice(0, index + 1);
+  /**
+   * The code exchange a save without a coordinated outcome completes, if any.
+   * Only an exchange whose verifier was handed out and whose request did not
+   * go through `coordinateFetch()` (which recognises its own response) can
+   * be completed this way; a response keeping a refresh token this instance
+   * handed out is a refresh.
+   */
+  private async uncoordinatedExchange(value: OAuthTokens): Promise<ExchangeContext | undefined> {
+    if (value.refresh_token !== undefined && this.handedOut.has(value.refresh_token)) return undefined;
+    return this.exchangeUnderWay();
+  }
+
+  /** An exchange whose verifier was handed out and whose request bypassed `coordinateFetch()`. */
+  private async exchangeUnderWay(): Promise<ExchangeContext | undefined> {
+    if (this.exchange) return this.exchange.coordinated ? undefined : this.exchange;
+    if (this.perFlow) return undefined;
+    // The single-slot store: a verifier whose state a callback already consumed.
+    const [verifier, pendingState] = await Promise.all([
+      this.store.getCodeVerifier(),
+      this.store.getState(),
+    ]);
+    return verifier && !pendingState ? { epoch: this.clearEpoch, taken: false } : undefined;
   }
 
   /** Stores the tokens of a code exchange, unless its authorization was invalidated meanwhile. */
-  private async saveExchange(value: OAuthTokens): Promise<void> {
+  private async saveExchange(value: OAuthTokens, context: ExchangeContext): Promise<void> {
     await this.emit("token-exchange", "started", undefined, { storage: this.store.security });
     try {
-      await this.writeTokensWhile(value, () => this.assertExchangeCurrent());
-      await this.finishAuthorization();
+      await this.writeTokensWhile(value, () => this.isExchangeCurrent(context));
+      await this.finishAuthorization(context);
       await this.emit("token-exchange", "succeeded", undefined, {
         tokenType: value.token_type,
         hasRefreshToken: Boolean(value.refresh_token),
         storage: this.store.security,
       });
     } catch (error) {
+      if (error instanceof McpFnOAuthStateError) this.abandon(context);
       await this.emit("token-exchange", "failed", readCode(error) ?? "MCPFN_OAUTH_STORAGE_FAILED", {
         message: error instanceof Error ? error.message : String(error),
         storage: this.store.security,
@@ -808,14 +872,14 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
 
   /**
    * Stores a refresh response the SDK received without `coordinateFetch()`.
-   * On a compare-and-set store it is bound to the version its request
-   * started from: the version its unrotated refresh token was handed out at,
-   * or the only unsettled version handed out. When several versions could
-   * be its start (the session moved on while it was outstanding), or the
-   * session moved on, it is not stored.
+   * Its start cannot be told, so on a compare-and-set store it is
+   * last-writer-wins among this instance's refreshes, with two limits: it
+   * never recreates removed tokens, and it never replaces tokens whose
+   * refresh token this instance did not hand out (another worker stored
+   * them after every refresh this instance could have sent).
    */
   private async saveRefresh(value: OAuthTokens): Promise<void> {
-    if (!this.versioned || !this.refreshTokenHandedOut) {
+    if (!this.versioned || this.handedOut.size === 0) {
       // Last-writer-wins, or tokens this provider never handed out for a
       // refresh (saved directly by the application).
       await this.saveDirectly(value);
@@ -823,31 +887,30 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     }
     await this.emit("token-refresh", "started", undefined, { storage: this.store.security });
     try {
-      const handed = value.refresh_token ? this.handedOut.get(value.refresh_token) : undefined;
-      const base = handed?.version ?? (this.unsettled.length === 1 ? this.unsettled[0] : undefined);
-      const stored = base !== undefined && await this.storeRefresh(value, base);
-      if (base !== undefined) this.settleThrough(base);
-      // Of several candidates, the oldest is the likeliest to be over.
-      else this.unsettled.shift();
-      if (stored) {
-        await this.emitRefreshStored(value);
-        return;
+      for (let attempt = 0; attempt < TOKEN_WRITE_ATTEMPTS; attempt += 1) {
+        const current = await this.store.getTokenRecord!();
+        if (!current.tokens) {
+          // The session was signed out or its tokens were rejected meanwhile:
+          // the SDK must not report these tokens as authorized.
+          throw Object.assign(
+            new Error("The OAuth session no longer holds tokens; this refresh response was not stored"),
+            { code: "MCPFN_OAUTH_REFRESH_SUPERSEDED" },
+          );
+        }
+        const stored = current.tokens.refresh_token;
+        if (stored === undefined || !this.handedOut.has(stored)) {
+          await this.emit("token-refresh", "succeeded", "MCPFN_OAUTH_REFRESH_SUPERSEDED", {
+            superseded: true,
+            storage: this.store.security,
+          });
+          return;
+        }
+        if (await this.store.compareAndSetTokens!(value, current.version)) {
+          await this.emitRefreshStored(value);
+          return;
+        }
       }
-      const current = await this.store.getTokenRecord!();
-      if (!current.tokens) {
-        // The session was signed out or its tokens were rejected meanwhile:
-        // the SDK must not report these tokens as authorized.
-        throw Object.assign(
-          new Error("The OAuth session no longer holds tokens; this refresh response was not stored"),
-          { code: "MCPFN_OAUTH_REFRESH_SUPERSEDED" },
-        );
-      }
-      await this.emit("token-refresh", "succeeded", base === undefined
-        ? "MCPFN_OAUTH_REFRESH_UNATTRIBUTED"
-        : "MCPFN_OAUTH_REFRESH_SUPERSEDED", {
-        superseded: true,
-        storage: this.store.security,
-      });
+      throw storageConflict();
     } catch (error) {
       await this.emit("token-refresh", "failed", readCode(error) ?? "MCPFN_OAUTH_STORAGE_FAILED", {
         message: error instanceof Error ? error.message : String(error),
@@ -863,7 +926,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       if (await this.store.getTokens()) phase = "token-refresh";
       await this.emit(phase, "started", undefined, { storage: this.store.security });
       await this.store.setTokens(value);
-      this.unsettled = [];
       await this.emit(phase, "succeeded", undefined, {
         tokenType: value.token_type,
         hasRefreshToken: Boolean(value.refresh_token),
@@ -887,44 +949,50 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   /**
-   * Writes tokens over whatever is stored, checking `precondition` against
-   * each version it replaces.
+   * Writes the tokens of an exchange over whatever is stored while `current`
+   * holds. `current` is checked before the write and again after it: a clear
+   * that commits in between retires the exchange, and its write is undone.
    */
   private async writeTokensWhile(
     tokens: OAuthTokens,
-    precondition: () => Promise<void>,
+    current: () => Promise<boolean>,
   ): Promise<void> {
     if (!this.versioned) {
-      await precondition();
+      const previous = await this.store.getTokens();
+      if (!await current()) throw invalidatedAuthorization("before its tokens were stored");
       await this.store.setTokens(tokens);
-      this.unsettled = [];
-      return;
+      if (await current()) return;
+      if (sameTokens(await this.store.getTokens(), tokens)) {
+        if (previous) await this.store.setTokens(previous);
+        else await this.store.clear("tokens");
+      }
+      throw invalidatedAuthorization("while its tokens were stored");
     }
     for (let attempt = 0; attempt < TOKEN_WRITE_ATTEMPTS; attempt += 1) {
-      // The version is read before the precondition, so a clear('all') that
-      // passes the precondition still changes the version and fails the write.
-      const current = await this.store.getTokenRecord!();
-      await precondition();
-      if (await this.store.compareAndSetTokens!(tokens, current.version)) {
-        this.unsettled = [];
-        return;
+      // The version is read before the check, so a clear('all') that passes
+      // the check still changes the version and fails the write.
+      const before = await this.store.getTokenRecord!();
+      if (!await current()) throw invalidatedAuthorization("before its tokens were stored");
+      if (!await this.store.compareAndSetTokens!(tokens, before.version)) continue;
+      if (await current()) return;
+      // A clear('state') or clear('verifier') changes no token version, so it
+      // can land between the check and the write: put back what was there.
+      const after = await this.store.getTokenRecord!();
+      if (sameTokens(after.tokens, tokens)) {
+        await this.store.compareAndSetTokens!(before.tokens, after.version, before.rejectedVersion === undefined
+          ? undefined
+          : { rejectedVersion: before.rejectedVersion });
       }
+      throw invalidatedAuthorization("while its tokens were stored");
     }
-    throw Object.assign(
-      new Error("McpFn OAuth tokens kept changing while they were being stored"),
-      { code: "MCPFN_OAUTH_STORAGE_CONFLICT" },
-    );
+    throw storageConflict();
   }
 
-  private async assertExchangeCurrent(): Promise<void> {
-    const authorization = this.exchange?.authorization ?? this.activeAuthorization;
-    if (!this.perFlow || !authorization) return;
-    if (await this.isCurrentGeneration(authorization)) return;
-    this.abandonExchange();
-    throw new McpFnOAuthStateError(
-      "MCPFN_STATE_UNKNOWN",
-      "MCP authorization was invalidated before its tokens were stored",
-    );
+  /** The exchange started in this instance's current epoch and its authorization was not retired. */
+  private async isExchangeCurrent(context: ExchangeContext): Promise<boolean> {
+    if (context.epoch !== this.clearEpoch) return false;
+    if (!this.perFlow || !context.authorization) return true;
+    return this.isCurrentGeneration(context.authorization);
   }
 
   private async isCurrentGeneration(authorization: McpFnPendingAuthorization): Promise<boolean> {
@@ -933,29 +1001,23 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   private async takeLegacyAuthorization(state: string): Promise<McpFnPendingAuthorization | undefined> {
-    // An authorization started before per-flow records, completed once after an upgrade.
-    const legacy = await this.store.takeLegacyPendingAuthorization?.(state);
+    if (!this.store.takeLegacyPendingAuthorization) return undefined;
+    // An authorization started before per-flow records, completed once after
+    // an upgrade. The generation is read before the take, so a clear that
+    // lands in between retires it like any other pending authorization.
+    const generation = await this.store.getPendingAuthorizationGeneration!();
+    const legacy = await this.store.takeLegacyPendingAuthorization(state);
     if (!legacy) return undefined;
+    // Its slot records no start time; it is bounded by the session's next
+    // authorization start instead, which empties the slot.
     const now = this.now();
     return {
       state,
       codeVerifier: legacy.codeVerifier,
       createdAt: now,
       expiresAt: now + this.pendingTtlMs,
-      generation: await this.store.getPendingAuthorizationGeneration!(),
+      generation,
     };
-  }
-
-  /** A code exchange this instance started (or a callback it validated) has not finished. */
-  private async exchangeInProgress(): Promise<boolean> {
-    if (this.exchange || this.activeAuthorization) return true;
-    if (this.perFlow) return false;
-    // The single-slot store: a verifier whose state a callback already consumed.
-    const [verifier, pendingState] = await Promise.all([
-      this.store.getCodeVerifier(),
-      this.store.getState(),
-    ]);
-    return Boolean(verifier) && !pendingState;
   }
 
   private async readTokenRecord(): Promise<McpFnVersionedTokens> {
@@ -965,55 +1027,55 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
 
   /**
    * The SDK calls this after the authorization server answers
-   * `invalid_grant`. The stored tokens are removed only when they are the
-   * ones whose refresh was rejected; tokens another refresh stored meanwhile
-   * are kept, and the SDK's retry uses them. Called directly, it removes the
-   * tokens this provider handed out, or the stored tokens when it handed out
-   * none since its last write.
+   * `invalid_grant`. After a coordinated refresh, the tokens are removed only
+   * when they are still the version whose refresh was rejected; tokens
+   * another refresh stored meanwhile are kept, and the SDK's retry uses them.
+   * After a rejected code exchange nothing is removed. Otherwise (called
+   * directly, or after a refresh sent without `coordinateFetch()`) the stored
+   * tokens are removed. The removal records the version it removed, so a
+   * coordinated refresh of that version the server accepted can still store
+   * its tokens; `invalidateCredentials("all")` and `revoke()` always win.
    */
   private async invalidateTokens(): Promise<void> {
     // The SDK invalidates right after the rejected request: the latest
     // rejection is the one it reports.
     const rejection = this.rejections.pop();
-    if (rejection?.kind === "exchange" || (!rejection && await this.exchangeInProgress())) {
-      // The rejected grant was an authorization code, not the stored tokens.
-      this.abandonExchange();
+    if (rejection?.kind === "exchange") {
+      this.abandon(rejection.context);
       return;
     }
-    if (!this.versioned) {
-      this.unsettled = [];
-      return this.store.clear("tokens");
-    }
-    if (!rejection && this.unsettled.length === 0) {
-      // No refresh token is outstanding: a plain removal of the stored tokens.
-      for (let attempt = 0; attempt < TOKEN_WRITE_ATTEMPTS; attempt += 1) {
-        const current = await this.store.getTokenRecord!();
-        if (!current.tokens) return;
-        if (await this.store.compareAndSetTokens!(undefined, current.version)) return;
+    if (!rejection) {
+      const exchange = await this.exchangeUnderWay();
+      if (exchange) {
+        // The rejected grant was this instance's authorization code, not the stored tokens.
+        this.abandon(exchange);
+        return;
       }
+    }
+    if (!this.versioned) return this.store.clear("tokens");
+    if (rejection) {
+      const current = await this.store.getTokenRecord!();
+      if (!current.tokens || rejection.version === undefined) return;
+      if (
+        current.version === rejection.version &&
+        await this.store.compareAndSetTokens!(undefined, rejection.version, { rejectedVersion: rejection.version })
+      ) {
+        return;
+      }
+      await this.emit("token-refresh", "failed", "MCPFN_OAUTH_REFRESH_SUPERSEDED", {
+        superseded: true,
+        storage: this.store.security,
+      });
       return;
     }
-    // A coordinated rejection names its version. Otherwise the rejected
-    // tokens are the only unsettled version handed out; with several, which
-    // one was rejected cannot be told and nothing is removed.
-    let target: string | undefined;
-    if (rejection) target = rejection.version;
-    else if (this.unsettled.length === 1) target = this.unsettled[0];
-    if (target !== undefined) this.settleThrough(target);
-    else if (!rejection) this.unsettled.shift();
-    const current = await this.store.getTokenRecord!();
-    if (!current.tokens) return;
-    if (
-      target !== undefined &&
-      current.version === target &&
-      await this.store.compareAndSetTokens!(undefined, target, { rejectedVersion: target })
-    ) {
-      return;
+    for (let attempt = 0; attempt < TOKEN_WRITE_ATTEMPTS; attempt += 1) {
+      const current = await this.store.getTokenRecord!();
+      if (!current.tokens) return;
+      if (await this.store.compareAndSetTokens!(undefined, current.version, { rejectedVersion: current.version! })) {
+        return;
+      }
     }
-    await this.emit("token-refresh", "failed", "MCPFN_OAUTH_REFRESH_SUPERSEDED", {
-      superseded: true,
-      storage: this.store.security,
-    });
+    throw storageConflict();
   }
 
   /** Binds the PKCE verifier whose challenge this request carries to its state, once. */
@@ -1044,30 +1106,23 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     }
   }
 
-  private async finishAuthorization(): Promise<void> {
-    const authorization = this.exchange?.authorization;
-    this.exchange = undefined;
+  private async finishAuthorization(context: ExchangeContext): Promise<void> {
+    this.abandon(context);
     if (!this.perFlow) {
       await this.store.clear("verifier");
       return;
     }
-    if (this.activeAuthorization) {
-      // The callback already took its pending authorization from the store.
-      this.activeAuthorization = undefined;
-      return;
-    }
-    if (authorization && this.lastIssuedState === authorization.state) this.lastIssuedState = undefined;
-    if (authorization) await this.store.deletePendingAuthorization!(authorization.state);
+    // A callback already took its pending authorization from the store.
+    const authorization = context.authorization;
+    if (context.taken || !authorization) return;
+    if (this.lastIssuedState === authorization.state) this.lastIssuedState = undefined;
+    await this.store.deletePendingAuthorization!(authorization.state);
   }
 
-  private abandonExchange(): void {
-    this.activeAuthorization = undefined;
-    this.exchange = undefined;
-  }
-
-  private forgetAuthorization(): void {
-    this.abandonExchange();
-    this.lastIssuedState = undefined;
+  /** Drops `context` (any exchange, when omitted) from this instance's in-progress exchange. */
+  private abandon(context?: ExchangeContext): void {
+    if (!context || this.activeAuthorization === context) this.activeAuthorization = undefined;
+    if (!context || this.exchange === context) this.exchange = undefined;
   }
 
   private async rejectState(error: McpFnOAuthStateError): Promise<never> {
@@ -1205,6 +1260,23 @@ function notHeldResult(description: string): CoordinatedResult {
     snapshot: oauthErrorSnapshot("invalid_grant", description),
     rejection: { kind: "refresh", version: undefined },
   };
+}
+
+function invalidatedAuthorization(when: string): McpFnOAuthStateError {
+  return new McpFnOAuthStateError("MCPFN_STATE_UNKNOWN", `MCP authorization was invalidated ${when}`);
+}
+
+function storageConflict(): Error {
+  return Object.assign(
+    new Error("McpFn OAuth tokens kept changing while they were being stored"),
+    { code: "MCPFN_OAUTH_STORAGE_CONFLICT" },
+  );
+}
+
+function sameTokens(stored: OAuthTokens | undefined, tokens: OAuthTokens): boolean {
+  return stored !== undefined &&
+    tokenResponseKey(stored as unknown as Record<string, unknown>) ===
+      tokenResponseKey(tokens as unknown as Record<string, unknown>);
 }
 
 function unknownRequestState(): McpFnOAuthStateError {

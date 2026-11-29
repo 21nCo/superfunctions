@@ -91,6 +91,22 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
   });
 }
 
+/**
+ * Callbacks in progress per OAuth provider. A provider exchanges the code of
+ * the authorization its last validated callback took, so callbacks sharing a
+ * provider run one at a time, across every target opened with it.
+ */
+const providerCallbacks = new WeakMap<object, Promise<unknown>>();
+
+function serialiseCallback<T>(provider: object | undefined, run: () => Promise<T>, local: { tail: Promise<unknown> }): Promise<T> {
+  const tail = provider ? providerCallbacks.get(provider) ?? Promise.resolve() : local.tail;
+  const result = tail.then(run);
+  const next = result.catch(() => undefined);
+  if (provider) providerCallbacks.set(provider, next);
+  else local.tail = next;
+  return result;
+}
+
 function abortReason(signal: AbortSignal): unknown {
   return signal.reason ?? new Error("McpFn stdio target open was aborted");
 }
@@ -116,9 +132,7 @@ export function streamableHttpTarget(
           ? { ...options, fetch: provider.coordinateFetch(options.fetch) }
           : options,
       );
-      // One callback at a time on this target: the provider exchanges the
-      // code of the authorization its last validated callback took.
-      let callbacks: Promise<unknown> = Promise.resolve();
+      const callbacks = { tail: Promise.resolve() as Promise<unknown> };
       const finish = async (authorizationCode: string, state: string | undefined) => {
         let taken = false;
         try {
@@ -134,11 +148,8 @@ export function streamableHttpTarget(
       };
       return {
         transport,
-        finishAuthorization: (authorizationCode, state) => {
-          const result = callbacks.then(() => finish(authorizationCode, state));
-          callbacks = result.catch(() => undefined);
-          return result;
-        },
+        finishAuthorization: (authorizationCode, state) =>
+          serialiseCallback(provider, () => finish(authorizationCode, state), callbacks),
         terminateSession: () => transport.terminateSession(),
         close: () => transport.close(),
       };

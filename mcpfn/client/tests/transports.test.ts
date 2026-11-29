@@ -141,6 +141,50 @@ describe("McpFn first-class transports", () => {
     await handle.close?.();
   });
 
+  it("runs callbacks one at a time across every target sharing an auth provider", async () => {
+    const events: string[] = [];
+    const provider: OAuthClientProvider & {
+      validateAuthorizationState(state: string | undefined): Promise<void>;
+      invalidatePendingAuthorization(state?: string): Promise<void>;
+    } = {
+      redirectUrl: "https://client.example.com/callback",
+      clientMetadata: { redirect_uris: ["https://client.example.com/callback"] },
+      clientInformation: async () => ({ client_id: "client" }),
+      tokens: async () => undefined,
+      saveTokens: async () => undefined,
+      redirectToAuthorization: async () => undefined,
+      saveCodeVerifier: async () => undefined,
+      codeVerifier: async () => "v".repeat(43),
+      validateAuthorizationState: async (state) => {
+        events.push(`validate:${state}`);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      },
+      invalidatePendingAuthorization: async (state) => { events.push(`abandon:${state}`); },
+    };
+    const open = () => streamableHttpTarget("https://mcp.example.com/mcp", {
+      authProvider: provider,
+      fetch: async () => new Response("unavailable", { status: 503 }),
+    }).open({
+      requestId: "test",
+      signal: new AbortController().signal,
+      diagnostic: async () => undefined,
+    });
+    const [a, b] = await Promise.all([open(), open()]);
+    await Promise.allSettled([
+      a.finishAuthorization!("code-a", "test-state-a"),
+      b.finishAuthorization!("code-b", "test-state-b"),
+    ]);
+    // Each callback validates and exchanges before the other validates.
+    expect(events).toEqual([
+      "validate:test-state-a",
+      "abandon:test-state-a",
+      "validate:test-state-b",
+      "abandon:test-state-b",
+    ]);
+    await a.close?.();
+    await b.close?.();
+  });
+
   it("sends HTTP requests through the auth provider's coordinated fetch", async () => {
     const sent: string[] = [];
     const base = vi.fn(async () => new Response(null, { status: 202 }));
