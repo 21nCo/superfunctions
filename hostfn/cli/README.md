@@ -1168,7 +1168,7 @@ compiled tests are excluded. Workspace deployment support uses the runtime
 | Package | What it is |
 | --- | --- |
 | `hostfn` | The `hostfn` command and the Node.js operator API |
-| `@hostfn/admin` | Super Console administration capability for HostFn, built on `hostfn/operator` |
+| `@hostfn/admin` | Super Console administration capability for HostFn, built on `hostfn/operator` (not on npm yet) |
 
 ## License
 

@@ -39,7 +39,7 @@
     "@superfunctions/auth": "0.2.1",
     "@superfunctions/db": "0.3.4",
     "@types/node": "^20.0.0",
-    "authfn": "0.10.1",
+    "authfn": "0.10.0",
     "tsup": "^8.5.0",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4",

@@ -7,6 +7,7 @@ import {
   BareReadmeError,
   GENERATED_NOTE,
   absolutizeLinks,
+  exportsSubpath,
   extractRegion,
   frontDoorSpecifiers,
   githubBase,
@@ -304,6 +305,13 @@ test('readmeProblems enforces the front-door README rules', () => {
   assert.deepEqual(readmeProblems(good.replace("from 'fixture'", "from 'fixture/operator'"), subpaths), []);
   assert.match(readmeProblems(good, subpaths).join(), /no import from "fixture\/<subpath>"/);
   assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture-other/operator'"), subpaths).join(), /no import from "fixture\/<subpath>"/);
+  // Only a subpath the package exports counts (exactly, or through a "*" pattern).
+  assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/no-such-export'"), subpaths).join(), /no import from "fixture\/<subpath>"/);
+  const patterns = { name: 'fixture', exports: { './core/*': './core/*.js' } };
+  assert.deepEqual(readmeProblems(good.replace("from 'fixture'", "from 'fixture/core/errors'"), patterns), []);
+  assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/core'"), patterns).join(), /no import from "fixture\/<subpath>"/);
+  assert.equal(exportsSubpath({ './a/*.js': './a/*.js' }, './a/b.js'), true);
+  assert.equal(exportsSubpath({ './a/*.js': './a/*.js' }, './a/.js'), false);
   // A root entry (or conditions at the top level) keeps the bare import.
   assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/operator'"), { name: 'fixture', exports: { '.': './i.js', './operator': './o.js' } }).join(), /no import from "fixture"/);
   assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/operator'"), { name: 'fixture', exports: { import: './i.js' } }).join(), /no import from "fixture"/);

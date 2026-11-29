@@ -92,4 +92,4 @@ npm run gate:langfn-release
 | Package | What it is |
 | --- | --- |
 | `langfn` (npm) | The TypeScript SDK: the client at the root and each area under its own subpath |
-| `langfn` (PyPI) | The Python SDK, with the same surfaces as Python modules; it releases separately |
+| `langfn` (PyPI) | The Python SDK; it releases separately, so check its own release notes for what it covers |
