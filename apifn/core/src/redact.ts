@@ -73,6 +73,7 @@ import {
   isParamName,
   isStrongName,
   isTokenShaped,
+  normalize,
   percentDecode,
 } from "./redact-keys.js";
 
@@ -624,12 +625,17 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   } else {
     // A nested URL a pass already kept (;next=https://Host/x, its userinfo removed) has no cut on a later pass: its
     // host is still compared without case, as withoutUserinfo and urlIn compare one; the written port stays.
-    for (let i = 0; i + 2 < segments.length; i += 1) {
-      if (!/[A-Za-z][A-Za-z0-9+.-]*:$/.test(segments[i]) || segments[i + 1] !== "") continue;
-      const port = /:\d*$/.exec(segments[i + 2])?.[0] ?? "";
-      const hostname = segments[i + 2].slice(0, segments[i + 2].length - port.length);
+    // Any run of slashes after the scheme (https:/H, https:///H) gives the authority, as the URL reader takes it.
+    for (let i = 0; i + 1 < segments.length; i += 1) {
+      if (!endsWithScheme(segments[i])) continue;
+      let h = i + 1;
+      while (h < segments.length && segments[h] === "") h += 1;
+      if (h >= segments.length) break;
+      const port = /:\d*$/.exec(segments[h])?.[0] ?? "";
+      const hostname = segments[h].slice(0, segments[h].length - port.length);
       const known = hostname.length >= MIN_VALUE_LENGTH - 1 && !MARKERS.includes(hostname) && [hostname, percentDecode(hostname)].some((name) => hostHasKnown(ctx.registry, name.toLowerCase()));
-      if (known) segments[i + 2] = `${mask(ctx, undefined, [hostname])}${port}`;
+      if (known) segments[h] = `${mask(ctx, undefined, [hostname])}${port}`;
+      i = h - 1;
     }
   }
   let path = segments.map((segment) => scrubPiece(redactMatrix(segment, ctx, depth), ctx, percentDecode)).join("/");
@@ -637,6 +643,18 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   const scrubbed = ctx.registry.scrub(decoded);
   if (scrubbed !== decoded) path = scrubbed.split("/").map((piece) => encodePiece(piece, ctx)).join("/");
   return path;
+}
+
+/** Whether text ends in a URL scheme and its colon (x;next=https:), read back from the end once (linear). */
+function endsWithScheme(text: string): boolean {
+  if (!text.endsWith(":")) return false;
+  let k = text.length - 1;
+  let letter = false;
+  while (k > 0 && /[A-Za-z0-9+.-]/.test(text[k - 1])) {
+    k -= 1;
+    letter ||= /[A-Za-z]/.test(text[k]);
+  }
+  return letter;
 }
 
 /**
@@ -1010,10 +1028,13 @@ export function walkJson(root: unknown, ctx: Context): unknown {
    */
   const ownedBy = new Map<object, Set<string>>();
   let ownedCount = 0;
-  const owns = (value: object, owner: string): boolean => ownedBy.get(value)?.has(owner) ?? false;
+  // Owners are told apart by capture policy only (a strong name admits every leaf, a code only in an exchange, any
+  // other when opaque), so each object is walked at most a few times for capture, however many owners alias it.
+  const policy = (owner: string): string => (isStrongName(owner, ctx.names) ? "strong" : normalize(owner).endsWith("code") ? "code" : "weak");
+  const owns = (value: object, owner: string): boolean => ownedBy.get(value)?.has(policy(owner)) ?? false;
   const own = (value: object, owner: string): void => {
     const owners = ownedBy.get(value) ?? new Set<string>();
-    ownedBy.set(value, owners.add(owner));
+    ownedBy.set(value, owners.add(policy(owner)));
     ownedCount += 1;
   };
   const pending: Array<{ source: object; target: unknown; depth: number; key?: string }> = [{ source: root, target: output, depth: 1 }];
@@ -1030,7 +1051,8 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       const owner = credential ? (isArray ? ((source as unknown[])[0] as string) : isParamName(key as string, ctx.names, true) ? (key as string) : named) : inherited;
       const object = value !== null && typeof value === "object";
       if (credential && (!object || !ctx.capture)) {
-        next = isCount(String(key), value) ? value : mask(ctx, owner, [value], "member");
+        // A configured name (X-Credential-Count) is a credential before the count rule, as collectable reads it.
+        next = isCount(String(key), value) && !ctx.names.has(String(key).trim().toLowerCase()) ? value : mask(ctx, owner, [value], "member");
       } else if (object) {
         if (seen.has(value)) {
           next = REPEATED;

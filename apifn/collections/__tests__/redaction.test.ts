@@ -911,6 +911,12 @@ describe("redaction work stays bounded", () => {
     linear("backslashes", (scale) => redactText(`token ${"\\".repeat(2_000 * scale)} x`));
     linear("backslash key", (scale) => redactBody(JSON.stringify({ ["\\".repeat(2_000 * scale)]: 1 }), { contentType: "application/json" }));
     linear("long word key", (scale) => redactText(`${"a".repeat(10_000 * scale)}token=x`));
+    linear("long path segment", (scale) => redactUrl(`https://h.example.test/${"a".repeat(4_000 * scale)}!:/b/c`));
+    // One shared object under many credential aliases: each capture policy walks it once, not each alias.
+    linear("shared aliases", (scale) => {
+      const shared = Object.fromEntries(Array.from({ length: 64 * scale }, (_, index) => [`leaf${index}`, `test-shared-alias-${index}-value`]));
+      createCredentialRegistry().collectRequest({ body: Object.fromEntries(Array.from({ length: 64 * scale }, (_, index) => [`k${index}_client_secret`, shared])) });
+    });
     linear("cookie parts", (scale) => redactHeaders({ "set-cookie": `a="b; ${"c=1, d=2; ".repeat(1_250 * scale)}`, cookie: "x=1; ".repeat(1_250 * scale) }));
     const registry = createCredentialRegistry();
     for (let index = 0; index < 2000; index += 1) registry.add(`credentialvalue${index}`);
@@ -4731,5 +4737,45 @@ describe("PR round 4 families", () => {
     const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
     for (const [where, text] of Object.entries(outputs)) for (const value of [host, password]) expect(text.toLowerCase().includes(value), `${where} ${value}`).toBe(false);
     expect(report.results[0]?.url).toContain(":443/cb");
+  });
+
+  it("PR round 4 delta: any slash run before a kept nested host, a quoted /> in a nested element, a configured count member, an array pair slot", () => {
+    const host = letters("deltanestedhost");
+    const mixed = `${host.slice(0, 5).toUpperCase()}${host.slice(5)}`;
+    for (const slashes of ["/", "///", "////"]) {
+      const url = `https://h.example.test/a;next=https:${slashes}${mixed}.example.test:443/cb`;
+      const result = { name: "n", method: "GET", url, status: "passed" as const, duration: 1, assertions: [], request: { method: "GET", url, headers: {} } };
+      const first = sanitizeRequestResult(result, { registry: createCredentialRegistry() });
+      const registry = createCredentialRegistry();
+      registry.collectResponse({ headers: { authorization: `Bearer ${host}` } });
+      const final = sanitizeRequestResult(first, { registry, resanitize: true });
+      expect(final.url.toLowerCase(), slashes).not.toContain(host);
+      expect(final.url, slashes).toContain(":443/cb");
+    }
+    const outer = letters("outerelement");
+    expect(redactText(`<password><password hint="a/>b">inner</password>${outer}</password> tail`)).not.toContain(outer);
+    const count = String(483_271);
+    const configured = createCredentialRegistry(["x-credential-count"]);
+    configured.collectResponse({ body: `{"x-credential-count":"${count}"}`, headers: json });
+    expect(configured.scrub(`echo ${count}`)).toBe("echo [REDACTED]");
+    expect(redactBody(`{"x-credential-count":"${count}"}`, { contentType: "application/json", redactHeaders: ["x-credential-count"] })).not.toContain(count);
+    const plain = createCredentialRegistry();
+    expect(() => plain.collectResponse({ body: `[{"label":"previous","label":"current"}]`, headers: json })).not.toThrow();
+  });
+
+  it("PR round 4 delta: a response that arrives after the deadline reports no hop and stores no cookie", async () => {
+    const fetchImpl = (async (url: string | URL) => {
+      if (String(url).endsWith("/start")) return new Response(null, { status: 302, headers: { location: "/next" } });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      return new Response(null, { status: 302, headers: { location: "/again", "set-cookie": "late=test-late-cookie-value; Path=/" } });
+    }) as typeof fetch;
+    const received: string[] = [];
+    const client = createFetchHttpClient({ fetchImpl });
+    const httpClient: HttpClient = { send: (req) => client.send({ ...req, onReceived: (hop) => (received.push(hop.url), req.onReceived?.(hop)) }) };
+    const report = await runCollection(collection([request("1-slow", { method: "GET", url: "{{baseUrl}}/start" })]), { environment: "test", httpClient, timeout: 30 });
+    expect(report.results[0]).toMatchObject({ status: "error" });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(received).toHaveLength(1);
+    expect(client.cookieJar.getCookieHeader("https://api.example.test/again")).toBeFalsy();
   });
 });

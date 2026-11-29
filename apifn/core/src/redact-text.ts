@@ -170,10 +170,16 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
           const end = window.indexOf(open[0] === "<!--" ? "-->" : "]]>", open.index + open[0].length);
           literal.push([open.index, end < 0 ? window.length : end]);
         }
-        let depth = 0;
-        const close = [...window.matchAll(/<(\/?)([\w.:-]{1,256})(?:\s[^<>]*)?>/g)].find(({ 0: whole, 1: closing, 2: name, index }) => {
+        const ownAt = (name: string, index: number): boolean => {
           const lower = name.toLowerCase();
-          if ((lower !== own && !lower.endsWith(`:${own}`)) || literal.some(([from, to]) => index > from && index < to)) return false;
+          return (lower === own || lower.endsWith(`:${own}`)) && !literal.some(([from, to]) => index > from && index < to);
+        };
+        // Quoted attribute values may hold > or /> (hint="a/>b"). An own-name start tag this does not read as a
+        // whole tag (an open quote) leaves the nesting unknown: no close is trusted (fail closed).
+        const starts = [...window.matchAll(/<([\w.:-]{1,256})/g)].filter(({ 1: name, index }) => ownAt(name, index)).length;
+        const tags = [...window.matchAll(/<(\/?)([\w.:-]{1,256})(?:\s(?:"[^"]*"|'[^']*'|[^<>"'])*)?>/g)].filter(({ 2: name, index }) => ownAt(name, index));
+        let depth = 0;
+        const close = tags.filter(({ 1: closing }) => !closing).length !== starts ? undefined : tags.find(({ 0: whole, 1: closing }) => {
           if (closing && depth === 0) return true;
           depth += closing ? -1 : whole.endsWith("/>") ? 0 : 1;
           return false;

@@ -123,7 +123,7 @@ function jsonScalarEnd(text: string, i: number): number {
  * each name occurrence that names a credential ({"name":"access_token","value":V,"name":"x","value":"y"}). Also every
  * number under a credential-named key as [key, as written]. Each is wrapped in its enclosing keys (and arrays), so a
  * credential owner ({"password":{"a":V,"a":"x"}}) still covers it; one under a pair member's key (whose sibling name
- * is not known yet) or inside an array (its pair position is not kept) is walked so and sets incomplete. One pass, each string read once and each key classified once;
+ * is not known yet) or in the value slot of a [credential name, value] array is walked so and sets incomplete. One pass, each string read once and each key classified once;
  * what it returns, wrapping keys included, is bounded by twice the text's length: past it (duplicates nested in dropped
  * values, deep wrapping) it stops with what it found and sets incomplete.
  */
@@ -135,7 +135,8 @@ export function droppedMembers(
 ): { dropped: Array<Record<string, unknown>>; numbers: Array<[string, string]>; incomplete: boolean } {
   type Member = [string, number, number];
   // cost: the enclosing keys' length plus depth (what wrapping a member here adds); paired: under a pair member's key.
-  type Frame = { members?: Member[]; seen?: Set<string>; dropped: Member[]; key?: string; start: number; cost: number; paired: boolean };
+  // An array frame counts its elements (index) and keeps a string first element (first): [name, value] pair slots.
+  type Frame = { members?: Member[]; seen?: Set<string>; dropped: Member[]; key?: string; start: number; cost: number; paired: boolean; index?: number; first?: string };
   const frames: Frame[] = [];
   const dropped: Array<Record<string, unknown>> = [];
   const numbers: Array<[string, string]> = [];
@@ -178,9 +179,11 @@ export function droppedMembers(
     const c = text[i];
     if (c === "{" || c === "[") {
       const parent = frames[frames.length - 1];
-      // Under a pair member's key, or inside an array (a [name, value] pair whose name the wrapping cannot keep).
-      const paired = (parent?.paired ?? false) || (pending !== undefined && pair(pending) !== undefined) || (parent !== undefined && !parent.members);
-      frames.push({ members: c === "{" ? [] : undefined, seen: c === "{" ? new Set() : undefined, dropped: [], key: pending, start: i, cost: (parent?.cost ?? 0) + (pending?.length ?? 0) + 1, paired });
+      // Under a pair member's key, or in the value slot of an array whose first element names a credential (a
+      // [name, value] pair whose name the wrapping cannot keep).
+      const slot = parent !== undefined && !parent.members && parent.index === 1 && parent.first !== undefined && (credential(parent.first) || pairName(parent.first));
+      const paired = (parent?.paired ?? false) || (pending !== undefined && pair(pending) !== undefined) || slot;
+      frames.push({ members: c === "{" ? [] : undefined, seen: c === "{" ? new Set() : undefined, dropped: [], key: pending, start: i, cost: (parent?.cost ?? 0) + (pending?.length ?? 0) + 1, paired, index: c === "[" ? 0 : undefined });
       pending = undefined;
     } else if (c === "}" || c === "]") {
       const frame = frames.pop()!;
@@ -196,11 +199,16 @@ export function droppedMembers(
       // Every distinct credential name a string name member holds (any may pass the gate), with every value member.
       const names = new Map(frame.members!.filter(([key, start]) => pair(key) === "name" && text[start] === '"').map((item) => [parse(item), item[0]] as const).filter(([name]) => pairName(name as string)));
       for (const item of frame.members!) if (pair(item[0]) === "value") for (const [name, key] of names) if (!emit(frame, item[2] - item[1], () => ({ [key]: name, [item[0]]: parse(item) }))) return partial();
+    } else if (c === ",") {
+      const top = frames[frames.length - 1];
+      if (top?.index !== undefined) top.index += 1;
     } else if (c === '"') {
       const end = jsonStringEnd(text, i);
       let at = end + 1;
       while (/\s/.test(text[at] ?? "")) at += 1;
       if (text[at] !== ":") {
+        const top = frames[frames.length - 1];
+        if (top?.index === 0) top.first = JSON.parse(text.slice(i, end + 1)) as string;
         i = end;
         continue;
       }
