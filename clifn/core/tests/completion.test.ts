@@ -1137,34 +1137,31 @@ describe("fish completion script", () => {
     }
   });
 
-  it("reads a group of one-letter flags such as -vp letter by letter, so its value is skipped as after -p", () => {
+  it("reads a group of flags such as -vp as commander does, so its value is skipped as after -p", () => {
     // `demo serve -vp start --m` must complete as `demo serve -p start --m`: start is the value of -p, not the
-    // subcommand, so --mode is not offered. `-vp80` holds its value, and `-vo ` reports -o as the flag whose value is at
-    // the cursor. A declared old-style name such as -port still matches whole first.
-    const path = fn("path");
-    expect(path).toContain(
+    // subcommand, so --mode is not offered. A flag without a value leaves the rest of the word to be read again whole
+    // (-p here, a declared -op in -vop, --out in -v-out); a letter that takes a value or that the spec does not hold
+    // (-p80, a hidden -x in -xp) ends the word without skipping the next one. `-vo ` reports -o as the flag whose value
+    // is at the cursor. A declared old-style name such as -port still matches whole first.
+    expect(fn("path")).toContain(
       [
         `            set flag "$word"`,
         `            set -l found (__clifn_demo_definer "$path" "$word")`,
-        `            if test -z "$found"; and not string match -q -- '--*' "$word"`,
-        `                set -l rest (string sub -s 2 -- "$word")`,
-        `                while test -n "$rest"`,
-        `                    set -l letter (string sub -l 1 -- "$rest")`,
-        `                    set rest (string sub -s 2 -- "$rest")`,
-        `                    set found (__clifn_demo_definer "$path" "-$letter")`,
-        `                    if string match -q -- '*|value' "$found"; or string match -q -- '*|optional' "$found"`,
-        `                        set flag "-$letter"`,
-        `                        test -n "$rest"; and set found ''`,
-        `                        break`,
-        `                    end`,
-        `                end`,
+        `            set -l rest "$word"`,
+        `            while test -z "$found"; and string match -qr -- '^-[^-].' "$rest"`,
+        `                set -l kind (__clifn_demo_definer "$path" -(string sub -s 2 -l 1 -- "$rest"))`,
+        `                string match -q -- '*|none' "$kind"; or break`,
+        `                set rest -(string sub -s 3 -- "$rest")`,
+        `                set flag "$rest"`,
+        `                set found (__clifn_demo_definer "$path" "$rest")`,
         `            end`,
         `            string match -q -- '*|value' "$found"; and set skip value`,
         `            string match -q -- '*|optional' "$found"; and set skip optional`,
         `            continue`,
       ].join("\n"),
     );
-    // The definer answers -p and -o at the path a group reaches, as it does for the separate flags.
+    // The definer answers -v, -p and -o at the path a group reaches, as it does for the separate flags.
+    expect(fn("definer")).toContain(`'|--verbose' '|-v' 'serve/stop|--force'\n                echo "$path|none"`);
     expect(fn("definer")).toContain(`'serve|--port' 'serve|-p'`);
     expect(fn("definer")).toContain(`'serve/start|--open' 'serve/start|-o'`);
   });

@@ -39,18 +39,13 @@ function __clifn_demo_path --description 'Print the demo subcommand path on the 
         if string match -q -- '-*' "$word"
             set flag "$word"
             set -l found (__clifn_demo_definer "$path" "$word")
-            if test -z "$found"; and not string match -q -- '--*' "$word"
-                set -l rest (string sub -s 2 -- "$word")
-                while test -n "$rest"
-                    set -l letter (string sub -l 1 -- "$rest")
-                    set rest (string sub -s 2 -- "$rest")
-                    set found (__clifn_demo_definer "$path" "-$letter")
-                    if string match -q -- '*|value' "$found"; or string match -q -- '*|optional' "$found"
-                        set flag "-$letter"
-                        test -n "$rest"; and set found ''
-                        break
-                    end
-                end
+            set -l rest "$word"
+            while test -z "$found"; and string match -qr -- '^-[^-].' "$rest"
+                set -l kind (__clifn_demo_definer "$path" -(string sub -s 2 -l 1 -- "$rest"))
+                string match -q -- '*|none' "$kind"; or break
+                set rest -(string sub -s 3 -- "$rest")
+                set flag "$rest"
+                set found (__clifn_demo_definer "$path" "$rest")
             end
             string match -q -- '*|value' "$found"; and set skip value
             string match -q -- '*|optional' "$found"; and set skip optional

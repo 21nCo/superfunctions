@@ -1382,21 +1382,17 @@ function renderFish(root: Level): string {
     `        if string match -q -- '-*' "$word"`,
     `            set flag "$word"`,
     `            set -l found (${prefix}_definer "$path" "$word")`,
-    // A single-dash word that names no flag, such as -vp, is a group of one-letter flags (fish offers these, as the flag
-    // lines use -s). It reads letter by letter, as commander does: the first letter that takes a value reads the rest of
-    // the word as it, or the next word when it is the last letter.
-    `            if test -z "$found"; and not string match -q -- '--*' "$word"`,
-    `                set -l rest (string sub -s 2 -- "$word")`,
-    `                while test -n "$rest"`,
-    `                    set -l letter (string sub -l 1 -- "$rest")`,
-    `                    set rest (string sub -s 2 -- "$rest")`,
-    `                    set found (${prefix}_definer "$path" "-$letter")`,
-    `                    if string match -q -- '*|value' "$found"; or string match -q -- '*|optional' "$found"`,
-    `                        set flag "-$letter"`,
-    `                        test -n "$rest"; and set found ''`,
-    `                        break`,
-    `                    end`,
-    `                end`,
+    // A single-dash word that names no flag, such as -vp, is a group of flags (fish offers these, as the flag lines use
+    // -s), read as commander reads it. Its first letter, when a flag without a value, leaves the rest of the word to be
+    // read again as a word of its own (-p, -op, or --out after -v-); when a flag that takes a value, or no flag the spec
+    // holds, the rest is its value or unknown, so the next word is not skipped.
+    `            set -l rest "$word"`,
+    `            while test -z "$found"; and string match -qr -- '^-[^-].' "$rest"`,
+    `                set -l kind (${prefix}_definer "$path" -(string sub -s 2 -l 1 -- "$rest"))`,
+    `                string match -q -- '*|none' "$kind"; or break`,
+    `                set rest -(string sub -s 3 -- "$rest")`,
+    `                set flag "$rest"`,
+    `                set found (${prefix}_definer "$path" "$rest")`,
     `            end`,
     `            string match -q -- '*|value' "$found"; and set skip value`,
     `            string match -q -- '*|optional' "$found"; and set skip optional`,
