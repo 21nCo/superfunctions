@@ -41,23 +41,23 @@ Indexes:
 
 Before migrating an existing table to schema version 2, make sure no two sessions share an `idempotencyKey`. A store whose schema lacked the unique index (for example, a Prisma schema generated before 0.8.0) may have duplicates, and then creating the index fails.
 
-Both statements below run unchanged on PostgreSQL, SQLite 3.15 or later, and MySQL 8 or later with `ANSI_QUOTES` (run `SET SESSION sql_mode = CONCAT(@@sql_mode, ',ANSI_QUOTES');` first), for the default namespace. Replace `2026-11-29T12:00:00.000Z` with the current UTC time in the same form: `expiresAt` holds ISO timestamps written that way, so comparing them as text compares the times.
+The statements below are for the default namespace. FileFn compares owners, tenants and keys exactly. The first pair is for PostgreSQL and SQLite 3.15 or later, whose default collations (the ones FileFn's schema generators and the supported ORMs use) compare text exactly. MySQL's default collations ignore case, so on MySQL 8 or later use the second pair, which compares identities with `utf8mb4_bin` (for a column in another character set, use its `_bin` collation), after `SET SESSION sql_mode = CONCAT(@@sql_mode, ',ANSI_QUOTES');`. Replace `2026-11-29T12:00:00.000Z` with the current UTC time in the same form: `expiresAt` holds ISO timestamps written that way, so comparing them as text compares the times.
 
-First list the sessions whose key is shared with a session of another owner or tenant (a null tenant matches only a null tenant). Such a key is not a retry of one upload: it is a raw client key that a pre-0.8 server stored without its owner and tenant, chosen alike by two callers, and each session holds its own owner's replay identity. The reconciliation below never touches them, so the index cannot be created while any remain. Resolve each by hand: clearing a key on one session costs only that owner's replay (a later retry with that key starts a new session), never the other owner's.
+First list the sessions whose key the unique index would treat as equal to a session of another identity: another owner or tenant (a null tenant matches only a null tenant), or, on a case-insensitive MySQL column, a key that differs only in case. Such a key is not a retry of one upload: for example, a raw client key that a pre-0.8 server stored without its owner and tenant, chosen alike by two callers, and each session holds its own owner's replay identity. The reconciliation below never touches them, so the index cannot be created while any remain. Resolve each by hand: clearing a key on one session costs only that owner's replay (a later retry with that key starts a new session), never the other owner's.
 
 ```sql
 SELECT s."idempotencyKey", s."uploadSessionId", s."ownerId", s."tenantId"
 FROM filefn_upload_sessions s
 WHERE s."idempotencyKey" IS NOT NULL AND EXISTS (
   SELECT 1 FROM filefn_upload_sessions o
-  WHERE o."idempotencyKey" = s."idempotencyKey"
-    AND NOT (o."ownerId" = s."ownerId"
+  WHERE o."idempotencyKey" = s."idempotencyKey" AND o."uploadSessionId" <> s."uploadSessionId"
+    AND NOT (o."idempotencyKey" = s."idempotencyKey" AND o."ownerId" = s."ownerId"
       AND COALESCE(o."tenantId" = s."tenantId", o."tenantId" IS NULL AND s."tenantId" IS NULL))
 )
 ORDER BY s."idempotencyKey", s."createdAt";
 ```
 
-Then, among the sessions of one key, owner and tenant, keep the key on the one a retry must reach and clear it on the others: completed, then publishing or completing (expired or not, since such a completion can still finish), then an unexpired in-progress session, then an unexpired pending one, then everything else (an expired pending or in-progress session, or an ended one: expired, aborted or refused); among equals, the oldest. A retry then never replaces an upload that can still publish or still take parts, and the key never stays on an expired session while a live one exists. A key with more than one completed, publishing or completing session has already published twice or may still do so: reconcile it by hand before you run the statement. The others stay usable by session ID, and a replay of the key gets the kept session.
+Then, among the sessions of one exact key, owner and tenant, keep the key on the one a retry must reach and clear it on the others: completed, then publishing or completing (expired or not, since such a completion can still finish), then an unexpired in-progress session, then an unexpired pending one, then everything else (an expired pending or in-progress session, or an ended one: expired, aborted or refused); among equals, the oldest. A retry then never replaces an upload that can still publish or still take parts, and the key never stays on an expired session while a live one exists. A key with more than one completed, publishing or completing session has already published twice or may still do so: reconcile it by hand before you run the statement. The others stay usable by session ID, and a replay of the key gets the kept session.
 
 ```sql
 UPDATE filefn_upload_sessions
@@ -94,6 +94,55 @@ WHERE "uploadSessionId" IN (
 );
 ```
 
+On MySQL:
+
+```sql
+SELECT s."idempotencyKey", s."uploadSessionId", s."ownerId", s."tenantId"
+FROM filefn_upload_sessions s
+WHERE s."idempotencyKey" IS NOT NULL AND EXISTS (
+  SELECT 1 FROM filefn_upload_sessions o
+  WHERE o."idempotencyKey" = s."idempotencyKey" AND o."uploadSessionId" <> s."uploadSessionId"
+    AND NOT (o."idempotencyKey" = s."idempotencyKey" COLLATE utf8mb4_bin AND o."ownerId" = s."ownerId" COLLATE utf8mb4_bin
+      AND COALESCE(o."tenantId" = s."tenantId" COLLATE utf8mb4_bin, o."tenantId" IS NULL AND s."tenantId" IS NULL))
+)
+ORDER BY s."idempotencyKey", s."createdAt";
+```
+
+```sql
+UPDATE filefn_upload_sessions
+SET "idempotencyKey" = NULL, "idempotencyPayloadHash" = NULL
+WHERE "uploadSessionId" IN (
+  SELECT "uploadSessionId" FROM (
+    SELECT DISTINCT s."uploadSessionId"
+    FROM filefn_upload_sessions s
+    JOIN filefn_upload_sessions o
+      ON o."idempotencyKey" = s."idempotencyKey" COLLATE utf8mb4_bin
+      AND o."uploadSessionId" <> s."uploadSessionId"
+      AND o."ownerId" = s."ownerId" COLLATE utf8mb4_bin
+      AND COALESCE(o."tenantId" = s."tenantId" COLLATE utf8mb4_bin, o."tenantId" IS NULL AND s."tenantId" IS NULL)
+    WHERE (
+        CASE
+          WHEN o.status = 'completed' THEN 0
+          WHEN o.status IN ('publishing', 'completing') THEN 1
+          WHEN o.status = 'in_progress' AND o."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 2
+          WHEN o.status = 'pending' AND o."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 3
+          ELSE 4
+        END,
+        o."createdAt", o."uploadSessionId"
+      ) < (
+        CASE
+          WHEN s.status = 'completed' THEN 0
+          WHEN s.status IN ('publishing', 'completing') THEN 1
+          WHEN s.status = 'in_progress' AND s."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 2
+          WHEN s.status = 'pending' AND s."expiresAt" > '2026-11-29T12:00:00.000Z' THEN 3
+          ELSE 4
+        END,
+        s."createdAt", s."uploadSessionId"
+      )
+  ) losers
+);
+```
+
 Generate the PostgreSQL upgrade with `@superfunctions/cli` 0.2.4 or later. Earlier versions name the camelCase `idempotencyKey` column unquoted in `CREATE INDEX`, so PostgreSQL folds it to `idempotencykey` and the statement fails on a table the ORM created. With an earlier CLI, apply the upgrade to schema version 2 by hand instead (PostgreSQL, default namespace):
 
 ```sql
@@ -101,11 +150,16 @@ BEGIN;
 ALTER TABLE filefn_upload_sessions ADD COLUMN IF NOT EXISTS admission TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_idem_idx ON filefn_upload_sessions ("idempotencyKey");
 CREATE INDEX IF NOT EXISTS filefn_sessions_expires_idx ON filefn_upload_sessions ("expiresAt");
+COMMIT;
+```
+
+Then record schema version 2 for the `filefn` namespace in the host's schema-version tracker, if it keeps one. For the CLI's default tracker:
+
+```sql
 UPDATE _superfunctions_schema_versions SET version = 2, updated_at = CURRENT_TIMESTAMP WHERE namespace = 'filefn';
 INSERT INTO _superfunctions_schema_versions (namespace, version, updated_at)
   SELECT 'filefn', 2, CURRENT_TIMESTAMP
   WHERE NOT EXISTS (SELECT 1 FROM _superfunctions_schema_versions WHERE namespace = 'filefn');
-COMMIT;
 ```
 
 ## `filefn_upload_parts`

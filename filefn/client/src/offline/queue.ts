@@ -1380,12 +1380,12 @@ export class OfflineQueue {
   /** The running step of each entry, with the operation (generation) it belongs to. */
   private readonly entryControllers = new Map<string, { operationId: string; controller: AbortController }>();
   /**
-   * Per upload step (its planned generation state): admissions still running
-   * and whether one passed its final check (its request may have gone out).
-   * `withdrawDispatch` reads it so a refused admission never withdraws a
-   * mark a sibling admission of the same step relies on.
+   * Per upload step (its planned generation state): admissions still running,
+   * whether one passed its final check (its request may have gone out), and
+   * the journal revision of the dispatched mark one of them wrote. The last
+   * running admission to refuse withdraws that mark, unless one passed.
    */
-  private readonly stepAdmissions = new WeakMap<GenerationState, { active: number; passed: boolean }>();
+  private readonly stepAdmissions = new WeakMap<GenerationState, { active: number; passed: boolean; mark?: number }>();
   private readonly waiters = new Map<string, Waiter[]>();
   private readonly listeners = new Set<(event: OfflineQueueEvent) => void>();
   private readonly workListeners = new Set<() => void>();
@@ -2685,8 +2685,7 @@ export class OfflineQueue {
    */
   private async guardUpload(entryId: string, planned: GenerationState, signal: AbortSignal, admit: boolean): Promise<void> {
     await this.guardPrincipal(signal);
-    let marked: number | undefined;
-    let admissions: { active: number; passed: boolean } | undefined;
+    let admissions: { active: number; passed: boolean; mark?: number } | undefined;
     if (admit) {
       admissions = this.stepAdmissions.get(planned) ?? { active: 0, passed: false };
       this.stepAdmissions.set(planned, admissions);
@@ -2695,10 +2694,9 @@ export class OfflineQueue {
     // A refusal after the admission committed (an account switch or a stop
     // as the coordinator returns) sends nothing: the mark is withdrawn.
     const refused = async (error: unknown): Promise<never> => {
-      try {
-        if (marked !== undefined) await this.withdrawDispatch(entryId, planned, marked);
-      } finally {
-        if (admissions) admissions.active -= 1;
+      if (admissions) {
+        admissions.active -= 1;
+        if (admissions.mark !== undefined) await this.withdrawDispatch(entryId, planned, admissions);
       }
       throw error;
     };
@@ -2710,7 +2708,7 @@ export class OfflineQueue {
       if (admit && !cur!.dispatched) {
         cur!.dispatched = true;
         await this.writeRecord(found.dir, found.record);
-        marked = found.record.revision;
+        admissions!.mark = found.record.revision;
       }
       return 'ok';
     }, { signal }).catch(refused);
@@ -2738,23 +2736,28 @@ export class OfflineQueue {
    * send, so no request can have gone out under the mark; after any other
    * write the mark stays. Within the step, a sibling admission (a custom
    * uploader may admit requests in parallel) skips the write once marked:
-   * the mark also stays while one is running or after one passed, read in
-   * the same transaction, so a sibling that starts later finds no mark and
-   * writes its own. It writes only this instance's own partition and
+   * the mark stays while one is still running (the last to refuse withdraws
+   * it) or after one passed, read in the same transaction, so a sibling that
+   * starts later finds no mark and writes its own. It writes only this instance's own partition and
    * restores the state before the admission, so it runs after an account
    * switch too (`anyPrincipal`). A disposed queue, or a failed write, leaves
    * the mark: an abort then keeps the generation, as after a send.
    */
-  private async withdrawDispatch(entryId: string, planned: GenerationState, revision: number): Promise<void> {
+  private async withdrawDispatch(
+    entryId: string,
+    planned: GenerationState,
+    admissions: { active: number; passed: boolean; mark?: number },
+  ): Promise<void> {
     try {
       await this.transact(async (root) => {
-        const admissions = this.stepAdmissions.get(planned);
-        if (admissions && (admissions.passed || admissions.active > 1)) return;
+        const revision = admissions.mark;
+        if (revision === undefined || admissions.passed || admissions.active > 0) return;
         const found = await this.readEntry(root, entryId);
         const cur = found?.record.current;
         if (!found || found.record.revision !== revision || cur!.operationId !== planned.operationId || !cur!.dispatched) return;
         delete cur!.dispatched;
         await this.writeRecord(found.dir, found.record);
+        admissions.mark = undefined;
       }, { anyPrincipal: true });
     } catch {
       // The mark stays: an abort then keeps the generation, as after a send.

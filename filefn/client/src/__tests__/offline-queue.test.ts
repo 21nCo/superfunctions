@@ -4025,4 +4025,55 @@ describe('PR round 5: a refused admission never withdraws a mark a sibling admis
     expect(await a.get(FILE_ID)).toMatchObject({ generation: 1 });
     a.dispose();
   });
+
+  it('withdraws the mark once every parallel admission of the step refused before sending', async () => {
+    let principal = ALICE.principal;
+    let held = 0;
+    const returned = [deferred<void>(), deferred<void>()];
+    const release = [deferred<void>(), deferred<void>()];
+    const inner = locks.forTab('a');
+    const coordinator: OfflineQueueOptions['coordinator'] = {
+      async request(name, options, callback) {
+        const partition = !name.includes(':entry:') && !name.includes(':admission:') && !name.startsWith('filefn-offline-legacy:');
+        const slot = partition && armed && held < 2 ? held++ : -1;
+        const result = await inner.request(name, options, callback);
+        if (slot >= 0) {
+          returned[slot].resolve();
+          await release[slot].promise;
+        }
+        return result;
+      },
+    };
+    let armed = false;
+    const sent: string[] = [];
+    const uploader: OfflineQueueUploader = {
+      async upload(input) {
+        armed = true;
+        // Both admissions of the step commit (the first marks); their coordinator returns are held back.
+        const first = input.assertPrincipal();
+        void first.catch(() => {});
+        await returned[0].promise;
+        const second = input.assertPrincipal();
+        void second.catch(() => {});
+        await returned[1].promise;
+        // The account switches: the first refuses while the second is still running, then the second refuses.
+        principal = BOB.principal;
+        release[0].resolve();
+        await first.catch(() => {});
+        release[1].resolve();
+        await second;
+        sent.push('sent');
+        return { fileId: input.fileId, versionId: 'ver_1' };
+      },
+    };
+    const a = tab('a', { uploader, coordinator, currentPrincipal: () => principal });
+    await stage(a);
+    expect(await a.process(FILE_ID)).toMatchObject({ status: 'stopped', reason: 'principal-mismatch' });
+    expect(sent).toEqual([]);
+    principal = ALICE.principal;
+    // Nothing was sent: the abort removes the generation.
+    expect(await a.abortStaged(FILE_ID, 1)).toBe(true);
+    expect(await a.list()).toEqual([]);
+    a.dispose();
+  });
 });
