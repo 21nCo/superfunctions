@@ -198,7 +198,10 @@ uncaught error while it runs.
   getters. A linear scan replaces absolute and `data:` stack URLs with
   `[REDACTED_URL]` without expanding the retained input prefix. A URL token's
   numeric suffix can belong to the URL, so the scan masks it too. The browser's
-  numeric error-event fields described above still carry locations. Any other value is serialized into
+  numeric error-event fields described above still carry locations. A `data:`
+  token masks the rest of its line because inline source can include spaces
+  and frame-like text. That rule can also hide a function label that contains
+  `data:`. Any other value is serialized into
   `value`, and `message` holds it as text (a string as is, anything else as
   its JSON). An uncaught error whose `ErrorEvent.error` is `null` or
   `undefined` has no `value`: a cross-origin `"Script error."` and an
