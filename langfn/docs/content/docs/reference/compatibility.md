@@ -3,7 +3,7 @@ title: Provider compatibility
 description: First-party TypeScript provider capability matrix.
 ---
 
-The TypeScript package (`langfn` 0.2.4 on npm) has the following adapter capabilities. Python remains in the separately maintained next snapshot; its Google adapter has not received these changes.
+This unpublished TypeScript adoption has the following adapter capabilities. Python remains in the separately maintained next snapshot; its Google adapter has not received these changes.
 
 | Provider | completion | chat | streaming | tools | embeddings | evaluation | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
