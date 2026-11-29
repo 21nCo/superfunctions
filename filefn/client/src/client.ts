@@ -83,7 +83,8 @@ export function isWellFormedId(value: unknown): value is string {
  * segment.
  */
 function versionSegment(versionId: string): string {
-  return isWellFormedId(versionId) ? versionId : encodeURIComponent(versionId);
+  // Dots too, so `.` or `..` is never a dot segment the URL parser collapses.
+  return isWellFormedId(versionId) ? versionId : encodeURIComponent(versionId).replace(/\./g, "%2E");
 }
 
 /** Checks a decoded payload: true when it has the route's shape. */
@@ -195,6 +196,10 @@ export const uploadSchemas = {
     isObject(data) &&
     typeof data.status === "string" &&
     SESSION_STATUSES.has(data.status) &&
+    optional(data.uploadSessionId, isString) &&
+    optional(data.totalParts, isCount) &&
+    optional(data.chunkSizeBytes, isCount) &&
+    optional(data.fileSize, isCount) &&
     optional(data.recordedParts, isPartList) &&
     optional(data.uploadedParts, isPartList) &&
     optional(data.completionStarted, isBoolean) &&

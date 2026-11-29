@@ -76,7 +76,6 @@ export interface UploadInput {
    * replay on the key and the request, `fileId` included, so an application
    * retry must pass the same `fileId` as the first call (persist it with the
    * key); a generated one differs and is refused as `FILEFN_IDEMPOTENCY_CONFLICT`.
-   * Offline, the key is the prefix of each staged generation's own key.
    */
   idempotencyKey?: string;
   preprocessors?: UploadPreprocessor[];

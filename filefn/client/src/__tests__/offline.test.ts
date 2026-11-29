@@ -28,6 +28,8 @@ vi.mock('../client.js', async (importOriginal) => {
                     uploadSessionId: 'upl_real', totalParts: 1, chunkSizeBytes: 100
                 };
             }),
+            // A keyed init without a status is read before any part is signed.
+            getUploadStatus: vi.fn().mockResolvedValue({ status: 'pending', recordedParts: [] }),
             signPart: vi.fn().mockResolvedValue({ url: 'http://upload' }),
             uploadPartToSignedUrl: vi.fn().mockResolvedValue({ recorded: true }),
             completeUpload: vi.fn().mockImplementation(async () => ({ fileId: lastInitFileId || 'f1', versionId: 'v1' })),
@@ -201,6 +203,17 @@ describe('Offline Client', () => {
 
     await donePromise;
     expect(lastInitIdempotencyKey).toBe('idem_001');
+  });
+
+  it('refuses an idempotency key the header would alter before staging anything', async () => {
+    Object.defineProperty(navigator, 'onLine', { value: false });
+    const client = createFileFnClient({ baseUrl: 'http://test', offline: { enabled: true } });
+
+    const handle = client.uploadFile({ policy: 'p', file: new File(['content'], 'test.txt'), idempotencyKey: ' k ' });
+
+    await expect(handle.done()).rejects.toMatchObject({ code: 'FILEFN_INVALID_IDEMPOTENCY_KEY' });
+    expect(stagedUploads.size).toBe(0);
+    expect(lastInitIdempotencyKey).toBeUndefined();
   });
 
   it('TV-CLIENT-002: should expose a pending-local descriptor for staged offline files', async () => {

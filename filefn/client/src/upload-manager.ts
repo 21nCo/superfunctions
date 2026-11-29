@@ -91,6 +91,13 @@ export const REPLAY_SCOPE_MISMATCH_ERROR = 'FILEFN_REPLAY_SCOPE_MISMATCH';
  * all): nothing more is sent under it, and the outcome stays unknown.
  */
 export const REPLAY_SCOPE_UNCONFIRMED_ERROR = 'FILEFN_REPLAY_SCOPE_UNCONFIRMED';
+/**
+ * A keyed `upload/init` answered without a status (a server before 0.8) named
+ * a session that reads completed, aborted or expired. Such a server cannot name
+ * the recorded version or confirm the end: nothing is signed or completed, and
+ * a retry under the same key gets the same answer. `details.status` is the read.
+ */
+export const REPLAY_OUTCOME_UNCONFIRMED_ERROR = 'FILEFN_REPLAY_OUTCOME_UNCONFIRMED';
 
 /**
  * Binds an offline replay's sessions to one account. Every `upload/init`,
@@ -271,6 +278,7 @@ export async function prepareUploadInput(
   // Covers every path that reaches upload/init, including offline replay of a
   // stored record whose fileId is not grammar-valid.
   assertValidExplicitFileId(input.fileId);
+  assertValidIdempotencyKey(input.idempotencyKey);
   const fileId = input.fileId ?? generateFileId();
   let prepared: PreparedUploadInput = {
     fileId,
@@ -450,9 +458,19 @@ export class UploadManager {
     // (an adopted earlier publication may have no part records left): the
     // completion call finishes it.
     let completionStarted = initResponse.status === "in_progress" && initResponse.completionStarted === true;
-    if (initResponse.status === "in_progress" && !completionStarted) {
+    // A keyed init answered without a status (servers before 0.8) may have
+    // replayed an existing session: it is read before any part is signed.
+    const legacyReplay = initResponse.status === undefined && prepared.idempotencyKey !== undefined;
+    if ((initResponse.status === "in_progress" && !completionStarted) || legacyReplay) {
       // Skip the parts the server already recorded.
       const status = await this.httpClient.getUploadStatus(uploadSessionId, this.uploadSessionToken, signal);
+      this.checkStatusSnapshot(status);
+      if (legacyReplay && status.status !== "pending" && status.status !== "in_progress") {
+        throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads ${status.status}, and the server's replay cannot confirm it`, {
+          uploadSessionId,
+          status: status.status,
+        });
+      }
       if (status.status === "completed") {
         // Completed since the init answered: the same key's replay reports
         // the recorded version, which is reconciled (no part is sent).
@@ -591,6 +609,7 @@ export class UploadManager {
       chunkSizeBytes: status.chunkSizeBytes,
       fileSize: status.fileSize,
     };
+    this.checkStatusSnapshot(status);
     if (handle) {
       handle.uploadSessionId = uploadSessionId;
       handle.uploadSessionToken = this.uploadSessionToken;
@@ -632,7 +651,7 @@ export class UploadManager {
    */
   private assertUsablePartLayout(): void {
     const { totalParts, chunkSizeBytes, fileSize } = this.session!;
-    if (!(fileSize > 0)) return;
+    if (fileSize === 0) return;
     const usable =
       Number.isInteger(totalParts) &&
       totalParts >= 1 &&
@@ -644,6 +663,28 @@ export class UploadManager {
         totalParts,
         chunkSizeBytes,
         fileSize,
+      });
+    }
+  }
+
+  /**
+   * A status read skips parts, schedules them or completes only when it
+   * describes this session: its own ID and layout (when it names them) and
+   * recorded parts within 1..totalParts. Anything else proves nothing: no
+   * part is signed and no completion sent.
+   */
+  private checkStatusSnapshot(status: UploadStatusResponse): void {
+    const s = this.session!;
+    const differs = (value: unknown, expected: number) => value !== undefined && value !== expected;
+    if (
+      (status.uploadSessionId !== undefined && status.uploadSessionId !== s.uploadSessionId) ||
+      differs(status.totalParts, s.totalParts) ||
+      differs(status.fileSize, s.fileSize) ||
+      (s.totalParts > 1 && differs(status.chunkSizeBytes, s.chunkSizeBytes)) ||
+      !(status.recordedParts || status.uploadedParts || []).every((part) => part >= 1 && part <= s.totalParts)
+    ) {
+      throw createClientError(UPLOAD_RESULT_INVALID_ERROR, 'The upload status does not describe this session', {
+        uploadSessionId: s.uploadSessionId,
       });
     }
   }
