@@ -1137,6 +1137,38 @@ describe("fish completion script", () => {
     }
   });
 
+  it("reads a group of one-letter flags such as -vp letter by letter, so its value is skipped as after -p", () => {
+    // `demo serve -vp start --m` must complete as `demo serve -p start --m`: start is the value of -p, not the
+    // subcommand, so --mode is not offered. `-vp80` holds its value, and `-vo ` reports -o as the flag whose value is at
+    // the cursor. A declared old-style name such as -port still matches whole first.
+    const path = fn("path");
+    expect(path).toContain(
+      [
+        `            set flag "$word"`,
+        `            set -l found (__clifn_demo_definer "$path" "$word")`,
+        `            if test -z "$found"; and not string match -q -- '--*' "$word"`,
+        `                set -l rest (string sub -s 2 -- "$word")`,
+        `                while test -n "$rest"`,
+        `                    set -l letter (string sub -l 1 -- "$rest")`,
+        `                    set rest (string sub -s 2 -- "$rest")`,
+        `                    set found (__clifn_demo_definer "$path" "-$letter")`,
+        `                    if string match -q -- '*|value' "$found"; or string match -q -- '*|optional' "$found"`,
+        `                        set flag "-$letter"`,
+        `                        test -n "$rest"; and set found ''`,
+        `                        break`,
+        `                    end`,
+        `                end`,
+        `            end`,
+        `            string match -q -- '*|value' "$found"; and set skip value`,
+        `            string match -q -- '*|optional' "$found"; and set skip optional`,
+        `            continue`,
+      ].join("\n"),
+    );
+    // The definer answers -p and -o at the path a group reaches, as it does for the separate flags.
+    expect(fn("definer")).toContain(`'serve|--port' 'serve|-p'`);
+    expect(fn("definer")).toContain(`'serve/start|--open' 'serve/start|-o'`);
+  });
+
   it("offers no flags, subcommands or choices after a standalone --, leaving fish's default file completion", () => {
     expect(fn("path")).toContain(`        if test "$word" = '--'\n            return 1\n        end`);
     const completeLines = lines.filter((candidate) => candidate.startsWith("complete "));
