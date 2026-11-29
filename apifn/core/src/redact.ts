@@ -343,9 +343,10 @@ class Registry implements CredentialRegistry {
       // a credential-named number is recorded as written too (123456e1). Past the body's length, provenance is incomplete.
       const pair = (key: string) => (NAME_KEYS.has(key.toLowerCase()) ? "name" : VALUE_KEYS.has(key.toLowerCase()) ? "value" : undefined);
       const scan = droppedMembers(body, (key) => key.length <= 256 && isParamName(key, this.names, true), pair, (name) => name.length <= 256 && isParamName(name, this.names));
-      if (!scan) this.incompleteSeen = true;
-      for (const member of scan?.dropped ?? []) walkJson(member, this.collecting(oauth));
-      for (const [key, written] of scan?.numbers ?? []) mask(this.collecting(oauth), key, [JSON.parse(written) as unknown, written], "member");
+      // What the scan found is registered even when it stopped or skipped a member (incomplete).
+      if (scan.incomplete) this.incompleteSeen = true;
+      for (const member of scan.dropped) walkJson(member, this.collecting(oauth));
+      for (const [key, written] of scan.numbers) mask(this.collecting(oauth), key, [JSON.parse(written) as unknown, written], "member");
     } else {
       const exchange = request && isFormBody(body, contentType) && splitParams(body).some(([key, value]) => key !== undefined && isCodeExchange(key, value));
       redactBodyIn(body, this.collecting(exchange), contentType);
@@ -643,7 +644,11 @@ function withoutUserinfo(tail: string, nested: URL, ctx: Context, depth: number)
   const colon = userinfo.indexOf(":");
   const [user, password] = colon < 0 ? [userinfo, ""] : [userinfo.slice(0, colon), userinfo.slice(colon + 1)];
   ctx.capture?.found(undefined, [percentDecode(password), password, percentDecode(user), user, ...percentDecode(password).split("=").slice(1)]);
-  return `${tail.slice(0, authority)}${tail.slice(at + 1, end)}${redactSegments(tail.slice(end), ctx, depth + 1)}`;
+  // A known value in the parsed host (compared without case, as urlIn does) replaces the host; the written port stays.
+  const host = tail.slice(at + 1, end);
+  const known = nested.hostname.length >= MIN_VALUE_LENGTH - 1 && [nested.hostname, percentDecode(nested.hostname)].some((name) => hostHasKnown(ctx.registry, name));
+  const kept = known ? `${mask(ctx, undefined, [nested.hostname])}${/:\d*$/.exec(host)?.[0] ?? ""}` : host;
+  return `${tail.slice(0, authority)}${kept}${redactSegments(tail.slice(end), ctx, depth + 1)}`;
 }
 
 /**

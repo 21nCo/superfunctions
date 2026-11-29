@@ -107,7 +107,8 @@ export function separatorEnd(text: string, start: number, end: number, out?: { e
       else if (text[j] === ">" && j === first) return text[j - 1] === "/" ? -1 : j + 1;
       else if (text[j] === ">") break;
     }
-    if (first >= 0 && text[first - 1] !== "/") {
+    // Ambiguous: a / before the first > may sit inside the quote (hint="a/>b"), so it does not make the tag empty.
+    if (first >= 0) {
       if (out) out.element = true;
       return first + 1;
     }

@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { REDACTED, contextOf, createCredentialRegistry, redactBodyIn, redactHeaderMap, redactTextIn, urlIn, type Context } from "../src/redact.js";
-import { derivePieces } from "../src/redact-syntax.js";
+import { derivePieces, droppedMembers } from "../src/redact-syntax.js";
 import { formDecode, percentDecode } from "../src/redact-keys.js";
 
 const fake = (label: string) => ["test", label, "value"].join("-");
@@ -125,6 +125,27 @@ describe("capture through the mask() choke point", () => {
     ];
     for (const use of uses) expect(allowed.some((pattern) => pattern.test(use)), use).toBe(true);
     expect(uses.filter((use) => use === "return REDACTED;")).toHaveLength(1);
+  });
+});
+
+describe("droppedMembers", () => {
+  it("classifies each enclosing key once and bounds wrapping by the text's length (a deterministic work count)", () => {
+    // A long key around an array of duplicate-bearing objects: the characters the classifiers read and the keys the
+    // wrapped members carry grow with the input, so scaling the key and the child count 4x scales the work about 4x.
+    const work = (keyLength: number, children: number) => {
+      const key = "K".repeat(keyLength);
+      const text = `{"${key}":[${Array.from({ length: children }, () => '{"x":0,"x":1}').join(",")}]}`;
+      let count = 0;
+      const read = (name: string) => ((count += name.length + 1), false);
+      const scan = droppedMembers(text, read, (name) => (read(name), undefined), read);
+      const wrapped = JSON.stringify(scan.dropped).length;
+      return { units: count + wrapped, size: text.length };
+    };
+    const small = work(2_000, 200);
+    const large = work(8_000, 800);
+    expect(large.size / small.size).toBeLessThan(4.1);
+    expect(large.units / small.units).toBeLessThan(6);
+    expect(large.units).toBeLessThan(6 * large.size);
   });
 });
 

@@ -158,11 +158,15 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
         if (next < text.length) valueEnd = lineEndOf(text, next);
       }
       valueEnd = balancedEnd(text, valueStart, valueEnd, getMask());
-      // An ambiguous start tag: through the closing tag found within 256 characters, else to the end of the line
-      // the bound reaches (bounded, fail closed).
+      // An ambiguous start tag: through the element's own closing tag (</password>, </ns:Password>) found within
+      // 256 characters, not another element's; else to the end of the line the bound reaches (bounded, fail closed).
       if (tag.element) {
-        const close = text.slice(valueStart, valueStart + 256).indexOf("</");
-        valueEnd = Math.max(valueEnd, close >= 0 ? valueStart + close : lineEndOf(text, Math.min(text.length, valueStart + 256)));
+        const own = token.toLowerCase();
+        const close = [...text.slice(valueStart, valueStart + 256).matchAll(/<\/([\w.:-]{1,256})\s*>/g)].find(([, name]) => {
+          const lower = name.toLowerCase();
+          return lower === own || lower.endsWith(`:${own}`);
+        });
+        valueEnd = Math.max(valueEnd, close ? valueStart + close.index : lineEndOf(text, Math.min(text.length, valueStart + 256)));
       }
       if (valueEnd > valueStart) spans.push([valueStart, valueEnd]);
       // Keep scanning inside the value for credential names in value position, but not for more keys.

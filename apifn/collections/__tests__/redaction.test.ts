@@ -4468,6 +4468,41 @@ describe("PR round 2 families", () => {
     }
   });
 
+  it("PR round 3 delta: quoted /> and another element's closing tag, a known nested host, a scan that stops keeps what it found", () => {
+    const value = letters("xmldelta");
+    for (const body of [`<password hint="a/>b">${value}</password>`, `<password hint="a>b </c>\n">\n${value}\n</password>`]) expect(redactText(body), body).not.toContain(value);
+    const host = letters("fixturehost");
+    const registry = createCredentialRegistry();
+    registry.collectRequest({ headers: { authorization: `Bearer ${host}` } });
+    const password = letters("hostpassword");
+    for (const key of ["next", ""]) {
+      const url = `https://h.example.test/${key}=https://demo:${password}@${host.slice(0, 4).toUpperCase()}${host.slice(4)}.example.test:443/cb`;
+      const out = sanitizeRequestResult({ name: "n", method: "GET", url, status: "passed", duration: 1, assertions: [], request: { method: "GET", url, headers: {} } }, { registry });
+      expect(out.url.toLowerCase(), key).not.toContain(host);
+      expect(out.url, key).not.toContain(password);
+      expect(out.url, key).toContain(":443/cb");
+    }
+    const dropped = fake("delta-dropped");
+    const json = (body: string) => (target: ReturnType<typeof createCredentialRegistry>) => target.collectResponse({ body, headers: { "content-type": "application/json" } });
+    for (const body of [`{"access_token":"${dropped}","access_token":"safe","value":{"x":1,"x":2}}`, `{"access_token":"${dropped}","access_token":"safe","name":"code","value":{"x":1,"x":2}}`]) {
+      expect(captured(json(body), dropped), body).toEqual({ scrubbed: true, incomplete: true });
+    }
+  });
+
+  it("PR round 3 delta: LogFn completion logs every request's final name and URL, passed and skipped too", async () => {
+    const logs = logCollector();
+    const failing = testScript(`test("fails", function() { expect(1).to.equal(2); });`);
+    await runCollection(collection([request("1-ok", { method: "GET", url: "{{baseUrl}}/ok" }, failing), request("2-skipped", { method: "GET", url: "{{baseUrl}}/skipped" }), request("3-fine", { method: "GET", url: "{{baseUrl}}/fine" })]), {
+      environment: "test",
+      allowScripts: true,
+      bail: true,
+      httpClient: { send: async () => reply("ok") },
+      reporter: { onRequestComplete: (result) => logs.reporter.onRequestComplete?.(result), onComplete: (done) => logs.reporter.onComplete?.(done as never) },
+    });
+    const logged = JSON.stringify(logs.records);
+    for (const text of ["1-ok", "2-skipped", "3-fine", "https://api.example.test/ok", "/skipped"]) expect(logged, text).toContain(text);
+  });
+
   it("covers every output for the round-2 forms: body echoes and assertion actuals", async () => {
     const encoded = letters("encodedoutput");
     const cookie = letters("openquoteoutput");
