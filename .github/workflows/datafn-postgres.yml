@@ -13,6 +13,8 @@ on:
       - "datafn/server/**"
       - "datafn/core/**"
       - "packages/db/**"
+      # The MySQL suite runs the guide's DDL.
+      - "datafn/docs/content/docs/documentation/server/commit-events.mdx"
       - "package-lock.json"
       - ".github/workflows/datafn-postgres.yml"
   pull_request:
@@ -21,6 +23,8 @@ on:
       - "datafn/server/**"
       - "datafn/core/**"
       - "packages/db/**"
+      # The MySQL suite runs the guide's DDL.
+      - "datafn/docs/content/docs/documentation/server/commit-events.mdx"
       - "package-lock.json"
       - ".github/workflows/datafn-postgres.yml"
 

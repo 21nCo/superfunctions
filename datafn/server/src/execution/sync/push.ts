@@ -55,6 +55,7 @@ import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.
 import {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
   COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+  DatafnCommitEventsError,
   ensureCommitEventTables,
   isCommitEventsUnavailable,
   takeCommitEventFence,
@@ -390,14 +391,17 @@ export async function executePush(
       try {
         await ensureCommitEventTables(db, namespace);
       } catch (err) {
-        if (!isCommitEventsUnavailable(err)) throw err;
-        // DATA-54: nothing was written and nothing is stored for
-        // idempotency, so the same push can be retried.
+        const retryable = isCommitEventsUnavailable(err);
+        // DATA-54: a namespace commit events cannot key (not well-formed)
+        // is refused; anything else unexpected still throws.
+        if (!retryable && !(err instanceof DatafnCommitEventsError && err.code === "DATAFN_COMMIT_EVENTS_INVALID")) throw err;
+        // Nothing was written and nothing is stored for idempotency, so the
+        // same push can be retried when the failure was passing.
         logger?.error("Push commit-event tables unavailable", { error: formatUnknownError(err), operation: "push", namespace });
         return {
           ok: false,
           applied: [],
-          errors: [{ mutationId: "", code: "INTERNAL", message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE, path: "$", retryable: true }],
+          errors: [{ mutationId: "", code: "INTERNAL", message: retryable ? COMMIT_EVENTS_UNAVAILABLE_MESSAGE : (err as Error).message, path: "$", retryable }],
           cursor: "0",
         };
       }

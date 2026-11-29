@@ -45,10 +45,20 @@ export const MAX_COMMIT_EVENT_DELAY_MS = 10 * 365 * 24 * 60 * 60 * 1000;
  * match one namespace's rows for another. The `namespace` columns keep the
  * text for callbacks and diagnostics. An application taking fences or
  * cleaning up rows with raw SQL uses this key.
+ *
+ * A namespace that is not well-formed UTF-16 (a lone surrogate) has no exact
+ * UTF-8 encoding, so it would share a key with another namespace; it throws
+ * DATAFN_COMMIT_EVENTS_INVALID instead.
  */
 export function commitEventNamespaceKey(namespace: string): string {
+  if (typeof namespace !== "string" || LONE_SURROGATE.test(namespace)) {
+    invalid("a commit event namespace must be a well-formed string (no lone surrogates)");
+  }
   return createHash("sha256").update(namespace, "utf8").digest("hex");
 }
+
+/** With the u flag a surrogate pair is one code point, so this matches only a lone surrogate. */
+const LONE_SURROGATE = /\p{Surrogate}/u;
 
 export type CommitEventJson =
   | null
@@ -229,9 +239,12 @@ const FENCE_ROWS_READY = new WeakMap<object, Set<string>>();
 /**
  * Creates the commit-event tables (outside any transaction) and, when a
  * namespace is given, its fence row. Safe to call repeatedly. A failure
- * throws DATAFN_COMMIT_EVENTS_UNAVAILABLE.
+ * throws DATAFN_COMMIT_EVENTS_UNAVAILABLE, and a namespace that is not
+ * well-formed DATAFN_COMMIT_EVENTS_INVALID.
  */
 export async function ensureCommitEventTables(db: Adapter, namespace?: string): Promise<void> {
+  // An invalid namespace is not a passing failure: it throws as it is.
+  if (namespace !== undefined) commitEventNamespaceKey(namespace);
   try {
     await ensureTablesAndFenceRow(db, namespace);
   } catch (error) {
@@ -298,6 +311,7 @@ async function ensureTablesAndFenceRow(db: Adapter, namespace?: string): Promise
  * transaction.
  */
 export async function takeCommitEventFence(tx: Adapter, namespace: string): Promise<void> {
+  commitEventNamespaceKey(namespace);
   try {
     await holdOrCreateFence(tx, namespace);
   } catch (error) {
@@ -362,14 +376,18 @@ async function insertCommitEvent(
   const { type, payload } = validateEventInput(event);
   const id = randomUUID();
   const now = new Date().toISOString();
-  await tx.internal.create(COMMIT_EVENT_OUTBOX_TABLE, {
-    id,
+  // What a callback sees of the event; each must be stored exactly.
+  const identity = {
     namespace,
     namespace_key: commitEventNamespaceKey(namespace),
     type,
     resource,
     record_id: recordId,
     payload,
+  };
+  await tx.internal.create(COMMIT_EVENT_OUTBOX_TABLE, {
+    id,
+    ...identity,
     state: "queued",
     decision: "",
     generation: 0,
@@ -380,9 +398,10 @@ async function insertCommitEvent(
     created_at: now,
     updated_at: now,
   });
-  // Read back in the write's transaction: a payload the database cut short
-  // fails the write instead of reaching the resolver changed.
-  assertStored(await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: id }]), "payload", payload);
+  // Read back in the write's transaction: a column the database cut short
+  // (or changed) fails the write instead of reaching the resolver changed.
+  const stored = await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: id }]);
+  for (const [column, written] of Object.entries(identity)) assertStored(stored, column, written);
   return id;
 }
 
@@ -429,7 +448,7 @@ export function withCommitEvents(
     const enqueues: Array<Promise<string>> = [];
     let hookFailure: { error: unknown } | null = null;
     try {
-      await config.onDelete({
+      const returned = config.onDelete({
         namespace,
         resource,
         id,
@@ -448,6 +467,10 @@ export function withCommitEvents(
           return enqueued;
         },
       });
+      // A synchronous hook has returned: close before the await below lets
+      // a microtask it queued enqueue.
+      if (typeof (returned as PromiseLike<void> | undefined)?.then !== "function") open = false;
+      await returned;
     } catch (error) {
       hookFailure = { error };
     } finally {
@@ -619,6 +642,8 @@ export interface DrainCommitEventsResult {
 
 interface ClaimedEvent {
   event: Omit<DatafnCommitEvent, "payload">;
+  /** The row's namespace_key as stored; it must be the key of `event.namespace`. */
+  namespaceKey: string;
   state: string;
   /** The payload as stored (JSON text); every callback gets its own parse. */
   payload: string;
@@ -719,6 +744,7 @@ export async function drainCommitEvents(
   }
   assertCommitEventsAdapter(db);
   if (options.namespace !== undefined && typeof options.namespace !== "string") invalid("namespace must be a string");
+  const scopeKey = options.namespace === undefined ? undefined : commitEventNamespaceKey(options.namespace);
   if (options.fenceNamespaces !== undefined && typeof options.fenceNamespaces !== "function") {
     invalid("fenceNamespaces must be a function");
   }
@@ -782,6 +808,7 @@ export async function drainCommitEvents(
     if (!claimed) continue;
     result.claimed += 1;
     try {
+      assertNamespaceKey(claimed);
       if (claimed.state !== "authorized") {
         const outcome = await resolveClaimed(claimed);
         if (outcome === "skipped" || outcome === "deferred") {
@@ -813,26 +840,38 @@ export async function drainCommitEvents(
    * namespaces cannot starve it.
    */
   async function dueEvents(): Promise<Array<Record<string, unknown>>> {
-    const rows = await db.internal.findMany(
+    return db.internal.findMany(
       COMMIT_EVENT_OUTBOX_TABLE,
       [
         { field: "next_attempt_at", op: "lte", value: at() },
-        ...(options.namespace !== undefined
-          ? [{ field: "namespace_key", op: "eq" as const, value: commitEventNamespaceKey(options.namespace) }]
-          : []),
+        ...(scopeKey !== undefined ? [{ field: "namespace_key", op: "eq" as const, value: scopeKey }] : []),
       ],
       { orderBy: "next_attempt_at", limit },
     );
-    return rows.filter((row) => {
-      if (options.namespace === undefined || row.namespace === options.namespace) return true;
-      // Only a row written with a wrong key (by hand, say) lands here; it is
-      // never claimed for this namespace.
-      options.logger?.error("Commit event namespace does not match its namespace_key", {
-        operation: "commit-events.drain",
-        eventId: String(row.id),
-      });
-      return false;
-    });
+  }
+
+  /**
+   * Throws unless the claimed row's namespace is exactly the one its key
+   * names (and, scoped, the one asked for). A row that fails (written by
+   * hand, or a namespace column that cut the text short) is never resolved
+   * or delivered: it is retried with backoff and the error recorded, so it
+   * leaves the due scan instead of holding a slot in it.
+   */
+  function assertNamespaceKey(claimed: ClaimedEvent): void {
+    const { namespace } = claimed.event;
+    let matches = false;
+    try {
+      matches = commitEventNamespaceKey(namespace) === claimed.namespaceKey &&
+        (options.namespace === undefined || namespace === options.namespace);
+    } catch {
+      // A stored namespace that is not well-formed has no exact key.
+    }
+    if (!matches) {
+      throw new DatafnCommitEventsError(
+        "DATAFN_COMMIT_EVENTS_STORAGE_MISMATCH",
+        "The commit event's namespace does not match its namespace_key; it is not resolved or delivered",
+      );
+    }
   }
 
   async function claim(row: Record<string, unknown>): Promise<ClaimedEvent | null> {
@@ -856,6 +895,7 @@ export async function drainCommitEvents(
     );
     if (claimedCount === 0) return null;
     return {
+      namespaceKey: String(row.namespace_key ?? ""),
       state: String(row.state),
       payload: String(row.payload ?? ""),
       decision: String(row.decision ?? ""),

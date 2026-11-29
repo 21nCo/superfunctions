@@ -21,7 +21,7 @@ import { kyselyAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   COMMIT_EVENT_FENCE_TABLE,
   COMMIT_EVENT_OUTBOX_TABLE,
@@ -65,8 +65,13 @@ const run = `${process.pid}_${Date.now()}`;
 const noteTable = `data54_note_${run}`;
 const attachmentTable = `data54_attachment_${run}`;
 const NS = `data54-${run}`;
-/** An extra fence namespace that sorts before NS. */
-const EARLIER_NS = `aa-${run}`;
+/** An extra fence namespace whose key sorts before NS's, so the drainer takes its fence first. */
+const EARLIER_NS = (() => {
+  for (let i = 0; ; i++) {
+    const candidate = `earlier-${run}-${i}`;
+    if (commitEventNamespaceKey(candidate) < commitEventNamespaceKey(NS)) return candidate;
+  }
+})();
 /** The namespace of the collation tests, and look-alikes a loose collation folds to it. */
 const PAD_NS = `pad-${run}`;
 const LOOK_ALIKES = [`${PAD_NS} `, PAD_NS.toUpperCase(), `p\u00e1d-${run}`];
@@ -104,6 +109,44 @@ function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => voi
   return { promise, resolve };
 }
 
+/** Parked transactions' releases and pending work of the running test; `settle` frees and awaits them. */
+const releases: Array<() => void> = [];
+const pending: Array<Promise<unknown>> = [];
+
+/** A release the test fires, and `settle` fires too if the test ended first. */
+function gate(): { promise: Promise<void>; resolve: () => void } {
+  const parked = deferred();
+  releases.push(() => parked.resolve());
+  return parked;
+}
+
+/** `work`, awaited by `settle` before the next test, reset, drop or pool close. */
+function track<T>(work: Promise<T>): Promise<T> {
+  pending.push(work.catch(() => undefined));
+  return work;
+}
+
+/** `promise`, or a rejection naming `label` once `ms` pass first. */
+async function within<T>(promise: Promise<T>, label: string, ms = 15_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, fail) => {
+        timer = setTimeout(() => fail(new Error(`timed out waiting for ${label}`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Releases every parked transaction and waits for all tracked work to settle. */
+async function settle(): Promise<void> {
+  for (const release of releases.splice(0)) release();
+  await within(Promise.all(pending.splice(0)), "parked writes and drains to settle", 30_000);
+}
+
 /** Whether `promise` is still pending after `ms`. */
 async function stillPending(promise: Promise<unknown>, ms = 300): Promise<boolean> {
   const marker = Symbol("pending");
@@ -121,6 +164,41 @@ function connection(): Record<string, unknown> {
     password: process.env.DATAFN_TEST_MYSQL_PASSWORD ?? decodeURIComponent(parsed.password),
     database: decodeURIComponent(parsed.pathname.slice(1)),
   };
+}
+
+/**
+ * `db` whose transactions call `onUpdate` with the fence row id just before
+ * each fence update is sent, so a test can tell which fence a drainer is
+ * waiting on.
+ */
+function watchFenceUpdates(db: Adapter, onUpdate: (fenceId: string) => void): Adapter {
+  const watchTx = (tx: any): Adapter =>
+    new Proxy(tx, {
+      get(obj, key) {
+        const value = Reflect.get(obj, key, obj);
+        if (key !== "internal") return typeof value === "function" ? value.bind(obj) : value;
+        return new Proxy(value, {
+          get(internal, method) {
+            const call = Reflect.get(internal, method, internal);
+            if (method !== "update" || typeof call !== "function") return typeof call === "function" ? call.bind(internal) : call;
+            return (table: string, where: Array<{ value: unknown }>, ...rest: unknown[]) => {
+              if (table === COMMIT_EVENT_FENCE_TABLE) onUpdate(String(where[0]?.value));
+              return call.call(internal, table, where, ...rest);
+            };
+          },
+        });
+      },
+    }) as Adapter;
+  return new Proxy(db as any, {
+    get(obj, key) {
+      if (key === "transaction") {
+        return (fn: (tx: Adapter) => Promise<unknown>, ...rest: unknown[]) =>
+          obj.transaction((tx: Adapter) => fn(watchTx(tx)), ...rest);
+      }
+      const value = Reflect.get(obj, key, obj);
+      return typeof value === "function" ? value.bind(obj) : value;
+    },
+  }) as Adapter;
 }
 
 let admin: Adapter;
@@ -169,6 +247,9 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     await admin.rawSql!.execute(`CREATE TABLE \`${noteTable}\` (id varchar(191) primary key, \`__ns\` text, title text)`);
     await admin.rawSql!.execute(`CREATE TABLE \`${attachmentTable}\` (id varchar(191) primary key, \`__ns\` text, \`objectId\` text, \`noteId\` text)`);
   });
+
+  // Before any later reset and before afterAll drops tables or closes pools.
+  afterEach(settle);
 
   afterAll(async () => {
     const failures: unknown[] = [];
@@ -233,29 +314,29 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
       }),
     ]);
     const holdEntered = deferred();
-    const holdRelease = deferred();
+    const holdRelease = gate();
     await app.attach("att:1", "obj-1");
     await app.attach("att:hold", "obj-hold");
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
 
     // One write reattaches obj-1 and is held open, before it commits, by a
     // second step's delete hook. Its transaction holds the namespace fence.
-    const reattach = app.transact([
+    const reattach = track(app.transact([
       { resource: "attachment", operation: "insert", id: "att:2", record: { objectId: "obj-1" } },
       { resource: "attachment", operation: "delete", id: "att:hold" },
-    ]);
-    await holdEntered.promise;
+    ]));
+    await within(holdEntered.promise, "the held write to enter its hook");
 
     const drainer = startProcess();
     const store = new FakeObjectStore(["obj-1"]);
     let resolveCalled = false;
-    const drained = drain(drainer, {
+    const drained = track(drain(drainer, {
       resolve: async (event, ctx) => {
         resolveCalled = true;
         return resolveByReferences(event, ctx);
       },
       deliver: deliverTo(store),
-    });
+    }));
     // The resolver waits for the fence: it has not been asked to decide.
     // Released before asserting, so a failure never leaves the write open.
     const waited = await stillPending(drained);
@@ -275,7 +356,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     await admin.rawSql!.query(`DELETE FROM \`${COMMIT_EVENT_FENCE_TABLE}\` WHERE \`id\` = ?`, [commitEventNamespaceKey(EARLIER_NS)]);
     const writer = startProcess();
     const holdEntered = deferred();
-    const holdRelease = deferred();
+    const holdRelease = gate();
     const app = await serve(writer, [
       datafnCommitEventsPlugin({
         resources: ["attachment"],
@@ -293,21 +374,40 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     await app.attach("att:hold", "obj-hold");
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
     // The reattaching write holds the event namespace's (NS) fence.
-    const reattach = app.transact([
+    const reattach = track(app.transact([
       { resource: "attachment", operation: "insert", id: "att:2", record: { objectId: "obj-1" } },
       { resource: "attachment", operation: "delete", id: "att:hold" },
-    ]);
-    await holdEntered.promise;
+    ]));
+    await within(holdEntered.promise, "the held write to enter its hook");
 
     const store = new FakeObjectStore(["obj-1"]);
-    const drained = drain(startProcess(), {
-      fenceNamespaces: () => [EARLIER_NS],
-      resolve: resolveByReferences,
-      deliver: deliverTo(store),
+    const nsKey = commitEventNamespaceKey(NS);
+    const earlierKey = commitEventNamespaceKey(EARLIER_NS);
+    expect(earlierKey < nsKey).toBe(true);
+    const fencesTaken: string[] = [];
+    const reachedNsFence = deferred();
+    const drainer = watchFenceUpdates(startProcess(), (fenceId) => {
+      fencesTaken.push(fenceId);
+      if (fenceId === nsKey) reachedNsFence.resolve();
     });
+    let resolveCalled = false;
+    const drained = track(drain(drainer, {
+      fenceNamespaces: () => [EARLIER_NS],
+      resolve: async (event, ctx) => {
+        resolveCalled = true;
+        return resolveByReferences(event, ctx);
+      },
+      deliver: deliverTo(store),
+    }));
+    // The drainer holds the earlier fence and waits on NS's, which the
+    // reattaching write holds; only then is the write released.
+    await within(reachedNsFence.promise, "the drainer to reach the contended fence");
     const waited = await stillPending(drained);
+    const resolvedWhileHeld = resolveCalled;
     holdRelease.resolve();
+    expect(fencesTaken).toEqual([earlierKey, nsKey]);
     expect(waited).toBe(true);
+    expect(resolvedWhileHeld).toBe(false);
     expect((await reattach).body.result.ok).toBe(true);
     expect(await drained).toMatchObject({ claimed: 1, skipped: 1, delivered: 0 });
     expect(store.calls).toEqual([]);
@@ -323,10 +423,10 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
 
     const decided = deferred();
-    const finish = deferred();
+    const finish = gate();
     const drainer = startProcess();
     const store = new FakeObjectStore(["obj-1"]);
-    const drained = drain(drainer, {
+    const drained = track(drain(drainer, {
       resolve: async (event, ctx) => {
         const decision = await resolveByReferences(event, ctx);
         decided.resolve();
@@ -334,10 +434,10 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
         return decision;
       },
       deliver: deliverTo(store),
-    });
-    await decided.promise;
+    }));
+    await within(decided.promise, "the resolver to decide");
 
-    const write = app.attach("att:2", "obj-other");
+    const write = track(app.attach("att:2", "obj-other"));
     const waited = await stillPending(write);
     finish.resolve();
     expect(waited).toBe(true);
@@ -379,20 +479,21 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     // before acknowledging it.
     const store = new FakeObjectStore(["obj-1"]);
     const crashed = deferred<string>();
+    const revive = gate();
     const doomed = startProcess();
     const start = Date.now();
-    const doomedDrain = drain(doomed, {
+    const doomedDrain = track(drain(doomed, {
       now: () => start,
       leaseMs: 1_000,
       resolve: resolveByReferences,
       deliver: async (event, ctx) => {
         await deliverTo(store)(event, ctx);
         crashed.resolve(ctx.idempotencyKey);
-        await new Promise(() => {});
+        // "Dead" until the end of the test, holding no transaction.
+        await revive.promise;
       },
-    });
-    void doomedDrain;
-    const firstKey = await crashed.promise;
+    }));
+    const firstKey = await within(crashed.promise, "the first delivery");
     const [orphaned] = await events();
     expect(orphaned).toMatchObject({ id: firstKey, state: "authorized", generation: 1 });
 
@@ -412,6 +513,11 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     expect(store.calls.map((call) => call.idempotencyKey)).toEqual([firstKey, firstKey]);
     expect(store.logicalDeletions).toEqual(["obj-1"]);
     expect(await events()).toEqual([]);
+    // Revived, the first worker's acknowledgment finds a later claim's
+    // event gone: lost, not a second deletion.
+    revive.resolve();
+    expect(await doomedDrain).toMatchObject({ delivered: 0, lost: 1 });
+    expect(store.logicalDeletions).toEqual(["obj-1"]);
     await stopProcess(doomed);
   });
 
@@ -425,8 +531,8 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     const store = new FakeObjectStore(["obj-1"]);
     const start = Date.now();
     const resolving = deferred();
-    const finish = deferred();
-    const slow = drain(startProcess(), {
+    const finish = gate();
+    const slow = track(drain(startProcess(), {
       now: () => start,
       leaseMs: 1_000,
       resolve: async (event, ctx) => {
@@ -436,20 +542,20 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
         return decision;
       },
       deliver: deliverTo(store),
-    });
-    await resolving.promise;
+    }));
+    await within(resolving.promise, "the slow resolver");
 
     // Past the lease: the next drainer reads the event as unresolved, and its
     // claim waits on the row until the slow drainer's decision commits.
     let resolvedAgain = false;
-    const next = drain(startProcess(), {
+    const next = track(drain(startProcess(), {
       now: () => start + 2_000,
       resolve: async () => {
         resolvedAgain = true;
         return { action: "skip" };
       },
       deliver: deliverTo(store),
-    });
+    }));
     const waited = await stillPending(next);
     finish.resolve();
     expect(waited).toBe(true);
@@ -503,8 +609,10 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     await reset();
     const lookAlike = PAD_NS.toUpperCase();
     for (const namespace of [PAD_NS, lookAlike]) await ensureCommitEventTables(admin, namespace);
-    const keys = (await admin.internal.findMany(COMMIT_EVENT_FENCE_TABLE, [])).map((row) => row.id);
-    expect(keys).toEqual(expect.arrayContaining([commitEventNamespaceKey(PAD_NS), commitEventNamespaceKey(lookAlike)]));
+    for (const namespace of [PAD_NS, lookAlike]) {
+      const key = commitEventNamespaceKey(namespace);
+      expect(await admin.internal.findOne(COMMIT_EVENT_FENCE_TABLE, [{ field: "id", op: "eq", value: key }])).toMatchObject({ id: key, namespace });
+    }
     const now = new Date(Date.now() - 1_000).toISOString();
     const enqueue = async (id: string) => admin.internal.create(COMMIT_EVENT_OUTBOX_TABLE, {
       id, namespace: PAD_NS, namespace_key: commitEventNamespaceKey(PAD_NS), type: "fence-test", resource: "attachment",
@@ -514,16 +622,17 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     /** Holds `namespace`'s fence in an open transaction until released. */
     const hold = async (namespace: string) => {
       const entered = deferred();
-      const release = deferred();
-      const done = startProcess().transaction(async (tx) => {
+      const release = gate();
+      const done = track(startProcess().transaction(async (tx) => {
         await takeCommitEventFence(tx as unknown as Adapter, namespace);
         entered.resolve();
         await release.promise;
-      });
-      await entered.promise;
+      }));
+      // A fence that could not be taken fails here rather than hanging.
+      await within(Promise.race([entered.promise, done.then(() => Promise.reject(new Error("fence holder ended early")))]), "the fence holder");
       return async () => {
         release.resolve();
-        await done;
+        await within(done, "the fence holder to commit");
       };
     };
     const options = {
@@ -534,24 +643,28 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
 
     await enqueue(`f1-${run}`);
     const releaseLookAlike = await hold(lookAlike);
+    const first = track(drainCommitEvents(startProcess(), options));
     let notBlocked: unknown;
     try {
-      notBlocked = await Promise.race([
-        drainCommitEvents(startProcess(), options),
-        new Promise((done) => setTimeout(() => done("blocked"), 5_000)),
-      ]);
+      notBlocked = await Promise.race([first, new Promise((done) => setTimeout(() => done("blocked"), 5_000))]);
     } finally {
       await releaseLookAlike();
+      // A drain that was blocked after all ends before the next step.
+      await within(first.catch(() => undefined), "the first drain");
     }
     expect(notBlocked).toMatchObject({ claimed: 1, skipped: 1 });
 
     await enqueue(`f2-${run}`);
     const releaseOwn = await hold(PAD_NS);
-    const drained = drainCommitEvents(startProcess(), options);
-    const waited = await stillPending(drained);
-    await releaseOwn();
+    const drained = track(drainCommitEvents(startProcess(), options));
+    let waited: boolean;
+    try {
+      waited = await stillPending(drained);
+    } finally {
+      await releaseOwn();
+    }
     expect(waited).toBe(true);
-    expect(await drained).toMatchObject({ claimed: 1, skipped: 1 });
+    expect(await within(drained, "the second drain")).toMatchObject({ claimed: 1, skipped: 1 });
   });
 
   it("enqueues one event when two processes delete the same record at once", async () => {

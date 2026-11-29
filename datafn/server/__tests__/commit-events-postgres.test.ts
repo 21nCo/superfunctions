@@ -11,7 +11,7 @@ import pg from "pg";
 import { Kysely, PostgresDialect } from "kysely";
 import { kyselyAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   COMMIT_EVENT_FENCE_TABLE,
   COMMIT_EVENT_OUTBOX_TABLE,
@@ -72,6 +72,44 @@ function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => voi
   return { promise, resolve };
 }
 
+/** Parked transactions' releases and pending work of the running test; `settle` frees and awaits them. */
+const releases: Array<() => void> = [];
+const pending: Array<Promise<unknown>> = [];
+
+/** A release the test fires, and `settle` fires too if the test ended first. */
+function gate(): { promise: Promise<void>; resolve: () => void } {
+  const parked = deferred();
+  releases.push(() => parked.resolve());
+  return parked;
+}
+
+/** `work`, awaited by `settle` before the next test, reset, drop or pool close. */
+function track<T>(work: Promise<T>): Promise<T> {
+  pending.push(work.catch(() => undefined));
+  return work;
+}
+
+/** `promise`, or a rejection naming `label` once `ms` pass first. */
+async function within<T>(promise: Promise<T>, label: string, ms = 15_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, fail) => {
+        timer = setTimeout(() => fail(new Error(`timed out waiting for ${label}`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Releases every parked transaction and waits for all tracked work to settle. */
+async function settle(): Promise<void> {
+  for (const release of releases.splice(0)) release();
+  await within(Promise.all(pending.splice(0)), "parked writes and drains to settle", 30_000);
+}
+
 /** Whether `promise` is still pending after `ms`. */
 async function stillPending(promise: Promise<unknown>, ms = 300): Promise<boolean> {
   const marker = Symbol("pending");
@@ -87,6 +125,9 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     await admin.rawSql!.execute(`CREATE TABLE "${noteTable}" (id text primary key, "__ns" text, title text)`);
     await admin.rawSql!.execute(`CREATE TABLE "${attachmentTable}" (id text primary key, "__ns" text, "objectId" text, "noteId" text)`);
   });
+
+  // Before any later reset and before afterAll drops tables or closes pools.
+  afterEach(settle);
 
   afterAll(async () => {
     const failures: unknown[] = [];
@@ -145,18 +186,18 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
       }),
     ]);
     const holdEntered = deferred();
-    const holdRelease = deferred();
+    const holdRelease = gate();
     await app.attach("att:1", "obj-1");
     await app.attach("att:hold", "obj-hold");
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
 
     // One write reattaches obj-1 and is held open, before it commits, by a
     // second step's delete hook. Its transaction holds the namespace fence.
-    const reattach = app.transact([
+    const reattach = track(app.transact([
       { resource: "attachment", operation: "insert", id: "att:2", record: { objectId: "obj-1" } },
       { resource: "attachment", operation: "delete", id: "att:hold" },
-    ]);
-    await holdEntered.promise;
+    ]));
+    await within(holdEntered.promise, "the held write to enter its hook");
 
     const drainer = startProcess(4, isolation);
     const store = new FakeObjectStore(["obj-1"]);
@@ -170,7 +211,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
       },
       deliver: deliverTo(store),
     };
-    const drained = drain(drainer, { ...options, now: () => start });
+    const drained = track(drain(drainer, { ...options, now: () => start }));
     // The resolver waits for the fence: it has not been asked to decide.
     // Released before asserting, so a failure never leaves the write open.
     const waited = await stillPending(drained);
@@ -197,7 +238,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     await reset();
     const holder = startProcess();
     const holdEntered = deferred();
-    const holdRelease = deferred();
+    const holdRelease = gate();
     const app = await serve(holder, [
       datafnCommitEventsPlugin({
         resources: ["attachment"],
@@ -214,12 +255,12 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     await app.attach("att:1", "obj-1");
     await app.attach("att:hold", "obj-hold");
     // This write holds the namespace fence until it is released.
-    const holding = app.remove("att:hold");
-    await holdEntered.promise;
+    const holding = track(app.remove("att:hold"));
+    await within(holdEntered.promise, "the held write to enter its hook");
 
     const writer = await serve(startProcess(4, "repeatable read"));
     const request = writer.mutation({ resource: "attachment", operation: "delete", id: "att:1" });
-    const waiting = writer.send("mutation", request);
+    const waiting = track(writer.send("mutation", request));
     const waited = await stillPending(waiting);
     holdRelease.resolve();
     expect(waited).toBe(true);
@@ -242,10 +283,10 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
 
     const decided = deferred();
-    const finish = deferred();
+    const finish = gate();
     const drainer = startProcess();
     const store = new FakeObjectStore(["obj-1"]);
-    const drained = drain(drainer, {
+    const drained = track(drain(drainer, {
       resolve: async (event, ctx) => {
         const decision = await resolveByReferences(event, ctx);
         decided.resolve();
@@ -253,10 +294,10 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
         return decision;
       },
       deliver: deliverTo(store),
-    });
-    await decided.promise;
+    }));
+    await within(decided.promise, "the resolver to decide");
 
-    const write = app.attach("att:2", "obj-other");
+    const write = track(app.attach("att:2", "obj-other"));
     const waited = await stillPending(write);
     finish.resolve();
     expect(waited).toBe(true);
@@ -298,20 +339,21 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     // before acknowledging it.
     const store = new FakeObjectStore(["obj-1"]);
     const crashed = deferred<string>();
+    const revive = gate();
     const doomed = startProcess();
     const start = Date.now();
-    const doomedDrain = drain(doomed, {
+    const doomedDrain = track(drain(doomed, {
       now: () => start,
       leaseMs: 1_000,
       resolve: resolveByReferences,
       deliver: async (event, ctx) => {
         await deliverTo(store)(event, ctx);
         crashed.resolve(ctx.idempotencyKey);
-        await new Promise(() => {});
+        // "Dead" until the end of the test, holding no transaction.
+        await revive.promise;
       },
-    });
-    void doomedDrain;
-    const firstKey = await crashed.promise;
+    }));
+    const firstKey = await within(crashed.promise, "the first delivery");
     const [orphaned] = await events();
     expect(orphaned).toMatchObject({ id: firstKey, state: "authorized", generation: 1 });
 
@@ -331,6 +373,11 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     expect(store.calls.map((call) => call.idempotencyKey)).toEqual([firstKey, firstKey]);
     expect(store.logicalDeletions).toEqual(["obj-1"]);
     expect(await events()).toEqual([]);
+    // Revived, the first worker's acknowledgment finds a later claim's
+    // event gone: lost, not a second deletion.
+    revive.resolve();
+    expect(await doomedDrain).toMatchObject({ delivered: 0, lost: 1 });
+    expect(store.logicalDeletions).toEqual(["obj-1"]);
     await stopProcess(doomed);
   });
 
@@ -344,8 +391,8 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     const store = new FakeObjectStore(["obj-1"]);
     const start = Date.now();
     const resolving = deferred();
-    const finish = deferred();
-    const slow = drain(startProcess(), {
+    const finish = gate();
+    const slow = track(drain(startProcess(), {
       now: () => start,
       leaseMs: 1_000,
       resolve: async (event, ctx) => {
@@ -355,22 +402,22 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
         return decision;
       },
       deliver: deliverTo(store),
-    });
-    await resolving.promise;
+    }));
+    await within(resolving.promise, "the slow resolver");
 
     // Past the lease: the next drainer reads the event as unresolved, and its
     // claim waits on the row until the slow drainer's decision commits. The
     // claim is conditional on the state it read, so it then claims nothing,
     // and the slow drainer, whose claim is still the latest, delivers.
     let resolvedAgain = false;
-    const next = drain(startProcess(), {
+    const next = track(drain(startProcess(), {
       now: () => start + 2_000,
       resolve: async () => {
         resolvedAgain = true;
         return { action: "skip" };
       },
       deliver: deliverTo(store),
-    });
+    }));
     const waited = await stillPending(next);
     finish.resolve();
     expect(waited).toBe(true);

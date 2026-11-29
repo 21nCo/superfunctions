@@ -10,6 +10,7 @@ import { kyselyAdapter, memoryAdapter } from "@superfunctions/db/adapters";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import type { Adapter } from "@superfunctions/db";
+import { createHash } from "crypto";
 import { describe, expect, it } from "vitest";
 import {
   COMMIT_EVENT_FENCE_TABLE,
@@ -172,6 +173,27 @@ function interceptInternal(db: Adapter, hook: InternalCall): Adapter {
     new Proxy(target, {
       get(obj, key) {
         if (key === "internal") return internalOf(obj);
+        if (key === "transaction") {
+          return (fn: (tx: Adapter) => Promise<unknown>, ...rest: unknown[]) =>
+            obj.transaction((tx: Adapter) => fn(wrap(tx)), ...rest);
+        }
+        const value = Reflect.get(obj, key, obj);
+        return typeof value === "function" ? value.bind(obj) : value;
+      },
+    }) as Adapter;
+  return wrap(db);
+}
+
+/** `db` whose registry (`storedObject`) reads match ids ignoring letter case, as a `_ci` collation's equality does. */
+function caseInsensitiveRegistryIds(db: Adapter): Adapter {
+  const fold = (p: any) => p?.model !== "storedObject" ? p : {
+    ...p,
+    where: (p.where ?? []).map((w: any) => (w.field === "id" ? { ...w, value: String(w.value).toLowerCase() } : w)),
+  };
+  const wrap = (target: any): Adapter =>
+    new Proxy(target, {
+      get(obj, key) {
+        if (key === "findOne" || key === "findMany") return (p: any) => obj[key](fold(p));
         if (key === "transaction") {
           return (fn: (tx: Adapter) => Promise<unknown>, ...rest: unknown[]) =>
             obj.transaction((tx: Adapter) => fn(wrap(tx)), ...rest);
@@ -703,6 +725,22 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
       expect(await drain()).toMatchObject({ claimed: 1, delivered: 1 });
       expect(store.logicalDeletions).toEqual(["tenant-b/photo.png@v2", "tenant-a/photo.png@v1"]);
       expect(await events(db)).toEqual([]);
+    });
+
+    it("stores the registry's own id when a looser comparison matched the caller's spelling, so the live reference keeps the upload", async () => {
+      const { db, store, scoped, drain } = await setup();
+      const app = await serveCleanup(db, undefined, { tenant: "tenant-a" });
+      await uploadObject(scoped, "tenant-a", store, "object-a", "tenant-a/photo.png");
+      await app.attach("att:1", "object-a");
+      // A registry whose id comparison ignores case, as a _ci collation does.
+      await attachObject(namespaced(caseInsensitiveRegistryIds(db)), "tenant-a", "att:2", "OBJECT-A");
+      const stored = await db.findMany({ model: "attachment", where: [{ field: "id", operator: "eq", value: "att:2" }] } as any);
+      expect(stored.map((row: any) => row.objectId)).toEqual(["object-a"]);
+
+      expect((await app.remove("att:1")).body.result.ok).toBe(true);
+      expect(await drain()).toMatchObject({ claimed: 1, skipped: 1, delivered: 0 });
+      expect(store.logicalDeletions).toEqual([]);
+      expect(store.objects.has("tenant-a/photo.png")).toBe(true);
     });
 
     it("deletes only the authorized upload: a byte-identical upload to the same storage key survives a delayed delivery", async () => {
@@ -1283,26 +1321,132 @@ describe("DATA-54 commit event contract", () => {
     expect(changed).toEqual(["Tenant-A"]);
   });
 
-  it("never claims a row whose namespace does not match its key", async () => {
+  it.each([
+    ["scoped to tenant-a", "tenant-a"],
+    ["unscoped", undefined],
+  ])("never resolves a row whose namespace does not match its key (%s), and retries it out of the scan", async (_mode, namespace) => {
     const db = memoryAdapter() as Adapter;
     await ensureCommitEventTables(db);
-    const at = new Date(Date.now() - 1_000).toISOString();
-    await insertQueuedEvent(db, "forged", "tenant-b", "obj-b", at, commitEventNamespaceKey("tenant-a"));
+    const old = new Date(Date.now() - 2_000).toISOString();
+    await insertQueuedEvent(db, "forged", "tenant-b", "obj-b", old, commitEventNamespaceKey("tenant-a"));
+    await insertQueuedEvent(db, "real", "tenant-a", "obj-a", new Date(Date.now() - 1_000).toISOString());
     const resolved: string[] = [];
-    const errors: string[] = [];
-    const result = await drainCommitEvents(db, {
-      namespace: "tenant-a",
-      logger: { error: (message: string) => errors.push(message) } as any,
+    const drain = () => drainCommitEvents(db, {
+      namespace,
+      limit: 1,
       resolve: async (event) => {
         resolved.push(event.id);
         return { action: "skip" };
       },
       deliver: async () => {},
     });
-    expect(result).toMatchObject({ claimed: 0 });
+    // The older forged row takes the one slot once, then waits out its backoff.
+    expect(await drain()).toMatchObject({ claimed: 1, retried: 1 });
     expect(resolved).toEqual([]);
-    expect(errors).toEqual(["Commit event namespace does not match its namespace_key"]);
-    expect((await events(db))[0]).toMatchObject({ id: "forged", generation: 0 });
+    const forged = (await events(db)).find((row) => row.id === "forged")!;
+    expect(String(forged.last_error)).toContain("does not match its namespace_key");
+    expect(String(forged.next_attempt_at) > new Date().toISOString()).toBe(true);
+    expect(await drain()).toMatchObject({ claimed: 1, skipped: 1 });
+    expect(resolved).toEqual(["real"]);
+  });
+
+  it.each(["namespace", "namespace_key", "type", "resource", "record_id"])(
+    "fails the delete, leaving no event, when the database cuts the event's %s short",
+    async (column) => {
+      const base = memoryAdapter() as Adapter;
+      const truncating = interceptInternal(base, async (method, table, args, call) => {
+        if (method === "create" && table === COMMIT_EVENT_OUTBOX_TABLE) {
+          const [row] = args;
+          return call({ ...row, [column]: String(row[column]).slice(0, 3) });
+        }
+        return call(...args);
+      });
+      const app = await serveCleanup(truncating);
+      await app.attach("att:1", "obj-1");
+      expect((await app.remove("att:1")).body.result.ok).toBe(false);
+      expect(await attachmentIds(base)).toEqual(["att:1"]);
+      expect(await events(base)).toEqual([]);
+    },
+  );
+
+  it("refuses a namespace that is not well-formed, which would share its key with U+FFFD", async () => {
+    const lone = "t-\uD800";
+    const replacement = "t-\uFFFD";
+    expect(() => commitEventNamespaceKey(lone)).toThrow(DatafnCommitEventsError);
+    const db = memoryAdapter() as Adapter;
+    await expect(ensureCommitEventTables(db, lone)).rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
+    await expect(db.transaction(async (tx) => takeCommitEventFence(tx as Adapter, lone)))
+      .rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
+    const drain = (namespace: string) => drainCommitEvents(db, {
+      namespace,
+      limit: 1,
+      resolve: async () => ({ action: "cleanup" }),
+      deliver: async () => {},
+    });
+    await expect(drain(lone)).rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
+
+    // Deletes in the ill-formed namespace fail on every route, enqueueing nothing.
+    await db.create({ model: "attachment", data: { id: "att:1", objectId: "obj-1" }, namespace: lone } as any);
+    const bad = await serveCleanup(db, undefined, { tenant: lone });
+    expect((await bad.remove("att:1")).body.result.ok).toBe(false);
+    expect((await bad.transact([{ resource: "attachment", operation: "delete", id: "att:1" }])).body.result?.ok).not.toBe(true);
+    const pushed = await bad.push([{ resource: "attachment", operation: "delete", id: "att:1" }]);
+    expect(pushed.status).not.toBe(500);
+    expect(pushed.body.result).toMatchObject({ ok: false, errors: [{ code: "INTERNAL", retryable: false }] });
+    expect(await events(db)).toEqual([]);
+
+    // The U+FFFD namespace drains its own event at limit 1, even behind an
+    // older row stored with the lossy key of the lone surrogate.
+    const good = await serveCleanup(db, undefined, { tenant: replacement });
+    await good.attach("att:2", "obj-2");
+    expect((await good.remove("att:2")).body.result.ok).toBe(true);
+    const lossy = createHash("sha256").update(lone, "utf8").digest("hex");
+    expect(lossy).toBe(commitEventNamespaceKey(replacement));
+    await insertQueuedEvent(db, "lossy", lone, "obj-x", new Date(Date.now() - 60_000).toISOString(), lossy);
+    expect(await drain(replacement)).toMatchObject({ claimed: 1, retried: 1, delivered: 0 });
+    expect(await drain(replacement)).toMatchObject({ claimed: 1, delivered: 1 });
+    expect((await events(db)).map((row) => row.id)).toEqual(["lossy"]);
+  });
+
+  it("retries an event whose fenceNamespaces names a namespace that is not well-formed, without resolving it", async () => {
+    const db = memoryAdapter() as Adapter;
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    let resolved = 0;
+    const result = await drainCommitEvents(db, {
+      fenceNamespaces: () => ["t-\uDC00"],
+      resolve: async () => {
+        resolved += 1;
+        return { action: "skip" };
+      },
+      deliver: async () => {},
+    });
+    expect(result).toMatchObject({ claimed: 1, retried: 1 });
+    expect(resolved).toBe(0);
+    expect(String((await events(db))[0].last_error)).toContain("well-formed");
+  });
+
+  it("closes enqueue when a synchronous hook returns: a microtask it queued persists nothing", async () => {
+    const db = memoryAdapter() as Adapter;
+    const late: Array<Promise<string>> = [];
+    const app = await serveCleanup(db, [
+      datafnCommitEventsPlugin({
+        resources: ["attachment"],
+        onDelete(ctx) {
+          queueMicrotask(() => {
+            const enqueued = ctx.enqueueCommitEvent({ type: EVENT_TYPE });
+            enqueued.catch(() => {});
+            late.push(enqueued);
+          });
+        },
+      }),
+    ]);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    expect(late).toHaveLength(1);
+    await expect(late[0]).rejects.toThrow(/after its onDelete hook returned/);
+    expect(await events(db)).toEqual([]);
   });
 
   it("leaves an event whose claim failed for a later drain and settles the others", async () => {

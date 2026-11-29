@@ -23,14 +23,16 @@
  *   fence and refuses an object that is not live in its namespace, through
  *   the same namespace-scoped adapter, so no reference reaches an object
  *   between its cleanup decision and its deletion.
- * - The namespace-scoped adapter compares namespaces with the database's
- *   equality, so ownership holds only where that comparison is exact: on
- *   MySQL the application tables' namespace column needs a binary NO PAD
- *   collation (utf8mb4_0900_bin), or namespace ids must come from a set the
- *   collation never folds together (e.g. lowercase ASCII letters, digits and
- *   '-', no trailing spaces): collations can fold case, accents, character
- *   width and trailing spaces. The memory adapter and
- *   PostgreSQL used here compare exactly.
+ * - The namespace-scoped adapter and these lookups compare identifiers
+ *   (namespace, registry id, attachment objectId) with the database's
+ *   equality, so ownership and references hold only where that comparison
+ *   is exact: on MySQL every such column needs a binary NO PAD collation
+ *   (utf8mb4_0900_bin), or its values must come from a set the collation
+ *   never folds together (e.g. lowercase ASCII letters, digits and '-', no
+ *   trailing spaces): collations can fold case, accents, character width
+ *   and trailing spaces. The writer stores the registry row's own id, never
+ *   the caller's spelling. The memory adapter and PostgreSQL used here
+ *   compare exactly.
  */
 import { expect } from "vitest";
 import { wrapWithRowLevelNamespace, type Adapter } from "@superfunctions/db";
@@ -244,7 +246,10 @@ export async function attachObject(db: Adapter, namespace: string, id: string, o
       namespace,
     } as any)) as StoredObject | null;
     if (!object || object.state !== "live") throw new Error(`object ${objectId} is not available`);
-    await tx.create({ model: "attachment", data: { id, objectId }, namespace } as any);
+    // The registry's own id, not the caller's spelling: a collation that
+    // matched OBJECT-A to object-a must not store a reference the resolver's
+    // exact check would miss.
+    await tx.create({ model: "attachment", data: { id, objectId: object.id }, namespace } as any);
   });
 }
 
