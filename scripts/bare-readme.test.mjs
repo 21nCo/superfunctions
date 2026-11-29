@@ -512,6 +512,11 @@ test('targetResolves agrees with Node for the exports shapes it handles', async 
     './import-null': { import: null, default: './o.js' },
     './require-only': { require: './o.js' },
     './addons': { 'node-addons': './o.js' },
+    './bad-string': 'o.js',
+    './bad-then-null': ['o.js', null],
+    './bad-then-good': ['o.js', './o.js'],
+    './bad-nested': { node: ['o.js'], default: './o.js' },
+    './dotdot': './x/../o.js',
   };
   mkdirSync(path.join(root, 'node_modules/pkg'), { recursive: true });
   writeFileSync(path.join(root, 'node_modules/pkg/o.js'), 'export default 1;\n');

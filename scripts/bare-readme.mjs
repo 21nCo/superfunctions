@@ -463,7 +463,8 @@ export function targetResolves(target, conditions) {
 
 /** 'resolved', 'blocked' (an explicit null) or 'unmatched' (no condition applies), per Node's PACKAGE_TARGET_RESOLVE. */
 function resolveTarget(target, conditions) {
-  if (typeof target === 'string') return 'resolved';
+  // Node refuses a target that isn't a "./" path inside the package (ERR_INVALID_PACKAGE_TARGET); in an array it moves on.
+  if (typeof target === 'string') return /^\.\/(?!.*(?:^|\/)\.\.?(?:\/|$))/.test(target) && !/(?:^|\/)node_modules(?:\/|$)/.test(target.slice(2)) ? 'resolved' : 'blocked';
   if (target === null) return 'blocked';
   if (typeof target !== 'object') return 'unmatched';
   // An array is tried in order and the first entry that resolves wins; with none, an empty array or one holding a
