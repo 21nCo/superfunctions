@@ -109,27 +109,22 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
   afterEach(() => work.settle(), HOOK_MS);
 
   afterAll(async () => {
-    const failures: unknown[] = [];
-    const attempt = async (step: () => Promise<unknown> | undefined) => {
-      try {
-        await step();
-      } catch (error) {
-        failures.push(error);
-      }
-    };
-    // While database work is still running, leave the tables and pools to it
-    // (the sessions' lock and statement timeouts end it) and report the leak.
-    await work.settle().catch(() => undefined);
-    work.assertNoLeak("dropping and cleaning the run's tables and closing its pools");
-    try {
-      await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS "${noteTable}"`));
-      await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS "${attachmentTable}"`));
-      await attempt(() => admin?.rawSql?.query(`DELETE FROM "${COMMIT_EVENT_OUTBOX_TABLE}" WHERE "namespace" = ?`, [NS]));
-      await attempt(() => admin?.rawSql?.query(`DELETE FROM "${COMMIT_EVENT_FENCE_TABLE}" WHERE "id" = ?`, [commitEventNamespaceKey(NS)]));
-    } finally {
-      await Promise.all([...processes.values()].map((kysely) => kysely.destroy()));
-    }
-    if (failures.length > 0) throw new AggregateError(failures, "PostgreSQL cleanup failed");
+    // One deadline below the hook: while database work is still running the
+    // tables and pools are left to it (the sessions' lock and statement
+    // timeouts end it) and the leak is reported; otherwise each cleanup
+    // statement runs only while time for it remains, and the pools always close.
+    const ddl = (statement: string) => () => admin?.rawSql?.execute(statement);
+    const sql = (query: string, params: string[]) => () => admin?.rawSql?.query(query, params);
+    await work.teardown({
+      label: "PostgreSQL cleanup",
+      steps: [
+        { label: `drop ${noteTable}`, run: ddl(`DROP TABLE IF EXISTS "${noteTable}"`) },
+        { label: `drop ${attachmentTable}`, run: ddl(`DROP TABLE IF EXISTS "${attachmentTable}"`) },
+        { label: "delete the run's events", run: sql(`DELETE FROM "${COMMIT_EVENT_OUTBOX_TABLE}" WHERE "namespace" = ?`, [NS]) },
+        { label: "delete the run's fence", run: sql(`DELETE FROM "${COMMIT_EVENT_FENCE_TABLE}" WHERE "id" = ?`, [commitEventNamespaceKey(NS)]) },
+      ],
+      close: () => Promise.all([...processes.values()].map((kysely) => kysely.destroy())),
+    });
   }, HOOK_MS);
 
   /** Removes events and rows left by an earlier test. */

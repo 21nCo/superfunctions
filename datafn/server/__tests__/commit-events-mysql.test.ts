@@ -240,33 +240,30 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
   afterEach(() => work.settle(), HOOK_MS);
 
   afterAll(async () => {
-    const failures: unknown[] = [];
-    const attempt = async (step: () => Promise<unknown> | undefined) => {
-      try {
-        await step();
-      } catch (error) {
-        failures.push(error);
-      }
-    };
-    // While database work is still running, leave the tables and pools to it
-    // (the sessions' lock and statement timeouts end it) and report the leak.
-    await work.settle().catch(() => undefined);
-    work.assertNoLeak("dropping and cleaning the run's tables and closing its pools");
-    try {
-      await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${noteTable}\``));
-      await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${attachmentTable}\``));
-      await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${ddlOutbox}\``));
-      await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${ddlFences}\``));
-      for (const namespace of runNamespaces) {
+    // One deadline below the hook: while database work is still running the
+    // tables and pools are left to it (the sessions' lock and statement
+    // timeouts end it) and the leak is reported; otherwise each cleanup
+    // statement runs only while time for it remains, and the pools always close.
+    const ddl = (statement: string) => () => admin?.rawSql?.execute(statement);
+    const sql = (query: string, params: string[]) => () => admin?.rawSql?.query(query, params);
+    await work.teardown({
+      label: "MySQL cleanup",
+      steps: [
+        ...[noteTable, attachmentTable, ddlOutbox, ddlFences].map((table) => ({
+          label: `drop ${table}`,
+          run: ddl(`DROP TABLE IF EXISTS \`${table}\``),
+        })),
         // By namespace key: only this run's exact namespaces.
-        const key = commitEventNamespaceKey(namespace);
-        await attempt(() => admin?.rawSql?.query(`DELETE FROM \`${COMMIT_EVENT_OUTBOX_TABLE}\` WHERE \`namespace_key\` = ?`, [key]));
-        await attempt(() => admin?.rawSql?.query(`DELETE FROM \`${COMMIT_EVENT_FENCE_TABLE}\` WHERE \`id\` = ?`, [key]));
-      }
-    } finally {
-      await Promise.all([...processes.values()].map((kysely) => kysely.destroy()));
-    }
-    if (failures.length > 0) throw new AggregateError(failures, "MySQL cleanup failed");
+        ...runNamespaces.flatMap((namespace) => {
+          const key = commitEventNamespaceKey(namespace);
+          return [
+            { label: `delete events of ${key}`, run: sql(`DELETE FROM \`${COMMIT_EVENT_OUTBOX_TABLE}\` WHERE \`namespace_key\` = ?`, [key]) },
+            { label: `delete fence ${key}`, run: sql(`DELETE FROM \`${COMMIT_EVENT_FENCE_TABLE}\` WHERE \`id\` = ?`, [key]) },
+          ];
+        }),
+      ],
+      close: () => Promise.all([...processes.values()].map((kysely) => kysely.destroy())),
+    });
   }, HOOK_MS);
 
   /** Removes events and rows left by an earlier test. */
