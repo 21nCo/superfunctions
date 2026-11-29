@@ -1,6 +1,6 @@
 {
   "name": "@clifn/create",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Create a TypeScript CLI wired for JSON output, update checks and shell completion with cliFn",
   "type": "module",
   "bin": {
