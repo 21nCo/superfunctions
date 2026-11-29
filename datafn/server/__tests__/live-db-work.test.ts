@@ -5,7 +5,7 @@
  */
 import type { DatabaseConnection, Dialect, Driver } from "kysely";
 import { describe, expect, it } from "vitest";
-import { deferred, endEach, liveWork, stillPending } from "./helpers/live-db-work.js";
+import { deferred, endEach, liveWork, stillPending, withAdminSession } from "./helpers/live-db-work.js";
 
 function fakeDriver(overrides: Partial<Record<"acquireConnection" | "releaseConnection", (...args: never[]) => Promise<unknown>>>) {
   return {
@@ -292,6 +292,67 @@ describe("live database work bookkeeping", () => {
     expect(signal?.aborted).toBe(true);
     expect(attempted).toEqual([7]);
     expect(log).toEqual(["drop admin connection", "close a"]);
+  });
+
+  /** An admin session whose KILLs succeed and whose end() does `end`. */
+  function adminSession(log: string[], end: () => Promise<unknown>) {
+    return {
+      query: async (id: number) => log.push(`kill ${id}`),
+      end: () => {
+        log.push("end admin connection");
+        return end();
+      },
+      destroy: () => log.push("destroy admin connection"),
+    };
+  }
+
+  it("destroys an admin connection whose end() hangs once the bound passes, and finishes under budget", async () => {
+    const work = liveWork();
+    const log: string[] = [];
+    work.track(new Promise(() => undefined));
+    work.session(7);
+    work.addPool(pool(log, "a"));
+    const started = Date.now();
+    const failure = await work
+      .teardown({
+        label: "cleanup",
+        steps: [],
+        terminate: (sessions, bound) =>
+          withAdminSession(adminSession(log, () => new Promise(() => undefined)), bound, (session) =>
+            endEach(sessions, (id) => session.query(id), { signal: bound })),
+        budgetMs: 300,
+        settleMs: 50,
+        terminateMs: 50,
+        closeMs: 50,
+      })
+      .then(() => null, (error: AggregateError) => error);
+    expect(Date.now() - started).toBeLessThan(300);
+    expect(log).toEqual(["kill 7", "end admin connection", "destroy admin connection", "close a"]);
+    expect(String(failure?.errors.map(String))).toContain("ending fixture sessions 7");
+  });
+
+  it("reports an admin connection whose end() fails, after ending every session", async () => {
+    const work = liveWork();
+    const log: string[] = [];
+    work.track(new Promise(() => undefined));
+    work.session(7);
+    work.session(8);
+    work.addPool(pool(log, "a"));
+    const failure = await work
+      .teardown({
+        label: "cleanup",
+        steps: [],
+        terminate: (sessions, bound) =>
+          withAdminSession(adminSession(log, async () => { throw new Error("end refused"); }), bound, (session) =>
+            endEach(sessions, (id) => session.query(id), { signal: bound })),
+        budgetMs: 300,
+        settleMs: 50,
+        terminateMs: 50,
+        closeMs: 50,
+      })
+      .then(() => null, (error: AggregateError) => error);
+    expect(log).toEqual(["kill 7", "kill 8", "end admin connection", "close a"]);
+    expect(String(failure?.errors.map(String))).toContain("admin session failed to end: Error: end refused");
   });
 
   it("does not return on one rejected pool close while a sibling close is still pending", async () => {

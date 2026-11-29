@@ -823,6 +823,52 @@ async function pgliteFolders(cascade: boolean): Promise<Adapter> {
   return db;
 }
 
+/** Boxes whose parts ("part" and "part:sub") the database cascades away. */
+const partSchema = {
+  resources: [
+    { name: "box", version: 1, fields: [] },
+    ...["part", "part:sub"].map((name) => ({
+      name,
+      version: 1,
+      fields: [{ name: "boxId", type: "string", required: false, nullable: true }],
+    })),
+  ],
+  relations: ["part", "part:sub"].map((from) => ({
+    from,
+    to: "box",
+    type: "many-one",
+    relation: from === "part" ? "box" : "subBox",
+    fkField: "boxId",
+    onDelete: { to: "cascade" },
+    integrity: "database",
+  })),
+};
+
+const partEventsPlugin = () => datafnCommitEventsPlugin({
+  resources: ["part", "part:sub"],
+  async onDelete(ctx) {
+    await ctx.enqueueCommitEvent({ type: "part.deleted", payload: { resource: ctx.resource, id: ctx.id } });
+  },
+});
+
+/** PGlite with box, part and part:sub tables, each part cascading from its box. */
+async function pgliteParts(): Promise<Adapter> {
+  const pg = new PGlite();
+  const kysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
+  const db = kyselyAdapter({
+    db: kysely,
+    dialect: "postgres",
+    schema: { box: "box", part: "part", "part:sub": "part_sub" },
+  }) as Adapter;
+  await db.rawSql!.execute(`CREATE TABLE "box" (id text primary key, "__ns" text)`);
+  for (const table of ["part", "part_sub"]) {
+    await db.rawSql!.execute(
+      `CREATE TABLE "${table}" (id text primary key, "__ns" text, "boxId" text REFERENCES "box"(id) ON DELETE CASCADE)`,
+    );
+  }
+  return db;
+}
+
 const folderIds = async (db: Adapter) =>
   (await db.findMany({ model: "folder", where: [], namespace: "datafn" } as any)).map((row: any) => String(row.id)).sort();
 
@@ -919,6 +965,70 @@ describe("DATA-54 commit events and database-enforced cascades", { timeout: 60_0
     expect(await folderIds(db)).toEqual([]);
     expect(await deletedFolderIds(db)).toEqual(["f1", "f2", "f3"]);
   });
+
+  it.each<[string, () => Promise<Adapter>]>([
+    ["memory", async () => memoryAdapter() as Adapter],
+    ["PostgreSQL (PGlite) with ON DELETE CASCADE", () => pgliteFolders(true)],
+  ])(
+    "refuses a delete whose database cascade reaches a row without an id, on /mutation, /transact and /push (%s)",
+    async (_name, makeDb) => {
+      const db = await makeDb();
+      const app = await serveCleanup(db, [folderEventsPlugin()], { schema: folderSchema("database") });
+      const inserted = await app.send("mutation", app.mutation({ resource: "folder", operation: "insert", id: "f1", record: {} }));
+      expect(inserted.body.result?.ok, JSON.stringify(inserted.body)).toBe(true);
+      // A child stored outside DataFn with an empty id: the traversal cannot
+      // delete it on its own, but the database's cascade from f1 would.
+      if (db.rawSql) {
+        await db.rawSql.execute(`INSERT INTO "folder" (id, "__ns", "parentId") SELECT '', "__ns", 'f1' FROM "folder" WHERE id = 'f1'`);
+      } else {
+        // The memory adapter gives a row created without an id one, so clear it after.
+        await db.create({ model: "folder", data: { id: "child", parentId: "f1" }, namespace: "datafn" } as any);
+        await db.update({ model: "folder", where: [{ field: "id", operator: "eq", value: "child" }], data: { id: "" }, namespace: "datafn" } as any);
+      }
+      expect(await folderIds(db)).toEqual(["", "f1"]);
+      const message = 'reaches a folder row without an id through relation "parent"';
+
+      const refused = await app.send("mutation", { version: 1, clientId: "c", mutationId: "empty-id-m1", resource: "folder", operation: "delete", id: "f1" });
+      expect(refused.body.result, JSON.stringify(refused.body)).toMatchObject({ ok: false, errors: [{ code: "INTERNAL", retryable: false }] });
+      expect(String(refused.body.result.errors[0].message)).toContain(message);
+      const transacted = await app.transact([{ resource: "folder", operation: "delete", id: "f1" }]);
+      expect(transacted.body).toMatchObject({ ok: false, error: { code: "INTERNAL", details: { retryable: false } } });
+      expect(String(transacted.body.error.message)).toContain(message);
+      const pushed = await app.push([{ resource: "folder", operation: "delete", id: "f1" }]);
+      expect(pushed.body.result.errors).toMatchObject([{ code: "MUTATION_FAILED", retryable: false }]);
+      expect(String(pushed.body.result.errors[0].message)).toContain(message);
+
+      expect(await folderIds(db)).toEqual(["", "f1"]);
+      expect(await events(db)).toEqual([]);
+    },
+  );
+
+  it.each<[string, () => Promise<Adapter>]>([
+    ["memory", async () => memoryAdapter() as Adapter],
+    ["PostgreSQL (PGlite) with ON DELETE CASCADE", () => pgliteParts()],
+  ])(
+    "tells apart resources whose name and id share a colon under a database cascade, with one event each (%s)",
+    async (_name, makeDb) => {
+      const db = await makeDb();
+      const app = await serveCleanup(db, [partEventsPlugin()], { schema: partSchema });
+      const write = async (fields: Json) => {
+        const res = await app.send("mutation", app.mutation(fields));
+        expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
+      };
+      await write({ resource: "box", operation: "insert", id: "b1", record: {} });
+      // "part" "sub:x" and "part:sub" "x" were both `part:sub:x` to the traversal.
+      await write({ resource: "part", operation: "insert", id: "sub:x", record: { boxId: "b1" } });
+      await write({ resource: "part:sub", operation: "insert", id: "x", record: { boxId: "b1" } });
+
+      const deleted = await app.remove("b1", "box");
+      expect(deleted.body.result, JSON.stringify(deleted.body)).toMatchObject({ ok: true });
+      for (const model of ["part", "part:sub"]) {
+        expect(await db.findMany({ model, where: [], namespace: "datafn" } as any)).toEqual([]);
+      }
+      expect((await events(db)).map((row) => JSON.parse(String(row.payload))).sort((a, b) => a.resource.localeCompare(b.resource)))
+        .toEqual([{ resource: "part", id: "sub:x" }, { resource: "part:sub", id: "x" }]);
+    },
+  );
 
   it("deletes a database-cascaded cycle as before when commit events are not installed", async () => {
     const db = await pgliteFolders(true);

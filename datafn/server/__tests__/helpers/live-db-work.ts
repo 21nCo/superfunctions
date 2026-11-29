@@ -86,6 +86,62 @@ export async function endEach(
   if (failures.length > 0) throw new AggregateError(failures, `could not end fixture session(s): ${failures.map(String).join("; ")}`);
 }
 
+/** A short-lived admin connection a terminator ends sessions from. */
+export interface AdminSession {
+  end(): Promise<unknown>;
+  destroy(): void;
+}
+
+/**
+ * Runs `use` on `session`, then ends it. Until `end()` settles the session
+ * stays abortable: once `signal` aborts (the caller's bound passed), during
+ * `use` or during `end()`, the session is destroyed and no longer waited
+ * for. Throws `use`'s failure and an `end()` failure, both when both fail.
+ */
+export async function withAdminSession<S extends AdminSession>(
+  session: S,
+  signal: AbortSignal,
+  use: (session: S) => Promise<unknown>,
+): Promise<void> {
+  let destroyed = false;
+  const drop = () => {
+    if (destroyed) return;
+    destroyed = true;
+    session.destroy();
+  };
+  const aborted = new Promise<typeof ABORTED>((resolve) => {
+    if (signal.aborted) resolve(ABORTED);
+    signal.addEventListener("abort", () => resolve(ABORTED), { once: true });
+  });
+  signal.addEventListener("abort", drop, { once: true });
+  const failures: unknown[] = [];
+  try {
+    try {
+      await use(session);
+    } catch (error) {
+      failures.push(error);
+    }
+    if (signal.aborted) {
+      drop();
+    } else {
+      const ended = session.end().then(() => null, (error: unknown) => ({ error }));
+      const outcome = await Promise.race([ended, aborted]);
+      if (outcome === ABORTED) {
+        drop();
+        failures.push(new Error("admin session not ended before the bound passed; destroyed"));
+      } else if (outcome) {
+        failures.push(new Error(`admin session failed to end: ${String(outcome.error)}`, { cause: outcome.error }));
+      }
+    }
+  } finally {
+    signal.removeEventListener("abort", drop);
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, `admin session: ${failures.map(String).join("; ")}`);
+}
+
+const ABORTED = Symbol("aborted");
+
 /** Whether `promise` is still pending after `ms`. */
 export async function stillPending(promise: Promise<unknown>, ms = 300): Promise<boolean> {
   const marker = Symbol("pending");

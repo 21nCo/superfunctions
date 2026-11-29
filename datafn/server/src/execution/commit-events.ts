@@ -191,6 +191,15 @@ export function commitEventsCascadeCycle(resource: string, id: string, relation:
   );
 }
 
+export function commitEventsCascadeUnidentified(resource: string, relation: string): DatafnCommitEventsError {
+  return new DatafnCommitEventsError(
+    "DATAFN_COMMIT_EVENTS_INVALID",
+    `Cannot delete: the cascade reaches a ${resource} row without an id through relation "${relation}", which the ` +
+      `database also cascades (integrity "database"), so the database would delete it without its commit event. ` +
+      `Give the row an id or remove it first`,
+  );
+}
+
 /** The message a delete gets when the adapter cannot commit its event with it. */
 export const COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE =
   "Deletes need database transactions while commit events are enabled, and this adapter does not support them";

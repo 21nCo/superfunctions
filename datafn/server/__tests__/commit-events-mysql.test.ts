@@ -19,8 +19,10 @@
  * not the suite's database (as the server compares names, letter case
  * included) and holds no table, and refuses it otherwise. It then creates the
  * commit-event tables, DataFn's internal tables and this run's attachment
- * table there, converts the commit-event tables to MyISAM and back, and
- * teardown drops exactly the tables it created; the database itself is kept.
+ * table there, each without IF NOT EXISTS (a run that did not create a table
+ * never owns it, also when two runs share the database), converts the
+ * commit-event tables to MyISAM and back, and teardown drops exactly the
+ * tables it created; the database itself is kept.
  */
 import { INTERNAL_TABLE_SCHEMAS } from "../src/execution/internal-tables.js";
 import { CompiledQuery, Kysely, MysqlDialect } from "kysely";
@@ -55,6 +57,7 @@ import {
   SQL_LIMIT_SECONDS,
   stillPending,
   within,
+  withAdminSession,
 } from "./helpers/live-db-work.js";
 
 const url = process.env.DATAFN_TEST_MYSQL_URL;
@@ -155,20 +158,14 @@ const ER_NO_SUCH_THREAD = 1094;
  * statement). MySQL never reuses a session id while the server runs.
  */
 async function terminateSessions(ids: readonly number[], signal: AbortSignal): Promise<void> {
-  const session = createConnection({ ...connection(), connectTimeout: 3_000 }).promise();
-  // Once the teardown's bound passes, the admin connection is dropped, not ended.
-  const drop = () => session.destroy();
-  signal.addEventListener("abort", drop, { once: true });
-  try {
-    await endEach(ids, (id) => session.query("KILL ?", [id]), {
+  // Abortable until its end() settles: once the teardown's bound passes, the
+  // admin connection is dropped, not waited for; an end() failure is reported.
+  await withAdminSession(createConnection({ ...connection(), connectTimeout: 3_000 }).promise(), signal, (session) =>
+    endEach(ids, (id) => session.query("KILL ?", [id]), {
       isGone: (error) => (error as { errno?: number }).errno === ER_NO_SUCH_THREAD,
       signal,
-    });
-  } finally {
-    signal.removeEventListener("abort", drop);
-    if (signal.aborted) drop();
-    else await session.end().catch(() => undefined);
-  }
+    }),
+  );
 }
 
 /** Pool settings from DATAFN_TEST_MYSQL_URL, with the password from DATAFN_TEST_MYSQL_PASSWORD. */
@@ -222,12 +219,23 @@ let admin: Adapter;
 /** The engine test's adapter on DATAFN_TEST_MYSQL_ENGINE_DATABASE, once it ran. */
 let engineAdmin: Adapter | undefined;
 
-/** Every table the engine test creates in its database. */
-function engineTables(): string[] {
-  return [COMMIT_EVENT_OUTBOX_TABLE, COMMIT_EVENT_FENCE_TABLE, attachmentTable, ...Object.keys(INTERNAL_TABLE_SCHEMAS)];
+/**
+ * The tables teardown drops from the engine test's database: each added only
+ * once this run's own CREATE TABLE of it succeeded.
+ */
+const engineOwned: string[] = [];
+
+/**
+ * Runs `statement`, a CREATE TABLE, without IF NOT EXISTS, so it fails on a
+ * table another run created there, and owns the table once it succeeds.
+ */
+async function createOwnedTable(target: Adapter, statement: string): Promise<void> {
+  const table = /^CREATE TABLE (?:IF NOT EXISTS )?`?([^`\s(]+)`?/i.exec(statement)?.[1];
+  if (!table) throw new Error(`not a CREATE TABLE: ${statement}`);
+  if (engineOwned.includes(table)) return;
+  await target.rawSql!.execute(statement.replace(/^CREATE TABLE IF NOT EXISTS /i, "CREATE TABLE "));
+  engineOwned.push(table);
 }
-/** The tables teardown drops from the engine test's database: set once the test has claimed it. */
-let engineOwned: string[] = [];
 
 /**
  * Claims DATAFN_TEST_MYSQL_ENGINE_DATABASE for the engine test, reading only:
@@ -251,7 +259,6 @@ async function claimEngineDatabase(target: Adapter): Promise<void> {
       `DATAFN_TEST_MYSQL_ENGINE_DATABASE (${engineDatabase}) holds ${String(engine.tables)} table(s); name an empty disposable database`,
     );
   }
-  engineOwned = engineTables();
 }
 
 /** DataFn's internal tables as the suite creates them on MySQL (string keys, InnoDB). */
@@ -770,7 +777,9 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     engineAdmin = startProcess(1, engineDatabase);
     await claimEngineDatabase(engineAdmin);
     const exec = (statement: string) => engineAdmin!.rawSql!.execute(statement);
-    for (const statement of [...guideDdl(), ...internalTableDdl(), attachmentDdl()]) await exec(statement);
+    for (const statement of [...guideDdl(), ...internalTableDdl(), attachmentDdl()]) {
+      await createOwnedTable(engineAdmin, statement);
+    }
     const attachments = async () =>
       (await engineAdmin!.rawSql!.query(`SELECT id FROM \`${attachmentTable}\``)).map((row) => String(row.id));
     const storedEvents = async () =>
