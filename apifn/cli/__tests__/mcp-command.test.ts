@@ -646,7 +646,8 @@ describe("apifn mcp loader and stdio framing", () => {
     expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
   }, 60_000);
 
-  it("stops a stubborn loader, then ends by the same signal, when the built binary gets SIGTERM, SIGINT or SIGHUP while loading", async () => {
+  // Windows has no SIGTERM or SIGHUP delivery to a Node process (only Ctrl-C), as the README says.
+  it.skipIf(process.platform === "win32")("stops a stubborn loader, then ends by the same signal, when the built binary gets SIGTERM, SIGINT or SIGHUP while loading", async () => {
     const dir = await configDir("apifn-mcp-stubborn-bin-", STUBBORN_CONFIG);
     for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
       const child = spawn(process.execPath, [BIN, "mcp", "--base-url", BASE], { cwd: dir, env: childEnv(), stdio: ["pipe", "pipe", "pipe"] });
@@ -702,6 +703,61 @@ describe("apifn mcp loader and stdio framing", () => {
     expect({ stdout: result.stderr.split("o").length - 1 >= size, end: result.stderr.includes("END-STDOUT") }).toEqual({ stdout: true, end: true });
     expect({ stderr: result.stderr.split("e").length - 1 >= size, end: result.stderr.includes("END-STDERR") }).toEqual({ stderr: true, end: true });
     expect(result.stdout).not.toContain("END-");
+  }, 60_000);
+
+  it("forwards everything the loader wrote when this process stops reading for longer than the loader's flush wait", async () => {
+    // More than a pipe holds, so the loader still has output queued when it is ready to exit.
+    const size = 1024 * 1024;
+    const dir = await configDir(
+      "apifn-mcp-busy-",
+      `process.stderr.write("FIRST\\n");\n` +
+        `process.stdout.write("o".repeat(${size}) + "END-STDOUT\\n");\nprocess.stderr.write("e".repeat(${size}) + "END-STDERR\\n");\n` +
+        // A spec, not the fixture router: its fs.writeSync to a full pipe would fail with EAGAIN.
+        `export default { mcp: { spec: ${JSON.stringify(path.join(FIXTURE_DIR, "one-server.yml"))} } };\n`
+    );
+    let stdout = "";
+    let stderr = "";
+    let blocked = false;
+    const code = await runCli(["mcp", "--list"], {
+      cwd: dir,
+      stdout: (text) => (stdout += text),
+      stderr: (text) => {
+        stderr += text;
+        if (!blocked && stderr.includes("FIRST")) {
+          // This process reads nothing for longer than the loader waits for its flush callbacks
+          // (5s after its reply) and longer than the pipes' idle window.
+          blocked = true;
+          const until = Date.now() + 8_000;
+          while (Date.now() < until);
+        }
+      },
+    });
+    expect({ code, tail: code === 0 ? "" : stderr.replace(/[oe]{100,}/g, "<run>").slice(-600) }).toEqual({ code: 0, tail: "" });
+    expect({ stdout: stderr.split("o").length - 1 >= size, end: stderr.includes("END-STDOUT") }).toEqual({ stdout: true, end: true });
+    expect({ stderr: stderr.split("e").length - 1 >= size, end: stderr.includes("END-STDERR") }).toEqual({ stderr: true, end: true });
+    expect(stdout).not.toContain("END-");
+  }, 60_000);
+
+  it("stops waiting for loader pipes a process the user modules started keeps open", async () => {
+    const dir = await configDir(
+      "apifn-mcp-grandchild-",
+      `import { spawn } from "node:child_process";\n` +
+        `const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true });\n` +
+        `holder.unref();\nconsole.error("holder-pid=" + holder.pid);\n` +
+        `export default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)} } };\n`
+    );
+    const startedAt = Date.now();
+    const result = await listIn(dir);
+    const holder = Number(/holder-pid=(\d+)/.exec(result.stderr)?.[1]);
+    try {
+      expect(result.code).toBe(0);
+      expect(result.stdout).toMatch(/^Tools \(2\):/);
+      // Released after the pipes' idle window, well before the holder's minute is up.
+      expect(Date.now() - startedAt).toBeLessThan(20_000);
+      expect(() => process.kill(holder, 0)).not.toThrow();
+    } finally {
+      if (holder) process.kill(holder);
+    }
   }, 60_000);
 
   it("fails with exit 2, leaving no loader behind, when writeStderr throws", async () => {
@@ -858,6 +914,44 @@ describe("apifn mcp loader and stdio framing", () => {
     const outcome = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 20_000))]);
     expect(outcome).toBe(0);
     expect(protocolInput.readableEnded).toBe(false);
+  }, 30_000);
+
+  it("returns from stdio serving, with nothing uncaught, when its protocol output fails with an error while the config loads", async () => {
+    const dir = await configDir(
+      "apifn-mcp-slow-",
+      `console.error("config loading");\nawait new Promise((resolve) => setTimeout(resolve, 1_000));\n` +
+        `export default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)} } };\n`
+    );
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const protocolInput = new PassThrough();
+      const protocolOutput = new PassThrough();
+      let stderr = "";
+      let destroyed = false;
+      const run = runCli(["mcp"], {
+        cwd: dir,
+        stdout: () => {},
+        stderr: (text) => {
+          stderr += text;
+          if (!destroyed && stderr.includes("config loading")) {
+            destroyed = true;
+            // No listener of the test's own: only the command's can take this error.
+            protocolOutput.destroy(new Error("test protocol output failed"));
+          }
+        },
+        protocolInput,
+        protocolOutput,
+      });
+      const outcome = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 20_000))]);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect({ destroyed, outcome, uncaught }).toEqual({ destroyed: true, outcome: 0, uncaught: [] });
+      expect(protocolInput.readableEnded).toBe(false);
+      expect(["close", "finish"].map((event) => protocolOutput.listenerCount(event))).toEqual([0, 0]);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
   }, 30_000);
 
   it("accepts only plain data in the loaded document, naming the path of anything else", () => {

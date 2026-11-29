@@ -49,7 +49,11 @@ const HTTP_HOST = "127.0.0.1";
 const MAX_TIMEOUT_MS = 2_147_483_647;
 /** How long a stopped loader has to exit after SIGTERM before it gets SIGKILL. */
 export const LOADER_KILL_GRACE_MS = 1_000;
-/** After the loader exits, how long its output pipes may stay idle, and at most stay open. */
+/**
+ * After the loader exits, its output pipes normally reach end of file once everything it wrote has
+ * been read. Only a process the user modules started can hold them open past that: they are then
+ * released after they stay idle this long, and at the latest after the cap.
+ */
 const PIPE_IDLE_MS = 500;
 const PIPE_CAP_MS = 5_000;
 
@@ -155,7 +159,7 @@ async function loadInChild(
   for (const stream of output) {
     stream.setEncoding("utf8");
     stream.on("data", (text: string) => {
-      releasePipesWhenIdle();
+      reads += 1;
       if (forwardError !== undefined) return;
       try {
         writeStderr(text);
@@ -165,22 +169,30 @@ async function loadInChild(
       }
     });
   }
-  // A process the user modules started may hold the output pipes after the loader exits: once the
-  // loader has exited, stop waiting for them after they have been idle for a moment (what the
-  // loader wrote before exiting may still be arriving) and at the latest after a cap, so they
-  // cannot keep this process alive.
-  let exitedAt: number | undefined;
+  // What the loader wrote before exiting is still arriving when it exits: wait for end of file on
+  // both pipes, which comes once it has all been read. Only a process the user modules started can
+  // hold a pipe open past that, so check after an idle interval and release the pipes when no
+  // data arrived during it (or at the cap). The check runs in setImmediate, after the poll phase:
+  // a timer can fire before the reads that piled up while this process was busy are delivered,
+  // and releasing then would drop them.
+  let reads = 0;
   let pipeTimer: NodeJS.Timeout | undefined;
-  const releasePipesWhenIdle = () => {
-    if (exitedAt === undefined) return;
-    clearTimeout(pipeTimer);
-    const wait = Math.max(0, Math.min(PIPE_IDLE_MS, exitedAt + PIPE_CAP_MS - Date.now()));
-    pipeTimer = setTimeout(() => output.forEach((stream) => stream.destroy()), wait).unref();
+  const checkPipesAfterIdle = (deadline: number) => {
+    const seen = reads;
+    pipeTimer = setTimeout(() => {
+      setImmediate(() => {
+        if (output.every((stream) => stream.closed)) return;
+        if (reads !== seen && Date.now() < deadline) checkPipesAfterIdle(deadline);
+        else output.forEach((stream) => stream.destroy());
+      });
+    }, PIPE_IDLE_MS).unref();
   };
-  child.once("exit", () => {
-    exitedAt = Date.now();
-    releasePipesWhenIdle();
-  });
+  child.once("exit", () => checkPipesAfterIdle(Date.now() + PIPE_CAP_MS));
+  for (const stream of output) {
+    stream.once("close", () => {
+      if (output.every((each) => each.closed)) clearTimeout(pipeTimer);
+    });
+  }
   signal?.addEventListener("abort", terminate, { once: true });
   try {
     const { result, code, spawnError } = await new Promise<{ result?: McpLoadResult; code: number | null; spawnError?: Error }>(
@@ -333,7 +345,9 @@ export class LineTransport implements McpTransport {
   constructor(
     private readonly input: Readable,
     private readonly output: Writable,
-    private readonly maxFrame = MAX_STDIO_FRAME
+    private readonly maxFrame = MAX_STDIO_FRAME,
+    /** A failure of the output seen before the transport took it over (while the config loaded). */
+    private readonly earlierFailure?: () => Error | undefined
   ) {
     this.closed = new Promise((resolve) => (this.markClosed = resolve));
   }
@@ -414,7 +428,9 @@ export class LineTransport implements McpTransport {
     this.output.on("close", this.onOutputEnd);
     this.output.on("finish", this.onOutputEnd);
     // An output that went away before serving started (while the config loaded, say) emits nothing more.
-    if (this.outputGone()) this.fail(this.output.errored ?? new Error("The stdio output closed before serving started"));
+    const earlier = this.earlierFailure?.();
+    if (earlier) this.fail(earlier);
+    else if (this.outputGone()) this.fail(this.output.errored ?? new Error("The stdio output closed before serving started"));
   }
 
   async send(message: JsonRpcMessage): Promise<void> {
@@ -490,13 +506,19 @@ async function serveStdio(
   server: McpFnServer<undefined>,
   stdin: Readable,
   stdout: Writable,
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  watch: OutputWatch | undefined
 ): Promise<void> {
-  const transport = new LineTransport(stdin, stdout);
+  const transport = new LineTransport(stdin, stdout, MAX_STDIO_FRAME, watch?.failure);
   // The server also stops when its output fails or closes (a client gone: EPIPE).
   const stopped = new AbortController();
   void transport.closed.then(() => stopped.abort());
-  await server.connect(transport);
+  try {
+    await server.connect(transport);
+  } finally {
+    // The transport owns the output now (it took any earlier failure over in start()).
+    watch?.stop();
+  }
   try {
     await waitForShutdown(signal ? AbortSignal.any([signal, stopped.signal]) : stopped.signal, stdin);
   } finally {
@@ -628,6 +650,10 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
   let info: { name: string; version: string };
   let settings: McpSettings;
   let list: boolean;
+  // Unless the flags already choose --list or --http, the protocol output may be served on: watch
+  // it from now on, so a failure while the config loads is never an uncaught "error".
+  const protocolOutput = options.stdout ?? process.stdout;
+  const watch = args.list || args.http !== undefined ? undefined : watchOutput(protocolOutput);
   try {
     const loaded = await loadInChild(
       { cwd, configPath: args.configPath, routerPath: args.routerPath, specPath: args.specPath },
@@ -658,18 +684,56 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
       version: typeof docInfo.version === "string" && docInfo.version ? docInfo.version : "0.0.0",
     };
   } catch (error) {
+    watch?.stop();
     return fail(error);
   }
 
   if (list) {
+    watch?.stop();
     const table = formatTools(result) + formatSkipped(result);
     if (options.writeStdout) options.writeStdout(table);
     else process.stdout.write(table);
     return 0;
   }
-  log(formatSkipped(result));
-  const server = createMcpFnServer({ info, registry: result.registry });
-  if (settings.httpPort !== undefined) await serveHttp(server, settings.httpPort, options.signal, log);
-  else await serveStdio(server, options.stdin ?? process.stdin, options.stdout ?? process.stdout, options.signal);
+  if (settings.httpPort !== undefined) watch?.stop();
+  try {
+    log(formatSkipped(result));
+    const server = createMcpFnServer({ info, registry: result.registry });
+    if (settings.httpPort !== undefined) await serveHttp(server, settings.httpPort, options.signal, log);
+    else await serveStdio(server, options.stdin ?? process.stdin, protocolOutput, options.signal, watch);
+  } finally {
+    // Every path leaves no watcher behind (serveStdio stops it once its transport has started).
+    watch?.stop();
+  }
   return 0;
+}
+
+interface OutputWatch {
+  readonly failure: () => Error | undefined;
+  readonly stop: () => void;
+}
+
+/**
+ * Records the first failure of the stdio output (an error, or its close or finish) until `stop()`,
+ * so one that comes before the transport owns the output is neither uncaught nor lost.
+ */
+function watchOutput(output: Writable): OutputWatch {
+  let failure: Error | undefined;
+  const onError = (error: Error) => {
+    failure ??= error;
+  };
+  const onEnd = () => {
+    failure ??= new Error("The stdio output closed before serving started");
+  };
+  output.on("error", onError);
+  output.on("close", onEnd);
+  output.on("finish", onEnd);
+  return {
+    failure: () => failure,
+    stop() {
+      output.off("error", onError);
+      output.off("close", onEnd);
+      output.off("finish", onEnd);
+    },
+  };
 }

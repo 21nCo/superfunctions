@@ -34,8 +34,18 @@ export type McpLoadResult = { type: "apifn-mcp-load-result" } & (
 );
 
 const RESULT_TYPE = "apifn-mcp-load-result" satisfies McpLoadResult["type"];
-/** How long the loader waits for its piped output to flush before it exits anyway. */
-const FLUSH_TIMEOUT_MS = 5_000;
+/**
+ * When the loader stops waiting for its flush callbacks and checks whether anything is still
+ * queued for its output pipes, and how often it checks again.
+ */
+const FLUSH_CHECK_MS = 5_000;
+const FLUSH_RECHECK_MS = 100;
+/** How long queued output may make no progress at all before the loader exits anyway. */
+const FLUSH_STALL_MS = 30_000;
+/** The output streams' own write methods, taken before any user module can replace them. */
+const ownWrites = [process.stdout, process.stderr].map(
+  (stream) => [stream, stream.write as (chunk: string, callback: () => void) => boolean] as const
+);
 
 async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unknown>; mcp: ApifnMcpConfig }> {
   const { cwd } = request;
@@ -74,16 +84,31 @@ function plainDocument(doc: unknown, source: string): Record<string, unknown> {
 /**
  * Exits once everything written to stdout and stderr so far has been handed to the pipes the
  * server reads: on platforms where pipe writes are asynchronous, `process.exit` would drop it.
+ * Data already in a pipe survives the exit; the server reads it to end of file.
  */
 function flushThenExit(): void {
-  let pending = 2;
+  let pending = ownWrites.length;
   const done = () => {
     pending -= 1;
     if (pending === 0) process.exit(0);
   };
-  // A user module that replaced a stream's write and never calls back cannot hold the loader.
-  setTimeout(() => process.exit(0), FLUSH_TIMEOUT_MS);
-  for (const stream of [process.stdout, process.stderr]) stream.write("", done);
+  // The streams' own writes: a user module may have replaced the instances' write methods.
+  for (const [stream, write] of ownWrites) write.call(stream, "", done);
+  // A callback that never comes (a user module corked or broke a stream) cannot hold the loader,
+  // but it exits only once nothing is left queued for a pipe, or the queue has made no progress
+  // for a long time: a server that is slow to read (busy, or loaded) still gets everything.
+  let queued = Number.NaN;
+  let progressAt = Date.now();
+  const exitWhenNothingQueued = () => {
+    const now = ownWrites.reduce((sum, [stream]) => sum + stream.writableLength, 0);
+    if (now !== queued) {
+      queued = now;
+      progressAt = Date.now();
+    }
+    if (now === 0 || Date.now() - progressAt >= FLUSH_STALL_MS) process.exit(0);
+    else setTimeout(exitWhenNothingQueued, FLUSH_RECHECK_MS);
+  };
+  setTimeout(exitWhenNothingQueued, FLUSH_CHECK_MS);
 }
 
 function reply(result: McpLoadResult): void {
