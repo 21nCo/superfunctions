@@ -2,9 +2,10 @@ import { fileURLToPath } from 'node:url';
 import { defineWorkersConfig } from '@cloudflare/vitest-pool-workers/config';
 
 /**
- * Runs the GitHub App minter suite inside workerd (Miniflare) so its
- * WebCrypto-only key import, JWT signing and fetch use are checked on the
- * Workers runtime, not only on Node. No Cloudflare account or binding is used.
+ * Runs the GitHub App and Cloudflare token minter suites inside workerd
+ * (Miniflare) so their WebCrypto-only key import, JWT signing and fetch use
+ * are checked on the Workers runtime, not only on Node. No Cloudflare account
+ * or binding is used: Cloudflare answers are recorded responses.
  */
 export default defineWorkersConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),

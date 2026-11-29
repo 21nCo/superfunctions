@@ -18,6 +18,10 @@
       "types": "./dist/github-app/index.d.ts",
       "default": "./dist/github-app/index.js"
     },
+    "./cloudflare-tokens": {
+      "types": "./dist/cloudflare-tokens/index.d.ts",
+      "default": "./dist/cloudflare-tokens/index.js"
+    },
     "./linear": {
       "types": "./dist/linear/index.d.ts",
       "default": "./dist/linear/index.js"

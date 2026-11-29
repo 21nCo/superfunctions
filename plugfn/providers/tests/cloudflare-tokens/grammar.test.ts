@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import { createCloudflareTokenScopeGrammar } from '../../src/cloudflare-tokens/index.js';
+import { ACCOUNT, CATALOGUE, cfId, GROUPS, OTHER_ACCOUNT, PARENT_SCOPE, ZONE_A, ZONE_B } from './helpers.js';
+
+const grammar = createCloudflareTokenScopeGrammar(CATALOGUE);
+
+describe('Cloudflare token scope grammar', () => {
+  it('accepts a child scope inside the parent and returns a frozen snapshot of exactly it', () => {
+    const decision = grammar.isSubset(
+      { account: ACCOUNT, permissionGroups: [GROUPS.dnsRead], zones: [ZONE_A, ZONE_A], workersScripts: ['omr-build'], lifetime: 900 },
+      PARENT_SCOPE,
+    );
+    expect(decision.ok).toBe(true);
+    expect(Object.isFrozen(decision.scope)).toBe(true);
+    expect({ ...decision.scope }).toEqual({ account: [ACCOUNT], permissionGroups: [GROUPS.dnsRead], zones: [ZONE_A], workersScripts: ['omr-build'], lifetime: 900 });
+  });
+
+  it.each([
+    ['a permission group the parent lacks', { permissionGroups: [GROUPS.workersWrite] }, 'not_in_envelope', 'permissionGroups'],
+    ['a script outside the parent glob', { permissionGroups: [GROUPS.scriptWrite], workersScripts: ['prod-api'] }, 'not_in_envelope', 'workersScripts'],
+    ['another account', { account: OTHER_ACCOUNT, permissionGroups: [GROUPS.dnsRead] }, 'not_in_envelope', 'account'],
+    ['a longer lifetime', { permissionGroups: [GROUPS.dnsRead], lifetime: 7200 }, 'exceeds_envelope', 'lifetime'],
+  ])('refuses %s', (_label, change, code, dimension) => {
+    const decision = grammar.isSubset({ account: ACCOUNT, lifetime: 900, ...change }, PARENT_SCOPE);
+    expect(decision.ok).toBe(false);
+    expect(decision.violations.map((v) => [v.code, v.dimension])).toContainEqual([code, dimension]);
+  });
+
+  it('covers a narrower parent only with what it names: exact zones and a script prefix', () => {
+    const parent = { account: ACCOUNT, permissionGroups: [GROUPS.dnsRead], zones: [ZONE_A], lifetime: 600 };
+    expect(grammar.isSubset({ account: ACCOUNT, permissionGroups: [GROUPS.dnsRead], zones: [ZONE_A], lifetime: 600 }, parent).ok).toBe(true);
+    expect(grammar.isSubset({ account: ACCOUNT, permissionGroups: [GROUPS.dnsRead], zones: [ZONE_B], lifetime: 600 }, parent).ok).toBe(false);
+    expect(grammar.isSubset({ account: ACCOUNT, permissionGroups: [GROUPS.dnsRead], zones: ['*'], lifetime: 600 }, parent).ok).toBe(false);
+  });
+
+  it.each([
+    ['a permission group outside the catalogue', { permissionGroups: [cfId(0xdead)] }],
+    ['an unknown field', { permission_groups: [GROUPS.dnsRead] }],
+    ['two accounts', { account: [ACCOUNT, OTHER_ACCOUNT] }],
+    ['an upper-case account ID', { account: ACCOUNT.toUpperCase() }],
+    ['a zone that is not an ID', { zones: ['example.com'] }],
+    ['a script name with a slash', { workersScripts: ['a/b'] }],
+    ['a glob in the middle', { workersScripts: ['omr-*-x'] }],
+    ['a lifetime under a minute', { lifetime: 59 }],
+    ['a lifetime over a day', { lifetime: 86_401 }],
+    ['no lifetime', { lifetime: undefined }],
+  ])('does not normalise %s', (_label, change) => {
+    const result = grammar.normalize({ account: ACCOUNT, lifetime: 900, ...change } as never);
+    expect(result.ok).toBe(false);
+    expect(result.violations[0]?.code).toBe('malformed');
+  });
+
+  it('classifies each permission group read or write from the catalogue, and nothing else as risky', () => {
+    expect(grammar.classifyRisk({ account: ACCOUNT, permissionGroups: [GROUPS.dnsRead, GROUPS.accountRead], zones: [ZONE_A], lifetime: 900 })).toBe('read');
+    expect(grammar.classifyRisk({ account: ACCOUNT, permissionGroups: [GROUPS.dnsRead, GROUPS.dnsWrite], zones: [ZONE_A], lifetime: 900 })).toBe('write');
+    expect(grammar.classifyRisk({ account: ACCOUNT, zones: ['*'], workersScripts: ['*'], lifetime: 900 })).toBe('read');
+  });
+
+  it('rejects a catalogue entry that is not a 32-hex ID classified read or write on a known resource', () => {
+    expect(() => createCloudflareTokenScopeGrammar({ 'Zone Read': { access: 'read', resource: 'zone' } })).toThrow(TypeError);
+    expect(() => createCloudflareTokenScopeGrammar({ [cfId(1)]: { access: 'admin', resource: 'zone' } } as never)).toThrow(TypeError);
+    expect(() => createCloudflareTokenScopeGrammar({ [cfId(1)]: { access: 'read', resource: 'user' } } as never)).toThrow(TypeError);
+    expect(() => createCloudflareTokenScopeGrammar({})).toThrow(TypeError);
+  });
+
+  it('keeps its own frozen copy of the catalogue', () => {
+    const catalogue = { [cfId(1)]: { access: 'read' as const, resource: 'zone' as const } };
+    const own = createCloudflareTokenScopeGrammar(catalogue);
+    catalogue[cfId(1)].access = 'write' as never;
+    expect(own.permissionGroups[cfId(1)]).toEqual({ access: 'read', resource: 'zone' });
+    expect(Object.isFrozen(own.permissionGroups)).toBe(true);
+    expect(own.classifyRisk({ account: ACCOUNT, permissionGroups: [cfId(1)], lifetime: 60 })).toBe('read');
+  });
+});

@@ -208,6 +208,31 @@ await minter.revoke(revokeHandle); // idempotent
 - `revoke` calls `DELETE /installation/token` with the token, even after the local clock passes `expiresAt`. A 401 (the token no longer works, revoked or expired) counts as revoked; the minter does not wait for a body when the status decides. A `DELETE` with no answer within 10 seconds rejects with a retryable `provider_unavailable`; a `revoke` of the same handle from another request waits for that `DELETE` only until the same deadline, on `monotonicNow`, and a `revoke` after it sends a new `DELETE`. The `DELETE` itself is not aborted at that deadline: it stays open 20 seconds more, watched from its dispatch (inside `waitUntil` when given; those 10 + 20 seconds fit the 30 seconds Workers allow), then aborted, and an answer the abort itself delivers is still taken for one more second where the runtime allows. A 204 or 401 in that time, for a `revoke` or a cleanup `DELETE`, still marks the token revoked: a later `revoke` resolves without a call, a cleanup stops retrying, and an idempotency key held for that token is updated as if the `DELETE` had answered in time. The revoke handle keeps the token outside the object, so serialising or inspecting it never reveals the token, and only the minter that returned it can use it, in the same process.
 - The minter never logs the App JWT or the installation token, and redacts them (and anything shaped like a JWT or GitHub token) from provider messages in errors.
 
+`@plugfn/providers/cloudflare-tokens` provides `createCloudflareTokenMinter({ apiToken, parentScope, permissionGroups })`, which uses a parent account-owned Cloudflare API token to mint short-lived child tokens. It ships in the next `@plugfn/providers` release. Live Cloudflare verification is deferred to OMR-56; the tests use recorded responses.
+
+```ts
+const minter = createCloudflareTokenMinter({
+  apiToken: env.CLOUDFLARE_PARENT_TOKEN,
+  permissionGroups: { [dnsReadId]: { access: 'read', resource: 'zone' } },
+  parentScope: { account: accountId, permissionGroups: [dnsReadId], zones: ['*'], lifetime: 3600 },
+  namePrefix: 'omr:',
+});
+const { secret, expiresAt, revokeHandle } = await minter.mint({
+  installation: { accountId, sessionId },
+  scope: { account: accountId, permissionGroups: [dnsReadId], zones: [zoneId], lifetime: 900 },
+  ttl: 900,
+});
+for (const orphan of await minter.list({ namePrefix: 'omr:' })) await minter.revoke(orphan.revokeHandle);
+```
+
+- The grammar (`createCloudflareTokenScopeGrammar(permissionGroups)`, also `minter.grammar`) has an `account` (exactly one account ID), `permissionGroups` (IDs from the catalogue, each classified `read` or `write` and by the resources it applies to: `account`, `zone` or `workersScript`), `zones` and `workersScripts` (exact IDs and names, or prefix globs such as `*` or `omr-*` in an envelope) and a `lifetime` in seconds (60 to 86,400).
+- `mint` checks the scope (the `isSubset` snapshot, or the input shape normalised once) against `parentScope` and refuses anything outside it with `ScopeNotGrantable` before any request, as it does a `ttl` above the scope's `lifetime`, a glob, no permission group, or zones or scripts without matching permission groups (or the reverse).
+- It calls `POST /accounts/{id}/tokens` with one policy per resource kind: account groups on `com.cloudflare.api.account.<account>`, zone groups on each `com.cloudflare.api.account.zone.<zone>`, and script groups on each `com.cloudflare.edge.worker.script.<account>.<script>` (this script resource key is unverified until OMR-56). The token is named `<namePrefix><sessionId>` (`plugfn:` by default) and always carries `expires_on`, at most `ttl` seconds from now, rounded down to the second: the create body type requires it and the minter checks it again at run time before sending. The answer must echo the name, `expires_on`, an `active` status and the policies exactly; otherwise the minter deletes the token (three attempts) and fails with `provider_error`, or `rejected_credential_not_revoked` with a `revokeHandle` when the delete fails.
+- A 400 or 422 is `ScopeNotGrantable`, 401 `unauthorized`, 403 `forbidden`, 404 `installation_not_found`, 429 and 5xx a retryable `provider_unavailable`. A POST with no answer within 30 seconds is aborted. A POST that may have created a token the minter cannot see (a lost or unreadable success, or, for a keyed mint, a timeout, connection failure or 5xx) is `mint_outcome_unknown`: the token expires at its `expires_on`, and `list` finds it by name.
+- `idempotencyKey`s are held in memory per minter instance from the POST until no token from it can be live (its `expires_on` plus a five-minute clock-skew tolerance, on `monotonicNow`), unless a 4xx, a deleted rejected token or a `revoke` of the credential frees the key first. A same-key mint waits for a pending one at most as long as that mint can take, then rejects with `mint_outcome_unknown`.
+- `revoke` calls `DELETE /accounts/{id}/tokens/{token_id}`; a 404 (already deleted) resolves. `list({ namePrefix })` pages through `GET /accounts/{id}/tokens` and returns the tokens whose name starts with `namePrefix`, which must start with the minter's own prefix, each with a `revokeHandle`. Handles hold IDs and the name, never a token value, and only the minter that returned them accepts them.
+- Neither the parent token nor a child token value appears in an error message, field or cause; anything shaped like an API token is redacted from Cloudflare's messages.
+
 ## OAuth migration
 
 Version 0.2.0 removes the legacy `OAuthFlowHandler` export and
