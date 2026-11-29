@@ -1408,9 +1408,12 @@ function renderFish(root: Level): string {
     `            continue`,
     `        end`,
     `        set skip none`,
-    // Commander reads a -- after a group naming a flag with a required value (-v-out --) as that value.
+    // Commander reads the word after a group naming a flag with a required value as that value, even when it starts
+    // with - (-v-config --format, -v-out --), so the walk keeps commander's path there.
+    `        if test -n "$after"; and string match -q -- '-*' "$word"`,
+    `            continue`,
+    `        end`,
     `        if test "$word" = '--'`,
-    `            test -n "$after"; and continue`,
     `            return 1`,
     `        end`,
     `        if string match -q -- '-*' "$word"`,

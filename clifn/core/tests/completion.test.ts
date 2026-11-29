@@ -1180,6 +1180,18 @@ describe("fish completion script", () => {
         `        set values`,
         `        set take ''`,
         `        if test $skip = value; or begin; test $skip = optional; and not string match -q -- '-*' "$word"; end`,
+        `            set skip none`,
+        `            continue`,
+        `        end`,
+        `        set skip none`,
+        // Commander reads the word after a group naming a flag with a required value as that value, even when it
+        // starts with -: `demo -v-config --format serve --p` offers --port, and `-v-config -- ` is not the end.
+        `        if test -n "$after"; and string match -q -- '-*' "$word"`,
+        `            continue`,
+        `        end`,
+        `        if test "$word" = '--'`,
+        `            return 1`,
+        `        end`,
       ].join("\n"),
     );
     expect(fn("path")).toContain(
@@ -1240,8 +1252,7 @@ describe("fish completion script", () => {
   });
 
   it("offers no flags, subcommands or choices after a standalone --, leaving fish's default file completion", () => {
-    // Only after a group naming a flag with a required value, which commander reads it as, is a -- not the end.
-    expect(fn("path")).toContain(`        if test "$word" = '--'\n            test -n "$after"; and continue\n            return 1\n        end`);
+    expect(fn("path")).toContain(`        if test "$word" = '--'\n            return 1\n        end`);
     const completeLines = lines.filter((candidate) => candidate.startsWith("complete "));
     expect(completeLines.length).toBeGreaterThan(0);
     for (const line of completeLines) {

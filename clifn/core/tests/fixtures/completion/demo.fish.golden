@@ -57,8 +57,10 @@ function __clifn_demo_path --description 'Print the demo subcommand path on the 
             continue
         end
         set skip none
+        if test -n "$after"; and string match -q -- '-*' "$word"
+            continue
+        end
         if test "$word" = '--'
-            test -n "$after"; and continue
             return 1
         end
         if string match -q -- '-*' "$word"
