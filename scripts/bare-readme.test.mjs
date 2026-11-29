@@ -517,6 +517,11 @@ test('targetResolves agrees with Node for the exports shapes it handles', async 
     './bad-then-good': ['o.js', './o.js'],
     './bad-nested': { node: ['o.js'], default: './o.js' },
     './dotdot': './x/../o.js',
+    './dotdot-first': './../o.js',
+    './dot-first': '././o.js',
+    './node-modules-case': './NODE_MODULES/o.js',
+    './encoded-dotdot': './%2e%2e/o.js',
+    './nested-dir': './sub/o.js',
   };
   mkdirSync(path.join(root, 'node_modules/pkg'), { recursive: true });
   writeFileSync(path.join(root, 'node_modules/pkg/o.js'), 'export default 1;\n');

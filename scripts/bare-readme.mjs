@@ -461,10 +461,13 @@ export function targetResolves(target, conditions) {
   return resolveTarget(target, conditions) === 'resolved';
 }
 
+/** Node's invalidSegmentRegEx: ".", "..", "node_modules" (any case, or percent-encoded) as a path segment. */
+const INVALID_TARGET_SEGMENT = /(^|\\|\/)((\.|%2e)(\.|%2e)?|(n|%6e|%4e)(o|%6f|%4f)(d|%64|%44)(e|%65|%45)(_|%5f)(m|%6d|%4d)(o|%6f|%4f)(d|%64|%44)(u|%75|%55)(l|%6c|%4c)(e|%65|%45)(s|%73|%53))?(\\|\/|$)/i;
+
 /** 'resolved', 'blocked' (an explicit null) or 'unmatched' (no condition applies), per Node's PACKAGE_TARGET_RESOLVE. */
 function resolveTarget(target, conditions) {
   // Node refuses a target that isn't a "./" path inside the package (ERR_INVALID_PACKAGE_TARGET); in an array it moves on.
-  if (typeof target === 'string') return /^\.\/(?!.*(?:^|\/)\.\.?(?:\/|$))/.test(target) && !/(?:^|\/)node_modules(?:\/|$)/.test(target.slice(2)) ? 'resolved' : 'blocked';
+  if (typeof target === 'string') return target.startsWith('./') && !INVALID_TARGET_SEGMENT.test(target.slice(2)) ? 'resolved' : 'blocked';
   if (target === null) return 'blocked';
   if (typeof target !== 'object') return 'unmatched';
   // An array is tried in order and the first entry that resolves wins; with none, an empty array or one holding a
