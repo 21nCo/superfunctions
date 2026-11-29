@@ -66,8 +66,18 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       ownerId: { type: 'string', required: true },
       tenantId: { type: 'string', required: false },
       metadata: { type: 'json', required: false },
-      idempotencyKey: { type: 'string', required: false },
+      // Unique twice over, because schema generators read different forms:
+      // the field flag gives Prisma its @unique; the named index below is what
+      // Kysely creates and what every migration diff reconciles on an existing
+      // table. FileFn rereads a keyed init's key in any case. Bounded, so
+      // MySQL can index it: a scoped key, pending or admitted, is under 80
+      // characters, and a legacy raw key at most 255 (input validation).
+      idempotencyKey: { type: 'string', required: false, unique: true, maxLength: 255 },
       idempotencyPayloadHash: { type: 'string', required: false },
+      // 'pending' while a keyed init has not admitted its session (0.8+).
+      // Lowercase: the CLI adds a column to an existing table unquoted, and
+      // PostgreSQL folds an unquoted name to lowercase.
+      admission: { type: 'string', required: false, maxLength: 16 },
       completionVersionId: { type: 'string', required: false },
       completionClaim: { type: 'string', required: false },
       completionPublication: { type: 'json', required: false },
@@ -158,7 +168,8 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
   };
 
   return {
-    version: 1,
+    // 2: uploadSessions.admission, the bounded unique idempotencyKey.
+    version: 2,
     schemas: [files, fileVersions, uploadSessions, uploadParts, filePermissions, fileShares, fileArtifacts],
   };
 }
