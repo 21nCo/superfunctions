@@ -85,9 +85,12 @@ export interface CommitDeleteContext {
   record: Record<string, unknown>;
   /**
    * Persists `event` in the deleting write's transaction and returns its
-   * stable id. A rolled-back write discards it. Usable only until the hook
-   * returns (for an async hook, until its promise settles); a later call
-   * rejects.
+   * stable id. A rolled-back write discards it. Usable while the hook runs:
+   * for a synchronous hook, until it returns; for an async hook, until DataFn
+   * observes its promise settle. A later call rejects and stores nothing.
+   * Call it from the hook's own code: a microtask an async hook queued may
+   * still run before that point (and is then stored with the write), but a
+   * timer or event callback, or a synchronous hook's microtask, is too late.
    */
   enqueueCommitEvent(event: CommitEventInput): Promise<string>;
 }
@@ -159,16 +162,21 @@ function invalid(message: string): never {
   throw new DatafnCommitEventsError("DATAFN_COMMIT_EVENTS_INVALID", message);
 }
 
-/** Throws unless the database stored `column` exactly as written (a too-small column can truncate it). */
-function assertStored(row: Record<string, unknown> | null, column: string, written: string): string {
-  const stored = row?.[column];
-  if (stored !== written) {
-    throw new DatafnCommitEventsError(
-      "DATAFN_COMMIT_EVENTS_STORAGE_MISMATCH",
-      `The database did not store the commit event's ${column} as written; check that the column holds long text`,
-    );
+/**
+ * Throws unless the database stored every column in `written` exactly as
+ * written (a too-small column can truncate a value, a trigger can change
+ * one). Every write DataFn later relies on reads its row back in the same
+ * transaction and checks it here, so a mismatch rolls that write back.
+ */
+function assertStoredRow(row: Record<string, unknown> | null, written: Record<string, string>): void {
+  for (const [column, value] of Object.entries(written)) {
+    if (row?.[column] !== value) {
+      throw new DatafnCommitEventsError(
+        "DATAFN_COMMIT_EVENTS_STORAGE_MISMATCH",
+        `The database did not store the commit event's ${column} as written; check that the column holds long text`,
+      );
+    }
   }
-  return written;
 }
 
 /**
@@ -376,19 +384,20 @@ async function insertCommitEvent(
   const { type, payload } = validateEventInput(event);
   const id = randomUUID();
   const now = new Date().toISOString();
-  // What a callback sees of the event; each must be stored exactly.
+  // What a callback sees of the event, and what claims and drains select
+  // by; each must be stored exactly.
   const identity = {
+    id,
     namespace,
     namespace_key: commitEventNamespaceKey(namespace),
     type,
     resource,
     record_id: recordId,
     payload,
+    state: "queued",
   };
   await tx.internal.create(COMMIT_EVENT_OUTBOX_TABLE, {
-    id,
     ...identity,
-    state: "queued",
     decision: "",
     generation: 0,
     fence_token: "",
@@ -401,7 +410,7 @@ async function insertCommitEvent(
   // Read back in the write's transaction: a column the database cut short
   // (or changed) fails the write instead of reaching the resolver changed.
   const stored = await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: id }]);
-  for (const [column, written] of Object.entries(identity)) assertStored(stored, column, written);
+  assertStoredRow(stored, identity);
   return id;
 }
 
@@ -987,18 +996,17 @@ export async function drainCommitEvents(
           })) === 0) throw new LostClaimError();
           return "deferred";
         }
+        const authorization = { state: "authorized", decision: decision.payload };
         if ((await tx.internal.update(COMMIT_EVENT_OUTBOX_TABLE, where, {
-          state: "authorized",
-          decision: decision.payload,
+          ...authorization,
           ...touched(),
         })) === 0) throw new LostClaimError();
-        // Delivered from the decision as stored, as every replay is: one the
-        // database cut short rolls the decision back instead.
-        claimed.decision = assertStored(
-          await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, where),
-          "decision",
-          decision.payload,
-        );
+        // Delivered from the decision as stored, as every replay is, and
+        // replayed only while the state reads "authorized": a state or
+        // decision the database stored differently rolls the decision back
+        // instead, so the event stays queued and is retried.
+        assertStoredRow(await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, where), authorization);
+        claimed.decision = decision.payload;
         return "authorized";
       },
     );

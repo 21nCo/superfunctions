@@ -43,11 +43,25 @@ const NS = `data54-${run}`;
 
 const processes = new Map<Adapter, Kysely<any>>();
 
+/**
+ * Per-session limits on every fixture connection, so a lock a test or a
+ * leaked transaction holds ends the waiting statement (and a transaction
+ * left idle ends) instead of blocking the suite, its reset or its cleanup.
+ */
+const SESSION_LIMITS = [
+  "-c lock_timeout=20s",
+  "-c statement_timeout=20s",
+  "-c idle_in_transaction_session_timeout=45s",
+];
+
 /** A new connection pool over the database, as a separate process would have. */
 function startProcess(max = 4, isolation?: "repeatable read"): Adapter {
-  const options = isolation ? `-c default_transaction_isolation=${isolation.replace(" ", "\\ ")}` : undefined;
+  const options = [
+    ...SESSION_LIMITS,
+    ...(isolation ? [`-c default_transaction_isolation=${isolation.replace(" ", "\\ ")}`] : []),
+  ].join(" ");
   const kysely = new Kysely<any>({
-    dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: url, max, ...(options ? { options } : {}) }) }),
+    dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: url, max, options }) }),
   });
   const db = kyselyAdapter({
     db: kysely,
@@ -74,7 +88,8 @@ function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => voi
 
 /** Parked transactions' releases and pending work of the running test; `settle` frees and awaits them. */
 const releases: Array<() => void> = [];
-const pending: Array<Promise<unknown>> = [];
+/** Tracked work still running; each entry removes itself when it settles. */
+const pending = new Set<Promise<unknown>>();
 
 /** A release the test fires, and `settle` fires too if the test ended first. */
 function gate(): { promise: Promise<void>; resolve: () => void } {
@@ -85,7 +100,11 @@ function gate(): { promise: Promise<void>; resolve: () => void } {
 
 /** `work`, awaited by `settle` before the next test, reset, drop or pool close. */
 function track<T>(work: Promise<T>): Promise<T> {
-  pending.push(work.catch(() => undefined));
+  const entry: Promise<unknown> = work.then(
+    () => void pending.delete(entry),
+    () => void pending.delete(entry),
+  );
+  pending.add(entry);
   return work;
 }
 
@@ -104,10 +123,21 @@ async function within<T>(promise: Promise<T>, label: string, ms = 15_000): Promi
   }
 }
 
-/** Releases every parked transaction and waits for all tracked work to settle. */
+/**
+ * Releases every parked transaction and waits for all tracked work to
+ * settle. Work still running after the wait stays tracked: the next reset
+ * and afterAll then refuse to touch the database under it.
+ */
 async function settle(): Promise<void> {
   for (const release of releases.splice(0)) release();
-  await within(Promise.all(pending.splice(0)), "parked writes and drains to settle", 30_000);
+  await within(Promise.all([...pending]), "parked writes and drains to settle", 30_000);
+}
+
+/** Throws, naming `step`, while tracked work an earlier test left is still running. */
+function assertNoLeak(step: string): void {
+  if (pending.size > 0) {
+    throw new Error(`${pending.size} tracked write(s) or drain(s) are still running; ${step} is skipped so it never runs under them`);
+  }
 }
 
 /** Whether `promise` is still pending after `ms`. */
@@ -138,6 +168,12 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
         failures.push(error);
       }
     };
+    if (pending.size > 0) {
+      // Database work is still running: leave the tables and pools to it
+      // (the sessions' lock and statement timeouts end it) and report the leak.
+      for (const release of releases.splice(0)) release();
+      assertNoLeak("dropping and cleaning the run's tables and closing its pools");
+    }
     try {
       await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS "${noteTable}"`));
       await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS "${attachmentTable}"`));
@@ -151,6 +187,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
 
   /** Removes events and rows left by an earlier test. */
   async function reset(): Promise<void> {
+    assertNoLeak("this test's reset");
     await admin.rawSql!.execute(`DELETE FROM "${attachmentTable}"`);
     await admin.rawSql!.execute(`DELETE FROM "${noteTable}"`);
     await ensureCommitEventTables(admin);

@@ -1204,6 +1204,36 @@ describe("DATA-54 commit event contract", () => {
     expect(String(row.last_error)).toContain("did not store the commit event's decision");
   });
 
+  it("rolls the authorization back when the database cuts its state short, then delivers the event once", async () => {
+    const base = memoryAdapter() as Adapter;
+    const app = await serveCleanup(base);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    // A too-small state column (non-strict MySQL) would keep "author".
+    const truncating = interceptInternal(base, async (method, table, args, call) => {
+      if (method === "update" && table === COMMIT_EVENT_OUTBOX_TABLE && args[1]?.state === "authorized") {
+        return call(args[0], { ...args[1], state: "author" });
+      }
+      return call(...args);
+    });
+    const sink: unknown[] = [];
+    const options = {
+      resolve: async () => ({ action: "cleanup" as const, payload: { objectId: "obj-1" } }),
+      deliver: async (event: { decision: unknown }) => void sink.push(event.decision),
+    };
+    expect(await drainCommitEvents(truncating, { ...options, now: () => Date.now() + 1_000 }))
+      .toMatchObject({ claimed: 1, retried: 1, delivered: 0 });
+    expect(sink).toEqual([]);
+    const [row] = await events(base);
+    expect(row).toMatchObject({ state: "queued", decision: "" });
+    expect(String(row.last_error)).toContain("did not store the commit event's state");
+    const later = () => Date.now() + 10 * 60_000;
+    expect(await drainCommitEvents(base, { ...options, now: later })).toMatchObject({ claimed: 1, delivered: 1 });
+    expect(await drainCommitEvents(base, { ...options, now: later })).toMatchObject({ claimed: 0 });
+    expect(sink).toEqual([{ objectId: "obj-1" }]);
+    expect(await events(base)).toEqual([]);
+  });
+
   it("retries an event, without resolving it, when a configured fenceNamespaces returns no array", async () => {
     const db = memoryAdapter() as Adapter;
     const app = await serveCleanup(db);
@@ -1350,14 +1380,16 @@ describe("DATA-54 commit event contract", () => {
     expect(resolved).toEqual(["real"]);
   });
 
-  it.each(["namespace", "namespace_key", "type", "resource", "record_id"])(
-    "fails the delete, leaving no event, when the database cuts the event's %s short",
+  it.each(["id", "namespace", "namespace_key", "type", "resource", "record_id", "state"])(
+    "fails the delete, leaving no event, when the database stores the event's %s differently",
     async (column) => {
       const base = memoryAdapter() as Adapter;
       const truncating = interceptInternal(base, async (method, table, args, call) => {
         if (method === "create" && table === COMMIT_EVENT_OUTBOX_TABLE) {
           const [row] = args;
-          return call({ ...row, [column]: String(row[column]).slice(0, 3) });
+          // A cut-short column, or (for the id) a trigger that assigns another.
+          const changed = column === "id" ? `${row.id}-changed` : String(row[column]).slice(0, 3);
+          return call({ ...row, [column]: changed });
         }
         return call(...args);
       });
@@ -1447,6 +1479,36 @@ describe("DATA-54 commit event contract", () => {
     expect(late).toHaveLength(1);
     await expect(late[0]).rejects.toThrow(/after its onDelete hook returned/);
     expect(await events(db)).toEqual([]);
+  });
+
+  it("pins an async hook's enqueue cutoff: its own microtask is stored with the write, its timer rejects", async () => {
+    const db = memoryAdapter() as Adapter;
+    const late: Array<Promise<string>> = [];
+    const app = await serveCleanup(db, [
+      datafnCommitEventsPlugin({
+        resources: ["attachment"],
+        // No await: the returned promise has settled before DataFn awaits it.
+        async onDelete(ctx) {
+          const objectId = String(ctx.record.objectId);
+          queueMicrotask(() => {
+            late.push(ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: { objectId, via: "microtask" } }));
+          });
+          setTimeout(() => {
+            const enqueued = ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: { objectId, via: "timer" } });
+            enqueued.catch(() => {});
+            late.push(enqueued);
+          }, 0);
+        },
+      }),
+    ]);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(late).toHaveLength(2);
+    await expect(late[0]).resolves.toEqual(expect.any(String));
+    await expect(late[1]).rejects.toThrow(/after its onDelete hook returned/);
+    const stored = await events(db);
+    expect(stored.map((row) => JSON.parse(String(row.payload)).via)).toEqual(["microtask"]);
   });
 
   it("leaves an event whose claim failed for a later drain and settles the others", async () => {
