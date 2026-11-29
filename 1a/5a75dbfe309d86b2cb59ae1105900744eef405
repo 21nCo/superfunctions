@@ -1,0 +1,21 @@
+mcpfn/core/tests/openapi-helpers.ts
+  s_9bdc18f3e3bb7a::t_678e5bd52697dd 63-71,75
+mcpfn/core/vitest.config.ts
+  s_9bdc18f3e3bb7a::t_da74de5f9680ea 24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1a5a75dbfe309d86b2cb59ae1105900744eef405",
+  "prompts": {},
+  "sessions": {
+    "s_9bdc18f3e3bb7a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "486e6542-e91c-40ae-8f6a-0f7da25d9b0a",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
