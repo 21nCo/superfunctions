@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2
+
+- Credential minters (SFNS-111): the `CredentialMinter` interface (`mint({ installation, scope, ttl })` returning `{ secret, expiresAt, revokeHandle }`, and an idempotent `revoke(handle)`) with a scope grammar and the typed `CredentialMinterError` and `ScopeNotGrantable` errors. The credentials and scopes modules are also the `@plugfn/core/credentials` and `@plugfn/core/scopes` subpaths, so Workers code can load them without the rest of PlugFn; the `plugfn` front door re-exports only the root, so import the subpaths from `@plugfn/core` at the same version. See [Credential minters](./core/README.md#credential-minters). The GitHub App installation-token minter (`@plugfn/providers/github-app`) ships in the next `@plugfn/providers` release; `@plugfn/providers` 0.0.4 does not have it.
+- `@plugfn/cli` 0.3.2 depends on `@clifn/core` 0.10.0. Its README lists every command (`doctor`, `providers`, `connections`, `sync backfill` and `webhooks replay` were missing) and gives `test --connection-id` its real name.
+- The `plugfn` package's README, its npm page, is PlugFn's full README: install, quick start, route mounting, the command line, readiness and docs, drawn from the product, core and CLI READMEs.
+
 ## 0.3.1
 
 - The core is published as `@plugfn/core`. The unscoped `plugfn` package is now PlugFn's front door: `import … from "plugfn"` re-exports `@plugfn/core` at the same version (every named export of `plugfn@0.3.0`, plus the scope additions below), and it keeps the core's `superfunctions` schema-discovery metadata. `npx plugfn` runs `@plugfn/cli` at the same version. Depend on `@plugfn/core` for the scoped package; `plugfn` keeps working as before.

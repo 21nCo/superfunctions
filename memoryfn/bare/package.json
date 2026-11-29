@@ -1,6 +1,6 @@
 {
   "name": "memoryfn",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "description": "MemoryFn: import \"memoryfn\" for @memoryfn/core",
   "type": "module",
   "exports": {
@@ -20,7 +20,7 @@
     "test": "node --test test/front-door.test.mjs"
   },
   "dependencies": {
-    "@memoryfn/core": "0.0.7"
+    "@memoryfn/core": "0.0.8"
   },
   "license": "MIT",
   "repository": {

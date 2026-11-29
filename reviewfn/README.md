@@ -1,8 +1,10 @@
 # ReviewFn
 
+<!-- region:intro -->
 ReviewFn is a portable, evidence-backed pull-request reviewer. It captures an immutable base/head change, freezes authoritative issue and repository context, runs approved tests in a disposable checkout, asks a compatible review harness for structured assessments, validates every source/evidence/code reference, and publishes one current-head advisory summary.
 
 The first release is deliberately advisory. It cannot edit code, push, merge, or treat a completed model invocation as proof that the requested behavior is complete.
+<!-- endregion:intro -->
 
 ## Packages
 
@@ -20,24 +22,35 @@ Every package is independently installable. No package depends on another Superf
 
 ## Local quick start
 
-Requires Node.js 22 or newer, Git, and a supported Codex CLI installation.
-
-Run it once with `npx reviewfn <command>` (the `reviewfn` package fetches the CLI at its own version), or install the CLI in the repository:
+<!-- region:quickstart -->
+Requires Node.js 22 or newer, Git, a supported Codex CLI installation, and Docker with the pinned test image (see
+[security](./docs/security.md)): `preflight` checks the execution environment even when the policy lists no tests. The
+configuration `init` writes reads the model credential from `CODEX_API_KEY` (`inference.credentialEnv` in
+`.reviewfn/config.json`), so set it, or change that setting, before the first run.
 
 ```sh
-npm install --save-dev @superfunctions/reviewfn-cli
 npx reviewfn init
 npx reviewfn preflight --base origin/main --head HEAD --issue ENG-123
 npx reviewfn review --base origin/main --head HEAD --issue ENG-123
 ```
 
-Reports are written to `.reviewfn/output/report.json` and `.reviewfn/output/report.md`; content-addressed evidence is written under `.reviewfn/artifacts`. Add those two generated directories to the consumer repository's ignore rules.
+`npx reviewfn` runs `@superfunctions/reviewfn-cli` at the `reviewfn` package's own version: a copy installed in the
+repository when it is that version, or else one npm fetches. To pin the version in the repository, install the front
+door at that version (`npm install --save-dev reviewfn@<version>`).
+
+Publishing to a pull request is a separate step: generate the report for that pull request (`--pull-request N`) with
+the PR authentication described in [GitHub setup](./docs/github-action.md), then run `reviewfn publish` in its own job
+with `GITHUB_TOKEN`.
+
+Reports are written to `.reviewfn/output/report.json` and `.reviewfn/output/report.md`, with content-addressed evidence under `.reviewfn/output/artifacts` (`--output` moves all three). `reviewfn panel` keeps its evidence under `.reviewfn/artifacts`. Add `.reviewfn/output` and `.reviewfn/artifacts` to the consumer repository's ignore rules.
 
 For a connection-free setup, retain only the `repository-markdown` context adapter. For Linear, add `composio-linear` with an explicit `account`, `expectedWorkspace`, and `issue`. ReviewFn never embeds a personal connected-account ID.
+<!-- endregion:quickstart -->
 
 ## Panel review
 
-`reviewfn panel` runs several harness slots over the same frozen change and combines their findings into one panel report. `reviewfn init --panel` writes a `.reviewfn/panel.json` template to start from.
+<!-- region:panel -->
+`reviewfn panel` runs several harness slots over the same frozen change and combines their findings into one panel report. It uses the `config.json` and `policy.json` that `reviewfn init` writes, so run that first; `reviewfn init --panel` then adds a `.reviewfn/panel.json` template. Set each slot's `harness.version` to the exact version the harness reports (for Codex, the output of `codex --version`): a slot that reports another version never counts.
 
 ```sh
 npx reviewfn init --panel
@@ -45,10 +58,12 @@ npx reviewfn panel --base origin/main --head HEAD --issue ENG-123
 npx reviewfn report --panel
 ```
 
-The run writes `.reviewfn/output/panel-report.json` and `.reviewfn/output/panel-report.md`, with its evidence under `.reviewfn/artifacts`. Harness adapters resolve only from a fixed table (`codex`, `claude-code`, `cli`). The Codex adapter ships as a direct dependency of the CLI; the `claude-code` and `cli` packages are not published yet and will resolve once installed next to the CLI. A slot whose adapter package is missing fails preflight with `REVIEWFN_HARNESS_NOT_INSTALLED`. The exit code is 0 for complete coverage, 2 for incomplete coverage or an unmet quorum, 3 for a failed preflight, 4 for a canceled run and 1 for any other error. The verdict never changes it. See [panel review](./docs/panel.md).
+The run writes `.reviewfn/output/panel-report.json` and `.reviewfn/output/panel-report.md`, with its evidence under `.reviewfn/artifacts`. Harness adapters resolve only from a fixed table (`codex`, `claude-code`, `cli`). The Codex adapter ships as a direct dependency of the CLI; the `claude-code` and `cli` adapters (`@superfunctions/reviewfn-harness-claude-code`, `@superfunctions/reviewfn-harness-cli`) are optional and resolve once installed next to the CLI. A slot whose adapter package is missing fails preflight with `REVIEWFN_HARNESS_NOT_INSTALLED`. The exit code is 0 for complete coverage, 2 for incomplete coverage or an unmet quorum, 3 for a failed preflight, 4 for a canceled run and 1 for any other error. The verdict never changes it. See [panel review](./docs/panel.md).
+<!-- endregion:panel -->
 
 ## Guarantees
 
+<!-- region:guarantees -->
 - Run identity records base, head, merge-base, diff, context, policy, prompt, harness, model and budget provenance.
 - Every requirement must resolve to exactly one assessment.
 - Incomplete context, quota, timeout, malformed output, cancellation and stale heads cannot produce or publish a passing review.
@@ -56,6 +71,7 @@ The run writes `.reviewfn/output/panel-report.json` and `.reviewfn/output/panel-
 - A PR that changes auto-loaded agent instruction/configuration paths is rejected before inference.
 - GitHub publication maintains one profile summary and idempotently updates the same run's check.
 - Advisory output uses a neutral GitHub check; gating remains a separately authorized, calibrated policy.
+<!-- endregion:guarantees -->
 
 See [configuration](./docs/configuration.md), [security](./docs/security.md), [GitHub setup](./docs/github-action.md), [report contract](./docs/report-schema.md), [panel report contract](./docs/panel-report-schema.md), and [evaluation](./docs/evaluation.md).
 
