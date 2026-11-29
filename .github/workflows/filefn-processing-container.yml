@@ -91,11 +91,14 @@ jobs:
           echo "::error::bucket $STORAGE_R2_S3_BUCKET was not ready after 30 attempts (last HTTP ${status:-none})"
           exit 1
 
-      # Images build on Depot's builders (persistent layer cache, native amd64) and load back into the runner's Docker.
+      # Images build on Depot's builders (persistent layer cache) and load back into the runner's Docker.
+      # Pull requests from forks build with the runner's own Docker and never reach the Depot project.
       - name: Set up the Depot CLI
+        if: ${{ github.event.pull_request.head.repo.fork != true }}
         uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
       - name: Build the image's build stage
+        if: ${{ github.event.pull_request.head.repo.fork != true }}
         uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
         with:
           project: ${{ env.DEPOT_PROJECT_ID }}
@@ -105,8 +108,10 @@ jobs:
           platforms: linux/amd64
           tags: filefn-processing-container:build
           load: true
-          # Fork pull requests get no OIDC token, so they build with the runner's own buildx.
-          buildx-fallback: ${{ github.event.pull_request.head.repo.fork == true }}
+
+      - name: Build the image's build stage (fork pull request)
+        if: ${{ github.event.pull_request.head.repo.fork == true }}
+        run: docker build --target build -f filefn/processing/container/Dockerfile -t filefn-processing-container:build .
 
       - name: Run the container suite in the image against MinIO (thumbnail, rasterized PDF page and native OCR)
         run: >-
@@ -118,6 +123,7 @@ jobs:
           npm test --workspace @filefn/processing-container
 
       - name: Build the runtime image
+        if: ${{ github.event.pull_request.head.repo.fork != true }}
         uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
         with:
           project: ${{ env.DEPOT_PROJECT_ID }}
@@ -126,7 +132,10 @@ jobs:
           platforms: linux/amd64
           tags: filefn-processing-container:ci
           load: true
-          buildx-fallback: ${{ github.event.pull_request.head.repo.fork == true }}
+
+      - name: Build the runtime image (fork pull request)
+        if: ${{ github.event.pull_request.head.repo.fork == true }}
+        run: docker build -f filefn/processing/container/Dockerfile -t filefn-processing-container:ci .
 
       - name: Smoke-test the runtime image
         run: |
