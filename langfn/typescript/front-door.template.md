@@ -2,7 +2,7 @@
 
 <!-- include ../README.md#intro -->
 
-This is the TypeScript package, `langfn` on npm. The Python package is `langfn` on PyPI and releases separately.
+This is the TypeScript package, `langfn` on npm. The Python SDK releases separately.
 
 Current release targets: TypeScript `0.2.3`, Python `0.1.0`.
 
@@ -12,12 +12,8 @@ Current release targets: TypeScript `0.2.3`, Python `0.1.0`.
 npm install langfn@0.2.3
 ```
 
-Python users install the Python package, which releases on its own schedule (see
-[its PyPI page](https://pypi.org/project/langfn/) for published versions):
-
-```bash
-pip install langfn
-```
+The Python package releases on its own schedule. Its PyPI release (0.0.1) predates this SDK and isn't usable as
+published, so there is no Python install to recommend yet.
 
 ## Quick start
 
@@ -88,4 +84,4 @@ npm run gate:langfn-release
 | Package | What it is |
 | --- | --- |
 | `langfn` (npm) | The TypeScript SDK: the client at the root and each area under its own subpath |
-| `langfn` (PyPI) | The Python SDK; it releases separately, so check its own release notes for what it covers |
+| `langfn` (PyPI) | The Python SDK, released separately; its current PyPI release isn't usable yet |

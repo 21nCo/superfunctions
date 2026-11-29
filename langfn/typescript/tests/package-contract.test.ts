@@ -62,8 +62,9 @@ describe("package contract", () => {
       expect(content).toContain("TypeScript `0.2.3`, Python `0.1.0`");
       expect(content).toContain("npm install langfn@0.2.3");
     }
-    // The npm README installs the published Python package; the repository README names the Python release target.
+    // The repository README names the Python release target; the npm README recommends no Python install until one
+    // is published and usable.
     expect(rootReadme).toContain("pip install langfn==0.1.0");
-    expect(tsReadme).toContain("pip install langfn\n");
+    expect(tsReadme).not.toContain("pip install");
   });
 });
