@@ -4069,3 +4069,85 @@ describe('createRestorableSession: an adapter that ignores the abort signal', ()
     expect(await stored(US)).toMatchObject({ hint: { actorId: 'user-a', authority: US } });
   });
 });
+
+describe('createRestorableSession: round-1 delta review cases', () => {
+  it('keeps a peer record when a reset reported by an obsolete read signs out from onError', async () => {
+    // Reads take their snapshot, then wait, so a held read returns what the store held when it began.
+    const records = new Map<string, unknown>();
+    const reads = gate();
+    const inner: AuthFnSessionHintStore = {
+      async read(scope) {
+        const snapshot = records.has(scope) ? JSON.parse(JSON.stringify(records.get(scope))) : null;
+        await reads.pass();
+        return snapshot;
+      },
+      async compareAndSet(write) {
+        const stored = records.get(write.authority) ?? null;
+        const revision = (stored as { revision?: number } | null)?.revision ?? 0;
+        if (revision !== write.expectedRevision || write.isCurrent(stored) !== true) {
+          return false;
+        }
+        records.set(write.authority, JSON.parse(JSON.stringify(write.record)));
+        return true;
+      }
+    };
+    records.set(EU, { revision: 2, hint: hintOf('user-b', 'session-b') });
+    let signedOut: Promise<AuthFnRestorableSessionState> | undefined;
+    const onError = vi.fn(() => {
+      signedOut ??= session.signedOut();
+    });
+    const { session } = tab({ fetchSession: offline, store: inner, onError });
+    await session.start();
+    expect(session.getState()).toMatchObject({ status: 'unverified', hint: { actorId: 'user-b' } });
+
+    // The store rolls back to C at revision 1; a refresh reads that and is held.
+    records.set(EU, { revision: 1, hint: hintOf('user-c', 'session-c') });
+    reads.hold();
+    const obsolete = session.refresh();
+    await settle();
+    void session.refresh();
+    // A peer stores a newer C record before the obsolete read returns.
+    records.set(EU, { revision: 2, hint: hintOf('user-c', 'session-c'), writer: 'peer-tab', writeId: 'peer-write' });
+    reads.release();
+    await obsolete;
+    await signedOut;
+    await settle();
+
+    expect(onError).toHaveBeenCalled();
+    expect(records.get(EU)).toMatchObject({ revision: 2, hint: { actorId: 'user-c' }, writer: 'peer-tab' });
+  });
+
+  it('settles a superseded start() when the adapter suppresses later abort listeners and never answers', async () => {
+    const { store } = recordingStore();
+    await seed(store, 'user-a', 'session-a');
+    const fetchSession: AuthFnRestorableSessionOptions['fetchSession'] = ({ authority, signal }) => {
+      if (authority === US) {
+        return Promise.resolve(answer(userSession('user-a', 'session-a')));
+      }
+      signal.addEventListener('abort', (event) => event.stopImmediatePropagation());
+      return new Promise(() => undefined);
+    };
+    const { session } = tab({ fetchSession, store });
+    let done = false;
+    const started = session.start().then((state) => {
+      done = true;
+      return state;
+    });
+    await settle();
+    await session.setAuthority(US);
+    await settle();
+    expect(done).toBe(true);
+    await started;
+    expect(await session.start()).toMatchObject({ status: 'authenticated', authority: US });
+  });
+
+  it('refuses to start without Web Crypto instead of deriving writer ids from the clock', () => {
+    vi.stubGlobal('crypto', undefined);
+    try {
+      expect(() => createRestorableSession({ authority: EU, fetchSession: offline, store: createMemorySessionHintStore() }))
+        .toThrow('createRestorableSession needs Web Crypto');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

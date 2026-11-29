@@ -472,13 +472,14 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     if (epoch !== scopeEpoch) {
       return;
     }
-    const reset = seen !== null && record.revision < seen.revision;
-    // Assigned before reporting: `onError` may change the authority, which
-    // clears `seen`, and this record must not become the new authority's baseline.
-    seen = record;
-    if (reset) {
+    if (seen && record.revision < seen.revision) {
       report(new Error('The session hint store went back to an earlier revision; it was reset'));
+      if (epoch !== scopeEpoch) {
+        // `onError` changed the authority: this record is not the new authority's baseline.
+        return;
+      }
     }
+    seen = record;
   };
   const readRecord = async (scope: string, epoch: number): Promise<StoredRecord | null> => {
     let record: StoredRecord;
@@ -1259,7 +1260,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       let outcome: Outcome;
       try {
         // A superseded run settles when it is aborted, even if the adapter ignores the signal.
-        outcome = classify(await untilAborted(options.fetchSession({ authority: scope, signal: ctl.signal }), ctl.signal));
+        outcome = classify(await untilAborted(ctl.signal, () => options.fetchSession({ authority: scope, signal: ctl.signal })));
       } catch {
         outcome = { kind: 'unverified', error: TRANSPORT_ERROR };
       }
@@ -1662,8 +1663,6 @@ function parseRecord(value: unknown, authority: string): StoredRecord {
   return freeze({ revision, hint: hint?.authority === authority ? hint : undefined, ...writer });
 }
 
-let fallbackWriterIds = 0;
-
 /** A random opaque id; it only has to differ between the sessions sharing a store. */
 function createWriterId(): string {
   const webCrypto = (globalThis as {
@@ -1672,16 +1671,19 @@ function createWriterId(): string {
   if (typeof webCrypto?.randomUUID === 'function') {
     return webCrypto.randomUUID();
   }
-  if (typeof webCrypto?.getRandomValues === 'function') {
-    return Array.from(webCrypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  if (typeof webCrypto?.getRandomValues !== 'function') {
+    // Ids every writer sharing a store can tell apart need a random source; a clock and counter can collide.
+    throw new TypeError('createRestorableSession needs Web Crypto (crypto.randomUUID or crypto.getRandomValues)');
   }
-  // Without Web Crypto (Node 18): unique within this process, which shares its stores.
-  fallbackWriterIds += 1;
-  return `${Date.now().toString(36)}.${fallbackWriterIds.toString(36)}`;
+  return Array.from(webCrypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-/** Settles with `work`, or rejects as soon as `signal` aborts, so an adapter that ignores it cannot hold the caller. */
-function untilAborted<T>(work: T | Promise<T>, signal: AbortSignal): Promise<T> {
+/**
+ * Settles with what `start()` returns, or rejects as soon as `signal` aborts,
+ * so an adapter that ignores it cannot hold the caller. The listener is added
+ * before the adapter sees the signal, so none of its listeners can suppress it.
+ */
+function untilAborted<T>(signal: AbortSignal, start: () => T | Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(signal.reason);
     if (signal.aborted) {
@@ -1689,7 +1691,15 @@ function untilAborted<T>(work: T | Promise<T>, signal: AbortSignal): Promise<T> 
     } else {
       signal.addEventListener('abort', onAbort, { once: true });
     }
-    Promise.resolve(work).then(
+    let work: Promise<T>;
+    try {
+      work = Promise.resolve(start());
+    } catch (error) {
+      signal.removeEventListener('abort', onAbort);
+      reject(error);
+      return;
+    }
+    work.then(
       (value) => {
         signal.removeEventListener('abort', onAbort);
         resolve(value);
