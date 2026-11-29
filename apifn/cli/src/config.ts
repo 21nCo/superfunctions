@@ -118,6 +118,8 @@ function validateMcpSecuritySchemes(value: unknown): void {
   if (!isPlainRecord(value)) throw new Error("mcp.securitySchemes must be an object of scheme name to scheme");
   for (const [name, scheme] of ownDataEntries(value, "mcp.securitySchemes")) {
     const at = `mcp.securitySchemes.${name}`;
+    // The generator copies the scheme table by assignment, where this name sets the prototype.
+    if (name === "__proto__") throw new Error(`${at} is not a supported scheme name`);
     if (!isPlainRecord(scheme)) throw new Error(`${at} must be a plain object`);
     const fields = new Map(ownDataEntries(scheme, at));
     const type = fields.get("type");

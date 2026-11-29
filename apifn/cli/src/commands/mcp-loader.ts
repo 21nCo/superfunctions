@@ -116,36 +116,50 @@ function snapshotRouter(router: Router<unknown>, unsecured: Array<[object, strin
   return { getRoutes: () => routes } as unknown as Router<unknown>;
 }
 
+/** The fields the introspector reads from a route's meta (KNOWN_DESCRIPTOR_KEYS in @apifn/core's introspect.ts). */
+const DESCRIPTOR_KEYS = [
+  "body",
+  "query",
+  "params",
+  "responses",
+  "summary",
+  "operationId",
+  "tags",
+  "description",
+  "deprecated",
+  "headers",
+  "security",
+] as const;
+
 function snapshotMeta(meta: unknown, route: string, unsecured: Array<[object, string]>): unknown {
   if (meta === null || (typeof meta !== "object" && typeof meta !== "function")) return meta;
   // A Proxy could answer the checks below differently from the generator's later reads.
   if (types.isProxy(meta)) throw new Error(`Route ${route}: meta is a Proxy; use a plain object`);
   const declared = "security" in meta;
-  // The introspector never reads a descriptor from an array or function, whatever is added later.
-  if (!declared && (typeof meta === "function" || Array.isArray(meta))) return meta;
-  // No security now: the copy says so for good, even if reading another field adds one to meta.
-  // (A descriptor whose fields are all absent generates what no descriptor does.)
-  if (!declared) {
-    unsecured.push([meta, route]);
-    return Object.create(meta, { security: { value: undefined } });
-  }
-  const operationId = (meta as { operationId?: unknown }).operationId;
-  const name = `${route}${typeof operationId === "string" ? ` (${operationId})` : ""}`;
+  if (!declared) unsecured.push([meta, route]);
+  const fields = meta as Record<string, unknown>;
   // The introspector reads a descriptor only from a non-array object; any other container
   // would have its security ignored.
   if (typeof meta === "function" || Array.isArray(meta)) {
+    if (!declared) return meta;
+    const operationId = typeof fields.operationId === "string" ? ` (${fields.operationId})` : "";
     throw new Error(
-      `Route ${name}: meta is ${typeof meta === "function" ? "a function" : "an array"}, so its security is not read; use a plain object`
+      `Route ${route}${operationId}: meta is ${typeof meta === "function" ? "a function" : "an array"}, so its security is not read; use a plain object`
     );
   }
-  const security = (meta as { security?: unknown }).security;
+  // Each field the introspector reads, read once from meta itself (so its getters see their own
+  // receiver): the document is built from these values, never from meta again.
+  const copy: Record<string, unknown> = {};
+  for (const key of DESCRIPTOR_KEYS) if (key in meta) copy[key] = fields[key];
+  if (!declared) return copy;
   try {
-    assertSecurityRequirements(security, "security");
+    assertSecurityRequirements(copy.security, "security");
   } catch (error) {
-    throw new Error(`Route ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    const operationId = typeof copy.operationId === "string" ? ` (${copy.operationId})` : "";
+    throw new Error(`Route ${route}${operationId}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  // The checked value, copied, shadows the original: every other field still reads through.
-  return Object.create(meta, { security: { value: structuredClone(security), enumerable: true } });
+  copy.security = structuredClone(copy.security);
+  return copy;
 }
 
 /**

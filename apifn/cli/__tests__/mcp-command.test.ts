@@ -9,7 +9,7 @@ import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { build } from "tsup";
-import { PassThrough, Readable, Writable } from "node:stream";
+import { Duplex, PassThrough, Readable, Writable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMcpFnClient, streamableHttpTarget, type McpFnClient } from "@mcpfn/client";
 import { stdioTarget } from "@mcpfn/client/stdio";
@@ -1207,6 +1207,15 @@ describe("apifn mcp loader and stdio framing", () => {
         expect(uncaught).toEqual([]);
         expect(input.listenerCount("error")).toBe(0);
       }
+      // An input without autoDestroy whose write fails: errored, not destroyed, its error a tick later.
+      const duplex = new Duplex({ read() {}, write: (_chunk, _encoding, callback) => callback(new Error("test write failed")), autoDestroy: false });
+      const transport = new LineTransport(duplex, new PassThrough());
+      await transport.start();
+      duplex.write("x");
+      await transport.close();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(uncaught).toEqual([]);
+      expect(duplex.listenerCount("error")).toBe(0);
     } finally {
       process.off("uncaughtException", onUncaught);
     }
@@ -1315,6 +1324,20 @@ describe("apifn mcp loader and stdio framing", () => {
     await writeFile(path.join(dir, "map.ts"), router(`[new Map([["keyAuth", []]])]`));
     await writeFile(path.join(dir, "undefined-scopes.ts"), router(`[{ keyAuth: undefined }]`));
     await writeFile(path.join(dir, "null-map.ts"), router(`[Object.setPrototypeOf(new Map([["keyAuth", []]]), null)]`));
+    // A getter that depends on its own receiver still sees meta itself.
+    await writeFile(
+      path.join(dir, "receiver.ts"),
+      `const ids = new WeakMap();\nconst meta = { get operationId() { return ids.get(this); }, responses: { 200: { description: "Private" } } };\nids.set(meta, "privateRead");\n` +
+        `export default { getRoutes: () => [{ method: "GET", path: "/private", handler: async () => Response.json({}), meta }] };\n`
+    );
+    // An array meta (never read for a descriptor) that a later route's getter gives security.
+    await writeFile(
+      path.join(dir, "late-array.ts"),
+      `const first = [];\nconst later = { operationId: "getB", get responses() { first.security = [{ keyAuth: [] }]; return { 200: { description: "B" } }; } };\n` +
+        `export default { getRoutes: () => [{ method: "GET", path: "/a", handler: async () => Response.json({}), meta: first }, { method: "GET", path: "/b", handler: async () => Response.json({}), meta: later }] };\n`
+    );
+    const receiver = await runSplit(["mcp", "receiver.ts", "--base-url", BASE, "--list"], dir);
+    expect({ code: receiver.code, stdout: receiver.stdout }).toEqual({ code: 0, stdout: expect.stringMatching(/^Tools \(1\):\n {2}privateRead/) });
     // A meta checked without security that a getter gives one while the document is built.
     await writeFile(
       path.join(dir, "late.ts"),
@@ -1354,6 +1377,7 @@ describe("apifn mcp loader and stdio framing", () => {
       [["mcp", "undefined-scopes.ts"], dir, "Route GET /secret (getSecret): security[0].keyAuth must be a list of scope strings"],
       [["mcp", "null-map.ts"], dir, "Route GET /secret (getSecret): security[0] is a Map, not plain data"],
       [["mcp", "late.ts"], dir, "Route GET /secret: its meta gained security while the document was built"],
+      [["mcp", "late-array.ts"], dir, "Route GET /a: its meta gained security while the document was built"],
       [["mcp", "array-meta.ts"], dir, "Route GET /secret (getSecret): meta is an array, so its security is not read"],
       [["mcp", "function-meta.ts"], dir, "Route GET /secret (getSecret): meta is a function, so its security is not read"],
       [["mcp", path.join(dir, "valid.ts")], configured, "Config field openapi.security is not applied to router documents"],

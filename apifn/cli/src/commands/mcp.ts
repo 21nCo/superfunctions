@@ -504,7 +504,7 @@ export class LineTransport implements McpTransport {
 function ignoreOutputError(): void {}
 
 /**
- * Removes `listener` from the stream's "error" listeners. A destroyed stream whose destroy has not
+ * Removes `listener` from the stream's "error" listeners. A destroyed or errored stream that has not
  * yet emitted "error" or "close" (it does so on a later tick, or when an asynchronous _destroy
  * calls back) keeps a sink that takes that error and goes at the first "error" or "close", so it
  * is never uncaught; a healthy stream is left with its listener count as it was.
@@ -514,7 +514,8 @@ function releaseErrors(stream: Readable | Writable, listener: (error: Error) => 
   type DestroyState = { errorEmitted?: boolean; closeEmitted?: boolean } | undefined;
   const state = ((stream as { _readableState?: DestroyState })._readableState ??
     (stream as { _writableState?: DestroyState })._writableState) as DestroyState;
-  if (!stream.destroyed || state?.errorEmitted || state?.closeEmitted) return;
+  // Destroyed, or errored without autoDestroy (its error comes on a later tick, not destroyed).
+  if ((!stream.destroyed && !stream.errored) || state?.errorEmitted || state?.closeEmitted) return;
   const release = () => {
     stream.off("error", release);
     stream.off("close", release);
@@ -795,6 +796,10 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
   output.on("error", onError);
   output.on("close", onOutputEnd);
   output.on("finish", onOutputEnd);
+  // A stream already gone before the command started emits nothing more.
+  if (output.destroyed || output.writableEnded || output.writableFinished || output.errored) {
+    onError(output.errored ?? new Error("The stdio output closed before serving started"));
+  } else if (input.readableEnded || input.destroyed) onInputEnd();
   let stopped = false;
   return {
     failure: () => failure,

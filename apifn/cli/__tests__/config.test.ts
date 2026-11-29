@@ -116,6 +116,7 @@ describe("config loading", () => {
       ["{ securitySchemes: { keyAuth: { type: 'http', scheme: 'bearer', flows: {} } } }", "Unknown config field: mcp.securitySchemes.keyAuth.flows"],
       ["{ securitySchemes: { keyAuth: { type: 'oauth2' } } }", 'mcp.securitySchemes.keyAuth.type must be "apiKey" or "http"'],
       ["{ securitySchemes: new Map() }", "mcp.securitySchemes must be an object"],
+      ["{ securitySchemes: JSON.parse('{\"__proto__\": { \"type\": \"http\", \"scheme\": \"bearer\" } }') }", "mcp.securitySchemes.__proto__ is not a supported scheme name"],
     ];
     for (const [mcp, message] of rejected) {
       await write(mcp);
