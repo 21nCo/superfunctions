@@ -9,6 +9,12 @@
 // configures a test reporter today; a run that names one on its command line, and the Vitest subcommands that run no
 // tests (bench, list, init) or only print, are left alone. Every other Node process (npm, tsc, Vitest's workers, the
 // tests themselves) is untouched, and any error here leaves the arguments as they were.
+//
+// The report never decides the run. Vitest (1.x to 4.x) creates the report's directory, opens the file and writes it
+// (by path, or line by line through the open handle) with fs.promises.mkdir, .open and .writeFile of node:fs, and an
+// error in any of them would fail the run. In a Vitest process this preload changed, those calls for exactly this
+// report's directory and file, or a handle opened on it, turn an error into one warning: a failed open hands back a
+// handle that takes the writes and drops them. Every other call goes through unchanged.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,19 +53,71 @@ export function reportFileName(repoRoot, cwd, pid) {
   return `${relative.replace(/[^A-Za-z0-9_.@-]/g, "_")}-${pid}.xml`;
 }
 
+// Wraps fs.promises.mkdir, .open and .writeFile so that a failure on exactly `dir`, `file` or a handle opened on
+// `file` is a single warning instead of an error.
+export function guardReportWrites(promises, { dir, file, warn = console.warn }) {
+  const target = { dir: path.resolve(dir), file: path.resolve(file) };
+  const handles = new WeakSet();
+  const dropped = new WeakSet();
+  let warned = false;
+  const swallow = (error) => {
+    if (!warned) {
+      warned = true;
+      warn(`ci-vitest-junit: the JUnit report ${target.file} was not written (${error?.message ?? error}); the run's result is unchanged`);
+    }
+  };
+  const isPath = (where, expected) => typeof where === "string" && path.resolve(where) === expected;
+  const { mkdir, open, writeFile } = promises;
+
+  promises.mkdir = async function guardedMkdir(where, ...rest) {
+    if (!isPath(where, target.dir)) return mkdir.call(this, where, ...rest);
+    try {
+      return await mkdir.call(this, where, ...rest);
+    } catch (error) {
+      swallow(error);
+      return undefined;
+    }
+  };
+  promises.open = async function guardedOpen(where, ...rest) {
+    if (!isPath(where, target.file)) return open.call(this, where, ...rest);
+    try {
+      const handle = await open.call(this, where, ...rest);
+      handles.add(handle);
+      return handle;
+    } catch (error) {
+      swallow(error);
+      const placeholder = { close: async () => {} };
+      dropped.add(placeholder);
+      return placeholder;
+    }
+  };
+  promises.writeFile = async function guardedWriteFile(where, ...rest) {
+    const ours = isPath(where, target.file) || (where !== null && typeof where === "object" && handles.has(where));
+    if (where !== null && typeof where === "object" && dropped.has(where)) return undefined;
+    if (!ours) return writeFile.call(this, where, ...rest);
+    try {
+      return await writeFile.call(this, where, ...rest);
+    } catch (error) {
+      swallow(error);
+      return undefined;
+    }
+  };
+}
+
 function apply() {
   const vitestDir = vitestPackageDir(process.argv[1]);
   if (!vitestDir) return;
   const { version } = JSON.parse(fs.readFileSync(path.join(vitestDir, "package.json"), "utf8"));
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const reportDir = path.join(repoRoot, "test-results", "vitest-junit");
+  const outputFile = path.join(reportDir, reportFileName(repoRoot, process.cwd(), process.pid));
   const args = junitArgs(process.argv.slice(2), {
     vitestMajor: Number.parseInt(version, 10),
     githubActions: process.env.GITHUB_ACTIONS === "true",
-    outputFile: path.join(reportDir, reportFileName(repoRoot, process.cwd(), process.pid)),
+    outputFile,
   });
   if (!args) return;
-  fs.mkdirSync(reportDir, { recursive: true });
+  guardReportWrites(fs.promises, { dir: reportDir, file: outputFile });
   process.argv.splice(2, process.argv.length - 2, ...args);
 }
 

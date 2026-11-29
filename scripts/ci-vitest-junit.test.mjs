@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { junitArgs, reportFileName, vitestPackageDir } from "./ci-vitest-junit.mjs";
+import { guardReportWrites, junitArgs, reportFileName, vitestPackageDir } from "./ci-vitest-junit.mjs";
 
 const preload = fileURLToPath(new URL("./ci-vitest-junit.mjs", import.meta.url));
 
@@ -79,4 +79,53 @@ test("the preload rewrites a Vitest CLI process's arguments and leaves other pro
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("guardReportWrites turns failures on the report's directory, file or handle into one warning, and only those", async () => {
+  const calls = [];
+  const fail = (name) => async (where) => {
+    calls.push(name);
+    throw Object.assign(new Error(`${name} failed`), { code: "ENOSPC" });
+  };
+  const promises = { mkdir: fail("mkdir"), open: fail("open"), writeFile: fail("writeFile") };
+  const warnings = [];
+  guardReportWrites(promises, { dir: "/out/junit", file: "/out/junit/a.xml", warn: (text) => warnings.push(text) });
+
+  assert.equal(await promises.mkdir("/out/junit", { recursive: true }), undefined);
+  const handle = await promises.open("/out/junit/a.xml", "w+");
+  assert.equal(await promises.writeFile(handle, "<testsuites>\n"), undefined);
+  await handle.close();
+  assert.equal(await promises.writeFile("/out/junit/a.xml", "<xml/>", "utf-8"), undefined);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /\/out\/junit\/a\.xml was not written \(mkdir failed\)/);
+  assert.deepEqual(calls, ["mkdir", "open", "writeFile"]);
+
+  await assert.rejects(promises.writeFile("/out/junit/other.xml", "x"), /writeFile failed/);
+  await assert.rejects(promises.open("/out/junit/other.xml", "w"), /open failed/);
+  await assert.rejects(promises.mkdir("/out"), /mkdir failed/);
+  await assert.rejects(promises.writeFile({ fd: 3 }, "x"), /writeFile failed/);
+});
+
+test("guardReportWrites passes successful calls through and guards writes through a handle it opened", async () => {
+  const opened = { close: async () => {} };
+  let failWrites = false;
+  const promises = {
+    mkdir: async (where) => `made ${where}`,
+    open: async () => opened,
+    writeFile: async (where, data) => {
+      if (failWrites) throw new Error("disk full");
+      return where === opened ? `handle:${data}` : `${where}:${data}`;
+    },
+  };
+  const warnings = [];
+  guardReportWrites(promises, { dir: "/out", file: "/out/a.xml", warn: (text) => warnings.push(text) });
+  assert.equal(await promises.mkdir("/out"), "made /out");
+  assert.equal(await promises.open("/out/a.xml", "w+"), opened);
+  assert.equal(await promises.writeFile(opened, "line"), "handle:line");
+  assert.equal(await promises.writeFile("/elsewhere", "d"), "/elsewhere:d");
+  assert.deepEqual(warnings, []);
+  failWrites = true;
+  assert.equal(await promises.writeFile(opened, "line"), undefined);
+  await assert.rejects(promises.writeFile("/elsewhere", "d"), /disk full/);
+  assert.equal(warnings.length, 1);
 });
