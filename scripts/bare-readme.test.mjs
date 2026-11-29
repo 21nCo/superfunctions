@@ -327,6 +327,11 @@ test('readmeProblems enforces the front-door README rules', () => {
   assert.match(readmeProblems(good.replace("import { a } from 'fixture';", "import { a } from 'fixture/operator';"), requireOnly).join(), /no import from "fixture\/<subpath>"/);
   assert.equal(targetResolves({ types: './o.d.ts', import: './o.js' }, IMPORT_CONDITIONS), true);
   assert.equal(targetResolves([null, './o.js'], IMPORT_CONDITIONS), true);
+  // A nested target that matches nothing falls through to later conditions; an explicit null stops resolution.
+  assert.equal(targetResolves({ node: { browser: './b.js' }, default: './o.js' }, IMPORT_CONDITIONS), true);
+  assert.equal(targetResolves({ node: { import: null }, default: './o.js' }, IMPORT_CONDITIONS), false);
+  assert.equal(targetResolves({ 'node-addons': './o.js' }, IMPORT_CONDITIONS), true);
+  assert.equal(targetResolves({ browser: './b.js' }, IMPORT_CONDITIONS), false);
   // The closing quote must match the opening quote of the same import form, in every form.
   for (const line of ['const op = await import("fixture/operator@oops");', 'import "fixture/operator@oops";', '} from "fixture/operator@oops";', "import { a } from 'fixture/operator@oops';"]) {
     assert.match(readmeProblems(good.replace("import { a } from 'fixture';", line), subpaths).join(), /no import from "fixture\/<subpath>"/, line);

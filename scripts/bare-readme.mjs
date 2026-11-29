@@ -428,8 +428,8 @@ export function renderReadme({ root, dir, name, core, cli, base, included = new 
 }
 
 /** The conditions Node matches for `import` (and `import()`) and for `require` in this README check. */
-export const IMPORT_CONDITIONS = Object.freeze(['import', 'node', 'module-sync', 'default']);
-export const REQUIRE_CONDITIONS = Object.freeze(['require', 'node', 'module-sync', 'default']);
+export const IMPORT_CONDITIONS = Object.freeze(['import', 'node', 'node-addons', 'module-sync', 'default']);
+export const REQUIRE_CONDITIONS = Object.freeze(['require', 'node', 'node-addons', 'module-sync', 'default']);
 
 /**
  * True when Node would resolve `subpath` ("./x/y") through an `exports` map: an exact key wins, else the "*" pattern
@@ -454,15 +454,28 @@ export function exportsSubpath(exports, subpath, conditions = IMPORT_CONDITIONS)
 
 /**
  * Whether an exports target resolves under `conditions` the way Node does: a string resolves, `null` blocks, an array
- * resolves when any entry does, and a conditions object takes the first key (in its own order) that is one of
- * `conditions`, without falling back to later keys.
+ * resolves when any entry does, and a conditions object tries its keys in its own order, skipping keys that aren't
+ * in `conditions` and nested targets that match nothing, and stopping at the first that resolves or is `null`.
  */
 export function targetResolves(target, conditions) {
-  if (typeof target === 'string') return true;
-  if (target === null || typeof target !== 'object') return false;
-  if (Array.isArray(target)) return target.some(entry => targetResolves(entry, conditions));
-  const key = Object.keys(target).find(condition => conditions.includes(condition));
-  return key !== undefined && targetResolves(target[key], conditions);
+  return resolveTarget(target, conditions) === 'resolved';
+}
+
+/** 'resolved', 'blocked' (an explicit null) or 'unmatched' (no condition applies), per Node's PACKAGE_TARGET_RESOLVE. */
+function resolveTarget(target, conditions) {
+  if (typeof target === 'string') return 'resolved';
+  if (target === null) return 'blocked';
+  if (typeof target !== 'object') return 'unmatched';
+  if (Array.isArray(target)) {
+    if (target.some(entry => resolveTarget(entry, conditions) === 'resolved')) return 'resolved';
+    return target.length > 0 && resolveTarget(target.at(-1), conditions) === 'blocked' ? 'blocked' : 'unmatched';
+  }
+  for (const [condition, value] of Object.entries(target)) {
+    if (!conditions.includes(condition)) continue;
+    const result = resolveTarget(value, conditions);
+    if (result !== 'unmatched') return result;
+  }
+  return 'unmatched';
 }
 
 /** True when a package's `exports` map has subpath entries only (every key starts with "./" and none is "."). */
