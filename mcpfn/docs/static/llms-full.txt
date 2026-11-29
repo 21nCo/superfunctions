@@ -642,6 +642,11 @@ backend that keeps an earlier hint when a put omits it.
 last-writer-wins, as in 0.1.0, so the SDK's own refreshes through it need no
 `coordinateFetch()`. A versioned encrypted session keeps its pending-authorization
 generation in the token record, so a token write can be conditioned on it.
+A memory store, including the private one of a provider created without a
+`store`, holds at most 64 pending authorizations. When it is full, starting
+another drops the expired ones; if all 64 are still live, `state()` fails
+with `MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT` and every sign-in in progress
+stays valid.
 
 > **Warning:** a record store without `versioned: true` is last-writer-wins.
 > Refreshes on different workers can each present the refresh token and
@@ -680,7 +685,10 @@ holder's claim even when a write to it (such as that holder's renewal) lands
 while the release runs, rejecting only when it could not remove it.
 `clear("all" | "state" | "verifier")` must empty the single state/verifier
 slots it covers before it retires the pending authorizations, and with
-`"all"` retire them and remove the tokens in one write.
+`"all"` remove the client registration before that and retire them and
+remove the tokens in one write. A store that bounds its pending
+authorizations must refuse a new one while it is full of live ones, never
+drop a live one to make room.
 `compareAndSetTokens()` must honour `pendingGeneration` atomically with its
 version check. Removing tokens must write
 a new version, and a removal written with `rejectedVersion` reports it from

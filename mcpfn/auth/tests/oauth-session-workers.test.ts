@@ -972,6 +972,32 @@ describe.each([true, false])("encrypted clear('all') with a concurrent callback 
       code: "MCPFN_STATE_UNKNOWN",
     });
   });
+  it.each(CLEAR_STEPS)(
+    "keeps the registration of a flow another worker starts once the clear retired pending authorizations (step %i)",
+    async (step) => {
+      const session = pausableClearSession(versioned);
+      await worker(session.view()).saveClientInformation({ client_id: "test-client-old" });
+      await worker(session.view()).saveTokens(tokenSet("one"));
+      const before = await session.view().getPendingAuthorizationGeneration!();
+      const clear = await session.clearPausedAt(step, () => worker(session.view()).invalidateCredentials("all"));
+      const committed = (await session.view().getPendingAuthorizationGeneration!()) !== before;
+      let state: string | undefined;
+      if (committed) {
+        // A flow admitted to the new generation registers its client and starts.
+        const starter = worker(session.view());
+        await starter.saveClientInformation({ client_id: "test-client-new" });
+        state = await starter.state();
+        await starter.saveCodeVerifier("test-code-verifier");
+        await starter.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"));
+      }
+      await clear.finish();
+      if (state === undefined) return;
+      const completing = worker(session.view());
+      await completing.validateAuthorizationState(state);
+      await expect(completing.codeVerifier()).resolves.toBe("test-code-verifier");
+      await expect(completing.clientInformation()).resolves.toMatchObject({ client_id: "test-client-new" });
+    },
+  );
 });
 
 describe("encrypted session store without a global Web Crypto", () => {
@@ -991,6 +1017,46 @@ describe("encrypted session store without a global Web Crypto", () => {
 });
 
 describe("memory session store", () => {
+  it.each(["shared", "provider's own"])(
+    "refuses a new authorization at 64 live ones instead of dropping a sign-in in progress (%s store)",
+    async (which) => {
+      const shared = new MemoryMcpFnOAuthSessionStore();
+      const provider = which === "shared" ? worker(shared) : worker(shared, { store: undefined });
+      const states: string[] = [];
+      for (let i = 0; i < 64; i += 1) states.push(await provider.state());
+
+      await expect(provider.state()).rejects.toMatchObject({
+        code: "MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT",
+      });
+      // The oldest sign-in is still pending and completes.
+      await provider.validateAuthorizationState(states[0]!);
+      // Completing it makes room for the next one.
+      await expect(provider.state()).resolves.toEqual(expect.any(String));
+      await expect(provider.state()).rejects.toMatchObject({
+        code: "MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT",
+      });
+    },
+  );
+
+  it("makes room at 64 pending authorizations by dropping only expired ones", async () => {
+    const store = new MemoryMcpFnOAuthSessionStore();
+    const ttl = DEFAULT_MCPFN_PENDING_AUTHORIZATION_TTL_MS;
+    const expired = await worker(store).state();
+    const live: string[] = [];
+    const later = worker(store, { clock: () => new Date(START + ttl / 2) });
+    for (let i = 0; i < 63; i += 1) live.push(await later.state());
+    // At the bound, a start once the first has expired drops only that one.
+    const atExpiry = () => worker(store, { clock: () => new Date(START + ttl) });
+    const added = await atExpiry().state();
+    await expect(atExpiry().validateAuthorizationState(expired)).rejects.toMatchObject({
+      code: "MCPFN_STATE_UNKNOWN",
+    });
+    for (const state of [live[0]!, live[62]!, added]) {
+      await expect(store.getPendingAuthorization(state)).resolves.toMatchObject({ state });
+    }
+  });
+
+
   it("returns tokens and their version from the same moment", async () => {
     const store = new MemoryMcpFnOAuthSessionStore({ consistency: "compare-and-set" });
     await store.setTokens(tokenSet("one"));

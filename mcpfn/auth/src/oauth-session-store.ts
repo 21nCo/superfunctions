@@ -122,7 +122,8 @@ export interface McpFnOAuthSessionStore {
    * `"all"`, `"state"` and `"verifier"` also retire every pending
    * authorization of the session, on every worker: they first empty the
    * single `state`/`verifier` slots they cover, then start a new
-   * pending-authorization generation. With `"all"`, the new generation and
+   * pending-authorization generation. With `"all"`, the client registration
+   * is removed before the new generation starts, and the new generation and
    * the token removal are one write.
    */
   clear(scope: McpFnOAuthCredentialScope): Promise<void>;
@@ -134,7 +135,10 @@ export interface McpFnOAuthSessionStore {
    * none of them: then it keeps a single pending authorization per session
    * (the `getState`/`getCodeVerifier` slot), without expiry.
    *
-   * Creates the record and sets its `generation` to the current one.
+   * Creates the record and sets its `generation` to the current one. A store
+   * with a bound on pending authorizations rejects a new record when it is
+   * full of live ones; it never drops another state's live record to make
+   * room.
    */
   savePendingAuthorization?(value: McpFnPendingAuthorization): Promise<void>;
   /** The record, unless it was taken or belongs to a retired generation. */
@@ -334,15 +338,26 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
       generation: String(this.pendingGeneration),
     };
     this.pending.delete(value.state);
+    if (this.pending.size >= MEMORY_PENDING_AUTHORIZATION_LIMIT) {
+      // Abandoned authorizations would otherwise accumulate for the life of
+      // the process. Only expired ones make room (they stay until then, so a
+      // late callback is still reported as expired); a live sign-in is never
+      // dropped for a newer one, which is refused instead.
+      for (const [state, pending] of this.pending) {
+        if (pending.expiresAt <= value.createdAt) this.pending.delete(state);
+      }
+      if (this.pending.size >= MEMORY_PENDING_AUTHORIZATION_LIMIT) {
+        throw Object.assign(
+          new Error(
+            `The in-memory McpFn OAuth session already holds ${MEMORY_PENDING_AUTHORIZATION_LIMIT} live pending authorizations; complete one or let one expire before starting another`,
+          ),
+          { code: "MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT" },
+        );
+      }
+    }
     this.pending.set(value.state, record);
     // A newer authorization retires one a version before 0.2.0 left behind.
     this.pendingState = undefined;
-    // Abandoned authorizations would otherwise accumulate for the life of the
-    // process; the oldest are dropped first.
-    for (const state of this.pending.keys()) {
-      if (this.pending.size <= MEMORY_PENDING_AUTHORIZATION_LIMIT) break;
-      this.pending.delete(state);
-    }
   }
 
   async getPendingAuthorization(state: string): Promise<McpFnPendingAuthorization | undefined> {
@@ -788,6 +803,10 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       // retires, and one that comes later finds nothing to take.
       if (scope === "all" || scope === "verifier") await options.store.delete(key("verifier"));
       if (scope === "all" || scope === "state") await options.store.delete(key("state"));
+      // The registration goes before the generation is retired: a flow that
+      // another worker starts in the new generation keeps the registration it
+      // saved for that flow.
+      if (scope === "all" || scope === "client") await options.store.delete(key("client"));
       if (versioned && (retiresPending || removesTokens)) {
         // Pending authorizations are keyed by state and cannot be listed: a
         // new generation retires all of them for every worker. It is written
@@ -808,7 +827,6 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
         }
         if (removesTokens) await options.store.delete(key("tokens"));
       }
-      if (scope === "all" || scope === "client") await options.store.delete(key("client"));
     },
   };
 }
