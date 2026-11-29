@@ -264,7 +264,7 @@ READMEs (CLI usage from the CLI's README, SDK usage from the core's), with links
 absolute GitHub URLs, since npm cannot resolve relative ones.
 
 `scripts/bare-readme.mjs` builds it, and the `mailfn` facade's, from the package's
-`README.template.md`: a line `<!-- include <path>#<region> -->` brings in the lines
+`front-door.template.md`: a line `<!-- include <path>#<region> -->` brings in the lines
 between `<!-- region:<region> -->` and `<!-- endregion:<region> -->` of a product
 README, with relative links pointed at GitHub and the core's imports, installs and
 `npx <cli>` runs renamed to the bare package. A template must include the CLI

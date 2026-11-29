@@ -1,15 +1,17 @@
 # LangFn
 
+<!-- region:intro -->
 LangFn is the Superfunctions dual-language SDK for production LLM workflows. It ships aligned TypeScript and Python surfaces for model calls, prompts, tools, orchestration, state graphs, agents, RAG, observability, evaluation, HTTP routes, and MCP.
+<!-- endregion:intro -->
 
-Current release targets: TypeScript `0.2.2`, Python `0.1.0`.
+Current release targets: TypeScript `0.2.3`, Python `0.1.0`.
 
 ## Install
 
 TypeScript:
 
 ```bash
-npm install langfn@0.2.2
+npm install langfn@0.2.3
 ```
 
 Python:
@@ -20,10 +22,12 @@ pip install langfn==0.1.0
 
 ## Package surfaces
 
+<!-- region:surfaces -->
 - TypeScript root: `langfn`
 - TypeScript subpaths: `langfn/models`, `langfn/prompts`, `langfn/tools`, `langfn/orchestration`, `langfn/graph`, `langfn/agents`, `langfn/observability`, `langfn/http`, `langfn/structured`, `langfn/rag`, `langfn/memory`, `langfn/evaluation`, `langfn/mcp`, `langfn/utils`
 - Python root: `langfn`
 - Python modules: `langfn.models`, `langfn.prompts`, `langfn.tools`, `langfn.orchestration`, `langfn.graph`, `langfn.agents`, `langfn.observability`, `langfn.http`, `langfn.structured`, `langfn.rag`, `langfn.memory`, `langfn.evaluation`, `langfn.mcp`
+<!-- endregion:surfaces -->
 
 ## Quick start
 

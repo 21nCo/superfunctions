@@ -131,7 +131,7 @@ export class MCPServer {
     return createMcpFnServer({
       info: {
         name: "langfn",
-        version: "0.2.2",
+        version: "0.2.3",
         instructions: "Execute LangFn tools with LangFn parsing and policy enforcement."
       },
       registry: this.registry,
