@@ -60,7 +60,7 @@ jobs:
           --health-retries 20
     env:
       # Depot project for 21nCo/superfunctions container builds (not a secret).
-      DEPOT_PROJECT_ID: PENDING_DEPOT_PROJECT_ID
+      DEPOT_PROJECT_ID: vcc8182svb
       STORAGE_R2_S3_ENDPOINT: http://127.0.0.1:9000
       STORAGE_R2_S3_BUCKET: filefn-container-test
       STORAGE_R2_S3_ACCESS_KEY_ID: ${{ format('filefn-ct-{0}-{1}', github.run_id, github.run_attempt) }}
