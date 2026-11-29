@@ -479,7 +479,8 @@ describe("runCollection", () => {
 
     expect(events[0]).toBe("start");
     expect(events).toContain("request-start:First");
-    expect(events).toContain("request-complete:Third");
+    // A streamed record withholds the request's name (a later response may reveal a value it holds).
+    expect(events.filter((event) => event.startsWith("request-complete:"))).toHaveLength(3);
     expect(events[events.length - 1]).toBe("complete");
   });
 

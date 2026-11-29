@@ -61,8 +61,12 @@ export function tokenEnd(text: string, i: number): number {
   return j;
 }
 
-/** End of the separator after a key (closing quotes and space, then : = => %3D %3A, or > of a tag), or -1. */
-export function separatorEnd(text: string, start: number, end: number): number {
+/**
+ * End of the separator after a key (closing quotes and space, then : = => %3D %3A, or > of a tag), or -1. An element
+ * start tag whose end a quote makes ambiguous sets out.element: the value starts after the first >, and the caller
+ * masks through the element's content (fail closed).
+ */
+export function separatorEnd(text: string, start: number, end: number, out?: { element?: boolean }): number {
   // A command-line flag (--password value) or a tab-separated pair (token<TAB>value).
   if (text[end] === "\t" || (text[start] === "-" && text[end] === " " && /[^\s-]/.test(text[end + 1] ?? ""))) return end + 1;
   let j = end;
@@ -91,17 +95,22 @@ export function separatorEnd(text: string, start: number, end: number): number {
   let k = start - 2;
   while (k >= 0 && k > start - 64 && /[\w.-]/.test(text[k])) k -= 1;
   if (text[start - 1] === "<" || (text[start - 1] === ":" && text[k] === "<")) {
-    // The tag ends at the first > outside a quoted attribute value (attr="a>b"); /> closes an empty element. A quote
-    // left open in the bound fails closed: the first > in it ends the tag.
+    // The tag ends at the first > outside a quoted attribute value (attr="a>b"); /> closes an empty element. When a
+    // quote spans a > (a quoted attr="a>b", a stray apostrophe, a quote left open in the bound) the end is ambiguous:
+    // the value starts after the first > and runs through the element's content (out.element).
     let quote = "";
     let first = -1;
     for (let j = end; j < Math.min(text.length, end + 256); j += 1) {
       if (text[j] === ">" && first < 0) first = j;
       if (quote !== "") quote = text[j] === quote ? "" : quote;
       else if (text[j] === '"' || text[j] === "'") quote = text[j];
-      else if (text[j] === ">") return text[j - 1] === "/" ? -1 : j + 1;
+      else if (text[j] === ">" && j === first) return text[j - 1] === "/" ? -1 : j + 1;
+      else if (text[j] === ">") break;
     }
-    if (quote !== "" && first >= 0 && text[first - 1] !== "/") return first + 1;
+    if (first >= 0 && text[first - 1] !== "/") {
+      if (out) out.element = true;
+      return first + 1;
+    }
   }
   return -1;
 }

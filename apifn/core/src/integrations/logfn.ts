@@ -101,6 +101,8 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
                 if (result?.status !== "failed" && result?.status !== "error") continue;
                 logfn.error("collection_request_diagnostics", result.error ?? "Request failed assertions", {
                     request_name: result.name,
+                    method: result.method,
+                    url: result.url,
                     status: result.status,
                     failed_assertions: Array.isArray(result.assertions) ? result.assertions.filter((a: any) => !a?.passed) : result.assertions,
                 });

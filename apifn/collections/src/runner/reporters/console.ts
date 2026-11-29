@@ -92,9 +92,13 @@ export function createConsoleReporter(options: ConsoleReporterOptions = {}): Run
 
     onComplete(report: RunReport): void {
       const { summary, results } = boundary.report(report);
-      // A streamed record withholds diagnostics a later request may reveal; the final report's are printed here.
-      for (const result of results.filter((item) => item.status === "failed" || item.status === "error")) {
-        write(`\n  ${c.red(`✗ ${result.name}`)}\n`);
+      // A streamed record withholds the name and diagnostics a later request may reveal; the final report's are
+      // printed here, one line per request.
+      if (results.length > 0) write("\n");
+      for (const result of results) {
+        const statusCode = result.statusCode ? ` ${result.statusCode}` : "";
+        write(`  ${badge(result.status, useColor)}  ${result.method}${statusCode}  ${result.name}  ${c.dim(`${result.duration}ms`)}\n`);
+        if (result.status !== "failed" && result.status !== "error") continue;
         if (result.error) write(`         ${c.red(result.error)}\n`);
         for (const assertion of result.assertions.filter((item) => !item.passed)) {
           const detail = assertion.expected !== undefined && assertion.actual !== undefined ? ` (expected: ${JSON.stringify(assertion.expected)}, actual: ${JSON.stringify(assertion.actual)})` : assertion.error ? ` (${assertion.error})` : "";

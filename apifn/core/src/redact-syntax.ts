@@ -121,13 +121,16 @@ function jsonScalarEnd(text: string, i: number): number {
  * In valid JSON text, what JSON.parse drops (an earlier duplicate key in one object), as objects to walk: each dropped
  * member alone; and in an object with a dropped pair member (pair gives "name" or "value"), each value occurrence with
  * each name occurrence that names a credential ({"name":"access_token","value":V,"name":"x","value":"y"}). Also every
- * number under a credential-named key as [key, as written]. One pass, each string read once; undefined when what it
- * returns exceeds the text's length in total (duplicates nested in dropped values).
+ * number under a credential-named key as [key, as written]. Each is wrapped in its enclosing keys (and arrays), so a
+ * credential owner ({"password":{"a":V,"a":"x"}}) still covers it; one under a pair member's key (whose sibling name
+ * is not known yet) fails closed. One pass, each string read once; undefined when what it returns exceeds the text's
+ * length in total (duplicates nested in dropped values, deep wrapping) or a dropped member sits under a pair key.
  */
 export function droppedMembers(
   text: string,
   credential: (key: string) => boolean,
   pair: (key: string) => "name" | "value" | undefined,
+  pairName: (name: string) => boolean = credential,
 ): { dropped: Array<Record<string, unknown>>; numbers: Array<[string, string]> } | undefined {
   type Member = [string, number, number];
   type Frame = { members?: Member[]; seen?: Set<string>; dropped: Member[]; key?: string; start: number };
@@ -143,9 +146,19 @@ export function droppedMembers(
     frame.seen!.add(key);
     frame.members.push([key, start, end]);
   };
-  const emit = (size: number, walk: () => Record<string, unknown>): boolean => {
-    budget -= size;
-    if (budget >= 0) dropped.push(walk());
+  // The dropped object rebuilt inside its enclosing containers (the popped frame sits in frames[top] under its key).
+  const enclosed = (frame: Frame, value: Record<string, unknown>): Record<string, unknown> => {
+    let inner: unknown = value;
+    let child = frame;
+    for (let k = frames.length - 1; k >= 0; k -= 1) {
+      inner = frames[k].members ? { [child.key!]: inner } : [inner];
+      child = frames[k];
+    }
+    return inner as Record<string, unknown>;
+  };
+  const emit = (frame: Frame, size: number, walk: () => Record<string, unknown>): boolean => {
+    budget -= size + frames.length;
+    if (budget >= 0) dropped.push(enclosed(frame, walk()));
     return budget >= 0;
   };
   for (let i = 0; i < text.length; i += 1) {
@@ -157,14 +170,15 @@ export function droppedMembers(
       const frame = frames.pop()!;
       if (frame.key !== undefined) member(frames[frames.length - 1], frame.key, frame.start, i + 1);
       if (frame.dropped.length === 0) continue;
+      if ([frame, ...frames].some((item) => item.key !== undefined && pair(item.key) !== undefined)) return undefined;
       // A reader keeps the last member of a key; each earlier one is walked on its own (once).
       const last = new Map(frame.members!.map(([key], index) => [key, index]));
       const keys = new Set(frame.dropped.map(([key]) => key));
-      for (const [index, item] of frame.members!.entries()) if (keys.has(item[0]) && last.get(item[0]) !== index && !emit(item[2] - item[1], () => ({ [item[0]]: parse(item) }))) return undefined;
+      for (const [index, item] of frame.members!.entries()) if (keys.has(item[0]) && last.get(item[0]) !== index && !emit(frame, item[2] - item[1], () => ({ [item[0]]: parse(item) }))) return undefined;
       if (![...keys].some((key) => pair(key))) continue;
       // Every distinct credential name a string name member holds (any may pass the gate), with every value member.
-      const names = new Map(frame.members!.filter(([key, start]) => pair(key) === "name" && text[start] === '"').map((item) => [parse(item), item[0]] as const).filter(([name]) => credential(name as string)));
-      for (const item of frame.members!) if (pair(item[0]) === "value") for (const [name, key] of names) if (!emit(item[2] - item[1], () => ({ [key]: name, [item[0]]: parse(item) }))) return undefined;
+      const names = new Map(frame.members!.filter(([key, start]) => pair(key) === "name" && text[start] === '"').map((item) => [parse(item), item[0]] as const).filter(([name]) => pairName(name as string)));
+      for (const item of frame.members!) if (pair(item[0]) === "value") for (const [name, key] of names) if (!emit(frame, item[2] - item[1], () => ({ [key]: name, [item[0]]: parse(item) }))) return undefined;
     } else if (c === '"') {
       const end = jsonStringEnd(text, i);
       let at = end + 1;

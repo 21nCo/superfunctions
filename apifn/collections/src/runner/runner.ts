@@ -389,17 +389,27 @@ function withheldResult(result: RequestResult): RequestResult {
 }
 
 /**
- * A sanitized result as streamed before the run's registry is complete: the request as sent (its credentials were
- * collected before the send) and the outcomes (status, codes, durations, assertion pass/fail); the response's headers
- * and body, assertion names and values and error text are withheld (the final report and onComplete hold them).
+ * A sanitized result as streamed before the run's registry is complete: only outcomes no later item can reveal
+ * (method, status, codes, durations, assertion pass/fail, the spec's fixed warnings). A later response may name a value this item's name, path,
+ * URL, headers or body carried, so those, the response's headers and body, assertion names and values and error text
+ * are withheld (the final report and onComplete hold them).
  */
 function streamedResult(result: RequestResult): RequestResult {
   const withheld = `${WITHHELD} (in the final report)`;
   return {
-    ...result,
+    name: withheld,
+    path: withheld,
+    method: result.method,
+    // A URL field holds the bare marker, which every later URL pass keeps unchanged.
+    url: WITHHELD,
+    status: result.status,
+    statusCode: result.statusCode,
+    duration: result.duration,
+    request: { method: result.request.method, url: WITHHELD, headers: {} },
     response: result.response && { status: result.response.status, size: result.response.size, headers: {}, body: withheld },
     assertions: result.assertions.map(({ passed }) => ({ name: withheld, passed })),
     attempts: result.attempts?.map(({ attempt, statusCode, duration }) => ({ attempt, statusCode, duration })),
+    warnings: result.warnings,
     error: result.error === undefined ? undefined : withheld,
   };
 }
@@ -560,6 +570,11 @@ async function executeRequest(
   const responseWarnings: string[] = [];
 
   for (let attempt = 0; attempt <= options.retries; attempt += 1) {
+    // A completion callback that threw stops the run: no send after it, first or retry (the run rethrows its error).
+    if (options.stopped?.()) {
+      lastError ??= "The run stopped before this request was sent.";
+      break;
+    }
     const attemptNumber = attempt + 1;
     const startedAt = Date.now();
     let sentHeaders: Record<string, string> | undefined;

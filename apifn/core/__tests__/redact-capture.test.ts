@@ -153,24 +153,34 @@ describe("derivePieces", () => {
   });
 
   it("derives in linear time and registers only through the weak-name gate", () => {
-    // A warm-up run, then the median of five samples, so one sample a loaded runner delays (GC, another worker)
-    // cannot move the ratio; a quadratic derivation gives 64 at 8x the input, linear gives about 8.
-    const timed = (work: () => void) => {
+    // A deterministic work count: the characters derivePieces hands to keep grow exactly with the input (measured
+    // 8.00 at 8x for every unit; quadratic piece slicing gives 64). The wall-clock backstop takes the fastest of
+    // seven samples at 8k and 64k units, since load only adds time; measured 5.0-9.2 under three parallel runs.
+    const handed = (input: string) => {
+      let count = 0;
+      derivePieces(input, undefined, (piece) => {
+        count += piece.length + 1;
+        return true;
+      });
+      return count;
+    };
+    const fastest = (work: () => void) => {
       work();
-      const samples: number[] = [];
-      for (let sample = 0; sample < 5; sample += 1) {
+      let best = Infinity;
+      for (let sample = 0; sample < 7; sample += 1) {
         const started = performance.now();
         work();
-        samples.push(performance.now() - started);
+        best = Math.min(best, performance.now() - started);
       }
-      return Math.max(samples.sort((a, b) => a - b)[2], 1);
+      return Math.max(best, 0.05);
     };
     for (const unit of ['"x" ', "a=b&", "//h.example.test", "https:/u:p@", "\\u0041", "%41", "{a}", "[true,", "a/b=c "]) {
-      const ratio = timed(() => derivePieces(unit.repeat(32_000))) / timed(() => derivePieces(unit.repeat(4_000)));
+      expect(handed(unit.repeat(64_000)) / handed(unit.repeat(8_000)), unit).toBeLessThanOrEqual(8.01);
+      const ratio = fastest(() => derivePieces(unit.repeat(64_000))) / fastest(() => derivePieces(unit.repeat(8_000)));
       expect(ratio, unit).toBeLessThan(16);
     }
     const weak = createCredentialRegistry();
     weak.collectResponse({ headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending", "x-ratelimit-remaining-tokens": "149984" } });
     expect(weak.scrub("pending 149984")).toBe("pending 149984");
-  });
+  }, 30_000);
 });

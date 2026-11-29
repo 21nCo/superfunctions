@@ -136,7 +136,8 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
     const equals = text[end] === "=";
     const keyword = cached(equals ? `${token}=` : token, () => isTextKeyword(token, names, equals));
     const nameKey = NAME_KEYS.has(normalize(decodeEscapes(token)));
-    const separator = keyword || nameKey ? separatorEnd(text, start, end) : -1;
+    const tag: { element?: boolean } = {};
+    const separator = keyword || nameKey ? separatorEnd(text, start, end, tag) : -1;
     while (url < urls.length && urls[url][1] <= start) url += 1;
     // A key inside a URL token is the structured URL pass's (it owns the token's values; a key after the token is still found).
     if (keyword && separator >= 0 && url < urls.length && urls[url][0] <= start) continue;
@@ -157,6 +158,12 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
         if (next < text.length) valueEnd = lineEndOf(text, next);
       }
       valueEnd = balancedEnd(text, valueStart, valueEnd, getMask());
+      // An ambiguous start tag: through the closing tag found within 256 characters, else to the end of the line
+      // the bound reaches (bounded, fail closed).
+      if (tag.element) {
+        const close = text.slice(valueStart, valueStart + 256).indexOf("</");
+        valueEnd = Math.max(valueEnd, close >= 0 ? valueStart + close : lineEndOf(text, Math.min(text.length, valueStart + 256)));
+      }
       if (valueEnd > valueStart) spans.push([valueStart, valueEnd]);
       // Keep scanning inside the value for credential names in value position, but not for more keys.
       keyCovered = valueEnd;

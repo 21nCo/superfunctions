@@ -95,10 +95,10 @@ function field<T>(work: () => T): T | string {
 
 /** Plain, redacted data: text by the Layer 2 passes, a known value as a marker, objects by walkJson (no functions or toJSON hooks). */
 function sanitizeValue(value: unknown, ctx: Context): unknown {
-  if (typeof value === "string") return redactTextIn(value, ctx);
+  // A bigint's decimal text is scrubbed as a string is (a numeric credential returned as BigInt).
+  if (typeof value === "string" || typeof value === "bigint") return redactTextIn(String(value), ctx);
   if (ctx.registry.has(value)) return REDACTED;
   if (typeof value === "function" || typeof value === "symbol") return undefined;
-  if (typeof value === "bigint") return String(value);
   return value !== null && typeof value === "object" ? walkJson(value, ctx) : value;
 }
 

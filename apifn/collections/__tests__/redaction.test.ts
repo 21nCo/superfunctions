@@ -273,6 +273,10 @@ describe("report redaction", () => {
           logs.reporter.onRequestComplete?.(result);
           consoleReporter.onRequestComplete?.(result);
         },
+        onComplete: (completed) => {
+          logs.reporter.onComplete?.(completed as never);
+          consoleReporter.onComplete?.(completed);
+        },
       },
     });
 
@@ -4270,9 +4274,9 @@ describe("PR round 2 families", () => {
       allowScripts: true,
       bail: true,
       httpClient: { send: async () => reply("ok") },
-      reporter: { onRequestComplete: (result) => void streamed.push(`${result.name}:${result.status}`) },
+      reporter: { onRequestComplete: (result) => void streamed.push(result.status) },
     });
-    expect(streamed).toEqual(["a:failed", "b:skipped"]);
+    expect(streamed).toEqual(["failed", "skipped"]);
   });
 
   it("streams no response data a later request may reveal; the final report and onComplete hold it scrubbed", async () => {
@@ -4357,10 +4361,111 @@ describe("PR round 2 families", () => {
       },
     };
     const items = [request("a", { method: "GET", url: "{{baseUrl}}/a" }), request("b", { method: "GET", url: "{{baseUrl}}/b" })];
-    const run = runCollection(collection(items), { environment: "test", httpClient, parallel: true, concurrency: 2, retries: 1, reporter: { onRequestComplete: (result) => { if (result.name === "a") { setTimeout(() => release?.(), 5); throw new Error("sink down"); } } } });
+    const run = runCollection(collection(items), { environment: "test", httpClient, parallel: true, concurrency: 2, retries: 1, reporter: { onRequestComplete: (result) => { if (result.statusCode === 200) { setTimeout(() => release?.(), 5); throw new Error("sink down"); } } } });
     await expect(run).rejects.toThrow("sink down");
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(sent.filter((url) => url.endsWith("/b")).length).toBe(1);
+  });
+
+  it("PR round 3: a throwing callback stops every later send: a rejected retry, a 503 retry, a queued item's first send", async () => {
+    const sent: string[] = [];
+    let release: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const httpClient: HttpClient = {
+      send: async (req) => {
+        sent.push(req.url);
+        if (req.url.endsWith("/a")) return reply("ok");
+        await held;
+        if (req.url.endsWith("/reject")) throw new Error("connection reset");
+        return { status: 503, headers: {}, body: "busy", size: 4, duration: 1 };
+      },
+    };
+    // Many awaits in a pre-request script: the queued item is still in pre-request work when the callback throws.
+    const slow = { runtime: { scripts: [{ type: "pre-request" as const, code: "for (let tick = 0; tick < 2000; tick += 1) await null;" }] } };
+    const items = [
+      request("a", { method: "GET", url: "{{baseUrl}}/a" }),
+      request("reject", { method: "GET", url: "{{baseUrl}}/reject" }),
+      request("busy", { method: "GET", url: "{{baseUrl}}/busy" }),
+      request("queued", { method: "GET", url: "{{baseUrl}}/queued" }, slow),
+    ];
+    let calls = 0;
+    const onRequestComplete = () => {
+      calls += 1;
+      setTimeout(() => release?.(), 5);
+      throw new Error("sink down");
+    };
+    const run = runCollection(collection(items), { environment: "test", httpClient, allowScripts: true, parallel: true, concurrency: 4, retries: 2, reporter: { onRequestComplete } });
+    await expect(run).rejects.toThrow("sink down");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls).toBe(1);
+    for (const [path, count] of [["/a", 1], ["/reject", 1], ["/busy", 1], ["/queued", 0]] as const) {
+      expect(sent.filter((url) => url.endsWith(path)).length, path).toBe(count);
+    }
+  });
+
+  it("PR round 3: a streamed record keeps outcomes only; a later response naming an earlier URL or body value stays out", async () => {
+    const revealed = letters("laterrevealedvalue");
+    const httpClient: HttpClient = { send: async (req) => (req.url.endsWith("/token") ? reply(JSON.stringify({ access_token: revealed }), { "content-type": "application/json" }) : reply("ok")) };
+    const items = [
+      request("1-echo", { method: "POST", url: `{{baseUrl}}/echo/${revealed}`, headers: [{ name: "x-trace", value: revealed }], body: { type: "text", data: `note ${revealed}` } }),
+      request("2-token", { method: "GET", url: "{{baseUrl}}/token" }),
+    ];
+    const streamed: unknown[] = [];
+    const logs = logCollector();
+    const consoleText: string[] = [];
+    const consoleReporter = createConsoleReporter({ write: (text) => consoleText.push(text), color: false });
+    const report = await runCollection(collection(items), {
+      environment: "test",
+      httpClient,
+      reporter: {
+        onRequestComplete: (result) => (streamed.push(result), logs.reporter.onRequestComplete?.(result), consoleReporter.onRequestComplete?.(result)),
+        onComplete: (done) => (logs.reporter.onComplete?.(done as never), consoleReporter.onComplete?.(done)),
+      },
+    });
+    const outputs = { streamed: JSON.stringify(streamed), console: consoleText.join(""), logfn: JSON.stringify(logs.records), json: JSON.stringify(report) };
+    for (const [where, text] of Object.entries(outputs)) expect(text.includes(revealed), where).toBe(false);
+    expect(streamed[0]).toMatchObject({ method: "POST", status: "passed", statusCode: 200, request: { headers: {} } });
+    expect(report.results[0]?.url).toContain("/echo/[REDACTED]");
+  });
+
+  it("PR round 3: dropped members under a credential owner or a nonce pair, an ambiguous XML start tag and a BigInt credential, in every output", async () => {
+    const owned = `${fake("owned-dropped")}9Q`;
+    const nonce = ["Ab", "C1", "23", "xY", "z7", "89", "Qw"].join("");
+    const xml = letters("xmlnextline");
+    const stray = letters("xmlstray");
+    const digits = String(7_654_321);
+    const httpClient: HttpClient = {
+      async send(req) {
+        if (req.url.endsWith("/login")) return reply(`{"password":{"a":"${owned}","a":"x"},"pair":{"name":"nonce","value":"${nonce}","name":"x","value":"y"},"otp":"${digits}"}`, { "content-type": "application/json" });
+        if (req.url.endsWith("/xml")) return reply(`<creds><password hint="a>b\n${xml}\n</password><password a='b>${stray}</password> it's></creds>`, { "content-type": "application/xml" });
+        return reply(digits);
+      },
+    };
+    const echo = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+    const big = testScript(`test("actual", function() { expect(BigInt(res.body)).to.equal(BigInt(1)); }); test("expected", function() { expect(BigInt(1)).to.equal(BigInt(res.body)); });`);
+    const items = [
+      request("1-login", { method: "GET", url: "{{baseUrl}}/login" }),
+      request("2-echo", { method: "GET", url: "{{baseUrl}}/echo" }, testScript(`test("echo", function() { expect("${owned} ${nonce}").to.equal("x"); });`)),
+      request("3-xml", { method: "GET", url: "{{baseUrl}}/xml" }, echo),
+      request("4-big", { method: "GET", url: "{{baseUrl}}/big" }, big),
+    ];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
+    for (const [where, text] of Object.entries(outputs)) {
+      for (const value of [owned, nonce, xml, stray, digits]) expect(text.includes(value), `${where} ${value}`).toBe(false);
+    }
+    expect(report.results[3]?.assertions.map((assertion) => assertion.passed)).toEqual([false, false]);
+  });
+
+  it("PR round 3: a nested URL under a non-credential or empty matrix key keeps its written host and port", () => {
+    const password = letters("nestedport");
+    const hop = "https://h.example.test/a/b/c";
+    for (const key of ["next", ""]) {
+      const original = `https://h.example.test/a;${key}=https://u:${password}@Mixed.Example.TEST:443/Cb/x`;
+      const emitted = redactUrl(original);
+      expect(emitted, key).not.toContain(password);
+      expect(emitted, key).toContain("Mixed.Example.TEST:443/Cb/x");
+      expect(new URL(emitted, hop).href, key).toBe(new URL(original.replace(`u:${password}@`, ""), hop).href);
+    }
   });
 
   it("covers every output for the round-2 forms: body echoes and assertion actuals", async () => {

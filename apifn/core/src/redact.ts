@@ -342,7 +342,7 @@ class Registry implements CredentialRegistry {
       // and a dropped pair member pairs every value with a credential name ({"name":"access_token","value":V,"name":"x"});
       // a credential-named number is recorded as written too (123456e1). Past the body's length, provenance is incomplete.
       const pair = (key: string) => (NAME_KEYS.has(key.toLowerCase()) ? "name" : VALUE_KEYS.has(key.toLowerCase()) ? "value" : undefined);
-      const scan = droppedMembers(body, (key) => key.length <= 256 && isParamName(key, this.names, true), pair);
+      const scan = droppedMembers(body, (key) => key.length <= 256 && isParamName(key, this.names, true), pair, (name) => name.length <= 256 && isParamName(name, this.names));
       if (!scan) this.incompleteSeen = true;
       for (const member of scan?.dropped ?? []) walkJson(member, this.collecting(oauth));
       for (const [key, written] of scan?.numbers ?? []) mask(this.collecting(oauth), key, [JSON.parse(written) as unknown, written], "member");
@@ -598,8 +598,9 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   // A URL under a key that names no credential (a ;next= value with userinfo) keeps its host, path and parts, its userinfo
   // and credentials redacted as a URL's are; one the parser reads with userinfo only once decoded is cut whole.
   const nested = cut && depth < MAX_NESTING && !(isBaseBodyKey(key) || isParamName(key, ctx.names)) ? safe(() => new URL(tail), undefined) : undefined;
-  if (nested && (nested.username !== "" || nested.password !== "")) {
-    segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${urlIn(tail, ctx, undefined, depth + 1)}`;
+  const kept = nested && (nested.username !== "" || nested.password !== "") ? withoutUserinfo(tail, nested, ctx, depth) : undefined;
+  if (kept !== undefined) {
+    segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${kept}`;
     segments.length = keyed + 1;
   } else if (cut) {
     const own = rest[0].split(";")[0];
@@ -624,6 +625,25 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   const scrubbed = ctx.registry.scrub(decoded);
   if (scrubbed !== decoded) path = scrubbed.split("/").map((piece) => encodePiece(piece, ctx)).join("/");
   return path;
+}
+
+/**
+ * A nested URL's written text with only its userinfo removed (its pieces captured as urlIn's are), so the outer path
+ * keeps the host's casing and an explicit port; its path is read as a path's segments. Undefined (the caller cuts and
+ * masks the whole tail) when the written authority does not give the parser's host.
+ */
+function withoutUserinfo(tail: string, nested: URL, ctx: Context, depth: number): string | undefined {
+  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]*/.exec(tail)?.[0].length ?? 0;
+  let end = authority;
+  while (end < tail.length && !"/\\?#".includes(tail[end])) end += 1;
+  const at = tail.lastIndexOf("@", end - 1);
+  const written = `${tail.slice(0, authority)}${tail.slice(at + 1)}`;
+  if (at < authority || safe(() => new URL(written).host, undefined) !== nested.host) return undefined;
+  const userinfo = tail.slice(authority, at);
+  const colon = userinfo.indexOf(":");
+  const [user, password] = colon < 0 ? [userinfo, ""] : [userinfo.slice(0, colon), userinfo.slice(colon + 1)];
+  ctx.capture?.found(undefined, [percentDecode(password), password, percentDecode(user), user, ...percentDecode(password).split("=").slice(1)]);
+  return `${tail.slice(0, authority)}${tail.slice(at + 1, end)}${redactSegments(tail.slice(end), ctx, depth + 1)}`;
 }
 
 /**
