@@ -1,0 +1,21 @@
+filefn/bare/package.json
+  s_1eb217f2cbe12c::t_69ecf78f849fe1 3,23
+package-lock.json
+  s_1eb217f2cbe12c::t_18393d8332ffe7 11833,11836
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9079764b0dccf78f5e769c147780b30bcdb875fc",
+  "prompts": {},
+  "sessions": {
+    "s_1eb217f2cbe12c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b2155d1-b0bb-4e5e-bb89-8414e78e1489",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

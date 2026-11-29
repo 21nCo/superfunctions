@@ -1,0 +1,19 @@
+scripts/bare-readme.mjs
+  s_20c34342872169::t_9739f46aa1348a 433
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e84e0f1d7026d8592f94b987c2a1d42b986c185c",
+  "prompts": {},
+  "sessions": {
+    "s_20c34342872169": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fbcace6a-ee2d-40d5-9673-f33dd2a0cf59",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,27 @@
+authfn/client/src/__tests__/restorable-session.test.ts
+  s_9e6ce574a49bda::t_c61cec7a67e0c9 2179-2254,3867-3959
+authfn/client/src/http-client.ts
+  s_9e6ce574a49bda::t_fdef648250db6a 137-139,183-188
+authfn/client/src/restorable-session.ts
+  s_9e6ce574a49bda::t_f515d83dd3482c 927-928,970,973-975,1815,1819-1837
+authfn/docs/content/docs/sdk/client.md
+  s_9e6ce574a49bda::t_b8dda677bc0773 251,256
+authfn/docs/static/llms-full.txt
+  s_9e6ce574a49bda::t_14b61b75fc4158 11111,11116
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6fb32131bd87d8c332544b47b4c4d4b66b386a63",
+  "prompts": {},
+  "sessions": {
+    "s_9e6ce574a49bda": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2266d-47c4-7792-8475-deb1b4a3ceea",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
