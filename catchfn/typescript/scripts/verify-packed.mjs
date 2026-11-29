@@ -93,10 +93,11 @@ console.log(JSON.stringify({ consumer: "cjs", ok: true }));
 `;
 
 const typedConsumer = `
-import { ConsoleCollector, type EvidenceEvent, type ConsoleEvidenceEvent, type CollectWindow } from "catchfn";
+import { ConsoleCollector, type EvidenceEvent, type EvidenceEventBase, type ConsoleEvidenceEvent, type CollectWindow } from "catchfn";
 const window: CollectWindow = { since: 0, until: Date.now() };
 const events: ConsoleEvidenceEvent[] = new ConsoleCollector().collect(window);
 export const all: EvidenceEvent[] = events;
+export const common: EvidenceEventBase[] = events;
 `;
 
 const browserConsumer = `

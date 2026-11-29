@@ -195,9 +195,9 @@ uncaught error while it runs.
   class is the reason read from the event's own `reason` data property.
 - A thrown value or reason that is an `Error` gives `name`, `message` and
   `stack`, serialized as one entry; reading diagnostics can run the error's own
-  getters. A linear scan replaces absolute stack URLs with
-  `[REDACTED_URL]` before applying the size limit. A URL token's numeric
-  suffix can belong to the URL, so the scan masks it too. The browser's
+  getters. A linear scan replaces absolute and `data:` stack URLs with
+  `[REDACTED_URL]` without expanding the retained input prefix. A URL token's
+  numeric suffix can belong to the URL, so the scan masks it too. The browser's
   numeric error-event fields described above still carry locations. Any other value is serialized into
   `value`, and `message` holds it as text (a string as is, anything else as
   its JSON). An uncaught error whose `ErrorEvent.error` is `null` or

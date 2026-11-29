@@ -4,7 +4,7 @@ const nonWhitespace = /\S/;
 const maskedUrl = "[REDACTED_URL]";
 
 /** Redact whole URLs before retaining a prefix of the result. */
-export function redactStack(stack: string, maxLength = Infinity): string {
+export function redactStack(stack: string, maxLength = Infinity, maxSourceLength = Infinity): string {
   const parts: string[] = [];
   let retained = 0;
   let copied = 0;
@@ -17,7 +17,7 @@ export function redactStack(stack: string, maxLength = Infinity): string {
     retained += length;
   };
 
-  while (cursor < stack.length && retained + cursor - copied < maxLength) {
+  while (cursor < stack.length && cursor < maxSourceLength && retained + cursor - copied < maxLength) {
     if (!schemeStart.test(stack[cursor]!)) {
       cursor += 1;
       continue;
@@ -25,11 +25,16 @@ export function redactStack(stack: string, maxLength = Infinity): string {
     const start = cursor++;
     // Scan a possible scheme once, even when a long run has no ://.
     while (cursor < stack.length && schemeCharacter.test(stack[cursor]!)) cursor += 1;
-    if (!stack.startsWith("://", cursor) || !nonWhitespace.test(stack[cursor + 3] ?? "")) continue;
+    const dataUrl = cursor - start === 4 && stack[cursor] === ":" && stack.slice(start, cursor).toLowerCase() === "data";
+    if (!dataUrl && (!stack.startsWith("://", cursor) || !nonWhitespace.test(stack[cursor + 3] ?? ""))) continue;
 
-    cursor += 3;
+    cursor += dataUrl ? 1 : 3;
     let parentheses = 0;
-    while (cursor < stack.length && nonWhitespace.test(stack[cursor]!)) {
+    // Literal whitespace can be part of inline data. Mask the remainder of
+    // that frame from the scheme, including any inline module source.
+    while (cursor < stack.length && (dataUrl
+      ? stack[cursor] !== "\r" && stack[cursor] !== "\n"
+      : nonWhitespace.test(stack[cursor]!))) {
       if (stack[cursor] === "(") parentheses += 1;
       if (stack[cursor] === ")") parentheses -= 1;
       cursor += 1;
@@ -47,6 +52,6 @@ export function redactStack(stack: string, maxLength = Infinity): string {
     copied = cursor;
   }
 
-  retain(stack, copied, stack.length);
+  retain(stack, copied, Math.min(stack.length, maxSourceLength));
   return parts.join("");
 }

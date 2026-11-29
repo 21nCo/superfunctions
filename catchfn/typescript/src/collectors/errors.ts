@@ -3,7 +3,7 @@ import { apply, attribute, globalValue, intrinsic, listen, now, platform, platfo
 import { redactUrl } from "../utils/redaction.js";
 import { RingBuffer, assertCapacity, type CollectWindow } from "../utils/ring-buffer.js";
 import { redactStack } from "../utils/stack.js";
-import { MAX_ENTRY_BYTES, serializeEntry, truncateToBytes, UNSERIALIZABLE, utf8Length, type SerializedValue } from "../utils/serialization.js";
+import { MAX_ENTRY_BYTES, serializeEntry, STRING_SUFFIX, truncateToBytes, UNSERIALIZABLE, utf8Length, type SerializedValue } from "../utils/serialization.js";
 
 /** What a window listener observed, already serialized and bounded. */
 type Observation = Omit<ErrorEvidenceEvent, "schemaVersion" | "kind" | "seq">;
@@ -80,9 +80,17 @@ function thrown(value: unknown): Pick<Observation, "message" | "name" | "stack" 
   if (budget >= 2) {
     const stack = readDiagnostic(value, "stack");
     if (typeof stack === "string") {
-      // One more UTF-16 unit than the byte budget is sufficient to signal
-      // truncation, even when the stored prefix consists only of ASCII.
-      const bounded = truncateToBytes(redactStack(stack, budget + 1), budget);
+      // Shortening a URL must not pull text into the retained prefix from
+      // beyond the original byte budget. However, scan a URL that crosses
+      // that boundary far enough to mask it as a whole.
+      const original = serializeEntry({ ...result, stack });
+      if (typeof original !== "object" || original === null || Array.isArray(original)) return result;
+      const source = original.stack;
+      if (typeof source !== "string") return result;
+      const wasShortened = source !== stack;
+      const inputEnd = source.length - (wasShortened ? STRING_SUFFIX.length : 0);
+      const redacted = redactStack(stack, budget + 1, inputEnd);
+      const bounded = truncateToBytes(wasShortened ? redacted + STRING_SUFFIX : redacted, budget);
       if (bounded !== undefined) result.stack = bounded;
     }
   }

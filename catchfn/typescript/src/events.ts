@@ -10,6 +10,7 @@ import type { SerializedValue } from "./utils/serialization.js";
 
 export const EVIDENCE_SCHEMA_VERSION = 1 as const;
 export const CONSOLE_EVIDENCE_SCHEMA_VERSION = 2 as const;
+type EvidenceSchemaVersion = typeof EVIDENCE_SCHEMA_VERSION | typeof CONSOLE_EVIDENCE_SCHEMA_VERSION;
 
 export const EVIDENCE_KINDS = ["console", "network", "breadcrumb", "error", "websocket"] as const;
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
@@ -35,8 +36,8 @@ export type WebSocketEventType = (typeof WEBSOCKET_EVENT_TYPES)[number];
 export const WEBSOCKET_DIRECTIONS = ["sent", "received"] as const;
 export type WebSocketDirection = (typeof WEBSOCKET_DIRECTIONS)[number];
 
-export interface EvidenceEventBase {
-  schemaVersion: typeof EVIDENCE_SCHEMA_VERSION;
+export interface EvidenceEventBase<Version extends EvidenceSchemaVersion = EvidenceSchemaVersion> {
+  schemaVersion: Version;
   kind: EvidenceKind;
   /** Capture order within one loaded copy of catchfn, starting at 0. */
   seq: number;
@@ -44,8 +45,7 @@ export interface EvidenceEventBase {
   timestamp: number;
 }
 
-export interface ConsoleEvidenceEvent extends Omit<EvidenceEventBase, "schemaVersion"> {
-  schemaVersion: typeof CONSOLE_EVIDENCE_SCHEMA_VERSION;
+export interface ConsoleEvidenceEvent extends EvidenceEventBase<typeof CONSOLE_EVIDENCE_SCHEMA_VERSION> {
   kind: "console";
   level: ConsoleLevel;
   argumentCount: number;
@@ -55,13 +55,13 @@ export interface ConsoleEvidenceEvent extends Omit<EvidenceEventBase, "schemaVer
 }
 
 /** Console evidence saved before catchfn 0.2.0. Current collectors emit metadata. */
-export interface LegacyConsoleEvidenceEvent extends EvidenceEventBase {
+export interface LegacyConsoleEvidenceEvent extends EvidenceEventBase<typeof EVIDENCE_SCHEMA_VERSION> {
   kind: "console";
   level: ConsoleLevel;
   args: SerializedValue[];
 }
 
-export interface NetworkEvidenceEvent extends EvidenceEventBase {
+export interface NetworkEvidenceEvent extends EvidenceEventBase<typeof EVIDENCE_SCHEMA_VERSION> {
   kind: "network";
   transport: NetworkTransport;
   method: string;
@@ -78,7 +78,7 @@ export interface NetworkEvidenceEvent extends EvidenceEventBase {
   responseHeaders?: Record<string, string>;
 }
 
-export interface BreadcrumbEvidenceEvent extends EvidenceEventBase {
+export interface BreadcrumbEvidenceEvent extends EvidenceEventBase<typeof EVIDENCE_SCHEMA_VERSION> {
   kind: "breadcrumb";
   type: BreadcrumbType;
   message?: string;
@@ -87,7 +87,7 @@ export interface BreadcrumbEvidenceEvent extends EvidenceEventBase {
   level?: BreadcrumbLevel;
 }
 
-export interface ErrorEvidenceEvent extends EvidenceEventBase {
+export interface ErrorEvidenceEvent extends EvidenceEventBase<typeof EVIDENCE_SCHEMA_VERSION> {
   kind: "error";
   /** The window event that reported it: an uncaught error or an unhandled rejection. */
   source: ErrorSource;
@@ -107,7 +107,7 @@ export interface ErrorEvidenceEvent extends EvidenceEventBase {
   value?: SerializedValue;
 }
 
-export interface WebSocketEvidenceEvent extends EvidenceEventBase {
+export interface WebSocketEvidenceEvent extends EvidenceEventBase<typeof EVIDENCE_SCHEMA_VERSION> {
   kind: "websocket";
   type: WebSocketEventType;
   /** Redacted with `redactUrl`; never the application's raw URL. */

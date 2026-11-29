@@ -41,7 +41,7 @@ export const UNSERIALIZABLE = "[Unserializable]";
 // pushes the entry past the byte limit. The longest marker is the object form
 // `,"[Truncated 200]":"<up to 16 digits> more"`, under this.
 const MARKER_RESERVE = 48;
-const STRING_SUFFIX = "…" + TRUNCATED;
+export const STRING_SUFFIX = "…" + TRUNCATED;
 
 const encoder = new TextEncoder();
 

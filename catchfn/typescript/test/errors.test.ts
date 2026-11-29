@@ -163,7 +163,7 @@ describe("ErrorCollector", () => {
     const error = new Error("test-heading");
     error.stack = "Error: See https://example.com/?token=" + "a".repeat(11_000) + ":1111:2222";
     reject(error);
-    expect(collector.collect()[0]?.stack).toBe("Error: See [REDACTED_URL]");
+    expect(collector.collect()[0]?.stack).toBe("Error: See [REDACTED_URL]…[Truncated]");
   });
 
   it("masks query digits that could be mistaken for a frame's line or column", () => {
@@ -171,7 +171,7 @@ describe("ErrorCollector", () => {
     const error = new Error("test-frame");
     error.stack = "Error: test-frame\n    at fn (https://example.com/?token=" + "a".repeat(11_000) + ":1111:8)";
     reject(error);
-    expect(collector.collect()[0]?.stack).toBe("Error: test-frame\n    at fn ([REDACTED_URL])");
+    expect(collector.collect()[0]?.stack).toBe("Error: test-frame\n    at fn ([REDACTED_URL])…[Truncated]");
   });
 
   it("keeps nested URL credentials out of the retained prefix after removing a long query", () => {
@@ -187,7 +187,7 @@ describe("ErrorCollector", () => {
     error.stack = "Error: test-frame\n    at fn (" + script.href + ":11:22)";
     reject(error);
     const [event] = collector.collect();
-    expect(event?.stack).toBe("Error: test-frame\n    at fn ([REDACTED_URL])");
+    expect(event?.stack).toBe("Error: test-frame\n    at fn ([REDACTED_URL])…[Truncated]");
     expect(JSON.stringify(event)).not.toContain("test-redirect");
   });
 
@@ -217,6 +217,20 @@ describe("ErrorCollector", () => {
     const output = redactStack(stack, 128);
     expect(output).toHaveLength(128);
     expect(output).toMatch(/^    at fn \(\[REDACTED_URL\]\)+$/);
+  });
+
+  it("masks inline data URL frames including unencoded spaces", () => {
+    const stack = "    at load (data:text/javascript,export const marker = 'test-inline-source':1:2)\n    at next (/next.js:3:4)";
+    expect(redactStack(stack)).toBe("    at load ([REDACTED_URL])\n    at next (/next.js:3:4)");
+  });
+
+  it("does not bring later stack text into the retained prefix when a URL shrinks", () => {
+    collector.start();
+    const error = new Error("test-boundary");
+    error.stack = "    at load (https://example.com/" + "a".repeat(11_000)
+      + ")\n    at data:text/javascript,test-inline-source\n    at test-later-frame";
+    reject(error);
+    expect(collector.collect()[0]?.stack).toBe("    at load ([REDACTED_URL])…[Truncated]");
   });
 
   it("stops parsing before frames beyond the retained stack prefix", () => {
