@@ -1362,7 +1362,9 @@ describe("zsh completion script", () => {
   });
 
   it("keeps a trailing - in a flag name, which _arguments would read as a value in the same word", () => {
-    // `-x-:value:...` or `-x-[help]` registers -x taking a value in the same word; an `=` after the name keeps the -.
+    // `-x-:value:...` or `-x-[help]` registers -x taking a value in the same word. A `+` after the name keeps the -
+    // (an `=` would be inserted with the name, and `\-` would keep the backslash in it); a bare name keeps it as it is,
+    // where a `+` or `=` with nothing after it would become part of the name.
     const spec: CompletionSpec = {
       name: "tool",
       options: [
@@ -1370,6 +1372,7 @@ describe("zsh completion script", () => {
         { long: "--dry-run-", description: "Dry", takesValue: true, choices: ["cc"] },
         { short: "-y-", takesValue: true, choices: ["yy"], valueOptional: true },
         { long: "--quiet-", short: "-q-", description: "Quiet", takesValue: false },
+        { long: "--bare-", short: "-b-", takesValue: false },
         { long: "--dry-run", short: "-d", description: "No trailing dash", takesValue: false },
         { short: "-o", takesValue: true, choices: ["a-"] },
       ],
@@ -1379,11 +1382,13 @@ describe("zsh completion script", () => {
     expect(skipped).toEqual([]);
     expect(script).toContain(
       [
-        `    '-x-=[Pick]:value:(aa bb)' \\`,
+        `    '-x-+[Pick]:value:(aa bb)' \\`,
         `    '--dry-run-=[Dry]:value:(cc)' \\`,
-        `    '-y-=::value:(yy)' \\`,
-        `    '--quiet-=[Quiet]' \\`,
-        `    '-q-=[Quiet]' \\`,
+        `    '-y-+::value:(yy)' \\`,
+        `    '--quiet-+[Quiet]' \\`,
+        `    '-q-+[Quiet]' \\`,
+        `    '--bare-' \\`,
+        `    '-b-' \\`,
         `    '--dry-run[No trailing dash]' \\`,
         `    '-d[No trailing dash]' \\`,
         `    '-o:value:(a-)' \\`,
@@ -1516,6 +1521,15 @@ describe("zsh completion script", () => {
     });
   });
 
+  it("reads the words before the cursor by their value once, in the program's function", () => {
+    // demo '--' ser<TAB>, demo 'serve' -- start --mo<TAB> and demo '--format' <TAB> complete as without the quotes:
+    // _arguments, the reading of -- and the dispatch on $line[1] compare the words as they are.
+    const unquote = `  words[2,CURRENT-1]=("\${(@Q)words[2,CURRENT-1]}")\n`;
+    expect(zshFunction(golden, "__clifn_demo")).toContain(`  typeset -A opt_args\n${unquote}  for (( i = 2;`);
+    // The subcommands' functions get the words already read; reading them again would remove a second level.
+    expect(golden.split(unquote)).toHaveLength(2);
+  });
+
   describe("function names and the file on fpath", () => {
     const nested = (name: string): CompletionSpec => ({
       name,
@@ -1534,21 +1548,36 @@ describe("zsh completion script", () => {
       expect(definedFunctions(renderCompletion(nested("my-cli:x"), "zsh").script)[0]).toBe("__clifn_my_2dcli_3ax");
     });
 
-    it.each(["arguments", "describe", "files", "values"])("neither defines nor shadows zsh's _%s for a program of that name", (name) => {
+    it.each([
+      ["arguments", "__clifn_arguments"],
+      ["describe", "__clifn_describe"],
+      ["files", "__clifn_files"],
+      ["values", "__clifn_values"],
+      // On a case-insensitive file system (the macOS default) _Files and _FILES are the file _files.
+      ["Files", "__clifn_Files"],
+      ["FILES", "__clifn_FILES"],
+      ["SUSEconfig", "__clifn_SUSEconfig"],
+      ["suseconfig", "__clifn_suseconfig"],
+      // The file keeps the name as it is; only the functions the script defines encode it.
+      ["all_labels", "__clifn_all_5flabels"],
+      ["alsa-utils", "__clifn_alsa_2dutils"],
+    ])("neither defines nor shadows zsh's own completion function for a program named %s", (name, own) => {
       const zsh = renderCompletion(nested(name), "zsh").script;
-      const own = `__clifn_${name}`;
+      const file = `__clifn_${name}`;
       expect(definedFunctions(zsh)).toEqual([own, `${own}_1`, `${own}_1_1`]);
       expect(zsh.split("\n")[0]).toBe(`#compdef ${name}`);
       // Autoloaded from the file __clifn_<name> it runs itself; sourced, it registers itself for the program.
-      expect(zsh.endsWith(`\nif [ "$funcstack[1]" = '${own}' ]; then\n  ${own} "$@"\nelse\n  compdef ${own} ${name}\nfi\n`)).toBe(true);
+      expect(
+        zsh.endsWith(`\nif [ "$funcstack[1]" = '${file}' ] && [ "\${zsh_eval_context[-1]}" != file ]; then\n  ${own} "$@"\nelse\n  compdef ${own} ${name}\nfi\n`),
+      ).toBe(true);
       // The helpers it calls are zsh's own.
       expect(zsh).toContain("  _arguments -C -A '-*' : \\\n");
       expect(zsh).toContain("      _describe -t commands ");
       expect(zsh).toContain("        _files && ret=0\n");
       expect(completionInstructions(name, "zsh")).toEqual([
-        `To load ${name} completions in zsh, save the script as ${own} (not _${name}, which would replace zsh's own _${name}) in a directory on your fpath:`,
+        `To load ${name} completions in zsh, save the script as ${file} (not _${name}, which would replace zsh's own _${name}) in a directory on your fpath:`,
         "  mkdir -p ~/.zfunc",
-        `  ${name} completion zsh > ~/.zfunc/${own}`,
+        `  ${name} completion zsh > ~/.zfunc/${file}`,
         "Then add these lines to ~/.zshrc, before any existing compinit call, and start a new shell:",
         "  fpath=(~/.zfunc $fpath)",
         "  autoload -Uz compinit && compinit",
@@ -1556,10 +1585,17 @@ describe("zsh completion script", () => {
     });
 
     it("keeps the _<name> file for a program zsh has no helper of that name for", () => {
-      expect(golden.endsWith(`\nif [ "$funcstack[1]" = '_demo' ]; then\n  __clifn_demo "$@"\nelse\n  compdef __clifn_demo demo\nfi\n`)).toBe(true);
+      // Sourced as `source _demo` from its directory, funcstack[1] is _demo too, so the evaluation context tells it
+      // apart from autoloading.
+      expect(
+        golden.endsWith(
+          `\nif [ "$funcstack[1]" = '_demo' ] && [ "\${zsh_eval_context[-1]}" != file ]; then\n  __clifn_demo "$@"\nelse\n  compdef __clifn_demo demo\nfi\n`,
+        ),
+      ).toBe(true);
       const git = renderCompletion(nested("git"), "zsh").script;
       expect(definedFunctions(git)).toEqual(["__clifn_git", "__clifn_git_1", "__clifn_git_1_1"]);
-      expect(git).toContain(`if [ "$funcstack[1]" = '_git' ]; then\n`);
+      expect(git).toContain(`if [ "$funcstack[1]" = '_git' ] && `);
+      expect(completionInstructions("Demo", "zsh")[0]).toBe("To load Demo completions in zsh, save the script as _Demo in a directory on your fpath:");
       expect(completionInstructions("git", "zsh").slice(0, 3)).toEqual([
         "To load git completions in zsh, save the script as _git in a directory on your fpath:",
         "  mkdir -p ~/.zfunc",
@@ -1576,7 +1612,11 @@ describe("zsh completion script", () => {
       const specs: CompletionSpec[] = [
         GOLDEN_SPEC,
         { name: "files", options: [{ short: "-x-", description: "it's [x]: y\\", takesValue: true, choices: ["a:b"] }], commands: [] },
-        { name: "tool", options: [], commands: [{ name: "run:all", aliases: ["r"], options: [{ long: "--q-", takesValue: false }] }] },
+        {
+          name: "tool",
+          options: [],
+          commands: [{ name: "run:all", aliases: ["r"], options: [{ long: "--q-", short: "-q-", takesValue: false }, { short: "-y-", takesValue: true }] }],
+        },
       ];
       specs.forEach((spec, index) => {
         const path = join(dir, `script-${index}.zsh`);

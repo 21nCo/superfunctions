@@ -4,6 +4,7 @@
 __clifn_demo() {
   local curcontext="$curcontext" state state_descr line ret=1 i
   typeset -A opt_args
+  words[2,CURRENT-1]=("${(@Q)words[2,CURRENT-1]}")
   for (( i = 2; i < CURRENT; i++ )); do
     case $words[i] in
       --)
@@ -190,7 +191,7 @@ __clifn_demo_2() {
   return ret
 }
 
-if [ "$funcstack[1]" = '_demo' ]; then
+if [ "$funcstack[1]" = '_demo' ] && [ "${zsh_eval_context[-1]}" != file ]; then
   __clifn_demo "$@"
 else
   compdef __clifn_demo demo

@@ -1284,16 +1284,21 @@ const ZSH_SYSTEM_FUNCTIONS: ReadonlySet<string> = new Set(
     "x_keysym x_locale x_modifier x_name x_resource x_selection_timeout x_title x_utils x_visual x_window " +
     "xft_fonts xmlsoft xscreensaver xt_arguments xt_session_id yodl yp zattr zcalc_line zfs_dataset zfs_pool " +
     "zftp zones"
-  ).split(" "),
+  )
+    .toLowerCase()
+    .split(" "),
 );
 
 /**
- * The zsh function, and the file on `fpath`, that holds a program's completion: `_<name>`, or `__clifn_<name>` when
- * `_<name>` is a zsh completion-system function. No program name maps to `__clifn_…` otherwise, since a name starts
- * with a letter or digit.
+ * The file on `fpath` that holds a program's completion, and the function zsh autoloads from it: `_<name>`, or
+ * `__clifn_<name>` when `_<name>` is a zsh completion-system function. The names are compared without case, as on a
+ * case-insensitive file system (the macOS default) `_Files` is the file `_files`. No program name maps to
+ * `__clifn_…` otherwise, since a name starts with a letter or digit, and no function the script defines is named
+ * after one of these files unless it holds that program's own completion, since `identifier` writes every `_` as
+ * `_5f` and the list has no name containing `_5f`, `_2d` or `_3a`.
  */
 function zshAutoloadName(name: string): string {
-  return ZSH_SYSTEM_FUNCTIONS.has(name) ? `__clifn_${identifier(name)}` : `_${name}`;
+  return ZSH_SYSTEM_FUNCTIONS.has(name.toLowerCase()) ? `__clifn_${name}` : `_${name}`;
 }
 
 /** Text inside a zsh `_arguments` or `_describe` field: `\`, `:`, `[` and `]` are escaped with a backslash. */
@@ -1332,12 +1337,14 @@ function zshActiveFlags(root: Level): Map<Level, ActiveFlag[]> {
 
 function zshFlagSpec({ name, flag }: ActiveFlag): string {
   const help = flag.description === "" ? "" : `[${zshField(flag.description)}]`;
-  // `--name=` takes the value after `=` or as the next word. _arguments reads a `-` at the end of a name, just before the
-  // help text or the value, as "the value follows in the same word" and drops it from the name, and it keeps a
-  // backslash before it, so a name ending in `-` (`-x-`) also gets the `=`, which keeps the `-` in the name (and lets
-  // the value follow an `=` too).
-  const equals = name.endsWith("-") || (flag.value !== "none" && name.startsWith("--")) ? "=" : "";
-  const spec = `${zshField(name)}${equals}${help}`;
+  // `--name=` takes the value after `=` or as the next word. _arguments reads a `-` at the end of a name, when the help
+  // text or the value follows it, as "the value follows in the same word" and drops it from the name, and a backslash
+  // before it stays part of the name. A `+` after such a name (`-x-+`: the value follows in the same word or as the
+  // next one) keeps the `-` and completes the name as it is, where an `=` would be inserted with it; nothing follows a
+  // bare name, whose `-` stays (and where a `+` would become part of the name).
+  const long = flag.value !== "none" && name.startsWith("--");
+  const suffix = long ? "=" : name.endsWith("-") && (help !== "" || flag.value !== "none") ? "+" : "";
+  const spec = `${zshField(name)}${suffix}${help}`;
   if (flag.value === "none") {
     return posixQuote(spec);
   }
@@ -1381,6 +1388,10 @@ function renderZsh(root: Level): string {
       `${fn}() {`,
       `  local curcontext="$curcontext" state state_descr line ret=1 i`,
       `  typeset -A opt_args`,
+      // zsh hands over the words as typed, quotes and backslashes included, and _arguments compares them as they are,
+      // so the program's function reads the words before the cursor by their value (`(Q)` removes one level of quoting
+      // and evaluates nothing) for every level: the subcommands' functions get these words.
+      ...(level === root ? [`  words[2,CURRENT-1]=("\${(@Q)words[2,CURRENT-1]}")`] : []),
       // A standalone -- before the cursor ends the options, so every word after it is a file, never a flag or a
       // subcommand; a -- that is the value of the flag before it (`--format --`) does not. _arguments cannot tell
       // these apart (a spec for -- would win over the flag's value), so the words before the cursor are read here, as
@@ -1442,9 +1453,11 @@ function renderZsh(root: Level): string {
     }
     lines.push(`  return ret`, `}`);
   }
+  // Autoloaded from its file it runs itself; sourced, even as `source _<name>` from that directory (which also puts the
+  // file name on funcstack), it registers itself.
   lines.push(
     ``,
-    `if [ "$funcstack[1]" = ${posixQuote(autoloadFn)} ]; then`,
+    `if [ "$funcstack[1]" = ${posixQuote(autoloadFn)} ] && [ "\${zsh_eval_context[-1]}" != file ]; then`,
     `  ${rootFn} "$@"`,
     `else`,
     `  compdef ${rootFn} ${root.name}`,
