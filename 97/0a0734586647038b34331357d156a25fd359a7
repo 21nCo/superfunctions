@@ -1,0 +1,26 @@
+catchfn/typescript/src/collectors/errors.ts
+  s_233d11e8c99fe5::t_675ed701e1bb28 22-23,94,127-130
+catchfn/typescript/front-door.template.md
+  s_233d11e8c99fe5::t_1bd217fc71a34b 187-189
+catchfn/typescript/test/errors.test.ts
+  s_233d11e8c99fe5::t_1bd217fc71a34b 66,68-69
+  s_233d11e8c99fe5::t_675ed701e1bb28 64-65,67,70-75
+catchfn/typescript/README.md
+  s_233d11e8c99fe5::t_356e91def902b2 189-191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "970a0734586647038b34331357d156a25fd359a7",
+  "prompts": {},
+  "sessions": {
+    "s_233d11e8c99fe5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22838-82b5-7b50-b7e3-9a0c46a52173",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
