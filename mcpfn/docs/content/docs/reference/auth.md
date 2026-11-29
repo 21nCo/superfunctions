@@ -121,9 +121,11 @@ presents the same refresh token meanwhile. A sent request is never
 abandoned: the authorization server may already have consumed the refresh
 token, so its response is applied against the token version it started from
 even if the claim could not be renewed. A rotation the server accepted whose
-write fails is retried for one claim lifetime while the claim is kept; if it
-still fails, the claim is left to expire rather than released, and the error
-is surfaced. A response lost in transit after the server accepted the
+write fails is retried, with capped backoff and no attempt limit, until the
+claim deadline: one claim lifetime after the response arrived, or earlier if
+the claim's renewals failed and it lapses sooner. Renewal continues and the
+claim is kept meanwhile; if the write still fails at the deadline, the claim
+is left to expire rather than released, and the error is surfaced. A response lost in transit after the server accepted the
 refresh is a limit of the protocol: that rotation is lost and the session
 needs a new authorization. Claim expiry compares the clocks of different
 workers: keep them within a quarter of `refreshClaimTtlMs` of each other. The other workers wait until the

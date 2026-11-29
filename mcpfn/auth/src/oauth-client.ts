@@ -113,8 +113,6 @@ const RECENT_VERIFIER_LIMIT = 8;
 const TOKEN_MEMORY_LIMIT = 32;
 const REFRESH_WAIT_FIRST_DELAY_MS = 10;
 const REFRESH_WAIT_MAX_DELAY_MS = 250;
-/** Writes of an accepted rotation tried before the claim is left to expire. */
-const ACCEPTED_REFRESH_STORE_ATTEMPTS = 8;
 const TOKEN_WRITE_ATTEMPTS = 8;
 
 /** How a token request sent through `coordinateFetch()` ended, for the save that follows it. */
@@ -707,29 +705,34 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
 
   /**
    * Stores a rotation the authorization server accepted. A failed write is
-   * retried for one claim lifetime while the claim is kept, because releasing
-   * it would let another worker present the refresh token the server has
-   * already consumed. If the store still fails, the claim is left to expire
-   * rather than released, and the error is surfaced.
+   * retried, with capped backoff and no attempt limit, until the claim
+   * deadline: one claim lifetime after the response arrived, or earlier when
+   * the claim's renewals failed and it lapses sooner (its renewed held-until
+   * is re-read before every retry). Renewal continues meanwhile, and the
+   * claim is kept rather than released, because releasing it would let
+   * another worker present the refresh token the server has already
+   * consumed. If the write still fails at the deadline, the claim is left to
+   * expire and the error is surfaced.
    */
   private async storeAccepted(
     next: OAuthTokens,
     version: string,
-    lease: { keep(): void },
+    lease: { keep(): void; heldUntil(): number },
   ): Promise<boolean> {
-    const deadline = this.now() + this.refreshClaimTtlMs;
+    const acceptedUntil = this.now() + this.refreshClaimTtlMs;
     let delay = REFRESH_WAIT_FIRST_DELAY_MS;
-    for (let attempt = 1; ; attempt += 1) {
+    for (;;) {
       try {
         return await this.storeRefresh(next, version);
       } catch (error) {
-        if (attempt >= ACCEPTED_REFRESH_STORE_ATTEMPTS || this.now() + delay >= deadline) {
+        const remaining = Math.min(acceptedUntil, lease.heldUntil()) - this.now();
+        if (remaining <= 0) {
           lease.keep();
           throw error;
         }
+        await sleep(Math.min(delay, remaining));
+        delay = Math.min(delay * 2, REFRESH_WAIT_MAX_DELAY_MS);
       }
-      await sleep(delay);
-      delay = Math.min(delay * 2, REFRESH_WAIT_MAX_DELAY_MS);
     }
   }
 
@@ -766,6 +769,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     return {
       /** Held, by this worker's clock, for longer than the renewal margin. */
       usable: () => renewing && this.now() < heldUntil - margin,
+      /** When the claim lapses, by this worker's clock, unless renewed again. */
+      heldUntil: () => heldUntil,
       /** Leaves the claim to expire on its own instead of releasing it. */
       keep: () => { kept = true; },
       release: async () => {

@@ -1197,6 +1197,35 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
   });
 
+  it("keeps retrying an accepted rotation through a store outage longer than a few retries, until the claim deadline", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const store = session();
+    const clock = () => new Date();
+    let failures = 0;
+    let outageEnds = Number.POSITIVE_INFINITY;
+    let waiting: Promise<string> | undefined;
+    const outage = override(store, {
+      compareAndSetTokens: async (value, expectedVersion, options) => {
+        if (value?.refresh_token === "test-refresh-r2" && Date.now() < outageEnds) {
+          if (failures++ === 0) {
+            // The outage outlasts many retries but ends well within the claim lifetime.
+            outageEnds = Date.now() + 1_200;
+            waiting = sdkRefresh(worker(session(), { clock, refreshClaimTtlMs: 3_000 }), server.fetchFn);
+          }
+          throw Object.assign(new Error("test storage outage"), { code: "TEST_STORAGE_OUTAGE" });
+        }
+        return store.compareAndSetTokens!(value, expectedVersion, options);
+      },
+    });
+    const refreshing = sdkRefresh(worker(outage, { clock, refreshClaimTtlMs: 3_000 }), server.fetchFn);
+    await expect(refreshing).resolves.toBe("AUTHORIZED");
+    await expect(waiting).resolves.toBe("AUTHORIZED");
+    expect(failures).toBeGreaterThan(8);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+  });
+
   it("leaves its claim to expire instead of releasing it when an accepted rotation cannot be stored", async () => {
     const session = await authorized();
     const server = authorizationServer();
