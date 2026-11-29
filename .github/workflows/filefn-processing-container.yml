@@ -34,6 +34,8 @@ on:
 
 permissions:
   contents: read
+  # Depot authenticates through its GitHub OIDC trust relationship; no secret is stored.
+  id-token: write
 
 jobs:
   image:
@@ -57,6 +59,10 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
+      # Depot project for 21nCo/superfunctions container builds (not a secret).
+      DEPOT_PROJECT_ID: vcc8182svb
+      # Pull requests whose head is another repository (a fork, or a deleted one) build locally.
+      FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
       STORAGE_R2_S3_ENDPOINT: http://127.0.0.1:9000
       STORAGE_R2_S3_BUCKET: filefn-container-test
       STORAGE_R2_S3_ACCESS_KEY_ID: ${{ format('filefn-ct-{0}-{1}', github.run_id, github.run_attempt) }}
@@ -87,7 +93,32 @@ jobs:
           echo "::error::bucket $STORAGE_R2_S3_BUCKET was not ready after 30 attempts (last HTTP ${status:-none})"
           exit 1
 
+      # Images build on Depot's builders (persistent layer cache) and load back into the runner's Docker.
+      # Pull requests from forks build with the runner's own Docker and never reach the Depot project.
+      - name: Set up the Depot CLI
+        if: env.FORK_PR != 'true'
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
+
+      # Cached Debian package layers are rebuilt once a week (ISO week), so package updates still reach CI.
+      - name: Pick the package refresh week
+        id: apt-refresh
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
       - name: Build the image's build stage
+        if: env.FORK_PR != 'true'
+        uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
+        with:
+          project: ${{ env.DEPOT_PROJECT_ID }}
+          context: .
+          file: filefn/processing/container/Dockerfile
+          target: build
+          build-args: APT_REFRESH=${{ steps.apt-refresh.outputs.week }}
+          platforms: linux/amd64
+          tags: filefn-processing-container:build
+          load: true
+
+      - name: Build the image's build stage (fork pull request)
+        if: env.FORK_PR == 'true'
         run: docker build --target build -f filefn/processing/container/Dockerfile -t filefn-processing-container:build .
 
       - name: Run the container suite in the image against MinIO (thumbnail, rasterized PDF page and native OCR)
@@ -100,6 +131,19 @@ jobs:
           npm test --workspace @filefn/processing-container
 
       - name: Build the runtime image
+        if: env.FORK_PR != 'true'
+        uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
+        with:
+          project: ${{ env.DEPOT_PROJECT_ID }}
+          context: .
+          file: filefn/processing/container/Dockerfile
+          build-args: APT_REFRESH=${{ steps.apt-refresh.outputs.week }}
+          platforms: linux/amd64
+          tags: filefn-processing-container:ci
+          load: true
+
+      - name: Build the runtime image (fork pull request)
+        if: env.FORK_PR == 'true'
         run: docker build -f filefn/processing/container/Dockerfile -t filefn-processing-container:ci .
 
       - name: Smoke-test the runtime image
