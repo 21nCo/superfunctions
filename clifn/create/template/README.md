@@ -13,7 +13,7 @@ node dist/cli.js hello
 npm test
 ```
 
-`npm run dev` recompiles on every change. `npm link` puts `{{bin}}` on your `PATH`.
+`npm run dev` recompiles on every change. `npm link` puts `{{bin}}` on your `PATH`. The command `{{bin}}` comes from the package name: the part after any scope, with each character other than a lowercase letter, digit, `-` or `_` as `-`, leading characters up to the first letter or digit dropped, cut to 64 characters (or from the scope, or `cli`, when that leaves nothing). It also names the config and update-check directories.
 
 ## Commands
 
@@ -26,7 +26,7 @@ npm test
 
 Every command takes these flags:
 
-- `--json`: print exactly one JSON document on stdout, `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message"}}`, also for a mistyped command or option and a missing or extra argument (code `USAGE_ERROR`); messages go to stderr as JSON lines. `--help` and `--version` are the exceptions: they print text and exit 0.
+- `--json`: print exactly one JSON document on stdout, `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message"}}`, also for a mistyped command or option and a missing or extra argument (code `USAGE_ERROR`), and for `--help` and `--version` (`{"ok":true,"data":{"help":"…"}}`, `{"ok":true,"data":{"version":"…"}}`); messages go to stderr as JSON lines.
 - `-q, --quiet`: print errors only.
 - `--verbose`: print debug messages.
 - `--no-color`: turn off colour (`NO_COLOR` and `FORCE_COLOR` work too).
@@ -42,7 +42,7 @@ The script goes to stdout and the install instructions to stderr (not with `--qu
 
 ## Update notice
 
-After a command in an interactive terminal, `{{bin}}` checks the npm registry at most once a day and says on stderr when a newer version is published. It never checks in JSON mode, in CI (`CI`), when `NO_UPDATE_NOTIFIER` is set, or when `<BIN>_NO_UPDATE_CHECK` is set (`{{bin}}` upper-cased, with `-` and `.` as `_`).
+After a command in an interactive terminal, `{{bin}}` checks the npm registry at most once a day and says on stderr when a newer version is published. It never checks in JSON mode, in CI (`CI`), when `NO_UPDATE_NOTIFIER` is set, or when `<BIN>_NO_UPDATE_CHECK` is set (`{{bin}}` upper-cased, with `-` and `.` as `_`). `{{bin}} completion` never checks, since shells run it at start.
 
 ## Settings
 

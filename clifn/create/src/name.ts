@@ -7,6 +7,9 @@ export const MAX_NAME_LENGTH = 214;
 /** The longest command name the starter derives; `@clifn/core` allows 64 characters in an app name. */
 export const MAX_BIN_LENGTH = 64;
 
+/** The command name for a package name with no letter or digit, such as `-` or `@_/_`. */
+export const FALLBACK_BIN = "cli";
+
 /**
  * npm's rules for a new package name (those of `validate-npm-package-name` with `validForNewPackages`), as a closed
  * set. The whole name is lowercase, at most 214 characters and does not start with `.` or `_`; an unscoped name is
@@ -31,7 +34,10 @@ function invalid(name: string, reason: string): CreateError {
 export interface PackageName {
   /** The package name, exactly as given. */
   name: string;
-  /** The command name derived from the part after the scope; see {@link commandName}. */
+  /**
+   * The command name: {@link commandName} of the part after the scope, or of the scope when that leaves nothing, or
+   * `cli` when neither has a letter or digit.
+   */
   bin: string;
 }
 
@@ -39,7 +45,8 @@ export interface PackageName {
  * The command name for the unscoped part of a package name: every character other than a lowercase letter, digit,
  * `-` or `_` becomes `-`, leading characters are dropped up to the first letter or digit, and the result is cut to 64
  * characters. That is what core's shell completion (letters, digits, `-`, `_`) and its config and cache directories (a
- * leading letter or digit, at most 64 characters) can use. Returns `""` when no letter or digit remains.
+ * leading letter or digit, at most 64 characters) can use. Returns `""` when no letter or digit remains; the caller
+ * then falls back as {@link PackageName.bin} says.
  */
 export function commandName(part: string): string {
   return part
@@ -63,9 +70,11 @@ export function parsePackageName(name: string): PackageName {
     throw invalid(name, "it starts with . or _");
   }
   let part = name;
+  let scope = "";
   const scoped = SCOPED_PATTERN.exec(name);
   if (scoped !== null) {
-    const [, scope, unscoped] = scoped;
+    let unscoped: string;
+    [, scope, unscoped] = scoped;
     if (!SCOPE_PATTERN.test(scope)) {
       throw invalid(name, "its scope may hold only lowercase letters, digits and - . _ ~ ! * ' ( )");
     }
@@ -86,9 +95,5 @@ export function parsePackageName(name: string): PackageName {
   if (part.startsWith(".")) {
     throw invalid(name, "the name after the scope starts with .");
   }
-  const bin = commandName(part);
-  if (bin === "") {
-    throw invalid(name, `${JSON.stringify(part)} has no letter or digit to name the command`);
-  }
-  return { name, bin };
+  return { name, bin: commandName(part) || commandName(scope) || FALLBACK_BIN };
 }

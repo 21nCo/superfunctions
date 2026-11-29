@@ -37,17 +37,25 @@ type Action<TInput> = (input: TInput, ctx: RunnerContext) => Promise<RunnerActio
 /**
  * Runs one command through cliFn's runner: `--json` prints exactly one result document on stdout, errors become
  * `{"ok":false,"error":{"code","message"}}` with a non-zero exit code, and in text mode an available update is
- * announced on stderr after the command (never in JSON mode, CI or a non-interactive terminal).
+ * announced on stderr after the command (never in JSON mode, CI or a non-interactive terminal). `checkForUpdate: false`
+ * skips the check, for commands a shell runs on its own (`completion`, at shell start).
  */
-async function run<TInput>(command: Command, action: Action<TInput>, input: TInput): Promise<void> {
+async function run<TInput>(
+  command: Command,
+  action: Action<TInput>,
+  input: TInput,
+  { checkForUpdate = true }: { checkForUpdate?: boolean } = {},
+): Promise<void> {
   const flags = command.optsWithGlobals<GlobalFlags>();
   const json = flags.json === true;
-  const updateCheck = startUpdateCheck({
-    name: pkg.name,
-    currentVersion: pkg.version,
-    appName: BIN,
-    terminal: { json },
-  });
+  const updateCheck = checkForUpdate
+    ? startUpdateCheck({
+        name: pkg.name,
+        currentVersion: pkg.version,
+        appName: BIN,
+        terminal: { json },
+      })
+    : undefined;
   const runnerOptions = resolveRunnerOptions({
     json,
     quiet: flags.quiet,
@@ -62,14 +70,23 @@ async function run<TInput>(command: Command, action: Action<TInput>, input: TInp
 const args = process.argv.slice(2);
 const jsonRequested = (args.includes("--") ? args.slice(0, args.indexOf("--")) : args).includes("--json");
 
+/** commander's help and version text, kept for the result document when `--json` asks for one. */
+let helpOutput = "";
+
 /**
- * Reports a parse error (unknown command or option, missing or excess argument) with commander's exit code: commander has
- * already written it to stderr in text mode; with `--json` it prints one `{"ok":false,"error":{...}}` document instead,
- * with the code `USAGE_ERROR`. `--help` and `--version` exit 0 after printing on stdout.
+ * Handles commander's early exits under `--json`, which in text mode have already printed: `--help`, `help [command]` and
+ * `--version` exit 0 with one `{"ok":true,"data":{"help":"…"}}` or `{"ok":true,"data":{"version":"…"}}` document, and a
+ * parse error (unknown command or option, missing or excess argument) prints one `{"ok":false,"error":{...}}` document
+ * with the code `USAGE_ERROR` and commander's exit code.
  */
-async function reportParseError(error: CommanderError): Promise<void> {
-  if (error.exitCode === 0 || !jsonRequested) {
+async function reportEarlyExit(error: CommanderError): Promise<void> {
+  if (!jsonRequested) {
     process.exitCode = error.exitCode;
+    return;
+  }
+  if (error.exitCode === 0) {
+    const data = error.code === "commander.version" ? { version: pkg.version } : { help: helpOutput };
+    process.exitCode = await runAction(() => ({ data }), undefined, resolveRunnerOptions({ json: true }));
     return;
   }
   // commander's message is "error: …", or "(outputHelp)" when no command was given.
@@ -96,11 +113,18 @@ const program = new Command()
   .description(pkg.description ?? "")
   .version(pkg.version)
   // Set before the commands are added, so they inherit all three: commander throws instead of exiting, refuses
-  // arguments a command does not take (rather than dropping them, as in `config set key two words`), and keeps its
-  // error text off stderr when `--json` asks for a document.
+  // arguments a command does not take (rather than dropping them, as in `config set key two words`), and, when
+  // `--json` asks for a document, keeps its help and version text for it and its error text off stderr.
   .exitOverride()
   .allowExcessArguments(false)
   .configureOutput({
+    writeOut: (text) => {
+      if (jsonRequested) {
+        helpOutput += text;
+      } else {
+        process.stdout.write(text);
+      }
+    },
     writeErr: (text) => {
       if (!jsonRequested) {
         process.stderr.write(text);
@@ -141,12 +165,18 @@ program
   .description("Print a shell completion script")
   .argument("<shell>", "bash, zsh or fish")
   .action((shell: string, _options: unknown, command: Command) =>
-    run(command, completion, {
-      program,
-      shell,
-      json: command.optsWithGlobals<GlobalFlags>().json === true,
-      quiet: command.optsWithGlobals<GlobalFlags>().quiet === true,
-    }),
+    // No update check: shells run this at start (`eval "$({{bin}} completion bash)"`), where a wait or notice is unwanted.
+    run(
+      command,
+      completion,
+      {
+        program,
+        shell,
+        json: command.optsWithGlobals<GlobalFlags>().json === true,
+        quiet: command.optsWithGlobals<GlobalFlags>().quiet === true,
+      },
+      { checkForUpdate: false },
+    ),
   );
 
 try {
@@ -155,5 +185,5 @@ try {
   if (!(error instanceof CommanderError)) {
     throw error;
   }
-  await reportParseError(error);
+  await reportEarlyExit(error);
 }

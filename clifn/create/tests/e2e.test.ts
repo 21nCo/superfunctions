@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -76,24 +77,73 @@ function cli(args: string[], env: NodeJS.ProcessEnv = quietEnv(), nodeArgs: stri
   return spawnRun(process.execPath, [...nodeArgs, "dist/cli.js", ...args], { cwd: project, env });
 }
 
-/** The package.json of `name` that Node's lookup finds from `from`: the nearest `node_modules/<name>` above it. */
-function manifestOf(from: string, name: string): { path: string; manifest: Record<string, any> } {
-  for (let directory = from; ; directory = path.dirname(directory)) {
-    const candidate = path.join(directory, "node_modules", name, "package.json");
+/** A package as Node resolves it: its directory (symbolic links resolved) and its package.json. */
+interface Resolved {
+  dir: string;
+  manifest: Record<string, any>;
+}
+
+/** The package `name` that `entry`, a file Node resolved for it, belongs to: the nearest package.json named `name`. */
+function packageOf(entry: string, name: string): Resolved {
+  for (let directory = path.dirname(realpathSync(entry)); ; directory = path.dirname(directory)) {
+    const candidate = path.join(directory, "package.json");
     if (existsSync(candidate)) {
-      return { path: candidate, manifest: JSON.parse(readFileSync(candidate, "utf8")) };
+      const manifest = JSON.parse(readFileSync(candidate, "utf8"));
+      if (manifest.name === name) {
+        return { dir: directory, manifest };
+      }
     }
     if (path.dirname(directory) === directory) {
-      throw new Error(`${name} is not installed above ${from}`);
+      throw new Error(`no package.json named ${name} above ${entry}`);
     }
   }
 }
 
+/**
+ * Asks Node which `commander` and `@clifn/core` the generated project gets: `require.resolve` from its package.json for
+ * commander, and Node's ESM resolver run in the project directory for `@clifn/core`, which only has `import` exports.
+ */
+async function resolveFromProject(): Promise<{ commander: Resolved; core: Resolved }> {
+  const commander = packageOf(createRequire(path.join(project, "package.json")).resolve("commander"), "commander");
+  const probe = await spawnRun(
+    process.execPath,
+    ["--input-type=module", "--eval", 'process.stdout.write(import.meta.resolve("@clifn/core"))'],
+    { cwd: project, env: quietEnv() },
+  );
+  if (probe.code !== 0) {
+    throw new Error(`Node does not resolve @clifn/core from ${project}: ${probe.stderr}`);
+  }
+  return { commander, core: packageOf(fileURLToPath(probe.stdout), "@clifn/core") };
+}
+
+/**
+ * Why the resolved packages would test a project users never get, or `undefined`: commander must have the pinned major,
+ * and `@clifn/core` must be the workspace source or an installed copy at the version this package pins.
+ */
+function resolutionProblem({ commander, core }: { commander: Resolved; core: Resolved }): string | undefined {
+  const pinnedMajor = /^\^(\d+)\./.exec(COMMANDER_VERSION)?.[1];
+  const commanderVersion = String(commander.manifest.version);
+  if (pinnedMajor === undefined || commanderVersion.split(".")[0] !== pinnedMajor) {
+    return `commander ${commanderVersion} at ${commander.dir} is not the pinned ${COMMANDER_VERSION}`;
+  }
+  const workspaceCore = path.join(packageDir, "..", "core");
+  const fromWorkspace = existsSync(workspaceCore) && core.dir === realpathSync(workspaceCore);
+  const atPin = core.dir.split(path.sep).includes("node_modules") && core.manifest.version === corePin;
+  if (!fromWorkspace && !atPin) {
+    return `@clifn/core ${String(core.manifest.version)} at ${core.dir} is neither the workspace source nor the pinned ${corePin}`;
+  }
+  return undefined;
+}
+
+/** The file of `bin` in the tool package `name` that this package uses (`tsc`, `vitest`). */
 function binOf(name: string, bin: string): string {
-  const { path: manifestPath, manifest } = manifestOf(packageDir, name);
+  const manifestPath = createRequire(path.join(packageDir, "package.json")).resolve(`${name}/package.json`);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   const relative = typeof manifest.bin === "string" ? manifest.bin : manifest.bin[bin];
   return path.join(path.dirname(manifestPath), relative);
 }
+
+let resolved: { commander: Resolved; core: Resolved };
 
 beforeAll(async () => {
   const tmpRoot = path.join(packageDir, ".tmp");
@@ -111,6 +161,13 @@ beforeAll(async () => {
   });
   expect(code, stdout).toBe(0);
   expect(JSON.parse(stdout)).toMatchObject({ ok: true, data: { name: "my.cli", bin: "my-cli" } });
+  // Fails closed before anything is compiled: another commander major or another @clifn/core would test a project
+  // users never get.
+  resolved = await resolveFromProject();
+  const problem = resolutionProblem(resolved);
+  if (problem !== undefined) {
+    throw new Error(problem);
+  }
   compiled = await spawnRun(process.execPath, [binOf("typescript", "tsc"), "-p", "tsconfig.json"], {
     cwd: project,
     env: quietEnv(),
@@ -123,20 +180,7 @@ afterAll(async () => {
 
 describe("a generated project", () => {
   it("resolves the pinned commander major, and @clifn/core from the workspace or at the pinned version", () => {
-    const commander = manifestOf(project, "commander");
-    const version = String(commander.manifest.version);
-    const pinnedMajor = /^\^(\d+)\./.exec(COMMANDER_VERSION)?.[1];
-    // Fails closed: a hoisted commander of another major would test a project users never get.
-    expect(pinnedMajor).toBeDefined();
-    expect(version.split(".")[0], commander.path).toBe(pinnedMajor);
-
-    // Fails closed too: any other @clifn/core would test a project against a core it does not get.
-    const core = manifestOf(project, "@clifn/core");
-    const coreDir = realpathSync(path.dirname(core.path));
-    const workspaceCore = path.join(packageDir, "..", "core");
-    const fromWorkspace = existsSync(workspaceCore) && coreDir === realpathSync(workspaceCore);
-    const atPin = coreDir.split(path.sep).includes("node_modules") && core.manifest.version === corePin;
-    expect(fromWorkspace || atPin, `${core.path} (${String(core.manifest.version)}, pin ${corePin})`).toBe(true);
+    expect(resolutionProblem(resolved)).toBeUndefined();
   });
 
   it("compiles with tsc", () => {
@@ -150,7 +194,7 @@ describe("a generated project", () => {
       env: quietEnv(),
     });
     expect(result.code, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).toMatch(/Tests\s+15 passed/);
+    expect(result.stdout).toMatch(/Tests\s+19 passed/);
   });
 
   it("prints one JSON document for hello --json", async () => {
@@ -192,8 +236,8 @@ describe("a generated project", () => {
       );
     });
 
-    const runWithStub = (env: Record<string, string>) =>
-      cli(["hello"], childEnv(env), ["--import", pathToFileURL(stub).href]);
+    const runWithStub = (env: Record<string, string>, args = ["hello"]) =>
+      cli(args, childEnv(env), ["--import", pathToFileURL(stub).href]);
 
     it("asks the registry for the package's own name and prints the notice in a terminal", async () => {
       const log = path.join(parent, "fetch-terminal.log");
@@ -211,6 +255,17 @@ describe("a generated project", () => {
 
       expect(result.code, result.stderr).toBe(0);
       expect(result.stdout).toContain("Hello, world!");
+      expect(result.stderr).not.toContain("Update available");
+      expect(existsSync(log)).toBe(false);
+    });
+
+    it("makes no request for completion, which shells run at start", async () => {
+      const log = path.join(parent, "fetch-completion.log");
+      const env = { FETCH_LOG: log, XDG_STATE_HOME: path.join(parent, "state-completion") };
+      const result = await runWithStub(env, ["completion", "bash"]);
+
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toContain("complete ");
       expect(result.stderr).not.toContain("Update available");
       expect(existsSync(log)).toBe(false);
     });

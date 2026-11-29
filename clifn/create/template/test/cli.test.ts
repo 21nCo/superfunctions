@@ -146,10 +146,29 @@ describe("{{bin}}", () => {
     expect(result.stderr).toContain("too many arguments");
   });
 
-  it("prints the help on stdout with --help, also with --json", async () => {
-    const result = await run("--help", "--json");
+  it("prints the help as text without --json", async () => {
+    const result = await run("--help");
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("Usage: {{bin}}");
+  });
+
+  it.each([
+    ["--help", ["--help", "--json"], "Usage: {{bin}} [options] [command]"],
+    ["help for a command", ["help", "hello", "--json"], "Usage: {{bin}} hello"],
+    ["--help for a command", ["hello", "--help", "--json"], "Usage: {{bin}} hello"],
+  ])("returns %s in one document with --json", async (_case, args, usage) => {
+    const result = await run(...args);
+    expect(result.code).toBe(0);
+    const document = parseDocument(result.stdout);
+    expect(document.ok).toBe(true);
+    expect(document.data.help).toContain(usage);
+    expect(result.stderr).toBe("");
+  });
+
+  it("returns the version in one document with --json", async () => {
+    const result = await run("--version", "--json");
+    expect(result.code).toBe(0);
+    expect(parseDocument(result.stdout)).toEqual({ ok: true, data: { version: "0.1.0" } });
   });
 
   it("reports an unknown shell as an error document", async () => {

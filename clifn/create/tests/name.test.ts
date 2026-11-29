@@ -37,6 +37,13 @@ describe("parsePackageName", () => {
     ["-cli", "cli"],
     ["--_.1.0", "1-0"],
     ["c".repeat(65), "c".repeat(64)],
+    // With no letter or digit after the scope the command comes from the scope, and failing that it is cli.
+    ["-", "cli"],
+    ["--", "cli"],
+    ["@acme/_", "acme"],
+    ["@acme/_-_", "acme"],
+    ["@my.org/-", "my-org"],
+    ["@_/_", "cli"],
   ];
 
   it.each(accepted)("accepts %s verbatim with the command %s", (name, bin) => {
@@ -54,7 +61,7 @@ describe("parsePackageName", () => {
     expect(parsePackageName(name).bin).toHaveLength(MAX_NAME_LENGTH - 152);
   });
 
-  // One vector per npm rule, plus the command-name rule.
+  // One vector per npm rule; nothing else is refused.
   it.each([
     ["empty", "", /empty/],
     ["longer than 214 characters", `@${"s".repeat(150)}/${"n".repeat(MAX_NAME_LENGTH - 151)}`, /longer than 214/],
@@ -74,7 +81,6 @@ describe("parsePackageName", () => {
     ["a reserved name", "node_modules", /reserved/],
     ["the other reserved name", "favicon.ico", /reserved/],
     ["a core module name", "http", /core module/],
-    ["no letter or digit for the command", "@acme/_-_", /no letter or digit/],
   ])("rejects %s", (_rule, name, reason) => {
     expect(reasonFor(name)).toMatch(reason);
   });
