@@ -36,8 +36,10 @@ beforeAll(async () => {
 const SCOPE = { repositories: ['lib', 'App'], permissions: { issues: 'write', contents: 'read' } } as const;
 /** The five-minute clock-skew tolerance the minter adds to every key hold. */
 const SKEW_MS = 5 * 60 * 1000;
-/** How long a keyed POST may wait for its response before it is aborted; a never-settled mint holds its key this much longer. */
+/** How long a keyed POST's caller waits for its response; a never-settled mint holds its key this much longer. */
 const POST_TIMEOUT_MS = 60 * 1000;
+/** How long a DELETE or keyed POST stays open, watched for a late answer, after its caller's deadline. */
+const LATE_WINDOW_MS = 20 * 1000;
 
 function minter(responses: RecordedResponse[], options: Partial<GitHubAppMinterOptions> = {}) {
   const recorder = recordingFetch(responses);
@@ -1084,7 +1086,7 @@ describe('GitHub App minter: an idempotency key never issues a second live token
     expect([retried.code, retried.revokeHandle === error.revokeHandle, posts(github.calls)]).toEqual(['rejected_credential_not_revoked', true, 2]);
   });
 
-  it('aborts a keyed POST with no response in time as mint_outcome_unknown, and holds its key from then', async () => {
+  it('rejects a keyed POST with no response in time as mint_outcome_unknown, aborts it when its late window ends, and holds its key from then', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       let hold = 0;
@@ -1109,7 +1111,12 @@ describe('GitHub App minter: an idempotency key never issues a second live token
       expect(outcome).toBeUndefined();
       hold = 2 * 60 * 1000;
       await vi.advanceTimersByTimeAsync(1);
-      expect([outcome?.code, signal?.aborted]).toEqual(['mint_outcome_unknown', true]);
+      expect([outcome?.code, signal?.aborted]).toEqual(['mint_outcome_unknown', false]);
+      // Still watched for a late answer, then aborted: the request never outlives its window.
+      await vi.advanceTimersByTimeAsync(LATE_WINDOW_MS - 1);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.aborted).toBe(true);
       // Held from the abort for the token lifetime plus skew: the retry repeats the failure, with no second POST.
       hold += 3600 * 1000 + SKEW_MS - 1;
       expect((await rejection(m.mint(request))).code).toBe('mint_outcome_unknown');
@@ -1122,22 +1129,26 @@ describe('GitHub App minter: an idempotency key never issues a second live token
     }
   });
 
-  for (const when of ['as the abort is signalled', 'after the abort'] as const) {
-    it(`revokes, never returns, a token whose 201 arrives ${when}, inside waitUntil`, async () => {
+  for (const when of ['after the deadline', 'after the deadline, to a fetch that honours the abort,', 'as the abort is signalled'] as const) {
+    it(`revokes, never returns, a token whose 201 arrives ${when}`, async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       try {
         let deliver!: () => void;
         let sent!: () => void;
         const posted = new Promise<void>((resolve) => (sent = resolve));
         const github = statefulGitHub();
+        let dispatched = 0;
         const fake = ((input: string, init?: RequestInit) => {
-          if (init!.method !== 'POST' || posts(github.calls) > 0) return github.fetch(input, init);
-          const answer = github.fetch(input, init);
+          if (init!.method === 'POST') dispatched += 1;
+          if (init!.method !== 'POST' || dispatched > 1) return github.fetch(input, init);
           sent();
-          // This fetch ignores the abort: its 201 still arrives.
-          return new Promise<Response>((resolve) => {
-            deliver = () => resolve(answer);
-            if (when === 'as the abort is signalled') init!.signal!.addEventListener('abort', deliver);
+          return new Promise<Response>((resolve, reject) => {
+            // GitHub issues the token when it answers.
+            deliver = () => resolve(github.fetch(input, init));
+            const signal = init!.signal!;
+            if (when === 'as the abort is signalled') signal.addEventListener('abort', deliver);
+            // undici and workerd reject an aborted fetch: the 201 is then lost.
+            else if (when !== 'after the deadline') signal.addEventListener('abort', () => reject(signal.reason));
           });
         }) as typeof fetch;
         const tasks: Promise<unknown>[] = [];
@@ -1147,12 +1158,18 @@ describe('GitHub App minter: an idempotency key never issues a second live token
         const joined = rejection(m.mint(request));
         await posted;
         await vi.advanceTimersByTimeAsync(POST_TIMEOUT_MS);
-        if (when === 'after the abort') deliver();
         expect((await Promise.all([outcome, joined])).map((error) => error.code)).toEqual(['mint_outcome_unknown', 'mint_outcome_unknown']);
-        await vi.advanceTimersByTimeAsync(0);
+        // Inside the late window (watched in waitUntil from the POST), or at its end, when the abort makes this fetch answer.
+        if (when === 'as the abort is signalled') await vi.advanceTimersByTimeAsync(LATE_WINDOW_MS);
+        else {
+          await vi.advanceTimersByTimeAsync(5_000);
+          // Until then the key repeats the timeout, with no second POST.
+          expect([(await rejection(m.mint(request))).code, dispatched]).toEqual(['mint_outcome_unknown', 1]);
+          deliver();
+        }
+        await vi.waitFor(() => expect(github.calls.filter((call) => call.method === 'DELETE').length).toBe(1));
         await Promise.all(tasks);
-        const deleted = github.calls.filter((call) => call.method === 'DELETE');
-        expect([tasks.length, deleted.length, github.live.size]).toEqual([1, 1, 0]);
+        expect([tasks.length > 0, github.live.size]).toEqual([true, 0]);
         // Its token is confirmed revoked, so the key is free: the next mint sends a new POST.
         await m.mint(request);
         expect(posts(github.calls)).toBe(2);
@@ -1738,11 +1755,11 @@ describe('GitHub App minter: a superseded mint settling late', () => {
     body.push(JSON.stringify(recordedAccessToken(firstToken)));
     await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST', 'POST', 'DELETE']));
     let settled = false;
-    void tasks[0]!.then(() => (settled = true));
+    void Promise.all(tasks).then(() => (settled = true));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect([settled, calls[2]!.authorization]).toEqual([false, `Bearer ${firstToken}`]);
     releaseDelete();
-    await tasks[0];
+    await Promise.all(tasks);
     expect((await first).code).toBe('provider_error');
     expect(second.secret).toBe(fakeInstallationToken(12));
   });
@@ -1933,73 +1950,97 @@ describe('GitHub App minter: a revocation reaches every caller, whenever GitHub 
     expect([deletes(github.calls), github.live.size]).toEqual([2, 0]);
   });
 
-  it('records a revoke DELETE answered 204 after its deadline, so the next revoke sends nothing', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const github = statefulGitHub();
-    let late = (): void => undefined;
-    const fake = ((input: string, init?: RequestInit) => {
-      if (init!.method !== 'DELETE' || deletes(github.calls) > 0) return github.fetch(input, init);
-      return new Promise<Response>((resolve) => (late = () => resolve(github.fetch(input, init))));
-    }) as typeof fetch;
-    const tasks: Promise<unknown>[] = [];
-    const { minter: m } = minter([], { fetch: fake, waitUntil: (task) => tasks.push(task) });
-    const minted = await m.mint({ installation: 42, scope: SCOPE, ttl: 3600 });
-    const stalled = rejection(m.revoke(minted.revokeHandle));
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect((await stalled).code).toBe('provider_unavailable');
-    // The late answer is still watched inside waitUntil after revoke returned.
-    const drained = settled(Promise.all(tasks));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(drained.done).toBe(false);
-    late();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(drained.done).toBe(true);
-    await m.revoke(minted.revokeHandle);
-    expect([deletes(github.calls), github.live.size]).toEqual([1, 0]);
-  });
-
-  it('frees the key of a late whole-body token whose last cleanup DELETE is answered 204 after its deadline, with no further DELETE', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const body = controlledBody();
-    let token = '';
-    const github = statefulGitHub({
-      onPost: (issued, n) => {
-        if (n > 1) return undefined;
-        token = issued;
-        return new Response(body.stream, { status: 201 });
-      },
+  for (const [status, transport] of [
+    [204, 'a fetch that ignores the abort'],
+    [204, 'a fetch that honours the abort'],
+    [401, 'a fetch that honours the abort'],
+  ] as const) {
+    it(`records a revoke DELETE answered ${status} after its deadline, to ${transport}, so the next revoke sends nothing`, async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const github = statefulGitHub();
+      let late = (): void => undefined;
+      const fake = ((input: string, init?: RequestInit) => {
+        if (init!.method !== 'DELETE' || deletes(github.calls) > 0) return github.fetch(input, init);
+        return new Promise<Response>((resolve, reject) => {
+          late = () => resolve(status === 204 ? github.fetch(input, init) : revoked401(input));
+          const signal = init!.signal!;
+          if (transport === 'a fetch that honours the abort') signal.addEventListener('abort', () => reject(signal.reason));
+        });
+      }) as typeof fetch;
+      const revoked401 = (input: string): Response => {
+        github.calls.push({ method: 'DELETE', url: input, headers: {}, body: undefined });
+        return new Response(JSON.stringify(RECORDED_ERRORS.revoked401), { status: 401 });
+      };
+      const tasks: Promise<unknown>[] = [];
+      const { minter: m } = minter([], { fetch: fake, waitUntil: (task) => tasks.push(task) });
+      const minted = await m.mint({ installation: 42, scope: SCOPE, ttl: 3600 });
+      const stalled = rejection(m.revoke(minted.revokeHandle));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await stalled).code).toBe('provider_unavailable');
+      // The late answer is still watched inside waitUntil after revoke returned.
+      const drained = settled(Promise.all(tasks));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(drained.done).toBe(false);
+      // GitHub answers 5 s after the deadline, inside the late window.
+      await vi.advanceTimersByTimeAsync(5_000);
+      late();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(drained.done).toBe(true);
+      await m.revoke(minted.revokeHandle);
+      expect([deletes(github.calls), github.live.size]).toEqual([1, status === 204 ? 0 : 1]);
     });
-    let sent = 0;
-    let late = (): void => undefined;
-    const fake = ((input: string, init?: RequestInit) => {
-      if (init!.method !== 'DELETE') return github.fetch(input, init);
-      sent += 1;
-      if (sent <= 2) return Promise.resolve(unavailable());
-      if (sent === 3) return new Promise<Response>((resolve) => (late = () => resolve(github.fetch(input, init))));
-      return github.fetch(input, init);
-    }) as typeof fetch;
-    const tasks: Promise<unknown>[] = [];
-    const { minter: m } = minter([], { fetch: fake, waitUntil: (task) => tasks.push(task) });
-    const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-late-delete-answer' };
-    const first = rejection(m.mint(request));
-    await body.pulled;
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect((await first).code).toBe('mint_outcome_unknown');
-    body.push(JSON.stringify(recordedAccessToken(token)));
-    await vi.advanceTimersByTimeAsync(10_000);
-    // The cleanup gave up, but its last DELETE's answer is still watched inside waitUntil.
-    const drained = settled(Promise.all(tasks));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(drained.done).toBe(false);
-    const uncleaned = await rejection(m.mint(request));
-    expect([uncleaned.code, sent, posts(github.calls)]).toEqual(['rejected_credential_not_revoked', 3, 1]);
-    late();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(drained.done).toBe(true);
-    await m.revoke(uncleaned.revokeHandle as GitHubAppRevokeHandle);
-    await m.mint(request);
-    expect([sent, posts(github.calls)]).toEqual([3, 2]);
-  });
+  }
+
+  for (const transport of ['a fetch that ignores the abort', 'a fetch that honours the abort'] as const) {
+    it(`frees the key of a late whole-body token whose last cleanup DELETE is answered 204 after its deadline, to ${transport}, with no further DELETE`, async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const body = controlledBody();
+      let token = '';
+      const github = statefulGitHub({
+        onPost: (issued, n) => {
+          if (n > 1) return undefined;
+          token = issued;
+          return new Response(body.stream, { status: 201 });
+        },
+      });
+      let sent = 0;
+      let late = (): void => undefined;
+      const fake = ((input: string, init?: RequestInit) => {
+        if (init!.method !== 'DELETE') return github.fetch(input, init);
+        sent += 1;
+        if (sent <= 2) return Promise.resolve(unavailable());
+        if (sent === 3) {
+          return new Promise<Response>((resolve, reject) => {
+            late = () => resolve(github.fetch(input, init));
+            const signal = init!.signal!;
+            if (transport === 'a fetch that honours the abort') signal.addEventListener('abort', () => reject(signal.reason));
+          });
+        }
+        return github.fetch(input, init);
+      }) as typeof fetch;
+      const tasks: Promise<unknown>[] = [];
+      const { minter: m } = minter([], { fetch: fake, waitUntil: (task) => tasks.push(task) });
+      const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-late-delete-answer' };
+      const first = rejection(m.mint(request));
+      await body.pulled;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await first).code).toBe('mint_outcome_unknown');
+      body.push(JSON.stringify(recordedAccessToken(token)));
+      await vi.advanceTimersByTimeAsync(10_000);
+      // The cleanup gave up, but its last DELETE's answer is still watched inside waitUntil.
+      const drained = settled(Promise.all(tasks));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(drained.done).toBe(false);
+      const uncleaned = await rejection(m.mint(request));
+      expect([uncleaned.code, sent, posts(github.calls)]).toEqual(['rejected_credential_not_revoked', 3, 1]);
+      late();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(drained.done).toBe(true);
+      await m.revoke(uncleaned.revokeHandle as GitHubAppRevokeHandle);
+      await m.mint(request);
+      expect([sent, posts(github.calls)]).toEqual([3, 2]);
+    });
+  }
 
   it('turns a cut-short-body token revoked through its handle into mint_outcome_unknown with no handle, keeping the key held to its hold', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

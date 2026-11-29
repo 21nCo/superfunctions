@@ -103,6 +103,20 @@ describe('GitHub App minter on workerd', () => {
     expect(await (await SELF.fetch('https://worker.test/deletes')).text()).toBe('2');
   });
 
+  it('records a revoke DELETE answered 204 after its deadline when the invocation that sent it returned at once, passing waitUntil', async () => {
+    expect(await (await SELF.fetch('https://worker.test/setup?late')).text()).toBe('ready');
+    expect(await (await SELF.fetch('https://worker.test/mint-handle?keyed')).text()).toBe('minted');
+    // The invocation sends the DELETE and returns; GitHub answers it 204 half a second after its 10-second deadline.
+    expect(await (await SELF.fetch('https://worker.test/revoke?wait=dispatch')).text()).toBe('dispatched');
+    await new Promise((resolve) => setTimeout(resolve, 11_500));
+    // The token is revoked: a same-key mint does not replay its credential, but sends a new POST.
+    expect(await (await SELF.fetch('https://worker.test/mint')).text()).toBe('minted');
+    expect(await (await SELF.fetch('https://worker.test/advance?ms=0')).text()).toBe('2');
+    // A later revoke of the handle resolves without another DELETE.
+    expect(await (await SELF.fetch('https://worker.test/revoke')).text()).toBe('revoked');
+    expect(await (await SELF.fetch('https://worker.test/deletes')).text()).toBe('1');
+  });
+
   describe('a 201 body that arrives after the handler returned', () => {
     afterEach(() => {
       vi.useRealTimers();
