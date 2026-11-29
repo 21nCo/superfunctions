@@ -1,0 +1,21 @@
+plugfn/bare/README.md
+  s_b7546bb15c0313::t_ad70d9ecaf2d12 8-9
+plugfn/bare/package.json
+  s_b7546bb15c0313::t_c5fd9835c9c0c9 35-39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cd051f74a2e0d2b1c104c0690495d54d6feb5149",
+  "prompts": {},
+  "sessions": {
+    "s_b7546bb15c0313": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1896e3e0-cbe7-4fb2-b40a-dbb9a6bdc4e0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

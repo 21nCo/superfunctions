@@ -1,0 +1,23 @@
+plugfn/core/README.md
+  s_5b9b5b43fb2d9a::t_cac950185fac1d 196
+plugfn/providers/src/github-app/minter.ts
+  s_5b9b5b43fb2d9a::t_165d0b9912283d 594-595,830-831,846-850,859,952,962-963,1124,1162-1166,1170
+plugfn/providers/tests/github-app/minter.test.ts
+  s_5b9b5b43fb2d9a::t_4e4ae024b2385d 1133,1155-1157,1164-1194
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "976396d51fe419735fe00ddfa1351b492fc82f24",
+  "prompts": {},
+  "sessions": {
+    "s_5b9b5b43fb2d9a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c04909ef-9d7c-447c-bc32-a49c415f4357",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
