@@ -155,7 +155,8 @@ export interface AuthFnRestorableSessionOptions {
   /**
    * Asks `authority` for the current session, for example
    * `({ signal }) => client.getSession({ signal })`. `signal` aborts when the
-   * result can no longer be used.
+   * result can no longer be used; the session then stops waiting for it, even
+   * if the adapter never settles, and discards a later result.
    */
   fetchSession(input: {
     authority: string;
@@ -471,10 +472,13 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     if (epoch !== scopeEpoch) {
       return;
     }
-    if (seen && record.revision < seen.revision) {
+    const reset = seen !== null && record.revision < seen.revision;
+    // Assigned before reporting: `onError` may change the authority, which
+    // clears `seen`, and this record must not become the new authority's baseline.
+    seen = record;
+    if (reset) {
       report(new Error('The session hint store went back to an earlier revision; it was reset'));
     }
-    seen = record;
   };
   const readRecord = async (scope: string, epoch: number): Promise<StoredRecord | null> => {
     let record: StoredRecord;
@@ -541,9 +545,11 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
   const showTransition = (transition: Supersession): boolean => {
     const gen = generation;
     const { shows, cause } = transition;
-    setState(shows === null
-      ? { status: 'signed-out', ...base(), cause }
-      : shows ? { status: 'tentative', ...base(), hint: shows } : { status: 'restoring', ...base() });
+    if (shows === null) {
+      setState({ status: 'signed-out', ...base(), cause });
+    } else {
+      setState(shows ? { status: 'tentative', ...base(), hint: shows } : { status: 'restoring', ...base() });
+    }
     return !fenced(gen);
   };
   const buildHint = (session: AuthFnSession, validatedBy: string): AuthFnSessionHint => {
@@ -1039,7 +1045,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     // Grows by the first record read when there is no baseline yet (see `persistTransition`).
     const supersedes = new Set<string>();
     for (const hint of [seen?.hint, heldHint()]) {
-      if (hint && hint.authority === authority) {
+      if (hint?.authority === authority) {
         supersedes.add(sessionKey(hint));
       }
     }
@@ -1081,7 +1087,10 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     }
     adopted = versionKey(record);
     const held = heldHint();
-    const next = record.hint === null ? null : approved ? record.hint : undefined;
+    let next: AuthFnSessionHint | null | undefined = approved ? record.hint : undefined;
+    if (record.hint === null) {
+      next = null;
+    }
     if (next === undefined) {
       // The policy rejected it: the hint shown stays until the authority answers, but is no longer the stored session.
       return held && record.hint && !sameSession(held, record.hint) ? 'rejected' : 'kept';
@@ -1171,7 +1180,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
   /** The refresh started last, so an operation that yields to it can return its result. */
   let latestRefresh: { seq: number; run: Promise<AuthFnRestorableSessionState> } | null = null;
   const yieldToLatest = (): Promise<AuthFnRestorableSessionState> =>
-    !disposed && latestRefresh && latestRefresh.seq === refreshSeq ? latestRefresh.run : Promise.resolve(state);
+    !disposed && latestRefresh?.seq === refreshSeq ? latestRefresh.run : Promise.resolve(state);
 
   /**
    * What a public method resolves with: the session state current when its
@@ -1249,7 +1258,8 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       }
       let outcome: Outcome;
       try {
-        outcome = classify(await options.fetchSession({ authority: scope, signal: ctl.signal }));
+        // A superseded run settles when it is aborted, even if the adapter ignores the signal.
+        outcome = classify(await untilAborted(options.fetchSession({ authority: scope, signal: ctl.signal }), ctl.signal));
       } catch {
         outcome = { kind: 'unverified', error: TRANSPORT_ERROR };
       }
@@ -1271,7 +1281,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
           return state;
         }
         let kept = heldHint();
-        if (reread && reread.hint !== undefined && (!baseline || versionKey(reread) !== versionKey(baseline))) {
+        if (reread?.hint !== undefined && (!baseline || versionKey(reread) !== versionKey(baseline))) {
           const applied = apply(reread);
           if (applied === false) {
             return state;
@@ -1649,15 +1659,47 @@ function parseRecord(value: unknown, authority: string): StoredRecord {
     return freeze({ revision, hint: null, ...writer });
   }
   const hint = parseHint(value.hint);
-  return freeze({ revision, hint: hint && hint.authority === authority ? hint : undefined, ...writer });
+  return freeze({ revision, hint: hint?.authority === authority ? hint : undefined, ...writer });
 }
+
+let fallbackWriterIds = 0;
 
 /** A random opaque id; it only has to differ between the sessions sharing a store. */
 function createWriterId(): string {
-  const random = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto?.randomUUID;
-  return typeof random === 'function'
-    ? random.call(globalThis.crypto)
-    : `${Date.now().toString(36)}.${Math.random().toString(36).slice(2)}.${Math.random().toString(36).slice(2)}`;
+  const webCrypto = (globalThis as {
+    crypto?: { randomUUID?: () => string; getRandomValues?: (array: Uint8Array) => Uint8Array };
+  }).crypto;
+  if (typeof webCrypto?.randomUUID === 'function') {
+    return webCrypto.randomUUID();
+  }
+  if (typeof webCrypto?.getRandomValues === 'function') {
+    return Array.from(webCrypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+  // Without Web Crypto (Node 18): unique within this process, which shares its stores.
+  fallbackWriterIds += 1;
+  return `${Date.now().toString(36)}.${fallbackWriterIds.toString(36)}`;
+}
+
+/** Settles with `work`, or rejects as soon as `signal` aborts, so an adapter that ignores it cannot hold the caller. */
+function untilAborted<T>(work: T | Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) {
+      onAbort();
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    Promise.resolve(work).then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
 }
 
 function parseHint(value: unknown): AuthFnSessionHint | null {
@@ -1826,8 +1868,16 @@ function hintFields(hint: AuthFnSessionHint | null): unknown {
         hint.sessionId,
         hint.validatedAt,
         hint.expiresAt ?? null,
-        hint.metadata ? Object.keys(hint.metadata).sort().map((key) => [key, hint.metadata![key]]) : null
+        hint.metadata ? Object.keys(hint.metadata).sort(compareCodeUnits).map((key) => [key, hint.metadata![key]]) : null
       ];
+}
+
+/** Code-unit order: deterministic in every locale, as a canonical key needs. */
+function compareCodeUnits(left: string, right: string): number {
+  if (left === right) {
+    return 0;
+  }
+  return left < right ? -1 : 1;
 }
 
 /** Whether a stored hint equals `hint` field for field (an unreadable one never does). */
@@ -1856,9 +1906,12 @@ function requireAuthority(value: unknown): string {
 }
 
 function toMillis(value: unknown): number | undefined {
-  const millis = value instanceof Date
-    ? value.getTime()
-    : typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  let millis = Number.NaN;
+  if (value instanceof Date) {
+    millis = value.getTime();
+  } else if (typeof value === 'string') {
+    millis = Date.parse(value);
+  }
   return isTime(millis) ? millis : undefined;
 }
 

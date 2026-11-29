@@ -3958,3 +3958,114 @@ describe('createRestorableSession: host transitions reported before any record w
     });
   });
 });
+
+describe('createRestorableSession: host callbacks between a read and its baseline', () => {
+  it('never takes the previous authority record as the baseline when onError changes the authority during a read', async () => {
+    // A store without notifications whose records the test can roll back, as a restored backup would.
+    const records = new Map<string, unknown>();
+    const inner: AuthFnSessionHintStore = {
+      read: async (scope) => (records.has(scope) ? JSON.parse(JSON.stringify(records.get(scope))) : null),
+      async compareAndSet(write) {
+        const stored = records.get(write.authority) ?? null;
+        const revision = (stored as { revision?: number } | null)?.revision ?? 0;
+        if (revision !== write.expectedRevision || write.isCurrent(stored) !== true) {
+          return false;
+        }
+        records.set(write.authority, JSON.parse(JSON.stringify(write.record)));
+        return true;
+      }
+    };
+    const { store, readGate } = recordingStore(inner, false);
+    await seed(inner, 'user-a', 'session-a');
+    // An earlier session left user-a at US, at a revision the EU record never had.
+    await seed(inner, 'user-a', 'session-a', US);
+    await put(inner, 1, hintOf('user-a', 'session-a', US), US);
+    await put(inner, 2, hintOf('user-a', 'session-a', US), US);
+    const online = answeringAuthority((scope) => (scope === EU ? answer(userSession('user-a', 'session-a')) : failure(true)));
+    let moved = false;
+    const onError = vi.fn(() => {
+      if (!moved) {
+        moved = true;
+        // The destination read is held so the sign-out is reported before it.
+        readGate.hold();
+        void session.setAuthority(US);
+      }
+    });
+    const { session, statuses } = tab({ fetchSession: online.fetchSession, store, onError });
+    await session.start();
+    expect(records.get(EU)).toMatchObject({ revision: 2, hint: { actorId: 'user-a' } });
+
+    // The EU record rolls back, so the next read reports a reset.
+    records.set(EU, { revision: 1, hint: hintOf('user-a', 'session-a') });
+    void session.refresh();
+    await settle();
+    expect(moved).toBe(true);
+    expect(session.getState().authority).toBe(US);
+    const signedOut = session.signedOut();
+    readGate.release();
+    await signedOut;
+    await settle();
+
+    expect(session.getState()).toMatchObject({ status: 'signed-out', cause: 'sign-out', authority: US });
+    expect(records.get(US)).toMatchObject({ revision: 4, hint: null });
+    for (const [name, fetchSession] of [
+      ['online', answeringAuthority(() => answer(null)).fetchSession],
+      ['offline', offline]
+    ] as const) {
+      const restarted = tab({ fetchSession, store: inner, authority: US });
+      await restarted.session.start();
+      expect(restarted.statuses, name).not.toContain('tentative:user-a');
+      expect(restarted.session.getState(), name).toMatchObject({ status: 'signed-out' });
+    }
+    expect(statuses.slice(-1)).toEqual(['signed-out:sign-out']);
+  });
+});
+
+describe('createRestorableSession: an adapter that ignores the abort signal', () => {
+  /** Rejects if `work` has not settled within a few timer turns, instead of hanging the test. */
+  async function within<T>(work: Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('did not settle')), 200);
+    });
+    try {
+      return await Promise.race([work, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  it('settles start() and refresh() it superseded, and discards the late answer', async () => {
+    const { store, stored } = recordingStore();
+    await seed(store, 'user-a', 'session-a');
+    const stuck: Array<(result: AuthFnSessionEnvelope) => void> = [];
+    const fetchSession: AuthFnRestorableSessionOptions['fetchSession'] = ({ authority }) =>
+      authority === EU
+        // Never settles on abort.
+        ? new Promise((resolve) => stuck.push(resolve))
+        : Promise.resolve(answer(userSession('user-a', 'session-a')));
+    const { session } = tab({ fetchSession, store });
+
+    const started = session.start();
+    await settle();
+    const refreshed = session.refresh();
+    await settle();
+    expect(stuck).toHaveLength(2);
+    const moved = session.setAuthority(US);
+
+    await within(moved);
+    await within(started);
+    await within(refreshed);
+    expect(session.getState()).toMatchObject({ status: 'authenticated', authority: US });
+    expect(await within(session.start())).toBe(session.getState());
+
+    // The superseded answers arrive late, for another account: they are discarded.
+    for (const resolve of stuck) {
+      resolve(answer(userSession('user-b', 'session-b')));
+    }
+    await settle();
+    expect(session.getState()).toMatchObject({ status: 'authenticated', authority: US, session: { actorId: 'user-a' } });
+    expect(await stored()).toMatchObject({ revision: 1, hint: { actorId: 'user-a' } });
+    expect(await stored(US)).toMatchObject({ hint: { actorId: 'user-a', authority: US } });
+  });
+});
