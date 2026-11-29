@@ -2,7 +2,8 @@
 
 ## 0.2.4
 
-- PostgreSQL migrations (Drizzle and Prisma SQL): a column name that PostgreSQL would fold to lowercase (camelCase, as the ORMs create it) is double-quoted in `CREATE TABLE`, `ADD COLUMN` and `CREATE INDEX`, so an index on an ORM-created column such as `"idempotencyKey"` no longer fails with `column "idempotencykey" does not exist`. Lowercase names, and every name on MySQL and SQLite, are emitted unquoted as before. A table this CLI created on PostgreSQL before 0.2.4 holds such columns in lowercase, which the ORMs cannot query by their camelCase names; recreate or rename those columns before upgrading.
+- PostgreSQL migrations (Drizzle and Prisma SQL): a column or index name that PostgreSQL would fold to lowercase (camelCase, as the ORMs create it) is double-quoted in `CREATE TABLE`, `ADD COLUMN`, `CREATE INDEX` and `DROP INDEX`, so an index on an ORM-created column such as `"idempotencyKey"` no longer fails with `column "idempotencykey" does not exist`. Lowercase names, and every name on MySQL and SQLite, are emitted unquoted as before.
+- A PostgreSQL table an earlier CLI created holds such names folded (`idempotencykey`). When a missing column matches an extra column only by that folding, the migration now renames the folded column (`ALTER TABLE ... RENAME COLUMN idempotencykey TO "idempotencyKey"`) instead of adding an empty duplicate, keeping its data and the indexes on it; a missing mixed-case index first renames its folded predecessor (`ALTER INDEX IF EXISTS ... RENAME TO "..."`). Generation fails with an error naming the table and columns when two required columns fold to the same existing column.
 
 ## 0.2.3
 

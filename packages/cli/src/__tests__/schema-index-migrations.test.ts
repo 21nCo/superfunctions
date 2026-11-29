@@ -2106,7 +2106,7 @@ describe("PostgreSQL identifiers that case folding would change", () => {
         missingColumns: ["claimToken"],
         changedIndexes: [{
           name: "filefn_sessions_idem_idx",
-          current: { columns: ["idempotencykey"], unique: false },
+          current: { columns: ["idempotencyKey"], unique: false },
           required: { columns: ["idempotencyKey"], unique: true },
         }],
       }]);
@@ -2119,6 +2119,98 @@ describe("PostgreSQL identifiers that case folding would change", () => {
       const sqlite = generators[name](rebuild, [uniqueSessions], "sqlite").content;
       expect(sqlite).toContain("ADD COLUMN claimToken TEXT UNIQUE;");
       expect(sqlite).toContain("ON filefn_upload_sessions (idempotencyKey);");
+    },
+  );
+
+  function postgresTable(columns: string[], indexes: Array<{ name: string; columns: string[]; isUnique: boolean }>) {
+    return {
+      name: "filefn_upload_sessions",
+      schema: "public",
+      columns: columns.map((columnName) => ({
+        dialect: "postgres" as const,
+        tableName: "filefn_upload_sessions",
+        columnName,
+        dataType: "text",
+        isNullable: columnName !== "id",
+        defaultValue: null,
+        isPrimaryKey: columnName === "id",
+        isUnique: false,
+      })),
+      indexes: indexes.map((index) => ({ ...index, tableName: "filefn_upload_sessions", indexType: "btree" })),
+      constraints: [],
+    };
+  }
+
+  it.each(Object.keys(generators) as Array<keyof typeof generators>)(
+    "renames a %s column an earlier CLI folded to lowercase instead of adding an empty duplicate",
+    (name) => {
+      // The table as a pre-0.2.4 CLI created it on PostgreSQL: unquoted camelCase folded.
+      const legacy = postgresTable(
+        ["id", "idempotencykey", "admission"],
+        [{ name: "filefn_sessions_idem_idx", columns: ["idempotencykey"], isUnique: true }],
+      );
+      const diffs = diffTables([sessions], [legacy], "filefn");
+      expect(diffs[0]).toMatchObject({ missingColumns: ["idempotencyKey", "claimToken"], extraColumns: ["idempotencykey"] });
+      const content = generators[name](createMigrationPlan("filefn", 1, 2, diffs), [sessions], "postgres").content;
+      expect(content).toContain('ALTER TABLE filefn_upload_sessions RENAME COLUMN idempotencykey TO "idempotencyKey";');
+      expect(content).toContain('ADD COLUMN "claimToken" TEXT;');
+      expect(content).not.toContain('ADD COLUMN "idempotencyKey"');
+      expect(content).not.toContain("DROP COLUMN idempotencykey");
+      // PostgreSQL carries the unique index along with the renamed column.
+      expect(content).not.toContain("INDEX");
+      const migrated = postgresTable(
+        ["id", "idempotencyKey", "admission", "claimToken"],
+        [{ name: "filefn_sessions_idem_idx", columns: ["idempotencyKey"], isUnique: true }],
+      );
+      expect(diffTables([sessions], [migrated], "filefn")).toEqual([]);
+    },
+  );
+
+  it.each(Object.keys(generators) as Array<keyof typeof generators>)(
+    "refuses a %s migration where two columns fold to the same legacy column",
+    (name) => {
+      const ambiguous = {
+        ...sessions,
+        fields: { ...sessions.fields, idempotencyKeyCopy: { type: "string", required: false, fieldName: "IdempotencyKey" } },
+      } as unknown as TableSchema;
+      const legacy = postgresTable(["id", "idempotencykey", "claimtoken", "admission"], []);
+      const plan = createMigrationPlan("filefn", 1, 2, diffTables([ambiguous], [legacy], "filefn"));
+      expect(() => generators[name](plan, [ambiguous], "postgres")).toThrow(
+        "Cannot generate PostgreSQL migration for filefn_upload_sessions: columns idempotencyKey and IdempotencyKey both match the case-folded column idempotencykey",
+      );
+    },
+  );
+
+  it.each(Object.keys(generators) as Array<keyof typeof generators>)(
+    "quotes a mixed-case %s index name in CREATE and DROP INDEX and adopts its folded legacy index",
+    (name) => {
+      const mixed = {
+        ...sessions,
+        indexes: [{ name: "filefn_Sessions_idem_idx", fields: ["idempotencyKey"], unique: true }],
+      } as unknown as TableSchema;
+      const legacy = postgresTable(
+        ["id", "idempotencykey", "claimtoken", "admission"],
+        [{ name: "filefn_sessions_idem_idx", columns: ["idempotencykey"], isUnique: true }],
+      );
+      const adopt = generators[name](createMigrationPlan("filefn", 1, 2, diffTables([mixed], [legacy], "filefn")), [mixed], "postgres").content;
+      expect(adopt).toContain(
+        'ALTER INDEX IF EXISTS filefn_sessions_idem_idx RENAME TO "filefn_Sessions_idem_idx";\n' +
+        'CREATE UNIQUE INDEX IF NOT EXISTS "filefn_Sessions_idem_idx" ON filefn_upload_sessions ("idempotencyKey");',
+      );
+
+      const nonUnique = postgresTable(
+        ["id", "idempotencyKey", "claimToken", "admission"],
+        [{ name: "filefn_Sessions_idem_idx", columns: ["idempotencyKey"], isUnique: false }],
+      );
+      const rebuild = createMigrationPlan("filefn", 2, 3, diffTables([mixed], [nonUnique], "filefn"));
+      const postgres = generators[name](rebuild, [mixed], "postgres").content;
+      expect(postgres).toContain(
+        'DROP INDEX IF EXISTS "filefn_Sessions_idem_idx";\n' +
+        'CREATE UNIQUE INDEX IF NOT EXISTS "filefn_Sessions_idem_idx" ON filefn_upload_sessions ("idempotencyKey");',
+      );
+      const sqlite = generators[name](rebuild, [mixed], "sqlite").content;
+      expect(sqlite).toContain("DROP INDEX IF EXISTS filefn_Sessions_idem_idx;");
+      expect(sqlite).toContain("CREATE UNIQUE INDEX IF NOT EXISTS filefn_Sessions_idem_idx ON filefn_upload_sessions (idempotencyKey);");
     },
   );
 });
