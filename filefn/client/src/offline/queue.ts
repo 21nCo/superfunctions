@@ -2784,7 +2784,8 @@ export class OfflineQueue {
           // its own token (a preview read in that state is read again).
           if (read.corrupt) {
             try {
-              await this.bumpRevision();
+              // Never by a revision mark: a corrupt read's token is unique already.
+              await this.bumpRevision(false);
             } catch (error) {
               if (!isQuotaError(error)) throw error;
             }
@@ -2935,7 +2936,7 @@ export class OfflineQueue {
    * that comes later in partition order always sees a higher revision than
    * any read that missed the change.
    */
-  private async bumpRevision(): Promise<void> {
+  private async bumpRevision(markWhenFull = true): Promise<void> {
     const tx = this.txRevision;
     if (!tx || tx.bumped) return;
     const meta = await this.loadMeta(tx.partitionDir);
@@ -2943,28 +2944,35 @@ export class OfflineQueue {
     try {
       await writeFile(tx.partitionDir, PARTITION_META_FILE, JSON.stringify(meta), this.txFence);
     } catch (error) {
-      if (!isQuotaError(error)) throw error;
+      if (!isQuotaError(error) || !markWhenFull) throw error;
       // Out of storage: raised by an empty revision mark instead, above every
       // revision read so far (the transaction read every mark), so no read
       // after this change shares a token with one before it. If even the mark
       // cannot be created, the quota error propagates and nothing changed.
+      // The marks it supersedes go, so at most one is left while the disk is full.
       const value = Math.max(tx.value + 1, meta.revision);
       await this.txFence?.();
       await tx.partitionDir.getFileHandle(`${REVISION_MARK_PREFIX}${value}`, { create: true });
-      tx.marks.push(`${REVISION_MARK_PREFIX}${value}`);
       tx.value = value;
       tx.bumped = true;
       this.seenRevision = revisionToken(tx);
+      await this.clearRevisionMarks(tx);
+      tx.marks.push(`${REVISION_MARK_PREFIX}${value}`);
       return;
     }
     this.noteRevision(tx, meta);
     await this.clearRevisionMarks(tx);
   }
 
-  /** Removes the revision marks a committed meta write now covers (its revision is above them). */
+  /**
+   * Removes the revision marks a committed write now covers (its revision is
+   * at or above them). A mark left behind (a switch or disposal fenced the
+   * removal, or it failed) only keeps the revision at or below the committed one.
+   */
   private async clearRevisionMarks(tx: TxRevision): Promise<void> {
     for (const mark of tx.marks.splice(0)) {
       try {
+        await this.txFence?.();
         await removeEntry(tx.partitionDir, mark);
       } catch {
         // A mark left behind only keeps the revision at or below the meta's.

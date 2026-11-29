@@ -3781,7 +3781,7 @@ describe('idempotency key admission of overlapping inits', () => {
     }
   });
 
-  it('keeps a session pending admission out of the key lookup of a 0.7 server, so its identical retry is never a conflict', async () => {
+  it('gives a 0.7 server\u2019s identical retry the session pending admission, never a conflict or a second session', async () => {
     const base = memoryAdapter();
     let reach!: () => void;
     const reached = new Promise<void>((resolve) => { reach = resolve; });
@@ -3802,10 +3802,13 @@ describe('idempotency key admission of overlapping inits', () => {
     const app = createApp({ mode: 'multipart', database });
     const init = app.init('alice', CLIENT_ID, bytes, KEY);
     await reached;
-    // A 0.7 server looks the scoped key up and compares the stored payload hash exactly.
+    // A 0.7 server looks the scoped key up and compares the stored payload
+    // hash exactly: a match is replayed, a mismatch is a conflict, and no row
+    // means it inserts a session of its own.
     const [pending] = await base.findMany<{ idempotencyKey: string; idempotencyPayloadHash: string }>({ model: 'uploadSessions', namespace: 'filefn' });
-    const scopedKey = pending.idempotencyKey.replace(/^pending:/, '');
-    const seenByOldServer = await base.findOne<{ idempotencyPayloadHash: string }>({
+    expect(pending).toMatchObject({ idempotencyAdmission: 'pending' });
+    const scopedKey = pending.idempotencyKey;
+    const seenByOldServer = await base.findOne<{ uploadSessionId: string; idempotencyPayloadHash: string }>({
       model: 'uploadSessions',
       where: [{ field: 'idempotencyKey', operator: 'eq', value: scopedKey }],
       namespace: 'filefn',
@@ -3813,10 +3816,11 @@ describe('idempotency key admission of overlapping inits', () => {
     open();
     const admitted = await init;
     expect(admitted.status).toBe(200);
-    const [row] = await keyedSessions(base) as Array<{ idempotencyKey: string; idempotencyPayloadHash: string }>;
+    const [row] = await keyedSessions(base) as Array<{ idempotencyKey: string; idempotencyPayloadHash: string; idempotencyAdmission?: string | null }>;
     expect(row.idempotencyKey).toBe(scopedKey);
-    // The identical retry's hash is the admitted one: the old server must not have seen another.
-    expect(seenByOldServer === null || seenByOldServer.idempotencyPayloadHash === row.idempotencyPayloadHash).toBe(true);
+    // The old server replays the session this init then admitted.
+    expect(seenByOldServer).toMatchObject({ uploadSessionId: admitted.json.data.uploadSessionId, idempotencyPayloadHash: row.idempotencyPayloadHash });
+    expect(row).toMatchObject({ idempotencyAdmission: null });
     expect(pending.idempotencyPayloadHash).toBe(row.idempotencyPayloadHash);
     expect((await app.init('alice', CLIENT_ID, bytes, KEY)).json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
     const other = await app.init('alice', CLIENT_ID, Buffer.from('a different payload'), KEY);

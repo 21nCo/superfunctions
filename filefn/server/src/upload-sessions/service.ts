@@ -134,6 +134,7 @@ export interface UploadSession {
   createdAt: string;
   idempotencyKey?: string | null;
   idempotencyPayloadHash?: string | null;
+  idempotencyAdmission?: string | null;
   completionVersionId?: string | null;
   /**
    * The claim of the completion call holding the session ('completing'):
@@ -271,16 +272,12 @@ function hashPayload(
  * with the caller's owner and tenant, so the (unique) column is per caller.
  */
 const SCOPED_IDEMPOTENCY_KEY = /^idem_[0-9a-f]{64}$/;
-// Prefix of a keyed session's stored key until its init admits it (see
-// admitOwnKey): a session under it is never given to a replay. It is kept in
-// the key, not the payload hash, so a reader that predates it (0.7.x, during
-// a rolling upgrade) never finds an unadmitted session under the key: it
-// sees no holder, rather than a hash that differs from an identical retry's.
-const PENDING_ADMISSION = 'pending:';
-
-function pendingKey(key: string): string {
-  return `${PENDING_ADMISSION}${key}`;
-}
+// A keyed session's `idempotencyAdmission` until its init admits it (see
+// admitOwnKey): this server never gives it to a replay. Its key and payload
+// hash are stored as for an admitted session, so a 0.7 server (which ignores
+// the field) running during a rolling upgrade gives an identical retry this
+// same session rather than a conflict or a second session.
+const PENDING_ADMISSION = 'pending';
 
 function scopeIdempotencyKey(idempotencyKey: string, ctx: FileProviderContext): string {
   const scope = JSON.stringify([ctx.principalId || 'anonymous', ctx.tenantId || null, idempotencyKey]);
@@ -1650,12 +1647,12 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         error instanceof errors.FileFnError && error.code === errors.ErrorCodes.UPLOAD_COMPLETION_IN_PROGRESS;
       const keyInFlight = () =>
         new errors.FileFnError(errors.ErrorCodes.UPLOAD_COMPLETION_IN_PROGRESS, 'Another init with this idempotency key is still running; retry the init later', 409, { retryable: true });
-      // Writes `data` only while the session still has the key given.
+      // Writes `data` only while the session is still pending admission.
       // Whether it landed is read from the row afterwards (`landed`), never
       // from the write's result: an adapter that reselects the row with the
       // original condition throws or returns nothing for a write that landed.
       const updateKeyIf = async (
-        row: Pick<UploadSession, 'uploadSessionId' | 'idempotencyKey'>,
+        row: Pick<UploadSession, 'uploadSessionId'>,
         data: Partial<UploadSession>,
         landed: (current: UploadSession | null) => boolean,
       ) => {
@@ -1664,7 +1661,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             model: 'uploadSessions',
             where: [
               { field: 'uploadSessionId', operator: 'eq', value: row.uploadSessionId },
-              { field: 'idempotencyKey', operator: 'eq', value: row.idempotencyKey ?? null },
+              { field: 'idempotencyAdmission', operator: 'eq', value: PENDING_ADMISSION },
             ],
             data,
             namespace,
@@ -1680,19 +1677,21 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       };
       // Unkeys a session pending admission and expires it now: nobody was given
       // it, and the expiry sweep releases its upload (retrying a failed abort).
-      const withdrawKey = (row: Pick<UploadSession, 'uploadSessionId' | 'idempotencyKey'>) =>
+      const withdrawKey = (row: Pick<UploadSession, 'uploadSessionId'>) =>
         updateKeyIf(
           row,
-          { idempotencyKey: null, idempotencyPayloadHash: null, expiresAt: new Date(Date.now() - 1).toISOString() },
+          { idempotencyKey: null, idempotencyPayloadHash: null, idempotencyAdmission: null, expiresAt: new Date(Date.now() - 1).toISOString() },
           (current) => !current?.idempotencyKey,
         );
       // `own`: this init's session, once it may have been inserted.
       // The sessions holding `key`: admitted, or pending its admission.
       const holdersOf = (key: string) => db.findMany<UploadSession>({
         model: 'uploadSessions',
-        where: [{ field: 'idempotencyKey', operator: 'in', value: [key, pendingKey(key)] }],
+        where: [{ field: 'idempotencyKey', operator: 'eq', value: key }],
         namespace,
       });
+      const isCallers = (row: UploadSession) =>
+        row.ownerId === ctx.principalId && (row.tenantId || null) === (ctx.tenantId || null);
       const replayOfKey = async (key: string, own?: string) => {
         const holders = await holdersOf(key);
         // Only an admitted session is given back (see admitOwnKey). One still
@@ -1702,10 +1701,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const admitted: UploadSession[] = [];
         let inFlight = false;
         for (const holder of holders) {
-          if (holder.idempotencyKey === key) admitted.push(holder);
-          else if (holder.idempotencyKey !== pendingKey(key)) continue;
+          if (holder.idempotencyKey !== key) continue;
+          if (holder.idempotencyAdmission !== PENDING_ADMISSION) admitted.push(holder);
           else if (holder.uploadSessionId === own) return 'own' as const;
-          else if (Date.now() - Date.parse(holder.createdAt) < SERIALIZED_WAIT_TIMEOUT_MS || !(await withdrawKey(holder))) inFlight = true;
+          // Only the caller's own abandoned session is withdrawn.
+          else if (!isCallers(holder) || Date.now() - Date.parse(holder.createdAt) < SERIALIZED_WAIT_TIMEOUT_MS || !(await withdrawKey(holder))) inFlight = true;
         }
         if (admitted.length > 1 || (admitted.length === 0 && inFlight)) throw keyInFlight();
         let existing: UploadSession | null = admitted[0] ?? null;
@@ -1714,7 +1714,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         if (existing && (existing.ownerId !== ctx.principalId || (existing.tenantId || null) !== (ctx.tenantId || null))) {
           throw errors.idempotencyConflict();
         }
-        if (!existing && requestKey && !SCOPED_IDEMPOTENCY_KEY.test(requestKey) && !requestKey.startsWith(PENDING_ADMISSION)) {
+        if (!existing && requestKey && !SCOPED_IDEMPOTENCY_KEY.test(requestKey)) {
           // A session created before keys were scoped stores the raw key; it is
           // this caller's only if owner and tenant match. A raw key shaped like
           // a scoped one is never treated as legacy.
@@ -1930,9 +1930,10 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           ownerId: ctx.principalId || 'anonymous',
           tenantId: ctx.tenantId || null,
           metadata: input.metadata ?? {},
-          // Pending admission until admitOwnKey: a replay never finds it under the key.
-          idempotencyKey: idempotencyKey ? pendingKey(idempotencyKey) : null,
+          idempotencyKey,
           idempotencyPayloadHash: idempotencyKey ? expectedHash : null,
+          // Pending until admitOwnKey; an unkeyed session leaves the field unset.
+          ...(idempotencyKey ? { idempotencyAdmission: PENDING_ADMISSION } : {}),
           // Only the hash is kept; the token is returned once, below.
           uploadSessionToken: null,
           uploadSessionTokenHash,
@@ -1967,12 +1968,12 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       // never returned before it is admitted, so one key never returns two.
       const admitOwnKey = async (key: string) => {
         const holders = await holdersOf(key);
-        const own = { uploadSessionId, idempotencyKey: pendingKey(key) };
+        const own = { uploadSessionId };
         if (holders.every((row) => row.uploadSessionId === uploadSessionId)) {
           const admittedNow = await updateKeyIf(
             own,
-            { idempotencyKey: key },
-            (current) => current?.idempotencyKey === key && current.idempotencyPayloadHash === expectedHash,
+            { idempotencyAdmission: null },
+            (current) => current?.idempotencyKey === key && current.idempotencyPayloadHash === expectedHash && !current.idempotencyAdmission,
           );
           if (admittedNow) return;
         }

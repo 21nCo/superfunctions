@@ -1764,6 +1764,53 @@ describe('legacy migration admission', () => {
     b.dispose();
   });
 
+  it('repairs a corrupt partition meta out of storage without leaving revision marks behind', async () => {
+    const a = tab('a');
+    await stage(a);
+    const dir = await partitionDir();
+    (dir.entries.get('partition.json') as MemoryFile).content = new Uint8Array();
+    storage.storage.fault = (path, step) => {
+      if (step === 'write' && path.endsWith('partition.json')) throw quotaExceeded();
+    };
+    try {
+      for (let read = 0; read < 3; read++) expect(await a.list()).toHaveLength(1);
+    } finally {
+      storage.storage.fault = undefined;
+    }
+    expect([...dir.entries.keys()].filter((name) => name.startsWith('revision.'))).toEqual([]);
+    a.dispose();
+  });
+
+  it('leaves the revision marks of an out-of-storage cancel when the principal switches before their removal', async () => {
+    const id = 'offline_1731000000000_legacy026';
+    await writeLegacy(id, 'test-legacy-key-0026');
+    let principal = ALICE.principal;
+    const a = tab('a', { currentPrincipal: async () => principal });
+    expect(await a.migrateLegacyUpload(id, { ownershipVerified: true })).toMatchObject({ status: 'staged' });
+    storage.storage.fault = (path, step) => {
+      if (step === 'write' && path.endsWith('partition.json')) throw quotaExceeded();
+    };
+    try {
+      expect(await a.cancel(FILE_ID)).toBe(true);
+    } finally {
+      storage.storage.fault = undefined;
+    }
+    const dir = await partitionDir();
+    const marks = () => [...dir.entries.keys()].filter((name) => name.startsWith('revision.'));
+    expect(marks()).toHaveLength(1);
+    // The next meta write commits, then the principal switches before the marks it covers go.
+    storage.storage.fault = (path, step) => {
+      if (step === 'close' && path.endsWith('partition.json')) principal = BOB.principal;
+    };
+    try {
+      await a.reclaim().catch(() => {});
+    } finally {
+      storage.storage.fault = undefined;
+    }
+    expect(marks()).toHaveLength(1);
+    a.dispose();
+  });
+
   it.each([
     ['revision mark', (path: string) => path.split('/').pop()!.startsWith('revision.')],
     ['cancel marker', (path: string) => path.split('/').pop()!.startsWith('cancelled.')],
