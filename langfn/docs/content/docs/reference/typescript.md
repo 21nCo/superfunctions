@@ -15,7 +15,7 @@ npm install langfn@0.2.4
 
 To work on the SDK itself, build it from the repository root with `npm install` and `npm run build --workspace=langfn`.
 
-Python is outside this TypeScript source adoption. This site does not prescribe a Python registry installation; inspect its separately maintained source and release line.
+The Python SDK releases separately; its PyPI release isn't usable yet, so this site doesn't give a Python install.
 
 ## Supported imports
 

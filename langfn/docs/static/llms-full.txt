@@ -208,7 +208,7 @@ The current TypeScript source includes first-party chat adapters for OpenAI, Ant
 
 Provider `timeout` is a total response deadline, including streaming bodies, in milliseconds. Set `0` only when intentionally disabling it. Cancellation remains independent. For Google tool continuations, persist the returned assistant `message`, including `providerData`, before appending tool results; streamed chat emits a `message` event for the same purpose. `stream` is the prompt-only convenience method.
 
-The Google TypeScript adoption includes native SSE and signed tool continuation, but live Gemini qualification is a separate release gate. Python is not part of this TypeScript source tree. Use the [source model exports](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/models/index.ts) for concrete constructors and options.
+The TypeScript Google adapter includes native SSE and signed tool continuation, but live Gemini qualification is a separate release gate. The Python SDK is not covered here. Use the [source model exports](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/models/index.ts) for concrete constructors and options.
 
 ## Construct a real provider
 
@@ -331,9 +331,9 @@ The TypeScript package (`langfn` 0.2.4 on npm) has the following adapter capabil
 - `custom` and `mock` remain available for SPI and deterministic test flows, but they are not part of the first-party release matrix above.
 - Only OpenAI ships a first-party embeddings adapter in `0.1.0`.
 
-## SFNS-4 TypeScript adoption
+## Google adapter
 
-The dev adoption targets the TypeScript package. Its Google adapter now supports native SSE, tool calling and signed continuation through `chat` and `streamChat`. Python has not been migrated in this dev worktree. Live model verification is a separate release gate. Consumers persist the returned assistant `message` (or the stream `message` event), including providerData, before appending tool results. `stream` remains the prompt-only convenience method.
+The TypeScript package's Google adapter supports native SSE, tool calling and signed continuation through `chat` and `streamChat`. The Python SDK doesn't have these changes yet. Live model verification is a separate release gate. Consumers persist the returned assistant `message` (or the stream `message` event), including providerData, before appending tool results. `stream` remains the prompt-only convenience method.
 
 ---
 
@@ -348,7 +348,7 @@ The dev adoption targets the TypeScript package. Its Google adapter now supports
 - [Provider compatibility](/docs/reference/compatibility)
 - [Release gate](/docs/reference/release-gate)
 
-The source pages mirror the current `dev` branch Markdown documents. The root README has references to packages and files absent from this checkout; the [operations page](/docs/operations-and-limits) explains the boundary.
+The source pages mirror the repository's Markdown documents for the `langfn` TypeScript package. The root README also mentions packages that aren't part of it; the [operations page](/docs/operations-and-limits) explains the boundary.
 
 ---
 
@@ -378,7 +378,7 @@ The `langfn` manifest exports the root package and these subpaths:
 | `langfn/mcp` | MCP server/client and transports. |
 | `langfn/utils` | Retry, cancellation, concurrency, and related utilities. |
 
-The root also exports common client, model, tool, orchestration, and HTTP contracts. The manifest does not export a Python package or an admin capability from this checkout.
+The root also exports common client, model, tool, orchestration, and HTTP contracts. The package does not include the Python SDK or an admin capability.
 
 ---
 
@@ -389,7 +389,7 @@ The root also exports common client, model, tool, orchestration, and HTTP contra
 
 
 Release line: 0.2.4. Run `npm run gate:langfn-release` from repo root.
-The TypeScript adoption checks `npm --prefix langfn/typescript run build`, type checking against real shared package declarations, the complete TypeScript suite, and built package imports. Python remains in the next source repository and is outside this TypeScript consumer adoption. Live Gemini verification is separately required before release readiness.
+The TypeScript release gate checks `npm --prefix langfn/typescript run build`, type checking against real shared package declarations, the complete TypeScript suite, and built package imports. The Python SDK releases separately and is outside this gate. Live Gemini verification is separately required before release readiness.
 
 HTTP trace listing and feedback require an authenticated actor. Trace records persist `tenantId` and `userId` from trusted session metadata; SQL-backed custom trace stores must include those columns and apply both query predicates. Historical unowned traces are excluded from HTTP results. Direct trusted SDK access remains available for maintenance. HTTP provider errors omit upstream bodies and metadata.
 
@@ -421,7 +421,7 @@ npm install langfn@0.2.4
 
 To work on the SDK itself, build it from the repository root with `npm install` and `npm run build --workspace=langfn`.
 
-Python is outside this TypeScript source adoption. This site does not prescribe a Python registry installation; inspect its separately maintained source and release line.
+The Python SDK releases separately; its PyPI release isn't usable yet, so this site doesn't give a Python install.
 
 ## Supported imports
 
