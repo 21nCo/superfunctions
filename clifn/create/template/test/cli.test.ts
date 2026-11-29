@@ -1,0 +1,103 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+// Runs the built CLI (`npm run build` first; `npm test` does) in a child process, as users run it.
+const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+
+let home: string;
+
+beforeAll(async () => {
+  home = await mkdtemp(join(tmpdir(), "{{bin}}-test-"));
+});
+
+afterAll(async () => {
+  await rm(home, { recursive: true, force: true });
+});
+
+interface Run {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** Runs the CLI with its config and cache directories in a temporary home, and no update check. */
+function run(...args: string[]): Promise<Run> {
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: join(home, "config"),
+    XDG_STATE_HOME: join(home, "state"),
+    XDG_CACHE_HOME: join(home, "cache"),
+    APPDATA: join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: join(home, "AppData", "Local"),
+    NO_UPDATE_NOTIFIER: "1",
+    NO_COLOR: "1",
+  };
+  return new Promise((resolve) => {
+    execFile(process.execPath, [cli, ...args], { env }, (error, stdout, stderr) => {
+      const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+
+/** `--json` prints exactly one JSON document on stdout. */
+function parseDocument(stdout: string): { ok: boolean; data?: any; error?: { code: string; message: string } } {
+  expect(stdout.endsWith("\n")).toBe(true);
+  expect(stdout.trimEnd().split("\n")).toHaveLength(1);
+  return JSON.parse(stdout);
+}
+
+describe("{{bin}}", () => {
+  it("says hello in JSON mode", async () => {
+    const result = await run("hello", "--json");
+    expect(result.code).toBe(0);
+    expect(parseDocument(result.stdout)).toEqual({ ok: true, data: { message: "Hello, world!" } });
+  });
+
+  it("greets by name in text mode", async () => {
+    const result = await run("hello", "Ada");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Hello, Ada!");
+  });
+
+  it("saves and reads a setting", async () => {
+    const saved = await run("config", "set", "greeting", "hi", "--json");
+    expect(saved.code).toBe(0);
+    expect(parseDocument(saved.stdout).data).toMatchObject({ key: "greeting", value: "hi" });
+
+    const read = await run("config", "get", "greeting", "--json");
+    expect(read.code).toBe(0);
+    expect(parseDocument(read.stdout).data).toMatchObject({ key: "greeting", value: "hi" });
+  });
+
+  it("prints a bash completion script on stdout and how to install it on stderr", async () => {
+    const result = await run("completion", "bash");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("complete ");
+    expect(result.stdout).toContain("{{bin}}");
+    expect(result.stderr).toContain("bash");
+  });
+
+  it("returns the zsh script in the result document with --json", async () => {
+    const result = await run("completion", "zsh", "--json");
+    expect(result.code).toBe(0);
+    const document = parseDocument(result.stdout);
+    expect(document.data.shell).toBe("zsh");
+    expect(document.data.script).toContain("compdef");
+  });
+
+  it("reports an unknown shell as an error document", async () => {
+    const result = await run("completion", "tcsh", "--json");
+    expect(result.code).not.toBe(0);
+    expect(parseDocument(result.stdout)).toMatchObject({
+      ok: false,
+      error: { code: "CLIFN_COMPLETION_UNSUPPORTED_SHELL" },
+    });
+  });
+});
