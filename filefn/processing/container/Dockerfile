@@ -20,17 +20,38 @@ ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
 # The container's workspace and the workspaces it builds from source, in build order.
 ENV FILEFN_CONTAINER_WORKSPACES="@superfunctions/observability @superfunctions/db @superfunctions/middleware @superfunctions/files @superfunctions/storage @superfunctions/storage-r2 @filefn/server @filefn/processing @filefn/processing-container"
 
+# The lockfile and the package manifests npm ci reads, so the dependency layers
+# below stay cached until one of them changes. Keep this list in step with
+# FILEFN_CONTAINER_WORKSPACES and Dockerfile.dockerignore.
+FROM scratch AS manifests
+COPY package.json package-lock.json /
+COPY packages/observability/package.json /packages/observability/
+COPY packages/db/package.json /packages/db/
+COPY packages/middleware/package.json /packages/middleware/
+COPY packages/files/package.json /packages/files/
+COPY packages/storage/package.json /packages/storage/
+COPY packages/storage-r2/package.json /packages/storage-r2/
+COPY filefn/server/package.json /filefn/server/
+COPY filefn/processing/package.json /filefn/processing/
+COPY filefn/processing/container/package.json /filefn/processing/container/
+
 # Production dependencies. The prebuilt sharp binaries are removed so only the
 # binding compiled against the system libvips can load.
-FROM base AS deps
-COPY . .
+FROM base AS deps-install
+COPY --from=manifests / ./
 RUN npm ci --omit=dev --ignore-scripts --include-workspace-root=false \
     $(for name in $FILEFN_CONTAINER_WORKSPACES; do printf -- '--workspace %s ' "$name"; done) \
-  && rm -rf scripts node_modules/@img/sharp-*
+  && rm -rf node_modules/@img/sharp-*
+
+# The production tree with the sources.
+FROM deps-install AS deps
+COPY . .
+RUN rm -rf scripts
 
 # Compiles sharp's binding against the system libvips (node-gyp ships with npm;
-# the headers come from the Node image, so the build needs no network).
-FROM deps AS sharp-native
+# the headers come from the Node image, so the build needs no network). It needs
+# only the installed dependencies, so source changes don't rebuild it.
+FROM deps-install AS sharp-native
 ARG NODE_ADDON_API_VERSION=8.1.0
 RUN apt-get update \
   && apt-get install -y --no-install-recommends build-essential libvips-dev pkg-config python3 \
@@ -46,12 +67,14 @@ RUN npm install --prefix /opt/sharp-build --ignore-scripts --no-save --no-packag
       console.log('sharp', s.versions.sharp, 'libvips', s.versions.vips, 'pdf input');"
 
 FROM base AS build
-COPY . .
+COPY --from=manifests / ./
+COPY scripts/ci-install-rollup-native.mjs scripts/
 RUN npm ci --ignore-scripts --include-workspace-root=false \
     $(for name in $FILEFN_CONTAINER_WORKSPACES; do printf -- '--workspace %s ' "$name"; done) \
   && rm -rf node_modules/@img/sharp-* \
-  && node scripts/ci-install-rollup-native.mjs \
-  && for name in $FILEFN_CONTAINER_WORKSPACES; do npm run build --workspace "$name" || exit 1; done
+  && node scripts/ci-install-rollup-native.mjs
+COPY . .
+RUN for name in $FILEFN_CONTAINER_WORKSPACES; do npm run build --workspace "$name" || exit 1; done
 COPY --from=sharp-native /app/node_modules/sharp/src/build /app/node_modules/sharp/src/build
 
 FROM base AS runtime
