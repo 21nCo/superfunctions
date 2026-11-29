@@ -941,7 +941,7 @@ describe("fish completion script", () => {
     expect(value.slice(1)).toEqual([
       "    set -l cur (commandline -ct)",
       `    string match -q -- '-*' "$cur"; and return 1`,
-      "    set -l flag (__clifn_demo_path optional); or return 1",
+      "    set -l flag (__clifn_demo_path value); or return 1",
       `    contains -- "$flag" $argv[2..-1]; or return 1`,
       `    __clifn_demo_owns $argv[1] "$flag"`,
     ]);
@@ -949,7 +949,9 @@ describe("fish completion script", () => {
     // whose value is at the cursor only when it is the last word before it.
     const path = fn("path");
     expect(path).toContain(`        if test $skip = value; or begin; test $skip = optional; and not string match -q -- '-*' "$word"; end\n            set skip none\n            continue\n        end\n        set skip none\n`);
-    expect(path).toContain(`    if set -q argv[1]\n        test $skip = optional; or return 1\n        printf '%s\\n' "$flag"\n        return 0\n    end\n    echo $path`);
+    expect(path).toContain(
+      `    if set -q argv[1]\n        if test $skip != optional\n            test $argv[1] = value; and test -n "$group"; or return 1\n            set flag $group\n        end\n        printf '%s\\n' "$flag"\n        return 0\n    end\n    echo $path`,
+    );
     // So a subcommand is not offered where the walk would read it as the value.
     expect(fn("at")).toContain(`    string match -q -- '-*' "$cur"; or not __clifn_demo_path optional >/dev/null`);
   });
@@ -968,7 +970,7 @@ describe("fish completion script", () => {
     expect(script).not.toMatch(/echo[^\n]*\$flag/);
   });
 
-  it("completes files after an optional flag without choices and leaves old-style names to fish", () => {
+  it("completes files after a flag without choices and gives every flag with a value a value line", () => {
     const { script } = renderCompletion(
       {
         name: "tool",
@@ -985,11 +987,15 @@ describe("fish completion script", () => {
     expect(script.split("\n").filter((line) => line.startsWith("complete "))).toEqual([
       `complete -c tool -n '__clifn_tool_owns "" --log' -l 'log' -F`,
       `complete -c tool -n '__clifn_tool_value "" --log' -F`,
-      // fish offers an old-style option's values after it without -r, so -tg and -port need no value line.
+      // fish offers an old-style option's values after it without -r, and fish drops the same value offered twice, so
+      // the value line may name -tg and -port too: it is what offers them after a group such as -vtg.
       `complete -c tool -n '__clifn_tool_owns "" --target' -l 'target' -o 'tg' -f -a 'web'`,
-      `complete -c tool -n '__clifn_tool_value "" --target' -f -a 'web'`,
+      `complete -c tool -n '__clifn_tool_value "" --target -tg' -f -a 'web'`,
       `complete -c tool -n '__clifn_tool_owns "" -port' -o 'port' -f -a '80 443'`,
+      `complete -c tool -n '__clifn_tool_value "" -port' -f -a '80 443'`,
+      // A flag whose value is required: fish reads the value after --out itself, the value line after -v-out.
       `complete -c tool -n '__clifn_tool_owns "" --out' -l 'out' -r -F`,
+      `complete -c tool -n '__clifn_tool_value "" --out' -F`,
     ]);
   });
 
@@ -1137,39 +1143,87 @@ describe("fish completion script", () => {
     }
   });
 
-  it("reads a group of flags such as -vp as commander does, so its value is skipped as after -p", () => {
-    // `demo serve -vp start --m` must complete as `demo serve -p start --m`: start is the value of -p, not the
-    // subcommand, so --mode is not offered. A flag without a value leaves the rest of the word to be read again whole
-    // (-p here, a declared -op in -vop, --out in -v-out) by the level that defines the letter or one below it, never an
-    // ancestor; a letter that takes a value or that the spec does not hold there (-p80, a hidden -x in -xp) ends the
-    // word without skipping the next one, and -v- leaves a standalone --. `-vo ` reports -o as the flag whose value is
-    // at the cursor. A declared old-style name such as -port still matches whole first.
+  it("reads a group of flags such as -vp with one helper, skipping a value only where every reading agrees", () => {
+    // Commander reads a group's first letter, when a flag without a value, and then the rest of the word again whole
+    // (-p in -vp, a declared -op in -vop, --out in -v-out), by the level that defines the letter or one below it, never
+    // an ancestor; a letter that takes a value or that the spec does not hold there (-p80, a hidden -x in -xp) ends
+    // the reading. cac/mri read every letter as a one-letter flag. The spec does not say which parser built it, so
+    // `demo serve -vp start --m` completes as `demo serve -p start --m` (start is the value, both readings agree), but
+    // `demo -v-format `, `demo serve -v-out ` and `demo serve -vop ` keep the walk going and offer the flag's values
+    // besides the subcommands, and -v- does not end the flags (`demo serve start -v- --mo` offers --mode). A declared
+    // old-style name such as -port still matches whole first.
+    expect(fn("group").split("\n").slice(1)).toEqual([
+      "    set -l path $argv[1]",
+      "    set -l rest $argv[2]",
+      "    set -l from ''",
+      `    while string match -qr -- '^-[^-].' "$rest"`,
+      `        set -l kind (__clifn_demo_definer "$path" -(string sub -s 2 -l 1 -- "$rest"))`,
+      `        test -z "$from"; or string match -q -- "$from|*" "$kind"; or string match -q -- "$from/*" "$kind"; or return 1`,
+      `        string match -q -- '*|none' "$kind"; or return 1`,
+      `        set from (string replace -r -- '[|][^|]*$' '' "$kind")`,
+      `        set rest -(string sub -s 3 -- "$rest")`,
+      `        set -l found (__clifn_demo_definer "$path" "$rest")`,
+      `        if test -n "$found"; and begin; test -z "$from"; or string match -q -- "$from|*" "$found"; or string match -q -- "$from/*" "$found"; end`,
+      `            printf '%s\\n' "$rest" "$found"`,
+      "            return 0",
+      "        end",
+      "    end",
+      "    return 1",
+    ]);
+    // Only a literal standalone -- ends the walk.
+    expect(golden.match(/'--'/g)).toEqual(["'--'"]);
+    expect(fn("path")).toContain(
+      [
+        `        set group ''`,
+        `        if test $skip = value; or begin; test $skip = optional; and not string match -q -- '-*' "$word"; end`,
+      ].join("\n"),
+    );
     expect(fn("path")).toContain(
       [
         `            set flag "$word"`,
         `            set -l found (__clifn_demo_definer "$path" "$word")`,
-        `            set -l rest "$word"`,
-        `            set -l from ''`,
-        `            while test -z "$found"; and string match -qr -- '^-[^-].' "$rest"`,
-        `                set -l kind (__clifn_demo_definer "$path" -(string sub -s 2 -l 1 -- "$rest"))`,
-        `                test -z "$from"; or string match -q -- "$from|*" "$kind"; or string match -q -- "$from/*" "$kind"; or break`,
-        `                string match -q -- '*|none' "$kind"; or break`,
-        `                set from (string replace -r -- '[|][^|]*$' '' "$kind")`,
-        `                set rest -(string sub -s 3 -- "$rest")`,
-        `                test "$rest" = '--'; and return 1`,
-        `                set flag "$rest"`,
-        `                set found (__clifn_demo_definer "$path" "$rest")`,
-        `                test -z "$from"; or string match -q -- "$from|*" "$found"; or string match -q -- "$from/*" "$found"; or set found ''`,
+        `            if test -z "$found"; and set -l read (__clifn_demo_group "$path" "$word")`,
+        `                set flag $read[1]`,
+        `                if string match -qr -- '^-[^-]$' "$flag"`,
+        `                    set found $read[2]`,
+        `                else if not string match -q -- '*|none' $read[2]`,
+        `                    set group $flag`,
+        `                end`,
         `            end`,
         `            string match -q -- '*|value' "$found"; and set skip value`,
         `            string match -q -- '*|optional' "$found"; and set skip optional`,
         `            continue`,
       ].join("\n"),
     );
+    // The cursor after -vo still holds -o's optional value alone; after a group it offers the subcommands too.
+    expect(fn("at")).toContain(`    string match -q -- '-*' "$cur"; or not __clifn_demo_path optional >/dev/null`);
+    // The value lines offer --format's, --port's and --mode's values after a group names them.
+    expect(lines).toContain(`complete -c demo -n '__clifn_demo_value "" --format -f' -f -a 'text json' -d 'Output format: text or json'`);
+    expect(lines).toContain(`complete -c demo -n '__clifn_demo_value serve --port -p' -F -d 'Port to listen on'`);
+    expect(lines).toContain(`complete -c demo -n '__clifn_demo_value serve/start --mode' -f -a 'dev prod' -d 'Run mode'`);
     // The definer answers -v, -p and -o at the path a group reaches, as it does for the separate flags.
     expect(fn("definer")).toContain(`'|--verbose' '|-v' 'serve/stop|--force'\n                echo "$path|none"`);
     expect(fn("definer")).toContain(`'serve|--port' 'serve|-p'`);
     expect(fn("definer")).toContain(`'serve/start|--open' 'serve/start|-o'`);
+  });
+
+  it("gives a declared old-style flag reached through a group its values, as after the flag itself", () => {
+    const { script } = renderCompletion(
+      {
+        name: "tool",
+        options: [
+          { short: "-v", takesValue: false },
+          { short: "-op", takesValue: true, choices: ["a1", "a2"] },
+          { long: "--out", takesValue: true, choices: ["json", "table"] },
+        ],
+        commands: [{ name: "run", options: [] }],
+      },
+      "fish",
+    );
+    // `tool -vop ` (commander: -v -op) and `tool -v-out ` (commander: -v --out) offer a1 a2 and json table.
+    expect(script).toContain(`complete -c tool -n '__clifn_tool_value "" -op' -f -a 'a1 a2'\n`);
+    expect(script).toContain(`complete -c tool -n '__clifn_tool_value "" --out' -f -a 'json table'\n`);
+    expect(script).toContain(`complete -c tool -n '__clifn_tool_at ""' -f -a 'run'\n`);
   });
 
   it("offers no flags, subcommands or choices after a standalone --, leaving fish's default file completion", () => {
@@ -1185,7 +1239,7 @@ describe("fish completion script", () => {
     // Every line's condition fails once the walk does.
     expect(fn("at")).toContain("    set -l path (__clifn_demo_path); or return 1\n");
     expect(fn("owns")).toContain("    set -l path (__clifn_demo_path); or return 1\n");
-    expect(fn("value")).toContain("    set -l flag (__clifn_demo_path optional); or return 1\n");
+    expect(fn("value")).toContain("    set -l flag (__clifn_demo_path value); or return 1\n");
   });
 });
 
@@ -1906,7 +1960,7 @@ describe("completion names and descriptions", () => {
   it("names every fish function __clifn_<identifier(name)>_", () => {
     const fish = renderCompletion({ ...GOLDEN_SPEC, name: "my-cli:x" } as CompletionSpec, "fish").script;
     const defined = [...fish.matchAll(/^\s*function\s+(\S+)/gm)].map((match) => match[1]);
-    expect(defined).toEqual(["definer", "path", "at", "owns", "value"].map((part) => `__clifn_my_2dcli_3ax_${part}`));
+    expect(defined).toEqual(["definer", "group", "path", "at", "owns", "value"].map((part) => `__clifn_my_2dcli_3ax_${part}`));
     expect(fish.match(/__clifn_\w+/g)?.every((name) => name.startsWith("__clifn_my_2dcli_3ax_"))).toBe(true);
     expect(fish).toContain("complete -c my-cli:x ");
   });

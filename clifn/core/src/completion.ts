@@ -1362,15 +1362,44 @@ function renderFish(root: Level): string {
     `    end`,
     `end`,
     ``,
+    // A single-dash word that names no flag, such as -vp, is a group of flags (fish offers these, as the flag lines use
+    // -s). Commander reads its first letter, when a flag without a value, and then the rest of the word again as a word
+    // of its own (-p, a declared -op, or --out after -v-), by the level that defines that letter or one below it, never
+    // by an ancestor, whose parse is over. A letter that takes a value, or that the spec does not hold there, ends the
+    // reading (-p80, -xp). cac/mri read every letter as a one-letter flag, so the readings agree only when the rest is
+    // one letter.
+    `function ${prefix}_group --description ${fishQuote(
+      "Print the flag a group of one-letter flags such as -vp names at a subcommand path as commander reads it, and its <path>|<kind>",
+    )}`,
+    `    set -l path $argv[1]`,
+    `    set -l rest $argv[2]`,
+    `    set -l from ''`,
+    `    while string match -qr -- '^-[^-].' "$rest"`,
+    `        set -l kind (${prefix}_definer "$path" -(string sub -s 2 -l 1 -- "$rest"))`,
+    `        test -z "$from"; or string match -q -- "$from|*" "$kind"; or string match -q -- "$from/*" "$kind"; or return 1`,
+    `        string match -q -- '*|none' "$kind"; or return 1`,
+    `        set from (string replace -r -- '[|][^|]*$' '' "$kind")`,
+    `        set rest -(string sub -s 3 -- "$rest")`,
+    `        set -l found (${prefix}_definer "$path" "$rest")`,
+    `        if test -n "$found"; and begin; test -z "$from"; or string match -q -- "$from|*" "$found"; or string match -q -- "$from/*" "$found"; end`,
+    `            printf '%s\\n' "$rest" "$found"`,
+    `            return 0`,
+    `        end`,
+    `    end`,
+    `    return 1`,
+    `end`,
+    ``,
     `function ${prefix}_path --description ${fishQuote(
-      `Print the ${root.name} subcommand path on the command line, or with an argument the flag whose optional value is at the cursor; fail after --`,
+      `Print the ${root.name} subcommand path on the command line, or with an argument the flag whose value is at the cursor; fail after --`,
     )}`,
     `    set -l words (commandline -opc)`,
     `    set -e words[1]`,
     `    set -l path ''`,
     `    set -l flag ''`,
+    `    set -l group ''`,
     `    set -l skip none`,
     `    for word in $words`,
+    `        set group ''`,
     `        if test $skip = value; or begin; test $skip = optional; and not string match -q -- '-*' "$word"; end`,
     `            set skip none`,
     `            continue`,
@@ -1382,24 +1411,16 @@ function renderFish(root: Level): string {
     `        if string match -q -- '-*' "$word"`,
     `            set flag "$word"`,
     `            set -l found (${prefix}_definer "$path" "$word")`,
-    // A single-dash word that names no flag, such as -vp, is a group of flags (fish offers these, as the flag lines use
-    // -s), read as commander reads it. Its first letter, when a flag without a value, leaves the rest of the word to be
-    // read again as a word of its own (-p, -op, or --out after -v-) by the level that defines that letter or one below
-    // it, never by an ancestor, whose parse is over; when a flag that takes a value, or no flag the spec holds there,
-    // the rest is its value or unknown, so the next word is not skipped.
-    `            set -l rest "$word"`,
-    `            set -l from ''`,
-    `            while test -z "$found"; and string match -qr -- '^-[^-].' "$rest"`,
-    `                set -l kind (${prefix}_definer "$path" -(string sub -s 2 -l 1 -- "$rest"))`,
-    `                test -z "$from"; or string match -q -- "$from|*" "$kind"; or string match -q -- "$from/*" "$kind"; or break`,
-    `                string match -q -- '*|none' "$kind"; or break`,
-    `                set from (string replace -r -- '[|][^|]*$' '' "$kind")`,
-    `                set rest -(string sub -s 3 -- "$rest")`,
-    // -v- leaves --, which ends the flags as a standalone -- does.
-    `                test "$rest" = '--'; and return 1`,
-    `                set flag "$rest"`,
-    `                set found (${prefix}_definer "$path" "$rest")`,
-    `                test -z "$from"; or string match -q -- "$from|*" "$found"; or string match -q -- "$from/*" "$found"; or set found ''`,
+    // The walk skips the next word only where every reading of a group agrees it is a value (-vp start). Where only
+    // commander reads a flag with a value (-v-out, -vop with a declared -op), the walk goes on as the other reading does
+    // and keeps that flag, so its values are offered at the cursor besides the rest.
+    `            if test -z "$found"; and set -l read (${prefix}_group "$path" "$word")`,
+    `                set flag $read[1]`,
+    `                if string match -qr -- '^-[^-]$' "$flag"`,
+    `                    set found $read[2]`,
+    `                else if not string match -q -- '*|none' $read[2]`,
+    `                    set group $flag`,
+    `                end`,
     `            end`,
     `            string match -q -- '*|value' "$found"; and set skip value`,
     `            string match -q -- '*|optional' "$found"; and set skip optional`,
@@ -1418,8 +1439,13 @@ function renderFish(root: Level): string {
   lines.push(
     `        end`,
     `    end`,
+    // With optional, only a flag whose optional value the walk reads at the cursor; with value, also one a group
+    // reading leaves pending.
     `    if set -q argv[1]`,
-    `        test $skip = optional; or return 1`,
+    `        if test $skip != optional`,
+    `            test $argv[1] = value; and test -n "$group"; or return 1`,
+    `            set flag $group`,
+    `        end`,
     // printf, not echo: fish's echo reads a flag such as -n or -e as its own option.
     `        printf '%s\\n' "$flag"`,
     `        return 0`,
@@ -1443,11 +1469,11 @@ function renderFish(root: Level): string {
     `end`,
     ``,
     `function ${prefix}_value --description ${fishQuote(
-      "Test whether the word at the cursor is the value, which may be left out, of one of these flags this subcommand path defines",
+      "Test whether the word at the cursor is the value of one of these flags this subcommand path defines, which may be left out or follows a group",
     )}`,
     `    set -l cur (commandline -ct)`,
     `    string match -q -- '-*' "$cur"; and return 1`,
-    `    set -l flag (${prefix}_path optional); or return 1`,
+    `    set -l flag (${prefix}_path value); or return 1`,
     `    contains -- "$flag" $argv[2..-1]; or return 1`,
     `    ${prefix}_owns $argv[1] "$flag"`,
     `end`,
@@ -1490,14 +1516,15 @@ function renderFish(root: Level): string {
           parts.push(...(choices.length > 0 ? ["-x", ...choices] : ["-r", "-F"]));
         } else if (flag.value === "optional") {
           // No -r, so a following word that starts with - completes as a flag. Without -r fish offers the values only
-          // in --name=value and -nvalue form and after an old-style name; the line below adds them after a separate
-          // --name or -n while the word at the cursor does not start with -.
+          // in --name=value and -nvalue form and after an old-style name; the value line below adds them after a
+          // separate --name or -n while the word at the cursor does not start with -.
           parts.push(...values);
         }
         lines.push(complete(`${prefix}_owns ${at(level)} ${names[0]}`, parts, flag.description));
-        const separate = names.filter((name) => !isOldStyle(name));
-        if (flag.value === "optional" && separate.length > 0) {
-          lines.push(complete(`${prefix}_value ${at(level)} ${separate.join(" ")}`, values, flag.description));
+        // The value line also offers the values of a flag a group such as -v-out or -vop names, which fish does not
+        // read itself.
+        if (flag.value !== "none") {
+          lines.push(complete(`${prefix}_value ${at(level)} ${names.join(" ")}`, values, flag.description));
         }
       }
     }

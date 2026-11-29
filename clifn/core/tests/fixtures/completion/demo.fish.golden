@@ -21,13 +21,34 @@ function __clifn_demo_definer --description 'Print <path>|<kind> for the level t
     end
 end
 
-function __clifn_demo_path --description 'Print the demo subcommand path on the command line, or with an argument the flag whose optional value is at the cursor; fail after --'
+function __clifn_demo_group --description 'Print the flag a group of one-letter flags such as -vp names at a subcommand path as commander reads it, and its <path>|<kind>'
+    set -l path $argv[1]
+    set -l rest $argv[2]
+    set -l from ''
+    while string match -qr -- '^-[^-].' "$rest"
+        set -l kind (__clifn_demo_definer "$path" -(string sub -s 2 -l 1 -- "$rest"))
+        test -z "$from"; or string match -q -- "$from|*" "$kind"; or string match -q -- "$from/*" "$kind"; or return 1
+        string match -q -- '*|none' "$kind"; or return 1
+        set from (string replace -r -- '[|][^|]*$' '' "$kind")
+        set rest -(string sub -s 3 -- "$rest")
+        set -l found (__clifn_demo_definer "$path" "$rest")
+        if test -n "$found"; and begin; test -z "$from"; or string match -q -- "$from|*" "$found"; or string match -q -- "$from/*" "$found"; end
+            printf '%s\n' "$rest" "$found"
+            return 0
+        end
+    end
+    return 1
+end
+
+function __clifn_demo_path --description 'Print the demo subcommand path on the command line, or with an argument the flag whose value is at the cursor; fail after --'
     set -l words (commandline -opc)
     set -e words[1]
     set -l path ''
     set -l flag ''
+    set -l group ''
     set -l skip none
     for word in $words
+        set group ''
         if test $skip = value; or begin; test $skip = optional; and not string match -q -- '-*' "$word"; end
             set skip none
             continue
@@ -39,18 +60,13 @@ function __clifn_demo_path --description 'Print the demo subcommand path on the 
         if string match -q -- '-*' "$word"
             set flag "$word"
             set -l found (__clifn_demo_definer "$path" "$word")
-            set -l rest "$word"
-            set -l from ''
-            while test -z "$found"; and string match -qr -- '^-[^-].' "$rest"
-                set -l kind (__clifn_demo_definer "$path" -(string sub -s 2 -l 1 -- "$rest"))
-                test -z "$from"; or string match -q -- "$from|*" "$kind"; or string match -q -- "$from/*" "$kind"; or break
-                string match -q -- '*|none' "$kind"; or break
-                set from (string replace -r -- '[|][^|]*$' '' "$kind")
-                set rest -(string sub -s 3 -- "$rest")
-                test "$rest" = '--'; and return 1
-                set flag "$rest"
-                set found (__clifn_demo_definer "$path" "$rest")
-                test -z "$from"; or string match -q -- "$from|*" "$found"; or string match -q -- "$from/*" "$found"; or set found ''
+            if test -z "$found"; and set -l read (__clifn_demo_group "$path" "$word")
+                set flag $read[1]
+                if string match -qr -- '^-[^-]$' "$flag"
+                    set found $read[2]
+                else if not string match -q -- '*|none' $read[2]
+                    set group $flag
+                end
             end
             string match -q -- '*|value' "$found"; and set skip value
             string match -q -- '*|optional' "$found"; and set skip optional
@@ -68,7 +84,10 @@ function __clifn_demo_path --description 'Print the demo subcommand path on the 
         end
     end
     if set -q argv[1]
-        test $skip = optional; or return 1
+        if test $skip != optional
+            test $argv[1] = value; and test -n "$group"; or return 1
+            set flag $group
+        end
         printf '%s\n' "$flag"
         return 0
     end
@@ -88,10 +107,10 @@ function __clifn_demo_owns --description 'Test whether this subcommand path defi
     string match -q -- "$argv[1]|*" "$found"
 end
 
-function __clifn_demo_value --description 'Test whether the word at the cursor is the value, which may be left out, of one of these flags this subcommand path defines'
+function __clifn_demo_value --description 'Test whether the word at the cursor is the value of one of these flags this subcommand path defines, which may be left out or follows a group'
     set -l cur (commandline -ct)
     string match -q -- '-*' "$cur"; and return 1
-    set -l flag (__clifn_demo_path optional); or return 1
+    set -l flag (__clifn_demo_path value); or return 1
     contains -- "$flag" $argv[2..-1]; or return 1
     __clifn_demo_owns $argv[1] "$flag"
 end
@@ -104,9 +123,13 @@ complete -c demo -n '__clifn_demo_at serve' -f -a 'stop' -d 'Stop it'
 complete -c demo -n '__clifn_demo_at serve' -f -a 'halt' -d 'Stop it'
 complete -c demo -n '__clifn_demo_owns "" --verbose' -l 'verbose' -s 'v' -d 'Show debug output'
 complete -c demo -n '__clifn_demo_owns "" --format' -l 'format' -s 'f' -x -a 'text json' -d 'Output format: text or json'
+complete -c demo -n '__clifn_demo_value "" --format -f' -f -a 'text json' -d 'Output format: text or json'
 complete -c demo -n '__clifn_demo_owns "" --config' -l 'config' -r -F -d 'Read settings from [path]'
+complete -c demo -n '__clifn_demo_value "" --config' -F -d 'Read settings from [path]'
 complete -c demo -n '__clifn_demo_owns serve --port' -l 'port' -s 'p' -r -F -d 'Port to listen on'
+complete -c demo -n '__clifn_demo_value serve --port -p' -F -d 'Port to listen on'
 complete -c demo -n '__clifn_demo_owns serve/start --mode' -l 'mode' -x -a 'dev prod' -d 'Run mode'
+complete -c demo -n '__clifn_demo_value serve/start --mode' -f -a 'dev prod' -d 'Run mode'
 complete -c demo -n '__clifn_demo_owns serve/start --open' -l 'open' -s 'o' -f -a 'chrome firefox' -d 'Open a browser'
 complete -c demo -n '__clifn_demo_value serve/start --open -o' -f -a 'chrome firefox' -d 'Open a browser'
 complete -c demo -n '__clifn_demo_owns serve/stop --force' -l 'force' -d 'Stop without waiting'
