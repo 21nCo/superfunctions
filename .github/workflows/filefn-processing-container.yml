@@ -34,6 +34,8 @@ on:
 
 permissions:
   contents: read
+  # Depot authenticates through its GitHub OIDC trust relationship; no secret is stored.
+  id-token: write
 
 jobs:
   image:
@@ -57,6 +59,8 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
+      # Depot project for 21nCo/superfunctions container builds (not a secret).
+      DEPOT_PROJECT_ID: PENDING_DEPOT_PROJECT_ID
       STORAGE_R2_S3_ENDPOINT: http://127.0.0.1:9000
       STORAGE_R2_S3_BUCKET: filefn-container-test
       STORAGE_R2_S3_ACCESS_KEY_ID: ${{ format('filefn-ct-{0}-{1}', github.run_id, github.run_attempt) }}
@@ -87,8 +91,22 @@ jobs:
           echo "::error::bucket $STORAGE_R2_S3_BUCKET was not ready after 30 attempts (last HTTP ${status:-none})"
           exit 1
 
+      # Images build on Depot's builders (persistent layer cache, native amd64) and load back into the runner's Docker.
+      - name: Set up the Depot CLI
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
+
       - name: Build the image's build stage
-        run: docker build --target build -f filefn/processing/container/Dockerfile -t filefn-processing-container:build .
+        uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
+        with:
+          project: ${{ env.DEPOT_PROJECT_ID }}
+          context: .
+          file: filefn/processing/container/Dockerfile
+          target: build
+          platforms: linux/amd64
+          tags: filefn-processing-container:build
+          load: true
+          # Fork pull requests get no OIDC token, so they build with the runner's own buildx.
+          buildx-fallback: ${{ github.event.pull_request.head.repo.fork == true }}
 
       - name: Run the container suite in the image against MinIO (thumbnail, rasterized PDF page and native OCR)
         run: >-
@@ -100,7 +118,15 @@ jobs:
           npm test --workspace @filefn/processing-container
 
       - name: Build the runtime image
-        run: docker build -f filefn/processing/container/Dockerfile -t filefn-processing-container:ci .
+        uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
+        with:
+          project: ${{ env.DEPOT_PROJECT_ID }}
+          context: .
+          file: filefn/processing/container/Dockerfile
+          platforms: linux/amd64
+          tags: filefn-processing-container:ci
+          load: true
+          buildx-fallback: ${{ github.event.pull_request.head.repo.fork == true }}
 
       - name: Smoke-test the runtime image
         run: |
