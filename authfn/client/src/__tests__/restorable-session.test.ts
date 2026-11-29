@@ -2847,6 +2847,91 @@ describe('createRestorableSession: an unwritten host transition belongs to its a
       session.dispose();
     }
   });
+
+  it.each([
+    { name: 'sign-in B, then a memory-only authority sign-out', how: 'signedIn', later: null, shown: 'signed-out:authority', superseded: ['tentative:user-b', 'authenticated:user-b', 'unverified'] },
+    { name: 'sign-out, then a memory-only authority answer A', how: 'signedOut', later: 'user-a', shown: 'tentative:user-a', superseded: ['signed-out:sign-out', 'signed-out:authority'] },
+    { name: 'sign-in B, then a memory-only authority answer C', how: 'signedIn', later: 'user-c', shown: 'tentative:user-c', superseded: ['tentative:user-b', 'authenticated:user-b'] }
+  ] as const)('returns to an unsettled authority showing the newest answer published there: $name', async ({ how, later, shown, superseded }) => {
+    const shared = createMemorySessionHintStore();
+    await seed(shared, 'user-a', 'session-a');
+    await seed(shared, 'user-u', 'session-u', US);
+    let writable = false;
+    const store: AuthFnSessionHintStore = {
+      read: (scope) => shared.read(scope),
+      async compareAndSet(write) {
+        if (!writable) {
+          throw new Error('test write failure');
+        }
+        return shared.compareAndSet(write);
+      },
+      subscribe: shared.subscribe!.bind(shared)
+    };
+    const authority = fakeAuthority();
+    const { session, statuses } = tab({
+      fetchSession: authority.fetchSession,
+      store,
+      restore: () => true,
+      onError: () => undefined
+    });
+    const laterSession = later ? userSession(later, later.replace('user', 'session')) : null;
+    void session.start();
+    await settle();
+    authority.last().resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    expect(label(session.getState())).toBe('authenticated:user-a');
+    // Persisted before every write fails.
+    expect(await shared.read(EU)).toMatchObject({ revision: 1 });
+
+    await (how === 'signedIn' ? session.signedIn(userSession('user-b', 'session-b')) : session.signedOut());
+    void session.refresh();
+    await settle();
+    authority.last().resolve(answer(laterSession));
+    await settle();
+    // Published in memory only: nothing was written.
+    expect(label(session.getState())).toBe(later ? `authenticated:${later}` : 'signed-out:authority');
+    expect(await shared.read(EU)).toMatchObject({ revision: 1, hint: { actorId: 'user-a' } });
+
+    void session.setAuthority(US);
+    await settle();
+    authority.last().reject(new TypeError('Failed to fetch'));
+    await settle();
+    const from = statuses.length;
+    void session.setAuthority(EU);
+    // Shown at once on return: the newest answer, never the transition it superseded.
+    expect(label(session.getState())).toBe(shown);
+    await settle();
+    authority.last().reject(new TypeError('Failed to fetch'));
+    await settle();
+    const offline = later
+      ? { status: 'unverified', authority: EU, hint: { actorId: later }, transient: true }
+      : { status: 'signed-out', authority: EU, cause: 'authority' };
+    expect(session.getState()).toMatchObject(offline);
+    // A second offline revalidation leaves it so.
+    void session.refresh();
+    await settle();
+    authority.last().reject(new TypeError('Failed to fetch'));
+    await settle();
+    expect(session.getState()).toMatchObject(offline);
+    const returned = statuses.slice(from);
+    for (const entry of [...superseded, 'tentative:user-u', 'restoring']) {
+      expect(returned).not.toContain(entry);
+    }
+    if (later !== 'user-a') {
+      expect(returned).not.toContain('tentative:user-a');
+    }
+
+    // Once writable, the next online answer persists over the record the transition superseded.
+    writable = true;
+    void session.refresh();
+    await settle();
+    authority.last().resolve(answer(laterSession));
+    await settle();
+    expect(label(session.getState())).toBe(later ? `authenticated:${later}` : 'signed-out:authority');
+    expect(await shared.read(EU)).toMatchObject({ revision: 2, hint: later ? { actorId: later } : null });
+    expect(await shared.read(US)).toMatchObject({ revision: 1, hint: { actorId: 'user-u' } });
+    session.dispose();
+  });
 });
 
 describe('createRestorableSession: start() after a host transition', () => {

@@ -170,7 +170,8 @@ export interface AuthFnRestorableSessionOptions {
    * expired; `false` never restores. On an authority change the policy also
    * decides whether the previous authority's hint stays shown, unless the
    * new authority has a host sign-in or sign-out that was never written:
-   * that is shown again instead.
+   * the newest result published there (that transition, or a later
+   * authority answer) is shown again instead.
    */
   restore?: boolean | ((hint: AuthFnSessionHint, context: AuthFnRestoreContext) => boolean);
   /**
@@ -257,14 +258,18 @@ type Outcome =
  */
 /**
  * What a host transition replaced (stored sessions and this tab's earlier
- * writes, by write id) and what it shows: `null` for a sign-out, the
- * sign-in's hint, or `undefined` while that hint is being built.
+ * writes, by write id) and the newest result published for its authority
+ * since: `null` for a sign-out (`cause` says whose), a hint (the sign-in's,
+ * or a later authority answer's), or `undefined` while the sign-in's hint is
+ * being built. A later authority answer, persisted or shown in memory alone,
+ * replaces what the transition showed.
  */
 interface Supersession {
   readonly scope: string;
   readonly supersedes: ReadonlySet<string>;
   readonly ownBefore: ReadonlySet<string>;
   shows: AuthFnSessionHint | null | undefined;
+  cause: 'sign-out' | 'authority';
 }
 
 /**
@@ -515,15 +520,17 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     return !fenced(gen);
   };
   /**
-   * Shows what an unsettled host transition of the current authority shows:
-   * its sign-out, or its sign-in's hint as tentative (never a hint carried
-   * from another authority); `false` when a state listener superseded it.
+   * Shows the newest result published for the current authority while its
+   * host transition is unsettled: a sign-out (the host's or a later
+   * authority answer's), or a hint as tentative (the sign-in's or a later
+   * authority answer's; never a hint carried from another authority);
+   * `false` when a state listener superseded it.
    */
   const showTransition = (transition: Supersession): boolean => {
     const gen = generation;
-    const { shows } = transition;
+    const { shows, cause } = transition;
     setState(shows === null
-      ? { status: 'signed-out', ...base(), cause: 'sign-out' }
+      ? { status: 'signed-out', ...base(), cause }
       : shows ? { status: 'tentative', ...base(), hint: shows } : { status: 'restoring', ...base() });
     return !fenced(gen);
   };
@@ -726,6 +733,14 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
   const applyAnswer = (outcome: Outcome, hint: AuthFnSessionHint | null): void => {
     if (outcome.kind === 'signed-out' || outcome.kind === 'authenticated') {
       answered = true;
+      // An unsettled transition of this authority is shown on return as this
+      // newer answer, never as the sign-in or sign-out it superseded.
+      const transition = unsettled.get(authority);
+      if (transition) {
+        const signedOut = outcome.kind === 'signed-out' || hint === null;
+        transition.shows = signedOut ? null : hint;
+        transition.cause = signedOut ? 'authority' : transition.cause;
+      }
     }
     if (outcome.kind === 'signed-out' || hint === null) {
       if (state.status === 'signed-out' || !fenced(advance().gen)) {
@@ -995,7 +1010,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     const seq = ++transitionSeq;
     transitions.set(authority, seq);
     const ownBefore: ReadonlySet<string> = new Set(ownWrites.get(authority));
-    const supersession: Supersession = { scope: authority, supersedes, ownBefore, shows };
+    const supersession: Supersession = { scope: authority, supersedes, ownBefore, shows, cause: 'sign-out' };
     unsettled.set(authority, supersession);
     const transition = { scope: authority, epoch: scopeEpoch, seq, gen, baseline, supersedes, ownBefore, supersession };
     // Last: an abort listener reporting another transition now supersedes this one.
@@ -1334,8 +1349,9 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       adopted = null;
       contradicted = null;
       pending = null;
-      // An unsettled transition stays with its authority, and so does what it
-      // shows: a tab returning to it holds the host's answer there again.
+      // An unsettled transition stays with its authority, and so does the
+      // newest result published there (the host's, or a later authority
+      // answer): a tab returning to it shows that again.
       const transition = unsettled.get(resolved);
       answered = transition !== undefined;
       const fence = advance();
