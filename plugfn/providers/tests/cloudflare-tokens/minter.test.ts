@@ -212,6 +212,8 @@ describe('Cloudflare token minter: recorded errors', () => {
     ['no expires_on', { expires_on: null }],
     ['another name', { name: 'plugfn:other' }],
     ['no value', { value: undefined }],
+    ['a value shorter than a Cloudflare token', { value: 'test-short-child-value' }],
+    ['a value with characters a Cloudflare token never has', { value: 'test child value with spaces'.padEnd(48, '.') }],
   ])('deletes a token issued with %s and fails', async (_label, overrides) => {
     const { minter, calls } = minterWith([{ echo: overrides }, { status: 200, body: envelope({ id: TOKEN_ID }) }]);
     const error = await rejection(minter.mint({ installation: INSTALLATION, scope: SCOPE, ttl: 600 }));
@@ -433,9 +435,9 @@ describe('Cloudflare token minter: redaction', () => {
     expect(errors.map((e) => e.code)).toEqual(['forbidden', 'provider_unavailable', 'rejected_credential_not_revoked']);
   });
 
-  it('redacts a child value of any shape from revoke, list and cleanup errors', async () => {
-    const value = 'test-short-child-value';
-    const echoed = failure(9109, `cannot delete ${value} with ${PARENT_TOKEN}`);
+  it('keeps only Cloudflare error codes, never its message text, in revoke, list and cleanup errors', async () => {
+    const value = childToken(2);
+    const echoed = failure(9109, `cannot delete ${value} with ${PARENT_TOKEN}: test-provider-detail`);
     const { minter } = minterWith([
       { echo: { value } },
       { status: 403, body: echoed },
@@ -457,6 +459,7 @@ describe('Cloudflare token minter: redaction', () => {
       const text = `${error.message} ${String((error.cause as Error | undefined)?.message)} ${JSON.stringify(error)}`;
       expect(text).not.toContain(value);
       expect(text).not.toContain(PARENT_TOKEN);
+      expect(text).not.toContain('test-provider-detail');
     }
     // Delete and list errors keep Cloudflare's code, never its message text.
     for (const error of errors.slice(0, 2)) expect(error.message).toMatch(/— 9109$/);
@@ -795,7 +798,7 @@ describe('Cloudflare token minter: round-3 invariants', () => {
     }
   });
 
-  it('redacts a child value of any shape from scope violations and from transport failures of revoke and list', async () => {
+  it('keeps a returned child value out of scope violations and out of transport failures of revoke and list', async () => {
     const { minter } = minterWith();
     const { secret } = await minter.mint({ installation: INSTALLATION, scope: SCOPE, ttl: 600 });
     const scopeError = await rejection(
@@ -804,8 +807,8 @@ describe('Cloudflare token minter: round-3 invariants', () => {
     expect(scopeError).toBeInstanceOf(ScopeNotGrantable);
     expect(`${scopeError.message} ${JSON.stringify((scopeError as ScopeNotGrantable).violations)}`).not.toContain(secret);
 
-    // A fetch wrapper that puts a short child value, not shaped like a token, into the errors it throws.
-    const value = 'test-short-child-value';
+    // A fetch wrapper that puts the child value into the errors it throws.
+    const value = childToken(2);
     const echoed = (): TypeError => new TypeError(`request failed for ${value}`, { cause: { code: 'ECONNRESET' } });
     const { minter: short } = minterWith([{ echo: { value } }, { throws: echoed() }, { throws: echoed() }]);
     const minted = await short.mint({ installation: INSTALLATION, scope: SCOPE, ttl: 600 });
@@ -842,5 +845,90 @@ describe('Cloudflare token minter: round-3 invariants', () => {
     expect([unkeyed.code, unkeyed.retryable]).toEqual(['provider_unavailable', true]);
     expect((await rejection(minter.list({ namePrefix: 'plugfn:' }))).code).toBe('provider_error');
     expect(calls).toEqual(['POST', 'POST', 'GET']);
+  });
+});
+
+describe('Cloudflare token minter: round-4 invariants', () => {
+  const keyed = { installation: INSTALLATION, scope: SCOPE, ttl: 600, idempotencyKey: 'test-operation-1' };
+  const posts = (calls: { method: string }[]) => calls.filter((c) => c.method === 'POST');
+
+  it('never quotes caller input in scope violations: each keeps its code and dimension, with fixed text and no item', async () => {
+    const { minter, calls } = minterWith();
+    const outside = 'test-outside-script';
+    const error = await rejection(
+      minter.mint({ installation: INSTALLATION, scope: { account: ACCOUNT, permissionGroups: [GROUPS.scriptWrite], workersScripts: [outside], lifetime: 900 }, ttl: 600 }),
+    );
+    expect(error).toBeInstanceOf(ScopeNotGrantable);
+    const { violations } = error as ScopeNotGrantable;
+    expect(violations.length).toBeGreaterThan(0);
+    for (const v of violations) {
+      expect([v.code, v.dimension, v.item]).toEqual(['not_in_envelope', 'workersScripts', undefined]);
+      expect(v.message).toBe('The requested workersScripts names an item outside the parent token’s scope');
+      expect(Object.isFrozen(v)).toBe(true);
+    }
+    expect(`${error.message} ${JSON.stringify(violations)} ${JSON.stringify(error)}`).not.toContain(outside);
+
+    const malformed = await rejection(minter.mint({ installation: INSTALLATION, scope: { ...SCOPE, zones: [`bad zone ${outside}`] }, ttl: 600 }));
+    expect(`${malformed.message} ${JSON.stringify((malformed as ScopeNotGrantable).violations)} ${JSON.stringify(malformed)}`).not.toContain(outside);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a short child value: the token is deleted, and the value appears in no error even when the delete fails', async () => {
+    const value = 'test-short-child-value';
+    const echoed = failure(9109, `cannot delete ${value}`);
+    const { minter, calls } = minterWith([{ echo: { value } }, { status: 403, body: echoed }]);
+    const error = await rejection(minter.mint({ installation: INSTALLATION, scope: SCOPE, ttl: 600 }));
+    expect(error.code).toBe('rejected_credential_not_revoked');
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE']);
+    expect(`${error.message} ${error.stack} ${JSON.stringify(error)} ${JSON.stringify(error.revokeHandle)}`).not.toContain(value);
+  });
+
+  it('frees a key once its token is confirmed deleted while its cleanup is still pending, and a late cleanup leaves the newer key alone', async () => {
+    const cleanup = gate();
+    const { minter, calls } = minterWith([
+      // No readable expires_on: the key is held until a confirmed delete.
+      { echo: { expires_on: null } },
+      { after: cleanup.opened, then: { status: 403, body: failure(9109, 'denied') } },
+      { status: 200, body: listPage([{ id: TOKEN_ID, name: `plugfn:${SESSION}` }], 1, 1) },
+      { status: 200, body: envelope({ id: TOKEN_ID }) },
+      { echo: { id: cfId(0x71) } },
+    ]);
+    const first = rejection(minter.mint(keyed));
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE']));
+    const [listed] = await minter.list({ namePrefix: `plugfn:${SESSION}` });
+    await minter.revoke(listed!.revokeHandle);
+
+    // The first mint's cleanup has not settled (as when its Worker invocation ended), and no clock has moved.
+    const second = minter.mint(keyed);
+    await vi.waitFor(() => expect(posts(calls)).toHaveLength(2));
+    const credential = await second;
+    expect(credential.revokeHandle.tokenId).toBe(cfId(0x71));
+
+    cleanup.open();
+    expect((await first).code).toBe('provider_error');
+    expect(await minter.mint(keyed)).toBe(credential);
+    expect(posts(calls)).toHaveLength(2);
+  });
+
+  it('raises the hold to a later expires_on even when the answer has no readable token ID', async () => {
+    const { minter, calls, advance } = minterWith([{ echo: { id: null, expires_on: '2026-11-28T13:10:00Z' } }, { echo: { id: cfId(0x71) } }]);
+    expect((await rejection(minter.mint(keyed))).code).toBe('mint_outcome_unknown');
+    advance(15 * 60_000 + 1); // past the requested expires_on (12:10) plus the five-minute tolerance
+    expect((await rejection(minter.mint(keyed))).code).toBe('mint_outcome_unknown');
+    expect(posts(calls)).toHaveLength(1);
+    advance(60 * 60_000); // past 13:10 plus the tolerance
+    expect((await minter.mint(keyed)).revokeHandle.tokenId).toBe(cfId(0x71));
+    expect(posts(calls)).toHaveLength(2);
+  });
+
+  it('deletes a token whose expires_on passed before its answer arrived, instead of returning it', async () => {
+    const answer = gate();
+    const { minter, calls, advance } = minterWith([{ after: answer.opened, then: { echo: {} } }, { status: 200, body: envelope({ id: TOKEN_ID }) }]);
+    const pending = rejection(minter.mint({ installation: INSTALLATION, scope: SCOPE, ttl: 600 }));
+    await vi.waitFor(() => expect(posts(calls)).toHaveLength(1));
+    advance(10 * 60_000); // the clock reaches the requested expires_on (12:10)
+    answer.open();
+    expect((await pending).code).toBe('provider_error');
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE']);
   });
 });

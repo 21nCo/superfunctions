@@ -18,10 +18,20 @@ const DEFAULT_BASE_URL = 'https://api.cloudflare.com/client/v4';
 const DEFAULT_NAME_PREFIX = 'plugfn:';
 const NAME_PREFIX = /^[A-Za-z0-9._-]{1,32}:$/;
 const SESSION_ID = /^[A-Za-z0-9._-]{1,64}$/;
-/** A token value Cloudflare returns: printable ASCII, safe in an `Authorization` header. */
+/** A parent token value: printable ASCII, safe in an `Authorization` header. */
 const TOKEN_VALUE = /^[\x21-\x7e]{1,4096}$/;
+/**
+ * A child token value the minter returns: Cloudflare's shape, 40 or more of
+ * `A-Z a-z 0-9 _ -`. Every such value lies inside a {@link TOKEN_SHAPE} run
+ * wherever it appears, so redaction covers it on every path, even where the
+ * minter does not know it (a caller passing it back as input). Any other
+ * value is refused, and its token deleted.
+ */
+const CHILD_VALUE = /^[\w-]{40,4096}$/;
 /** Runs long enough to be an API token (Cloudflare's are 40 characters); IDs are 32 hex characters and survive. */
 const TOKEN_SHAPE = /[\w-]{40,}/g;
+/** The grammar's dimensions, the only names a violation may keep. */
+const DIMENSIONS = new Set(['account', 'permissionGroups', 'zones', 'workersScripts', 'lifetime']);
 /** Transport error names a cause may keep: a fixed list, so no caller-chosen text gets through. */
 const ERROR_NAMES = new Set(['Error', 'TypeError', 'AbortError', 'TimeoutError', 'NetworkError', 'RangeError', 'SyntaxError']);
 /** Node's errno and undici codes, such as `ECONNRESET` or `UND_ERR_SOCKET`. */
@@ -146,7 +156,7 @@ function notGrantable(message: string, secrets: readonly string[], options: { vi
   const { violations, ...rest } = options;
   return new ScopeNotGrantable(PROVIDER, redact(message, secrets).slice(0, 2 * MAX_MESSAGE_LENGTH), {
     ...rest,
-    ...(violations ? { violations: redactViolations(violations, secrets) } : {}),
+    ...(violations ? { violations: fixedViolations(violations) } : {}),
   });
 }
 
@@ -162,17 +172,33 @@ function redact(text: string, secrets: readonly string[]): string {
   return redactKnown(text, secrets).replace(TOKEN_SHAPE, '[redacted]');
 }
 
+const VIOLATION_TEXT: Record<string, string> = {
+  malformed: 'does not fit the Cloudflare token grammar',
+  not_in_envelope: 'names an item outside the parent token’s scope',
+  exceeds_envelope: 'exceeds the parent token’s limit',
+};
+
 /**
- * Grammar violations with any known secret, and anything shaped like an API
- * token, replaced in their item and message: a caller's input may hold one,
- * such as a child value this minter returned passed back as a script name.
+ * Grammar violations with fixed text only: the code, side, dimension and
+ * limit are kept, the offending item is dropped and the message is rebuilt
+ * from the code. A caller's input is never quoted, since it may hold a
+ * secret, such as a child value this minter returned passed back as a
+ * script name.
  */
-function redactViolations(violations: readonly ScopeViolation[], secrets: readonly string[]): ScopeViolation[] {
-  return violations.map((v) => ({
-    ...v,
-    item: typeof v.item === 'string' ? redact(v.item, secrets) : v.item,
-    message: redact(v.message, secrets),
-  }));
+function fixedViolations(violations: readonly ScopeViolation[]): ScopeViolation[] {
+  return violations.map((v) => {
+    const dimension = typeof v.dimension === 'string' && DIMENSIONS.has(v.dimension) ? v.dimension : undefined;
+    const code = Object.hasOwn(VIOLATION_TEXT, v.code) ? v.code : 'malformed';
+    // A frozen null-prototype record, like every violation the engine returns.
+    return Object.freeze(Object.assign(Object.create(null) as object, {
+      code,
+      side: v.side === 'envelope' ? 'envelope' : 'request',
+      dimension,
+      item: undefined,
+      limit: typeof v.limit === 'number' ? v.limit : undefined,
+      message: `The requested ${dimension ?? 'scope'} ${VIOLATION_TEXT[code]}`,
+    }) as ScopeViolation);
+  });
 }
 
 /**
@@ -329,9 +355,10 @@ interface KeyedMint {
   readonly fingerprint: string;
   /**
    * Hold-clock time after which no token from this key's POST can be live:
-   * `expires_on` plus skew. Raised to a rejected token's later `expires_on`,
-   * or to `Infinity` when Cloudflare reported none, until a revoke confirms
-   * that token deleted.
+   * `expires_on` plus skew. Raised, before the mint settles, to any later
+   * `expires_on` a POST answer reports (even one without a readable token
+   * ID), and to `Infinity` for a rejected token with none, until a delete of
+   * that token is confirmed.
    */
   holdUntil: number;
   /** Hold-clock time after which the credential is no longer returned again. */
@@ -346,6 +373,8 @@ interface KeyedMint {
   done: boolean;
   /** The token from this key's POST was confirmed deleted. */
   revoked: boolean;
+  /** The token ID the POST answer named, recorded before any cleanup request. */
+  tokenId: string | undefined;
   credential: MintedCredential<CloudflareTokenRevokeHandle> | undefined;
   error: unknown;
 }
@@ -386,8 +415,11 @@ interface ListedToken {
  * still have created a token. It expires at its `expires_on`, and `list`
  * finds it by name so a sweeper can delete it.
  *
- * Neither the parent token nor a child token value is ever logged, and no
- * error message, field or cause contains them.
+ * A child value must have Cloudflare's shape (40 or more of
+ * `A-Z a-z 0-9 _ -`); a token with any other value is deleted and the mint
+ * fails. Neither the parent token nor a child token value is ever logged, and
+ * no error message, field or cause contains them: scope violations never
+ * quote the caller's input.
  */
 export function createCloudflareTokenMinter(options: CloudflareTokenMinterOptions): CloudflareTokenMinter {
   if (typeof options !== 'object' || options === null) throw new TypeError('Cloudflare token minter: options are required');
@@ -433,16 +465,9 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     return created;
   }
 
-  function tokenOf(entry: KeyedMint): string | undefined {
-    if (entry.credential) return entry.credential.revokeHandle.tokenId;
-    const h: unknown = entry.error instanceof CredentialMinterError ? entry.error.revokeHandle : undefined;
-    return h instanceof CloudflareTokenRevokeHandle ? h.tokenId : undefined;
-  }
-
   /**
    * A confirmed delete: records the token ID for every handle and keyed mint,
-   * and frees every finished key whose POST issued that token. A key whose
-   * POST is still pending sees the record when it finishes.
+   * and frees every key whose POST issued that token, pending or finished.
    */
   function confirmDeleted(tokenId: string, expiresAtMs: number | undefined): void {
     const left = expiresAtMs === undefined ? CLOUDFLARE_TOKEN_MAX_LIFETIME_SECONDS * 1000 : Math.max(0, expiresAtMs - now());
@@ -450,10 +475,15 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     releaseDeleted(tokenId);
   }
 
-  /** Frees every finished key whose POST issued `tokenId`, a token known to be deleted. */
+  /**
+   * Frees every key whose POST issued `tokenId`, a token known to be deleted,
+   * whether its mint finished or is still pending (its cleanup may never
+   * settle, as when a Worker invocation ended). Only the entry the map holds
+   * is removed, so a newer mint under the same key is never touched.
+   */
   function releaseDeleted(tokenId: string): void {
     for (const [key, entry] of keyedMints) {
-      if (entry.done && tokenOf(entry) === tokenId) {
+      if (entry.tokenId === tokenId) {
         entry.revoked = true;
         keyedMints.delete(key);
       }
@@ -684,23 +714,28 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     const record = parseJson(await readBody(response));
     const result = record?.result;
     const fields = typeof result === 'object' && result !== null && !Array.isArray(result) ? (result as Record<string, unknown>) : undefined;
+    const reported = parseCloudflareTime(fields?.expires_on);
+    const reportedExpiresAtMs = Number.isNaN(reported) ? undefined : reported;
+    // Any readable expiry raises the hold before the mint settles, whatever the outcome: a token from this POST may be live until then.
+    if (entry && reportedExpiresAtMs !== undefined) entry.holdUntil = Math.max(entry.holdUntil, entry.holdFor(reportedExpiresAtMs));
     const tokenId = fields?.id;
     if (typeof tokenId !== 'string' || !CLOUDFLARE_ID.test(tokenId)) {
       throw fail('mint_outcome_unknown', `Cloudflare answered ${status} without a readable token; a token may exist until its expires_on, and list() finds it by name`, parentOnly, {
         status,
       });
     }
+    // Recorded before any cleanup request, so a delete confirmed elsewhere frees the key even if this mint never settles.
+    if (entry) entry.tokenId = tokenId;
     if (isDeleted(tokenId)) {
       // list() found the token and a revoke deleted it while this answer was in flight: nothing from this POST is live.
       const error = fail('provider_unavailable', 'The token was revoked before its mint finished; retry to mint a new one', parentOnly, { status, retryable: true });
       notIssued.add(error);
       throw error;
     }
-    const reported = parseCloudflareTime(fields!.expires_on);
-    const reportedExpiresAtMs = Number.isNaN(reported) ? undefined : reported;
     const value = fields!.value;
-    if (typeof value !== 'string' || !TOKEN_VALUE.test(value)) {
-      return rejectToken(tokenId, body.name, reportedExpiresAtMs, 'carries no usable value', status, parentOnly, entry);
+    if (typeof value !== 'string' || !CHILD_VALUE.test(value)) {
+      const secrets = typeof value === 'string' && value ? [apiToken, value] : parentOnly;
+      return rejectToken(tokenId, body.name, reportedExpiresAtMs, 'carries no usable value', status, secrets, entry);
     }
     const problem =
       record!.success !== true ? 'was not reported as a success'
@@ -708,6 +743,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       : reported !== expiresOnMs ? 'has a different expires_on'
       : fields!.status !== undefined && fields!.status !== 'active' ? 'is not active'
       : canonicalPolicies(fields!.policies) !== canonicalPolicies(body.policies) ? 'has different policies'
+      : now() >= expiresOnMs ? 'expired before its mint finished'
       : undefined;
     if (problem) return rejectToken(tokenId, body.name, reportedExpiresAtMs, problem, status, [apiToken, value], entry);
     return Object.freeze({ secret: value, expiresAt: new Date(expiresOnMs), revokeHandle: handle(tokenId, body.name, expiresOnMs) });
@@ -829,6 +865,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
         settled: new Promise<void>((resolve) => (settle = resolve)),
         done: false,
         revoked: false,
+        tokenId: undefined,
         credential: undefined,
         error: undefined,
       };
@@ -843,8 +880,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       } finally {
         entry.done = true;
         // A delete confirmed while this mint was pending frees its key now.
-        const tokenId = tokenOf(entry);
-        if (tokenId !== undefined && isDeleted(tokenId)) releaseDeleted(tokenId);
+        if (entry.tokenId !== undefined && isDeleted(entry.tokenId)) releaseDeleted(entry.tokenId);
         settle();
       }
     },
