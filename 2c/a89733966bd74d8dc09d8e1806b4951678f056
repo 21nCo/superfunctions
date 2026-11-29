@@ -1,0 +1,21 @@
+mcpfn/core/tests/openapi-helpers.ts
+  s_d5a293352a5ea5::t_f12d7f0101a8f1 59-71
+mcpfn/core/tests/openapi-scale.test.ts
+  s_d5a293352a5ea5::t_714bcb45b38712 5,15,48,55,81,84,108,111,123,139,149,166,170,177,191,207,211,223
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2ca89733966bd74d8dc09d8e1806b4951678f056",
+  "prompts": {},
+  "sessions": {
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
