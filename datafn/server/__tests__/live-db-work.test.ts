@@ -112,43 +112,57 @@ describe("live database work bookkeeping", () => {
     expect(work.running()).toBe("");
   });
 
-  it("stops issuing cleanup SQL once a statement hangs, and still closes the pools before the budget ends", async () => {
-    const work = liveWork();
-    const issued: string[] = [];
-    let closed = false;
-    const started = Date.now();
-    const teardown = work.teardown({
-      label: "cleanup",
-      steps: ["drop notes", "drop attachments", "delete events"].map((label) => ({
-        label,
-        run: () => {
-          issued.push(label);
-          return new Promise(() => undefined);
-        },
-      })),
-      close: async () => {
-        closed = true;
+  /** A pool whose close the test controls, logging to `log`. */
+  function pool(log: string[], name: string, destroy: () => Promise<unknown> = async () => undefined) {
+    return {
+      destroy: async () => {
+        log.push(`close ${name}`);
+        return destroy();
       },
-      budgetMs: 600,
-      settleMs: 50,
-      stepMs: 100,
-      closeMs: 50,
-    });
-    const failure = await teardown.then(() => null, (error: unknown) => error);
-    expect(Date.now() - started).toBeLessThan(600);
-    expect(issued).toEqual(["drop notes"]);
-    expect(closed).toBe(true);
+    };
+  }
+
+  const messagesOf = (failure: unknown) => (failure as AggregateError).errors.map((error: Error) => error.message);
+
+  it("stops issuing cleanup SQL once a statement hangs, ends the fixture sessions, then closes every pool before the budget ends", async () => {
+    const work = liveWork();
+    const log: string[] = [];
+    work.session(11);
+    work.session(12);
+    work.addPool(pool(log, "a"));
+    work.addPool(pool(log, "b"));
+    const started = Date.now();
+    const failure = await work
+      .teardown({
+        label: "cleanup",
+        steps: ["drop notes", "drop attachments", "delete events"].map((label) => ({
+          label,
+          run: () => {
+            log.push(label);
+            return new Promise(() => undefined);
+          },
+        })),
+        terminate: async (sessions) => void log.push(`terminate ${sessions.join(",")}`),
+        budgetMs: 700,
+        settleMs: 50,
+        stepMs: 100,
+        terminateMs: 50,
+        closeMs: 50,
+      })
+      .then(() => null, (error: unknown) => error);
+    expect(Date.now() - started).toBeLessThan(700);
+    expect(log).toEqual(["drop notes", "terminate 11,12", "close a", "close b"]);
     expect(failure).toBeInstanceOf(AggregateError);
-    const messages = (failure as AggregateError).errors.map((error: Error) => error.message);
-    expect(messages).toEqual([
+    expect(messagesOf(failure)).toEqual([
       "timed out waiting for drop notes",
-      "cleanup: skipped cleanup within its 600 ms budget: drop attachments; delete events",
+      "cleanup: skipped cleanup within its 700 ms budget: drop attachments; delete events",
     ]);
   });
 
   it("issues no statement it has no time left for, and bounds a pool close that hangs", async () => {
     const work = liveWork();
     const issued: string[] = [];
+    work.addPool({ destroy: () => new Promise(() => undefined) });
     const started = Date.now();
     const failure = await work
       .teardown({
@@ -160,52 +174,121 @@ describe("live database work bookkeeping", () => {
             await new Promise((done) => setTimeout(done, 120));
           },
         })),
-        close: () => new Promise(() => undefined),
+        terminate: async () => void issued.push("terminate"),
         budgetMs: 300,
         settleMs: 50,
         stepMs: 150,
-        closeMs: 50,
+        terminateMs: 25,
+        closeMs: 25,
       })
       .then(() => null, (error: unknown) => error);
     expect(Date.now() - started).toBeLessThan(400);
-    // 300 - 120 ms left after the first drop is below stepMs + closeMs.
+    // 300 - 120 ms left after the first drop is below stepMs + terminateMs + closeMs.
+    // Nothing hung and nothing leaked, so no session is ended.
     expect(issued).toEqual(["slow drop"]);
-    const messages = (failure as AggregateError).errors.map((error: Error) => error.message);
-    expect(messages).toEqual([
-      "timed out waiting for cleanup: closing its pools",
+    expect(messagesOf(failure)).toEqual([
+      "timed out waiting for cleanup: closing pool 1",
       "cleanup: skipped cleanup within its 300 ms budget: drop fences",
     ]);
   });
 
-  it("issues no SQL and closes no pool while work a test started is still running", async () => {
+  it("on a leak issues no cleanup SQL, ends the fixture sessions, then closes every pool, reporting the leak and each failed close", async () => {
     const work = liveWork();
+    const log: string[] = [];
     work.track(new Promise(() => undefined));
-    let ran = false;
+    work.session(7);
+    work.addPool(pool(log, "a", async () => Promise.reject(new Error("pool a would not close"))));
+    work.addPool(pool(log, "b"));
     const started = Date.now();
-    await expect(
-      work.teardown({
+    const failure = await work
+      .teardown({
         label: "cleanup",
-        steps: [{ label: "drop notes", run: async () => void (ran = true) }],
-        close: async () => void (ran = true),
+        steps: [{ label: "drop notes", run: async () => void log.push("drop notes") }],
+        terminate: async (sessions) => void log.push(`terminate ${sessions.join(",")}`),
         budgetMs: 300,
         settleMs: 50,
+        terminateMs: 50,
         closeMs: 50,
-      }),
-    ).rejects.toThrow(/1 tracked write\(s\) or drain\(s\) still running; cleanup: its cleanup statements and pool close is skipped/);
+      })
+      .then(() => null, (error: unknown) => error);
     expect(Date.now() - started).toBeLessThan(300);
-    expect(ran).toBe(false);
+    expect(log).toEqual(["terminate 7", "close a", "close b"]);
+    expect(messagesOf(failure)).toEqual([
+      "1 tracked write(s) or drain(s) still running; cleanup: cleanup SQL is skipped so it never runs under them",
+      "pool a would not close",
+      "cleanup: skipped cleanup within its 300 ms budget: drop notes",
+    ]);
   });
 
-  it("runs every cleanup statement and closes the pools when time allows", async () => {
+  it("bounds a session termination that hangs and still closes the pools", async () => {
     const work = liveWork();
-    const issued: string[] = [];
-    let closed = false;
+    const log: string[] = [];
+    work.track(new Promise(() => undefined));
+    work.session(7);
+    work.addPool(pool(log, "a"));
+    const failure = await work
+      .teardown({
+        label: "cleanup",
+        steps: [],
+        terminate: () => new Promise(() => undefined),
+        budgetMs: 300,
+        settleMs: 50,
+        terminateMs: 50,
+        closeMs: 50,
+      })
+      .then(() => null, (error: unknown) => error);
+    expect(log).toEqual(["close a"]);
+    expect(messagesOf(failure)[1]).toBe("timed out waiting for cleanup: ending fixture sessions 7");
+  });
+
+  it("does not return on one rejected pool close while a sibling close is still pending", async () => {
+    const work = liveWork();
+    const log: string[] = [];
+    const slow = deferred();
+    let siblingClosed = false;
+    work.addPool(pool(log, "a", async () => Promise.reject(new Error("pool a would not close"))));
+    work.addPool(pool(log, "b", async () => {
+      await slow.promise;
+      siblingClosed = true;
+    }));
+    const teardown = work.teardown({ label: "cleanup", steps: [], terminate: async () => undefined });
+    teardown.catch(() => undefined);
+    // Promise.all would already have rejected here, with pool b still closing.
+    expect(await stillPending(teardown, 50)).toBe(true);
+    slow.resolve();
+    const failure = await teardown.then(() => null, (error: unknown) => error);
+    expect(siblingClosed).toBe(true);
+    expect(messagesOf(failure)).toEqual(["pool a would not close"]);
+  });
+
+  it("keeps a closing pool registered until its close settles, so teardown accounts for it, and never closes it twice", async () => {
+    const work = liveWork();
+    const log: string[] = [];
+    const closing = pool(log, "a", () => new Promise(() => undefined));
+    work.addPool(closing);
+    const stopped = work.closePool(closing);
+    stopped.catch(() => undefined);
+    expect(() => work.assertNoLeak("reset")).toThrow(/1 tracked/);
+    const failure = await work
+      .teardown({ label: "cleanup", steps: [], terminate: async () => undefined, budgetMs: 300, settleMs: 50, terminateMs: 50, closeMs: 50 })
+      .then(() => null, (error: unknown) => error);
+    expect(log).toEqual(["close a"]);
+    expect(messagesOf(failure)).toEqual([
+      "1 tracked write(s) or drain(s) still running; cleanup: cleanup SQL is skipped so it never runs under them",
+      "timed out waiting for cleanup: closing pool 1",
+    ]);
+  });
+
+  it("runs every cleanup statement and closes the pools when time allows, ending no session", async () => {
+    const work = liveWork();
+    const log: string[] = [];
+    work.session(3);
+    work.addPool(pool(log, "a"));
     await work.teardown({
       label: "cleanup",
-      steps: ["a", "b", "c"].map((label) => ({ label, run: async () => void issued.push(label) })),
-      close: async () => void (closed = true),
+      steps: ["a", "b", "c"].map((label) => ({ label, run: async () => void log.push(label) })),
+      terminate: async () => void log.push("terminate"),
     });
-    expect(issued).toEqual(["a", "b", "c"]);
-    expect(closed).toBe(true);
+    expect(log).toEqual(["a", "b", "c", "close a"]);
   });
 });

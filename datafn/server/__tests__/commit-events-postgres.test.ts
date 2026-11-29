@@ -8,7 +8,7 @@
  * runs sharing a database never touch each other's events.
  */
 import pg from "pg";
-import { Kysely, PostgresDialect } from "kysely";
+import { CompiledQuery, Kysely, PostgresDialect } from "kysely";
 import { kyselyAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -48,6 +48,8 @@ const run = `${process.pid}_${Date.now()}`;
 const noteTable = `data54_note_${run}`;
 const attachmentTable = `data54_attachment_${run}`;
 const NS = `data54-${run}`;
+/** application_name of this run's fixture sessions, so only they are ever ended. */
+const APP = `data54_fixture_${run}`;
 
 const processes = new Map<Adapter, Kysely<any>>();
 
@@ -73,7 +75,14 @@ function startProcess(max = 4, isolation?: "repeatable read"): Adapter {
     ...(isolation ? [`-c default_transaction_isolation=${isolation.replace(" ", "\\ ")}`] : []),
   ].join(" ");
   const kysely = new Kysely<any>({
-    dialect: work.countConnections(new PostgresDialect({ pool: new pg.Pool({ connectionString: url, max, options }) })),
+    dialect: work.countConnections(new PostgresDialect({
+      pool: new pg.Pool({ connectionString: url, max, options, application_name: APP }),
+      // Recorded so a teardown can end the session if work is left running.
+      onCreateConnection: async (session) => {
+        const { rows } = await session.executeQuery<{ pid: number }>(CompiledQuery.raw("SELECT pg_backend_pid() AS pid"));
+        work.session(Number(rows[0].pid));
+      },
+    })),
   });
   const db = kyselyAdapter({
     db: kysely,
@@ -81,13 +90,41 @@ function startProcess(max = 4, isolation?: "repeatable read"): Adapter {
     schema: { note: noteTable, attachment: attachmentTable },
   }) as Adapter;
   processes.set(db, kysely);
+  work.addPool(kysely);
   return db;
 }
 
+/** Closes the process's pool; it stays registered with `work` until the close settles. */
 async function stopProcess(db: Adapter): Promise<void> {
   const kysely = processes.get(db);
-  processes.delete(db);
-  await kysely?.destroy();
+  if (!kysely) return;
+  try {
+    await work.closePool(kysely);
+  } finally {
+    processes.delete(db);
+  }
+}
+
+/**
+ * Ends those of this run's fixture sessions still open, from a short-lived
+ * connection outside the pools (a teardown after a leak or a hung statement).
+ */
+async function terminateSessions(pids: readonly number[]): Promise<void> {
+  const client = new pg.Client({
+    connectionString: url,
+    application_name: `${APP}_admin`,
+    connectionTimeoutMillis: 3_000,
+    query_timeout: 3_000,
+  });
+  try {
+    await client.connect();
+    await client.query(
+      "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid = ANY($1::int[]) AND application_name = $2",
+      [pids, APP],
+    );
+  } finally {
+    await client.end().catch(() => undefined);
+  }
 }
 
 let admin: Adapter;
@@ -109,10 +146,10 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
   afterEach(() => work.settle(), HOOK_MS);
 
   afterAll(async () => {
-    // One deadline below the hook: while database work is still running the
-    // tables and pools are left to it (the sessions' lock and statement
-    // timeouts end it) and the leak is reported; otherwise each cleanup
-    // statement runs only while time for it remains, and the pools always close.
+    // One deadline below the hook: while database work is still running no
+    // cleanup statement runs, the run's sessions are ended and the leak is
+    // reported; otherwise each cleanup statement runs only while time for it
+    // remains (sessions are ended after one hangs). Every pool always closes.
     const ddl = (statement: string) => () => admin?.rawSql?.execute(statement);
     const sql = (query: string, params: string[]) => () => admin?.rawSql?.query(query, params);
     await work.teardown({
@@ -123,7 +160,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
         { label: "delete the run's events", run: sql(`DELETE FROM "${COMMIT_EVENT_OUTBOX_TABLE}" WHERE "namespace" = ?`, [NS]) },
         { label: "delete the run's fence", run: sql(`DELETE FROM "${COMMIT_EVENT_FENCE_TABLE}" WHERE "id" = ?`, [commitEventNamespaceKey(NS)]) },
       ],
-      close: () => Promise.all([...processes.values()].map((kysely) => kysely.destroy())),
+      terminate: terminateSessions,
     });
   }, HOOK_MS);
 

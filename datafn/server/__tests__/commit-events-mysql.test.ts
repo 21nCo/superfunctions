@@ -13,7 +13,9 @@
  * shared tables are created with that collation and must have it, which
  * shows DataFn's own tables need no particular one. Every write, drain and cleanup is scoped to a namespace
  * unique to this run. Each "process" is its own connection pool; a restart
- * is a new pool over the same database.
+ * is a new pool over the same database. DATAFN_TEST_MYSQL_ENGINE_DATABASE
+ * names a second scratch database on the same server, whose commit-event
+ * tables the engine test converts to MyISAM and drops again.
  */
 import { INTERNAL_TABLE_SCHEMAS } from "../src/execution/internal-tables.js";
 import { CompiledQuery, Kysely, MysqlDialect } from "kysely";
@@ -51,6 +53,7 @@ import {
 
 const url = process.env.DATAFN_TEST_MYSQL_URL;
 const collation = process.env.DATAFN_TEST_MYSQL_COLLATION;
+const engineDatabase = process.env.DATAFN_TEST_MYSQL_ENGINE_DATABASE;
 // A run that must not skip sets this, so a missing server fails the suite.
 if (!url && process.env.DATAFN_TEST_MYSQL_REQUIRED === "1") {
   throw new Error("DATAFN_TEST_MYSQL_REQUIRED is set but DATAFN_TEST_MYSQL_URL is not");
@@ -69,6 +72,9 @@ function guideDdl(): string[] {
 
 // Loaded at run time: the driver is not a dependency of @datafn/server.
 let createPool: (config: Record<string, unknown>) => unknown;
+let createConnection: (config: Record<string, unknown>) => {
+  promise(): { query(sql: string, params?: unknown[]): Promise<unknown>; end(): Promise<void> };
+};
 const run = `${process.pid}_${Date.now()}`;
 const noteTable = `data54_note_${run}`;
 const attachmentTable = `data54_attachment_${run}`;
@@ -94,10 +100,10 @@ const work = liveWork();
 const { gate, track } = work;
 
 /** A new connection pool over the database, as a separate process would have. */
-function startProcess(max = 4): Adapter {
+function startProcess(max = 4, database?: string): Adapter {
   const kysely = new Kysely<any>({
     dialect: work.countConnections(new MysqlDialect({
-      pool: createPool({ ...connection(), connectionLimit: max }) as any,
+      pool: createPool({ ...connection(), ...(database ? { database } : {}), connectionLimit: max }) as any,
       // Per-session limits, so a lock a test or a leaked transaction holds
       // ends the waiting statement instead of blocking the suite, its reset
       // or its cleanup: row locks (innodb_lock_wait_timeout), metadata locks
@@ -107,6 +113,9 @@ function startProcess(max = 4): Adapter {
         await session.executeQuery(CompiledQuery.raw(`SET SESSION innodb_lock_wait_timeout = ${SQL_LIMIT_SECONDS}`));
         await session.executeQuery(CompiledQuery.raw(`SET SESSION lock_wait_timeout = ${SQL_LIMIT_SECONDS}`));
         await session.executeQuery(CompiledQuery.raw(`SET SESSION max_execution_time = ${SQL_LIMIT_SECONDS * 1000}`));
+        // Recorded so a teardown can end the session if work is left running.
+        const { rows } = await session.executeQuery<{ id: number }>(CompiledQuery.raw("SELECT CONNECTION_ID() AS id"));
+        work.session(Number(rows[0].id));
       },
     })),
   });
@@ -116,13 +125,42 @@ function startProcess(max = 4): Adapter {
     schema: { note: noteTable, attachment: attachmentTable },
   }) as Adapter;
   processes.set(db, kysely);
+  work.addPool(kysely);
   return db;
 }
 
+/** Closes the process's pool; it stays registered with `work` until the close settles. */
 async function stopProcess(db: Adapter): Promise<void> {
   const kysely = processes.get(db);
-  processes.delete(db);
-  await kysely?.destroy();
+  if (!kysely) return;
+  try {
+    await work.closePool(kysely);
+  } finally {
+    processes.delete(db);
+  }
+}
+
+/** MySQL's error for a KILL of a session that has already ended. */
+const ER_NO_SUCH_THREAD = 1094;
+
+/**
+ * Ends those of this run's fixture sessions still open, from a short-lived
+ * connection outside the pools (a teardown after a leak or a hung
+ * statement). MySQL never reuses a session id while the server runs.
+ */
+async function terminateSessions(ids: readonly number[]): Promise<void> {
+  const session = createConnection({ ...connection(), connectTimeout: 3_000 }).promise();
+  try {
+    for (const id of ids) {
+      try {
+        await session.query("KILL ?", [id]);
+      } catch (error) {
+        if ((error as { errno?: number }).errno !== ER_NO_SUCH_THREAD) throw error;
+      }
+    }
+  } finally {
+    await session.end().catch(() => undefined);
+  }
 }
 
 /** Pool settings from DATAFN_TEST_MYSQL_URL, with the password from DATAFN_TEST_MYSQL_PASSWORD. */
@@ -173,12 +211,33 @@ function watchFenceUpdates(db: Adapter, onUpdate: (fenceId: string) => void): Ad
 }
 
 let admin: Adapter;
+/** The engine test's adapter on DATAFN_TEST_MYSQL_ENGINE_DATABASE, once it ran. */
+let engineAdmin: Adapter | undefined;
+
+/** Every table the engine test creates in its database. */
+function engineTables(): string[] {
+  return [COMMIT_EVENT_OUTBOX_TABLE, COMMIT_EVENT_FENCE_TABLE, attachmentTable, ...Object.keys(INTERNAL_TABLE_SCHEMAS)];
+}
+
+/** DataFn's internal tables as the suite creates them on MySQL (string keys, InnoDB). */
+function internalTableDdl(): string[] {
+  return Object.entries(INTERNAL_TABLE_SCHEMAS).map(([table, columns]) => {
+    const cols = columns.map((c) => "\`" + c.name + "\` " + (c.primaryKey ? "VARCHAR(191) NOT NULL PRIMARY KEY" : c.type === "integer" ? "BIGINT" : "TEXT")).join(", ");
+    return "CREATE TABLE IF NOT EXISTS \`" + table + "\` (" + cols + ") ENGINE = InnoDB";
+  });
+}
+
+const attachmentDdl = () =>
+  `CREATE TABLE IF NOT EXISTS \`${attachmentTable}\` (id varchar(191) primary key, \`__ns\` text, \`objectId\` text, \`noteId\` text) ENGINE = InnoDB`;
 
 describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_000 }, () => {
   beforeAll(async () => {
     const driver = "mysql2";
     try {
-      ({ createPool } = (await import(/* @vite-ignore */ driver)) as { createPool: typeof createPool });
+      ({ createPool, createConnection } = (await import(/* @vite-ignore */ driver)) as {
+        createPool: typeof createPool;
+        createConnection: typeof createConnection;
+      });
     } catch (error) {
       throw new Error(`DATAFN_TEST_MYSQL_URL is set but the mysql2 driver is not installed (npm install --no-save mysql2): ${String(error)}`);
     }
@@ -216,12 +275,9 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     // Tables kept from a build before namespace keys must be recreated.
     expect(Number(shared.find((table) => table.name === COMMIT_EVENT_OUTBOX_TABLE)?.keyed), "outbox has namespace_key").toBe(1);
     if (collation) expect(shared.map((table) => table.coll)).toEqual([collation, collation]);
-    for (const [table, columns] of Object.entries(INTERNAL_TABLE_SCHEMAS)) {
-      const cols = columns.map((c) => "\`" + c.name + "\` " + (c.primaryKey ? "VARCHAR(191) NOT NULL PRIMARY KEY" : c.type === "integer" ? "BIGINT" : "TEXT")).join(", ");
-      await admin.rawSql!.execute("CREATE TABLE IF NOT EXISTS \`" + table + "\` (" + cols + ") ENGINE = InnoDB");
-    }
+    for (const statement of internalTableDdl()) await admin.rawSql!.execute(statement);
     await admin.rawSql!.execute(`CREATE TABLE \`${noteTable}\` (id varchar(191) primary key, \`__ns\` text, title text) ENGINE = InnoDB`);
-    await admin.rawSql!.execute(`CREATE TABLE \`${attachmentTable}\` (id varchar(191) primary key, \`__ns\` text, \`objectId\` text, \`noteId\` text) ENGINE = InnoDB`);
+    await admin.rawSql!.execute(attachmentDdl());
     // The guide's precondition: every table a watched write, its cascade or
     // the resolver writes is transactional, or the event and the delete (or
     // the decision and the resolver's writes) do not commit together.
@@ -240,10 +296,10 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
   afterEach(() => work.settle(), HOOK_MS);
 
   afterAll(async () => {
-    // One deadline below the hook: while database work is still running the
-    // tables and pools are left to it (the sessions' lock and statement
-    // timeouts end it) and the leak is reported; otherwise each cleanup
-    // statement runs only while time for it remains, and the pools always close.
+    // One deadline below the hook: while database work is still running no
+    // cleanup statement runs, the run's sessions are ended and the leak is
+    // reported; otherwise each cleanup statement runs only while time for it
+    // remains (sessions are ended after one hangs). Every pool always closes.
     const ddl = (statement: string) => () => admin?.rawSql?.execute(statement);
     const sql = (query: string, params: string[]) => () => admin?.rawSql?.query(query, params);
     await work.teardown({
@@ -261,8 +317,13 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
             { label: `delete fence ${key}`, run: sql(`DELETE FROM \`${COMMIT_EVENT_FENCE_TABLE}\` WHERE \`id\` = ?`, [key]) },
           ];
         }),
+        // The engine test's database is dedicated to it: drop what it created.
+        ...engineTables().map((table) => ({
+          label: `drop ${engineDatabase}.${table}`,
+          run: () => engineAdmin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${table}\``),
+        })),
       ],
-      close: () => Promise.all([...processes.values()].map((kysely) => kysely.destroy())),
+      terminate: terminateSessions,
     });
   }, HOOK_MS);
 
@@ -666,5 +727,48 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     await app.attach("att:1", "obj-1");
     await work.all([app.remove("att:1"), second.remove("att:1")]);
     expect((await events()).map((row) => row.record_id)).toEqual(["att:1"]);
+  });
+
+  it.skipIf(!engineDatabase)("refuses a delete, keeping the record, while a commit-event table is MyISAM", async () => {
+    engineAdmin = startProcess(1, engineDatabase);
+    const exec = (statement: string) => engineAdmin!.rawSql!.execute(statement);
+    for (const table of engineTables()) await exec(`DROP TABLE IF EXISTS \`${table}\``);
+    for (const statement of [...guideDdl(), ...internalTableDdl(), attachmentDdl()]) await exec(statement);
+    const attachments = async () =>
+      (await engineAdmin!.rawSql!.query(`SELECT id FROM \`${attachmentTable}\``)).map((row) => String(row.id));
+    const storedEvents = async () =>
+      Number((await engineAdmin!.rawSql!.query(`SELECT COUNT(*) AS n FROM \`${COMMIT_EVENT_OUTBOX_TABLE}\``))[0].n);
+    // Seeded through a server without commit events, which never checks the engine.
+    const seeder = startProcess(1, engineDatabase);
+    await (await serveCleanup(seeder, [], { tenant: NS, track })).attach("att:1", "obj-1");
+    await stopProcess(seeder);
+
+    for (const [myisam, innodb] of [
+      [COMMIT_EVENT_OUTBOX_TABLE, COMMIT_EVENT_FENCE_TABLE],
+      [COMMIT_EVENT_FENCE_TABLE, COMMIT_EVENT_OUTBOX_TABLE],
+    ]) {
+      await exec(`ALTER TABLE \`${innodb}\` ENGINE = InnoDB`);
+      await exec(`ALTER TABLE \`${myisam}\` ENGINE = MyISAM`);
+      // A new process, so nothing is cached from the previous engine.
+      const db = startProcess(2, engineDatabase);
+      const app = await serve(db);
+      expect((await app.remove("att:1")).body.result.ok).toBe(false);
+      const pushed = await app.push([{ resource: "attachment", operation: "delete", id: "att:1" }]);
+      expect(pushed.body.result).toMatchObject({ ok: false, errors: [{ code: "INTERNAL", retryable: false }] });
+      expect(String(pushed.body.result.errors[0].message)).toContain(`${myisam} uses MyISAM`);
+      await expect(drain(db, { resolve: async () => ({ action: "cleanup" }), deliver: async () => {} }))
+        .rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
+      expect(await attachments()).toEqual(["att:1"]);
+      expect(await storedEvents()).toBe(0);
+      await stopProcess(db);
+    }
+
+    // Converted back, the same delete goes through and enqueues its event.
+    await exec(`ALTER TABLE \`${COMMIT_EVENT_FENCE_TABLE}\` ENGINE = InnoDB`);
+    const db = startProcess(2, engineDatabase);
+    expect((await (await serve(db)).remove("att:1")).body.result.ok).toBe(true);
+    expect(await attachments()).toEqual([]);
+    expect(await storedEvents()).toBe(1);
+    await stopProcess(db);
   });
 });

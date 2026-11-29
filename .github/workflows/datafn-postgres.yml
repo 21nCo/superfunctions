@@ -148,11 +148,12 @@ jobs:
           ln -s "$RUNNER_TEMP/mysql2-driver/node_modules/mysql2" node_modules/mysql2
           git diff --exit-code -- package-lock.json
 
-      - name: Create a database for loose-collation tables
+      # datafn_test_engine holds only the engine test's MyISAM tables.
+      - name: Create databases for loose-collation tables and the engine test
         env:
           MYSQL_CONTAINER: ${{ job.services.mysql.id }}
           MYSQL_PWD: ${{ format('datafn-ci-{0}-{1}', github.run_id, github.run_attempt) }}
-        run: docker exec -e MYSQL_PWD "$MYSQL_CONTAINER" mysql -uroot -e "CREATE DATABASE datafn_test_ci"
+        run: docker exec -e MYSQL_PWD "$MYSQL_CONTAINER" mysql -uroot -e "CREATE DATABASE datafn_test_ci; CREATE DATABASE datafn_test_engine"
 
       # DATAFN_TEST_MYSQL_REQUIRED makes a missing server URL fail the suite
       # instead of skipping it. The first run creates the commit-event tables
@@ -172,5 +173,6 @@ jobs:
           DATAFN_TEST_MYSQL_URL: mysql://root@127.0.0.1:3307/datafn_test_ci
           DATAFN_TEST_MYSQL_PASSWORD: ${{ format('datafn-ci-{0}-{1}', github.run_id, github.run_attempt) }}
           DATAFN_TEST_MYSQL_COLLATION: utf8mb4_general_ci
+          DATAFN_TEST_MYSQL_ENGINE_DATABASE: datafn_test_engine
           DATAFN_TEST_MYSQL_REQUIRED: "1"
         run: npx vitest run --maxWorkers=1 --minWorkers=1 __tests__/commit-events-mysql.test.ts

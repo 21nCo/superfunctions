@@ -248,7 +248,8 @@ const FENCE_ROWS_READY = new WeakMap<object, Set<string>>();
  * Creates the commit-event tables (outside any transaction) and, when a
  * namespace is given, its fence row. Safe to call repeatedly. A failure
  * throws DATAFN_COMMIT_EVENTS_UNAVAILABLE, and a namespace that is not
- * well-formed DATAFN_COMMIT_EVENTS_INVALID.
+ * well-formed, or a commit-event table on MySQL that is not InnoDB,
+ * DATAFN_COMMIT_EVENTS_INVALID.
  */
 export async function ensureCommitEventTables(db: Adapter, namespace?: string): Promise<void> {
   // An invalid namespace is not a passing failure: it throws as it is.
@@ -256,7 +257,41 @@ export async function ensureCommitEventTables(db: Adapter, namespace?: string): 
   try {
     await ensureTablesAndFenceRow(db, namespace);
   } catch (error) {
+    // Neither is a commit-event table on a nontransactional MySQL engine.
+    if (error instanceof DatafnCommitEventsError && error.code === "DATAFN_COMMIT_EVENTS_INVALID") throw error;
     throw unavailable(error);
+  }
+}
+
+/**
+ * On MySQL, throws DATAFN_COMMIT_EVENTS_INVALID unless both commit-event
+ * tables use InnoDB. On a nontransactional engine (MyISAM, say) an event or
+ * decision does not roll back with its write, and updating the fence row
+ * locks nothing, so a drain could authorize cleanup against a stale read.
+ * Other dialects are always transactional; an adapter without `rawSql`
+ * (Prisma) cannot be checked, which the guide leaves to the host.
+ */
+async function assertTransactionalEngine(db: Adapter): Promise<void> {
+  const rawSql = db.rawSql;
+  if (rawSql?.dialect !== "mysql") return;
+  const tables = [COMMIT_EVENT_OUTBOX_TABLE, COMMIT_EVENT_FENCE_TABLE];
+  const rows = await rawSql.query(
+    "SELECT TABLE_NAME AS table_name, ENGINE AS engine FROM information_schema.TABLES " +
+      "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (?, ?)",
+    tables,
+  );
+  for (const table of tables) {
+    const row = rows.find((candidate) => String(candidate.table_name) === table);
+    // Just created, so a missing row is a passing catalog failure.
+    if (!row) throw new Error(`Could not read the storage engine of ${table}`);
+    const engine = String(row.engine ?? "");
+    if (engine.toLowerCase() !== "innodb") {
+      invalid(
+        `Commit events need a transactional table engine on MySQL: ${table} uses ${engine || "an unknown engine"}, ` +
+          "so its rows would not roll back with the write and its fence would not lock. Convert it with " +
+          `ALTER TABLE ${table} ENGINE = InnoDB`,
+      );
+    }
   }
 }
 
@@ -275,6 +310,7 @@ async function ensureTablesAndFenceRow(db: Adapter, namespace?: string): Promise
           await ensureInternalTable(db, table);
         }
       }
+      await assertTransactionalEngine(db);
     })();
     OUTBOX_COLUMNS_READY.set(key, ready);
     ready.catch(() => {

@@ -1407,7 +1407,7 @@ describe("DATA-54 commit event contract", () => {
     expect(() => commitEventNamespaceKey(lone)).toThrow(DatafnCommitEventsError);
     const db = memoryAdapter() as Adapter;
     await expect(ensureCommitEventTables(db, lone)).rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
-    await expect(db.transaction(async (tx) => takeCommitEventFence(tx as Adapter, lone)))
+    await expect(db.transaction(async (tx) => takeCommitEventFence(tx as unknown as Adapter, lone)))
       .rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
     const drain = (namespace: string) => drainCommitEvents(db, {
       namespace,
@@ -1438,6 +1438,91 @@ describe("DATA-54 commit event contract", () => {
     expect(await drain(replacement)).toMatchObject({ claimed: 1, retried: 1, delivered: 0 });
     expect(await drain(replacement)).toMatchObject({ claimed: 1, delivered: 1 });
     expect((await events(db)).map((row) => row.id)).toEqual(["lossy"]);
+  });
+
+  /**
+   * The memory adapter presented as MySQL: its raw SQL answers the catalog
+   * reads DataFn makes on MySQL, reporting `engines` for the commit-event
+   * tables, and counts the engine reads.
+   */
+  function asMysql(engines: Record<string, string>) {
+    const base = memoryAdapter() as Adapter;
+    const reads = { engine: 0 };
+    const rawSql = {
+      dialect: "mysql" as const,
+      async query(sql: string, params: readonly unknown[] = []) {
+        if (/information_schema\.TABLES/i.test(sql)) {
+          reads.engine += 1;
+          return params.map((table) => ({ table_name: table, engine: engines[String(table)] ?? "InnoDB" }));
+        }
+        // __datafn_changes already has its late columns.
+        if (/information_schema\.columns/i.test(sql)) return [{ present: 1 }];
+        return [];
+      },
+      async execute() {},
+    };
+    const db = new Proxy(base, {
+      get(target, prop) {
+        if (prop === "rawSql") return rawSql;
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as Adapter;
+    return { db, base, reads };
+  }
+
+  it.each([
+    [COMMIT_EVENT_OUTBOX_TABLE, "MyISAM"],
+    [COMMIT_EVENT_FENCE_TABLE, "MyISAM"],
+    [COMMIT_EVENT_FENCE_TABLE, "MEMORY"],
+  ])("refuses deletes and drains on MySQL while %s uses %s, deleting nothing", async (table, engine) => {
+    const { db, base } = asMysql({ [table]: engine });
+    await base.create({ model: "attachment", data: { id: "att:1", objectId: "obj-1" }, namespace: "datafn" } as any);
+    const app = await serveCleanup(db);
+    const removed = await app.remove("att:1");
+    expect(removed.body.result.ok).toBe(false);
+    expect((await app.transact([{ resource: "attachment", operation: "delete", id: "att:1" }])).body.result?.ok).not.toBe(true);
+    const pushed = await app.push([{ resource: "attachment", operation: "delete", id: "att:1" }]);
+    expect(pushed.status).not.toBe(500);
+    expect(pushed.body.result).toMatchObject({ ok: false, errors: [{ code: "INTERNAL", retryable: false }] });
+    expect(String(pushed.body.result.errors[0].message)).toContain(`${table} uses ${engine}`);
+    expect(await attachmentIds(base)).toEqual(["att:1"]);
+    expect(await events(base)).toEqual([]);
+
+    // A queued event (written before the table was converted, say) is not claimed.
+    await insertQueuedEvent(base, "queued", "datafn", "obj-1", new Date(Date.now() - 60_000).toISOString());
+    let resolved = 0;
+    const drain = drainCommitEvents(db, {
+      resolve: async () => {
+        resolved += 1;
+        return { action: "cleanup" };
+      },
+      deliver: async () => {},
+    });
+    await expect(drain).rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
+    await expect(ensureCommitEventTables(db, "datafn")).rejects.toThrow(`${table} uses ${engine}`);
+    expect(resolved).toBe(0);
+    expect(await events(base)).toMatchObject([{ id: "queued", state: "queued", generation: 0, attempts: 0 }]);
+  });
+
+  it("accepts InnoDB in any letter case on MySQL, reading the catalog once per adapter", async () => {
+    const { db, base, reads } = asMysql({ [COMMIT_EVENT_OUTBOX_TABLE]: "InnoDB", [COMMIT_EVENT_FENCE_TABLE]: "innodb" });
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    await app.attach("att:2", "obj-2");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    expect((await app.transact([{ resource: "attachment", operation: "delete", id: "att:2" }])).body.result?.ok).toBe(true);
+    const delivered: string[] = [];
+    const result = await drainCommitEvents(db, {
+      resolve: async () => ({ action: "cleanup" }),
+      deliver: async (event) => {
+        delivered.push((event.payload as { objectId: string }).objectId);
+      },
+    });
+    expect(result).toMatchObject({ claimed: 2, delivered: 2 });
+    expect(delivered.sort()).toEqual(["obj-1", "obj-2"]);
+    expect(await attachmentIds(base)).toEqual([]);
+    expect(reads.engine).toBe(1);
   });
 
   it("retries an event whose fenceNamespaces names a namespace that is not well-formed, without resolving it", async () => {

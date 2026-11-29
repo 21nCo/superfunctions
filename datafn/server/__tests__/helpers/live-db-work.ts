@@ -8,6 +8,11 @@
  * `track` or `all`), and the connections its Kysely pools have checked out
  * (`countConnections` wraps each pool's dialect), which also catches a
  * statement or transaction whose promise nobody tracked.
+ *
+ * The suites register their pools and the server session id of every fixture
+ * connection, so a teardown that finds work still running (or a cleanup
+ * statement that hangs) ends those sessions from a connection outside the
+ * pools and still accounts for every pool close.
  */
 import type { DatabaseConnection, Dialect, Driver } from "kysely";
 
@@ -23,6 +28,8 @@ export const HANDOFF_MS = 15_000;
 export const TEARDOWN_MS = HOOK_MS - 5_000;
 /** Bound on one cleanup statement; just above the sessions' SQL limits. */
 export const TEARDOWN_STEP_MS = SQL_LIMIT_SECONDS * 1_000 + 2_000;
+/** Time a teardown always keeps for ending fixture sessions after a leak or hang. */
+export const TEARDOWN_TERMINATE_MS = 5_000;
 /** Time a teardown always keeps for closing its pools. */
 export const TEARDOWN_CLOSE_MS = 5_000;
 
@@ -68,16 +75,25 @@ export interface TeardownStep {
   run: () => Promise<unknown> | undefined;
 }
 
+/** A connection pool the suite opened (a Kysely instance). */
+export interface LivePool {
+  destroy(): Promise<unknown>;
+}
+
 export interface TeardownOptions {
   /** Names the teardown in the error it throws. */
   label: string;
   /** Cleanup statements, issued one at a time while the budget allows. */
   steps: TeardownStep[];
-  /** Closes the suite's pools. */
-  close: () => Promise<unknown>;
+  /**
+   * Ends those of `sessions` (server session ids) still open, from a
+   * short-lived connection outside the suite's pools.
+   */
+  terminate: (sessions: readonly number[]) => Promise<unknown>;
   budgetMs?: number;
   settleMs?: number;
   stepMs?: number;
+  terminateMs?: number;
   closeMs?: number;
 }
 
@@ -94,6 +110,12 @@ export interface LiveWork {
   all<T>(works: Array<Promise<T>>): Promise<T[]>;
   /** `dialect`, counting the connections its pool has checked out. */
   countConnections(dialect: Dialect): Dialect;
+  /** Records the server session id of a fixture connection, for `teardown`. */
+  session(id: number): void;
+  /** Registers a pool; `teardown` closes every pool still registered. */
+  addPool(pool: LivePool): void;
+  /** Closes `pool`, tracked; it stays registered until its close settles. */
+  closePool(pool: LivePool): Promise<void>;
   /** What is still running, or "" when nothing is. */
   running(): string;
   /**
@@ -105,14 +127,17 @@ export interface LiveWork {
   /** Throws, naming `step`, while any work is still running. */
   assertNoLeak(step: string): void;
   /**
-   * The suite's afterAll, finished within `budgetMs` (below the hook): settles,
-   * then, unless work is still running, issues each cleanup statement only
-   * while at least `stepMs` plus `closeMs` remain, bounds each by `stepMs`,
-   * stops issuing SQL after one times out, and always closes the pools
-   * (bounded) before the budget ends. Throws an AggregateError naming every
-   * failure and every skipped statement. While work a test started is still
-   * running it issues no SQL and leaves the pools open, so nothing is
-   * dropped, deleted or closed under that work, and throws the leak.
+   * The suite's afterAll, finished within `budgetMs` (below the hook). It
+   * settles, then, unless work is still running, issues each cleanup
+   * statement only while at least `stepMs`, `terminateMs` and `closeMs`
+   * remain, bounds each by `stepMs`, and stops issuing SQL after one times
+   * out. While work a test started is still running it issues no cleanup SQL
+   * at all, so nothing is dropped or deleted under that work. After such a
+   * leak, or a statement that timed out, it ends every recorded fixture
+   * session with `terminate` (bounded by `terminateMs`). It always closes
+   * every registered pool, each bounded and all settled, before the budget
+   * ends. Throws one AggregateError naming the leak, every failure, every
+   * failed pool close and every skipped statement.
    */
   teardown(options: TeardownOptions): Promise<void>;
 }
@@ -122,6 +147,20 @@ export function liveWork(): LiveWork {
   // Each entry removes itself only when its work settles.
   const pending = new Set<Promise<unknown>>();
   let checkedOut = 0;
+  const sessions = new Set<number>();
+  const pools = new Set<LivePool>();
+  // A close in progress, shared by closePool and teardown so no pool is destroyed twice.
+  const closing = new Map<LivePool, Promise<unknown>>();
+  const closeOnce = (pool: LivePool): Promise<unknown> => {
+    let closed = closing.get(pool);
+    if (!closed) {
+      closed = Promise.resolve()
+        .then(() => pool.destroy())
+        .finally(() => void pools.delete(pool));
+      closing.set(pool, closed);
+    }
+    return closed;
+  };
 
   const track = <T>(work: Promise<T>): Promise<T> => {
     const entry: Promise<unknown> = work.then(
@@ -208,49 +247,80 @@ export function liveWork(): LiveWork {
         },
       });
     },
+    session(id: number) {
+      sessions.add(id);
+    },
+    addPool(pool: LivePool) {
+      pools.add(pool);
+    },
+    async closePool(pool: LivePool) {
+      await track(closeOnce(pool));
+    },
     running,
     settle,
     assertNoLeak,
     async teardown({
       label,
       steps,
-      close,
+      terminate,
       budgetMs = TEARDOWN_MS,
       settleMs = SETTLE_MS,
       stepMs = TEARDOWN_STEP_MS,
+      terminateMs = TEARDOWN_TERMINATE_MS,
       closeMs = TEARDOWN_CLOSE_MS,
     }: TeardownOptions) {
       const deadline = Date.now() + budgetMs;
       const left = () => deadline - Date.now();
-      await settle(Math.max(0, Math.min(settleMs, left() - closeMs))).catch(() => undefined);
-      assertNoLeak(`${label}: its cleanup statements and pool close`);
+      const reserve = terminateMs + closeMs;
+      await settle(Math.max(0, Math.min(settleMs, left() - reserve))).catch(() => undefined);
       const failures: unknown[] = [];
-      // Statements not issued: too little budget left, or an earlier one hung.
+      // Statements not issued: work still running, too little budget left, or an earlier one hung.
       const skipped: string[] = [];
+      let endSessions = false;
       try {
-        for (const [index, step] of steps.entries()) {
-          if (left() < stepMs + closeMs) {
-            skipped.push(...steps.slice(index).map((rest) => rest.label));
+        assertNoLeak(`${label}: cleanup SQL`);
+      } catch (leak) {
+        failures.push(leak);
+        skipped.push(...steps.map((step) => step.label));
+        endSessions = true;
+      }
+      for (const [index, step] of (endSessions ? [] : steps).entries()) {
+        if (left() < stepMs + reserve) {
+          skipped.push(...steps.slice(index).map((rest) => rest.label));
+          break;
+        }
+        try {
+          await within(Promise.resolve().then(() => step.run()), step.label, stepMs);
+        } catch (error) {
+          failures.push(error);
+          if (error instanceof WaitTimeout) {
+            // Its connection may still be busy; issue no further SQL.
+            skipped.push(...steps.slice(index + 1).map((rest) => rest.label));
+            endSessions = true;
             break;
           }
-          try {
-            await within(Promise.resolve().then(() => step.run()), step.label, stepMs);
-          } catch (error) {
-            failures.push(error);
-            if (error instanceof WaitTimeout) {
-              // Its connection may still be busy; issue no further SQL.
-              skipped.push(...steps.slice(index + 1).map((rest) => rest.label));
-              break;
-            }
-          }
         }
-      } finally {
+      }
+      if (endSessions && sessions.size > 0) {
+        // Ends the leaked work's sessions (it then fails) and any hung statement's.
+        const ids = [...sessions];
         try {
-          await within(close(), `${label}: closing its pools`, Math.max(1, left()));
+          await within(
+            Promise.resolve().then(() => terminate(ids)),
+            `${label}: ending fixture sessions ${ids.join(", ")}`,
+            Math.max(1, Math.min(terminateMs, left() - closeMs)),
+          );
         } catch (error) {
           failures.push(error);
         }
       }
+      // Every pool, each bounded; one failure never returns before a sibling settles.
+      const closes = await Promise.allSettled(
+        [...pools].map((pool, index) =>
+          within(closeOnce(pool), `${label}: closing pool ${index + 1}`, Math.max(1, left())),
+        ),
+      );
+      for (const closed of closes) if (closed.status === "rejected") failures.push(closed.reason);
       if (skipped.length > 0) {
         failures.push(new Error(`${label}: skipped cleanup within its ${budgetMs} ms budget: ${skipped.join("; ")}`));
       }
