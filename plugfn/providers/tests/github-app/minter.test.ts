@@ -1487,8 +1487,9 @@ describe('GitHub App minter: an idempotency key never issues a second live token
       expect([retried.code, deletes(github.calls)]).toEqual(['rejected_credential_not_revoked', 3]);
       await m.revoke(retried.revokeHandle as GitHubAppRevokeHandle);
       expect(github.live.size).toBe(0);
-      // The rest of the body might have named a different token: still no second POST.
-      expect([(await rejection(m.mint(request))).code, posts(github.calls)]).toEqual(['rejected_credential_not_revoked', 1]);
+      // The rest of the body might have named a different token: still no second POST, and no handle for a revoked token.
+      const after = await rejection(m.mint(request));
+      expect([after.code, after.revokeHandle, posts(github.calls)]).toEqual(['mint_outcome_unknown', undefined, 1]);
     } finally {
       vi.useRealTimers();
     }
@@ -1878,4 +1879,182 @@ describe('GitHub App minter: redaction', () => {
     const error = await rejection(m.mint({ installation: 42, scope: SCOPE, ttl: 3600 }));
     expect(error.message).not.toContain(shaped);
   });
+});
+
+describe('GitHub App minter: a revocation reaches every caller, whenever GitHub answers it', () => {
+  const posts = (calls: { method: string }[]) => calls.filter((c) => c.method === 'POST').length;
+  const deletes = (calls: { method: string }[]) => calls.filter((c) => c.method === 'DELETE').length;
+  const unavailable = () => new Response(JSON.stringify({ message: 'Service unavailable' }), { status: 503 });
+  const settled = (promise: Promise<unknown>) => {
+    const state = { done: false };
+    promise.then(
+      () => (state.done = true),
+      () => (state.done = true),
+    );
+    return state;
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('settles a revoke that joins a DELETE whose request was cancelled at that DELETE deadline, and a later revoke sends a new DELETE', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const github = statefulGitHub();
+    let stall = true;
+    const fake = ((input: string, init?: RequestInit) => {
+      if (init!.method !== 'DELETE' || !stall) return github.fetch(input, init);
+      github.calls.push({ method: 'DELETE', url: String(input), headers: {}, body: undefined });
+      // GitHub never answers, and this fetch ignores the abort.
+      return new Promise<never>(() => undefined);
+    }) as typeof fetch;
+    const { minter: m } = minter([], { fetch: fake, monotonicNow: () => performance.now() });
+    const minted = await m.mint({ installation: 42, scope: SCOPE, ttl: 3600 });
+    m.revoke(minted.revokeHandle).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    // The runtime cancels the first request: none of its timers fire.
+    vi.clearAllTimers();
+    await vi.advanceTimersByTimeAsync(4_000);
+    const joined = m.revoke(minted.revokeHandle);
+    const joinedState = settled(joined);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(joinedState.done).toBe(true);
+    const error = await rejection(joined);
+    expect([error.code, error.retryable, deletes(github.calls)]).toEqual(['provider_unavailable', true, 1]);
+    stall = false;
+    const retried = m.revoke(minted.revokeHandle);
+    const retriedState = settled(retried);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retriedState.done).toBe(true);
+    await retried;
+    await m.revoke(minted.revokeHandle);
+    expect([deletes(github.calls), github.live.size]).toEqual([2, 0]);
+  });
+
+  it('records a revoke DELETE answered 204 after its deadline, so the next revoke sends nothing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const github = statefulGitHub();
+    let late = (): void => undefined;
+    const fake = ((input: string, init?: RequestInit) => {
+      if (init!.method !== 'DELETE' || deletes(github.calls) > 0) return github.fetch(input, init);
+      return new Promise<Response>((resolve) => (late = () => resolve(github.fetch(input, init))));
+    }) as typeof fetch;
+    const { minter: m } = minter([], { fetch: fake });
+    const minted = await m.mint({ installation: 42, scope: SCOPE, ttl: 3600 });
+    const stalled = rejection(m.revoke(minted.revokeHandle));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await stalled).code).toBe('provider_unavailable');
+    late();
+    await vi.advanceTimersByTimeAsync(0);
+    await m.revoke(minted.revokeHandle);
+    expect([deletes(github.calls), github.live.size]).toEqual([1, 0]);
+  });
+
+  it('frees the key of a late whole-body token whose last cleanup DELETE is answered 204 after its deadline, with no further DELETE', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const body = controlledBody();
+    let token = '';
+    const github = statefulGitHub({
+      onPost: (issued, n) => {
+        if (n > 1) return undefined;
+        token = issued;
+        return new Response(body.stream, { status: 201 });
+      },
+    });
+    let sent = 0;
+    let late = (): void => undefined;
+    const fake = ((input: string, init?: RequestInit) => {
+      if (init!.method !== 'DELETE') return github.fetch(input, init);
+      sent += 1;
+      if (sent <= 2) return Promise.resolve(unavailable());
+      if (sent === 3) return new Promise<Response>((resolve) => (late = () => resolve(github.fetch(input, init))));
+      return github.fetch(input, init);
+    }) as typeof fetch;
+    const tasks: Promise<unknown>[] = [];
+    const { minter: m } = minter([], { fetch: fake, waitUntil: (task) => tasks.push(task) });
+    const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-late-delete-answer' };
+    const first = rejection(m.mint(request));
+    await body.pulled;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await first).code).toBe('mint_outcome_unknown');
+    body.push(JSON.stringify(recordedAccessToken(token)));
+    await vi.advanceTimersByTimeAsync(10_000);
+    await Promise.all(tasks);
+    const uncleaned = await rejection(m.mint(request));
+    expect([uncleaned.code, sent, posts(github.calls)]).toEqual(['rejected_credential_not_revoked', 3, 1]);
+    late();
+    await vi.advanceTimersByTimeAsync(0);
+    await m.revoke(uncleaned.revokeHandle as GitHubAppRevokeHandle);
+    await m.mint(request);
+    expect([sent, posts(github.calls)]).toEqual([3, 2]);
+  });
+
+  it('turns a cut-short-body token revoked through its handle into mint_outcome_unknown with no handle, keeping the key held to its hold', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const body = controlledBody();
+    let token = '';
+    let hold = NOW_MS;
+    const github = statefulGitHub({
+      onPost: (issued, n) => {
+        if (n > 1) return undefined;
+        token = issued;
+        return new Response(body.stream, { status: 201 });
+      },
+      onDelete: (n) => (n <= 3 ? unavailable() : undefined),
+    });
+    const tasks: Promise<unknown>[] = [];
+    const { minter: m } = minter([], { fetch: github.fetch, monotonicNow: () => hold, waitUntil: (task) => tasks.push(task) });
+    const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-partial-handle-revoked' };
+    const first = rejection(m.mint(request));
+    await body.pulled;
+    body.push(`{"token":"${token}"`, false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await first).code).toBe('mint_outcome_unknown');
+    await Promise.all(tasks);
+    const uncleaned = await rejection(m.mint(request));
+    await m.revoke(uncleaned.revokeHandle as GitHubAppRevokeHandle);
+    const joined = [await rejection(m.mint(request)), await rejection(m.mint(request))];
+    expect(joined.map((error) => [error.code, error.revokeHandle])).toEqual([
+      ['mint_outcome_unknown', undefined],
+      ['mint_outcome_unknown', undefined],
+    ]);
+    hold += 60 * 60 * 1000 + SKEW_MS - 1;
+    expect([(await rejection(m.mint(request))).code, posts(github.calls)]).toEqual(['mint_outcome_unknown', 1]);
+    hold += 1;
+    await m.mint(request);
+    expect(posts(github.calls)).toBe(2);
+  });
+
+  const keyedPaths: [string, RecordedResponse[], string][] = [
+    ['a 4xx in time', [{ status: 422, body: RECORDED_ERRORS[422] }], 'scope_not_grantable'],
+    ['a 5xx', [{ status: 503, body: { message: 'Service unavailable' } }], 'mint_outcome_unknown'],
+    ['a transport failure', [{ throws: new TypeError('fetch failed') }], 'mint_outcome_unknown'],
+    ['a rejected grant revoked', [{ status: 201, body: recordedAccessToken(fakeInstallationToken(7), { permissions: { contents: 'write', issues: 'write' } }) }, { status: 204 }], 'provider_error'],
+    [
+      'a rejected grant whose cleanup failed',
+      [
+        { status: 201, body: recordedAccessToken(fakeInstallationToken(8), { permissions: { contents: 'write', issues: 'write' } }) },
+        { status: 503, body: { message: 'Service unavailable' } },
+        { status: 503, body: { message: 'Service unavailable' } },
+        { status: 503, body: { message: 'Service unavailable' } },
+        { status: 204 },
+      ],
+      'rejected_credential_not_revoked',
+    ],
+    ['a cut-short body', [{ status: 201, body: '{"token":"', bodyThrows: new Error('connection reset') }], 'mint_outcome_unknown'],
+  ];
+  for (const [path, responses, code] of keyedPaths) {
+    it(`gives the first caller and a same-key waiter the same answer after ${path}`, async () => {
+      const { minter: m, calls } = minter(responses);
+      const request = { installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: `test-operation-agree-${code}` };
+      const outcomes = await Promise.all([rejection(m.mint(request)), rejection(m.mint(request))]);
+      expect(outcomes.map((error) => error.code)).toEqual([code, code]);
+      expect(posts(calls)).toBe(1);
+      const handle = outcomes[1].revokeHandle as GitHubAppRevokeHandle | undefined;
+      if (handle === undefined) return;
+      // The handle a waiter gets is live: revoking it asks GitHub.
+      await m.revoke(handle);
+      expect(deletes(calls)).toBe(4);
+    });
+  }
 });

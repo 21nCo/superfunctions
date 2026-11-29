@@ -85,6 +85,24 @@ describe('GitHub App minter on workerd', () => {
     expect(await (await SELF.fetch('https://worker.test/advance?ms=0')).text()).toBe('1');
   });
 
+  it('settles a revoke in a later HTTP invocation at the DELETE deadline when the first invocation ended before GitHub answered, and retries after it', async () => {
+    expect(await (await SELF.fetch('https://worker.test/setup?grant')).text()).toBe('ready');
+    expect(await (await SELF.fetch('https://worker.test/mint-handle')).text()).toBe('minted');
+    // The first invocation sends the DELETE and returns; GitHub never answers it.
+    expect(await (await SELF.fetch('https://worker.test/revoke?wait=dispatch')).text()).toBe('dispatched');
+    // Move the hold clock to a second before that DELETE's deadline instead of waiting for it.
+    await SELF.fetch('https://worker.test/advance?ms=9000');
+    const second = SELF.fetch('https://worker.test/revoke').then((response) => response.text());
+    const outcome = await Promise.race([second, new Promise((resolve) => setTimeout(() => resolve('still pending'), 10_000))]);
+    expect(outcome).toBe('provider_unavailable');
+    expect(await (await SELF.fetch('https://worker.test/deletes')).text()).toBe('1');
+    // Past the deadline a revoke sends a new DELETE, which GitHub answers.
+    const third = SELF.fetch('https://worker.test/revoke').then((response) => response.text());
+    expect(await Promise.race([third, new Promise((resolve) => setTimeout(() => resolve('still pending'), 10_000))])).toBe('revoked');
+    expect(await (await SELF.fetch('https://worker.test/revoke')).text()).toBe('revoked');
+    expect(await (await SELF.fetch('https://worker.test/deletes')).text()).toBe('2');
+  });
+
   describe('a 201 body that arrives after the handler returned', () => {
     afterEach(() => {
       vi.useRealTimers();
