@@ -197,6 +197,7 @@ export const uploadSchemas = {
     typeof data.status === "string" &&
     SESSION_STATUSES.has(data.status) &&
     optional(data.uploadSessionId, isString) &&
+    optional(data.fileId, isValidFileId) &&
     optional(data.totalParts, isCount) &&
     optional(data.chunkSizeBytes, isCount) &&
     optional(data.fileSize, isCount) &&

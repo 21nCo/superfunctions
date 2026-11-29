@@ -678,3 +678,20 @@ describe('session-id-caret-roundtrip-runtime-dependent: resumeUpload sends nothi
     expect(mockFetch).not.toHaveBeenCalled();
   });
 });
+
+describe('client-replay-response-validation-lax: a status read with a malformed identity is never adopted', () => {
+  it.each([
+    ['a numeric fileId', { fileId: 42 }],
+    ['a fileId outside the server grammar', { fileId: 'not-a-file-id' }],
+  ])('resumeUpload without a caller fileId refuses %s: no sign, part or completion, handle file unset', async (_label, identity) => {
+    const client = createFileFnClient({ baseUrl: 'https://api.test/files' });
+    mockFetch.mockResolvedValue(jsonResponse({ ok: true, data: { status: 'in_progress', totalParts: 2, chunkSizeBytes: 5, fileSize: 10, recordedParts: [], ...identity } }));
+    const handle = client.resumeUpload('ups_1', blob(10));
+
+    const error = await handle.done().catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe(UPLOAD_RESULT_INVALID_ERROR);
+    expect(handle.fileId).toBeUndefined();
+    expect(requestUrls().every((url) => url === 'https://api.test/files/upload/ups_1/status')).toBe(true);
+  });
+});
