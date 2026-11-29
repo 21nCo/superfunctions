@@ -92,10 +92,8 @@ export const REPLAY_SCOPE_MISMATCH_ERROR = 'FILEFN_REPLAY_SCOPE_MISMATCH';
  */
 export const REPLAY_SCOPE_UNCONFIRMED_ERROR = 'FILEFN_REPLAY_SCOPE_UNCONFIRMED';
 /**
- * A keyed `upload/init` answered without a status (a server before 0.8) named
- * a session that reads completed, aborted or expired. Such a server cannot name
- * the recorded version or confirm the end: nothing is signed or completed, and
- * a retry under the same key gets the same answer. `details.status` is the read.
+ * A keyed `upload/init` without a status (servers before 0.8) named a session
+ * that reads completed or ended, which that server's replay cannot confirm.
  */
 export const REPLAY_OUTCOME_UNCONFIRMED_ERROR = 'FILEFN_REPLAY_OUTCOME_UNCONFIRMED';
 
@@ -667,12 +665,7 @@ export class UploadManager {
     }
   }
 
-  /**
-   * A status read skips parts, schedules them or completes only when it
-   * describes this session: its own ID and layout (when it names them) and
-   * recorded parts within 1..totalParts. Anything else proves nothing: no
-   * part is signed and no completion sent.
-   */
+  /** A status read is used only when its ID, layout and parts (1..totalParts) fit this session. */
   private checkStatusSnapshot(status: UploadStatusResponse): void {
     const s = this.session!;
     const differs = (value: unknown, expected: number) => value !== undefined && value !== expected;

@@ -205,17 +205,6 @@ describe('Offline Client', () => {
     expect(lastInitIdempotencyKey).toBe('idem_001');
   });
 
-  it('refuses an idempotency key the header would alter before staging anything', async () => {
-    Object.defineProperty(navigator, 'onLine', { value: false });
-    const client = createFileFnClient({ baseUrl: 'http://test', offline: { enabled: true } });
-
-    const handle = client.uploadFile({ policy: 'p', file: new File(['content'], 'test.txt'), idempotencyKey: ' k ' });
-
-    await expect(handle.done()).rejects.toMatchObject({ code: 'FILEFN_INVALID_IDEMPOTENCY_KEY' });
-    expect(stagedUploads.size).toBe(0);
-    expect(lastInitIdempotencyKey).toBeUndefined();
-  });
-
   it('TV-CLIENT-002: should expose a pending-local descriptor for staged offline files', async () => {
     Object.defineProperty(navigator, 'onLine', { value: false });
 

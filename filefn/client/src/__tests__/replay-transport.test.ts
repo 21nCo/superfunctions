@@ -8,6 +8,7 @@ import {
   UPLOAD_SESSION_ENDED_ERROR,
   UploadManager,
   isConfirmedSessionEnd,
+  prepareUploadInput,
   replayScopeOf,
 } from '../upload-manager.js';
 
@@ -404,6 +405,11 @@ describe('idempotency-key-header-unvalidated: an explicit key reaches the wire e
 
     expect((error as { code?: string }).code).toBe('FILEFN_INVALID_IDEMPOTENCY_KEY');
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses it in prepareUploadInput, which both uploadFile paths run before staging or sending', async () => {
+    await expect(prepareUploadInput({ ...unkeyedInput, idempotencyKey: 'k\n' })).rejects.toMatchObject({ code: 'FILEFN_INVALID_IDEMPOTENCY_KEY' });
+    await expect(prepareUploadInput(replayInput)).resolves.toMatchObject({ idempotencyKey: KEY });
   });
 
   it('refuses it before any preprocessor runs', async () => {
