@@ -294,6 +294,17 @@ function mysqlCurrentColumnDefinition(
 }
 
 /**
+ * A column name for generated DDL. PostgreSQL folds an unquoted identifier
+ * to lowercase, so a name that folding would change (camelCase, as ORMs
+ * create it) is double-quoted there; every other name, and every name on
+ * MySQL and SQLite (case-insensitive column names), is emitted as is.
+ */
+function columnIdentifier(name: string, dialect: Dialect): string {
+  if (dialect !== 'postgres' || /^[a-z_][a-z0-9_$]*$/.test(name)) return name;
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+/**
  * Generate CREATE TABLE statement
  */
 function generateCreateTableSQL(
@@ -308,7 +319,7 @@ function generateCreateTableSQL(
   for (const [fieldName, field] of Object.entries(schema.fields)) {
     const colName = field.fieldName ?? fieldName;
     const sqlType = fieldTypeToSQL(field, dialect);
-    const parts = [colName, sqlType];
+    const parts = [columnIdentifier(colName, dialect), sqlType];
 
     if (field.required) {
       parts.push('NOT NULL');
@@ -332,7 +343,7 @@ function generateCreateTableSQL(
   // Add primary key (assume 'id' field is primary)
   const idField = Object.keys(schema.fields).find((f) => f === 'id');
   if (idField) {
-    columns.push(`  PRIMARY KEY (${schema.fields[idField].fieldName ?? 'id'})`);
+    columns.push(`  PRIMARY KEY (${columnIdentifier(schema.fields[idField].fieldName ?? 'id', dialect)})`);
   }
 
   const ifNotExistsClause = ifNotExists ? 'IF NOT EXISTS ' : '';
@@ -384,11 +395,7 @@ function generateAlterTableSQL(
       if (field.required) parts.push('NOT NULL');
       if (field.unique) parts.push('UNIQUE');
 
-      if (dialect === 'mysql') {
-        statements.push(`ALTER TABLE ${diff.tableName} ADD COLUMN ${colName} ${parts.join(' ')};`);
-      } else {
-        statements.push(`ALTER TABLE ${diff.tableName} ADD COLUMN ${colName} ${parts.join(' ')};`);
-      }
+      statements.push(`ALTER TABLE ${diff.tableName} ADD COLUMN ${columnIdentifier(colName, dialect)} ${parts.join(' ')};`);
     }
   }
 
@@ -398,7 +405,7 @@ function generateAlterTableSQL(
       `-- WARNING: The following columns exist but are not in the schema:`
     );
     for (const colName of diff.extraColumns) {
-      statements.push(`-- ALTER TABLE ${diff.tableName} DROP COLUMN ${colName};`);
+      statements.push(`-- ALTER TABLE ${diff.tableName} DROP COLUMN ${columnIdentifier(colName, dialect)};`);
     }
   }
 
@@ -571,7 +578,7 @@ function generateCreateIndexSQL(
     }
   }
   const columns = index.columns.map((column) => {
-    if (dialect !== 'mysql') return column;
+    if (dialect !== 'mysql') return columnIdentifier(column, dialect);
     const preservedPrefixLength = mysqlPrefixLengths.get(column);
     if (preservedPrefixLength) return `${column}(${preservedPrefixLength})`;
     return mysqlTextColumns.has(column) ? `${column}(191)` : column;

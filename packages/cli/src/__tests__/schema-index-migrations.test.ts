@@ -2044,3 +2044,52 @@ describe("schema index migrations", () => {
     );
   });
 });
+
+describe("PostgreSQL identifiers that case folding would change", () => {
+  const sessions = {
+    modelName: "uploadSessions",
+    fields: {
+      id: { type: "string", required: true },
+      idempotencyKey: { type: "string", required: false, maxLength: 255 },
+      claimToken: { type: "string", required: false, maxLength: 64 },
+      admission: { type: "string", required: false, maxLength: 16 },
+    },
+    indexes: [{ name: "filefn_sessions_idem_idx", fields: ["idempotencyKey"], unique: true }],
+  } as unknown as TableSchema;
+  const upgrade = createMigrationPlan("filefn", 1, 2, [{
+    tableName: "filefn_upload_sessions",
+    action: "alter",
+    missingColumns: ["claimToken", "admission"],
+    missingIndexes: [{ name: "filefn_sessions_idem_idx", columns: ["idempotencyKey"], unique: true }],
+  }]);
+  const generators = { drizzle: generateDrizzleMigration, prisma: generatePrismaMigration };
+
+  it.each(Object.keys(generators) as Array<keyof typeof generators>)(
+    "quotes camelCase columns in %s ADD COLUMN and CREATE INDEX on PostgreSQL only",
+    (name) => {
+      const postgres = generators[name](upgrade, [sessions], "postgres").content;
+      expect(postgres).toContain('ADD COLUMN "claimToken" TEXT;');
+      expect(postgres).toContain("ADD COLUMN admission TEXT;");
+      expect(postgres).toContain(
+        'CREATE UNIQUE INDEX IF NOT EXISTS filefn_sessions_idem_idx ON filefn_upload_sessions ("idempotencyKey");',
+      );
+      for (const dialect of ["mysql", "sqlite"] as const) {
+        const content = generators[name](upgrade, [sessions], dialect).content;
+        expect(content).toContain("ADD COLUMN claimToken ");
+        expect(content).toMatch(/INDEX (IF NOT EXISTS )?filefn_sessions_idem_idx ON filefn_upload_sessions \(idempotencyKey\);/);
+        expect(content).not.toContain('"');
+      }
+    },
+  );
+
+  it.each(Object.keys(generators) as Array<keyof typeof generators>)(
+    "creates a fresh %s PostgreSQL table with the camelCase columns its index names",
+    (name) => {
+      const fresh = createMigrationPlan("filefn", 0, 2, [{ tableName: "filefn_upload_sessions", action: "create" }]);
+      const content = generators[name](fresh, [sessions], "postgres").content;
+      expect(content).toContain('  "idempotencyKey" TEXT,');
+      expect(content).toContain("  PRIMARY KEY (id)");
+      expect(content).toContain('ON filefn_upload_sessions ("idempotencyKey");');
+    },
+  );
+});

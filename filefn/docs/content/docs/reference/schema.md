@@ -27,7 +27,7 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `tenantId` | string? | |
 | `idempotencyKey` | string? (max 255) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. |
 | `idempotencyPayloadHash` | string? | |
-| `admission` | string? | `"pending"` while a keyed init has not admitted its session, otherwise null. Added in `@filefn/server` 0.8.0 (schema version 2); its name is lowercase so the CLI's unquoted `ADD COLUMN` matches on PostgreSQL. Add this nullable column to existing tables before the first 0.8 instance takes keyed inits. |
+| `admission` | string? | `"pending"` while a keyed init has not admitted its session, otherwise null. Added in `@filefn/server` 0.8.0 (schema version 2). Add this nullable column to existing tables before the first 0.8 instance takes keyed inits. |
 | `completionClaim` | string? | `<ISO time> <random>` (with ` retake` appended once the session was claimed before, then the comma-separated nonces of earlier retakes whose objects may remain): the claim of the completion call holding the session (`completing`) or that moved it to `publishing`, or of the last call that stitched an object and released it. A `publishing` session's claim carries its publication revision after the time (`<ISO time>/<revision> ...`), renewed with every rewrite of the publication. `file-deleted` on a completed session whose file was deleted: kept for good, the expiry sweep's record of the publication whose late rows it removes. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `completionPublication` | json? | Set with the move to `publishing`: `{ versionId, storageKey, checksumSha256Base64, baseVersionId, unusedKeys }`, what the completion publishes (`baseVersionId` is the file version it replaces, `null` for a new file), plus `finishedBy` (the call that completed it) and `fileDeleted` and `fileDeletedAt` (set by a file delete). Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `expiresAt` | string | ISO. |
@@ -39,25 +39,46 @@ Indexes:
 - Unique `<namespace>_sessions_idem_idx` on `idempotencyKey` (many null keys allowed); the column is also declared unique, which Prisma emits as `@unique`.
 - `(expiresAt)` for sweepers.
 
-Before migrating an existing table to schema version 2, make sure no two sessions share an `idempotencyKey`. A store whose schema lacked the unique index (for example, a Prisma schema generated before 0.8.0) may have duplicates, and then creating the index fails. Keep one session per key and clear the key on the others. Keep the one furthest along: completed, then publishing or completing, then in progress, then pending, then ended (expired, aborted or refused); among equals, the oldest. A retry then never replaces an upload that can still publish. A key with more than one completed, publishing or completing session has already published twice or may still do so: reconcile it by hand before you run the statement. The others stay usable by session ID, and a replay of the key gets the kept session. For PostgreSQL with the default namespace:
+Before migrating an existing table to schema version 2, make sure no two sessions share an `idempotencyKey`. A store whose schema lacked the unique index (for example, a Prisma schema generated before 0.8.0) may have duplicates, and then creating the index fails.
+
+First list the keys shared by sessions of different owners or tenants. Such a key is not a retry of one upload: it is a raw client key that a pre-0.8 server stored without its owner and tenant, chosen alike by two callers, and each session holds its own owner's replay identity. The reconciliation below never touches them, so the index cannot be created while any remain. Resolve each by hand: clearing a key on one session costs only that owner's replay (a later retry with that key starts a new session), never the other owner's.
 
 ```sql
-UPDATE filefn_upload_sessions AS s
-SET "idempotencyKey" = NULL, "idempotencyPayloadHash" = NULL
-WHERE s."idempotencyKey" IS NOT NULL AND EXISTS (
-  SELECT 1 FROM filefn_upload_sessions AS o
-  WHERE o."idempotencyKey" = s."idempotencyKey" AND o."uploadSessionId" <> s."uploadSessionId"
-    AND (
-      CASE o.status WHEN 'completed' THEN 0 WHEN 'publishing' THEN 1 WHEN 'completing' THEN 1 WHEN 'in_progress' THEN 2 WHEN 'pending' THEN 3 ELSE 4 END,
-      o."createdAt", o."uploadSessionId"
-    ) < (
-      CASE s.status WHEN 'completed' THEN 0 WHEN 'publishing' THEN 1 WHEN 'completing' THEN 1 WHEN 'in_progress' THEN 2 WHEN 'pending' THEN 3 ELSE 4 END,
-      s."createdAt", s."uploadSessionId"
-    )
-);
+SELECT "idempotencyKey", array_agg("uploadSessionId" ORDER BY "createdAt") AS sessions
+FROM filefn_upload_sessions
+WHERE "idempotencyKey" IS NOT NULL
+GROUP BY "idempotencyKey"
+HAVING COUNT(DISTINCT ("ownerId", "tenantId")) > 1;
 ```
 
-On MySQL or SQLite, run the same statement with that dialect's identifier quoting (MySQL also needs the subquery wrapped in a derived table).
+Then, among the sessions of one key, owner and tenant, keep the key on the one a retry must reach and clear it on the others: completed, then publishing or completing (expired or not, since such a completion can still finish), then an unexpired in-progress session, then an unexpired pending one, then everything else (an expired pending or in-progress session, or an ended one: expired, aborted or refused); among equals, the oldest. A retry then never replaces an upload that can still publish or still take parts, and the key never stays on an expired session while a live one exists. A key with more than one completed, publishing or completing session has already published twice or may still do so: reconcile it by hand before you run the statement. The others stay usable by session ID, and a replay of the key gets the kept session. For PostgreSQL with the default namespace (`expiresAt` holds ISO timestamps):
+
+```sql
+WITH ranked AS (
+  SELECT "uploadSessionId", ROW_NUMBER() OVER (
+    PARTITION BY "idempotencyKey", "ownerId", "tenantId"
+    ORDER BY
+      CASE
+        WHEN status = 'completed' THEN 0
+        WHEN status IN ('publishing', 'completing') THEN 1
+        WHEN status = 'in_progress' AND "expiresAt"::timestamptz > now() THEN 2
+        WHEN status = 'pending' AND "expiresAt"::timestamptz > now() THEN 3
+        ELSE 4
+      END,
+      "createdAt", "uploadSessionId"
+  ) AS position
+  FROM filefn_upload_sessions
+  WHERE "idempotencyKey" IS NOT NULL
+)
+UPDATE filefn_upload_sessions AS s
+SET "idempotencyKey" = NULL, "idempotencyPayloadHash" = NULL
+FROM ranked
+WHERE ranked."uploadSessionId" = s."uploadSessionId" AND ranked.position > 1;
+```
+
+On MySQL 8 or SQLite 3.25 and later, run the same statements with that dialect's identifier quoting and its timestamp comparison in place of `::timestamptz > now()` (MySQL also needs the update joined to `ranked` as a derived table).
+
+Generate the PostgreSQL upgrade with `@superfunctions/cli` 0.2.4 or later. Earlier versions name the camelCase `idempotencyKey` column unquoted in `CREATE INDEX`, so PostgreSQL folds it to `idempotencykey` and the statement fails on a table the ORM created.
 
 ## `filefn_upload_parts`
 

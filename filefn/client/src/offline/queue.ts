@@ -117,6 +117,7 @@ export interface OfflineQueueUploader {
      * request carries another account's credentials. It admits the request:
      * its first success marks the generation dispatched, so from then on an
      * `uploadFile` abort keeps the generation (FILEFN_QUEUE_UPLOAD_STARTED).
+     * A rejection admits nothing: send no request after it.
      */
     assertPrincipal(): Promise<void>;
     /**
@@ -2670,11 +2671,20 @@ export class OfflineQueue {
    * request is sent), the first admission marks the generation `dispatched`
    * in the same transaction, before the request goes out: from then on an
    * `uploadFile` abort keeps it (FILEFN_QUEUE_UPLOAD_STARTED); before, it
-   * removes it and this guard finds it gone. Without (`checkPrincipal`, e.g.
+   * removes it and this guard finds it gone. If the final principal and
+   * signal check after that commit refuses, nothing is sent and the mark is
+   * withdrawn (`withdrawDispatch`). Without `admit` (`checkPrincipal`, e.g.
    * before credentials resolve), nothing is written.
    */
   private async guardUpload(entryId: string, planned: GenerationState, signal: AbortSignal, admit: boolean): Promise<void> {
     await this.guardPrincipal(signal);
+    let marked: number | undefined;
+    // A refusal after the admission committed (an account switch or a stop
+    // as the coordinator returns) sends nothing: the mark is withdrawn.
+    const refused = async (error: unknown): Promise<never> => {
+      if (marked !== undefined) await this.withdrawDispatch(entryId, planned, marked);
+      throw error;
+    };
     const state = await this.transact(async (root) => {
       const found = await this.readEntry(root, entryId);
       const cur = found?.record.current;
@@ -2683,21 +2693,45 @@ export class OfflineQueue {
       if (admit && !cur!.dispatched) {
         cur!.dispatched = true;
         await this.writeRecord(found.dir, found.record);
+        marked = found.record.revision;
       }
       return 'ok';
-    }, { signal });
+    }, { signal }).catch(refused);
     if (state === 'gone') throw generationGone(entryId, planned.generation);
-    // A coordinator may return after an account switch: the principal is
-    // checked again before the request goes out (a dispatch already marked
-    // stays marked, as for any admitted request that is not sent).
-    if (state === 'ok') await this.guardPrincipal(signal);
     if (state === 'held') {
       throw new OfflineQueueError('FILEFN_QUEUE_HELD', 'The generation is held: no further upload request is sent until released', {
         entryId,
         generation: planned.generation,
       });
     }
-    if (signal.aborted || this.disposed) throw abortError();
+    // The principal and the signal are checked again before the request
+    // goes out (a coordinator may return after a switch or a stop).
+    await this.guardPrincipal(signal).catch(refused);
+  }
+
+  /**
+   * Withdraws the `dispatched` mark of an admission refused before its
+   * request went out, so an abort still removes the generation. Only while
+   * the journal record is still the one that admission wrote (`revision`):
+   * any other upload step, in any tab, journals its claim before it can
+   * send, so no request can have gone out under the mark; after any other
+   * write the mark stays. It writes only this instance's own partition and
+   * restores the state before the admission, so it runs after an account
+   * switch too (`anyPrincipal`). A disposed queue, or a failed write, leaves
+   * the mark: an abort then keeps the generation, as after a send.
+   */
+  private async withdrawDispatch(entryId: string, planned: GenerationState, revision: number): Promise<void> {
+    try {
+      await this.transact(async (root) => {
+        const found = await this.readEntry(root, entryId);
+        const cur = found?.record.current;
+        if (!found || found.record.revision !== revision || cur!.operationId !== planned.operationId || !cur!.dispatched) return;
+        delete cur!.dispatched;
+        await this.writeRecord(found.dir, found.record);
+      }, { anyPrincipal: true });
+    } catch {
+      // The mark stays: an abort then keeps the generation, as after a send.
+    }
   }
 
   /** Runs `fn` under the lock of the legacy directory, shared by every partition and tab. */
@@ -2770,7 +2804,7 @@ export class OfflineQueue {
    */
   private async transact<T>(
     fn: (root: OfflineQueueDirectoryHandle) => Promise<T>,
-    options: { signal?: AbortSignal; disclose?: boolean } = {},
+    options: { signal?: AbortSignal; disclose?: boolean; anyPrincipal?: boolean } = {},
   ): Promise<T> {
     this.assertUsable();
     const name = await this.partitionLockName();
@@ -2779,7 +2813,8 @@ export class OfflineQueue {
     const fence: Fence = async () => {
       this.assertUsable();
       if (signal?.aborted) throw abortError();
-      await this.assertPrincipal(signal ?? this.lifetime.signal);
+      // Only `withdrawDispatch` skips the principal (see there).
+      if (!options.anyPrincipal) await this.assertPrincipal(signal ?? this.lifetime.signal);
       this.assertUsable();
       if (signal?.aborted) throw abortError();
     };

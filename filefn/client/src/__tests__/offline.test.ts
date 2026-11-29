@@ -877,3 +877,94 @@ describe('PR round 4: an offline uploadFile settles at once when the client is d
     fresh.dispose();
   });
 });
+
+describe('PR round 5: an admission refused as its coordinator returns withdraws the dispatched mark', () => {
+  type Dir = { values(): AsyncIterable<{ kind: string; name: string }>; getDirectoryHandle(name: string): Promise<Dir>; getFileHandle(name: string): Promise<{ getFile(): Promise<Blob> }> };
+
+  /** How many journals in storage mark their generation dispatched. */
+  async function dispatchedMarks(): Promise<number> {
+    let count = 0;
+    const walk = async (dir: Dir): Promise<void> => {
+      for await (const entry of dir.values()) {
+        if (entry.kind === 'directory') await walk(await dir.getDirectoryHandle(entry.name));
+        else if (entry.name === 'journal.json' && (await (await (await dir.getFileHandle(entry.name)).getFile()).text()).includes('"dispatched":true')) count++;
+      }
+    };
+    await walk(storage.root as unknown as Dir);
+    return count;
+  }
+
+  /** Tab 1's coordinator: runs `action` once, as the partition-lock request that wrote the first dispatched mark returns. */
+  function onAdmissionReturn(action: () => void | Promise<void>) {
+    const inner = locks.forTab('tab-1');
+    let fired = false;
+    const coordinator: typeof inner = {
+      request: (async (lock: string, options: unknown, callback: unknown) => {
+        const value = await (inner.request as (...args: unknown[]) => Promise<unknown>)(lock, options, callback);
+        const partitionLock = !lock.includes(':entry:') && !lock.includes(':admission:') && !lock.startsWith('filefn-offline-legacy:');
+        if (partitionLock && !fired && (await dispatchedMarks()) > 0) {
+          fired = true;
+          await action();
+        }
+        return value;
+      }) as typeof inner.request,
+    };
+    return coordinator;
+  }
+
+  it.each(['principal switch', 'pass abort'] as const)('a %s there sends nothing, and an uploadFile abort then removes the generation', async (mode) => {
+    let current: OfflineQueuePrincipal = ALICE.principal;
+    const passController = new AbortController();
+    const coordinator = onAdmissionReturn(() => {
+      if (mode === 'principal switch') current = { kind: 'user', principalId: 'user-bob' };
+      else passController.abort();
+    });
+    const client = offlineClient({ implicitReplay: false, currentPrincipal: () => current, queue: { coordinator } });
+    const handle = client.uploadFile({ policy: 'p', file: new File(['content'], 'test.txt') });
+    const done = handle.done();
+    void done.catch(() => {});
+    const queue = client.getOfflineQueue();
+    await vi.waitFor(async () => expect(await queue.list()).toEqual([expect.objectContaining({ entryId: handle.fileId, holds: [] })]));
+    setOnline(true);
+    const result = await queue.process(handle.fileId, { signal: passController.signal });
+    expect(result).toMatchObject(mode === 'principal switch' ? { status: 'stopped', reason: 'principal-mismatch' } : { status: 'stopped' });
+    expect(server.calls).not.toHaveBeenCalled();
+    // A stopped pass returns before its step settles; under the same
+    // principal the step then clears the journal mark.
+    if (mode === 'pass abort') await vi.waitFor(async () => expect(await dispatchedMarks()).toBe(0));
+    current = ALICE.principal;
+    handle.abort();
+    await expect(done).rejects.toThrow('Aborted');
+    expect(await queue.list()).toEqual([]);
+    expect(server.calls).not.toHaveBeenCalled();
+    expect(dataFiles()).toEqual([]);
+  });
+
+  it('keeps the mark when another tab wrote the generation before the refusal: the abort reports the upload started', async () => {
+    const passController = new AbortController();
+    let fileId = '';
+    const coordinator = onAdmissionReturn(async () => {
+      passController.abort();
+      // While the admitting coordinator has not returned, another tab writes the record.
+      const other = offlineClient({ implicitReplay: false }, 'tab-2').getOfflineQueue();
+      const held = await other.hold(fileId, 1);
+      if (held.status !== 'held') throw new Error('not held');
+      expect(await other.release(fileId, 1, held.holdId)).toBe(true);
+    });
+    const client = offlineClient({ implicitReplay: false, queue: { coordinator } });
+    const handle = client.uploadFile({ policy: 'p', file: new File(['content'], 'test.txt') });
+    fileId = handle.fileId;
+    const done = handle.done();
+    void done.catch(() => {});
+    const queue = client.getOfflineQueue();
+    await vi.waitFor(async () => expect(await queue.list()).toEqual([expect.objectContaining({ entryId: fileId, generation: 1, holds: [] })]));
+    setOnline(true);
+    expect(await queue.process(fileId, { signal: passController.signal })).toMatchObject({ status: 'stopped' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await dispatchedMarks()).toBe(1);
+    handle.abort();
+    await expect(done).rejects.toMatchObject({ code: 'FILEFN_QUEUE_UPLOAD_STARTED' });
+    expect(await queue.list()).toEqual([expect.objectContaining({ entryId: fileId })]);
+    expect(server.calls).not.toHaveBeenCalled();
+  });
+});
