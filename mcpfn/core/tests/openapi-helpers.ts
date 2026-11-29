@@ -60,12 +60,17 @@ export function expectArguments(
 // Wall-clock ceiling for the 2,000-operation scale tests. These tests guard
 // against complexity regressions (quadratic work at this size runs for tens of
 // seconds), not against small constant-factor changes. Locally the tight 2 s
-// budget applies. Shared CI runners are 10-20% slower and noisy, and runs of
-// about 2.1-2.3 s failed the hard 2 s bound, so on CI (process.env.CI) the
-// ceiling is 3x: loose enough for runner noise, still far below what a
-// non-linear regression costs. Set SCALE_BUDGET_MS to override either value.
+// budget applies. Shared CI runners are noisy and about 4x slower than a
+// development machine: runs of 2.08-2.34 s failed the hard 2 s bound. So on CI
+// (CI set to anything but "", "0" or "false") the ceiling is 2x, 4 s: about
+// 1.7x headroom over the slowest observed CI run, still far below what a
+// non-linear regression costs. SCALE_BUDGET_MS overrides either value. The
+// "scale" project in vitest.config.ts sets a testTimeout well above any budget
+// so vitest's own 5 s default never cuts a test off before this bound applies.
+const ci = process.env.CI;
+const onCi = Boolean(ci) && ci !== "0" && ci!.toLowerCase() !== "false";
 export const scaleBudgetMs: number = (() => {
   const override = Number(process.env.SCALE_BUDGET_MS);
   if (Number.isFinite(override) && override > 0) return override;
-  return process.env.CI ? 6000 : 2000;
+  return onCi ? 4000 : 2000;
 })();

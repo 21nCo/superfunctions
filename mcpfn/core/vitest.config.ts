@@ -21,7 +21,7 @@ export default defineConfig({
       { extends: true, test: { name: "unit", include: ["tests/**/*.test.ts"], exclude: [scaleTests, timedTests, cfworkerTests] } },
       // Timing bounds run on their own, after every other test file.
       { extends: true, test: { name: "timed", include: [timedTests], sequence: { groupOrder: 1 } } },
-      { extends: true, test: { name: "scale", include: [scaleTests], sequence: { groupOrder: 2 } } },
+      { extends: true, test: { name: "scale", include: [scaleTests], sequence: { groupOrder: 2 }, testTimeout: 60_000 } },
       { extends: true, test: { name: "cfworker", include: [cfworkerTests], sequence: { groupOrder: 3 } } },
     ],
   },
