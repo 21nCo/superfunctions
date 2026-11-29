@@ -1527,8 +1527,10 @@ describe('GitHub App minter: an idempotency key never issues a second live token
       const retried = await rejection(m.mint(request));
       expect([retried.code, retried.revokeHandle === undefined, deletes(github.calls), posts(github.calls)]).toEqual(['rejected_credential_not_revoked', false, 1, 1]);
       await vi.advanceTimersByTimeAsync(3 * 10_000);
-      await Promise.all(tasks);
       expect(deletes(github.calls)).toBe(3);
+      // Each unanswered DELETE is still watched for a late answer, inside waitUntil, for a bounded time.
+      await vi.advanceTimersByTimeAsync(20_000);
+      await Promise.all(tasks);
       // A revoke with no answer settles as retryable, and a later revoke tries again.
       const stalled = rejection(m.revoke(retried.revokeHandle as GitHubAppRevokeHandle));
       await vi.advanceTimersByTimeAsync(10_000);
@@ -1939,13 +1941,19 @@ describe('GitHub App minter: a revocation reaches every caller, whenever GitHub 
       if (init!.method !== 'DELETE' || deletes(github.calls) > 0) return github.fetch(input, init);
       return new Promise<Response>((resolve) => (late = () => resolve(github.fetch(input, init))));
     }) as typeof fetch;
-    const { minter: m } = minter([], { fetch: fake });
+    const tasks: Promise<unknown>[] = [];
+    const { minter: m } = minter([], { fetch: fake, waitUntil: (task) => tasks.push(task) });
     const minted = await m.mint({ installation: 42, scope: SCOPE, ttl: 3600 });
     const stalled = rejection(m.revoke(minted.revokeHandle));
     await vi.advanceTimersByTimeAsync(10_000);
     expect((await stalled).code).toBe('provider_unavailable');
+    // The late answer is still watched inside waitUntil after revoke returned.
+    const drained = settled(Promise.all(tasks));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drained.done).toBe(false);
     late();
     await vi.advanceTimersByTimeAsync(0);
+    expect(drained.done).toBe(true);
     await m.revoke(minted.revokeHandle);
     expect([deletes(github.calls), github.live.size]).toEqual([1, 0]);
   });
@@ -1979,11 +1987,15 @@ describe('GitHub App minter: a revocation reaches every caller, whenever GitHub 
     expect((await first).code).toBe('mint_outcome_unknown');
     body.push(JSON.stringify(recordedAccessToken(token)));
     await vi.advanceTimersByTimeAsync(10_000);
-    await Promise.all(tasks);
+    // The cleanup gave up, but its last DELETE's answer is still watched inside waitUntil.
+    const drained = settled(Promise.all(tasks));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drained.done).toBe(false);
     const uncleaned = await rejection(m.mint(request));
     expect([uncleaned.code, sent, posts(github.calls)]).toEqual(['rejected_credential_not_revoked', 3, 1]);
     late();
     await vi.advanceTimersByTimeAsync(0);
+    expect(drained.done).toBe(true);
     await m.revoke(uncleaned.revokeHandle as GitHubAppRevokeHandle);
     await m.mint(request);
     expect([sent, posts(github.calls)]).toEqual([3, 2]);

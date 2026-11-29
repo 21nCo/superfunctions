@@ -827,7 +827,8 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
    * One `DELETE /installation/token`. The status decides: 204 and 401 (the
    * token no longer works) both mean revoked, and their body is released
    * unread. The wait is bounded by {@link DELETE_REQUEST_TIMEOUT_MS}; an
-   * answer after it still counts: a late 204 or 401 records the revocation.
+   * answer after it still counts: a late 204 or 401 records the revocation,
+   * watched for {@link LATE_BODY_LIMIT_MS} more inside `waitUntil`.
    */
   async function deleteToken(state: HandleState, onStatus?: (status: number) => void): Promise<void> {
     const revokedBy = (response: Response): boolean => {
@@ -837,12 +838,18 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
       return true;
     };
     const late = (sent: Promise<Response>): void => {
-      sent.then(
+      // Watched for LATE_BODY_LIMIT_MS inside waitUntil, so a Worker whose request has ended still records it.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const limit = new Promise<void>((resolve) => (timer = setTimeout(resolve, LATE_BODY_LIMIT_MS)));
+      const observed = sent.then(
         (response) => {
           if (!revokedBy(response)) discardBody(response);
         },
         () => undefined,
       );
+      const lifetime = keepAlive();
+      lifetime.extend(Promise.race([observed, limit]).finally(() => clearTimeout(timer)));
+      lifetime.end();
     };
     const token = state.token;
     const response = await send('DELETE', `${baseUrl}/installation/token`, token, undefined, [token], { ms: DELETE_REQUEST_TIMEOUT_MS, late });
