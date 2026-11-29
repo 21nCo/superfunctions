@@ -643,7 +643,9 @@ function withoutUserinfo(tail: string, nested: URL, ctx: Context, depth: number)
   const userinfo = tail.slice(authority, at);
   const colon = userinfo.indexOf(":");
   const [user, password] = colon < 0 ? [userinfo, ""] : [userinfo.slice(0, colon), userinfo.slice(colon + 1)];
-  ctx.capture?.found(undefined, [percentDecode(password), password, percentDecode(user), user, ...percentDecode(password).split("=").slice(1)]);
+  // As written, decoded, and in the parser's spellings (test%2dfoo:bar is test%2dfoo%3Abar to it).
+  const parsed = [nested.password, percentDecode(nested.password), nested.username, percentDecode(nested.username)];
+  ctx.capture?.found(undefined, [percentDecode(password), password, percentDecode(user), user, ...percentDecode(password).split("=").slice(1), ...parsed]);
   // A known value in the parsed host (compared without case, as urlIn does) replaces the host; the written port stays.
   const host = tail.slice(at + 1, end);
   const known = nested.hostname.length >= MIN_VALUE_LENGTH - 1 && [nested.hostname, percentDecode(nested.hostname)].some((name) => hostHasKnown(ctx.registry, name));

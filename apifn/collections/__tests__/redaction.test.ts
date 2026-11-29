@@ -4489,6 +4489,22 @@ describe("PR round 2 families", () => {
     }
   });
 
+  it("PR round 3 delta 2: CDATA closing-tag text, a quoted empty element, a late credential past the wrapping budget, parser-spelled userinfo", () => {
+    const value = letters("cdatadelta");
+    expect(redactText(`<password hint="a>b"><![CDATA[x </password>\n${value}]]></password>`)).not.toContain(value);
+    expect(redactText(`<password hint="a>b"/>\nordinary diagnostic line`)).toContain("ordinary diagnostic line");
+    const late = fake("late-password");
+    const body = `{"${"K".repeat(600)}":[${Array.from({ length: 30 }, () => '{"x":0,"x":1}').join(",")}],"password":"${late}","password":"x"}`;
+    expect(captured((target) => target.collectResponse({ body, headers: { "content-type": "application/json" } }), late)).toEqual({ scrubbed: true, incomplete: true });
+    const secret = ["test", "%2d", "foo:bar"].join("");
+    const registry = createCredentialRegistry();
+    const url = `https://h.example.test/a;next=https://u:${secret}@o.example.test/x`;
+    const actual = new URL(`https://u:${secret}@o.example.test/`).password;
+    const out = sanitizeRequestResult({ name: "n", method: "GET", url, status: "failed", duration: 1, assertions: [{ name: "a", passed: false, actual }], request: { method: "GET", url, headers: {} } }, { registry });
+    expect(out.assertions[0]?.actual).toBe("[REDACTED]");
+    expect(out.url).toBe("https://h.example.test/a;next=https://o.example.test/x");
+  });
+
   it("PR round 3 delta: LogFn completion logs every request's final name and URL, passed and skipped too", async () => {
     const logs = logCollector();
     const failing = testScript(`test("fails", function() { expect(1).to.equal(2); });`);

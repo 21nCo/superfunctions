@@ -158,10 +158,19 @@ export function droppedMembers(
     }
     return inner as Record<string, unknown>;
   };
+  // Members and wrapping have budgets of their own: past the wrapping budget a member is still walked, unwrapped
+  // (its owner context lost, so incomplete), and only past the member budget does the scan stop.
+  let wrapping = 2 * text.length;
   const emit = (frame: Frame, size: number, walk: () => Record<string, unknown>): boolean => {
-    budget -= size + frame.cost;
-    if (budget >= 0) dropped.push(enclosed(frame, walk()));
-    return budget >= 0;
+    budget -= size;
+    if (budget < 0) return false;
+    wrapping -= frame.cost;
+    if (wrapping >= 0) dropped.push(enclosed(frame, walk()));
+    else {
+      incomplete = true;
+      dropped.push(walk());
+    }
+    return true;
   };
   let incomplete = false;
   const partial = () => ({ dropped, numbers, incomplete: true });

@@ -161,10 +161,17 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
       // An ambiguous start tag: through the element's own closing tag (</password>, </ns:Password>) found within
       // 256 characters, not another element's; else to the end of the line the bound reaches (bounded, fail closed).
       if (tag.element) {
+        // A closing tag inside a CDATA section or a comment is content, not markup; one left open runs to the bound.
         const own = token.toLowerCase();
-        const close = [...text.slice(valueStart, valueStart + 256).matchAll(/<\/([\w.:-]{1,256})\s*>/g)].find(([, name]) => {
+        const window = text.slice(valueStart, valueStart + 256);
+        const literal: Array<[number, number]> = [];
+        for (const open of window.matchAll(/<!\[CDATA\[|<!--/g)) {
+          const end = window.indexOf(open[0] === "<!--" ? "-->" : "]]>", open.index + open[0].length);
+          literal.push([open.index, end < 0 ? window.length : end]);
+        }
+        const close = [...window.matchAll(/<\/([\w.:-]{1,256})\s*>/g)].find(({ 1: name, index }) => {
           const lower = name.toLowerCase();
-          return lower === own || lower.endsWith(`:${own}`);
+          return (lower === own || lower.endsWith(`:${own}`)) && !literal.some(([from, to]) => index > from && index < to);
         });
         valueEnd = Math.max(valueEnd, close ? valueStart + close.index : lineEndOf(text, Math.min(text.length, valueStart + 256)));
       }

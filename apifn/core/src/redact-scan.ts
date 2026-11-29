@@ -105,7 +105,11 @@ export function separatorEnd(text: string, start: number, end: number, out?: { e
       if (quote !== "") quote = text[j] === quote ? "" : quote;
       else if (text[j] === '"' || text[j] === "'") quote = text[j];
       else if (text[j] === ">" && j === first) return text[j - 1] === "/" ? -1 : j + 1;
-      else if (text[j] === ">") break;
+      // A quoted attribute holding > then /> with no markup between (hint="a>b"/>) is an empty element.
+      else if (text[j] === ">") {
+        if (text[j - 1] === "/" && !text.slice(first, j).includes("<")) return -1;
+        break;
+      }
     }
     // Ambiguous: a / before the first > may sit inside the quote (hint="a/>b"), so it does not make the tag empty.
     if (first >= 0) {
