@@ -68,11 +68,11 @@ Run the LangFn release gate from the repository root:
 npm run gate:langfn-release
 ```
 
-This gate runs the TypeScript build, the full TypeScript and Python test suites, package import smoke checks, HTTP/MCP/observability smoke checks, and the LangFn duplication gate.
+This gate builds `langfn` and the workspace packages it depends on, type-checks `langfn/typescript`, runs the full TypeScript test suite, and imports `langfn`, `langfn/models`, `langfn/http` and `langfn/mcp` from the built package. It runs no Python tests: the Python SDK is not in this repository. [RELEASE_GATE.md](./RELEASE_GATE.md) is the TypeScript release checklist.
 
 ## More docs
 
-- [Release contract](./SPEC.md)
+- [Release contract](./SPEC.md): `next`'s dual-language `0.1.0` contract. Where it differs from this repository's TypeScript `0.2.3` release (Python surfaces and tests, pooled transports, the duplication check and the HTTP, MCP and observability smoke checks), the gate above and [RELEASE_GATE.md](./RELEASE_GATE.md) describe what this release ships and checks.
 - [Provider compatibility matrix](./COMPATIBILITY.md)
 - [Release-gate checklist](./RELEASE_GATE.md)
 - [TypeScript README](./typescript/README.md)
