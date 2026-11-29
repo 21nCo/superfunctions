@@ -28,7 +28,7 @@
     "directory": "plugfn/client"
   },
   "dependencies": {
-    "@plugfn/core": "0.3.1"
+    "@plugfn/core": "0.3.2"
   },
   "publishConfig": {
     "access": "public"
