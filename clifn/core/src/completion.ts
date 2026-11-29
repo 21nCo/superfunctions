@@ -1,6 +1,6 @@
 /**
- * Shell completion scripts (CLI-15): bash (CLI-15) and fish (CLI-41) from a spec written by hand or read from a commander or
- * cac program (CLI-40).
+ * Shell completion scripts (CLI-15): bash (CLI-15), fish (CLI-41) and zsh (CLI-42) from a spec written by hand or read from
+ * a commander or cac program (CLI-40).
  *
  * A `CompletionSpec` describes a program's subcommands and flags. `fromCommander` and `fromCac` read one from the
  * parser's own objects (D6: ask the tool) without importing either library, and `renderCompletion` turns it into a
@@ -8,7 +8,7 @@
  * `completionInstructions`.
  */
 
-export type CompletionShell = "bash" | "fish";
+export type CompletionShell = "bash" | "zsh" | "fish";
 
 export interface CompletionOption {
   /** The long flag with its dashes, such as `--format`. */
@@ -107,7 +107,7 @@ const MAX_SPEC_DEPTH = 32;
 /** A spec that would list more names than this in `skipped` is invalid. */
 const MAX_SKIPPED = 100_000;
 const MAX_DESCRIPTION_LENGTH = 80;
-const SHELLS: readonly CompletionShell[] = ["bash", "fish"];
+const SHELLS: readonly CompletionShell[] = ["bash", "zsh", "fish"];
 
 function isShell(value: unknown): value is CompletionShell {
   return typeof value === "string" && (SHELLS as readonly string[]).includes(value);
@@ -116,7 +116,7 @@ function isShell(value: unknown): value is CompletionShell {
 function assertShell(shell: unknown): asserts shell is CompletionShell {
   if (!isShell(shell)) {
     const shown = typeof shell === "string" ? JSON.stringify(shell) : `a value of type ${typeof shell}`;
-    throw new CompletionError("CLIFN_COMPLETION_UNSUPPORTED_SHELL", `Unsupported shell ${shown}: expected bash or fish`);
+    throw new CompletionError("CLIFN_COMPLETION_UNSUPPORTED_SHELL", `Unsupported shell ${shown}: expected bash, zsh or fish`);
   }
 }
 
@@ -1240,6 +1240,221 @@ function renderBash(root: Level): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// zsh renderer.
+
+/**
+ * The zsh 5.9 completion-system functions whose file does not complete a command of its own name: helpers such as
+ * `_arguments`, `_describe`, `_files` and `_values`, type and context functions, widgets, and files named after
+ * something other than their command. A program named `files` must not install a `_files`: that file would replace
+ * the helper every other completion calls. Listing a name that is safe only changes where its script is saved.
+ */
+const ZSH_SYSTEM_FUNCTIONS: ReadonlySet<string> = new Set(
+  (
+    "SUSEconfig a2utils absolute_command_paths aliases all_labels all_matches alsa-utils alternative " +
+    "approximate arch_archives arch_namespace arg_compile arguments arrays assign augeas autocd avahi " +
+    "bash_completions baudrates be_name bind_addresses bittorrent bpf_filters brace_parameter bsd_disks " +
+    "bsd_pkg cache_invalid call_function call_program canonical_paths capabilities cmdambivalent cmdstring " +
+    "combination command_names comp_locale complete complete_debug complete_help complete_help_generic " +
+    "complete_tag completers condition correct correct_filename correct_word ctags_tags date_formats dates " +
+    "dbus deb_architectures deb_codenames deb_files deb_packages debbugs_bugnumber default delimiters " +
+    "describe description dict_words diff_options dir_list directories directory_stack dispatch django " +
+    "dns_types domains dpkg_source dvi dynamic_directory_name email_addresses equal expand expand_alias " +
+    "expand_word extensions external_pwds fbsd_architectures fbsd_device_types file_descriptors file_flags " +
+    "file_modes file_systems files find_net_interfaces first floppy functions fuse_arguments fuse_values " +
+    "generic global_tags globflags globqual_delims globquals gnu_generic gnupod gnutls go graphicsmagick " +
+    "groups guard have_glob_qual history history_complete_word history_modifiers hosts ignored imagemagick " +
+    "in_vared init_d jails java_class jobs jobs_bg jobs_builtin jobs_fg kdeconnect kld ktrace_points " +
+    "ld_debug libvirt lighttpd limits list list_files locales logical_volumes login_classes mac_applications " +
+    "mac_files_for_application mailboxes main_complete match math math_params menu message mh mime_types " +
+    "module_math_func modutils mondo monotone most_recent_file mtools multi_parts my_accounts myrepos " +
+    "mysql_utils nbsd_architectures net_interfaces networkmanager newsgroups next_label next_tags normal " +
+    "nothing numbers object_classes object_files obsd_architectures oldlist options options_set " +
+    "options_unset opustools other_accounts parameter parameters patchutils path_commands path_files pbm pdf " +
+    "perforce perl_basepods perl_modules pgids physical_volumes pick_variant pids pip pkg5 pkg_instance " +
+    "ports postfix postgresql postscript precommand prefix printers process_names ps1234 pspdf psutils pydoc " +
+    "python python_modules qemu read_comp redirect regex_arguments regex_words remote_files requested " +
+    "retrieve_cache retrieve_mac_apps routing_domains routing_tables runit samba seafile selinux_contexts " +
+    "selinux_roles selinux_types selinux_users sep_parts sequence services set_command setup signals " +
+    "smartmontools ssh_hosts stgit store_cache sub_commands sublimetext subscript subversion " +
+    "suffix_alias_files svcs_fmri sys_calls sysstat tags tar_archive tcpsys terminals texi texinfo tiff " +
+    "tilde tilde_files time_zone toolchain-source topgit totd transmission ttys twisted uml umountable urls " +
+    "user_admin user_at_host user_expand user_math_func users users_on value values vars vcs_info " +
+    "vcs_info_hooks vnc volume_groups vorbis wakeup_capable_devices wanted watch-snoop webbrowser widgets " +
+    "x_arguments x_borderwidth x_color x_colormapid x_cursor x_display x_extension x_font x_geometry " +
+    "x_keysym x_locale x_modifier x_name x_resource x_selection_timeout x_title x_utils x_visual x_window " +
+    "xft_fonts xmlsoft xscreensaver xt_arguments xt_session_id yodl yp zattr zcalc_line zfs_dataset zfs_pool " +
+    "zftp zones"
+  ).split(" "),
+);
+
+/**
+ * The zsh function, and the file on `fpath`, that holds a program's completion: `_<name>`, or `__clifn_<name>` when
+ * `_<name>` is a zsh completion-system function. No program name maps to `__clifn_…` otherwise, since a name starts
+ * with a letter or digit.
+ */
+function zshAutoloadName(name: string): string {
+  return ZSH_SYSTEM_FUNCTIONS.has(name) ? `__clifn_${identifier(name)}` : `_${name}`;
+}
+
+/** Text inside a zsh `_arguments` or `_describe` field: `\`, `:`, `[` and `]` are escaped with a backslash. */
+function zshField(text: string): string {
+  return text.replace(/[\\:[\]]/g, "\\$&");
+}
+
+interface ActiveFlag {
+  name: string;
+  flag: Flag;
+}
+
+/**
+ * Each flag name in effect at each level with its one definition: the level's own, else the nearest ancestor's that
+ * passes down (the lookup bash's `_flag` and fish's `_definer` make). Own names come first, then the inherited ones in
+ * the parent's order. A definition that is not inherited shadows its name only at its own level.
+ */
+function zshActiveFlags(root: Level): Map<Level, ActiveFlag[]> {
+  const result = new Map<Level, ActiveFlag[]>();
+  const visit = (level: Level, inheritedFromParent: ActiveFlag[]): void => {
+    const own = level.ownFlags.flatMap((flag) => flagNames(flag).map((name) => ({ name, flag })));
+    const ownNames = new Set(own.map(({ name }) => name));
+    result.set(level, [...own, ...inheritedFromParent.filter(({ name }) => !ownNames.has(name))]);
+    // What the children inherit: this level's inherited definitions, then the ones passed to this level that it does
+    // not redefine with a flag it passes down.
+    const passedOwn = own.filter(({ flag }) => flag.inherited);
+    const passedNames = new Set(passedOwn.map(({ name }) => name));
+    const passed = [...passedOwn, ...inheritedFromParent.filter(({ name }) => !passedNames.has(name))];
+    for (const child of level.children) {
+      visit(child, passed);
+    }
+  };
+  visit(root, []);
+  return result;
+}
+
+function zshFlagSpec({ name, flag }: ActiveFlag): string {
+  const help = flag.description === "" ? "" : `[${zshField(flag.description)}]`;
+  // `--name=` takes the value after `=` or as the next word. _arguments reads a `-` at the end of a name, just before the
+  // help text or the value, as "the value follows in the same word" and drops it from the name, and it keeps a
+  // backslash before it, so a name ending in `-` (`-x-`) also gets the `=`, which keeps the `-` in the name (and lets
+  // the value follow an `=` too).
+  const equals = name.endsWith("-") || (flag.value !== "none" && name.startsWith("--")) ? "=" : "";
+  const spec = `${zshField(name)}${equals}${help}`;
+  if (flag.value === "none") {
+    return posixQuote(spec);
+  }
+  const action = flag.choices.length > 0 ? `(${flag.choices.map(zshField).join(" ")})` : "_files";
+  // `::` marks a value that may be left out.
+  return posixQuote(`${spec}${flag.value === "optional" ? "::" : ":"}value:${action}`);
+}
+
+function renderZsh(root: Level): string {
+  // Every function the script defines is `__clifn_<name>`, or a subcommand's numbered by position
+  // (`__clifn_<name>_1_2`); `identifier` turns `_` into `_5f`, so no two programs share a name. None of them is a zsh
+  // completion-system function or a program's `_<name>`, and the script calls the real `_arguments`, `_describe` and
+  // `_files`. The file on fpath, `_<name>` unless that would shadow a zsh function, only calls the root function.
+  const rootFn = `__clifn_${identifier(root.name)}`;
+  const autoloadFn = zshAutoloadName(root.name);
+  const functionNames = new Map<Level, string>([[root, rootFn]]);
+  const number = (level: Level, suffix: string): void => {
+    level.children.forEach((child, index) => {
+      const childSuffix = `${suffix}_${index + 1}`;
+      functionNames.set(child, `${rootFn}${childSuffix}`);
+      number(child, childSuffix);
+    });
+  };
+  number(root, "");
+  const active = zshActiveFlags(root);
+
+  const lines: string[] = [`#compdef ${root.name}`, `# zsh completion for ${root.name}, generated by @clifn/core.`];
+  for (const level of allLevels(root)) {
+    const fn = functionNames.get(level) as string;
+    const parent = level.children.length > 0;
+    const flags = active.get(level) ?? [];
+    const specs = [
+      ...flags.map(zshFlagSpec),
+      ...(parent ? [posixQuote("1: :->command"), posixQuote("*:: :->argument")] : [posixQuote("*: :_files")]),
+    ];
+    const namesOf = (value: Flag["value"]): string[] => flags.filter(({ flag }) => flag.value === value).map(({ name }) => name);
+    const valueNames = namesOf("value");
+    const optionalNames = namesOf("optional");
+    lines.push(
+      ``,
+      `${fn}() {`,
+      `  local curcontext="$curcontext" state state_descr line ret=1 i`,
+      `  typeset -A opt_args`,
+      // A standalone -- before the cursor ends the options, so every word after it is a file, never a flag or a
+      // subcommand; a -- that is the value of the flag before it (`--format --`) does not. _arguments cannot tell
+      // these apart (a spec for -- would win over the flag's value), so the words before the cursor are read here, as
+      // bash reads them: a flag with a value reads the next word, one whose value may be left out reads it unless it
+      // starts with -, and where there are subcommands the reading stops at the subcommand word, since the words
+      // after it belong to the subcommand's function.
+      `  for (( i = 2; i < CURRENT; i++ )); do`,
+      `    case $words[i] in`,
+      `      --)`,
+      `        _files && ret=0`,
+      `        return ret`,
+      `        ;;`,
+      ...(valueNames.length === 0 ? [] : [`      ${casePatterns(valueNames)})`, `        (( i++ ))`, `        ;;`]),
+      ...(optionalNames.length === 0
+        ? []
+        : [
+            `      ${casePatterns(optionalNames)})`,
+            `        if [[ $words[i+1] != -* ]]; then`,
+            `          (( i++ ))`,
+            `        fi`,
+            `        ;;`,
+          ]),
+      ...(parent ? [`      -?*)`, `        ;;`, `      *)`, `        break`, `        ;;`] : []),
+      `    esac`,
+      `  done`,
+      // -C: states set curcontext. With subcommands, -A '-*': the words after the subcommand belong to the
+      // subcommand's function, not to this level's flags. The standalone `:` ends _arguments' own switches, so a first
+      // spec such as `-n` or `-Mode:...` is a flag, not one of them.
+      `  _arguments -C${parent ? ` -A '-*'` : ""} : \\`,
+      ...specs.map((spec, index) => `    ${spec}${index === specs.length - 1 ? " && ret=0" : " \\"}`),
+    );
+    if (parent) {
+      const label = [root.name, ...level.path].join(" ");
+      lines.push(
+        `  case $state in`,
+        `    command)`,
+        `      local -a commands`,
+        `      commands=(`,
+        ...level.children.flatMap((child) =>
+          [child.name, ...child.aliases].map(
+            (word) =>
+              `        ${posixQuote(child.description === "" ? zshField(word) : `${zshField(word)}:${zshField(child.description)}`)}`,
+          ),
+        ),
+        `      )`,
+        `      _describe -t commands ${posixQuote(`${label} command`)} commands && ret=0`,
+        `      ;;`,
+        `    argument)`,
+        `      case $line[1] in`,
+        ...level.children.flatMap((child) => [
+          `        ${[child.name, ...child.aliases].map(posixQuote).join("|")})`,
+          `          ${functionNames.get(child)} && ret=0`,
+          `          ;;`,
+        ]),
+        `      esac`,
+        `      ;;`,
+        `  esac`,
+      );
+    }
+    lines.push(`  return ret`, `}`);
+  }
+  lines.push(
+    ``,
+    `if [ "$funcstack[1]" = ${posixQuote(autoloadFn)} ]; then`,
+    `  ${rootFn} "$@"`,
+    `else`,
+    `  compdef ${rootFn} ${root.name}`,
+    `fi`,
+    ``,
+  );
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // fish renderer.
 
 /** fish single quotes: only `\` and `'` are escaped. */
@@ -1587,7 +1802,7 @@ function renderFish(root: Level): string {
 export function renderCompletion(spec: CompletionSpec, shell: CompletionShell): CompletionResult {
   assertShell(shell);
   const { root, skipped } = normalizeSpec(spec);
-  const script = shell === "bash" ? renderBash(root) : renderFish(root);
+  const script = shell === "bash" ? renderBash(root) : shell === "zsh" ? renderZsh(root) : renderFish(root);
   return { script, skipped };
 }
 
@@ -1609,6 +1824,18 @@ export function completionInstructions(
         `Or source it from ~/.bashrc:`,
         `  eval "$(${command})"`,
       ];
+    case "zsh": {
+      const file = zshAutoloadName(name);
+      const why = file === `_${name}` ? "" : ` (not _${name}, which would replace zsh's own _${name})`;
+      return [
+        `To load ${name} completions in zsh, save the script as ${file}${why} in a directory on your fpath:`,
+        `  mkdir -p ~/.zfunc`,
+        `  ${command} > ~/.zfunc/${file}`,
+        `Then add these lines to ~/.zshrc, before any existing compinit call, and start a new shell:`,
+        `  fpath=(~/.zfunc $fpath)`,
+        `  autoload -Uz compinit && compinit`,
+      ];
+    }
     case "fish":
       return [
         `To load ${name} completions in fish, save the script:`,
