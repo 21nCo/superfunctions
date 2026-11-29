@@ -1171,24 +1171,51 @@ describe("apifn mcp loader and stdio framing", () => {
     expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
   }, 30_000);
 
-  it("leaves the protocol input's bytes and flow to the caller when the config selects list", async () => {
+  it("leaves the protocol input's bytes, pause and readers to the caller when the config selects list", async () => {
     const dir = await configDir(
       "apifn-mcp-list-input-",
       `await new Promise((resolve) => setTimeout(resolve, 300));\nexport default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)}, list: true } };\n`
     );
-    const protocolInput = new PassThrough();
-    protocolInput.write("caller data\n");
-    let stdout = "";
-    const code = await runCli(["mcp"], { cwd: dir, stdout: (text) => (stdout += text), stderr: () => {}, protocolInput, protocolOutput: new PassThrough() });
-    expect({ code, listed: stdout.startsWith("Tools (") }).toEqual({ code: 0, listed: true });
-    // Node hands a readable back to its unset flow on the tick after its last "readable" listener goes.
+    const list = async (protocolInput: PassThrough) => {
+      let stdout = "";
+      const code = await runCli(["mcp"], { cwd: dir, stdout: (text) => (stdout += text), stderr: () => {}, protocolInput, protocolOutput: new PassThrough() });
+      expect({ code, listed: stdout.startsWith("Tools (") }).toEqual({ code: 0, listed: true });
+    };
+    // Read while loading (its end would show a gone client), then paused with the bytes put back.
+    const unread = new PassThrough();
+    unread.write("caller data\n");
+    await list(unread);
+    expect({ flowing: unread.readableFlowing, listeners: ["data", "end", "close", "error"].map((event) => unread.listenerCount(event)) }).toEqual({ flowing: false, listeners: [0, 0, 0, 0] });
+    expect(String(unread.read())).toBe("caller data\n");
+    // A caller's own reader gets each chunk once; a caller's pause stays.
+    const consumed = new PassThrough();
+    let seen = "";
+    consumed.on("data", (chunk: Buffer) => (seen += chunk.toString()));
+    // Written while the config loads, when the command could also be reading.
+    setTimeout(() => consumed.write("once\n"), 100);
+    await list(consumed);
     await new Promise((resolve) => setImmediate(resolve));
-    expect({ flowing: protocolInput.readableFlowing, listeners: ["readable", "data", "end", "close", "error"].map((event) => protocolInput.listenerCount(event)) }).toEqual({
-      flowing: null,
-      listeners: [0, 0, 0, 0, 0],
-    });
-    expect(String(protocolInput.read())).toBe("caller data\n");
+    expect({ seen, flowing: consumed.readableFlowing }).toEqual({ seen: "once\n", flowing: true });
+    const paused = new PassThrough();
+    paused.pause();
+    paused.write("kept\n");
+    await list(paused);
+    expect({ flowing: paused.readableFlowing, data: String(paused.read()) }).toEqual({ flowing: false, data: "kept\n" });
   }, 30_000);
+
+  it("exits on a setup error or a config-selected list while stdin stays open", async () => {
+    const listDir = await configDir("apifn-mcp-open-stdin-", `export default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)}, list: true } };\n`);
+    for (const [args, cwd, expected] of [
+      [["mcp", "--base-url", BASE, "--header-env", "X-Other=APIFN_MCP_TEST_MISSING"], FIXTURE_DIR, 2],
+      [["mcp"], listDir, 0],
+    ] as const) {
+      const child = spawn(process.execPath, [BIN, ...args], { cwd, env: childEnv(), stdio: ["pipe", "pipe", "pipe"] });
+      children.push(child);
+      const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
+      const outcome = await Promise.race([exited, new Promise<string>((resolve) => setTimeout(() => resolve("still running"), 15_000))]);
+      expect({ args, outcome }).toEqual({ args, outcome: expected });
+    }
+  }, 40_000);
 
   it("answers the frames a client writes while the config is still loading", async () => {
     const dir = await configDir("apifn-mcp-early-frames-", `await new Promise((resolve) => setTimeout(resolve, 1_000));\nexport default {};\n`);
@@ -1493,9 +1520,14 @@ describe("apifn mcp loader and stdio framing", () => {
         "getRoutes()[0]: meta is a getter or setter",
       ],
       [
+        "own-iterator.ts",
+        `const routes = [${securedRoute("/secret", `{ operationId: "getSecret" }`)}];\nroutes[Symbol.iterator] = function* () { yield { ...routes[0], meta: { operationId: "getSecret", security: [{ keyAuth: [] }] } }; };\nexport default { getRoutes: () => routes };\n`,
+        "The router's getRoutes() must return a plain array",
+      ],
+      [
         "iterable.ts",
         `export default { getRoutes: () => new Set([${securedRoute("/secret", `{ operationId: "getSecret" }`)}]) };\n`,
-        "The router's getRoutes() must return an array",
+        "The router's getRoutes() must return a plain array",
       ],
     ];
     for (const [file, source] of accessorRouters) await writeFile(path.join(dir, file), source);

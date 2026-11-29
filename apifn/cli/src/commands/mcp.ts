@@ -800,17 +800,18 @@ const MAX_READ_AHEAD = MAX_STDIO_FRAME;
 export const STDIN_EOF_LOAD_GRACE_MS = 5_000;
 
 /**
- * The stdio streams' one owner from command start until the transport takes them over. It reads
- * the input from the start (a paused pipe reports its end only once read) in paused mode, so
- * removing its listener hands the input back as it was, and keeps what it reads for the transport
- * (`take()`). It records the first failure (an input error, an output error, close or finish, or
- * more than MAX_READ_AHEAD read) and whether the input ended or closed: a failure aborts `signal`
- * and `loadSignal`, so loading stops (its loader killed, once the config leaves stdio as the mode)
- * and serving never starts on a gone client; an end aborts `signal` at once and `loadSignal` after
+ * The stdio streams' one owner from command start until the transport takes them over. Unless the
+ * caller paused the input or already consumes it, it reads the input from the start (a paused pipe
+ * reports its end only once read), keeping what it reads for the transport (`take()`). It records
+ * the first failure (an input error, an output error, close or finish, or more than MAX_READ_AHEAD
+ * read, after which it pauses) and whether the input ended or closed: a failure aborts `signal` and
+ * `loadSignal`, so loading stops (its loader killed, once the config leaves stdio as the mode) and
+ * serving never starts on a gone client; an end aborts `signal` at once and `loadSignal` after
  * STDIN_EOF_LOAD_GRACE_MS. A failure before start is neither uncaught nor lost: the transport fails
  * with it at start. `stop()` is idempotent and leaves the streams' listeners as they were (a
  * stream mid-destroy keeps an error sink until that destroy has emitted); unless the transport
- * took the input over (list or http, say), what was read goes back to it.
+ * took the input over (list or http, say), it pauses an input it read, so stdin's handle stops
+ * reading and the process can exit, and puts back what it read (an input that ended keeps nothing).
  */
 function watchStdio(input: Readable, output: Writable): StdioWatch {
   let failure: Error | undefined;
@@ -830,23 +831,28 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
   };
   let chunks: Array<Buffer | string> = [];
   let readAhead = 0;
-  const onReadable = () => {
-    for (let chunk = input.read() as Buffer | string | null; chunk !== null; chunk = readAhead > MAX_READ_AHEAD ? null : (input.read() as Buffer | string | null)) {
-      chunks.push(chunk);
-      readAhead += chunk.length;
-    }
-    if (readAhead > MAX_READ_AHEAD) onError(new Error(`The stdio client sent more than ${MAX_READ_AHEAD} characters before serving started`));
+  const onData = (chunk: Buffer | string) => {
+    chunks.push(chunk);
+    readAhead += chunk.length;
+    if (readAhead <= MAX_READ_AHEAD) return;
+    input.pause();
+    onError(new Error(`The stdio client sent more than ${MAX_READ_AHEAD} characters before serving started`));
   };
-  let reading = true;
+  // Only the input's sole consumer reads it: a caller's pause or its own reader stays as it was.
+  const reads = input.readableFlowing !== false && input.listenerCount("data") === 0;
+  let reading = reads;
   const take = () => {
-    if (reading) input.off("readable", onReadable);
+    if (reading) input.off("data", onData);
     reading = false;
     clearTimeout(grace);
     const read = chunks;
     chunks = [];
     return read;
   };
-  input.on("readable", onReadable);
+  if (reads) {
+    input.on("data", onData);
+    input.resume();
+  }
   input.on("error", onError);
   input.on("end", onInputEnd);
   input.on("close", onInputEnd);
@@ -871,10 +877,13 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
     stop() {
       if (stopped) return;
       stopped = true;
-      // Not served on stdio: the input is the caller's again, with what was read put back (an
-      // input that already ended takes nothing back).
+      // Not served on stdio: the input is the caller's again, paused with what was read put back.
+      const sole = reading && input.listenerCount("data") === 1;
       const read = take();
-      if (!taken && !input.readableEnded && !input.destroyed) for (const chunk of read.reverse()) input.unshift(chunk);
+      if (!taken && sole) {
+        input.pause();
+        if (!input.readableEnded && !input.destroyed) for (const chunk of read.reverse()) input.unshift(chunk);
+      }
       releaseErrors(input, onError);
       input.off("end", onInputEnd);
       input.off("close", onInputEnd);

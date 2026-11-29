@@ -117,7 +117,10 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
  */
 function snapshotRouter(router: Router<unknown>, unsecured: Array<[object, string]>): Router<unknown> {
   const listed: unknown = router.getRoutes();
-  if (!Array.isArray(listed) || types.isProxy(listed)) throw new Error("The router's getRoutes() must return an array");
+  // Read by index, as the introspector's for...of iterates only a plain array with the built-in iterator.
+  if (!Array.isArray(listed) || types.isProxy(listed) || !iteratesByIndex(listed)) {
+    throw new Error("The router's getRoutes() must return a plain array");
+  }
   const length = ownData(listed, "length", "getRoutes()")!.value as number;
   const routes = Array.from({ length }, (_, index) => {
     const where = `getRoutes()[${index}]`;
@@ -129,6 +132,21 @@ function snapshotRouter(router: Router<unknown>, unsecured: Array<[object, strin
     return { method, path: routePath, meta: snapshotMeta(meta, name, unsecured) };
   });
   return { getRoutes: () => routes } as unknown as Router<unknown>;
+}
+
+/** The built-in array iteration, taken before any user module loads. */
+const ARRAY_ITERATOR = Array.prototype[Symbol.iterator];
+const ARRAY_ITERATOR_PROTOTYPE = Object.getPrototypeOf([][Symbol.iterator]()) as object;
+const ARRAY_ITERATOR_NEXT = Object.getOwnPropertyDescriptor(ARRAY_ITERATOR_PROTOTYPE, "next")?.value as unknown;
+
+/** True when iterating `array` reads its indexes in order (no user iterator), checked without running user code. */
+function iteratesByIndex(array: unknown[]): boolean {
+  return (
+    Object.getPrototypeOf(array) === Array.prototype &&
+    Object.getOwnPropertyDescriptor(array, Symbol.iterator) === undefined &&
+    Object.getOwnPropertyDescriptor(Array.prototype, Symbol.iterator)?.value === ARRAY_ITERATOR &&
+    Object.getOwnPropertyDescriptor(ARRAY_ITERATOR_PROTOTYPE, "next")?.value === ARRAY_ITERATOR_NEXT
+  );
 }
 
 /**
