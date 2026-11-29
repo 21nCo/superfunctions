@@ -1253,6 +1253,34 @@ describe("fish completion script", () => {
     expect(script).toContain(`complete -c tool -n '__clifn_tool_value "" -p' -f -a 'b1'\n`);
     expect(script).toContain(`complete -c tool -n '__clifn_tool_value "" --out' -f -a 'json table'\n`);
     expect(script).toContain(`complete -c tool -n '__clifn_tool_at ""' -f -a 'run'\n`);
+    // Only where the two can meet: a long alias keeps -r on its own line, and an -op in a sibling or kept to its own
+    // level leaves -p alone.
+    const scoped = renderCompletion(
+      {
+        name: "tool",
+        options: [
+          { short: "-v", takesValue: false },
+          { long: "--port", short: "-p", takesValue: true, choices: ["dev"] },
+          { long: "--root", short: "-r", takesValue: true, inherited: false },
+        ],
+        commands: [
+          { name: "near", options: [{ short: "-op", takesValue: true }] },
+          { name: "a", options: [{ long: "--peer", short: "-q", takesValue: true }] },
+          { name: "b", options: [{ short: "-oq", takesValue: true }, { short: "-xr", takesValue: true }] },
+        ],
+      },
+      "fish",
+    ).script;
+    expect(scoped.split("\n").filter((line) => line.startsWith("complete ") && line.includes("_owns "))).toEqual([
+      `complete -c tool -n '__clifn_tool_owns "" -v' -s 'v'`,
+      `complete -c tool -n '__clifn_tool_owns "" --port' -l 'port' -x -a 'dev'`,
+      `complete -c tool -n '__clifn_tool_owns "" -p' -s 'p' -f -a 'dev'`,
+      `complete -c tool -n '__clifn_tool_owns "" --root' -l 'root' -s 'r' -r -F`,
+      `complete -c tool -n '__clifn_tool_owns near -op' -o 'op' -r -F`,
+      `complete -c tool -n '__clifn_tool_owns a --peer' -l 'peer' -s 'q' -r -F`,
+      `complete -c tool -n '__clifn_tool_owns b -oq' -o 'oq' -r -F`,
+      `complete -c tool -n '__clifn_tool_owns b -xr' -o 'xr' -r -F`,
+    ]);
   });
 
   it("offers no flags, subcommands or choices after a standalone --, leaving fish's default file completion", () => {

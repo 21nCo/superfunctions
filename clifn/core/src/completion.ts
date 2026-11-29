@@ -1505,13 +1505,28 @@ function renderFish(root: Level): string {
   }
   // A split flag (see splitFlags) gets one line per name gated on that name; one line gated on its first name
   // completes every name of any other flag.
-  const oldStyleEnds = new Set(
-    levels.flatMap((level) => level.ownFlags.flatMap((flag) => flagNames(flag).filter(isOldStyle).map((name) => name.slice(-1)))),
+  const oldStyle = levels.flatMap((level) =>
+    level.ownFlags.flatMap((flag) => flagNames(flag).filter(isOldStyle).map((name) => ({ level, flag, last: name.slice(-1) }))),
   );
+  const below = (upper: Level, lower: Level): boolean =>
+    upper.key === "" ? lower.key !== "" : lower.key.startsWith(`${upper.key}/`);
+  // A one-letter name of this flag that ends an old-style name in effect at some path where this flag is too.
+  const endsOldStyle = (level: Level, flag: Flag, name: string): boolean =>
+    !name.startsWith("--") &&
+    !isOldStyle(name) &&
+    oldStyle.some(
+      (other) =>
+        other.last === name.slice(1) &&
+        (other.level === level || (below(other.level, level) && other.flag.inherited) || (below(level, other.level) && flag.inherited)),
+    );
   for (const level of levels) {
     for (const flag of level.ownFlags) {
       // A flag line holds while this level's definition is the one in effect at the command line's path.
-      const groups = split.has(flag) ? flagNames(flag).map((name) => [name]) : [flagNames(flag)];
+      // A flag with a name that ends an old-style name (see below) also gets a line per name.
+      const groups =
+        split.has(flag) || flagNames(flag).some((name) => endsOldStyle(level, flag, name))
+          ? flagNames(flag).map((name) => [name])
+          : [flagNames(flag)];
       const choices = flag.choices.length > 0 ? [`-a ${fishQuote(flag.choices.join(" "))}`] : [];
       // The flag's choices, or files when it has none.
       const values = choices.length > 0 ? ["-f", ...choices] : ["-F"];
@@ -1522,11 +1537,11 @@ function renderFish(root: Level): string {
         // -r (-x is -r -f) reads the next word as a required value, and fish then offers that flag's values alone and
         // no group running past it (-fv). After a group whose last letter fish reads as such a flag, commander may read
         // a declared old-style name instead (-vop: -v -op, where fish and mri read -v -o -p), so a one-letter name that
-        // ends an old-style name gets no -r, and the value line offers both. A flag whose value may be left out has no
+        // ends an old-style name at a path it shares gets no -r on its own line, and the value line offers both; there
+        // fish may offer a group running past it. A flag whose value may be left out has no
         // -r either, so a following word that starts with - completes as a flag; without -r fish offers the values in
         // --name=value and -nvalue form and after an old-style name, and the value line after a separate flag or a group.
-        const shortEndsOldStyle = names.some((name) => !name.startsWith("--") && !isOldStyle(name) && oldStyleEnds.has(name.slice(1)));
-        if (flag.value === "value" && !shortEndsOldStyle) {
+        if (flag.value === "value" && !names.some((name) => endsOldStyle(level, flag, name))) {
           parts.push(...(choices.length > 0 ? ["-x", ...choices] : ["-r", "-F"]));
         } else if (flag.value !== "none") {
           parts.push(...values);
