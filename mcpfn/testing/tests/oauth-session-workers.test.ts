@@ -4,6 +4,7 @@ import {
   createMcpFnOAuthClientProvider,
   createOAuthResourceServerHandler,
   DEFAULT_MCPFN_PENDING_AUTHORIZATION_TTL_MS,
+  MemoryMcpFnOAuthSessionStore,
   type McpFnEncryptedSessionRecord,
   type McpFnEncryptedSessionRecordStore,
   type McpFnOAuthClientProviderOptions,
@@ -213,6 +214,39 @@ describe("OAuth sessions across workers and restarts", () => {
         .rejects.toMatchObject({ code: "MCPFN_STATE_UNKNOWN" });
     });
   }
+
+  it("refreshes through the plain SDK with an explicitly passed memory store, as before versioned records", async () => {
+    const fixture = await setup();
+    const store = new MemoryMcpFnOAuthSessionStore();
+    let callback: URL | undefined;
+    const provider = worker(fixture, sharedRecords(false), {
+      store,
+      openAuthorization: async (url) => { callback = await approve(url); },
+    });
+    await provider.saveClientInformation({ client_id: fixture.server.oauth.clientId });
+    await expect(auth(provider, { serverUrl: fixture.resource })).resolves.toBe("REDIRECT");
+    await provider.validateAuthorizationState(callback!.searchParams.get("state")!);
+    await expect(auth(provider, {
+      serverUrl: fixture.resource,
+      authorizationCode: callback!.searchParams.get("code")!,
+    })).resolves.toBe("AUTHORIZED");
+    const issued = (await provider.tokens())!;
+
+    // The SDK's own refresh, without coordinateFetch(), stores the rotation.
+    await expect(auth(provider, { serverUrl: fixture.resource })).resolves.toBe("AUTHORIZED");
+    expect(fixture.refreshTokensPresented).toEqual([issued.refresh_token]);
+    const current = (await store.getTokens())!;
+    expect(current.refresh_token).toBeTruthy();
+    expect(current.refresh_token).not.toBe(issued.refresh_token);
+    await expect(fixture.server.oauth.verifyAccessToken(current.access_token)).resolves.toMatchObject({
+      clientId: fixture.server.oauth.clientId,
+    });
+
+    // A refresh token the server no longer accepts is removed on invalid_grant.
+    await store.setTokens({ ...current, refresh_token: issued.refresh_token });
+    await expect(auth(provider, { serverUrl: fixture.resource })).resolves.toBe("REDIRECT");
+    await expect(store.getTokens()).resolves.toBeUndefined();
+  });
 
   it("rejects an expired and an unknown callback state with distinct errors", async () => {
     const fixture = await setup();

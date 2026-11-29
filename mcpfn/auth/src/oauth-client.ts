@@ -34,6 +34,7 @@ export {
   type McpFnEncryptedSessionRecord,
   type McpFnEncryptedSessionRecordPutOptions,
   type McpFnEncryptedSessionRecordStore,
+  type MemoryMcpFnOAuthSessionStoreOptions,
   type McpFnOAuthCredentialScope,
   type McpFnOAuthSessionStore,
   type McpFnPendingAuthorization,
@@ -74,8 +75,8 @@ export interface McpFnOAuthClientProviderOptions {
   /**
    * How long one worker's claim on a token refresh lasts without renewal, in
    * milliseconds. The holder renews it while its token request is
-   * outstanding and abandons the request if it can no longer renew it.
-   * Defaults to 30 seconds.
+   * outstanding; a sent request is never abandoned, and its response is
+   * applied against the token version it started from. Defaults to 30 seconds.
    */
   refreshClaimTtlMs?: number;
   /**
@@ -112,6 +113,8 @@ const RECENT_VERIFIER_LIMIT = 8;
 const TOKEN_MEMORY_LIMIT = 32;
 const REFRESH_WAIT_FIRST_DELAY_MS = 10;
 const REFRESH_WAIT_MAX_DELAY_MS = 250;
+/** Writes of an accepted rotation tried before the claim is left to expire. */
+const ACCEPTED_REFRESH_STORE_ATTEMPTS = 8;
 const TOKEN_WRITE_ATTEMPTS = 8;
 
 /** How a token request sent through `coordinateFetch()` ended, for the save that follows it. */
@@ -300,7 +303,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           flight = this.coordinatedRefresh(
             grant.refreshToken,
             handed,
-            (signal) => send(url, withSignal(init, signal)),
+            () => send(url, init),
           ).finally(() => this.refreshFlights.delete(key));
           this.refreshFlights.set(key, flight);
         }
@@ -594,7 +597,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private async coordinatedRefresh(
     refreshToken: string,
     handed: HandedOutRefreshToken | undefined,
-    send: (signal?: AbortSignal) => Promise<Response>,
+    send: () => Promise<Response>,
   ): Promise<CoordinatedResult> {
     // Without compare-and-set only this instance's refreshes are shared; the
     // SDK saves the response last-writer-wins.
@@ -656,12 +659,17 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
    * version it started from. Resolves `undefined`, sending nothing, when the
    * session moved on before the claim landed or the claim is no longer
    * certainly held when the request would leave.
+   *
+   * Once sent, the request is never abandoned: the authorization server may
+   * already have consumed the refresh token, so only its response can carry
+   * the rotation. The claim is renewed while it is outstanding, and the
+   * response is applied against the start version even if the claim lapsed.
    */
   private async refreshUnderClaim(
     refreshToken: string,
     base: HandedOutRefreshToken,
     claim: McpFnTokenRefreshClaim,
-    send: (signal?: AbortSignal) => Promise<Response>,
+    send: () => Promise<Response>,
   ): Promise<CoordinatedResult | undefined> {
     const version = base.version!;
     const lease = this.holdClaim(claim);
@@ -671,24 +679,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       // A claim acknowledged late may already have lapsed, and another worker
       // may have taken it: send only while it is held with a margin to spare.
       if (!lease.usable()) return undefined;
-      let snapshot: TokenResponseSnapshot;
-      try {
-        snapshot = await snapshotOf(await send(lease.signal));
-      } catch (error) {
-        if (!lease.lost) throw error;
-        // The claim could no longer be kept: another worker may take it
-        // over, so this request was abandoned.
-        const after = await this.store.getTokenRecord!();
-        if (after.version !== version && !(!after.tokens && after.rejectedVersion === version)) {
-          return this.answerWithCurrent(base, after);
-        }
-        return {
-          snapshot: oauthErrorSnapshot(
-            "temporarily_unavailable",
-            "The OAuth token refresh was abandoned when its claim could not be renewed",
-          ),
-        };
-      }
+      const snapshot = await snapshotOf(await send());
       const parsed = parseTokenResponse(snapshot);
       if (parsed) {
         const next = {
@@ -696,7 +687,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           ...parsed,
           ...(typeof base.issuer === "string" ? { issuer: base.issuer } : {}),
         } as OAuthTokens;
-        if (await this.storeRefresh(next, version)) return { snapshot, outcome: "stored" };
+        if (await this.storeAccepted(next, version, lease)) return { snapshot, outcome: "stored" };
         // The session changed while the request was outstanding (sign-out or
         // a new authorization): its tokens win over this response.
         return this.answerWithCurrent(base, await this.store.getTokenRecord!());
@@ -715,52 +706,74 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   /**
+   * Stores a rotation the authorization server accepted. A failed write is
+   * retried for one claim lifetime while the claim is kept, because releasing
+   * it would let another worker present the refresh token the server has
+   * already consumed. If the store still fails, the claim is left to expire
+   * rather than released, and the error is surfaced.
+   */
+  private async storeAccepted(
+    next: OAuthTokens,
+    version: string,
+    lease: { keep(): void },
+  ): Promise<boolean> {
+    const deadline = this.now() + this.refreshClaimTtlMs;
+    let delay = REFRESH_WAIT_FIRST_DELAY_MS;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.storeRefresh(next, version);
+      } catch (error) {
+        if (attempt >= ACCEPTED_REFRESH_STORE_ATTEMPTS || this.now() + delay >= deadline) {
+          lease.keep();
+          throw error;
+        }
+      }
+      await sleep(delay);
+      delay = Math.min(delay * 2, REFRESH_WAIT_MAX_DELAY_MS);
+    }
+  }
+
+  /**
    * Keeps `claim` while a token request is outstanding: renews it every
    * quarter of its lifetime while this holder still owns it and its token
-   * version is still stored, and aborts the request before the claim could
-   * lapse, once another holder has it, or once the session moved on.
+   * version is still stored (or was removed by a rejection of that version,
+   * which this refresh may still restore). Renewal stops once the claim is
+   * lost or the session moved on; the outstanding request is never aborted.
    */
   private holdClaim(claim: McpFnTokenRefreshClaim) {
-    const controller = new AbortController();
     const ttl = this.refreshClaimTtlMs;
     const margin = Math.max(1, Math.floor(ttl / 4));
     let heldUntil = claim.expiresAt;
-    let lost = false;
+    let renewing = true;
+    let kept = false;
     let renewal: Promise<void> | undefined;
-    const abandon = () => {
-      if (lost) return;
-      lost = true;
-      controller.abort(new Error("McpFn OAuth refresh claim could not be kept"));
-    };
     const renew = async () => {
       const current = await this.store.getTokenRecord!();
       const rejectedHere = !current.tokens && current.rejectedVersion === claim.tokenVersion;
       if (current.version !== claim.tokenVersion && !rejectedHere) {
-        abandon();
+        renewing = false;
         return;
       }
       const renewed = { ...claim, expiresAt: this.now() + ttl };
       if (await this.store.renewTokenRefresh!(renewed, this.now())) heldUntil = renewed.expiresAt;
-      else abandon();
+      else renewing = false;
     };
     const timer = setInterval(() => {
-      if (lost) return;
-      if (this.now() >= heldUntil - margin) {
-        abandon();
-        return;
-      }
-      if (renewal) return;
+      if (!renewing || renewal) return;
       renewal = renew().catch(() => undefined).finally(() => { renewal = undefined; });
     }, margin);
     (timer as { unref?: () => void }).unref?.();
     return {
-      signal: controller.signal,
-      get lost() { return lost; },
       /** Held, by this worker's clock, for longer than the renewal margin. */
-      usable: () => !lost && this.now() < heldUntil - margin,
+      usable: () => renewing && this.now() < heldUntil - margin,
+      /** Leaves the claim to expire on its own instead of releasing it. */
+      keep: () => { kept = true; },
       release: async () => {
         clearInterval(timer);
-        await renewal;
+        renewing = false;
+        // A renewal still in flight never recreates a released claim, so the
+        // release does not wait for it (a stalled store would hold it up).
+        if (kept) return;
         await this.store.releaseTokenRefresh!(claim.holder).catch(() => undefined);
       },
     };
@@ -1273,22 +1286,6 @@ function unknownRequestState(): McpFnOAuthStateError {
     "MCPFN_STATE_UNKNOWN",
     "MCP authorization request state does not match a pending authorization",
   );
-}
-
-/** `init` with `signal` added; either signal aborts the request. */
-function withSignal(init: RequestInit | undefined, signal: AbortSignal | undefined): RequestInit | undefined {
-  if (!signal) return init;
-  const outer = init?.signal;
-  if (!outer) return { ...init, signal };
-  const controller = new AbortController();
-  const forward = (source: AbortSignal) => {
-    if (!controller.signal.aborted) controller.abort(source.reason);
-  };
-  for (const source of [outer, signal]) {
-    if (source.aborted) forward(source);
-    else source.addEventListener("abort", () => forward(source), { once: true });
-  }
-  return { ...init, signal: controller.signal };
 }
 
 function oauthErrorOf(snapshot: TokenResponseSnapshot): string | undefined {

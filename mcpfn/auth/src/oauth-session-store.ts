@@ -188,9 +188,19 @@ export interface McpFnOAuthSessionStore {
 
 const MEMORY_PENDING_AUTHORIZATION_LIMIT = 64;
 
+export interface MemoryMcpFnOAuthSessionStoreOptions {
+  /**
+   * `"compare-and-set"` makes providers sharing this store coordinate their
+   * refreshes, which then requires `coordinateFetch()` for refreshes the SDK
+   * sends. The default, `"last-writer-wins"`, keeps the 0.1.0 behaviour: the
+   * SDK's refresh saves and `invalid_grant` removals apply as they arrive.
+   */
+  consistency?: "compare-and-set" | "last-writer-wins";
+}
+
 export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
   readonly security = "memory" as const;
-  readonly consistency = "compare-and-set" as const;
+  readonly consistency: "compare-and-set" | "last-writer-wins";
   private client?: OAuthClientInformationMixed;
   private tokenSet?: OAuthTokens;
   private tokenVersion?: string;
@@ -201,6 +211,10 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
   private readonly pending = new Map<string, McpFnPendingAuthorization>();
   private pendingGeneration = 0;
   private refreshClaim?: McpFnTokenRefreshClaim;
+
+  constructor(options: MemoryMcpFnOAuthSessionStoreOptions = {}) {
+    this.consistency = options.consistency ?? "last-writer-wins";
+  }
 
   async getClientInformation(): Promise<OAuthClientInformationMixed | undefined> {
     return this.client ? structuredClone(this.client) : undefined;

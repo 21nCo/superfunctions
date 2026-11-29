@@ -115,14 +115,18 @@ from one token version on a provider share one request, and with a versioned
 store only the worker holding the session's refresh claim presents the
 refresh token. The session has one claim: no worker takes it while another
 holder's claim on any token version is live. The holder sends only while its
-claim is held with a quarter of its lifetime to spare, renews it while its
-request is outstanding (only while it still holds it), and abandons the
-request when it can no longer renew it or the session moved on, so no other
-worker presents the same refresh token meanwhile. Claim expiry compares the
-clocks of different workers: keep them within a quarter of
-`refreshClaimTtlMs` of each other. A request abandoned after the
-authorization server accepted it loses that rotation; the claim lifetime
-bounds how long a slow request can run before that happens. The other workers wait until the
+claim is held with a quarter of its lifetime to spare and renews it while its
+request is outstanding (only while it still holds it), so no other worker
+presents the same refresh token meanwhile. A sent request is never
+abandoned: the authorization server may already have consumed the refresh
+token, so its response is applied against the token version it started from
+even if the claim could not be renewed. A rotation the server accepted whose
+write fails is retried for one claim lifetime while the claim is kept; if it
+still fails, the claim is left to expire rather than released, and the error
+is surfaced. A response lost in transit after the server accepted the
+refresh is a limit of the protocol: that rotation is lost and the session
+needs a new authorization. Claim expiry compares the clocks of different
+workers: keep them within a quarter of `refreshClaimTtlMs` of each other. The other workers wait until the
 stored token version moves on and then use the stored tokens, whether or not
 the refresh token changed, so their `auth()` also ends `AUTHORIZED` without a
 second request. A worker whose token version was removed by another worker's
@@ -161,8 +165,10 @@ Make the record store versioned: set `versioned: true`, return each record's
 `version` from `get()`, and make `put(key, record, { expectedVersion })` write
 only while the stored version matches (`null`: no record) and resolve `false`
 otherwise. Versions must change on every write and never repeat for a key,
-even after a delete. `MemoryMcpFnOAuthSessionStore` is versioned within its
-process. A versioned encrypted session keeps its pending-authorization
+even after a delete. `new MemoryMcpFnOAuthSessionStore({ consistency:
+"compare-and-set" })` is versioned within its process; by default it is
+last-writer-wins, as in 0.1.0, so the SDK's own refreshes through it need no
+`coordinateFetch()`. A versioned encrypted session keeps its pending-authorization
 generation in the token record, so a token write can be conditioned on it.
 
 > **Warning:** a record store without `versioned: true` is last-writer-wins.

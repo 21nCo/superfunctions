@@ -71,7 +71,7 @@ type StoreKind = "memory" | "encrypted-versioned" | "encrypted-unversioned";
 /** Returns a factory: every call is a new worker's view of the same session. */
 function sharedSession(kind: StoreKind, evictAt?: () => number): () => McpFnOAuthSessionStore {
   if (kind === "memory") {
-    const store = new MemoryMcpFnOAuthSessionStore();
+    const store = new MemoryMcpFnOAuthSessionStore({ consistency: "compare-and-set" });
     return () => store;
   }
   const backend = recordStore(kind === "encrypted-versioned", evictAt);
@@ -886,7 +886,7 @@ describe("encrypted session store without a global Web Crypto", () => {
 
 describe("memory session store", () => {
   it("returns tokens and their version from the same moment", async () => {
-    const store = new MemoryMcpFnOAuthSessionStore();
+    const store = new MemoryMcpFnOAuthSessionStore({ consistency: "compare-and-set" });
     await store.setTokens(tokenSet("one"));
     const reading = store.getTokenRecord();
     await store.setTokens(tokenSet("two"));
@@ -924,9 +924,11 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 /**
  * A token endpoint that rotates refresh tokens and rejects any reuse; with
  * `rotate: false` it keeps the refresh token. Held requests honour their
- * abort signal.
+ * abort signal. With `consumeFirst`, a refresh is accepted (and its refresh
+ * token consumed) before its response is held, as a server that has
+ * processed the request but whose answer is still in transit.
  */
-function authorizationServer(options: { rotate?: boolean } = {}) {
+function authorizationServer(options: { rotate?: boolean; consumeFirst?: boolean } = {}) {
   let issued = 1;
   const live = new Set(["test-refresh-one"]);
   const presented: string[] = [];
@@ -939,19 +941,26 @@ function authorizationServer(options: { rotate?: boolean } = {}) {
     const refreshToken = form.get("refresh_token")!;
     presented.push(refreshToken);
     arrived();
-    if (gate) await abortable(gate, init?.signal ?? undefined);
-    if (!live.has(refreshToken)) return json(400, { error: "invalid_grant" });
-    issued += 1;
-    if (options.rotate === false) {
-      return json(200, { access_token: `test-access-r${issued}`, token_type: "Bearer" });
+    if (gate && !options.consumeFirst) await abortable(gate, init?.signal ?? undefined);
+    let response: Response;
+    if (!live.has(refreshToken)) {
+      response = json(400, { error: "invalid_grant" });
+    } else {
+      issued += 1;
+      if (options.rotate === false) {
+        response = json(200, { access_token: `test-access-r${issued}`, token_type: "Bearer" });
+      } else {
+        live.delete(refreshToken);
+        live.add(`test-refresh-r${issued}`);
+        response = json(200, {
+          access_token: `test-access-r${issued}`,
+          refresh_token: `test-refresh-r${issued}`,
+          token_type: "Bearer",
+        });
+      }
     }
-    live.delete(refreshToken);
-    live.add(`test-refresh-r${issued}`);
-    return json(200, {
-      access_token: `test-access-r${issued}`,
-      refresh_token: `test-refresh-r${issued}`,
-      token_type: "Bearer",
-    });
+    if (gate && options.consumeFirst) await abortable(gate, init?.signal ?? undefined);
+    return response;
   };
   return {
     fetchFn,
@@ -1115,17 +1124,96 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
   });
 
-  it("abandons its request once its claim can no longer be renewed", async () => {
+  it("keeps waiting for a sent request after its claim could not be renewed, and stores the rotation", async () => {
     const session = await authorized();
-    const server = authorizationServer();
-    server.hold();
+    const server = authorizationServer({ consumeFirst: true });
+    const release = server.hold();
     const store = session();
     // Another holder has the claim by the time it is first renewed.
     const losing = override(store, { renewTokenRefresh: async () => false });
     const a = worker(losing, { clock: () => new Date(), refreshClaimTtlMs: 40 });
-    await expect(sdkRefresh(a, server.fetchFn)).resolves.toBe("temporarily_unavailable");
+    const refreshing = sdkRefresh(a, server.fetchFn);
+    await server.firstArrival;
+    await sleep(100);
+    release();
+    await expect(refreshing).resolves.toBe("AUTHORIZED");
     expect(server.presented).toEqual(["test-refresh-one"]);
-    await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("one"));
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+  });
+
+  it("never abandons a sent refresh while its claim renewals stall, so a waiting worker does not present the consumed refresh token", async () => {
+    const session = await authorized();
+    // The server has already rotated the refresh token; only its answer is delayed.
+    const server = authorizationServer({ consumeFirst: true });
+    const release = server.hold();
+    let now = START;
+    const clock = () => new Date(now);
+    let unstall!: () => void;
+    const stalled = new Promise<void>((resolve) => { unstall = resolve; });
+    const store = session();
+    const slowRenewals = override(store, {
+      renewTokenRefresh: async (claim, at) => {
+        await stalled;
+        return store.renewTokenRefresh!(claim, at);
+      },
+    });
+    const a = worker(slowRenewals, { clock, refreshClaimTtlMs: 40 });
+    const b = worker(session(), { clock, refreshClaimTtlMs: 40 });
+    const first = sdkRefresh(a, server.fetchFn);
+    await server.firstArrival;
+    const second = sdkRefresh(b, server.fetchFn);
+    // Past three quarters of the claim lifetime, with no renewal acknowledged;
+    // the stored claim is still live.
+    now = START + 35;
+    await sleep(60);
+    release();
+    await expect(Promise.all([first, second])).resolves.toEqual(["AUTHORIZED", "AUTHORIZED"]);
+    unstall();
+    expect(server.presented).toEqual(["test-refresh-one"]);
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+  });
+
+  it("retries storing an accepted rotation while it keeps the claim, so no worker presents the consumed refresh token", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const store = session();
+    let failures = 0;
+    let waiting: Promise<string> | undefined;
+    const flaky = override(store, {
+      compareAndSetTokens: async (value, expectedVersion, options) => {
+        if (value?.refresh_token === "test-refresh-r2" && failures++ === 0) {
+          // Another worker starts refreshing while the write is failing.
+          waiting = sdkRefresh(worker(session()), server.fetchFn);
+          await sleep(30);
+          throw Object.assign(new Error("test storage timeout"), { code: "TEST_STORAGE_TIMEOUT" });
+        }
+        return store.compareAndSetTokens!(value, expectedVersion, options);
+      },
+    });
+    await expect(sdkRefresh(worker(flaky), server.fetchFn)).resolves.toBe("AUTHORIZED");
+    await expect(waiting).resolves.toBe("AUTHORIZED");
+    expect(failures).toBeGreaterThanOrEqual(2);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+  });
+
+  it("leaves its claim to expire instead of releasing it when an accepted rotation cannot be stored", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const store = session();
+    const failing = override(store, {
+      compareAndSetTokens: async () => {
+        throw Object.assign(new Error("test storage outage"), { code: "TEST_STORAGE_OUTAGE" });
+      },
+    });
+    let now = START;
+    const refreshing = sdkRefresh(worker(failing, { clock: () => new Date(now += 5), refreshClaimTtlMs: 40 }), server.fetchFn);
+    await expect(refreshing).rejects.toThrow(/test storage outage/);
+    // Another worker finds the claim still held rather than presenting the consumed token.
+    const { version } = await store.getTokenRecord!();
+    await expect(store.claimTokenRefresh!({ holder: "test-other", tokenVersion: version!, expiresAt: START + 1_000 }, START))
+      .resolves.toBe(false);
+    expect(server.presented).toEqual(["test-refresh-one"]);
   });
 
   it("waits while another worker's claim is live and takes over an abandoned one", async () => {
@@ -1520,14 +1608,16 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
   });
 
-  it("abandons its request once the session moves on, and answers with the stored tokens", async () => {
+  it("applies nothing once the session moved on while its request was outstanding, and answers with the stored tokens", async () => {
     const session = await authorized();
     const server = authorizationServer();
-    server.hold();
+    const release = server.hold();
     const a = worker(session(), { clock: () => new Date(), refreshClaimTtlMs: 40 });
     const refreshing = sdkRefresh(a, server.fetchFn);
     await server.firstArrival;
     await worker(session()).saveTokens(tokenSet("reauthorized"));
+    await sleep(60);
+    release();
     await expect(refreshing).resolves.toBe("AUTHORIZED");
     expect(server.presented).toEqual(["test-refresh-one"]);
     await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("reauthorized"));
@@ -1669,6 +1759,22 @@ describe("stores without versioning", () => {
     await expect(provider.tokens()).resolves.toEqual(tokenSet("two"));
     await provider.invalidateCredentials("tokens");
     await expect(provider.tokens()).resolves.toBeUndefined();
+  });
+
+  it("include an explicitly passed memory store, which stays last-writer-wins unless it opts in", async () => {
+    const store = new MemoryMcpFnOAuthSessionStore();
+    expect(store.consistency).toBe("last-writer-wins");
+    expect(new MemoryMcpFnOAuthSessionStore({ consistency: "compare-and-set" }).consistency).toBe("compare-and-set");
+    const provider = worker(store);
+    await provider.saveTokens(tokenSet("one"));
+    // The SDK's own refresh, without the coordinated fetch, saves the rotation.
+    await provider.tokens();
+    await provider.saveTokens(tokenSet("two"));
+    await expect(worker(store).tokens()).resolves.toEqual(tokenSet("two"));
+    // ...and its invalid_grant removes the tokens.
+    await provider.tokens();
+    await provider.invalidateCredentials("tokens");
+    await expect(worker(store).tokens()).resolves.toBeUndefined();
   });
 
   it("refuse a compare-and-set declaration without the versioned operations", () => {
