@@ -196,7 +196,7 @@ await minter.revoke(revokeHandle); // idempotent
 - `expiresAt` is when the provider stops accepting the secret. Each minter documents how it treats a `ttl` its provider cannot honour exactly.
 - The interface and errors are also available from `@plugfn/core/credentials`, and the scope engine from `@plugfn/core/scopes`, without loading the rest of PlugFn (for Workers).
 
-`@plugfn/providers/github-app` provides `createGitHubAppMinter({ appId, privateKey })`, which mints GitHub App installation tokens:
+`@plugfn/providers/github-app` provides `createGitHubAppMinter({ appId, privateKey })`, which mints GitHub App installation tokens. It ships in the next `@plugfn/providers` release; `@plugfn/providers` 0.0.4 does not have it.
 
 - It signs the App JWT (RS256, `iat` back-dated 60 seconds, `exp` 10 minutes after `iat`) with WebCrypto only, so it runs on Node and Workers. The private key may be PKCS#1 PEM (`BEGIN RSA PRIVATE KEY`, as GitHub issues it) or PKCS#8 PEM (`BEGIN PRIVATE KEY`).
 - The grammar's input is `{ repositories: ['app'], permissions: { contents: 'read', issues: 'write' } }`: repository names without the owner (compared case-insensitively) and each permission at `read`, `write` or `admin`. A level covers the lower ones in `isSubset`. Any `admin` level and every `administration` permission classify as `destructive`.
