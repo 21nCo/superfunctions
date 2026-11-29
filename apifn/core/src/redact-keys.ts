@@ -176,9 +176,10 @@ const lastForm = (key: string): string => {
  * OAuth exchange or a URL, a weak or header-word-only name's only when token-shaped; any other one whatever its length.
  */
 export function collectable(key: string, value: unknown, names: ReadonlySet<string>, oauth: boolean): boolean {
-  if (isCount(key, value)) return false;
-  // A configured name (redactHeaders: Code) is a credential whatever its value, before the generic code rule.
+  // A configured name (redactHeaders: Code, X-Credential-Count) is a credential whatever its value, before the
+  // count and generic code rules.
   if (names.has(key.trim().toLowerCase())) return true;
+  if (isCount(key, value)) return false;
   if (lastForm(key) === "code") return oauth;
   if (isStrongName(key, names)) return true;
   return typeof value === "string" && value.length >= 8 && isOpaqueValue(value);

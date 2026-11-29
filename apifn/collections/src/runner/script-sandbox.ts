@@ -124,11 +124,15 @@ function isFrozenMember(target: object, prop: string | symbol): boolean {
  * it was frozen when assigned (its data then cannot change), the assignment is reported as unobserved, so the
  * exchange's provenance is incomplete; the object itself is assigned as written and sent as the base sent it.
  */
+/** Header objects scripts assigned, per request: every later script on that request gets them as assigned. */
+const SCRIPT_OWNED = new WeakMap<object, WeakSet<object>>();
+
 function observeRequest(req: ScriptRequestContext, onAssign: Observer): ScriptRequestContext {
   if (!onAssign) return req;
   const headerViews = new WeakMap<object, object>();
-  /** Header objects the script assigned: returned as assigned (identity kept); their assignment was reported. */
-  const scriptOwned = new WeakSet<object>();
+  /** Header objects a script assigned: returned as assigned (identity kept, across the request's scripts); their assignment was reported. */
+  const scriptOwned = SCRIPT_OWNED.get(req) ?? new WeakSet<object>();
+  SCRIPT_OWNED.set(req, scriptOwned);
   const assigned = (prop: string | symbol, value: unknown): void => {
     if (prop !== "headers" || value === null || typeof value !== "object" || OWN_VIEWS.has(value)) return;
     scriptOwned.add(value);

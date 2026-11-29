@@ -171,8 +171,9 @@ class Registry implements CredentialRegistry {
   add(value: unknown, floor = MIN_VALUE_LENGTH): void {
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") return;
     const text = String(value);
-    // A marker's own words (deep, values) are values like any other: scrub() never matches inside a marker span.
-    if (text.length < floor || text.length > MAX_VALUE_LENGTH || text.includes(REDACTED.slice(0, 9))) return;
+    // A marker's own words (deep, values), and text that only resembles a marker, are values like any other:
+    // scrub() never matches inside an exact marker span.
+    if (text.length < floor || text.length > MAX_VALUE_LENGTH) return;
     // A bare scheme (https:) is URL syntax: scrubbing it would remove every URL's scheme, so it is never a value.
     if (BARE_SCHEME.test(text)) return;
     const encoded = safe(() => encodeURIComponent(text), text);
@@ -620,6 +621,16 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
     }
     segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${mask(ctx, key, () => [...pieces(), percentDecode(tail), tail])}`;
     segments.length = keyed + 1;
+  } else {
+    // A nested URL a pass already kept (;next=https://Host/x, its userinfo removed) has no cut on a later pass: its
+    // host is still compared without case, as withoutUserinfo and urlIn compare one; the written port stays.
+    for (let i = 0; i + 2 < segments.length; i += 1) {
+      if (!/[A-Za-z][A-Za-z0-9+.-]*:$/.test(segments[i]) || segments[i + 1] !== "") continue;
+      const port = /:\d*$/.exec(segments[i + 2])?.[0] ?? "";
+      const hostname = segments[i + 2].slice(0, segments[i + 2].length - port.length);
+      const known = hostname.length >= MIN_VALUE_LENGTH - 1 && !MARKERS.includes(hostname) && [hostname, percentDecode(hostname)].some((name) => hostHasKnown(ctx.registry, name.toLowerCase()));
+      if (known) segments[i + 2] = `${mask(ctx, undefined, [hostname])}${port}`;
+    }
   }
   let path = segments.map((segment) => scrubPiece(redactMatrix(segment, ctx, depth), ctx, percentDecode)).join("/");
   const decoded = percentDecode(path);
@@ -992,8 +1003,19 @@ export function walkJson(root: unknown, ctx: Context): unknown {
   if (root === null || typeof root !== "object") return leaf(root);
   const output: unknown = Array.isArray(root) ? [] : {};
   const seen = new Set<object>([root]);
-  /** Objects walked under a credential owner (capture only), apart from seen, which de-duplicates the output. */
-  const owned = new Set<object>();
+  /**
+   * The owners each object was walked under (capture only), apart from seen, which de-duplicates the output: a weak
+   * owner (an unconfigured code) never stops a later, stronger one (client_secret) from walking it. Bounded in total
+   * by the node cap.
+   */
+  const ownedBy = new Map<object, Set<string>>();
+  let ownedCount = 0;
+  const owns = (value: object, owner: string): boolean => ownedBy.get(value)?.has(owner) ?? false;
+  const own = (value: object, owner: string): void => {
+    const owners = ownedBy.get(value) ?? new Set<string>();
+    ownedBy.set(value, owners.add(owner));
+    ownedCount += 1;
+  };
   const pending: Array<{ source: object; target: unknown; depth: number; key?: string }> = [{ source: root, target: output, depth: 1 }];
   while (pending.length > 0) {
     const { source, target, depth, key: inherited } = pending.pop()!;
@@ -1013,10 +1035,10 @@ export function walkJson(root: unknown, ctx: Context): unknown {
         if (seen.has(value)) {
           next = REPEATED;
           // A shared object first reached outside a credential is walked again (once, under the same node cap) for capture under one.
-          if (ctx.capture && owner !== undefined && !owned.has(value)) {
-            if (owned.size >= MAX_JSON_NODES) ctx.capture.unparsed();
+          if (ctx.capture && owner !== undefined && !owns(value, owner)) {
+            if (ownedCount >= MAX_JSON_NODES) ctx.capture.unparsed();
             else {
-              owned.add(value);
+              own(value, owner);
               pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth: depth + 1, key: owner });
             }
           }
@@ -1028,7 +1050,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
           next = credential ? mask(ctx, undefined, []) : deep ? TOO_DEEP : Array.isArray(value) ? [] : {};
           if ((!credential && !deep) || ctx.capture) {
             seen.add(value);
-            if (ctx.capture && owner !== undefined) owned.add(value);
+            if (ctx.capture && owner !== undefined) own(value, owner);
             pending.push({ source: value, target: credential || deep ? (Array.isArray(value) ? [] : {}) : next, depth: depth + 1, key: owner });
           }
         }

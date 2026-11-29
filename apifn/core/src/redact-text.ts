@@ -158,10 +158,11 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
         if (next < text.length) valueEnd = lineEndOf(text, next);
       }
       valueEnd = balancedEnd(text, valueStart, valueEnd, getMask());
-      // An ambiguous start tag: through the element's own closing tag (</password>, </ns:Password>) found within
-      // 256 characters, not another element's; else to the end of the line the bound reaches (bounded, fail closed).
+      // A start tag (an ambiguous one included): through the element's own closing tag (</password>, </ns:Password>),
+      // nested elements of its name counted, found within 256 characters; else through the rest of the text (the
+      // element's content has no known end: fail closed). Bounded work per tag, and the scan skips what it masked.
       if (tag.element) {
-        // A closing tag inside a CDATA section or a comment is content, not markup; one left open runs to the bound.
+        // A tag inside a CDATA section or a comment is content, not markup; one left open runs to the bound.
         const own = token.toLowerCase();
         const window = text.slice(valueStart, valueStart + 256);
         const literal: Array<[number, number]> = [];
@@ -169,11 +170,15 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
           const end = window.indexOf(open[0] === "<!--" ? "-->" : "]]>", open.index + open[0].length);
           literal.push([open.index, end < 0 ? window.length : end]);
         }
-        const close = [...window.matchAll(/<\/([\w.:-]{1,256})\s*>/g)].find(({ 1: name, index }) => {
+        let depth = 0;
+        const close = [...window.matchAll(/<(\/?)([\w.:-]{1,256})(?:\s[^<>]*)?>/g)].find(({ 0: whole, 1: closing, 2: name, index }) => {
           const lower = name.toLowerCase();
-          return (lower === own || lower.endsWith(`:${own}`)) && !literal.some(([from, to]) => index > from && index < to);
+          if ((lower !== own && !lower.endsWith(`:${own}`)) || literal.some(([from, to]) => index > from && index < to)) return false;
+          if (closing && depth === 0) return true;
+          depth += closing ? -1 : whole.endsWith("/>") ? 0 : 1;
+          return false;
         });
-        valueEnd = Math.max(valueEnd, close ? valueStart + close.index : lineEndOf(text, Math.min(text.length, valueStart + 256)));
+        valueEnd = close ? valueStart + close.index : text.length;
       }
       if (valueEnd > valueStart) spans.push([valueStart, valueEnd]);
       // Keep scanning inside the value for credential names in value position, but not for more keys.

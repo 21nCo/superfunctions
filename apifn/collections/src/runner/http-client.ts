@@ -347,8 +347,12 @@ export function createFetchHttpClient(
     const controller = new AbortController();
     const timeout = request.timeout ?? DEFAULT_TIMEOUT_MS;
     const timeoutId = setTimeout(() => controller.abort(), timeout);
+    // The caller's deadline covers the whole chain: once it aborts, no further hop is sent or reported.
+    const stop = (): void => controller.abort();
+    request.signal?.addEventListener("abort", stop, { once: true });
 
     try {
+      if (request.signal?.aborted) throw new Error("The request was aborted.");
       const headers = { ...request.headers };
       const cookieHeader = cookieJar.getCookieHeader(url);
       if (cookieHeader && !Object.keys(headers).some((name) => name.toLowerCase() === "cookie")) {
@@ -431,6 +435,7 @@ export function createFetchHttpClient(
       };
     } finally {
       clearTimeout(timeoutId);
+      request.signal?.removeEventListener("abort", stop);
     }
   }
 

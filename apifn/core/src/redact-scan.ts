@@ -62,9 +62,9 @@ export function tokenEnd(text: string, i: number): number {
 }
 
 /**
- * End of the separator after a key (closing quotes and space, then : = => %3D %3A, or > of a tag), or -1. An element
- * start tag whose end a quote makes ambiguous sets out.element: the value starts after the first >, and the caller
- * masks through the element's content (fail closed).
+ * End of the separator after a key (closing quotes and space, then : = => %3D %3A, or > of a tag), or -1. A non-empty
+ * element start tag sets out.element (when a quote makes its end ambiguous, the value starts after the first >), and
+ * the caller masks through the element's content (fail closed).
  */
 export function separatorEnd(text: string, start: number, end: number, out?: { element?: boolean }): number {
   // A command-line flag (--password value) or a tab-separated pair (token<TAB>value).
@@ -104,7 +104,12 @@ export function separatorEnd(text: string, start: number, end: number, out?: { e
       if (text[j] === ">" && first < 0) first = j;
       if (quote !== "") quote = text[j] === quote ? "" : quote;
       else if (text[j] === '"' || text[j] === "'") quote = text[j];
-      else if (text[j] === ">" && j === first) return text[j - 1] === "/" ? -1 : j + 1;
+      else if (text[j] === ">" && j === first) {
+        if (text[j - 1] === "/") return -1;
+        // A non-empty element: its content may span lines, so the caller masks through its own closing tag.
+        if (out) out.element = true;
+        return j + 1;
+      }
       // A quoted attribute holding > then /> with no markup between (hint="a>b"/>) is an empty element.
       else if (text[j] === ">") {
         if (text[j - 1] === "/" && !text.slice(first, j).includes("<")) return -1;

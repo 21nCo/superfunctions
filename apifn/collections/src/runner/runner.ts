@@ -145,12 +145,15 @@ function interpolateRequest(
 
 async function withTimeout<T>(
   promise: Promise<T>,
-  timeoutMs: number
+  timeoutMs: number,
+  controller?: AbortController
 ): Promise<T> {
   let timeout: NodeJS.Timeout | undefined;
 
   return new Promise<T>((resolve, reject) => {
     timeout = setTimeout(() => {
+      // The send is cancelled, not left running: a later hop could add a credential after the report is built.
+      controller?.abort();
       reject(new Error(`Request timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
@@ -388,28 +391,36 @@ function withheldResult(result: RequestResult): RequestResult {
   };
 }
 
+/** Methods a streamed record names; any other method is spec text and shows as CUSTOM until the final report. */
+const STREAMED_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"]);
+const STREAMED_WARNINGS = new Set<string>(Object.values(PROVENANCE_WARNINGS));
+const streamedMethod = (method: string): string => (STREAMED_METHODS.has(method.toUpperCase()) ? method.toUpperCase() : "CUSTOM");
+const STREAMED_LABEL = `${WITHHELD} (in the final report)`;
+
 /**
- * A sanitized result as streamed before the run's registry is complete: only outcomes no later item can reveal
- * (method, status, codes, durations, assertion pass/fail, the spec's fixed warnings). A later response may name a value this item's name, path,
- * URL, headers or body carried, so those, the response's headers and body, assertion names and values and error text
- * are withheld (the final report and onComplete hold them).
+ * A sanitized result as streamed before the run's registry is complete: only fixed labels and outcomes no later
+ * item can reveal (a standard method or CUSTOM, status, codes, durations, assertion pass/fail, the fixed provenance
+ * warnings). A later response may name a value this item's name, path, URL, headers, body, custom method or an
+ * interpolation warning carried, so those, the response's headers and body, assertion names and values and error
+ * text are withheld (the final report and onComplete hold them).
  */
 function streamedResult(result: RequestResult): RequestResult {
-  const withheld = `${WITHHELD} (in the final report)`;
+  const withheld = STREAMED_LABEL;
+  const warnings = result.warnings?.filter((warning) => STREAMED_WARNINGS.has(warning));
   return {
     name: withheld,
     path: withheld,
-    method: result.method,
+    method: streamedMethod(result.method),
     // A URL field holds the bare marker, which every later URL pass keeps unchanged.
     url: WITHHELD,
     status: result.status,
     statusCode: result.statusCode,
     duration: result.duration,
-    request: { method: result.request.method, url: WITHHELD, headers: {} },
+    request: { method: streamedMethod(result.request.method), url: WITHHELD, headers: {} },
     response: result.response && { status: result.response.status, size: result.response.size, headers: {}, body: withheld },
     assertions: result.assertions.map(({ passed }) => ({ name: withheld, passed })),
     attempts: result.attempts?.map(({ attempt, statusCode, duration }) => ({ attempt, statusCode, duration })),
-    warnings: result.warnings,
+    warnings: warnings?.length ? warnings : undefined,
     error: result.error === undefined ? undefined : withheld,
   };
 }
@@ -451,7 +462,7 @@ async function executeRequest(
     stopped?: () => boolean;
   }
 ): Promise<Finished> {
-  const { scripts, registry, metadata } = options;
+  const { scripts, registry } = options;
   const requestContext = options.isolateContext ? { ...options.context } : options.context;
   // Sticky for the item: a collection that fails anywhere (a script's request, a sent hop, a received hop, any
   // attempt's response, retried or not) leaves credentials the run cannot scrub, so the item's report withholds
@@ -476,7 +487,8 @@ async function executeRequest(
   }
   remember(() => collectCollectionItem(registry, entry.item));
   if (interpolated) track(() => registry.collectRequest(interpolated!));
-  options.reporter?.onRequestStart?.({ ...entry.item, name: metadata(entry.item.name), path: metadata(entry.item.path) });
+  // A fixed record: the item's name, path and request are spec text a later response may reveal (onComplete names them).
+  options.reporter?.onRequestStart?.({ kind: "request", name: STREAMED_LABEL, path: STREAMED_LABEL });
   if (!interpolated) throw interpolationError;
 
   const mutableRequest: ScriptRequestContext = {
@@ -580,6 +592,10 @@ async function executeRequest(
     let sentHeaders: Record<string, string> | undefined;
     let response: HttpClientResponse;
 
+    // One deadline for the attempt's whole redirect chain. Once it passes, the client is told to stop and any hop
+    // it still reports is ignored: nothing that reaches the run after the attempt ended can feed the registry.
+    const controller = new AbortController();
+    const live = (): boolean => !controller.signal.aborted;
     try {
       // A getter that threw while the request was read fails each attempt, as a send that read it would.
       if (read.failed) throw read.error;
@@ -592,11 +608,14 @@ async function executeRequest(
           timeout: options.timeout,
           followRedirects: entry.request.settings?.followRedirects,
           maxRedirects: entry.request.settings?.maxRedirects,
+          signal: controller.signal,
           onSent: (hop) => {
+            if (!live()) return;
             sentHeaders ??= { ...hop.headers };
             track(() => registry.collectRequest(hop));
           },
           onReceived: (hop) => {
+            if (!live()) return;
             // A head the client could not read taints the item's report, as an unreadable response does.
             if (hop?.incomplete === true) {
               incomplete = true;
@@ -605,7 +624,8 @@ async function executeRequest(
             track(() => registry.collectResponse(hop));
           },
         }),
-        options.timeout
+        options.timeout,
+        controller
       );
     } catch (error) {
       const message = errorMessage(error);

@@ -61,33 +61,8 @@ export function createConsoleReporter(options: ConsoleReporterOptions = {}): Run
     },
 
     onRequestComplete(unsanitized: RequestResult): void {
-      const result = boundary.result(unsanitized);
-      const duration = `${result.duration}ms`;
-      const statusCode = result.statusCode ? ` ${result.statusCode}` : "";
-      write(`  ${badge(result.status, useColor)}  ${result.method}${statusCode}  ${result.name}  ${c.dim(duration)}\n`);
-
-      if (result.status === "failed" || result.status === "error") {
-        if (result.error) {
-          write(`         ${c.red(result.error)}\n`);
-        }
-        for (const assertion of result.assertions) {
-          if (!assertion.passed) {
-            const detail =
-              assertion.expected !== undefined && assertion.actual !== undefined
-                ? ` (expected: ${JSON.stringify(assertion.expected)}, actual: ${JSON.stringify(assertion.actual)})`
-                : assertion.error
-                  ? ` (${assertion.error})`
-                  : "";
-            write(`         ${c.red(`✗ ${assertion.name}${detail}`)}\n`);
-          }
-        }
-      }
-
-      if (result.warnings && result.warnings.length > 0) {
-        for (const warning of result.warnings) {
-          write(`         ${c.yellow(`⚠ ${warning}`)}\n`);
-        }
-      }
+      // Results print once, from the final report in onComplete; a streamed record only seeds the registry.
+      boundary.result(unsanitized);
     },
 
     onComplete(report: RunReport): void {
@@ -98,12 +73,14 @@ export function createConsoleReporter(options: ConsoleReporterOptions = {}): Run
       for (const result of results) {
         const statusCode = result.statusCode ? ` ${result.statusCode}` : "";
         write(`  ${badge(result.status, useColor)}  ${result.method}${statusCode}  ${result.name}  ${c.dim(`${result.duration}ms`)}\n`);
-        if (result.status !== "failed" && result.status !== "error") continue;
-        if (result.error) write(`         ${c.red(result.error)}\n`);
-        for (const assertion of result.assertions.filter((item) => !item.passed)) {
-          const detail = assertion.expected !== undefined && assertion.actual !== undefined ? ` (expected: ${JSON.stringify(assertion.expected)}, actual: ${JSON.stringify(assertion.actual)})` : assertion.error ? ` (${assertion.error})` : "";
-          write(`         ${c.red(`✗ ${assertion.name}${detail}`)}\n`);
+        if (result.status === "failed" || result.status === "error") {
+          if (result.error) write(`         ${c.red(result.error)}\n`);
+          for (const assertion of result.assertions.filter((item) => !item.passed)) {
+            const detail = assertion.expected !== undefined && assertion.actual !== undefined ? ` (expected: ${JSON.stringify(assertion.expected)}, actual: ${JSON.stringify(assertion.actual)})` : assertion.error ? ` (${assertion.error})` : "";
+            write(`         ${c.red(`✗ ${assertion.name}${detail}`)}\n`);
+          }
         }
+        for (const warning of result.warnings ?? []) write(`         ${c.yellow(`⚠ ${warning}`)}\n`);
       }
       write("\n");
       write(`${"─".repeat(60)}\n`);

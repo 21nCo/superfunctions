@@ -123,7 +123,7 @@ function jsonScalarEnd(text: string, i: number): number {
  * each name occurrence that names a credential ({"name":"access_token","value":V,"name":"x","value":"y"}). Also every
  * number under a credential-named key as [key, as written]. Each is wrapped in its enclosing keys (and arrays), so a
  * credential owner ({"password":{"a":V,"a":"x"}}) still covers it; one under a pair member's key (whose sibling name
- * is not known yet) is walked so and sets incomplete. One pass, each string read once and each key classified once;
+ * is not known yet) or inside an array (its pair position is not kept) is walked so and sets incomplete. One pass, each string read once and each key classified once;
  * what it returns, wrapping keys included, is bounded by twice the text's length: past it (duplicates nested in dropped
  * values, deep wrapping) it stops with what it found and sets incomplete.
  */
@@ -178,7 +178,8 @@ export function droppedMembers(
     const c = text[i];
     if (c === "{" || c === "[") {
       const parent = frames[frames.length - 1];
-      const paired = (parent?.paired ?? false) || (pending !== undefined && pair(pending) !== undefined);
+      // Under a pair member's key, or inside an array (a [name, value] pair whose name the wrapping cannot keep).
+      const paired = (parent?.paired ?? false) || (pending !== undefined && pair(pending) !== undefined) || (parent !== undefined && !parent.members);
       frames.push({ members: c === "{" ? [] : undefined, seen: c === "{" ? new Set() : undefined, dropped: [], key: pending, start: i, cost: (parent?.cost ?? 0) + (pending?.length ?? 0) + 1, paired });
       pending = undefined;
     } else if (c === "}" || c === "]") {
@@ -421,10 +422,22 @@ export function derivePieces(span: string, key?: string, keep: KeepPiece = () =>
 
 /**
  * Each quoted member of a form as [opening quote, content as written]: a backslash inside quotes escapes the next
- * character (an auth-param quoted-string), and each quote kind pairs on its own, so pairs stay in phase. Linear.
+ * character (an auth-param quoted-string). One scan keeps a single active delimiter (the other kind is content:
+ * note='has"quote' proof="v"), and each quote kind also pairs on its own (an unpaired apostrophe in prose cannot hide
+ * a double-quoted value); the members of every scan are returned. Linear.
  */
 function quotedMembers(form: string): Array<[number, string]> {
   const members: Array<[number, string]> = [];
+  let active = "";
+  let start = -1;
+  for (let j = 0; j < form.length; j += 1) {
+    if (form[j] === "\\" && active) j += 1;
+    else if (!active && (form[j] === '"' || form[j] === "'")) [active, start] = [form[j], j];
+    else if (form[j] === active) {
+      members.push([start, form.slice(start + 1, j)]);
+      active = "";
+    }
+  }
   for (const quote of ['"', "'"]) {
     let open = -1;
     for (let j = 0; j < form.length; j += 1) {

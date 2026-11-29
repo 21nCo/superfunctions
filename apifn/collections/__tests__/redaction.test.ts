@@ -21,6 +21,7 @@ import {
   truncateUtf8,
 } from "@apifn/core";
 import { createCookieJar, createFetchHttpClient } from "../src/runner/http-client.js";
+import { executePreRequestScript } from "../src/runner/script-sandbox.js";
 import type { Collection, CollectionItem, CookieJar, HttpClient, HttpClientResponse, RunReport } from "../src/types.js";
 
 // Fake credentials are assembled at runtime, so no committed literal has a
@@ -832,34 +833,88 @@ describe("structured reporting boundary", () => {
 });
 
 describe("redaction work stays bounded", () => {
+  /**
+   * A deterministic work count for one synchronous run: the characters each string and RegExp primitive the passes
+   * call returns or scans (slice and split lengths, indexOf and exec scan lengths, one per charCodeAt). A pass that
+   * re-scans or re-slices its input per step counts quadratically, whatever the machine's load.
+   */
+  const counted = (work: () => unknown): number => {
+    let total = 0;
+    const patched: Array<[object, string, unknown]> = [];
+    const wrap = <T extends object>(target: T, name: string, cost: (result: any, self: any, args: any[]) => number) => {
+      const original = (target as any)[name];
+      patched.push([target, name, original]);
+      (target as any)[name] = function (this: unknown, ...args: unknown[]) {
+        const result = original.apply(this, args);
+        total += cost(result, this, args);
+        return result;
+      };
+    };
+    const length = (result: any) => (typeof result === "string" ? result.length : Array.isArray(result) ? result.length : 0) + 1;
+    const scanned = (result: number, self: string, args: any[]) => 1 + Math.abs((result < 0 ? String(self).length : result) - Number(args[1] ?? 0));
+    wrap(String.prototype, "slice", length);
+    wrap(String.prototype, "substring", length);
+    wrap(String.prototype, "split", (result: string[]) => 1 + result.reduce((sum, part) => sum + part.length, 0));
+    wrap(String.prototype, "indexOf", scanned);
+    wrap(String.prototype, "lastIndexOf", (result: number, self: string) => 1 + (result < 0 ? String(self).length : String(self).length - result));
+    wrap(String.prototype, "charCodeAt", () => 1);
+    let from = 0;
+    const exec = RegExp.prototype.exec;
+    patched.push([RegExp.prototype, "exec", exec]);
+    RegExp.prototype.exec = function (this: RegExp, input: string) {
+      from = this.global || this.sticky ? this.lastIndex : 0;
+      const match = exec.call(this, input);
+      // An anchored or sticky pattern that fails stops at its start; any other scans the rest of the input.
+      const anchored = this.sticky || (this.source.startsWith("^") && !this.multiline);
+      total += 1 + (match ? match.index - from + match[0].length : anchored ? 0 : String(input).length - from);
+      return match;
+    };
+    try {
+      work();
+    } finally {
+      for (const [target, name, original] of patched.reverse()) (target as any)[name] = original;
+    }
+    return total;
+  };
   const elapsed = (work: () => unknown) => {
     let best = Number.POSITIVE_INFINITY;
-    for (let run = 0; run < 3; run += 1) {
+    for (let run = 0; run < 5; run += 1) {
       const started = performance.now();
       work();
       best = Math.min(best, performance.now() - started);
     }
-    return Math.max(best, 5);
+    return Math.max(best, 2);
   };
-  // 4x the input may cost about 4x the time (8x allowed for noise), never 16x.
-  const linear = (label: string, run: (scale: number) => unknown) => expect(elapsed(() => run(4)) / elapsed(() => run(1)), label).toBeLessThan(8);
+  // Primary: 4x the input counts at most 5x the work (linear is 4; a quadratic pass counts 16). Backstop for regex
+  // backtracking the count cannot see: 8x the input, fastest of five, under 24x the time (a quadratic pass takes 64x).
+  const linear = (label: string, run: (scale: number) => unknown) => {
+    run(1);
+    expect(counted(() => run(4)) / counted(() => run(1)), `${label} (work count)`).toBeLessThanOrEqual(5);
+    expect(elapsed(() => run(8)) / elapsed(() => run(1)), `${label} (time)`).toBeLessThan(24);
+  };
 
   it("keeps each Layer 2 pass linear on hostile text", () => {
+    // The count itself tells a quadratic pass from a linear one (re-slicing the rest per step counts about 16x at 4x).
+    const quadratic = (scale: number) => {
+      const text = "x".repeat(1_000 * scale);
+      for (let at = 0; at < text.length; at += 1) text.slice(at).indexOf("y");
+    };
+    expect(counted(() => quadratic(4)) / counted(() => quadratic(1))).toBeGreaterThan(12);
     const keywordShapes = ["token=a ", 'name="X-Api-Key"\n', '{"name":"X-Api-Key","a":', "password: {\"a\": [", "(x-api-key ", "\\u0022access_token\\u0022:", "<password a=b "];
-    for (const shape of keywordShapes) linear(shape, (scale) => redactText(shape.repeat(Math.floor((50_000 * scale) / shape.length))));
+    for (const shape of keywordShapes) linear(shape, (scale) => redactText(shape.repeat(Math.floor((12_500 * scale) / shape.length))));
     const urlShapes = ["https://a b", ["//u", "p@h "].join(":"), "x:y?z ", "https://a\t"];
-    for (const shape of urlShapes) linear(shape, (scale) => redactText(shape.repeat(Math.floor((50_000 * scale) / shape.length))));
+    for (const shape of urlShapes) linear(shape, (scale) => redactText(shape.repeat(Math.floor((12_500 * scale) / shape.length))));
     // One URL token followed by many closers, which the token trim walks back over.
-    linear("closers", (scale) => redactText(`see https://h.example.test/x?a=1${")".repeat(5_000 * scale)}`));
-    linear("nested params", (scale) => redactUrl(`https://h.example.test/?${"next=%2Fcb%3Fa%3D1%3Bb%3D2&".repeat(5_000 * scale)}`));
+    linear("closers", (scale) => redactText(`see https://h.example.test/x?a=1${")".repeat(2_500 * scale)}`));
+    linear("nested params", (scale) => redactUrl(`https://h.example.test/?${"next=%2Fcb%3Fa%3D1%3Bb%3D2&".repeat(1_250 * scale)}`));
     // Backslash runs: escape detection and \\uXXXX decoding step over a run once, in text and in JSON member names.
-    linear("backslashes", (scale) => redactText(`token ${"\\".repeat(4_000 * scale)} x`));
-    linear("backslash key", (scale) => redactBody(JSON.stringify({ ["\\".repeat(4_000 * scale)]: 1 }), { contentType: "application/json" }));
-    linear("long word key", (scale) => redactText(`${"a".repeat(20_000 * scale)}token=x`));
-    linear("cookie parts", (scale) => redactHeaders({ "set-cookie": `a="b; ${"c=1, d=2; ".repeat(5_000 * scale)}`, cookie: "x=1; ".repeat(5_000 * scale) }));
+    linear("backslashes", (scale) => redactText(`token ${"\\".repeat(2_000 * scale)} x`));
+    linear("backslash key", (scale) => redactBody(JSON.stringify({ ["\\".repeat(2_000 * scale)]: 1 }), { contentType: "application/json" }));
+    linear("long word key", (scale) => redactText(`${"a".repeat(10_000 * scale)}token=x`));
+    linear("cookie parts", (scale) => redactHeaders({ "set-cookie": `a="b; ${"c=1, d=2; ".repeat(1_250 * scale)}`, cookie: "x=1; ".repeat(1_250 * scale) }));
     const registry = createCredentialRegistry();
     for (let index = 0; index < 2000; index += 1) registry.add(`credentialvalue${index}`);
-    linear("registry", (scale) => registry.scrub("credentialvalu".repeat(20_000 * scale)));
+    linear("registry", (scale) => registry.scrub("credentialvalu".repeat(5_000 * scale)));
     expect(registry.scrub("see credentialvalue42 here")).toBe("see [REDACTED] here");
   }, 30_000);
 
@@ -1160,7 +1215,8 @@ describe("round 9 boundary families", () => {
     const item = request(`call ${inline}`, { method: "GET", url: `{{baseUrl}}/x?access_token=${inline}` });
     const httpClient: HttpClient = { send: async () => reply(200, "{}") };
     await runCollection(collection([item]), { environment: "test", httpClient, reporter: { onRequestStart: (entry) => started.push(`${entry.name}|${entry.path}`) } });
-    expect(started).toEqual(["call [REDACTED]|call [REDACTED].yml"]);
+    // The runner's start record is fixed: the item's name and path are spec text a later response may reveal.
+    expect(started).toEqual([`${WITHHELD} (in the final report)|${WITHHELD} (in the final report)`]);
   });
 
   it("withholds every response header value when the response's provenance is incomplete", async () => {
@@ -4537,5 +4593,143 @@ describe("PR round 2 families", () => {
     const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
     for (const [where, text] of Object.entries(outputs)) for (const value of [encoded, cookie, "7654320"]) expect(text.includes(value), `${where} ${value}`).toBe(false);
     expect(report.results[1]?.assertions[0]).toMatchObject({ passed: false, actual: "echo [REDACTED] [REDACTED] [REDACTED]" });
+  });
+});
+
+describe("PR round 4 families", () => {
+  const letters = (label: string) => ["test", label, "letters"].join("").replace(/[^a-z]/g, "");
+  const reply = (body: string, headers: Record<string, string> = {}): HttpClientResponse => ({ status: 200, headers, body, size: body.length, duration: 1 });
+  const json = { "content-type": "application/json" };
+
+  it("streams and starts with fixed labels only: a later value equal to an unresolved variable, a custom method or an item name stays out", async () => {
+    const variable = letters("unresolvedvariable");
+    const verb = ["TEST", "VERB", "XQ"].join("");
+    const named = letters("itemnamevalue");
+    const httpClient: HttpClient = { send: async (req) => (req.url.endsWith("/token") ? reply(JSON.stringify({ access_token: variable, refresh_token: verb, id_token: named }), json) : reply("ok")) };
+    const items = [
+      request(`1-${named}`, { method: verb, url: `{{baseUrl}}/x/{{${variable}}}` }),
+      request("2-token", { method: "GET", url: "{{baseUrl}}/token" }),
+    ];
+    const early: unknown[] = [];
+    const logs = logCollector();
+    const consoleText: string[] = [];
+    const consoleReporter = createConsoleReporter({ write: (text) => consoleText.push(text), color: false });
+    const report = await runCollection(collection(items), {
+      environment: "test",
+      httpClient,
+      reporter: {
+        onRequestStart: (item) => (early.push(item), logs.reporter.onRequestStart?.(item as never), consoleReporter.onRequestStart?.(item)),
+        onRequestComplete: (result) => (early.push(result), logs.reporter.onRequestComplete?.(result), consoleReporter.onRequestComplete?.(result)),
+      },
+    });
+    const outputs = { streamed: JSON.stringify(early), logfn: JSON.stringify(logs.records), console: consoleText.join(""), json: JSON.stringify(report) };
+    for (const [where, text] of Object.entries(outputs)) for (const value of [variable, verb, named]) expect(text.includes(value), `${where} ${value}`).toBe(false);
+    expect(early[1]).toMatchObject({ method: "CUSTOM", status: "passed", request: { method: "CUSTOM" } });
+    expect((early[1] as { warnings?: unknown }).warnings).toBeUndefined();
+    expect(report.results[0]?.warnings?.[0]).toContain("[REDACTED]");
+  });
+
+  it("aborts the redirect chain when the runner's timeout passes: no later hop is reported or sent", async () => {
+    const late = letters("latehopvalue");
+    const signals: AbortSignal[] = [];
+    const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+      signals.push(init!.signal!);
+      if (String(url).endsWith("/start")) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return new Response(null, { status: 302, headers: { location: "/next" } });
+      }
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(new Response(null, { status: 302, headers: { location: `/cb?access_token=${late}` } })), 200);
+        init!.signal!.addEventListener("abort", () => (clearTimeout(timer), reject(new Error("aborted"))));
+      });
+    }) as typeof fetch;
+    const received: string[] = [];
+    const client = createFetchHttpClient({ fetchImpl });
+    const httpClient: HttpClient = { send: (req) => client.send({ ...req, onReceived: (hop) => (received.push(hop.url), req.onReceived?.(hop)) }) };
+    const report = await runCollection(collection([request("1-slow", { method: "GET", url: "{{baseUrl}}/start" })]), { environment: "test", httpClient, timeout: 40 });
+    expect(report.results[0]).toMatchObject({ status: "error" });
+    expect(signals).toHaveLength(2);
+    expect(signals[1]?.aborted).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(received).toHaveLength(1);
+    expect(signals).toHaveLength(2);
+  });
+
+  it("prints one console result row per request", async () => {
+    const consoleText: string[] = [];
+    const consoleReporter = createConsoleReporter({ write: (text) => consoleText.push(text), color: false });
+    await runCollection(collection([request("1-a", { method: "GET", url: "{{baseUrl}}/a" }), request("2-b", { method: "GET", url: "{{baseUrl}}/b" })]), {
+      environment: "test",
+      httpClient: { send: async () => reply("ok") },
+      reporter: { onRequestStart: (item) => consoleReporter.onRequestStart?.(item), onRequestComplete: (result) => consoleReporter.onRequestComplete?.(result), onComplete: (done) => consoleReporter.onComplete?.(done) },
+    });
+    const rows = consoleText.join("").split("\n").filter((line) => line.includes("PASS"));
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.trim().split(/\s+/).slice(-2, -1)[0])).toEqual(["1-a", "2-b"]);
+  });
+
+  it("registers a credential that only resembles a marker, a configured count-named header and a quoted member after another kind's quote", () => {
+    const marked = `${letters("fixture")}[REDACTED${letters("tail")}`;
+    const registry = createCredentialRegistry(["X-Credential-Count", "x-proof"]);
+    registry.add(marked);
+    const once = registry.scrub(`echo ${marked}`);
+    expect(once).toBe("echo [REDACTED]");
+    expect(registry.scrub(once)).toBe(once);
+    const count = String(483_271);
+    const proof = ["a", "!^&*", "b"].join("");
+    registry.collectResponse({ headers: { "x-credential-count": count, "x-proof": `note='has"quote' proof="${proof}"` } });
+    expect(registry.scrub(`echo ${count} ${proof}`)).toBe("echo [REDACTED] [REDACTED]");
+    const out = sanitizeRequestResult({ name: "n", method: "GET", url: "https://h.example.test/", status: "failed", duration: 1, assertions: [{ name: "a", passed: false, actual: marked, expected: count }], request: { method: "GET", url: "https://h.example.test/", headers: {} } }, { registry });
+    expect(out.assertions[0]).toMatchObject({ actual: "[REDACTED]", expected: "[REDACTED]" });
+  });
+
+  it("walks a shared object again under a stronger owner, and fails closed on a dropped member inside an array pair", () => {
+    const shared = { value: `${fake("shared-leaf")}9Q` };
+    const registry = createCredentialRegistry();
+    registry.collectRequest({ body: { code: shared, client_secret: shared } });
+    expect(registry.scrub(`echo ${shared.value}`)).toBe("echo [REDACTED]");
+    const dropped = `${fake("array-pair")}9Q`;
+    const target = createCredentialRegistry();
+    let incomplete = false;
+    try {
+      target.collectResponse({ body: `["access_token",{"a":"${dropped}","a":"x"}]`, headers: json });
+    } catch {
+      incomplete = true;
+    }
+    expect(incomplete || target.scrub(dropped) !== dropped).toBe(true);
+  });
+
+  it("masks a credential element through its own closing tag, nested elements counted, and fails closed with no close", () => {
+    const value = letters("plainvalue");
+    for (const body of [`<password>first\n${value}\n</password>`, `<password hint="a>b">first\n<password>inner</password>\n${value}\n</password>`, `<password hint="a>b">${"x\n".repeat(150)}${value}\n</password>`, `<password>first\n${value}`]) {
+      expect(redactText(body), body).not.toContain(value);
+      expect(redactText(redactText(body)), body).toBe(redactText(body));
+    }
+    expect(redactText(`<password>${value}</password> after-the-element`)).toBe("<password>[REDACTED]</password> after-the-element");
+  });
+
+  it("keeps a script-assigned headers object's identity across the request's scripts", async () => {
+    const req = { method: "GET", url: "https://h.example.test/a", headers: {} as Record<string, string> };
+    const onAssign = () => undefined;
+    expect(await executePreRequestScript({ code: `req.headers = Object.freeze({ "x-a": "1" });`, env: {}, req, onAssign } as never)).toEqual({});
+    const assigned = req.headers;
+    // A later script on the same request gets the object it assigned, not an observing view of it.
+    expect(await executePreRequestScript({ code: `req.seen = req.headers;`, env: {}, req, onAssign } as never)).toEqual({});
+    expect((req as unknown as { seen: unknown }).seen).toBe(assigned);
+  });
+
+  it("scrubs a nested host in any case on the final pass, after a later response registers it, in every output", async () => {
+    const host = letters("nestedcasehost");
+    const password = letters("nestedcasepassword");
+    const mixed = `${host.slice(0, 6).toUpperCase()}${host.slice(6)}`;
+    const httpClient: HttpClient = { send: async (req) => (req.url.endsWith("/token") ? reply(JSON.stringify({ access_token: host }), json) : reply("ok")) };
+    const failing = testScript(`test("fails", function() { expect(1).to.equal(2); });`);
+    const items = [
+      request("1-nested", { method: "GET", url: `{{baseUrl}}/a;next=https://u:${password}@${mixed}.example.test:443/cb` }, failing),
+      request("2-token", { method: "GET", url: "{{baseUrl}}/token" }),
+    ];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
+    for (const [where, text] of Object.entries(outputs)) for (const value of [host, password]) expect(text.toLowerCase().includes(value), `${where} ${value}`).toBe(false);
+    expect(report.results[0]?.url).toContain(":443/cb");
   });
 });
