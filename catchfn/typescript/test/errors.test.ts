@@ -232,9 +232,17 @@ describe("ErrorCollector", () => {
     },
   );
 
-  it("retains a frame with data: in its function name and an ordinary location", () => {
-    const stack = "    at load data: (/test-local.js:1:29)";
-    expect(redactStack(stack)).toBe(stack);
+  it.each(["load data:", "load data: asynchronously", "data: asynchronously"])(
+    "retains an ordinary frame when %s is its function name",
+    (name) => {
+      const stack = "    at " + name + " (/test-local.js:1:29)";
+      expect(redactStack(stack)).toBe(stack);
+    },
+  );
+
+  it("masks a bare inline URL with a quoted MIME header", () => {
+    const stack = '    at data:text/javascript;note="two (words), one value",test-inline-source:1:2';
+    expect(redactStack(stack)).toBe("    at [REDACTED_URL]");
   });
 
   it("does not bring later stack text into the retained prefix when a URL shrinks", () => {
