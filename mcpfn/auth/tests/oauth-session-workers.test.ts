@@ -444,6 +444,25 @@ function retentionIgnoringSession(versioned: boolean) {
   return { backend, session };
 }
 
+/** Holds the next write of a pending record (not the index) until `resume()`. */
+function pauseNextPendingPut(backend: ReturnType<typeof recordStore>) {
+  const put = backend.store.put.bind(backend.store);
+  let reached!: () => void;
+  let resume!: () => void;
+  const paused = new Promise<void>((resolve) => { reached = resolve; });
+  const gate = new Promise<void>((resolve) => { resume = resolve; });
+  let armed = true;
+  backend.store.put = async (key, value, options) => {
+    if (armed && key.includes(":pending:")) {
+      armed = false;
+      reached();
+      await gate;
+    }
+    return put(key, value, options);
+  };
+  return { paused, resume };
+}
+
 describe.each([true, false])(
   "encrypted pending records on a record store that ignores retainUntil (versioned: %s)",
   (versioned) => {
@@ -542,6 +561,93 @@ describe.each([true, false])(
       });
       // The expired callback took and deleted its record.
       expect(pendingRecordKeys(backend.records)).toHaveLength(1);
+    });
+
+    it("deletes a started record when another worker clears the session before it is written", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      const { paused, resume } = pauseNextPendingPut(backend);
+      // The start has listed its entry and is about to write its record.
+      const started = worker(session()).state();
+      await paused;
+      await worker(session()).invalidateCredentials("all");
+      resume();
+      const state = await started;
+      expect(pendingRecordKeys(backend.records)).toEqual([]);
+      await expect(worker(session()).validateAuthorizationState(state)).rejects.toMatchObject({
+        code: "MCPFN_STATE_UNKNOWN",
+      });
+      await worker(session()).invalidateCredentials("all");
+      expect(pendingRecordKeys(backend.records)).toEqual([]);
+    });
+
+    it("keeps a start's record reclaimable when its write lands but reports a failure", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      const put = backend.store.put.bind(backend.store);
+      let loseAcknowledgement = true;
+      backend.store.put = async (key, value, options) => {
+        const written = await put(key, value, options);
+        if (loseAcknowledgement && key.includes(":pending:")) {
+          loseAcknowledgement = false;
+          throw new Error("test: acknowledgement lost");
+        }
+        return written;
+      };
+      await expect(worker(session()).state()).rejects.toThrow("test: acknowledgement lost");
+      expect(pendingRecordKeys(backend.records)).toHaveLength(1);
+      await worker(session()).invalidateCredentials("all");
+      expect(pendingRecordKeys(backend.records)).toEqual([]);
+    });
+
+    it("refuses a start instead of exceeding the bound when expired records cannot be deleted", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      for (let index = 0; index < LIMIT; index += 1) await worker(session()).state();
+      const remove = backend.store.delete.bind(backend.store);
+      let deletesFail = true;
+      backend.store.delete = async (key) => {
+        if (deletesFail && key.includes(":pending:")) throw new Error("test: delete unavailable");
+        return remove(key);
+      };
+      // Every listed authorization has expired, but none of them can be deleted.
+      const later = at(START + DEFAULT_MCPFN_PENDING_AUTHORIZATION_TTL_MS + 60_000);
+      await expect(worker(session(), later).state()).rejects.toMatchObject({
+        code: "MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT",
+      });
+      expect(pendingRecordKeys(backend.records)).toHaveLength(LIMIT);
+      deletesFail = false;
+      await expect(worker(session(), later).state()).resolves.toEqual(expect.any(String));
+      expect(pendingRecordKeys(backend.records)).toHaveLength(1);
+    });
+
+    it("leaves no unlisted record when a clear lands between a binding's read and its write", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      const provider = worker(session());
+      const state = await provider.state();
+      await provider.saveCodeVerifier("test-code-verifier");
+      const { paused, resume } = pauseNextPendingPut(backend);
+      const binding = provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"))
+        .catch(() => undefined);
+      await paused;
+      await worker(session()).invalidateCredentials("all");
+      resume();
+      await binding;
+      expect(pendingRecordKeys(backend.records)).toEqual([]);
+    });
+
+    it("leaves no unlisted record when a callback takes a flow between its binding's read and write", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      const provider = worker(session());
+      const state = await provider.state();
+      await provider.saveCodeVerifier("test-code-verifier");
+      const { paused, resume } = pauseNextPendingPut(backend);
+      const binding = provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"))
+        .catch(() => undefined);
+      await paused;
+      await worker(session()).validateAuthorizationState(state);
+      resume();
+      await binding;
+      // Whatever the binding left is listed, so a clear reclaims it.
+      await worker(session()).invalidateCredentials("all");
+      expect(pendingRecordKeys(backend.records)).toEqual([]);
     });
   },
 );

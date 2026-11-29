@@ -232,15 +232,30 @@ generations and of authorizations past their 24-hour retention grace, and, at
 fails with the same error and no live sign-in is dropped. A clear that retires
 pending authorizations (`"all"`, `"state"` or `"verifier"`) deletes every
 listed record of the retired generations, and a callback, or an exchange
-finished without one, removes its own entry. So at most 64 pending records
-exist even on a record store that ignores `retainUntil`, such as one written
-before 0.2.0. A record whose delete fails stays listed and is tried again.
-On a versioned record store the index is written with compare-and-set, so
-concurrent starts on several workers keep every entry. Without versioning the
-index is last-writer-wins: a concurrent start on another worker can overwrite
-an entry, and if that authorization is then abandoned, its record is never
-deleted by the session (a store that ignores `retainUntil` keeps it). The
-authorization itself still completes.
+finished without one, removes its own entry. A start lists its record
+before writing it and checks the index again after the write: a record whose
+generation a clear retired in between is deleted, and, on a versioned store,
+so is one whose entry another worker reclaimed. A reclaim deletes each record
+before and again after it writes the index, so a delayed write that lands in
+between is removed too. A start whose record write fails keeps its entry,
+because the record may have been stored; the entry counts until the
+authorization expires and is reclaimed then. A record whose delete fails
+stays listed, counts toward the 64 and is tried again by the next change;
+while such records fill the bound, starts fail with the same error rather
+than exceed it. On a versioned record store the index is written with
+compare-and-set, so concurrent changes on several workers keep every entry,
+and at most 64 pending records exist even when the store ignores
+`retainUntil`, such as one written before 0.2.0. The one exception needs a
+failed delete: when both deletes of a reclaimed record fail while a delayed
+write of that record lands between them, the record is left unlisted.
+Without versioning the index is last-writer-wins: concurrent changes on
+several workers can overwrite each other's entries, so more than 64 records
+can exist. A start, and a binding of the PKCE verifier (which rewrites the
+record without a condition), list their own record again when they find its
+entry missing after the write, but an entry lost to a later concurrent index
+write is not restored: if that authorization is then abandoned, its record is
+never deleted by the session (a store that ignores `retainUntil` keeps it).
+The authorization itself still completes.
 
 > **Warning:** a record store without `versioned: true` is last-writer-wins.
 > Refreshes on different workers can each present the refresh token and

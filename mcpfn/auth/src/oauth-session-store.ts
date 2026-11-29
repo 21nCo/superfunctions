@@ -530,6 +530,12 @@ interface PendingIndexEntry {
 interface PendingIndexChange {
   entries: PendingIndexEntry[];
   reclaim: PendingIndexEntry[];
+  /**
+   * A new authorization's entry, listed only while fewer than the bound of
+   * entries remain listed after the reclaim, counting the entries whose
+   * record could not be deleted; otherwise the start is refused.
+   */
+  add?: PendingIndexEntry;
 }
 
 const PENDING_INDEX_PART = "pending-index";
@@ -640,7 +646,7 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     const part = pendingPart(state);
     const [stored, generation] = await Promise.all([read(part), currentGeneration()]);
     const value = asPendingAuthorization(stored.value, state);
-    return { part, stored, value: value && value.generation === generation ? value : undefined };
+    return { part, stored, generation, value: value && value.generation === generation ? value : undefined };
   };
   const retention = (value: McpFnPendingAuthorization) => ({
     retainUntil: value.expiresAt + MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS,
@@ -651,11 +657,16 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
    * after that generation began, so `change` never sees an entry newer than
    * the generation it is given, and never reclaims a flow started after it.
    * The records `change` reclaims are deleted before the index is written; one
-   * whose delete fails stays listed and is tried again by a later change. On a
+   * whose delete fails stays listed and is tried again by a later change.
+   * Once the index is written they are deleted again: a delayed write of one
+   * of them (a start or an unversioned binding) that lands between the first
+   * delete and the index write is removed, and one that lands later finds
+   * its entry gone when it settles (see `settlePendingRecord`). On a
    * versioned store the write is conditional on the index read, so concurrent
    * changes from several workers all land; without versioning the last writer
    * wins and another worker's concurrent entry can be lost. Resolves the
-   * generation `change` was given.
+   * generation `change` was given; throws MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT
+   * after writing the index when `add` is refused.
    */
   const updatePendingIndex = async (
     change: (entries: PendingIndexEntry[], generation: string) => PendingIndexChange,
@@ -664,19 +675,34 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       const stored = await read<unknown>(PENDING_INDEX_PART);
       const generation = await currentGeneration();
       const entries = asPendingIndexEntries(stored.value);
-      const { entries: next, reclaim } = change(entries, generation);
+      const { entries: next, reclaim, add } = change(entries, generation);
+      const deleted: PendingIndexEntry[] = [];
       for (const entry of reclaim) {
         try {
           await options.store.delete(key(entry.part));
+          deleted.push(entry);
         } catch {
           next.push(entry);
         }
       }
-      if (JSON.stringify(next) === JSON.stringify(entries)) return generation;
-      const written = await write(PENDING_INDEX_PART, { entries: next }, {
-        ...(versioned ? { expectedVersion: conditionOf(stored) } : {}),
-      });
-      if (written) return generation;
+      // Entries whose delete failed still have a record, so they count.
+      const admitted = add !== undefined && next.length < PENDING_AUTHORIZATION_LIMIT;
+      if (admitted) next.push(add);
+      if (JSON.stringify(next) !== JSON.stringify(entries)) {
+        const written = await write(PENDING_INDEX_PART, { entries: next }, {
+          ...(versioned ? { expectedVersion: conditionOf(stored) } : {}),
+        });
+        if (!written) continue;
+        for (const entry of deleted) {
+          try {
+            await options.store.delete(key(entry.part));
+          } catch {
+            // Only a write that raced the first delete can have left a record.
+          }
+        }
+      }
+      if (add !== undefined && !admitted) throw pendingAuthorizationLimitError("encrypted");
+      return generation;
     }
     throw Object.assign(
       new Error("McpFn OAuth pending-authorization index kept changing while it was being written"),
@@ -685,19 +711,43 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
   };
   /**
    * Removes a record's index entry once its record is gone. The record is
-   * already deleted, so a failure only leaves the entry listed: it counts as
-   * live until the authorization expires and is reclaimed after that.
+   * deleted again with the entry (a delayed unversioned binding may have
+   * written it back). A failure only leaves the entry listed: it counts
+   * toward the bound until the authorization expires and is reclaimed after
+   * that.
    */
   const forgetPendingRecord = async (part: string) => {
     try {
-      await updatePendingIndex((entries) => ({
-        entries: entries.filter((entry) => entry.part !== part),
-        reclaim: [],
-      }));
+      await updatePendingIndex((entries) => {
+        const listed = entries.filter((entry) => entry.part === part);
+        return { entries: entries.filter((entry) => entry.part !== part), reclaim: listed };
+      });
     } catch {
       // Bookkeeping only; see above.
     }
   };
+  /**
+   * Called after a pending record is written without a condition (a start,
+   * or a binding on an unversioned store), so that no record outlives its
+   * entry. The index and generation are read after the write. A record whose
+   * generation was retired meanwhile is deleted: the clear that retired it
+   * may have run wholly before the write. A record whose entry is no longer
+   * listed was reclaimed (or, on a versioned store, taken) by another change
+   * whose delete may have come before the write: a versioned store deletes it
+   * again; without versioning the entry may instead have been lost to a
+   * concurrent last-writer-wins index write, so it is listed again.
+   */
+  const settlePendingRecord = (written: PendingIndexEntry) =>
+    updatePendingIndex((entries, generation) => {
+      const listed = entries.some((entry) => entry.part === written.part);
+      if (generation !== written.generation || (!listed && versioned)) {
+        return {
+          entries: entries.filter((entry) => entry.part !== written.part),
+          reclaim: [written],
+        };
+      }
+      return { entries: listed ? entries : [...entries, written], reclaim: [] };
+    });
   return {
     security: "encrypted",
     consistency: versioned ? "compare-and-set" : "last-writer-wins",
@@ -803,11 +853,11 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       await options.store.delete(key("state"));
       const part = pendingPart(value.state);
       const now = value.createdAt;
-      // The record is listed before it is written, so no record exists that
-      // the index does not list (unless another worker's concurrent write to
-      // an unversioned index drops its entry). The generation is read before
-      // the record is written: a clear that lands in between leaves the new
-      // record in the retired generation, and a later change reclaims it.
+      // The record is listed before it is written and settled after it (see
+      // `settlePendingRecord`), so a clear or reclaim that runs in between
+      // cannot leave it unlisted. The generation is read before the record is
+      // written: a clear that lands in between retires the new record, and
+      // the settle deletes it.
       const generation = await updatePendingIndex((entries, current) => {
         const others = entries.filter((entry) => entry.part !== part);
         // Retired records are refused, and records past their retention may
@@ -820,25 +870,22 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
         if (kept.length >= PENDING_AUTHORIZATION_LIMIT) {
           // As in the memory store: only expired records make room (they stay
           // until then, so a late callback is still reported as expired); a
-          // live sign-in is never dropped for a newer one, which is refused.
+          // live sign-in is never dropped for a newer one, which is refused,
+          // as it is while records that could not be deleted fill the bound.
           reclaim.push(...kept.filter((entry) => entry.expiresAt <= now));
           kept = kept.filter((entry) => entry.expiresAt > now);
-          if (kept.length >= PENDING_AUTHORIZATION_LIMIT) {
-            throw pendingAuthorizationLimitError("encrypted");
-          }
         }
         return {
-          entries: [...kept, { part, expiresAt: value.expiresAt, generation: current }],
+          entries: kept,
           reclaim,
+          add: { part, expiresAt: value.expiresAt, generation: current },
         };
       });
       const { codeVerifier: _unbound, ...created } = value;
-      try {
-        await write(part, { ...created, generation }, retention(value));
-      } catch (error) {
-        await forgetPendingRecord(part);
-        throw error;
-      }
+      // A failed write keeps its entry: the put may have landed before it
+      // failed, and the entry is reclaimed once the authorization expires.
+      await write(part, { ...created, generation }, retention(value));
+      await settlePendingRecord({ part, expiresAt: value.expiresAt, generation });
     },
     async getPendingAuthorization(state) {
       return (await readPending(state)).value;
@@ -846,14 +893,20 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     async bindPendingAuthorization(state, codeVerifier) {
       // Retried only when another writer changed the record in between.
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const { part, stored, value } = await readPending(state);
+        const { part, stored, generation, value } = await readPending(state);
         if (!value) return "missing";
         if (value.codeVerifier) return value.codeVerifier === codeVerifier ? "bound" : "conflict";
         const bound = await write(part, { ...value, codeVerifier }, {
           ...(versioned ? { expectedVersion: stored.version! } : {}),
           ...retention(value),
         });
-        if (bound) return "bound";
+        if (!bound) continue;
+        // Without versioning the write can recreate a record a clear, take
+        // or reclaim deleted after the read; settling lists it or deletes it.
+        if (!versioned) {
+          await settlePendingRecord({ part, expiresAt: value.expiresAt, generation });
+        }
+        return "bound";
       }
       return "missing";
     },
