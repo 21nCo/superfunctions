@@ -84,7 +84,7 @@
     "@superfunctions/oauth-providers": "0.1.1",
     "imapflow": "^1.7.0",
     "jose": "^5.10.0",
-    "@plugfn/core": "0.3.1",
+    "@plugfn/core": "0.3.2",
     "zod": "^3.22.4"
   },
   "devDependencies": {

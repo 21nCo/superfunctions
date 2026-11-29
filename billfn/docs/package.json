@@ -28,7 +28,7 @@
   },
   "devDependencies": {
     "@authfn/password": "0.3.0",
-    "@billfn/core": "0.8.0",
+    "@billfn/core": "0.8.1",
     "@billfn/provider-apple": "0.10.1",
     "@billfn/provider-dodo": "0.9.1",
     "@billfn/swift-bridge": "0.1.1",

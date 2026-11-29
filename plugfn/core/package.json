@@ -1,6 +1,6 @@
 {
   "name": "@plugfn/core",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Self-hosted integration platform for developers",
   "type": "module",
   "main": "dist/index.js",

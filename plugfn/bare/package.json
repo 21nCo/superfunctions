@@ -1,6 +1,6 @@
 {
   "name": "plugfn",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "PlugFn: import \"plugfn\" for @plugfn/core, npx plugfn for @plugfn/cli",
   "type": "module",
   "exports": {
@@ -27,10 +27,10 @@
     "test": "node --test test/front-door.test.mjs"
   },
   "dependencies": {
-    "@plugfn/core": "0.3.1"
+    "@plugfn/core": "0.3.2"
   },
   "devDependencies": {
-    "@plugfn/cli": "0.3.1"
+    "@plugfn/cli": "0.3.2"
   },
   "superfunctions": {
     "initFunction": "plugFn",

@@ -33,7 +33,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@memoryfn/core": "0.0.7",
+    "@memoryfn/core": "0.0.8",
     "@superfunctions/admin": "0.1.9"
   },
   "devDependencies": {

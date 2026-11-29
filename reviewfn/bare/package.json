@@ -1,6 +1,6 @@
 {
   "name": "reviewfn",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "ReviewFn, evidence-backed pull request review: import \"reviewfn\" for @superfunctions/reviewfn-core, npx reviewfn for @superfunctions/reviewfn-cli",
   "type": "module",
   "exports": {
@@ -28,10 +28,10 @@
     "test": "node --test test/front-door.test.mjs"
   },
   "dependencies": {
-    "@superfunctions/reviewfn-core": "0.1.2"
+    "@superfunctions/reviewfn-core": "0.1.3"
   },
   "devDependencies": {
-    "@superfunctions/reviewfn-cli": "0.1.2"
+    "@superfunctions/reviewfn-cli": "0.1.3"
   },
   "engines": {
     "node": ">=22"
