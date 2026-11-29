@@ -404,11 +404,11 @@ describe("bash completion behaviour", () => {
       const fish = renderCompletion(spec, "fish").script;
       expect(fish.split("\n").filter((line) => line.startsWith("complete ") && line.includes("_owns "))).toEqual([
         // serve gives -f to another flag, so the program's pair is split into a line per name.
-        `complete -c tool -n '__clifn_tool_owns "" --format' -l 'format' -f -a 'text json'`,
-        `complete -c tool -n '__clifn_tool_owns "" -f' -s 'f' -f -a 'text json'`,
+        `complete -c tool -n '__clifn_tool_owns "" --format' -l 'format' -x -a 'text json'`,
+        `complete -c tool -n '__clifn_tool_owns "" -f' -s 'f' -x -a 'text json'`,
         `complete -c tool -n '__clifn_tool_owns serve --force' -l 'force' -s 'f'`,
-        `complete -c tool -n '__clifn_tool_owns build --format' -l 'format' -s 's' -f -a 'a b'`,
-        `complete -c tool -n '__clifn_tool_owns lint --format' -l 'format' -s 'f' -f -a 'c d'`,
+        `complete -c tool -n '__clifn_tool_owns build --format' -l 'format' -s 's' -x -a 'a b'`,
+        `complete -c tool -n '__clifn_tool_owns lint --format' -l 'format' -s 'f' -x -a 'c d'`,
       ]);
       // The definer keeps lint's pair to lint and lets serve's -f pass down; fix falls back to the program's pair.
       expect(fish).toContain(`    switch "$path|$argv[2]"\n        case 'lint|--format' 'lint|-f'\n            echo "$path|value"`);
@@ -933,7 +933,7 @@ describe("fish completion script", () => {
     expect(lines.filter((line) => line.includes(" -l 'open' "))).toEqual([
       `complete -c demo -n '__clifn_demo_owns serve/start --open' -l 'open' -s 'o' -f -a 'chrome firefox' -d 'Open a browser'`,
     ]);
-    expect(lines).toContain(`complete -c demo -n '__clifn_demo_owns serve/start --mode' -l 'mode' -f -a 'dev prod' -d 'Run mode'`);
+    expect(lines).toContain(`complete -c demo -n '__clifn_demo_owns serve/start --mode' -l 'mode' -x -a 'dev prod' -d 'Run mode'`);
     // `demo serve start --open `: the value line offers the choices after a separate --open or -o, and holds only while
     // the word at the cursor does not start with -.
     expect(lines).toContain(`complete -c demo -n '__clifn_demo_value serve/start --open -o' -f -a 'chrome firefox' -d 'Open a browser'`);
@@ -1003,8 +1003,8 @@ describe("fish completion script", () => {
       `complete -c tool -n '__clifn_tool_value "" --target -tg' -f -a 'web'`,
       `complete -c tool -n '__clifn_tool_owns "" -port' -o 'port' -f -a '80 443'`,
       `complete -c tool -n '__clifn_tool_value "" -port' -f -a '80 443'`,
-      // A flag whose value is required has no -r either: the value line offers its values after --out and -v-out.
-      `complete -c tool -n '__clifn_tool_owns "" --out' -l 'out' -F`,
+      // A flag whose value is required: fish reads the value after --out itself, the value line after -v-out.
+      `complete -c tool -n '__clifn_tool_owns "" --out' -l 'out' -r -F`,
       `complete -c tool -n '__clifn_tool_value "" --out' -F`,
     ]);
   });
@@ -1020,9 +1020,9 @@ describe("fish completion script", () => {
     };
     const fish = renderCompletion(spec, "fish").script;
     // --format is split from -f because serve defines it alone; each line holds only where its level is the nearest definer.
-    expect(fish).toContain(`complete -c tool -n '__clifn_tool_owns "" --format' -l 'format' -f -a 'text json'\n`);
-    expect(fish).toContain(`complete -c tool -n '__clifn_tool_owns "" -f' -s 'f' -f -a 'text json'\n`);
-    expect(fish).toContain(`complete -c tool -n '__clifn_tool_owns serve --format' -l 'format' -f -a 'a b'\n`);
+    expect(fish).toContain(`complete -c tool -n '__clifn_tool_owns "" --format' -l 'format' -x -a 'text json'\n`);
+    expect(fish).toContain(`complete -c tool -n '__clifn_tool_owns "" -f' -s 'f' -x -a 'text json'\n`);
+    expect(fish).toContain(`complete -c tool -n '__clifn_tool_owns serve --format' -l 'format' -x -a 'a b'\n`);
     expect(fish).toContain(`            case '|--format' '|-f' 'serve|--format'\n                echo "$path|value"`);
   });
 
@@ -1042,10 +1042,10 @@ describe("fish completion script", () => {
     const script = renderCompletion(spec, "fish").script;
     expect(script.split("\n").filter((line) => line.startsWith("complete ") && line.includes("_owns "))).toEqual([
       // build redefines both names, so the program's flag keeps one line.
-      `complete -c tool -n '__clifn_tool_owns "" --format' -l 'format' -s 'f' -f -a 'text json'`,
+      `complete -c tool -n '__clifn_tool_owns "" --format' -l 'format' -s 'f' -x -a 'text json'`,
       // deep redefines only -f, so build's flag gets a line per name.
-      `complete -c tool -n '__clifn_tool_owns build --format' -l 'format' -f -a 'x'`,
-      `complete -c tool -n '__clifn_tool_owns build -f' -s 'f' -f -a 'x'`,
+      `complete -c tool -n '__clifn_tool_owns build --format' -l 'format' -x -a 'x'`,
+      `complete -c tool -n '__clifn_tool_owns build -f' -s 'f' -x -a 'x'`,
       `complete -c tool -n '__clifn_tool_owns build/deep -f' -s 'f'`,
     ]);
   });
@@ -1071,9 +1071,9 @@ describe("fish completion script", () => {
     const script = renderCompletion(spec, "fish").script;
     // At m both names are m's own, but at c only the one m passes down is m's: the other is still the program's.
     expect(script.split("\n").filter((line) => line.startsWith("complete ") && line.includes("_owns "))).toEqual([
-      `complete -c tool -n '__clifn_tool_owns "" --format' -l 'format' -f -a 'a'`,
-      `complete -c tool -n '__clifn_tool_owns "" -f' -s 'f' -f -a 'a'`,
-      `complete -c tool -n '__clifn_tool_owns m --format' -l 'format' -f -a 'b'`,
+      `complete -c tool -n '__clifn_tool_owns "" --format' -l 'format' -x -a 'a'`,
+      `complete -c tool -n '__clifn_tool_owns "" -f' -s 'f' -x -a 'a'`,
+      `complete -c tool -n '__clifn_tool_owns m --format' -l 'format' -x -a 'b'`,
       `complete -c tool -n '__clifn_tool_owns m -f' -s 'f'`,
     ]);
   });
@@ -1196,7 +1196,7 @@ describe("fish completion script", () => {
         `            if test -n "$found"`,
         `            else if test $argv[1] = c`,
         `                set -l read (__clifn_demo_group "$path" "$word"); and set flags $read[1]; and set found $read[2]`,
-        `            else if not string match -q -- '*=*' "$word"`,
+        `            else if not string match -q -- '*=*' "$word"; and not string match -qr -- '^-+no-' "$word"`,
         `                string match -qr -- '^-[^-]' "$word"; and set flags -(string sub -s -1 -- "$word")`,
         `                set found (__clifn_demo_definer "$path" "$flags"); or set found '|optional'`,
         `            end`,
@@ -1215,9 +1215,9 @@ describe("fish completion script", () => {
       "    end",
       "    return 1",
     ]);
-    // No flag line reads the next word as its value itself (-r, or -x, which is -r -f), so fish never hides the other
-    // reading's candidates there (mri's -p in -vop where commander reads a declared -op).
-    expect(golden).not.toMatch(/^complete .* -[rx]( |$)/m);
+    // mri reads --no-color and -no-color as a negation that takes no value: `tool --no-color run --ro` does not offer
+    // a program-only --root. A required value keeps -r (-x), so fish offers no group that runs past it (-fv).
+    expect(lines).toContain(`complete -c demo -n '__clifn_demo_owns "" --format' -l 'format' -s 'f' -x -a 'text json' -d 'Output format: text or json'`);
     // The value lines offer --format's, --port's and --mode's values after a group names them.
     expect(lines).toContain(`complete -c demo -n '__clifn_demo_value "" --format -f' -f -a 'text json' -d 'Output format: text or json'`);
     expect(lines).toContain(`complete -c demo -n '__clifn_demo_value serve --port -p' -F -d 'Port to listen on'`);
@@ -1245,8 +1245,9 @@ describe("fish completion script", () => {
     );
     // `tool -vop ` (commander: -v -op; cac: -v -o -p) offers a1 a2 and b1, while `tool -op ` offers a1 a2 and
     // `tool -p ` b1; `tool -v-out ` (commander: -v --out) offers json table; `tool -vop run` reads run as a value.
-    // Checked in fish 4.9.3: with -x on the -p line, fish read -vop as -v -o -p itself and offered b1 alone.
-    expect(script).toContain(`complete -c tool -n '__clifn_tool_owns "" -op' -o 'op' -f -a 'a1 a2'\n`);
+    // Checked in fish 4.9.3: with -x on the -p line, fish read -vop as -v -o -p itself and offered b1 alone, so -p,
+    // which ends the old-style -op, has no -r; -op and --out keep it.
+    expect(script).toContain(`complete -c tool -n '__clifn_tool_owns "" -op' -o 'op' -x -a 'a1 a2'\n`);
     expect(script).toContain(`complete -c tool -n '__clifn_tool_value "" -op' -f -a 'a1 a2'\n`);
     expect(script).toContain(`complete -c tool -n '__clifn_tool_owns "" -p' -s 'p' -f -a 'b1'\n`);
     expect(script).toContain(`complete -c tool -n '__clifn_tool_value "" -p' -f -a 'b1'\n`);
@@ -1984,7 +1985,7 @@ describe("completion names and descriptions", () => {
       commands: [{ name: "run:all", description: "it's: [x]\\", options: [] }],
     };
     const fish = renderCompletion(spec, "fish").script;
-    expect(fish).toContain(`-l 'a' -f -a 'x:y' -d 'it\\'s a [b]: c\\\\d $HOME (x)'\n`);
+    expect(fish).toContain(`-l 'a' -x -a 'x:y' -d 'it\\'s a [b]: c\\\\d $HOME (x)'\n`);
     expect(fish).toContain(`-a 'run:all' -d 'it\\'s: [x]\\\\'\n`);
   });
 

@@ -61,7 +61,7 @@ function __clifn_demo_path --description 'Print the demo subcommand path on the 
             if test -n "$found"
             else if test $argv[1] = c
                 set -l read (__clifn_demo_group "$path" "$word"); and set flags $read[1]; and set found $read[2]
-            else if not string match -q -- '*=*' "$word"
+            else if not string match -q -- '*=*' "$word"; and not string match -qr -- '^-+no-' "$word"
                 string match -qr -- '^-[^-]' "$word"; and set flags -(string sub -s -1 -- "$word")
                 set found (__clifn_demo_definer "$path" "$flags"); or set found '|optional'
             end
@@ -124,13 +124,13 @@ complete -c demo -n '__clifn_demo_at serve' -f -a 'start' -d 'Start it'
 complete -c demo -n '__clifn_demo_at serve' -f -a 'stop' -d 'Stop it'
 complete -c demo -n '__clifn_demo_at serve' -f -a 'halt' -d 'Stop it'
 complete -c demo -n '__clifn_demo_owns "" --verbose' -l 'verbose' -s 'v' -d 'Show debug output'
-complete -c demo -n '__clifn_demo_owns "" --format' -l 'format' -s 'f' -f -a 'text json' -d 'Output format: text or json'
+complete -c demo -n '__clifn_demo_owns "" --format' -l 'format' -s 'f' -x -a 'text json' -d 'Output format: text or json'
 complete -c demo -n '__clifn_demo_value "" --format -f' -f -a 'text json' -d 'Output format: text or json'
-complete -c demo -n '__clifn_demo_owns "" --config' -l 'config' -F -d 'Read settings from [path]'
+complete -c demo -n '__clifn_demo_owns "" --config' -l 'config' -r -F -d 'Read settings from [path]'
 complete -c demo -n '__clifn_demo_value "" --config' -F -d 'Read settings from [path]'
-complete -c demo -n '__clifn_demo_owns serve --port' -l 'port' -s 'p' -F -d 'Port to listen on'
+complete -c demo -n '__clifn_demo_owns serve --port' -l 'port' -s 'p' -r -F -d 'Port to listen on'
 complete -c demo -n '__clifn_demo_value serve --port -p' -F -d 'Port to listen on'
-complete -c demo -n '__clifn_demo_owns serve/start --mode' -l 'mode' -f -a 'dev prod' -d 'Run mode'
+complete -c demo -n '__clifn_demo_owns serve/start --mode' -l 'mode' -x -a 'dev prod' -d 'Run mode'
 complete -c demo -n '__clifn_demo_value serve/start --mode' -f -a 'dev prod' -d 'Run mode'
 complete -c demo -n '__clifn_demo_owns serve/start --open' -l 'open' -s 'o' -f -a 'chrome firefox' -d 'Open a browser'
 complete -c demo -n '__clifn_demo_value serve/start --open -o' -f -a 'chrome firefox' -d 'Open a browser'

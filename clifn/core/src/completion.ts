@@ -1394,7 +1394,7 @@ function renderFish(root: Level): string {
     // at a literal --. Commander reads a group with the helper above and takes the word after a flag with a required
     // value as that value even when it starts with - (-v-config --format, --config --). mri reads each letter of a
     // single-dash word as a flag and gives the last letter, like any flag it does not know, the next word unless that
-    // starts with -, or the flag's word holds =; a switch takes none.
+    // starts with -, or the flag's word holds = or starts with no- (a negation such as --no-color); a switch takes none.
     `function ${prefix}_path --description ${fishQuote(
       `Print the ${root.name} subcommand path on the command line as commander (c) or cac (m) reads it, whether the word at the cursor is a value, and the flags it is a value of; fail after --`,
     )}`,
@@ -1418,7 +1418,7 @@ function renderFish(root: Level): string {
     `            if test -n "$found"`,
     `            else if test $argv[1] = c`,
     `                set -l read (${prefix}_group "$path" "$word"); and set flags $read[1]; and set found $read[2]`,
-    `            else if not string match -q -- '*=*' "$word"`,
+    `            else if not string match -q -- '*=*' "$word"; and not string match -qr -- '^-+no-' "$word"`,
     `                string match -qr -- '^-[^-]' "$word"; and set flags -(string sub -s -1 -- "$word")`,
     `                set found (${prefix}_definer "$path" "$flags"); or set found '|optional'`,
     `            end`,
@@ -1505,6 +1505,9 @@ function renderFish(root: Level): string {
   }
   // A split flag (see splitFlags) gets one line per name gated on that name; one line gated on its first name
   // completes every name of any other flag.
+  const oldStyleEnds = new Set(
+    levels.flatMap((level) => level.ownFlags.flatMap((flag) => flagNames(flag).filter(isOldStyle).map((name) => name.slice(-1)))),
+  );
   for (const level of levels) {
     for (const flag of level.ownFlags) {
       // A flag line holds while this level's definition is the one in effect at the command line's path.
@@ -1516,11 +1519,16 @@ function renderFish(root: Level): string {
         const parts = names.map((name) =>
           name.startsWith("--") ? `-l ${fishQuote(name.slice(2))}` : `${isOldStyle(name) ? "-o" : "-s"} ${fishQuote(name.slice(1))}`,
         );
-        // No -r (-x is -r -f), even for a required value: fish then reads the next word as that value alone and skips
-        // every other line, hiding what the other reading offers there (mri's -p in -vop where commander reads a
-        // declared -op, or a following flag mri reads). Without -r fish offers the values in --name=value and -nvalue
-        // form and after an old-style name; the value line adds them after a separate flag or a group.
-        if (flag.value !== "none") {
+        // -r (-x is -r -f) reads the next word as a required value, and fish then offers that flag's values alone and
+        // no group running past it (-fv). After a group whose last letter fish reads as such a flag, commander may read
+        // a declared old-style name instead (-vop: -v -op, where fish and mri read -v -o -p), so a one-letter name that
+        // ends an old-style name gets no -r, and the value line offers both. A flag whose value may be left out has no
+        // -r either, so a following word that starts with - completes as a flag; without -r fish offers the values in
+        // --name=value and -nvalue form and after an old-style name, and the value line after a separate flag or a group.
+        const shortEndsOldStyle = names.some((name) => !name.startsWith("--") && !isOldStyle(name) && oldStyleEnds.has(name.slice(1)));
+        if (flag.value === "value" && !shortEndsOldStyle) {
+          parts.push(...(choices.length > 0 ? ["-x", ...choices] : ["-r", "-F"]));
+        } else if (flag.value !== "none") {
           parts.push(...values);
         }
         lines.push(complete(`${prefix}_owns ${at(level)} ${names[0]}`, parts, flag.description));
