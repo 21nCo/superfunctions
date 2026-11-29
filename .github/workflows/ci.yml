@@ -532,6 +532,10 @@ jobs:
       - name: Bare package release gate and shim
         run: node --test scripts/assert-bare-release.test.mjs
 
+      # Each front-door package's README is the product's full README, generated from its README.template.md.
+      - name: Front-door READMEs
+        run: node --test scripts/bare-readme.test.mjs
+
       - name: Release owner and CI gates (SFNS-124)
         run: node --test scripts/assert-release-owner.test.mjs scripts/assert-release-ci.test.mjs scripts/release-gate-workflows.test.mjs
 
