@@ -368,7 +368,11 @@ export function createFetchHttpClient(
         redirect: "manual",
       });
       // A response that arrives after the caller's deadline is dropped: no hop callback, cookie or further hop.
-      if (request.signal?.aborted) throw new Error("The request was aborted.");
+      if (request.signal?.aborted) {
+        // Its body is released unread.
+        await response.body?.cancel().catch(() => undefined);
+        throw new Error("The request was aborted.");
+      }
 
       // The head is read once; a head that cannot be read is reported as incomplete and the send goes on.
       const head = readHead(response);

@@ -163,17 +163,17 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
       // element's content has no known end: fail closed). Bounded work per tag, and the scan skips what it masked.
       if (tag.element) {
         // A tag inside a CDATA section or a comment is content, not markup; one left open runs to the bound.
-        const own = token.toLowerCase();
+        // The opening element's qualified name as written (<ns:Password>): only a tag of that exact name nests or closes it.
+        let open = start - 1;
+        while (open > 0 && text[open] !== "<" && start - open < 320) open -= 1;
+        const own = text.slice(open + 1, end);
         const window = text.slice(valueStart, valueStart + 256);
         const literal: Array<[number, number]> = [];
         for (const open of window.matchAll(/<!\[CDATA\[|<!--/g)) {
           const end = window.indexOf(open[0] === "<!--" ? "-->" : "]]>", open.index + open[0].length);
           literal.push([open.index, end < 0 ? window.length : end]);
         }
-        const ownAt = (name: string, index: number): boolean => {
-          const lower = name.toLowerCase();
-          return (lower === own || lower.endsWith(`:${own}`)) && !literal.some(([from, to]) => index > from && index < to);
-        };
+        const ownAt = (name: string, index: number): boolean => name === own && !literal.some(([from, to]) => index > from && index < to);
         // Quoted attribute values may hold > or /> (hint="a/>b"). An own-name start tag this does not read as a
         // whole tag (an open quote) leaves the nesting unknown: no close is trusted (fail closed).
         const starts = [...window.matchAll(/<([\w.:-]{1,256})/g)].filter(({ 1: name, index }) => ownAt(name, index)).length;

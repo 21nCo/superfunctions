@@ -633,7 +633,9 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
       if (h >= segments.length) break;
       const port = /:\d*$/.exec(segments[h])?.[0] ?? "";
       const hostname = segments[h].slice(0, segments[h].length - port.length);
-      const known = hostname.length >= MIN_VALUE_LENGTH - 1 && !MARKERS.includes(hostname) && [hostname, percentDecode(hostname)].some((name) => hostHasKnown(ctx.registry, name.toLowerCase()));
+      // As written, decoded, and as the URL parser canonicalizes it (a fullwidth or percent-encoded host).
+      const canonical = safe(() => new URL(`http://${percentDecode(hostname)}/`).hostname, "");
+      const known = hostname.length >= MIN_VALUE_LENGTH - 1 && !MARKERS.includes(hostname) && [hostname, percentDecode(hostname), canonical].some((name) => name !== "" && hostHasKnown(ctx.registry, name.toLowerCase()));
       if (known) segments[h] = `${mask(ctx, undefined, [hostname])}${port}`;
       i = h - 1;
     }
@@ -1030,7 +1032,13 @@ export function walkJson(root: unknown, ctx: Context): unknown {
   let ownedCount = 0;
   // Owners are told apart by capture policy only (a strong name admits every leaf, a code only in an exchange, any
   // other when opaque), so each object is walked at most a few times for capture, however many owners alias it.
-  const policy = (owner: string): string => (isStrongName(owner, ctx.names) ? "strong" : normalize(owner).endsWith("code") ? "code" : "weak");
+  // Classified once per owner string (descendants inherit the same string).
+  const policies = new Map<string, string>();
+  const policy = (owner: string): string => {
+    let found = policies.get(owner);
+    if (found === undefined) policies.set(owner, (found = isStrongName(owner, ctx.names) ? "strong" : normalize(owner).endsWith("code") ? "code" : "weak"));
+    return found;
+  };
   const owns = (value: object, owner: string): boolean => ownedBy.get(value)?.has(policy(owner)) ?? false;
   const own = (value: object, owner: string): void => {
     const owners = ownedBy.get(value) ?? new Set<string>();

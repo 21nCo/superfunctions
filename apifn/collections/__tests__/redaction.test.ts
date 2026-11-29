@@ -911,6 +911,7 @@ describe("redaction work stays bounded", () => {
     linear("backslashes", (scale) => redactText(`token ${"\\".repeat(2_000 * scale)} x`));
     linear("backslash key", (scale) => redactBody(JSON.stringify({ ["\\".repeat(2_000 * scale)]: 1 }), { contentType: "application/json" }));
     linear("long word key", (scale) => redactText(`${"a".repeat(10_000 * scale)}token=x`));
+    linear("long owner", (scale) => createCredentialRegistry().collectRequest({ body: { [`${"k".repeat(1_000 * scale)}_client_secret`]: Array.from({ length: 100 * scale }, () => ({})) } }));
     linear("long path segment", (scale) => redactUrl(`https://h.example.test/${"a".repeat(4_000 * scale)}!:/b/c`));
     // One shared object under many credential aliases: each capture policy walks it once, not each alias.
     linear("shared aliases", (scale) => {
@@ -4777,5 +4778,48 @@ describe("PR round 4 families", () => {
     await new Promise((resolve) => setTimeout(resolve, 120));
     expect(received).toHaveLength(1);
     expect(client.cookieJar.getCookieHeader("https://api.example.test/again")).toBeFalsy();
+  });
+
+  it("PR round 4 delta 2: a canonicalized nested host, exact element names, two-element pair slots, a released late body and direct console rows", async () => {
+    const host = letters("widehost");
+    const wide = [..."TEST"].map((letter) => String.fromCharCode(letter.charCodeAt(0) + 0xfee0)).join("");
+    const url = `https://h.example.test/a;next=https://${encodeURIComponent(wide)}${host.slice(4)}.example.test/cb`;
+    const result = { name: "n", method: "GET", url, status: "passed" as const, duration: 1, assertions: [], request: { method: "GET", url, headers: {} } };
+    const first = sanitizeRequestResult(result, { registry: createCredentialRegistry() });
+    const registry = createCredentialRegistry();
+    registry.collectResponse({ headers: { authorization: `Bearer ${host}` } });
+    const final = sanitizeRequestResult(first, { registry, resanitize: true });
+    for (const field of [final.url, final.request.url]) expect(decodeURIComponent(field).normalize("NFKC").toLowerCase()).not.toContain(host);
+    const secret = letters("elementclose");
+    for (const close of ["</ns:password>", "</Password>"]) expect(redactText(`<password>start${close}${secret}</password> tail`), close).not.toContain(secret);
+    const longName = "x".repeat(300);
+    const dropped = `${fake("long-name-slot")}9Q`;
+    const configured = createCredentialRegistry([longName]);
+    let incomplete = false;
+    try {
+      configured.collectResponse({ body: `["${longName}",{"a":"${dropped}","a":"y"}]`, headers: json });
+    } catch {
+      incomplete = true;
+    }
+    expect(incomplete || configured.scrub(dropped) !== dropped).toBe(true);
+    expect(() => createCredentialRegistry().collectResponse({ body: `["access_token",{"label":"previous","label":"current"},"ordinary"]`, headers: json })).not.toThrow();
+    let cancelled = false;
+    const fetchImpl = (async (target: string | URL) => {
+      if (String(target).endsWith("/start")) return new Response(null, { status: 302, headers: { location: "/next" } });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return new Response(new ReadableStream({ pull: (controller) => controller.enqueue(new TextEncoder().encode("x")), cancel: () => void (cancelled = true) }), { status: 200 });
+    }) as typeof fetch;
+    await runCollection(collection([request("1-slow", { method: "GET", url: "{{baseUrl}}/start" })]), { environment: "test", httpClient: createFetchHttpClient({ fetchImpl }), timeout: 20 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(cancelled).toBe(true);
+    const consoleText: string[] = [];
+    const consoleReporter = createConsoleReporter({ write: (text) => consoleText.push(text), color: false });
+    const echoed = fake("direct-console");
+    consoleReporter.onRequestComplete?.({ name: "direct-row", path: "p", method: "GET", url: "https://h.example.test/", status: "failed", duration: 1, assertions: [{ name: "status", passed: false, expected: 200, actual: 500 }], request: { method: "GET", url: "https://h.example.test/", headers: { authorization: `Bearer ${echoed}` } } });
+    consoleReporter.onComplete?.({ collectionName: "c", environment: "test", startedAt: "", finishedAt: "", results: [{ name: "direct-row", status: "failed" }], summary: { total: 1, passed: 0, failed: 1, errors: 0, skipped: 0, duration: 1 } } as never);
+    const printed = consoleText.join("");
+    expect(printed.match(/direct-row/g)).toHaveLength(1);
+    expect(printed).toContain("expected: 200, actual: 500");
+    expect(printed).not.toContain(echoed);
   });
 });

@@ -123,7 +123,7 @@ function jsonScalarEnd(text: string, i: number): number {
  * each name occurrence that names a credential ({"name":"access_token","value":V,"name":"x","value":"y"}). Also every
  * number under a credential-named key as [key, as written]. Each is wrapped in its enclosing keys (and arrays), so a
  * credential owner ({"password":{"a":V,"a":"x"}}) still covers it; one under a pair member's key (whose sibling name
- * is not known yet) or in the value slot of a [credential name, value] array is walked so and sets incomplete. One pass, each string read once and each key classified once;
+ * is not known yet) or in the value slot of a two-element [credential name, value] array is walked so and sets incomplete. One pass, each string read once and each key classified once;
  * what it returns, wrapping keys included, is bounded by twice the text's length: past it (duplicates nested in dropped
  * values, deep wrapping) it stops with what it found and sets incomplete.
  */
@@ -136,7 +136,9 @@ export function droppedMembers(
   type Member = [string, number, number];
   // cost: the enclosing keys' length plus depth (what wrapping a member here adds); paired: under a pair member's key.
   // An array frame counts its elements (index) and keeps a string first element (first): [name, value] pair slots.
-  type Frame = { members?: Member[]; seen?: Set<string>; dropped: Member[]; key?: string; start: number; cost: number; paired: boolean; index?: number; first?: string };
+  // slot: the array whose value slot (index 1, after a credential name) holds this frame; slotDropped: a member was
+  // dropped there, which makes the scan incomplete once the array proves a [name, value] pair (exactly two elements).
+  type Frame = { members?: Member[]; seen?: Set<string>; dropped: Member[]; key?: string; start: number; cost: number; paired: boolean; index?: number; first?: string; slot?: Frame; slotDropped?: boolean };
   const frames: Frame[] = [];
   const dropped: Array<Record<string, unknown>> = [];
   const numbers: Array<[string, string]> = [];
@@ -181,16 +183,19 @@ export function droppedMembers(
       const parent = frames[frames.length - 1];
       // Under a pair member's key, or in the value slot of an array whose first element names a credential (a
       // [name, value] pair whose name the wrapping cannot keep).
-      const slot = parent !== undefined && !parent.members && parent.index === 1 && parent.first !== undefined && (credential(parent.first) || pairName(parent.first));
-      const paired = (parent?.paired ?? false) || (pending !== undefined && pair(pending) !== undefined) || slot;
-      frames.push({ members: c === "{" ? [] : undefined, seen: c === "{" ? new Set() : undefined, dropped: [], key: pending, start: i, cost: (parent?.cost ?? 0) + (pending?.length ?? 0) + 1, paired, index: c === "[" ? 0 : undefined });
+      // A name past the classifier's bound (a long configured name) is not ruled out: treated as a credential.
+      const slot = parent !== undefined && !parent.members && parent.index === 1 && parent.first !== undefined && (parent.first.length > 256 || credential(parent.first) || pairName(parent.first)) ? parent : parent?.slot;
+      const paired = (parent?.paired ?? false) || (pending !== undefined && pair(pending) !== undefined);
+      frames.push({ members: c === "{" ? [] : undefined, seen: c === "{" ? new Set() : undefined, dropped: [], key: pending, start: i, cost: (parent?.cost ?? 0) + (pending?.length ?? 0) + 1, paired, index: c === "[" ? 0 : undefined, slot });
       pending = undefined;
     } else if (c === "}" || c === "]") {
       const frame = frames.pop()!;
       if (frame.key !== undefined) member(frames[frames.length - 1], frame.key, frame.start, i + 1);
+      if (frame.slotDropped && frame.index === 1) incomplete = true;
       if (frame.dropped.length === 0) continue;
       // Under a pair member's key the sibling name is not known yet: walked as wrapped, and incomplete (fail closed).
       incomplete ||= frame.paired;
+      if (frame.slot) frame.slot.slotDropped = true;
       // A reader keeps the last member of a key; each earlier one is walked on its own (once).
       const last = new Map(frame.members!.map(([key], index) => [key, index]));
       const keys = new Set(frame.dropped.map(([key]) => key));

@@ -2,7 +2,7 @@
  * Console reporter — colored pass/fail output per request with summary at end.
  */
 
-import { createReportBoundary } from "@apifn/core";
+import { createReportBoundary, WITHHELD } from "@apifn/core";
 import pc from "picocolors";
 import type { Collection, CollectionItem, RequestResult, RunOptions, RunReport, RunReporter } from "../../types.js";
 
@@ -32,6 +32,9 @@ function badge(status: RequestResult["status"], color: boolean): string {
   }
 }
 
+/** The name the runner gives a streamed record (runner.ts STREAMED_LABEL): its row waits for the final report. */
+const STREAMED_NAME = `${WITHHELD} (in the final report)`;
+
 export function createConsoleReporter(options: ConsoleReporterOptions = {}): RunReporter {
   const useColor = options.color ?? true;
   const write = options.write ?? ((text: string) => process.stdout.write(text));
@@ -48,6 +51,20 @@ export function createConsoleReporter(options: ConsoleReporterOptions = {}): Run
 
   // Every callback sanitizes at its own boundary, with one registry per run seeded from its own arguments.
   const boundary = createReportBoundary();
+  /** Rows a direct caller's results printed as they completed. */
+  let direct = 0;
+  const row = (result: RequestResult): void => {
+    const statusCode = result.statusCode ? ` ${result.statusCode}` : "";
+    write(`  ${badge(result.status, useColor)}  ${result.method}${statusCode}  ${result.name}  ${c.dim(`${result.duration}ms`)}\n`);
+    if (result.status === "failed" || result.status === "error") {
+      if (result.error) write(`         ${c.red(result.error)}\n`);
+      for (const assertion of result.assertions.filter((item) => !item.passed)) {
+        const detail = assertion.expected !== undefined && assertion.actual !== undefined ? ` (expected: ${JSON.stringify(assertion.expected)}, actual: ${JSON.stringify(assertion.actual)})` : assertion.error ? ` (${assertion.error})` : "";
+        write(`         ${c.red(`✗ ${assertion.name}${detail}`)}\n`);
+      }
+    }
+    for (const warning of result.warnings ?? []) write(`         ${c.yellow(`⚠ ${warning}`)}\n`);
+  };
   return {
     onStart(collection: Collection, options: RunOptions): void {
       const names = boundary.start(collection, options);
@@ -61,26 +78,21 @@ export function createConsoleReporter(options: ConsoleReporterOptions = {}): Run
     },
 
     onRequestComplete(unsanitized: RequestResult): void {
-      // Results print once, from the final report in onComplete; a streamed record only seeds the registry.
-      boundary.result(unsanitized);
+      const result = boundary.result(unsanitized);
+      // The runner's streamed record (fixed labels) prints nothing: its row comes from the final report in onComplete.
+      // A direct caller's result prints its row now, and onComplete then prints only the summary.
+      if (unsanitized.name === STREAMED_NAME) return;
+      direct += 1;
+      row(result);
     },
 
     onComplete(report: RunReport): void {
       const { summary, results } = boundary.report(report);
       // A streamed record withholds the name and diagnostics a later request may reveal; the final report's are
       // printed here, one line per request.
-      if (results.length > 0) write("\n");
-      for (const result of results) {
-        const statusCode = result.statusCode ? ` ${result.statusCode}` : "";
-        write(`  ${badge(result.status, useColor)}  ${result.method}${statusCode}  ${result.name}  ${c.dim(`${result.duration}ms`)}\n`);
-        if (result.status === "failed" || result.status === "error") {
-          if (result.error) write(`         ${c.red(result.error)}\n`);
-          for (const assertion of result.assertions.filter((item) => !item.passed)) {
-            const detail = assertion.expected !== undefined && assertion.actual !== undefined ? ` (expected: ${JSON.stringify(assertion.expected)}, actual: ${JSON.stringify(assertion.actual)})` : assertion.error ? ` (${assertion.error})` : "";
-            write(`         ${c.red(`✗ ${assertion.name}${detail}`)}\n`);
-          }
-        }
-        for (const warning of result.warnings ?? []) write(`         ${c.yellow(`⚠ ${warning}`)}\n`);
+      if (direct === 0) {
+        if (results.length > 0) write("\n");
+        results.forEach(row);
       }
       write("\n");
       write(`${"─".repeat(60)}\n`);
