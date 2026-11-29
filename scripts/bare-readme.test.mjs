@@ -7,7 +7,9 @@ import {
   BareReadmeError,
   GENERATED_NOTE,
   absolutizeLinks,
+  IMPORT_CONDITIONS,
   exportsSubpath,
+  targetResolves,
   extractRegion,
   frontDoorSpecifiers,
   githubBase,
@@ -63,7 +65,7 @@ function checkout(t, { template } = {}) {
     '<!-- endregion:commands -->',
     '',
   ].join('\n'));
-  write(path.join(root, 'fixture/bare/README.template.md'), template ?? [
+  write(path.join(root, 'fixture/bare/front-door.template.md'), template ?? [
     '# fixture',
     '',
     'Fixture does things. Its CLI is `@fixture/cli`: `npm install @fixture/cli` installs only that.',
@@ -317,6 +319,14 @@ test('readmeProblems enforces the front-door README rules', () => {
   assert.equal(exportsSubpath(blocked, './operators/public'), true);
   assert.equal(exportsSubpath(blocked, './operators/private'), false);
   assert.equal(exportsSubpath(blocked, './operators/internal/x'), false);
+  // Conditional targets resolve as Node does for the import form: the first matching condition decides.
+  const conditional = { name: 'fixture', exports: { './operator': { import: null, default: './operator.js' } } };
+  assert.match(readmeProblems(good.replace("import { a } from 'fixture';", "import { a } from 'fixture/operator';"), conditional).join(), /no import from "fixture\/<subpath>"/);
+  assert.deepEqual(readmeProblems(good.replace("import { a } from 'fixture';", "const { a } = require('fixture/operator');"), conditional), []);
+  const requireOnly = { name: 'fixture', exports: { './operator': { require: './operator.cjs' } } };
+  assert.match(readmeProblems(good.replace("import { a } from 'fixture';", "import { a } from 'fixture/operator';"), requireOnly).join(), /no import from "fixture\/<subpath>"/);
+  assert.equal(targetResolves({ types: './o.d.ts', import: './o.js' }, IMPORT_CONDITIONS), true);
+  assert.equal(targetResolves([null, './o.js'], IMPORT_CONDITIONS), true);
   // The closing quote must match the opening quote of the same import form, in every form.
   for (const line of ['const op = await import("fixture/operator@oops");', 'import "fixture/operator@oops";', '} from "fixture/operator@oops";', "import { a } from 'fixture/operator@oops';"]) {
     assert.match(readmeProblems(good.replace("import { a } from 'fixture';", line), subpaths).join(), /no import from "fixture\/<subpath>"/, line);
@@ -376,11 +386,19 @@ test('--check reports an out-of-date README, a broken rule, a missing region and
   write(path.join(root, 'fixture/cli/README.md'), readFileSync(path.join(root, 'fixture/cli/README.md'), 'utf8').replace('init', 'start'));
   assert.deepEqual((await run({ facades: {}, root, check: true })).problems, ['fixture/bare (fixture): README.md is out of date; run `npm run readmes:bare`']);
 
+  // Any other README* file beside README.md would be packed by npm and could become the package's page.
+  const stray = checkout(t);
+  await run({ facades: {}, root: stray });
+  write(path.join(stray, 'fixture/bare/README.template.md'), '# old template\n');
+  assert.deepEqual((await run({ facades: {}, root: stray, check: true })).problems, [
+    "fixture/bare (fixture): README.template.md sits beside README.md; npm would pack it and could show it as the package's page",
+  ]);
+
   const noNpx = checkout(t, { template: '# fixture\n\n```bash\nnpm install fixture\n```\n\n```ts\nimport { a } from "fixture";\n```\n\n## Packages\n\n- `@fixture/core`, `@fixture/cli`\n' });
   assert.deepEqual((await run({ facades: {}, root: noNpx, check: true })).problems, [
     'fixture/bare (fixture): README shows no `npx fixture` in a code block, though the package has a command',
-    "fixture/bare (fixture): README.template.md does not include the CLI's fixture/cli/README.md#commands (or it is empty)",
-    "fixture/bare (fixture): README.template.md does not include the core's fixture/core/README.md#usage (or it is empty)",
+    "fixture/bare (fixture): front-door.template.md does not include the CLI's fixture/cli/README.md#commands (or it is empty)",
+    "fixture/bare (fixture): front-door.template.md does not include the core's fixture/core/README.md#usage (or it is empty)",
     'fixture/bare (fixture): README.md is out of date; run `npm run readmes:bare`',
   ]);
 
@@ -388,18 +406,18 @@ test('--check reports an out-of-date README, a broken rule, a missing region and
   assert.deepEqual((await run({ facades: {}, root: badRegion })).problems, ['fixture/bare (fixture): fixture/core/README.md has no region "nope" (<!-- region:nope --> ... <!-- endregion:nope -->)']);
 
   const noCliInclude = checkout(t, { template: '# fixture\n\n```bash\nnpm install fixture\nnpx fixture init\n```\n\n<!-- include ../core/README.md#usage -->\n\n## Packages\n\n- `@fixture/core`, `@fixture/cli`\n' });
-  assert.deepEqual((await run({ facades: {}, root: noCliInclude })).problems, ["fixture/bare (fixture): README.template.md does not include the CLI's fixture/cli/README.md#commands (or it is empty)"]);
+  assert.deepEqual((await run({ facades: {}, root: noCliInclude })).problems, ["fixture/bare (fixture): front-door.template.md does not include the CLI's fixture/cli/README.md#commands (or it is empty)"]);
 
   // Another region of the CLI's README does not stand in for its commands.
   const wrongRegion = checkout(t, { template: '# fixture\n\n```bash\nnpm install fixture\nnpx fixture init\n```\n\n<!-- include ../core/README.md#usage -->\n\n<!-- include ../cli/README.md#intro -->\n\n## Packages\n\n- `@fixture/core`, `@fixture/cli`\n' });
-  assert.deepEqual((await run({ facades: {}, root: wrongRegion })).problems, ["fixture/bare (fixture): README.template.md does not include the CLI's fixture/cli/README.md#commands (or it is empty)"]);
+  assert.deepEqual((await run({ facades: {}, root: wrongRegion })).problems, ["fixture/bare (fixture): front-door.template.md does not include the CLI's fixture/cli/README.md#commands (or it is empty)"]);
 
   // A required region left empty (markers kept) includes nothing.
   const emptyCommands = checkout(t);
   write(path.join(emptyCommands, 'fixture/cli/README.md'), '# @fixture/cli\n<!-- region:commands -->\n\n<!-- endregion:commands -->\n');
   assert.deepEqual((await run({ facades: {}, root: emptyCommands })).problems, [
     'fixture/bare (fixture): README shows no `npx fixture` in a code block, though the package has a command',
-    "fixture/bare (fixture): README.template.md does not include the CLI's fixture/cli/README.md#commands (or it is empty)",
+    "fixture/bare (fixture): front-door.template.md does not include the CLI's fixture/cli/README.md#commands (or it is empty)",
   ]);
 
   // A region holding only a comment includes nothing either.
@@ -437,8 +455,8 @@ test('--check reports an out-of-date README, a broken rule, a missing region and
   assert.match((await run({ facades: {}, root: strayRegion })).problems.join('\n'), /region "commands" has a stray HTML comment delimiter/);
 
   const noTemplate = checkout(t);
-  rmSync(path.join(noTemplate, 'fixture/bare/README.template.md'));
-  assert.deepEqual((await run({ facades: {}, root: noTemplate, check: true })).problems, ['fixture/bare (fixture): has no README.template.md; a front-door package\'s README is generated from one']);
+  rmSync(path.join(noTemplate, 'fixture/bare/front-door.template.md'));
+  assert.deepEqual((await run({ facades: {}, root: noTemplate, check: true })).problems, ['fixture/bare (fixture): has no front-door.template.md; a front-door package\'s README is generated from one']);
 });
 
 test('a README that breaks the rules is not written, and a missing facade is reported', async t => {
