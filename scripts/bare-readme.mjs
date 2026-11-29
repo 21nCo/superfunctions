@@ -25,7 +25,7 @@
 //
 // The rules a front-door README must meet (README "Bare packages"; AGENTS.md "npm bare package names"): it is the
 // product's full README. It shows `npm install <name>` (or `npm i`), `npx <name>` when the package has a command,
-// and an import from "<name>" when it exports modules (from "<name>/<subpath>" when every export is a subpath); the
+// and an import from "<name>" when it exports modules (from "<name>/<subpath>", an exact export key, when every export is a subpath); the
 // scoped packages appear only in a "## Packages" section,
 // one of the last two second-level sections. Its template includes the CLI README's `commands` region and the core
 // README's `usage` region, when it fronts them.
@@ -427,66 +427,12 @@ export function renderReadme({ root, dir, name, core, cli, base, included = new 
   return `${lines.map(entry => entry.line).join('\n').replace(/\n+$/, '')}\n`;
 }
 
-/** The conditions Node matches for `import` (and `import()`) and for `require` in this README check. */
-export const IMPORT_CONDITIONS = Object.freeze(['import', 'node', 'node-addons', 'module-sync', 'default']);
-export const REQUIRE_CONDITIONS = Object.freeze(['require', 'node', 'node-addons', 'module-sync', 'default']);
-
 /**
- * True when Node would resolve `subpath` ("./x/y") through an `exports` map: an exact key wins, else the "*" pattern
- * with the longest prefix (then the longest key), and its target must resolve under `conditions` (see targetResolves).
+ * True when `subpath` ("./x/y") is literally one of the keys of an `exports` map. Patterns ("./x/*") and what a key's
+ * target resolves to are not modelled: a README shows a subpath import only through an exact export key.
  */
-export function exportsSubpath(exports, subpath, conditions = IMPORT_CONDITIONS) {
-  const keys = Object.keys(exports);
-  let key = keys.includes(subpath) && !subpath.includes('*') ? subpath : undefined;
-  if (key === undefined) {
-    const matching = keys.filter(candidate => {
-      const star = candidate.indexOf('*');
-      if (star === -1 || star !== candidate.lastIndexOf('*')) return false;
-      const prefix = candidate.slice(0, star);
-      const suffix = candidate.slice(star + 1);
-      return subpath.length > prefix.length + suffix.length && subpath.startsWith(prefix) && subpath.endsWith(suffix);
-    });
-    const prefixLength = candidate => candidate.indexOf('*');
-    key = matching.sort((a, b) => prefixLength(b) - prefixLength(a) || b.length - a.length)[0];
-  }
-  return key !== undefined && targetResolves(exports[key], conditions);
-}
-
-/**
- * Whether an exports target resolves under `conditions` the way Node does: a string resolves, `null` blocks, an array
- * resolves through its first entry that does (and blocks when empty or holding a blocked entry), and a conditions object tries its keys in its own order, skipping keys that aren't
- * in `conditions` and nested targets that match nothing, and stopping at the first that resolves or is `null`.
- */
-export function targetResolves(target, conditions) {
-  return resolveTarget(target, conditions) === 'resolved';
-}
-
-/** Node's invalidSegmentRegEx: ".", "..", "node_modules" (any case, or percent-encoded) as a path segment. */
-const INVALID_TARGET_SEGMENT = /(^|\\|\/)((\.|%2e)(\.|%2e)?|(n|%6e|%4e)(o|%6f|%4f)(d|%64|%44)(e|%65|%45)(_|%5f)(m|%6d|%4d)(o|%6f|%4f)(d|%64|%44)(u|%75|%55)(l|%6c|%4c)(e|%65|%45)(s|%73|%53))?(\\|\/|$)/i;
-
-/** 'resolved', 'blocked' (an explicit null) or 'unmatched' (no condition applies), per Node's PACKAGE_TARGET_RESOLVE. */
-function resolveTarget(target, conditions) {
-  // Node refuses a target that isn't a "./" path inside the package (ERR_INVALID_PACKAGE_TARGET); in an array it moves on.
-  if (typeof target === 'string') return target.startsWith('./') && !INVALID_TARGET_SEGMENT.test(target.slice(2)) ? 'resolved' : 'blocked';
-  if (target === null) return 'blocked';
-  if (typeof target !== 'object') return 'unmatched';
-  // An array is tried in order and the first entry that resolves wins; with none, an empty array or one holding a
-  // blocked entry blocks, and otherwise the array matches nothing (so an outer conditions object goes on).
-  if (Array.isArray(target)) {
-    let blocked = target.length === 0;
-    for (const entry of target) {
-      const result = resolveTarget(entry, conditions);
-      if (result === 'resolved') return 'resolved';
-      if (result === 'blocked') blocked = true;
-    }
-    return blocked ? 'blocked' : 'unmatched';
-  }
-  for (const [condition, value] of Object.entries(target)) {
-    if (!conditions.includes(condition)) continue;
-    const result = resolveTarget(value, conditions);
-    if (result !== 'unmatched') return result;
-  }
-  return 'unmatched';
+export function exportsSubpath(exports, subpath) {
+  return !subpath.includes('*') && Object.hasOwn(exports, subpath);
 }
 
 /** True when a package's `exports` map has subpath entries only (every key starts with "./" and none is "."). */
@@ -517,17 +463,16 @@ export function readmeProblems(text, manifest, { core = null, cli = null } = {})
   // An import statement, or a declaration assigned from import()/require(); line-anchored, so comments and strings don't count.
   // A package whose exports are all subpaths (no "." entry) is imported through one of them, `<name>/<subpath>`.
   const subpathsOnly = isSubpathExports(manifest.exports);
-  const imported = subpathsOnly ? `"${name}/<subpath>" (one of its exports)` : `"${name}"`;
+  const imported = subpathsOnly ? `"${name}/<subpath>" (an exact export key)` : `"${name}"`;
   // Each alternative has its own quote and subpath groups, so its closing quote must match its own opening one.
   const spec = n => `(?<q${n}>['"])${escape(name)}${subpathsOnly ? `(?<s${n}>/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)` : ''}\\k<q${n}>`;
   const imports = new RegExp(`^\\s*(?:(?:import|export)\\b[^;/]*?\\bfrom\\s+${spec(1)}|\\}\\s*from\\s+${spec(2)}|import\\s+${spec(3)}|(?:const|let|var)\\s[^;/]*?=\\s*(?:await\\s+)?(?:import|require)\\s*\\(\\s*${spec(4)})`, 'm');
   // Each fenced line is matched where it starts, and only where that is code (not inside a comment, string or template).
   const scriptText = script.join('\n');
   const isCode = codePositions(scriptText);
-  // The subpath must be one the package exports (exactly, or through a "./prefix/*" pattern); any other is refused by Node.
-  const exported = (specifier, statement) => specifier === undefined
-    || exportsSubpath(manifest.exports, `.${specifier}`, /\brequire\s*\(/.test(statement) ? REQUIRE_CONDITIONS : IMPORT_CONDITIONS);
-  const importFound = [...scriptText.matchAll(new RegExp(imports.source, 'gm'))].some(match => isCode[match.index + match[0].search(/\S/)] && exported([1, 2, 3, 4].map(n => match.groups[`s${n}`]).find(group => group !== undefined), match[0]));
+  // The subpath must be one of the package's export keys, exactly.
+  const exported = specifier => specifier === undefined || exportsSubpath(manifest.exports, `.${specifier}`);
+  const importFound = [...scriptText.matchAll(new RegExp(imports.source, 'gm'))].some(match => isCode[match.index + match[0].search(/\S/)] && exported([1, 2, 3, 4].map(n => match.groups[`s${n}`]).find(group => group !== undefined)));
   if (manifest.exports !== undefined && !importFound) {
     problems.push(`shows no import from ${imported} in a JavaScript or TypeScript code block, though the package exports modules`);
   }

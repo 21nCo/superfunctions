@@ -2,15 +2,12 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import {
   BareReadmeError,
   GENERATED_NOTE,
   absolutizeLinks,
-  IMPORT_CONDITIONS,
   exportsSubpath,
-  targetResolves,
   extractRegion,
   frontDoorSpecifiers,
   githubBase,
@@ -308,37 +305,14 @@ test('readmeProblems enforces the front-door README rules', () => {
   assert.deepEqual(readmeProblems(good.replace("from 'fixture'", "from 'fixture/operator'"), subpaths), []);
   assert.match(readmeProblems(good, subpaths).join(), /no import from "fixture\/<subpath>"/);
   assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture-other/operator'"), subpaths).join(), /no import from "fixture\/<subpath>"/);
-  // Only a subpath the package exports counts (exactly, or through a "*" pattern).
   assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/no-such-export'"), subpaths).join(), /no import from "fixture\/<subpath>"/);
-  const patterns = { name: 'fixture', exports: { './core/*': './core/*.js' } };
-  assert.deepEqual(readmeProblems(good.replace("from 'fixture'", "from 'fixture/core/errors'"), patterns), []);
-  assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/core'"), patterns).join(), /no import from "fixture\/<subpath>"/);
-  assert.equal(exportsSubpath({ './a/*.js': './a/*.js' }, './a/b.js'), true);
-  assert.equal(exportsSubpath({ './a/*.js': './a/*.js' }, './a/.js'), false);
-  // Node's precedence: an exact key beats a pattern, the longer pattern prefix wins, and a null target blocks the path.
-  const blocked = { './operators/*': './dist/operators/*.js', './operators/private': null, './operators/internal/*': null };
-  assert.equal(exportsSubpath(blocked, './operators/public'), true);
-  assert.equal(exportsSubpath(blocked, './operators/private'), false);
-  assert.equal(exportsSubpath(blocked, './operators/internal/x'), false);
-  // Conditional targets resolve as Node does for the import form: the first matching condition decides.
-  const conditional = { name: 'fixture', exports: { './operator': { import: null, default: './operator.js' } } };
-  assert.match(readmeProblems(good.replace("import { a } from 'fixture';", "import { a } from 'fixture/operator';"), conditional).join(), /no import from "fixture\/<subpath>"/);
-  assert.deepEqual(readmeProblems(good.replace("import { a } from 'fixture';", "const { a } = require('fixture/operator');"), conditional), []);
-  const requireOnly = { name: 'fixture', exports: { './operator': { require: './operator.cjs' } } };
-  assert.match(readmeProblems(good.replace("import { a } from 'fixture';", "import { a } from 'fixture/operator';"), requireOnly).join(), /no import from "fixture\/<subpath>"/);
-  assert.equal(targetResolves({ types: './o.d.ts', import: './o.js' }, IMPORT_CONDITIONS), true);
-  assert.equal(targetResolves(['./o.js', null], IMPORT_CONDITIONS), true);
-  // Arrays follow Node: a later entry can resolve after a null one; an empty array, or one whose entries block or match
-  // nothing, blocks.
-  assert.equal(targetResolves([null, './o.js'], IMPORT_CONDITIONS), true);
-  assert.equal(targetResolves({ node: [], default: './o.js' }, IMPORT_CONDITIONS), false);
-  assert.equal(targetResolves({ node: [null, { browser: './b.js' }], default: './o.js' }, IMPORT_CONDITIONS), false);
-  assert.equal(targetResolves([{ browser: './b.js' }, './o.js'], IMPORT_CONDITIONS), true);
-  // A nested target that matches nothing falls through to later conditions; an explicit null stops resolution.
-  assert.equal(targetResolves({ node: { browser: './b.js' }, default: './o.js' }, IMPORT_CONDITIONS), true);
-  assert.equal(targetResolves({ node: { import: null }, default: './o.js' }, IMPORT_CONDITIONS), false);
-  assert.equal(targetResolves({ 'node-addons': './o.js' }, IMPORT_CONDITIONS), true);
-  assert.equal(targetResolves({ browser: './b.js' }, IMPORT_CONDITIONS), false);
+  // Only an exact export key counts: patterns aren't expanded.
+  const patterns = { name: 'fixture', exports: { './core/*': './core/*.js', './core/index': './core/index.js' } };
+  assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/core/errors'"), patterns).join(), /no import from "fixture\/<subpath>"/);
+  assert.deepEqual(readmeProblems(good.replace("from 'fixture'", "from 'fixture/core/index'"), patterns), []);
+  assert.equal(exportsSubpath({ './a/*.js': './a/*.js' }, './a/*.js'), false);
+  assert.equal(exportsSubpath({ './operator': './operator.js' }, './operator'), true);
+  assert.equal(exportsSubpath({ './operator': './operator.js' }, './operator/x'), false);
   // The closing quote must match the opening quote of the same import form, in every form.
   for (const line of ['const op = await import("fixture/operator@oops");', 'import "fixture/operator@oops";', '} from "fixture/operator@oops";', "import { a } from 'fixture/operator@oops';"]) {
     assert.match(readmeProblems(good.replace("import { a } from 'fixture';", line), subpaths).join(), /no import from "fixture\/<subpath>"/, line);
@@ -496,46 +470,3 @@ test('the repository\'s front-door READMEs are up to date', async () => {
   assert.deepEqual(await run({ check: true }), { problems: [], changed: [] });
 });
 
-test('targetResolves agrees with Node for the exports shapes it handles', async t => {
-  const root = mkdtempSync(path.join(tmpdir(), 'bare-readme-exports-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const shapes = {
-    './string': './o.js',
-    './null': null,
-    './array-null-first': [null, './o.js'],
-    './array-null-last': ['./o.js', null],
-    './array-empty-nested': { node: [], default: './o.js' },
-    './array-null-unmatched': { node: [null, { browser: './o.js' }], default: './o.js' },
-    './array-unmatched-first': [{ browser: './o.js' }, './o.js'],
-    './nested-unmatched': { node: { browser: './o.js' }, default: './o.js' },
-    './nested-null': { node: { import: null }, default: './o.js' },
-    './import-null': { import: null, default: './o.js' },
-    './require-only': { require: './o.js' },
-    './addons': { 'node-addons': './o.js' },
-    './bad-string': 'o.js',
-    './bad-then-null': ['o.js', null],
-    './bad-then-good': ['o.js', './o.js'],
-    './bad-nested': { node: ['o.js'], default: './o.js' },
-    './dotdot': './x/../o.js',
-    './dotdot-first': './../o.js',
-    './dot-first': '././o.js',
-    './node-modules-case': './NODE_MODULES/o.js',
-    './encoded-dotdot': './%2e%2e/o.js',
-    './nested-dir': './sub/o.js',
-  };
-  mkdirSync(path.join(root, 'node_modules/pkg'), { recursive: true });
-  writeFileSync(path.join(root, 'node_modules/pkg/o.js'), 'export default 1;\n');
-  writeFileSync(path.join(root, 'node_modules/pkg/package.json'), JSON.stringify({ name: 'pkg', type: 'module', exports: shapes }));
-  writeFileSync(path.join(root, 'probe.mjs'), 'export const resolve = specifier => import.meta.resolve(specifier);\n');
-  const { resolve } = await import(pathToFileURL(path.join(root, 'probe.mjs')).href);
-  for (const [subpath, target] of Object.entries(shapes)) {
-    let node;
-    try {
-      resolve(`pkg${subpath.slice(1)}`);
-      node = true;
-    } catch {
-      node = false;
-    }
-    assert.equal(targetResolves(target, IMPORT_CONDITIONS), node, subpath);
-  }
-});
