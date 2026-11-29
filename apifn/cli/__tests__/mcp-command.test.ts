@@ -1430,6 +1430,22 @@ describe("apifn mcp loader and stdio framing", () => {
     expect(/"id":1[,}]/.test(out)).toBe(true);
   }, 40_000);
 
+  it("refuses with exit 2 a reader another newListener hook adds as stdio is confirmed or as the transport takes the input over", async () => {
+    for (const at of [1, 2]) {
+      const protocolInput = new PassThrough();
+      let adds = 0;
+      protocolInput.on("newListener", (event) => {
+        if (event === "data" && ++adds === at) protocolInput.on("data", () => {});
+      });
+      let stderr = "";
+      const code = await Promise.race([
+        runCli(["mcp", "--spec", path.join(FIXTURE_DIR, "one-server.yml")], { cwd: FIXTURE_DIR, stdout: () => {}, stderr: (text) => (stderr += text), protocolInput, protocolOutput: new PassThrough() }),
+        new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 10_000)),
+      ]);
+      expect({ at, code, conflict: stderr.includes("The stdio input has another reader") }).toEqual({ at, code: 2, conflict: true });
+    }
+  }, 30_000);
+
   it("takes the input over when the transport starts, whoever paused it, and pauses it again on close only without another reader", async () => {
     const input = new PassThrough();
     input.pause();

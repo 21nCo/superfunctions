@@ -799,7 +799,9 @@ async function loadAndServe(
   const server = createMcpFnServer({ info, registry: result.registry });
   if (settings.httpPort !== undefined) await serveHttp(server, settings.httpPort, options.signal, log);
   else await serveStdio(server, options.stdin ?? process.stdin, protocolOutput, options.signal, watch);
-  return 0;
+  // A reader added while the transport took the input over ended serving: refused like any other.
+  const conflict = watch?.conflict();
+  return conflict ? fail(new McpUsageError(conflict)) : 0;
 }
 
 interface StdioWatch {
@@ -896,11 +898,13 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
     ended.abort();
     loading.abort();
   };
+  /** Set by `take()`: the transport's one "data" listener is the handoff, not a conflict. */
+  let handoff = false;
   const onNewListener = (event: string | symbol, listener: unknown) => {
-    if ((event === "data" && listener !== onData) || event === "readable") onConflict();
+    if (event === "data" && listener !== onData && handoff) handoff = false;
+    else if ((event === "data" && listener !== onData) || event === "readable") onConflict();
   };
   const take = () => {
-    input.off("newListener", onNewListener);
     if (reading) input.off("data", onData);
     reading = false;
     clearTimeout(grace);
@@ -946,14 +950,16 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
       else {
         reading = true;
         started = true;
-        input.on("data", onData);
+        // Guarded first: a reader another "newListener" hook adds as this run's listener goes on conflicts.
         input.on("newListener", onNewListener);
+        input.on("data", onData);
         input.resume();
       }
       armGrace();
     },
     take() {
       taken = true;
+      handoff = true;
       return take();
     },
     stop() {
@@ -962,6 +968,7 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
       // Not served on stdio: the input is the caller's again, paused with what was read put back.
       const sole = input.listenerCount("data") === (reading ? 1 : 0);
       const read = take();
+      input.off("newListener", onNewListener);
       if (!taken && sole && started) {
         input.pause();
         if (!input.readableEnded && !input.destroyed) for (const chunk of read.reverse()) input.unshift(chunk);
