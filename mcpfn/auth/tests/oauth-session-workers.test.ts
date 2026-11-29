@@ -267,13 +267,16 @@ describe("pending authorization records", () => {
     const state = await provider.state();
     await provider.saveCodeVerifier("test-code-verifier");
     const key = `session-1:pending:${derivePkceS256Challenge(state)}`;
-    expect([...backend.records.keys()]).toEqual([key]);
+    // Beside the record, the session's index lists it (encrypted too).
+    expect([...backend.records.keys()].sort()).toEqual([key, "session-1:pending-index"].sort());
     expect(backend.records.get(key)!.ciphertext).toMatch(/^sealed:/);
+    expect(backend.records.get("session-1:pending-index")!.ciphertext).toMatch(/^sealed:/);
+    expect(backend.records.get("session-1:pending-index")!.ciphertext).not.toContain(state);
     expect(backend.retention.get(key)).toBe(
       START + DEFAULT_MCPFN_PENDING_AUTHORIZATION_TTL_MS + MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS,
     );
     await provider.validateAuthorizationState(state);
-    expect(backend.records.size).toBe(0);
+    expect(pendingRecordKeys(backend.records)).toEqual([]);
   });
 
   it("lets only one of two concurrent callbacks with the same state take the authorization", async () => {
@@ -421,6 +424,127 @@ describe("pending authorization lifecycle", () => {
     });
   });
 });
+
+function pendingRecordKeys(records: Map<string, McpFnEncryptedSessionRecord>): string[] {
+  return [...records.keys()].filter((key) => key.startsWith("session-1:pending:"));
+}
+
+/**
+ * An encrypted session over a record store that ignores `retainUntil`, as a
+ * plain get/put/delete adapter written before 0.2.0 does.
+ */
+function retentionIgnoringSession(versioned: boolean) {
+  const backend = recordStore(versioned);
+  const session = () => createEncryptedMcpFnOAuthSessionStore({
+    namespace: "session-1",
+    keyRef: "test-key-ref",
+    cipher,
+    store: backend.store,
+  });
+  return { backend, session };
+}
+
+describe.each([true, false])(
+  "encrypted pending records on a record store that ignores retainUntil (versioned: %s)",
+  (versioned) => {
+    const LIMIT = 64;
+    const at = (time: number) => ({ clock: () => new Date(time) });
+
+    it("keeps at most the bound of records across many abandoned authorizations", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      // Each authorization is abandoned and has expired (still within its
+      // retention grace) by the time the next one starts.
+      let time = START;
+      for (let index = 0; index < 2 * LIMIT + 6; index += 1) {
+        await worker(session(), at(time)).state();
+        expect(pendingRecordKeys(backend.records).length).toBeLessThanOrEqual(LIMIT);
+        time += DEFAULT_MCPFN_PENDING_AUTHORIZATION_TTL_MS;
+      }
+      // Past the retention grace, records are reclaimed even below the bound.
+      await worker(session(), at(time + MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS)).state();
+      expect(pendingRecordKeys(backend.records)).toHaveLength(1);
+    });
+
+    it("deletes every pending record when the session's pending authorizations are cleared", async () => {
+      for (const scope of ["all", "state", "verifier"] as const) {
+        const { backend, session } = retentionIgnoringSession(versioned);
+        for (let index = 0; index < 5; index += 1) {
+          const provider = worker(session());
+          const state = await provider.state();
+          await provider.saveCodeVerifier(`test-code-verifier-${index}`);
+          await provider.redirectToAuthorization(authorizationUrl(state, `test-code-verifier-${index}`));
+        }
+        expect(pendingRecordKeys(backend.records)).toHaveLength(5);
+        await worker(session()).invalidateCredentials(scope);
+        expect(pendingRecordKeys(backend.records)).toEqual([]);
+        // A flow started afterwards is listed and completes normally.
+        const next = await worker(session()).state();
+        expect(pendingRecordKeys(backend.records)).toHaveLength(1);
+        await expect(worker(session()).validateAuthorizationState(next)).resolves.toBeUndefined();
+        expect(pendingRecordKeys(backend.records)).toEqual([]);
+      }
+    });
+
+    it("refuses a new authorization at the bound of live ones and keeps every live one", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      const states: string[] = [];
+      for (let index = 0; index < LIMIT; index += 1) states.push(await worker(session()).state());
+      await expect(worker(session()).state()).rejects.toMatchObject({
+        code: "MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT",
+      });
+      expect(pendingRecordKeys(backend.records)).toHaveLength(LIMIT);
+      for (const state of states) {
+        await expect(worker(session()).validateAuthorizationState(state)).resolves.toBeUndefined();
+      }
+      expect(pendingRecordKeys(backend.records)).toEqual([]);
+      // Completed authorizations free their places.
+      await expect(worker(session()).state()).resolves.toEqual(expect.any(String));
+    });
+
+    it("frees the place of an authorization whose exchange finished without a callback take", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      const provider = worker(session());
+      const state = await provider.state();
+      await provider.saveCodeVerifier("test-code-verifier");
+      await provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"));
+      await provider.invalidatePendingAuthorization();
+      // The provider took no callback, so only an abandoned record remains.
+      expect(pendingRecordKeys(backend.records)).toHaveLength(1);
+      await provider.invalidateCredentials("state");
+      expect(pendingRecordKeys(backend.records)).toEqual([]);
+    });
+
+    it.runIf(versioned)("keeps the entries of two workers starting at once", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      const states = await Promise.all([
+        worker(session()).state(),
+        worker(session()).state(),
+        worker(session()).state(),
+      ]);
+      expect(pendingRecordKeys(backend.records)).toHaveLength(3);
+      // Every record was listed, so a clear reclaims all of them.
+      await worker(session()).invalidateCredentials("all");
+      expect(pendingRecordKeys(backend.records)).toEqual([]);
+      for (const state of states) {
+        await expect(worker(session()).validateAuthorizationState(state)).rejects.toMatchObject({
+          code: "MCPFN_STATE_UNKNOWN",
+        });
+      }
+    });
+
+    it("still reports a late callback as expired while its record is retained", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      const state = await worker(session()).state();
+      const late = START + DEFAULT_MCPFN_PENDING_AUTHORIZATION_TTL_MS + 60_000;
+      await worker(session(), at(late)).state();
+      await expect(worker(session(), at(late)).validateAuthorizationState(state)).rejects.toMatchObject({
+        code: "MCPFN_STATE_EXPIRED",
+      });
+      // The expired callback took and deleted its record.
+      expect(pendingRecordKeys(backend.records)).toHaveLength(1);
+    });
+  },
+);
 
 describe("legacy pending authorization cleanup", () => {
   it("completes a legacy callback whose claim landed even when emptying its slots fails", async () => {

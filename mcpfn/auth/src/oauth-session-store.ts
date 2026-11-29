@@ -218,7 +218,20 @@ export interface McpFnOAuthSessionStore {
   releaseTokenRefresh?(holder: string): Promise<void>;
 }
 
-const MEMORY_PENDING_AUTHORIZATION_LIMIT = 64;
+/**
+ * Live pending authorizations a session holds at once, in the memory store and
+ * in the encrypted session's index of its pending records.
+ */
+const PENDING_AUTHORIZATION_LIMIT = 64;
+
+function pendingAuthorizationLimitError(session: string): Error {
+  return Object.assign(
+    new Error(
+      `The ${session} McpFn OAuth session already holds ${PENDING_AUTHORIZATION_LIMIT} live pending authorizations; complete one or let one expire before starting another`,
+    ),
+    { code: "MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT" },
+  );
+}
 
 export interface MemoryMcpFnOAuthSessionStoreOptions {
   /**
@@ -338,7 +351,7 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
       generation: String(this.pendingGeneration),
     };
     this.pending.delete(value.state);
-    if (this.pending.size >= MEMORY_PENDING_AUTHORIZATION_LIMIT) {
+    if (this.pending.size >= PENDING_AUTHORIZATION_LIMIT) {
       // Abandoned authorizations would otherwise accumulate for the life of
       // the process. Only expired ones make room (they stay until then, so a
       // late callback is still reported as expired); a live sign-in is never
@@ -346,13 +359,8 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
       for (const [state, pending] of this.pending) {
         if (pending.expiresAt <= value.createdAt) this.pending.delete(state);
       }
-      if (this.pending.size >= MEMORY_PENDING_AUTHORIZATION_LIMIT) {
-        throw Object.assign(
-          new Error(
-            `The in-memory McpFn OAuth session already holds ${MEMORY_PENDING_AUTHORIZATION_LIMIT} live pending authorizations; complete one or let one expire before starting another`,
-          ),
-          { code: "MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT" },
-        );
+      if (this.pending.size >= PENDING_AUTHORIZATION_LIMIT) {
+        throw pendingAuthorizationLimitError("in-memory");
       }
     }
     this.pending.set(value.state, record);
@@ -503,6 +511,29 @@ interface TokenRecordWrite {
   generation: string;
 }
 
+/**
+ * One pending-authorization record the encrypted session created, listed in
+ * the session's index so it can be reclaimed even when the record store
+ * ignores `retainUntil`: records are keyed by a hash of their state and cannot
+ * be listed otherwise.
+ */
+interface PendingIndexEntry {
+  /** The record's key part (`pending:<hash of the state>`). */
+  part: string;
+  /** The authorization's `expiresAt`. */
+  expiresAt: number;
+  /** The pending-authorization generation the record was created in. */
+  generation: string;
+}
+
+/** The index's change and the records to delete before it is written. */
+interface PendingIndexChange {
+  entries: PendingIndexEntry[];
+  reclaim: PendingIndexEntry[];
+}
+
+const PENDING_INDEX_PART = "pending-index";
+
 const TOKEN_RECORD_WRITE_ATTEMPTS = 16;
 /** Conditional deletes a refresh-claim release tries before it reports failure. */
 const REFRESH_CLAIM_RELEASE_ATTEMPTS = 8;
@@ -510,6 +541,9 @@ const REFRESH_CLAIM_RELEASE_ATTEMPTS = 8;
 /**
  * Encrypts client registration, tokens, and pending authorizations at rest.
  * Each pending authorization is its own record, keyed by a hash of its state.
+ * A per-session index lists those records, so expired, retired and abandoned
+ * ones are deleted and at most 64 live ones exist at once, whether or not the
+ * record store honours `retainUntil`.
  */
 export function createEncryptedMcpFnOAuthSessionStore(options: {
   namespace: string;
@@ -611,6 +645,59 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
   const retention = (value: McpFnPendingAuthorization) => ({
     retainUntil: value.expiresAt + MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS,
   });
+  /**
+   * Rewrites the session's pending-record index. Each attempt reads the index
+   * before the generation: an index entry of a newer generation was written
+   * after that generation began, so `change` never sees an entry newer than
+   * the generation it is given, and never reclaims a flow started after it.
+   * The records `change` reclaims are deleted before the index is written; one
+   * whose delete fails stays listed and is tried again by a later change. On a
+   * versioned store the write is conditional on the index read, so concurrent
+   * changes from several workers all land; without versioning the last writer
+   * wins and another worker's concurrent entry can be lost. Resolves the
+   * generation `change` was given.
+   */
+  const updatePendingIndex = async (
+    change: (entries: PendingIndexEntry[], generation: string) => PendingIndexChange,
+  ): Promise<string> => {
+    for (let attempt = 0; attempt < TOKEN_RECORD_WRITE_ATTEMPTS; attempt += 1) {
+      const stored = await read<unknown>(PENDING_INDEX_PART);
+      const generation = await currentGeneration();
+      const entries = asPendingIndexEntries(stored.value);
+      const { entries: next, reclaim } = change(entries, generation);
+      for (const entry of reclaim) {
+        try {
+          await options.store.delete(key(entry.part));
+        } catch {
+          next.push(entry);
+        }
+      }
+      if (JSON.stringify(next) === JSON.stringify(entries)) return generation;
+      const written = await write(PENDING_INDEX_PART, { entries: next }, {
+        ...(versioned ? { expectedVersion: conditionOf(stored) } : {}),
+      });
+      if (written) return generation;
+    }
+    throw Object.assign(
+      new Error("McpFn OAuth pending-authorization index kept changing while it was being written"),
+      { code: "MCPFN_OAUTH_STORAGE_CONFLICT" },
+    );
+  };
+  /**
+   * Removes a record's index entry once its record is gone. The record is
+   * already deleted, so a failure only leaves the entry listed: it counts as
+   * live until the authorization expires and is reclaimed after that.
+   */
+  const forgetPendingRecord = async (part: string) => {
+    try {
+      await updatePendingIndex((entries) => ({
+        entries: entries.filter((entry) => entry.part !== part),
+        reclaim: [],
+      }));
+    } catch {
+      // Bookkeeping only; see above.
+    }
+  };
   return {
     security: "encrypted",
     consistency: versioned ? "compare-and-set" : "last-writer-wins",
@@ -714,11 +801,44 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       // It is retired before the new record exists, and a failure fails the
       // start, so the legacy slot never outlives a started authorization.
       await options.store.delete(key("state"));
-      // The generation is read before the record is written: a clear that
-      // lands in between leaves the new record in the retired generation.
-      const generation = await currentGeneration();
+      const part = pendingPart(value.state);
+      const now = value.createdAt;
+      // The record is listed before it is written, so no record exists that
+      // the index does not list (unless another worker's concurrent write to
+      // an unversioned index drops its entry). The generation is read before
+      // the record is written: a clear that lands in between leaves the new
+      // record in the retired generation, and a later change reclaims it.
+      const generation = await updatePendingIndex((entries, current) => {
+        const others = entries.filter((entry) => entry.part !== part);
+        // Retired records are refused, and records past their retention may
+        // be reported as unknown: neither is kept.
+        let kept = others.filter((entry) =>
+          entry.generation === current &&
+          entry.expiresAt + MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS > now
+        );
+        const reclaim = others.filter((entry) => !kept.includes(entry));
+        if (kept.length >= PENDING_AUTHORIZATION_LIMIT) {
+          // As in the memory store: only expired records make room (they stay
+          // until then, so a late callback is still reported as expired); a
+          // live sign-in is never dropped for a newer one, which is refused.
+          reclaim.push(...kept.filter((entry) => entry.expiresAt <= now));
+          kept = kept.filter((entry) => entry.expiresAt > now);
+          if (kept.length >= PENDING_AUTHORIZATION_LIMIT) {
+            throw pendingAuthorizationLimitError("encrypted");
+          }
+        }
+        return {
+          entries: [...kept, { part, expiresAt: value.expiresAt, generation: current }],
+          reclaim,
+        };
+      });
       const { codeVerifier: _unbound, ...created } = value;
-      await write(pendingPart(value.state), { ...created, generation }, retention(value));
+      try {
+        await write(part, { ...created, generation }, retention(value));
+      } catch (error) {
+        await forgetPendingRecord(part);
+        throw error;
+      }
     },
     async getPendingAuthorization(state) {
       return (await readPending(state)).value;
@@ -752,13 +872,18 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       try {
         await options.store.delete(key(part));
       } catch (error) {
-        // A versioned take already landed its removal marker; only cleanup failed.
+        // A versioned take already landed its removal marker; only cleanup
+        // failed. The entry stays listed, so a later change reclaims it.
         if (!versioned) throw error;
+        return value;
       }
+      await forgetPendingRecord(part);
       return value;
     },
     async deletePendingAuthorization(state) {
-      await options.store.delete(key(pendingPart(state)));
+      const part = pendingPart(state);
+      await options.store.delete(key(part));
+      await forgetPendingRecord(part);
     },
     getPendingAuthorizationGeneration: currentGeneration,
     async takeLegacyPendingAuthorization(state) {
@@ -826,6 +951,14 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
           await write("pending-generation", { id: generateStateId("mcpfn_generation") });
         }
         if (removesTokens) await options.store.delete(key("tokens"));
+      }
+      if (retiresPending) {
+        // The retired records are refused already; this deletes them. A flow
+        // started in the new generation, or a newer one, keeps its record.
+        await updatePendingIndex((entries, generation) => ({
+          entries: entries.filter((entry) => entry.generation === generation),
+          reclaim: entries.filter((entry) => entry.generation !== generation),
+        }));
       }
     },
   };
@@ -934,6 +1067,22 @@ function unwrapEnvelope<T>(parsed: unknown): T | undefined {
 function isLegacyEncryptedSessionEnvelope(value: object): boolean {
   const keys = Object.keys(value);
   return keys.length === 2 && keys.includes("formatVersion") && keys.includes("value");
+}
+
+function asPendingIndexEntries(value: unknown): PendingIndexEntry[] {
+  const entries = (value as { entries?: unknown } | undefined)?.entries;
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((entry: unknown) => {
+    const fields = entry as Partial<PendingIndexEntry> | null;
+    if (
+      typeof fields?.part !== "string" ||
+      typeof fields.expiresAt !== "number" ||
+      typeof fields.generation !== "string"
+    ) {
+      return [];
+    }
+    return [{ part: fields.part, expiresAt: fields.expiresAt, generation: fields.generation }];
+  });
 }
 
 function asPendingAuthorization(

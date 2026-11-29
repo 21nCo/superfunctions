@@ -178,7 +178,9 @@ through `coordinateFetch()` completes the authorization whose PKCE verifier it
 carries, even if the same provider started another authorization meanwhile. The record store receives `retainUntil` as a put option,
 24 hours (`MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS`) after the
 authorization expires, and may delete the record then; a callback later than
-that is reported as unknown. One provider instance completes one callback at
+that is reported as unknown. The encrypted session does not depend on the
+hint being honoured: it deletes expired, retired and abandoned pending records
+itself (see the bound below). One provider instance completes one callback at
 a time: `@mcpfn/client` targets run the callbacks of every target sharing a
 provider one after another; when calling the SDK's `finishAuth()` directly,
 do the same. A clear made through a provider also refuses the exchange that
@@ -288,7 +290,8 @@ Make the record store versioned: set `versioned: true`, return each record's
 only while the stored version matches (`null`: no record) and resolve `false`
 otherwise. Versions must change on every write and never repeat for a key,
 even after a delete. Each `put()` replaces the record's `retainUntil` hint: a
-put without one keeps the record until it is deleted. The encrypted session
+put without one keeps the record until it is deleted. Honouring the hint is
+optional. The encrypted session
 passes an explicit hint on every refresh-claim write, so a claim that records
 a sent request is retained 24 hours
 (`MCPFN_DISPATCHED_REFRESH_CLAIM_RETENTION_MS`) past its expiry even on a
@@ -307,7 +310,23 @@ A memory store, including the private one of a provider created without a
 `store`, holds at most 64 pending authorizations. When it is full, starting
 another drops the expired ones; if all 64 are still live, `state()` fails
 with `MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT` and every sign-in in progress
-stays valid.
+stays valid. The encrypted session applies the same bound through one
+encrypted index record per session (`<namespace>:pending-index`) that lists
+the pending records it created. Each start deletes the records of retired
+generations and of authorizations past their 24-hour retention grace, and, at
+64 listed records, those that have expired; if all 64 are still live, the start
+fails with the same error and no live sign-in is dropped. A clear that retires
+pending authorizations (`"all"`, `"state"` or `"verifier"`) deletes every
+listed record of the retired generations, and a callback, or an exchange
+finished without one, removes its own entry. So at most 64 pending records
+exist even on a record store that ignores `retainUntil`, such as one written
+before 0.2.0. A record whose delete fails stays listed and is tried again.
+On a versioned record store the index is written with compare-and-set, so
+concurrent starts on several workers keep every entry. Without versioning the
+index is last-writer-wins: a concurrent start on another worker can overwrite
+an entry, and if that authorization is then abandoned, its record is never
+deleted by the session (a store that ignores `retainUntil` keeps it). The
+authorization itself still completes.
 
 > **Warning:** a record store without `versioned: true` is last-writer-wins.
 > Refreshes on different workers can each present the refresh token and
