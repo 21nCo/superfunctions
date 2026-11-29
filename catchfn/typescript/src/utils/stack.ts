@@ -28,8 +28,14 @@ export function redactStack(stack: string, maxLength = Infinity, maxSourceLength
       continue;
     }
     const start = cursor++;
-    // Scan a possible scheme once, even when a long run has no ://.
-    while (cursor < stack.length && schemeCharacter.test(stack[cursor]!)) cursor += 1;
+    // A scheme-like run that crosses the source cutoff may be the start
+    // of a URL. Mask the retained part without scanning the discarded suffix.
+    while (cursor < sourceLimit && schemeCharacter.test(stack[cursor]!)) cursor += 1;
+    if (cursor === sourceLimit && cursor < stack.length && schemeCharacter.test(stack[cursor]!)) {
+      retain(stack, copied, start);
+      retain(maskedUrl, 0, maskedUrl.length);
+      return parts.join("");
+    }
     // Inline source can contain unescaped spaces, quotation marks and
     // frame-like text. Treat data: conservatively even in a frame label.
     const dataUrl = cursor - start === 4 && stack[cursor] === ":" && stack.slice(start, cursor).toLowerCase() === "data";

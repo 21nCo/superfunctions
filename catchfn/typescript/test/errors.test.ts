@@ -277,15 +277,18 @@ describe("ErrorCollector", () => {
       check.mockRestore();
     }
     expect(collector.collect()[0]?.stack).toMatch(/\[Truncated\]$/);
-    expect(schemeChecks).toBe(1);
+    expect(schemeChecks).toBe(0);
   });
 
-  it("does bounded work on a single URL crossing the source cutoff", () => {
-    const stack = "    at load (https://example.com/" + "x".repeat(2_000_000) + ")";
+  it.each([
+    ["payload", "https://example.com/" + "x".repeat(2_000_000), "\\S"],
+    ["scheme", "x".repeat(2_000_000) + "://example.com/", "[a-z0-9+.-]"],
+  ])("does bounded work on an oversized URL %s crossing the cutoff", (_part, url, pattern) => {
+    const stack = "    at load (" + url + ")";
     let urlChecks = 0;
     const test = RegExp.prototype.test;
     const check = vi.spyOn(RegExp.prototype, "test").mockImplementation(function (this: RegExp, value) {
-      if (this.source === "\\S") urlChecks += 1;
+      if (this.source === pattern) urlChecks += 1;
       return test.call(this, value);
     });
     let output: string;
