@@ -3177,6 +3177,86 @@ describe('createRestorableSession: a peer session this tab holds an answer again
     tabY.session.dispose();
   });
 
+  it('writes a later sign-out once this tab\'s authority answered for the peer session it had contradicted', async () => {
+    const { shared, x, answers, tabX, tabY } = await contradictedTabs();
+    answers.x = answer(userSession('user-b', 'session-b'));
+    expect(label(await tabX.session.refresh())).toBe('authenticated:user-b');
+    await settle();
+    tabY.session.dispose();
+    const agreed = (await shared.read(EU))!;
+    expect(agreed).toMatchObject({ hint: { actorId: 'user-b' } });
+
+    answers.x = answer(null);
+    const xWrites = x.writes.length;
+    expect(label(await tabX.session.refresh())).toBe('signed-out:authority');
+    await settle();
+    // The authority's sign-out is persisted in-session, over the session it answered for.
+    expect(await shared.read(EU)).toMatchObject({ revision: agreed.revision + 1, hint: null });
+    expect(x.writes.slice(xWrites)).toEqual([expect.objectContaining({ hint: null })]);
+
+    expect(label(await tabX.session.refresh())).toBe('signed-out:authority');
+    await settle();
+    // Later refreshes only confirm the sign-out: nothing but a tombstone is ever written again.
+    expect(x.writes.slice(xWrites).every((write) => write.hint === null)).toBe(true);
+    expect(await shared.read(EU)).toMatchObject({ hint: null });
+    tabX.session.dispose();
+  });
+
+  it('settles without ping-pong when the tab that answered for the peer session later signs out and the peer keeps it', async () => {
+    const { shared, x, y, answers, tabX, tabY } = await contradictedTabs();
+    answers.x = answer(userSession('user-b', 'session-b'));
+    await tabX.session.refresh();
+    await settle();
+    answers.x = answer(null);
+
+    const xWritesPerCycle: number[] = [];
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      await tabX.session.refresh();
+      await settle();
+      await tabY.session.refresh();
+      await settle();
+      xWritesPerCycle.push(x.writes.length);
+    }
+    // X wrote its authority's sign-out once; after Y's authority stored B again, X holds its answer in memory.
+    expect(xWritesPerCycle[1]).toBe(xWritesPerCycle[0]);
+    expect(xWritesPerCycle[2]).toBe(xWritesPerCycle[0]);
+    expect(x.writes.filter((write) => write.hint === null)).toHaveLength(1);
+    expect(await shared.read(EU)).toMatchObject({ hint: { actorId: 'user-b' } });
+    expect(label(tabX.session.getState())).toBe('signed-out:authority');
+    expect(label(tabY.session.getState())).toBe('authenticated:user-b');
+    // Y writes only its own refresh answers, one per refresh, never more.
+    expect(y.writes.filter((write) => write.hint === null)).toHaveLength(0);
+    tabX.session.dispose();
+    tabY.session.dispose();
+  });
+
+  it('writes a later sign-out once this tab\'s answer agreed with a newer record of the contradicted session', async () => {
+    const { shared, x, answers, tabX, tabY } = await contradictedTabs();
+    answers.x = answer(userSession('user-b', 'session-b'));
+    // X's answer for B reaches the store only after Y stored B again: X adopts Y's record and writes nothing.
+    x.writeGate.hold();
+    const xWrites = x.writes.length;
+    const refreshing = tabX.session.refresh();
+    await settle();
+    await tabY.session.refresh();
+    await settle();
+    const newer = (await shared.read(EU))!;
+    expect(newer).toMatchObject({ hint: { actorId: 'user-b' } });
+    x.writeGate.release();
+    expect(label(await refreshing)).toBe('authenticated:user-b');
+    await settle();
+    expect(x.writes).toHaveLength(xWrites);
+    expect(await shared.read(EU)).toEqual(newer);
+    tabY.session.dispose();
+
+    answers.x = answer(null);
+    expect(label(await tabX.session.refresh())).toBe('signed-out:authority');
+    await settle();
+    expect(await shared.read(EU)).toMatchObject({ revision: newer.revision + 1, hint: null });
+    expect(x.writes.slice(xWrites)).toEqual([expect.objectContaining({ hint: null })]);
+    tabX.session.dispose();
+  });
+
   it.each([
     ['an offline revalidation', 'offline'],
     ['a refresh() that supersedes the revalidation', 'superseded']

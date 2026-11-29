@@ -341,7 +341,10 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    * The session of a record another tab stored that this tab's authority then
    * answered differently for. Further records of it are not revalidated, so
    * tabs whose authority answers differ stop instead of revalidating each
-   * other's writes forever.
+   * other's writes forever. Like `pending`, it lasts only until an answer of
+   * this tab is ordered for that session (an authenticated answer naming it,
+   * an answer agreeing with a newer record of it, or this tab's own write) or
+   * another record is stored; a later answer is then written like any other.
    */
   let contradicted: string | null = null;
   /**
@@ -592,6 +595,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
         settle(scope, under);
         if (epoch === scopeEpoch) {
           // This tab's own record replaced whatever another tab stored.
+          contradicted = null;
           pending = null;
         }
       }
@@ -628,6 +632,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       return;
     }
     if (record.hint === null) {
+      contradicted = null;
       pending = null;
       if (state.status === 'signed-out') {
         cancelRefresh();
@@ -663,6 +668,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       return;
     }
     // Without an answer or a hint of its own, this tab answers for the record like a restore.
+    contradicted = null;
     pending = answered || held ? sessionKey(record.hint) : null;
     const fence = advance();
     // A refresh a host callback started meanwhile revalidates it instead.
@@ -751,8 +757,9 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     if (outcome.kind !== 'authenticated') {
       return;
     }
-    if (sessionKey(hint) === pending) {
+    if (sessionKey(hint) === pending || sessionKey(hint) === contradicted) {
       // The authority answered for the peer session: it is this tab's to write again.
+      contradicted = null;
       pending = null;
     }
     const held = heldHint();
@@ -807,6 +814,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
         settle(scope, under);
         if (epoch === scopeEpoch) {
           // The answer agrees with the record another tab stored.
+          contradicted = null;
           pending = null;
         }
         const held = stored.hint && approve(stored.hint) ? stored.hint : hint;
@@ -1086,6 +1094,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     const held = heldHint();
     const kept = (gen: number): Applied => (fenced(gen) ? false : 'kept');
     if (record.hint === null) {
+      contradicted = null;
       pending = null;
       if (state.status === 'signed-out') {
         return 'kept';
@@ -1112,6 +1121,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       return kept(gen);
     }
     // Without an answer or a hint of its own, this tab answers for the record like a restore.
+    contradicted = null;
     pending = answered || held ? sessionKey(record.hint) : null;
     const gen = ++generation;
     const approved = approve(record.hint);
