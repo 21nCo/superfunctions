@@ -5,6 +5,8 @@ export interface ConfigFileOptions {
   trustConfig?: boolean;
 }
 
+export const TRUSTED_CONFIG_HINT = 'To run a config module you trust, pass --config <path> --trust-config.';
+
 const DEFAULT_CONFIG_FILES = [
   'plugfn.config.json',
   'plugfn.config.ts',
@@ -14,20 +16,22 @@ const DEFAULT_CONFIG_FILES = [
 ];
 
 export async function loadConfigFile(options: ConfigFileOptions, cwd?: string) {
+  const { config: configPath, trustConfig } = options;
   try {
     return await loadConfig<unknown>({
       cwd,
-      configPath: options.config,
+      configPath,
       candidates: DEFAULT_CONFIG_FILES,
       exportNames: ['plug'],
       policy: 'data-only',
-      trustExecutableConfig: options.trustConfig === true,
+      trustExecutableConfig: trustConfig === true,
     });
   } catch (error) {
     if (error instanceof ConfigLoaderError && error.code === 'CLIFN_CONFIG_UNTRUSTED') {
+      const location = configPath ? `at ${JSON.stringify(configPath)}` : 'found in the workspace';
       throw new ConfigLoaderError(
         error.code,
-        `${error.message} To run a config you trust, use --config <path> --trust-config.`
+        `Refusing to run executable config ${location} without explicit trust. ${TRUSTED_CONFIG_HINT}`
       );
     }
     throw error;

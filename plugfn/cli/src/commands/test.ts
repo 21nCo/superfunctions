@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { loadConfigFile, type ConfigFileOptions } from '../utils/load-config-file.js';
+import { extname, resolve } from 'node:path';
+import { loadConfigFile, TRUSTED_CONFIG_HINT, type ConfigFileOptions } from '../utils/load-config-file.js';
 
 export interface TestCommandOptions extends ConfigFileOptions {
   provider?: string;
@@ -454,11 +454,10 @@ export async function resolveRuntime(
   const { config, path: configPath } = await loadConfigFile(options, dependencies.cwd);
   const runtime = normalizeRuntime(config);
   if (!runtime) {
-    throw new DiagnosticCommandError(
-      'CLI_RUNTIME_LOAD_FAILED',
-      `${configPath} did not export a usable PlugFn runtime. Runtime commands require a config that supplies runtime methods.`,
-      1
-    );
+    const message = extname(configPath).toLowerCase() === '.json'
+      ? `${configPath} was read as JSON data. Runtime commands require a config module with runtime methods. ${TRUSTED_CONFIG_HINT}`
+      : `${configPath} did not export a usable PlugFn runtime.`;
+    throw new DiagnosticCommandError('CLI_RUNTIME_LOAD_FAILED', message, 1);
   }
 
   return {

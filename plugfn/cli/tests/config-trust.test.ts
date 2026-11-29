@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -61,11 +61,14 @@ describe('workspace config trust in the PlugFn binary', () => {
   let buildDir: string | undefined;
 
   beforeAll(() => {
-    // Compile the real bin at the same depth as dist without relying on a prior build.
-    buildDir = mkdtempSync(join(packageDir, '.plugfn-cli-test-'));
+    // Build the real bin in an ignored directory that can still resolve the package's dependencies.
+    const cacheDir = join(packageDir, '.cache');
+    mkdirSync(cacheDir, { recursive: true });
+    buildDir = mkdtempSync(join(cacheDir, 'plugfn-cli-test-'));
+    copyFileSync(join(packageDir, 'package.json'), join(buildDir, 'package.json'));
     execFileSync(process.execPath, [
       require.resolve('typescript/bin/tsc'), '--project', join(packageDir, 'tsconfig.json'),
-      '--outDir', buildDir,
+      '--outDir', join(buildDir, 'dist'),
     ], { timeout: 20_000 });
   }, 25_000);
 
@@ -76,7 +79,7 @@ describe('workspace config trust in the PlugFn binary', () => {
   });
 
   function runCli(cwd: string, args: string[]) {
-    const result = spawnSync(process.execPath, [join(buildDir!, 'index.js'), ...args, '--json'], {
+    const result = spawnSync(process.execPath, [join(buildDir!, 'dist', 'index.js'), ...args, '--json'], {
       cwd,
       env: { ...process.env, CI: '1', NO_COLOR: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -111,6 +114,7 @@ describe('workspace config trust in the PlugFn binary', () => {
         for (const flags of [[], ['--trust-config'], ['--config', config]]) {
           const run = runCli(cwd, [...args, ...flags]);
           expectConfigFailure(run, args, hint);
+          expect(run.stdout + run.stderr).not.toContain('a .json config');
           expect(existsSync(observer)).toBe(false);
         }
 
@@ -129,13 +133,13 @@ describe('workspace config trust in the PlugFn binary', () => {
         }
 
         for (const trustFlags of [[], ['--trust-config']]) {
-          expectConfigFailure(
-            runCli(cwd, [...args, ...trustFlags]), args, 'plugfn.config.json did not export a usable PlugFn runtime'
-          );
-          expectConfigFailure(
-            runCli(cwd, [...args, '--config', 'selected.json', ...trustFlags]),
-            args, 'selected.json did not export a usable PlugFn runtime'
-          );
+          const discovered = runCli(cwd, [...args, ...trustFlags]);
+          expectConfigFailure(discovered, args, 'plugfn.config.json was read as JSON data');
+          expect(discovered.stdout + discovered.stderr).toContain(hint);
+
+          const explicit = runCli(cwd, [...args, '--config', 'selected.json', ...trustFlags]);
+          expectConfigFailure(explicit, args, 'selected.json was read as JSON data');
+          expect(explicit.stdout + explicit.stderr).toContain(hint);
           expect(existsSync(observer)).toBe(false);
         }
       });
