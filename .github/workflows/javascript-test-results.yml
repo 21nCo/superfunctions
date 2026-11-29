@@ -1,6 +1,7 @@
 name: JavaScript test results
 
-# Reports the JUnit results of CI's JavaScript job (the javascript-test-results artifact, written by
+# Reports the JUnit results of CI's JavaScript job (the javascript-test-results-<attempt> artifact of the completed
+# attempt, written by
 # scripts/ci-vitest-junit.mjs) to Depot's test results once a CI run completes. Depot's report action uploads only from
 # a job on a Depot runner and signs in to Depot with the job's GitHub OIDC token (no secret). It runs here, after CI and
 # apart from it, so a reporting job waiting for a Depot runner never holds a CI run open (the release CI gate reads CI
@@ -44,7 +45,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: javascript-test-results
+          name: javascript-test-results-${{ github.event.workflow_run.run_attempt }}
           path: test-results
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}

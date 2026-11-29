@@ -415,13 +415,16 @@ function backupVerified(staged: Staged): FileState | false {
   const fd = staged.backupFd;
   if (staged.backup === undefined || !made || fd === undefined || !dirsHold(staged)) return false; // never made: not this run's
   const was = stateOf(fstatSync(fd, BIG));
-  // A copy is this run's own inode, so its change time is too. Either way its mode must still be the recorded one: a
-  // chmod right after the copy can land in the same change-time tick (Linux file times are as coarse as a clock tick).
-  if (was?.mode !== made.mode || (staged.linked ? !sameContent(was, made) : !sameState(was, made))) return false;
+  // A copy is this run's own inode, so its change time is too. Either way its mode must stay the recorded one through
+  // every check: a chmod can land in the same change-time tick as the step before it (Linux file times are as coarse
+  // as a clock tick), so the change time alone does not show it.
+  const keepsMode = (state: FileState) => state?.mode === made.mode;
+  if (!keepsMode(was) || (staged.linked ? !sameContent(was, made) : !sameState(was, made))) return false;
   // An incomplete copy (its write failed) is never restored: its unchanged state is all that is checked.
   const intact = staged.linked ? typeof staged.digest === "string" && digestOf(fd) === staged.digest : staged.previous === undefined || holdsBytes(fd, staged.previous);
   const read = stateOf(fstatSync(fd, BIG)); // an edit, even one restoring the mtime, changes the change time
-  return intact && sameState(read, was) && sameState(currentState(staged.backup), read) && read; // the verified state
+  const named = currentState(staged.backup);
+  return intact && keepsMode(read) && sameState(read, was) && keepsMode(named) && sameState(named, read) && read; // the verified state
 }
 
 /** The SHA-256 of the file open as `fd`, read from its start; null when it cannot be read through `fd`

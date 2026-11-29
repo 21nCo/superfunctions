@@ -185,6 +185,10 @@ jobs:
     # there against 30-48 on a GitHub-hosted runner. Blacksmith serves actions/cache (the npm and Turbo caches) from its
     # own cache store, so the steps are the same as on a GitHub-hosted runner.
     runs-on: blacksmith-8vcpu-ubuntu-2404
+    # Turbo reads and writes only the local cache this job restores and saves, even if a Turbo remote cache is ever
+    # switched on for the runner (Blacksmith offers one): a push run must run every task, never replay another run's.
+    env:
+      TURBO_CACHE: local:rw
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -315,7 +319,8 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: javascript-test-results
+          # One artifact per attempt: a rerun's reports never mix with an earlier attempt's.
+          name: javascript-test-results-${{ github.run_attempt }}
           path: test-results/vitest-junit/
           if-no-files-found: ignore
           retention-days: 7
