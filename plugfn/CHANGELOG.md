@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+- The core is published as `@plugfn/core`. The unscoped `plugfn` package is now PlugFn's front door: `import … from "plugfn"` re-exports `@plugfn/core` at the same version (every named export of `plugfn@0.3.0`, plus the scope additions below), and it keeps the core's `superfunctions` schema-discovery metadata. `npx plugfn` runs `@plugfn/cli` at the same version. Depend on `@plugfn/core` for the scoped package; `plugfn` keeps working as before.
+- Credential scope grammars (SFNS-334): `defineScopeGrammar` accepts `riskOf` and `normalize` callbacks (async callbacks are rejected) and adds `classifyRisk` and `classifyScope`; new exports `ScopeError` and `SCOPE_RISK_LEVELS`. See [Credential scope envelopes](./core/README.md#credential-scope-envelopes).
+- `@plugfn/admin`, `@plugfn/client` and `@plugfn/providers` import `@plugfn/core` instead of `plugfn` (their next releases depend on it).
+- `@plugfn/cli` moves to 0.3.1, aligned with the core. It refuses to run when the `plugfn` front door expects another CLI version (`BARE_EXPECTED_CLI`).
+
 ## 0.3.0
 
 - Webhook-triggered workflows bind each verified delivery to the signing authority, tenant, connection, and workflow event. HTTP and SDK ingress verify the original bytes, and GitHub derives the installation and event from the signed body. PlugFn rechecks the binding before dispatch and during execution. Providers configured in `workflowBindings` require original webhook bytes and enabled signature verification for SDK delivery, including standalone listeners for those providers.

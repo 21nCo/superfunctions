@@ -3,6 +3,7 @@
 import { Command } from 'commander';
 import { createRequire } from 'node:module';
 import { initCommand } from './commands/init.js';
+import { expectedCliMismatch } from './utils/expected-cli.js';
 import { addProviderCommand } from './commands/add-provider.js';
 import { testCommand } from './commands/test.js';
 import {
@@ -15,7 +16,13 @@ import {
 } from './commands/runtime.js';
 
 const require = createRequire(import.meta.url);
-const { version } = require('../package.json') as { version: string };
+const { name, version } = require('../package.json') as { name: string; version: string };
+
+const mismatch = expectedCliMismatch({ name, version });
+if (mismatch) {
+  console.error(`plugfn: ${mismatch}`);
+  process.exit(1);
+}
 const program = new Command();
 
 program

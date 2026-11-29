@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FetchHttpClient, MemoryAdapter, plugFn } from 'plugfn';
+import { FetchHttpClient, MemoryAdapter, plugFn } from '@plugfn/core';
 import { stripeProvider } from '../src/stripe/index.js';
 
 describe('Stripe provider actions', () => {

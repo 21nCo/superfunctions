@@ -67,7 +67,7 @@
 
 Reference snapshot: `core/tests/baseline/current-failures.snapshot.md`
 
-- Command: `npm exec --workspace plugfn -- vitest --run || true`
+- Command: `npm exec --workspace @plugfn/core -- vitest --run || true`
 - Result: 1 test file run, 6 tests total, 3 failed, 3 passed.
 - Recurring failure signature:
   - `Invalid encrypted data format`
@@ -82,7 +82,7 @@ Root cause categories:
 ## Release readiness matrix baseline (relevant to OPS-002)
 
 - Matrix gate command from vector:
-  - `turbo run build test --filter=@superfunctions/oauth-core --filter=@superfunctions/oauth-http --filter=@superfunctions/oauth-storage --filter=@superfunctions/oauth-providers --filter=plugfn --filter=@authfn/core`
+  - `turbo run build test --filter=@superfunctions/oauth-core --filter=@superfunctions/oauth-http --filter=@superfunctions/oauth-storage --filter=@superfunctions/oauth-providers --filter=@plugfn/core --filter=@authfn/core`
 - Current baseline status:
   - Shared OAuth packages do not exist yet; matrix is expected to fail until Phase 01+.
   - `plugfn` current test baseline has known failures; hardening required before matrix can pass.
