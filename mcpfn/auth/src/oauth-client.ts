@@ -1154,7 +1154,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       return;
     }
     if (!rejection) {
-      const exchange = await this.exchangeUnderWay();
+      // Only an uncoordinated exchange this instance itself handed a verifier
+      // to (codeVerifier()) accounts for the rejection. A verifier or state
+      // left in the store by another or an earlier process (an interrupted
+      // callback) never does: the rejected grant is then the stored refresh
+      // token, and keeping it would stop auth() from re-authorizing.
+      const exchange = this.exchange && !this.exchange.coordinated ? this.exchange : undefined;
       if (exchange) {
         // The rejected grant was this instance's authorization code, not the stored tokens.
         this.abandon(exchange);

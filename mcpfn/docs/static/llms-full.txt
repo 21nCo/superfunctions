@@ -620,7 +620,10 @@ never removes the tokens of a later authorization. With a versioned store, a
 call that no coordinated rejection accounts for (a refresh sent without
 `coordinateFetch()`, or a direct call) removes nothing, since it cannot tell
 which token version it is about (diagnostic `MCPFN_OAUTH_REFRESH_SUPERSEDED`);
-without versioning it removes the stored tokens. To remove tokens so that
+without versioning it removes the stored tokens, unless this provider instance
+handed out the verifier of a code exchange it sent without
+`coordinateFetch()` (a verifier an interrupted callback left in the store
+never counts). To remove tokens so that
 nothing restores them, use `invalidateCredentials("all")`, `revoke()` or the
 store's `clear("tokens")`.
 

@@ -2138,6 +2138,77 @@ describe("stores without versioning", () => {
   });
 });
 
+/** A store without per-flow records or versioning: one pending state and verifier slot. */
+function singleSlotStore(): McpFnOAuthSessionStore {
+  const inner = new MemoryMcpFnOAuthSessionStore();
+  return {
+    security: "memory",
+    getClientInformation: () => inner.getClientInformation(),
+    setClientInformation: (value) => inner.setClientInformation(value),
+    getTokens: () => inner.getTokens(),
+    setTokens: (value) => inner.setTokens(value),
+    getCodeVerifier: () => inner.getCodeVerifier(),
+    setCodeVerifier: (value) => inner.setCodeVerifier(value),
+    getState: () => inner.getState(),
+    setState: (value) => inner.setState(value),
+    clear: (scope) => inner.clear(scope),
+  };
+}
+
+/**
+ * A callback cut off between state validation and its save (a restart): the
+ * state is consumed and the verifier stays in the store.
+ */
+async function interruptedCallback(store: McpFnOAuthSessionStore): Promise<void> {
+  const starter = worker(store);
+  const state = await starter.state();
+  await starter.saveCodeVerifier("test-code-verifier");
+  await worker(store).validateAuthorizationState(state);
+  await expect(store.getState()).resolves.toBeUndefined();
+  await expect(store.getCodeVerifier()).resolves.toBe("test-code-verifier");
+}
+
+describe("refresh rejection on a store without per-flow records", () => {
+  it("removes the tokens although an interrupted callback left its verifier", async () => {
+    const store = singleSlotStore();
+    await worker(store).saveTokens(tokenSet("one"));
+    await interruptedCallback(store);
+    const provider = worker(store);
+    await provider.tokens();
+    await provider.invalidateCredentials("tokens");
+    await expect(worker(store).tokens()).resolves.toBeUndefined();
+  });
+
+  it("re-authorizes after the server rejects a refresh over a leftover verifier", async () => {
+    const store = singleSlotStore();
+    await worker(store).saveTokens(tokenSet("one"));
+    await interruptedCallback(store);
+    const server = authorizationServer();
+    server.live.clear();
+    const provider = worker(store);
+    await expect(sdkRefresh(provider, server.fetchFn)).resolves.toBe("INVALID_GRANT");
+    await expect(worker(store).tokens()).resolves.toBeUndefined();
+    // The SDK's retry finds no tokens and starts a new authorization.
+    await expect(sdkRefresh(provider, server.fetchFn)).resolves.toBe("REDIRECT");
+    expect(server.presented).toEqual(["test-refresh-one"]);
+  });
+
+  it("keeps the tokens when this instance's own uncoordinated code exchange is rejected", async () => {
+    const store = singleSlotStore();
+    await worker(store).saveTokens(tokenSet("one"));
+    const provider = worker(store);
+    const state = await provider.state();
+    await provider.saveCodeVerifier("test-code-verifier");
+    await provider.validateAuthorizationState(state);
+    await expect(provider.codeVerifier()).resolves.toBe("test-code-verifier");
+    // The SDK sends the exchange without the coordinated fetch and is told invalid_grant.
+    const response = await authorizationServer().fetchFn(TOKEN_URL, exchangeRequest());
+    await expect(response.json()).resolves.toMatchObject({ error: "invalid_grant" });
+    await provider.invalidateCredentials("tokens");
+    await expect(worker(store).tokens()).resolves.toEqual(tokenSet("one"));
+  });
+});
+
 /**
  * An encrypted versioned session whose backend pauses the holder's first
  * claim renewal (the third claim write: claim, dispatch mark, renewal) after
