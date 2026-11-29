@@ -747,11 +747,12 @@ async function loadAndServe(
       watch
     );
     if (!loaded) {
+      if (options.signal?.aborted) return 0;
+      const conflict = watch?.conflict();
+      if (conflict) throw new McpUsageError(conflict);
       // Setup was never checked: an ended input that stopped loading is not a silent success.
       const stopped = watch?.graceExpired();
-      if (stopped && !options.signal?.aborted) {
-        throw new McpUsageError(`${stopped}, which had not finished ${STDIN_EOF_LOAD_GRACE_MS} ms later: loading stopped`);
-      }
+      if (stopped) throw new McpUsageError(`${stopped}, which had not finished ${STDIN_EOF_LOAD_GRACE_MS} ms later: loading stopped`);
       return 0;
     }
     const { doc, mcp } = loaded;
@@ -789,7 +790,10 @@ async function loadAndServe(
   }
   if (settings.httpPort !== undefined) watch?.stop();
   // The input ended or a stream failed while loading (setup was still checked): no client to serve.
-  else if (watch?.signal.aborted) return 0;
+  else if (watch?.signal.aborted) {
+    const conflict = watch.conflict();
+    return conflict ? fail(new McpUsageError(conflict)) : 0;
+  }
   log(formatSkipped(result));
   const server = createMcpFnServer({ info, registry: result.registry });
   if (settings.httpPort !== undefined) await serveHttp(server, settings.httpPort, options.signal, log);
@@ -808,6 +812,8 @@ interface StdioWatch {
   readonly loadSignal: AbortSignal;
   /** Why loading was stopped by that grace (no stream failed), if it was. */
   readonly graceExpired: () => string | undefined;
+  /** Why serving was refused: another reader of the input after stdio was confirmed. */
+  readonly conflict: () => string | undefined;
   /** The loader reported stdio as the mode: from now on the input is read ahead for the transport. */
   readonly confirm: () => void;
   /** Hands over what was read so far; the owner reads no more. */
@@ -816,6 +822,7 @@ interface StdioWatch {
 }
 
 /** How much the stdio owner reads ahead before serving; there it stops reading (backpressure). */
+const STDIO_INPUT_SHARED = 'The stdio input has another reader (a "data" or "readable" listener, or a pipe): stdio serving reads it alone';
 const MAX_READ_AHEAD = MAX_STDIO_FRAME;
 /**
  * How long loading may go on once the stdio input ended (stdin from /dev/null, or a client gone)
@@ -830,10 +837,11 @@ export const STDIN_EOF_LOAD_GRACE_MS = 5_000;
  * error, an output error, close or finish) and whether the input ended or closed, never reading,
  * resuming or pausing the caller's input. After `confirm()` the input is this run's, whoever paused
  * it: it reads the input ahead for the transport (`take()`), as a paused pipe reports its end only
- * once read (resuming it only as its sole reader). At MAX_READ_AHEAD, as the sole reader, it stops
- * reading ahead and pauses the input (backpressure, never a failure), leaving the rest queued for
- * the transport to frame; while another reader keeps the stream flowing it reads on. After that
- * pause the end can be seen only once serving reads it, so a load that never finishes is stopped only by
+ * once read. Another reader ("data" or "readable", a pipe included) at `confirm()` or before serving
+ * is a conflict: reading stops, nothing is put back, that reader's stream is never paused, and
+ * `conflict()` says why serving is refused (exit 2). At MAX_READ_AHEAD it stops reading ahead and
+ * pauses the input (backpressure, never a failure), leaving the rest queued for the transport to
+ * frame. After that pause the end can be seen only once serving reads it, so a load that never finishes is stopped only by
  * a signal, as a config that never finishes is. A failure aborts `signal` and `loadSignal`, so loading stops (its loader
  * killed once stdio is the mode) and serving never starts on a gone client; an end aborts
  * `signal` at once and `loadSignal` after STDIN_EOF_LOAD_GRACE_MS. A failure before start is
@@ -841,7 +849,7 @@ export const STDIN_EOF_LOAD_GRACE_MS = 5_000;
  * leaves the streams' listeners as they were (a stream mid-destroy keeps an error sink until
  * that destroy has emitted); unless the transport took the input over (a setup error, say), it
  * pauses an input it read, so stdin's handle stops reading and the process can exit, and puts
- * back what it read (an input that ended, or another reader also got, keeps nothing).
+ * back what it read (an input that ended keeps nothing; after a conflict nothing is put back).
  */
 function watchStdio(input: Readable, output: Writable): StdioWatch {
   let failure: Error | undefined;
@@ -874,9 +882,24 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
   let chunks: Array<Buffer | string> = [];
   let readAhead = 0;
   let reading = false;
-  /** Another reader (a pipe included) got what this run read: it is never put back. */
-  let shared = false;
+  /** This run resumed the input to read it: unless another reader remains, it pauses it again. */
+  let started = false;
+  let conflict: string | undefined;
+  /** Stdio serving reads the input alone: another reader fails the run and is never paused for. */
+  const onConflict = () => {
+    conflict ??= STDIO_INPUT_SHARED;
+    if (reading) input.off("data", onData);
+    reading = false;
+    // What this run read is no longer the whole stream: never put back.
+    chunks = [];
+    ended.abort();
+    loading.abort();
+  };
+  const onNewListener = (event: string | symbol, listener: unknown) => {
+    if ((event === "data" && listener !== onData) || event === "readable") onConflict();
+  };
   const take = () => {
+    input.off("newListener", onNewListener);
     if (reading) input.off("data", onData);
     reading = false;
     clearTimeout(grace);
@@ -887,11 +910,7 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
   const onData = (chunk: Buffer | string) => {
     chunks.push(chunk);
     readAhead += chunk.length;
-    if (input.listenerCount("data") > 1) shared = true;
     if (readAhead < MAX_READ_AHEAD) return;
-    // Another reader keeps the stream flowing at its own pace: it is never paused, and this run
-    // keeps reading, so no frame is lost when that reader leaves before serving.
-    if (input.listenerCount("data") > 1) return;
     // Backpressure only, never a failure or an end: the rest waits in the input for the transport.
     input.off("data", onData);
     reading = false;
@@ -915,16 +934,21 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
     signal: ended.signal,
     loadSignal: loading.signal,
     graceExpired: () => (failure === undefined ? expired : undefined),
+    conflict: () => conflict,
     confirm() {
       if (confirmed || stopped) return;
       confirmed = true;
-      // Stdio is the mode: the input is this run's from now on. As its only reader, it is resumed
-      // whoever paused it (unpipe() pauses too); another reader (a pipe included) sets the pace.
-      if (!input.readableEnded && !input.destroyed) {
-        shared = input.listenerCount("data") > 0;
+      // Stdio is the mode: the input is this run's alone from now on, resumed whoever paused it
+      // (unpipe() pauses too); another reader, now or before serving, is a conflict.
+      if (input.readableEnded || input.destroyed) {
+        // Nothing left to read.
+      } else if (input.listenerCount("data") > 0 || input.listenerCount("readable") > 0) onConflict();
+      else {
         reading = true;
+        started = true;
         input.on("data", onData);
-        if (!shared) input.resume();
+        input.on("newListener", onNewListener);
+        input.resume();
       }
       armGrace();
     },
@@ -937,9 +961,8 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
       stopped = true;
       // Not served on stdio: the input is the caller's again, paused with what was read put back.
       const sole = input.listenerCount("data") === (reading ? 1 : 0);
-      const owned = reading || chunks.length > 0;
       const read = take();
-      if (!taken && sole && owned && !shared) {
+      if (!taken && sole && started) {
         input.pause();
         if (!input.readableEnded && !input.destroyed) for (const chunk of read.reverse()) input.unshift(chunk);
       }
