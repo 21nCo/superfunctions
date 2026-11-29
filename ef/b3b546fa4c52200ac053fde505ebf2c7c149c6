@@ -1,0 +1,19 @@
+datafn/server/__tests__/commit-events-postgres.test.ts
+  s_aec7f408475d3d::t_de82a239bfd47b 39,112-114,116,123-128,134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "efb3b546fa4c52200ac053fde505ebf2c7c149c6",
+  "prompts": {},
+  "sessions": {
+    "s_aec7f408475d3d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a31c4bbf-9091-43d6-9f14-f999ab9b95b9",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
