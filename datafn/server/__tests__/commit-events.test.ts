@@ -328,6 +328,76 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
     expect(rows.map((row) => row.record_id).sort()).toEqual(["att:1", "att:2", "att:3"]);
   });
 
+  // Each sends one delete of `id` and returns whether it reported success.
+  const writes: Array<[string, (app: Awaited<ReturnType<typeof serveCleanup>>, id: string) => Promise<boolean>]> = [
+    ["/mutation", async (app, id) => (await app.remove(id)).body.result.ok === true],
+    ["/transact", async (app, id) => (await app.transact([{ resource: "attachment", operation: "delete", id }])).body.result?.ok === true],
+    ["/push", async (app, id) => (await app.push([{ resource: "attachment", operation: "delete", id }])).body.result.ok === true],
+  ];
+  // Enqueues two events for each delete without waiting between them.
+  const twoAtOnce = (promises: Array<Promise<string>>) => datafnCommitEventsPlugin({
+    resources: ["attachment"],
+    async onDelete(ctx) {
+      const first = ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: { objectId: `${ctx.id}-a` } });
+      const second = ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: { objectId: `${ctx.id}-b` } });
+      promises.push(first, second);
+      await Promise.allSettled([first, second]);
+    },
+  });
+
+  it.each(writes)("starts a delete's next enqueue only after the previous one and its read-back settled, on %s", async (_route, write) => {
+    const base = await makeDb();
+    const log: string[] = [];
+    const db = interceptInternal(base, async (method, table, args, call) => {
+      if (table !== COMMIT_EVENT_OUTBOX_TABLE || (method !== "create" && method !== "findOne")) return call(...args);
+      log.push(`${method} start`);
+      // Slow enough for a second enqueue to overlap if it could.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const result = await call(...args);
+      log.push(`${method} end`);
+      return result;
+    });
+    const promises: Array<Promise<string>> = [];
+    const app = await serveCleanup(db, [twoAtOnce(promises)]);
+    await app.attach("att:1", "obj-1");
+    log.length = 0;
+
+    expect(await write(app, "att:1")).toBe(true);
+    expect(log).toEqual([
+      "create start", "create end", "findOne start", "findOne end",
+      "create start", "create end", "findOne start", "findOne end",
+    ]);
+    expect((await Promise.all(promises)).length).toBe(2);
+    expect(objectIdsOf(await events(base))).toEqual(["att:1-a", "att:1-b"]);
+  });
+
+  it.each(writes)("stops a delete's queued enqueues once one fails, so none reaches the database, on %s", async (_route, write) => {
+    const base = await makeDb();
+    let failNext = false;
+    let reached = 0;
+    const db = interceptInternal(base, async (method, table, args, call) => {
+      if (method === "create" && table === COMMIT_EVENT_OUTBOX_TABLE) {
+        if (failNext) {
+          failNext = false;
+          // What MySQL reports after rolling the whole transaction back.
+          throw Object.assign(new Error("Deadlock found when trying to get lock; try restarting transaction"), { code: "ER_LOCK_DEADLOCK" });
+        }
+        reached += 1;
+      }
+      return call(...args);
+    });
+    const promises: Array<Promise<string>> = [];
+    const app = await serveCleanup(db, [twoAtOnce(promises)]);
+    await app.attach("att:1", "obj-1");
+
+    failNext = true;
+    expect(await write(app, "att:1")).toBe(false);
+    expect(reached).toBe(0);
+    expect((await Promise.allSettled(promises)).map((outcome) => outcome.status)).toEqual(["rejected", "rejected"]);
+    expect(await attachmentIds(base)).toEqual(["att:1"]);
+    expect(await events(base)).toEqual([]);
+  });
+
   it("reports attachments a cascade deletes with their note", async () => {
     const db = await makeDb();
     const app = await serveCleanup(db);

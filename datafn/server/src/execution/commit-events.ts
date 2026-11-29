@@ -570,9 +570,8 @@ async function insertCommitEvent(
   namespace: string,
   resource: string,
   recordId: string,
-  event: CommitEventInput,
+  { type, payload }: { type: string; payload: string },
 ): Promise<string> {
-  const { type, payload } = validateEventInput(event);
   const id = randomUUID();
   const now = new Date().toISOString();
   // What a callback sees of the event, and what claims and drains select
@@ -646,6 +645,14 @@ export function withCommitEvents(
     let open = true;
     const id = String(row.id);
     const enqueues: Array<Promise<string>> = [];
+    // One report's enqueues run one at a time on the write's connection:
+    // each insert and its read-back start only after the previous enqueue
+    // settled, and none touches the database once one has failed. A MySQL
+    // deadlock or lock-wait timeout rolls the whole transaction back, so a
+    // statement already queued behind the failed insert would otherwise run
+    // in autocommit and commit an event the outer ROLLBACK cannot undo.
+    let chain: Promise<unknown> = Promise.resolve();
+    let enqueueFailure: { error: unknown } | null = null;
     let hookFailure: { error: unknown } | null = null;
     try {
       const returned = config.onDelete({
@@ -662,7 +669,19 @@ export function withCommitEvents(
           }
           // Observed at once, so a rejection the hook does not wait for is
           // never an unhandled rejection; it still fails the write below.
-          const enqueued = observed(insertCommitEvent(db, namespace, resource, id, event));
+          const enqueued = observed(
+            (async () => {
+              // The event as it was when the hook enqueued it.
+              const input = validateEventInput(event);
+              await chain;
+              if (enqueueFailure) throw enqueueFailure.error;
+              return insertCommitEvent(db, namespace, resource, id, input);
+            })().catch((error: unknown) => {
+              enqueueFailure ??= { error };
+              throw error;
+            }),
+          );
+          chain = enqueued.catch(() => {});
           enqueues.push(enqueued);
           return enqueued;
         },
