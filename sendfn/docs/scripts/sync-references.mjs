@@ -10,7 +10,7 @@ const pages = [
 ];
 for (const [slug, title, description] of pages) {
   const source = readFileSync(resolve(site, `../${slug}/README.md`), "utf8");
-  // A generated README (scripts/bare-readme.mjs) opens with one HTML comment naming its template; the mirror drops it.
+  // A generated front-door README opens with one HTML comment naming its template; the mirror drops it.
   const heading = /^(?:<!--[^\r\n]*-->\r?\n\r?\n)?# [^\r\n]+\r?\n\r?\n/;
   // The mirror replaces the README H1 with frontmatter, so require that exact opening shape.
   if (!heading.test(source)) throw new Error(`../${slug}/README.md must start with a "# Title" line followed by a blank line`);
