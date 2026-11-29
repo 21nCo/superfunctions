@@ -1303,6 +1303,37 @@ describe("apifn mcp loader and stdio framing", () => {
     expect(await serve(2)).toEqual({ id: 2, code: 0 });
   }, 30_000);
 
+  it("exits 2 saying so, leaving no loader, when a client fills the read-ahead and ends its input while a router import never settles", async () => {
+    const dir = await configDir("apifn-mcp-read-ahead-end-", `export default { router: "./never.ts" };\n`);
+    await writeFile(path.join(dir, "never.ts"), `console.error("loader-pid=" + process.pid);\nawait new Promise(() => {});\nexport default {};\n`);
+    const protocolInput = new PassThrough();
+    let stderr = "";
+    let pid = 0;
+    let loading!: () => void;
+    const started = new Promise<void>((resolve) => (loading = resolve));
+    const run = runCli(["mcp", "--base-url", BASE], {
+      cwd: dir,
+      stdout: () => {},
+      stderr: (text) => {
+        stderr += text;
+        const match = /loader-pid=(\d+)/.exec(stderr);
+        if (match && !pid) {
+          pid = Number(match[1]);
+          loading();
+        }
+      },
+      protocolInput,
+      protocolOutput: new PassThrough(),
+    });
+    await started;
+    // Past the limit, then a tail and the end: the end can never be read while the input is paused.
+    protocolInput.end(Buffer.alloc(MAX_STDIO_FRAME + 1024, 0x20));
+    const limit = STDIN_EOF_LOAD_GRACE_MS + LOADER_KILL_GRACE_MS + 3_000;
+    expect(await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), limit))])).toBe(2);
+    expect(stderr).toContain(`The stdio client sent ${MAX_STDIO_FRAME} bytes while loading`);
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+  }, 30_000);
+
   it("stops reading ahead at the limit, leaving what a caller then reads to the caller", async () => {
     const dir = await configDir("apifn-mcp-read-ahead-caller-", `export default { router: "./slow.ts" };\n`);
     await writeFile(path.join(dir, "slow.ts"), `await new Promise((resolve) => setTimeout(resolve, 3_000));\nexport { default } from ${JSON.stringify(ROUTER)};\n`);
@@ -1330,12 +1361,39 @@ describe("apifn mcp loader and stdio framing", () => {
   it("leaves a caller's pause on the input when the transport starts", async () => {
     const input = new PassThrough();
     input.pause();
-    const transport = new LineTransport(input, new PassThrough());
-    await transport.start();
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(input.readableFlowing).toBe(false);
-    await transport.close();
+    input.write("{}\n");
+    for (const _ of [1, 2]) {
+      // Kept across a close and a second start: the pause is still the caller's.
+      const transport = new LineTransport(input, new PassThrough());
+      await transport.start();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect({ flowing: input.readableFlowing, queued: input.readableLength }).toEqual({ flowing: false, queued: 3 });
+      await transport.close();
+    }
   });
+
+  it("exits 2 instead of serving a stdio input its caller paused, also after resuming and pausing one this command paused", async () => {
+    const spec = path.join(FIXTURE_DIR, "one-server.yml");
+    const serve = (protocolInput: PassThrough, args: string[] = []) => {
+      let stderr = "";
+      const run = runCli(["mcp", "--spec", spec, ...args], { cwd: FIXTURE_DIR, stdout: () => {}, stderr: (text) => (stderr += text), protocolInput, protocolOutput: new PassThrough() });
+      return Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 10_000))]).then((code) => ({ code, paused: stderr.includes("The stdio input is paused") }));
+    };
+    const paused = new PassThrough();
+    paused.pause();
+    paused.write("kept\n");
+    expect(await serve(paused)).toEqual({ code: 2, paused: true });
+    expect({ flowing: paused.readableFlowing, data: String(paused.read()) }).toEqual({ flowing: false, data: "kept\n" });
+    // Paused by this command's setup cleanup, then resumed and paused again by the caller.
+    const reused = new PassThrough();
+    reused.write("kept\n");
+    expect((await serve(reused, ["--header-env", "X-Other=APIFN_MCP_TEST_MISSING"])).code).toBe(2);
+    reused.resume();
+    reused.pause();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await serve(reused)).toEqual({ code: 2, paused: true });
+    expect(String(reused.read())).toBe("kept\n");
+  }, 30_000);
 
   it("exits on a setup error or a config-selected list while stdin stays open", async () => {
     const listDir = await configDir("apifn-mcp-open-stdin-", `export default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)}, list: true } };\n`);
