@@ -1655,6 +1655,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         row: Pick<UploadSession, 'uploadSessionId'>,
         data: Partial<UploadSession>,
         landed: (current: UploadSession | null) => boolean,
+        unused = false,
       ) => {
         try {
           await db.update<UploadSession | null | undefined>({
@@ -1662,6 +1663,13 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             where: [
               { field: 'uploadSessionId', operator: 'eq', value: row.uploadSessionId },
               { field: 'idempotencyAdmission', operator: 'eq', value: PENDING_ADMISSION },
+              // `unused`: only while no upload or completion has touched it.
+              ...(unused
+                ? [
+                    { field: 'status', operator: 'eq' as const, value: 'pending' },
+                    { field: 'completionClaim', operator: 'eq' as const, value: null },
+                  ]
+                : []),
             ],
             data,
             namespace,
@@ -1675,14 +1683,21 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           namespace,
         }));
       };
-      // Unkeys a session pending admission and expires it now: nobody was given
-      // it, and the expiry sweep releases its upload (retrying a failed abort).
+      // Unkeys a session pending admission that no upload or completion has
+      // touched and expires it now; the expiry sweep releases its upload
+      // (retrying a failed abort). One that was touched stays keyed: a 0.7
+      // server may have given it to a retry (it ignores the admission mark).
       const withdrawKey = (row: Pick<UploadSession, 'uploadSessionId'>) =>
         updateKeyIf(
           row,
           { idempotencyKey: null, idempotencyPayloadHash: null, idempotencyAdmission: null, expiresAt: new Date(Date.now() - 1).toISOString() },
           (current) => !current?.idempotencyKey,
+          true,
         );
+      // Admits another init's pending session as the key's one session.
+      const adoptKey = (row: UploadSession, key: string) =>
+        updateKeyIf(row, { idempotencyAdmission: null }, (current) => current?.idempotencyKey === key && !current.idempotencyAdmission);
+      const touched = (row: UploadSession) => row.status !== 'pending' || row.completionClaim != null;
       // `own`: this init's session, once it may have been inserted.
       // The sessions holding `key`: admitted, or pending its admission.
       const holdersOf = (key: string) => db.findMany<UploadSession>({
@@ -1695,17 +1710,31 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       const replayOfKey = async (key: string, own?: string) => {
         const holders = await holdersOf(key);
         // Only an admitted session is given back (see admitOwnKey). One still
-        // pending admission is another init's, in flight (a retryable refusal
-        // while no admitted one exists), or this init's own; one pending past
-        // SERIALIZED_WAIT_TIMEOUT_MS was abandoned and is withdrawn.
+        // pending admission is this init's own, or another init's: in flight
+        // (a retryable refusal while no admitted one exists) until
+        // SERIALIZED_WAIT_TIMEOUT_MS, then abandoned. A 0.7 server ignores the
+        // mark and may have given a pending session to a retry, so one that an
+        // upload or completion touched is admitted at once, and of abandoned
+        // untouched ones the oldest is admitted and the rest withdrawn.
         const admitted: UploadSession[] = [];
+        const abandoned: UploadSession[] = [];
         let inFlight = false;
         for (const holder of holders) {
           if (holder.idempotencyKey !== key) continue;
           if (holder.idempotencyAdmission !== PENDING_ADMISSION) admitted.push(holder);
           else if (holder.uploadSessionId === own) return 'own' as const;
-          // Only the caller's own abandoned session is withdrawn.
-          else if (!isCallers(holder) || Date.now() - Date.parse(holder.createdAt) < SERIALIZED_WAIT_TIMEOUT_MS || !(await withdrawKey(holder))) inFlight = true;
+          // Only the caller's own sessions are admitted or withdrawn here.
+          else if (!isCallers(holder)) inFlight = true;
+          else if (touched(holder)) {
+            if (await adoptKey(holder, key)) admitted.push(holder);
+            else inFlight = true;
+          } else if (Date.now() - Date.parse(holder.createdAt) < SERIALIZED_WAIT_TIMEOUT_MS) inFlight = true;
+          else abandoned.push(holder);
+        }
+        abandoned.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.uploadSessionId.localeCompare(b.uploadSessionId));
+        for (const holder of abandoned) {
+          if (admitted.length === 0 && (await adoptKey(holder, key))) admitted.push(holder);
+          else if (!(await withdrawKey(holder))) inFlight = true;
         }
         if (admitted.length > 1 || (admitted.length === 0 && inFlight)) throw keyInFlight();
         let existing: UploadSession | null = admitted[0] ?? null;

@@ -7,11 +7,12 @@ import type { StorageAdapter } from '@superfunctions/storage';
 import { createNotFoundError } from '@superfunctions/storage/internal/errors';
 import type { Authorizer } from '@superfunctions/files';
 import { createDefaultAuthorizer, createFileFn, type FileFnConfig, type QuotaProvider } from '../index.js';
-import { getSchemaMap } from '../schema.js';
+import { getSchema, getSchemaMap } from '../schema.js';
 // The schema and migration generators the superfunctions CLI runs for this schema.
 import { generateKyselyMigration } from '../../../../packages/cli/src/utils/generators.js';
 import { generatePrismaSchemaFile } from '../../../../packages/cli/src/utils/schema-generators.js';
-import { createMigrationPlan, diffTables } from '../../../../packages/cli/src/utils/schema-diff.js';
+import { createMigrationPlan } from '../../../../packages/cli/src/utils/schema-diff.js';
+import { createPendingMigration } from '../../../../packages/cli/src/commands/generate.js';
 import { generateFileFnId } from '../ids.js';
 import {
   createKeyedSerializer,
@@ -3755,8 +3756,9 @@ describe('idempotency key admission of overlapping inits', () => {
       // A fresh Kysely schema: the index once (Kysely's createTable reads no field flag).
       const fresh = generateKyselyMigration(createMigrationPlan('filefn', 0, 1, [{ tableName, action: 'create' }]), [sessions], dialect);
       expect(fresh.content.match(keyIndex)).toHaveLength(1);
-      // A table from before this release without the key's index (its columns as they are) gets it.
-      const columns = Object.entries(sessions.fields).map(([name, field]) => ({
+      // An install recorded at schema version 1 (this release's columns but
+      // the admission one, no key index) is migrated through the CLI's path.
+      const columns = Object.entries(sessions.fields).filter(([name]) => name !== 'idempotencyAdmission').map(([name, field]) => ({
         dialect,
         tableName,
         columnName: field.fieldName ?? name,
@@ -3775,9 +3777,16 @@ describe('idempotency key admission of overlapping inits', () => {
         constraints: [],
         ...(dialect === 'mysql' ? { engine: 'InnoDB', rowFormat: 'Dynamic', innodbPageSize: 16_384, serverVersion: '8.4.3', characterSetMaxBytes: 4 } : {}),
       };
-      const diffs = diffTables([sessions], [existing as never], 'filefn');
-      const migrated = generateKyselyMigration(createMigrationPlan('filefn', 1, 2, diffs), [sessions], dialect);
-      expect(migrated.content.match(keyIndex)).toHaveLength(1);
+      const { version, schemas } = getSchema();
+      const migrated = createPendingMigration({
+        adapterType: 'kysely',
+        dialect,
+        library: { libraryName: 'filefn', namespace: 'filefn', version, tables: schemas.filter((table) => table.modelName === 'uploadSessions') },
+        currentVersion: 1,
+        currentTables: [existing as never],
+      });
+      expect(migrated?.migrationFile.content.match(keyIndex)).toHaveLength(1);
+      expect(migrated?.migrationFile.content).toContain('idempotencyAdmission');
     }
   });
 
@@ -3826,6 +3835,42 @@ describe('idempotency key admission of overlapping inits', () => {
     const other = await app.init('alice', CLIENT_ID, Buffer.from('a different payload'), KEY);
     expect(other.status).toBe(409);
     expect(other.json.error.code).not.toBe('FILEFN_UPLOAD_COMPLETION_IN_PROGRESS');
+  });
+
+  it('keeps a pending session a 0.7 server gave out and the client began uploading as the key\u2019s session', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const base = memoryAdapter();
+      let reach!: () => void;
+      const reached = new Promise<void>((resolve) => { reach = resolve; });
+      let holding = true;
+      // The first init stops at its admission read for good (its process died).
+      const database = {
+        ...base,
+        async findMany(params) {
+          const rows = (await base.findMany(params)) as unknown[];
+          if (holding && params.model === 'uploadSessions' && params.where?.some((w) => w.field === 'idempotencyKey') && rows.length > 0) {
+            holding = false;
+            reach();
+            await new Promise(() => {});
+          }
+          return rows as any;
+        },
+      } as Adapter;
+      const app = createApp({ mode: 'multipart', database });
+      void app.init('alice', CLIENT_ID, bytes, KEY);
+      await reached;
+      const [pending] = await base.findMany<{ uploadSessionId: string }>({ model: 'uploadSessions', namespace: 'filefn' });
+      // A 0.7 server replayed it to a retry, whose first part moved it on.
+      await base.updateMany({ model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: pending.uploadSessionId }], data: { status: 'in_progress' }, namespace: 'filefn' });
+      vi.setSystemTime(Date.now() + SERIALIZED_WAIT_TIMEOUT_MS + 1);
+      const replay = await app.init('alice', CLIENT_ID, bytes, KEY);
+      expect(replay.status).toBe(200);
+      expect(replay.json.data.uploadSessionId).toBe(pending.uploadSessionId);
+      expect((await keyedSessions(base)).map((row) => row.uploadSessionId)).toEqual([pending.uploadSessionId]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('never returns two sessions for one key through two wrappers over a store that claims, but does not enforce, a unique key', async () => {
@@ -3962,13 +4007,16 @@ describe('idempotency key admission of overlapping inits', () => {
       expect(await keyedSessions(base)).toHaveLength(2);
       const busy = await three.init('alice', CLIENT_ID, bytes, KEY);
       expect(busy.status).toBe(409);
-      // Past the wait bound both are abandoned: withdrawn, and a new session is admitted.
+      // Past the wait bound both are abandoned: the oldest is admitted (a 0.7
+      // server may have given either out), the other withdrawn.
       vi.setSystemTime(Date.now() + SERIALIZED_WAIT_TIMEOUT_MS + 1);
       const admitted = await three.init('alice', CLIENT_ID, bytes, KEY);
       expect(admitted.status).toBe(200);
       aAdmit.open();
       bAdmit.open();
-      expect([(await a).status, (await b).status]).toEqual([409, 409]);
+      const resumed = [await a, await b];
+      expect(resumed.map((result) => result.status).sort()).toEqual([200, 409]);
+      expect(resumed.find((result) => result.status === 200)!.json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
       expect((await keyedSessions(base)).map((row) => row.uploadSessionId)).toEqual([admitted.json.data.uploadSessionId]);
       expect((await three.init('alice', CLIENT_ID, bytes, KEY)).json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
     } finally {

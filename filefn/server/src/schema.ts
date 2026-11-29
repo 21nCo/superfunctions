@@ -166,7 +166,8 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
   };
 
   return {
-    version: 1,
+    // 2: uploadSessions.idempotencyAdmission, the bounded unique idempotencyKey.
+    version: 2,
     schemas: [files, fileVersions, uploadSessions, uploadParts, filePermissions, fileShares, fileArtifacts],
   };
 }
