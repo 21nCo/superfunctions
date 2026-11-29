@@ -134,6 +134,9 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
           }
         }
 
+        // An abort that came after the credential (in a microtask the await
+        // let run) is checked here too: an aborted request is never dispatched.
+        request.signal?.throwIfAborted();
         // A fetch that ignores the signal still settles at the abort; a
         // response that arrives after it is released, never returned.
         response = await untilAborted(fetchImpl(url, {
@@ -176,6 +179,12 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
         workerColo: response.headers.get('x-account-worker-colo') ?? undefined,
         accountRegion: response.headers.get('x-account-region') ?? undefined
       });
+
+      if (request.signal?.aborted) {
+        // The metric hook aborted the request: it settles as the abort, on every exit.
+        releaseBody(response);
+        return buildTransportError(request.signal.reason);
+      }
 
       const location = response.headers.get('location');
       // A browser answers a redirect it did not follow with an opaque

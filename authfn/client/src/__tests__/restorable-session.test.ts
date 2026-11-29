@@ -2176,6 +2176,82 @@ describe('createRestorableSession with the AuthFn client and server', () => {
       });
     }
   });
+  it('never dispatches a getSession aborted after its credential resolved, even with a fetch that ignores the signal', async () => {
+    /** Requests dispatched although their signal had already aborted, with their credential. */
+    const sentAborted: Array<string | null> = [];
+    let dispatched = 0;
+    const deafFetch: typeof fetch = async (_input, init) => {
+      dispatched += 1;
+      if (init?.signal?.aborted) {
+        sentAborted.push(new Headers(init.headers).get('authorization'));
+      }
+      return new Response(JSON.stringify({ ok: true, data: { session: null }, requestId: 'test-sent' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    };
+    let controller = new AbortController();
+    let depth = 0;
+    // The credential resolves, and an abort is queued `depth` microtasks
+    // behind it: one of the depths lands after the wait for the credential
+    // settled and before the request goes out.
+    const bearerToken = () => {
+      const aborting = controller;
+      let queued = Promise.resolve();
+      for (let hop = 0; hop < depth; hop += 1) {
+        queued = queued.then(() => undefined);
+      }
+      void queued.then(() => aborting.abort());
+      return 'test-bearer-token';
+    };
+    const regional = createAuthFnRegionalClient({
+      defaultRegionId: 'eu',
+      resolveBaseUrl: () => EU,
+      storage: { get: async () => null, set: async () => undefined, delete: async () => undefined },
+      clientOptions: { fetch: deafFetch, bearerToken }
+    });
+    for (const client of [createAuthFnClient({ baseUrl: EU, fetch: deafFetch, bearerToken }), regional]) {
+      for (depth = 0; depth < 6; depth += 1) {
+        controller = new AbortController();
+        const pending = client.getSession({ signal: controller.signal });
+        await expect(pending).resolves.toMatchObject({
+          ok: false,
+          error: { code: 'AUTHFN_NETWORK_ERROR', retryable: true }
+        });
+        expect(controller.signal.aborted).toBe(true);
+        expect(sentAborted).toEqual([]);
+      }
+    }
+    // The deeper aborts land after the request went out, which settles at the abort too.
+    expect(dispatched).toBeGreaterThan(0);
+  });
+
+  it('settles a getSession its metric hook aborted on a redirect as a retryable network error, and releases the body', async () => {
+    const released: string[] = [];
+    const redirecting: typeof fetch = async (input) => new Response(new ReadableStream<Uint8Array>({
+      cancel() {
+        released.push(String(input));
+      }
+    }), { status: 302, headers: { location: `${EU}/elsewhere` } });
+    let controller = new AbortController();
+    const onRequestMetric = () => controller.abort();
+    const regional = createAuthFnRegionalClient({
+      defaultRegionId: 'eu',
+      resolveBaseUrl: () => EU,
+      storage: { get: async () => null, set: async () => undefined, delete: async () => undefined },
+      clientOptions: { fetch: redirecting, onRequestMetric }
+    });
+    for (const client of [createAuthFnClient({ baseUrl: EU, fetch: redirecting, onRequestMetric }), regional]) {
+      controller = new AbortController();
+      released.length = 0;
+      await expect(client.getSession({ signal: controller.signal })).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'AUTHFN_NETWORK_ERROR', retryable: true }
+      });
+      await settle();
+      expect(released).toHaveLength(1);
+    }
+  });
 });
 
 describe('createRestorableSession: abort callbacks of an authority change or dispose', () => {
@@ -3784,6 +3860,99 @@ describe('createRestorableSession: host transitions reported before any record w
         }
         restarted.dispose();
       }
+      session.dispose();
+      peer.session.dispose();
+    });
+  });
+
+  describe('stored the same session with an older hint, then signedIn() with a newer one', () => {
+    const OLD_EXPIRY = NOW + 3_600_000;
+    const NEW_EXPIRY = NOW + 36_000_000;
+    const sessionWith = (plan: string, expiresAt: number): AuthFnSession => {
+      const base = userSession('user-a', 'session-a');
+      return {
+        ...base,
+        subject: { ...base.subject, attributes: { plan } },
+        expiresAt: new Date(expiresAt).toISOString()
+      };
+    };
+    const persist = (current: AuthFnSession) => ({ plan: String(current.subject.attributes?.plan) });
+    const newHint = { actorId: 'user-a', sessionId: 'session-a', expiresAt: NEW_EXPIRY, metadata: { plan: 'new' } };
+    const hintOf = (state: AuthFnRestorableSessionState) => ('hint' in state ? state.hint : undefined);
+
+    it.each(['before start()', 'during start()\'s read', 'right after setAuthority'] as Point[])('reported %s', async (point) => {
+      const shared = createMemorySessionHintStore();
+      const scope = point === 'right after setAuthority' ? US : EU;
+      const earlier = createRestorableSession({
+        authority: scope,
+        store: shared,
+        now: () => NOW,
+        persist,
+        fetchSession: answeringAuthority(() => answer(sessionWith('old', OLD_EXPIRY))).fetchSession
+      });
+      await earlier.start();
+      earlier.dispose();
+      const seededRecord = await shared.read(scope);
+      expect(seededRecord).toMatchObject({ revision: 1, hint: { expiresAt: OLD_EXPIRY, metadata: { plan: 'old' } } });
+      // A peer tab that adopted the stored record and whose authority has not answered.
+      const peer = tab({ authority: scope, fetchSession: fakeAuthority().fetchSession, store: shared });
+      void peer.session.start();
+      await settle();
+      expect(hintOf(peer.session.getState())).toMatchObject({ metadata: { plan: 'old' } });
+
+      const { store, writes, readGate } = recordingStore(shared);
+      const reported = sessionWith('new', NEW_EXPIRY);
+      let respond: AuthFnSessionEnvelope = answer(reported);
+      const session = createRestorableSession({
+        authority: EU,
+        store,
+        now: () => NOW,
+        persist,
+        fetchSession: answeringAuthority(() => respond).fetchSession
+      });
+      let result: Promise<AuthFnRestorableSessionState>;
+      if (point === 'before start()') {
+        result = session.signedIn(reported);
+        void session.start();
+      } else if (point === 'during start()\'s read') {
+        readGate.hold();
+        void session.start();
+        await settle();
+        result = session.signedIn(reported);
+        readGate.release();
+      } else {
+        respond = answer(userSession('user-c', 'session-c'));
+        await session.start();
+        respond = answer(reported);
+        void session.setAuthority(US);
+        result = session.signedIn(reported);
+      }
+      const resolved = await result;
+      await settle();
+
+      // The result and the state carry the reported hint, never the older record's.
+      expect(hintOf(resolved)).toMatchObject(newHint);
+      expect(session.getState()).toMatchObject({ status: 'authenticated', hint: newHint });
+      // It replaced the record stored before it, at the next revision, written by this tab.
+      expect(writes.filter((write) => write.authority === scope).at(0)).toMatchObject({ revision: 2, hint: newHint });
+      const record = await shared.read(scope);
+      expect(record).toMatchObject({ hint: newHint });
+      expect(record?.writer).toEqual(expect.any(String));
+      expect(record?.writer).not.toBe(seededRecord!.writer);
+      // The peer tab follows the record this tab wrote.
+      expect(peer.session.getState()).toMatchObject({ status: 'tentative', hint: newHint });
+
+      // An offline restart shows the reported hint.
+      const restarted = createRestorableSession({
+        authority: scope,
+        store: shared,
+        now: () => NOW,
+        persist,
+        fetchSession: answeringAuthority(() => failure(true)).fetchSession
+      });
+      await restarted.start();
+      expect(restarted.getState()).toMatchObject({ status: 'unverified', hint: newHint, transient: true });
+      restarted.dispose();
       session.dispose();
       peer.session.dispose();
     });

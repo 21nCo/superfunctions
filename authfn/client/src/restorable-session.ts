@@ -924,7 +924,8 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    * reported it: before or during `start()`'s read, or right after
    * `setAuthority`), the first record read after the report is the one it
    * replaces: a sign-out is always written over it, a sign-in unless it
-   * already holds the same session.
+   * already holds exactly the reported hint (the same session alone is not
+   * enough: the reported hint is newer than any record stored before it).
    */
   const persistTransition = async (input: {
     scope: string;
@@ -966,11 +967,12 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       }
       if (!ordered) {
         ordered = true;
-        if (hint === null || !sameSession(stored.hint, hint)) {
+        if (hint === null || !sameHint(stored.hint, hint)) {
           // Read first after a report made with no record read: whatever it
           // holds was stored before the report, as far as this tab can tell,
-          // so it is the record the transition replaces. A sign-out is always
-          // written over it (fail closed), and announced to other tabs.
+          // so it is the record the transition replaces, even one of the same
+          // session with an older hint. A sign-out is always written over it
+          // (fail closed), and announced to other tabs.
           if (stored.hint) {
             supersedes.add(sessionKey(stored.hint));
           }
@@ -1810,19 +1812,27 @@ function versionKey(record: StoredRecord): string {
     record.revision,
     record.writer ?? null,
     record.writeId ?? null,
-    hint === undefined
-      ? 'unreadable'
-      : hint === null
-        ? null
-        : [
-            hint.authority,
-            hint.actorId,
-            hint.sessionId,
-            hint.validatedAt,
-            hint.expiresAt ?? null,
-            hint.metadata ? Object.keys(hint.metadata).sort().map((key) => [key, hint.metadata![key]]) : null
-          ]
+    hint === undefined ? 'unreadable' : hintFields(hint)
   ]);
+}
+
+/** A hint's fields in a canonical order (metadata keys sorted). */
+function hintFields(hint: AuthFnSessionHint | null): unknown {
+  return hint === null
+    ? null
+    : [
+        hint.authority,
+        hint.actorId,
+        hint.sessionId,
+        hint.validatedAt,
+        hint.expiresAt ?? null,
+        hint.metadata ? Object.keys(hint.metadata).sort().map((key) => [key, hint.metadata![key]]) : null
+      ];
+}
+
+/** Whether a stored hint equals `hint` field for field (an unreadable one never does). */
+function sameHint(stored: AuthFnSessionHint | null | undefined, hint: AuthFnSessionHint): boolean {
+  return stored !== undefined && JSON.stringify(hintFields(stored)) === JSON.stringify(hintFields(hint));
 }
 
 /** Whether two hints name the same session (or are both a sign-out). */
