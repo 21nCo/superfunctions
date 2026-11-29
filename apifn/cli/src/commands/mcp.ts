@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
-import { finished, Readable, type Writable } from "node:stream";
+import { Readable, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -11,7 +11,7 @@ import { createMcpFnServer, type McpFnServer } from "@mcpfn/core";
 import { fromOpenAPI, httpExecutor, type FromOpenApiResult, type OpenApiDocumentFields, type OpenApiSkipCode } from "@mcpfn/core/openapi";
 import type { ApifnMcpConfig } from "../config.js";
 import { McpUsageError, type McpArgs } from "./mcp-args.js";
-import type { McpLoadRequest, McpLoadResult } from "./mcp-loader.js";
+import type { McpLoadMode, McpLoadRequest, McpLoadResult } from "./mcp-loader.js";
 
 export interface McpCommandOptions {
   args: McpArgs;
@@ -128,7 +128,9 @@ function loaderArgs(file: string): string[] {
 async function loadInChild(
   request: McpLoadRequest,
   writeStderr: (text: string) => void,
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  /** Aborted once the stdio client is gone: stops loading only when the config leaves stdio as the mode. */
+  stdioGone?: AbortSignal
 ): Promise<{ doc: Record<string, unknown>; mcp: ApifnMcpConfig } | undefined> {
   if (signal?.aborted) return undefined;
   const child = spawn(process.execPath, loaderArgs(loaderFile()), {
@@ -194,6 +196,13 @@ async function loadInChild(
     });
   }
   signal?.addEventListener("abort", terminate, { once: true });
+  // A config-selected --list or --http does not use the protocol streams, so wait for the
+  // loader's report of the mode before acting on them.
+  let servesStdio = false;
+  const stopIfStdioGone = () => {
+    if (servesStdio && stdioGone?.aborted) terminate();
+  };
+  stdioGone?.addEventListener("abort", stopIfStdioGone, { once: true });
   try {
     const { result, code, spawnError } = await new Promise<{ result?: McpLoadResult; code: number | null; spawnError?: Error }>(
       (resolve) => {
@@ -201,6 +210,10 @@ async function loadInChild(
         // Only the loader's tagged reply: a user module may send messages of its own while it loads.
         child.on("message", (message: unknown) => {
           if (result === undefined && isLoadResult(message)) result = message;
+          if (isLoadMode(message)) {
+            servesStdio = message.stdio === true;
+            stopIfStdioGone();
+          }
         });
         child.on("error", (error) => resolve({ code: null, spawnError: error }));
         // Done once the loader has exited and its output pipes have closed (the timer above
@@ -219,7 +232,7 @@ async function loadInChild(
         if (child.connected) child.send(request, () => {});
       }
     );
-    if (signal?.aborted) return undefined;
+    if (signal?.aborted || (servesStdio && stdioGone?.aborted)) return undefined;
     if (spawnError) throw new McpUsageError(`apifn mcp could not start its loader: ${spawnError.message}`);
     if (forwardError !== undefined) {
       const reason = forwardError instanceof Error ? forwardError.message : String(forwardError);
@@ -232,9 +245,14 @@ async function loadInChild(
     throw new McpUsageError(`Loading the config and router stopped before it finished (exit code ${code ?? "none"})`);
   } finally {
     signal?.removeEventListener("abort", terminate);
+    stdioGone?.removeEventListener("abort", stopIfStdioGone);
     // Every path, a throw included, leaves no loader behind waiting on its IPC channel.
     terminate();
   }
+}
+
+function isLoadMode(message: unknown): message is McpLoadMode {
+  return Boolean(message) && typeof message === "object" && (message as { type?: unknown }).type === "apifn-mcp-load-mode";
 }
 
 function isLoadResult(message: unknown): message is McpLoadResult {
@@ -467,7 +485,7 @@ export class LineTransport implements McpTransport {
     if (this.isClosed) return;
     this.isClosed = true;
     this.input.off("data", this.onData);
-    releaseInputErrors(this.input, this.onInputError);
+    releaseErrors(this.input, this.onInputError);
     this.output.off("error", this.onOutputError);
     this.output.off("close", this.onOutputEnd);
     this.output.off("finish", this.onOutputEnd);
@@ -486,19 +504,23 @@ export class LineTransport implements McpTransport {
 function ignoreOutputError(): void {}
 
 /**
- * Removes `listener` from the input's "error" listeners. A destroyed input may still be about to
- * emit "error" (destroy emits it on a later tick): it keeps a no-op sink until it has finished, so
- * that is never uncaught, and a healthy input is left with its listener count as it was.
+ * Removes `listener` from the stream's "error" listeners. A destroyed stream whose destroy has not
+ * yet emitted "error" or "close" (it does so on a later tick, or when an asynchronous _destroy
+ * calls back) keeps a sink that takes that error and goes at the first "error" or "close", so it
+ * is never uncaught; a healthy stream is left with its listener count as it was.
  */
-function releaseInputErrors(input: Readable, listener: (error: Error) => void): void {
-  input.off("error", listener);
-  if (!input.destroyed) return;
-  const sink = () => {};
-  input.on("error", sink);
-  const cleanup = finished(input, () => {
-    cleanup();
-    input.off("error", sink);
-  });
+function releaseErrors(stream: Readable | Writable, listener: (error: Error) => void): void {
+  stream.off("error", listener);
+  type DestroyState = { errorEmitted?: boolean; closeEmitted?: boolean } | undefined;
+  const state = ((stream as { _readableState?: DestroyState })._readableState ??
+    (stream as { _writableState?: DestroyState })._writableState) as DestroyState;
+  if (!stream.destroyed || state?.errorEmitted || state?.closeEmitted) return;
+  const release = () => {
+    stream.off("error", release);
+    stream.off("close", release);
+  };
+  stream.on("error", release);
+  stream.on("close", release);
 }
 
 /**
@@ -697,8 +719,9 @@ async function loadAndServe(
     const loaded = await loadInChild(
       { cwd, configPath: args.configPath, routerPath: args.routerPath, specPath: args.specPath },
       options.writeStderr,
-      // In stdio mode a stream failure, or an input that ended, stops loading too: the client is gone.
-      watch && options.signal ? AbortSignal.any([options.signal, watch.signal]) : (watch?.signal ?? options.signal)
+      options.signal,
+      // A stream failure, or an input that ended, stops loading too when stdio would be served.
+      watch?.signal
     );
     if (!loaded) return 0;
     const { doc, mcp } = loaded;
@@ -752,10 +775,10 @@ interface StdioWatch {
 /**
  * The stdio streams' one owner from command start until the transport takes them over: records
  * the first failure (an input error, or an output error, close or finish) and whether the input
- * ended or closed, and aborts `signal` at either, so loading stops (its loader killed) and serving
- * never starts on a gone client. A failure before start is then neither uncaught nor lost: the
+ * ended or closed, and aborts `signal` at either, so loading stops (its loader killed, once the
+ * config leaves stdio as the mode) and serving never starts on a gone client. A failure before start is then neither uncaught nor lost: the
  * transport fails with it at start. `stop()` is idempotent and leaves the streams' listeners as
- * they were (an input mid-destroy keeps an error sink until it closes).
+ * they were (a stream mid-destroy keeps an error sink until that destroy has emitted).
  */
 function watchStdio(input: Readable, output: Writable): StdioWatch {
   let failure: Error | undefined;
@@ -779,10 +802,10 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
     stop() {
       if (stopped) return;
       stopped = true;
-      releaseInputErrors(input, onError);
+      releaseErrors(input, onError);
       input.off("end", onInputEnd);
       input.off("close", onInputEnd);
-      output.off("error", onError);
+      releaseErrors(output, onError);
       output.off("close", onOutputEnd);
       output.off("finish", onOutputEnd);
     },

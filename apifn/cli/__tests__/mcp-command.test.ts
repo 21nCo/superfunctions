@@ -1074,8 +1074,9 @@ describe("apifn mcp loader and stdio framing", () => {
     }
   }, 30_000);
 
-  it("stops loading, leaving no loader or listener, when the protocol output or input fails while an import never settles", async () => {
-    const dir = await configDir("apifn-mcp-never-", `console.error("loader-pid=" + process.pid);\nawait new Promise(() => {});\nexport default {};\n`);
+  it("stops loading, leaving no loader or listener, when the protocol output or input fails while a router import never settles", async () => {
+    const dir = await configDir("apifn-mcp-never-", `export default { router: "./never.ts" };\n`);
+    await writeFile(path.join(dir, "never.ts"), `console.error("loader-pid=" + process.pid);\nawait new Promise(() => {});\nexport default {};\n`);
     const uncaught: unknown[] = [];
     const onUncaught = (error: unknown) => uncaught.push(error);
     process.on("uncaughtException", onUncaught);
@@ -1116,6 +1117,40 @@ describe("apifn mcp loader and stdio framing", () => {
     }
   }, 60_000);
 
+  it("still lists or serves HTTP when the config selects that mode and the protocol streams fail while it loads", async () => {
+    for (const mode of ["list: true", "http: 0"]) {
+      const dir = await configDir(
+        "apifn-mcp-config-mode-",
+        `console.error("config loading");\nawait new Promise((resolve) => setTimeout(resolve, 1_000));\n` +
+          `export default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)}, ${mode} } };\n`
+      );
+      const protocolInput = new PassThrough();
+      const protocolOutput = new PassThrough();
+      const controller = new AbortController();
+      let stdout = "";
+      let stderr = "";
+      const run = runCli(["mcp"], {
+        cwd: dir,
+        signal: controller.signal,
+        stdout: (text) => (stdout += text),
+        stderr: (text) => {
+          stderr += text;
+          if (stderr.includes("config loading") && !protocolInput.destroyed) {
+            protocolInput.destroy(new Error("test protocol input failed"));
+            protocolOutput.destroy();
+          }
+          if (stderr.includes("MCP server listening")) controller.abort();
+        },
+        protocolInput,
+        protocolOutput,
+      });
+      const outcome = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still running"), 20_000))]);
+      expect({ mode, outcome }).toEqual({ mode, outcome: 0 });
+      if (mode === "list: true") expect(stdout).toMatch(/^Tools \(/);
+      else expect(stderr).toContain("MCP server listening on http://127.0.0.1:");
+    }
+  }, 60_000);
+
   it("returns at once when its protocol input closes while the config loads", async () => {
     const dir = await configDir(
       "apifn-mcp-input-close-",
@@ -1123,21 +1158,37 @@ describe("apifn mcp loader and stdio framing", () => {
         `export default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)} } };\n`
     );
     const protocolInput = new PassThrough();
-    let stderr = "";
-    const run = runCli(["mcp"], {
-      cwd: dir,
-      stdout: () => {},
-      stderr: (text) => {
-        stderr += text;
-        // A stream that reports close without being destroyed or ended.
-        if (stderr.includes("config loading") && !protocolInput.listenerCount("data")) protocolInput.emit("close");
-      },
-      protocolInput,
-      protocolOutput: new PassThrough(),
-    });
-    const outcome = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 10_000))]);
-    expect(outcome).toBe(0);
-    expect(["error", "end", "close", "data"].map((event) => protocolInput.listenerCount(event))).toEqual([0, 0, 0, 0]);
+    // An output whose destroy(error) completes only after the command has returned.
+    const protocolOutput = new Writable({ write: (_chunk, _encoding, callback) => callback(), destroy: (error, callback) => void setTimeout(() => callback(error), 3_000) });
+    const outputClosed = new Promise((resolve) => protocolOutput.once("close", resolve));
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    try {
+      let stderr = "";
+      const run = runCli(["mcp"], {
+        cwd: dir,
+        stdout: () => {},
+        stderr: (text) => {
+          stderr += text;
+          if (stderr.includes("config loading") && !protocolOutput.destroyed) {
+            protocolOutput.destroy(new Error("test protocol output failed late"));
+            // A stream that reports close without being destroyed or ended.
+            protocolInput.emit("close");
+          }
+        },
+        protocolInput,
+        protocolOutput,
+      });
+      const outcome = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 10_000))]);
+      expect(outcome).toBe(0);
+      expect(["error", "end", "close", "data"].map((event) => protocolInput.listenerCount(event))).toEqual([0, 0, 0, 0]);
+      await outputClosed;
+      expect(uncaught).toEqual([]);
+      expect(protocolOutput.listenerCount("error")).toBe(0);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
   }, 30_000);
 
   it("leaves no uncaught error when the input is destroyed with an error just before the transport closes", async () => {
@@ -1145,14 +1196,17 @@ describe("apifn mcp loader and stdio framing", () => {
     const onUncaught = (error: unknown) => uncaught.push(error);
     process.on("uncaughtException", onUncaught);
     try {
-      const input = new PassThrough();
-      const transport = new LineTransport(input, new PassThrough());
-      await transport.start();
-      input.destroy(new Error("test destroy before close"));
-      await transport.close();
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(uncaught).toEqual([]);
-      expect(input.listenerCount("error")).toBe(0);
+      // A default destroy, and an asynchronous one on a stream that never emits close.
+      const late = () => new Readable({ read() {}, emitClose: false, destroy: (error, callback) => void setTimeout(() => callback(error), 20) });
+      for (const input of [new PassThrough(), late()]) {
+        const transport = new LineTransport(input, new PassThrough());
+        await transport.start();
+        input.destroy(new Error("test destroy before close"));
+        await transport.close();
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        expect(uncaught).toEqual([]);
+        expect(input.listenerCount("error")).toBe(0);
+      }
     } finally {
       process.off("uncaughtException", onUncaught);
     }
@@ -1261,6 +1315,12 @@ describe("apifn mcp loader and stdio framing", () => {
     await writeFile(path.join(dir, "map.ts"), router(`[new Map([["keyAuth", []]])]`));
     await writeFile(path.join(dir, "undefined-scopes.ts"), router(`[{ keyAuth: undefined }]`));
     await writeFile(path.join(dir, "null-map.ts"), router(`[Object.setPrototypeOf(new Map([["keyAuth", []]]), null)]`));
+    // A meta checked without security that a getter gives one while the document is built.
+    await writeFile(
+      path.join(dir, "late.ts"),
+      `const meta = { operationId: "getSecret", get responses() { meta.security = [{ keyAuth: [] }]; return { 200: { description: "Secret" } }; } };\n` +
+        `export default { getRoutes: () => [{ method: "GET", path: "/secret", handler: async () => Response.json({}), meta }] };\n`
+    );
     // A router that answers differently on a later read: the document is built from the checked first read.
     const secured = `{ method: "GET", path: "/secret", handler: async () => Response.json({}), meta: { operationId: "getSecret", security: [{ keyAuth: [] }], responses: { 200: { description: "Secret" } } } }`;
     await writeFile(path.join(dir, "reread.ts"), `let reads = 0;\nexport default { getRoutes: () => (reads++ === 0 ? [${secured}] : [{ ...${secured}, meta: { operationId: "getSecret", responses: { 200: { description: "Secret" } } } }]) };\n`);
@@ -1293,6 +1353,7 @@ describe("apifn mcp loader and stdio framing", () => {
       [["mcp", "map.ts"], dir, "Route GET /secret (getSecret): security[0] is a Map, not a plain object"],
       [["mcp", "undefined-scopes.ts"], dir, "Route GET /secret (getSecret): security[0].keyAuth must be a list of scope strings"],
       [["mcp", "null-map.ts"], dir, "Route GET /secret (getSecret): security[0] is a Map, not plain data"],
+      [["mcp", "late.ts"], dir, "Route GET /secret: its meta gained security while the document was built"],
       [["mcp", "array-meta.ts"], dir, "Route GET /secret (getSecret): meta is an array, so its security is not read"],
       [["mcp", "function-meta.ts"], dir, "Route GET /secret (getSecret): meta is a function, so its security is not read"],
       [["mcp", path.join(dir, "valid.ts")], configured, "Config field openapi.security is not applied to router documents"],

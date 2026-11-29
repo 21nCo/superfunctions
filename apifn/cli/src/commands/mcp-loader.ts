@@ -36,6 +36,15 @@ export type McpLoadResult = { type: "apifn-mcp-load-result" } & (
 );
 
 const RESULT_TYPE = "apifn-mcp-load-result" satisfies McpLoadResult["type"];
+
+/**
+ * Sent once the config has loaded, before the router or spec: whether its mcp block leaves stdio
+ * as the mode (no `list`, no `http`), so the server stops loading for a gone stdio client only then.
+ */
+export interface McpLoadMode {
+  type: "apifn-mcp-load-mode";
+  stdio: boolean;
+}
 /**
  * When the loader stops waiting for its flush callbacks and checks whether anything is still
  * queued for its output pipes, and how often it checks again.
@@ -55,6 +64,7 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
   // Every validated field, inherited or non-enumerable ones included: IPC keeps only own
   // enumerable properties, which would drop them without a word.
   const mcp = snapshotMcpConfig(config.mcp ?? {});
+  process.send?.({ type: "apifn-mcp-load-mode", stdio: mcp.list !== true && mcp.http === undefined } satisfies McpLoadMode, () => {});
   const specPath = request.specPath ?? (request.routerPath === undefined ? mcp.spec : undefined);
   if (specPath !== undefined) {
     const parsed: unknown = parseYaml(await readFile(path.resolve(cwd, specPath), "utf8"));
@@ -78,13 +88,18 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
       "Config field openapi.security is not applied to router documents; declare security on each route's meta instead."
     );
   }
+  const unsecured: Array<[object, string]> = [];
   const { doc } = await buildSpecFromRouter({
     routerPath: request.routerPath,
     cwd,
     config,
-    prepareRouter: snapshotRouter,
+    prepareRouter: (router) => snapshotRouter(router, unsecured),
     securitySchemes: mcp.securitySchemes,
   });
+  // The document used the snapshot; a meta that gained security meanwhile disagrees with it.
+  for (const [meta, route] of unsecured) {
+    if ("security" in meta) throw new Error(`Route ${route}: its meta gained security while the document was built; declare it up front`);
+  }
   return { doc: plainDocument(doc, "The router's OpenAPI document"), mcp };
 }
 
@@ -93,19 +108,27 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
  * this snapshot, so a router that answers differently on a later read (its getRoutes or a security
  * getter) cannot change what was checked. Fails unless every `security` is absent or well-formed.
  */
-function snapshotRouter(router: Router<unknown>): Router<unknown> {
+function snapshotRouter(router: Router<unknown>, unsecured: Array<[object, string]>): Router<unknown> {
   const routes = Array.from(router.getRoutes(), (route) => {
     const { method, path: routePath, meta } = route;
-    return { method, path: routePath, meta: snapshotMeta(meta, `${String(method).toUpperCase()} ${routePath}`) };
+    return { method, path: routePath, meta: snapshotMeta(meta, `${String(method).toUpperCase()} ${routePath}`, unsecured) };
   });
   return { getRoutes: () => routes } as unknown as Router<unknown>;
 }
 
-function snapshotMeta(meta: unknown, route: string): unknown {
+function snapshotMeta(meta: unknown, route: string, unsecured: Array<[object, string]>): unknown {
   if (meta === null || (typeof meta !== "object" && typeof meta !== "function")) return meta;
   // A Proxy could answer the checks below differently from the generator's later reads.
   if (types.isProxy(meta)) throw new Error(`Route ${route}: meta is a Proxy; use a plain object`);
-  if (!("security" in meta)) return meta;
+  const declared = "security" in meta;
+  // The introspector never reads a descriptor from an array or function, whatever is added later.
+  if (!declared && (typeof meta === "function" || Array.isArray(meta))) return meta;
+  // No security now: the copy says so for good, even if reading another field adds one to meta.
+  // (A descriptor whose fields are all absent generates what no descriptor does.)
+  if (!declared) {
+    unsecured.push([meta, route]);
+    return Object.create(meta, { security: { value: undefined } });
+  }
   const operationId = (meta as { operationId?: unknown }).operationId;
   const name = `${route}${typeof operationId === "string" ? ` (${operationId})` : ""}`;
   // The introspector reads a descriptor only from a non-array object; any other container
