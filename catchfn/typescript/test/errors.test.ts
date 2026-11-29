@@ -311,6 +311,11 @@ describe("ErrorCollector", () => {
     },
   );
 
+  it("retains a complete local frame when the cutoff follows its line number", () => {
+    const prefix = "    at /app.js:1\n";
+    expect(redactStack(prefix + "    at /next.js:4:5", 128, prefix.length)).toBe(prefix);
+  });
+
   it("does not read the stack after the earlier diagnostics use the entry budget", () => {
     collector.start();
     const error = new Error("test-message");

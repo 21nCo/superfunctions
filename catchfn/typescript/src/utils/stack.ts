@@ -27,8 +27,10 @@ export function redactStack(stack: string, maxLength = Infinity, maxSourceLength
     // A scheme-like run or URL delimiter interrupted by the cutoff may
     // be the start of a URL. Mask it without inspecting discarded text.
     while (cursor < sourceLimit && schemeCharacter.test(stack[cursor]!)) cursor += 1;
+    const possibleDelimiter = cursor < sourceLimit && cursor + 3 >= sourceLimit && stack[cursor] === ":" &&
+      "://".startsWith(stack.slice(cursor, sourceLimit));
     if (sourceLimit < stack.length &&
-        (cursor === sourceLimit || (stack[cursor] === ":" && cursor + 3 >= sourceLimit))) {
+        (cursor === sourceLimit || possibleDelimiter)) {
       retain(stack, copied, start);
       retain(maskedUrl, 0, maskedUrl.length);
       return parts.join("");
