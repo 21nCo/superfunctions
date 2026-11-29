@@ -13,7 +13,7 @@ node dist/cli.js hello
 npm test
 ```
 
-`npm run dev` recompiles on every change. `npm link` puts `{{bin}}` on your `PATH`. The command `{{bin}}` comes from the package name: the part after any scope, with each character other than a lowercase letter, digit, `-` or `_` as `-`, leading characters up to the first letter or digit dropped, cut to 64 characters (or from the scope, or `cli`, when that leaves nothing). It also names the config and update-check directories.
+`npm run dev` recompiles on every change. `npm link` puts `{{bin}}` on your `PATH`. The command `{{bin}}` comes from the package name: the part after any scope, with each character other than a lowercase letter, digit, `-` or `_` as `-`, leading characters up to the first letter or digit dropped, cut to 64 characters (or from the scope, or `cli`, when that leaves nothing), with `-cli` appended to a Windows device name such as `con`. It also names the config and update-check directories.
 
 ## Commands
 
@@ -50,4 +50,4 @@ After a command in an interactive terminal, `{{bin}}` checks the npm registry at
 
 ## CI
 
-`.github/workflows/ci.yml` builds and tests on Ubuntu with Node 20 and 22. It runs `npm ci`, so commit the `package-lock.json` that `npm install` writes.
+`.github/workflows/ci.yml` builds and tests on Ubuntu with Node 20 and 22. It runs `npm ci --ignore-scripts`, so dependencies cannot run install scripts in CI (the build and test steps run explicitly), and so commit the `package-lock.json` that `npm install` writes.

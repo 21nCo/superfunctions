@@ -75,7 +75,7 @@ describe("template", () => {
     const workflow = file(".github/workflows/ci.yml");
     expect(workflow).toContain("runs-on: ubuntu-latest");
     expect(workflow).toContain("node-version: [20, 22]");
-    expect(workflow).toMatch(/run: npm ci\n\s+- run: npm run build\n\s+- run: npm test\n/);
+    expect(workflow).toMatch(/run: npm ci --ignore-scripts\n\s+- run: npm run build\n\s+- run: npm test\n/);
   });
 
   it("names the command and its global flags in src/cli.ts", () => {

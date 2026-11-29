@@ -1,8 +1,8 @@
-import { fromCommander, renderCompletion } from "@clifn/core";
+import { fromCommander, renderCompletion, resolveAppPaths } from "@clifn/core";
 import { Command } from "commander";
 import { describe, expect, it } from "vitest";
 import { CreateError } from "../src/errors.js";
-import { MAX_NAME_LENGTH, parsePackageName } from "../src/name.js";
+import { DEVICE_NAME_SUFFIX, MAX_NAME_LENGTH, parsePackageName } from "../src/name.js";
 
 function reasonFor(name: string): string {
   try {
@@ -30,20 +30,30 @@ describe("parsePackageName", () => {
     ["@acme/node_modules", "node_modules"],
     ["@acme/_cli", "cli"],
     ["@.acme/cli", "cli"],
+    // A leading - is refused on the whole name only, so it may follow a scope.
+    ["@acme/-cli", "cli"],
+    ["@-acme/cli", "cli"],
     // The command name maps . to -, drops leading characters up to a letter or digit and keeps 64 characters.
     ["my.cli", "my-cli"],
     ["@acme/my.tool", "my-tool"],
     ["foo.js", "foo-js"],
-    ["-cli", "cli"],
-    ["--_.1.0", "1-0"],
+    ["@acme/--_.1.0", "1-0"],
     ["c".repeat(65), "c".repeat(64)],
     // With no letter or digit after the scope the command comes from the scope, and failing that it is cli.
-    ["-", "cli"],
-    ["--", "cli"],
+    ["@acme/-", "acme"],
+    ["@acme/--", "acme"],
     ["@acme/_", "acme"],
     ["@acme/_-_", "acme"],
     ["@my.org/-", "my-org"],
     ["@_/_", "cli"],
+    ["@-/-", "cli"],
+    // A command that Windows reserves for a device gets -cli, wherever it came from; names that only start with one keep theirs.
+    ["con", "con-cli"],
+    ["@acme/aux", "aux-cli"],
+    ["@com1/_", "com1-cli"],
+    ["@acme/_nul", "nul-cli"],
+    ["con.js", "con-js"],
+    ["console-tool", "console-tool"],
   ];
 
   it.each(accepted)("accepts %s verbatim with the command %s", (name, bin) => {
@@ -53,6 +63,24 @@ describe("parsePackageName", () => {
   it.each(accepted)("derives from %s a command that shell completion renders", (name, bin) => {
     expect(renderCompletion(fromCommander(new Command(bin)), "bash").script).toContain(bin);
     expect(parsePackageName(name).bin).toMatch(/^[a-z0-9][a-z0-9_-]{0,63}$/);
+  });
+
+  it.each(accepted)("derives from %s a command that is an app name on Windows too", (name) => {
+    const { bin } = parsePackageName(name);
+    expect(() => resolveAppPaths(bin, { platform: "win32", env: {}, homedir: "C:\\Users\\test" })).not.toThrow();
+  });
+
+  const deviceStems = ["con", "prn", "aux", "nul", ..."0123456789".split("").flatMap((d) => [`com${d}`, `lpt${d}`])];
+
+  it.each(deviceStems)("turns the Windows device name %s into a command core accepts on Windows", (stem) => {
+    const windows = { platform: "win32" as const, env: {}, homedir: "C:\\Users\\test" };
+    // Core refuses the device name itself as an app name on Windows ...
+    expect(() => resolveAppPaths(stem, windows)).toThrow(expect.objectContaining({ code: "CLIFN_INVALID_APP_NAME" }));
+    for (const name of [stem, `@acme/${stem}`, `@${stem}/_`]) {
+      // ... so the package keeps its name and the command, also the config and cache directory name, gets a suffix.
+      expect(parsePackageName(name)).toEqual({ name, bin: `${stem}${DEVICE_NAME_SUFFIX}` });
+      expect(() => resolveAppPaths(`${stem}${DEVICE_NAME_SUFFIX}`, windows)).not.toThrow();
+    }
   });
 
   it("accepts a name of exactly 214 characters", () => {
@@ -66,8 +94,10 @@ describe("parsePackageName", () => {
     ["empty", "", /empty/],
     ["longer than 214 characters", `@${"s".repeat(150)}/${"n".repeat(MAX_NAME_LENGTH - 151)}`, /longer than 214/],
     ["uppercase", "My-CLI", /uppercase/],
-    ["a leading dot", ".cli", /starts with \. or _/],
-    ["a leading underscore", "_cli", /starts with \. or _/],
+    ["a leading dot", ".cli", /starts with \., - or _/],
+    ["a leading hyphen", "-cli", /starts with \., - or _/],
+    ["a hyphen alone", "-", /starts with \., - or _/],
+    ["a leading underscore", "_cli", /starts with \., - or _/],
     ["a scoped name starting with a dot", "@acme/.cli", /after the scope starts with \./],
     ["a scope without a name", "@acme", /@scope\/name/],
     ["an empty scope", "@/cli", /@scope\/name/],

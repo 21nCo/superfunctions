@@ -8,7 +8,7 @@ export const DEFAULT_TEMPLATE_DIR = fileURLToPath(new URL("../template/", import
 export const PLACEHOLDERS = ["name", "bin", "description", "clifnVersion", "commanderVersion"] as const;
 export type TemplateValues = Record<(typeof PLACEHOLDERS)[number], string>;
 
-const PLACEHOLDER_PATTERN = new RegExp(`\\{\\{(${PLACEHOLDERS.join("|")})\\}\\}`, "g");
+const PLACEHOLDER_PATTERN = new RegExp(String.raw`\{\{(${PLACEHOLDERS.join("|")})\}\}`, "g");
 
 /** npm leaves `.gitignore` out of published tarballs, so the template stores it as `_gitignore`. */
 const RENAMED_FILES: Readonly<Record<string, string>> = { _gitignore: ".gitignore" };
@@ -19,24 +19,36 @@ export interface TemplateFile {
   content: string;
 }
 
+/** Orders strings by UTF-16 code units, as `Array.prototype.sort` does without a comparator, whatever the locale. */
+export function compareCodeUnits(a: string, b: string): number {
+  if (a === b) {
+    return 0;
+  }
+  return a < b ? -1 : 1;
+}
+
 /** Every file of the template, sorted by path, with stored names such as `_gitignore` renamed. */
 export async function readTemplate(templateDir: string = DEFAULT_TEMPLATE_DIR): Promise<TemplateFile[]> {
-  const files: TemplateFile[] = [];
   // A plain walk: `readdir`'s `recursive` option and `Dirent.parentPath` are missing from early Node 20 releases.
-  const walk = async (segments: string[]): Promise<void> => {
+  const walk = async (segments: string[]): Promise<TemplateFile[]> => {
     const entries = await readdir(path.join(templateDir, ...segments), { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        await walk([...segments, entry.name]);
-      } else if (entry.isFile()) {
+    const nested = await Promise.all(
+      entries.map(async (entry): Promise<TemplateFile[]> => {
+        if (entry.isDirectory()) {
+          return walk([...segments, entry.name]);
+        }
+        if (!entry.isFile()) {
+          return [];
+        }
         const content = await readFile(path.join(templateDir, ...segments, entry.name), "utf8");
         const name = Object.hasOwn(RENAMED_FILES, entry.name) ? RENAMED_FILES[entry.name] : entry.name;
-        files.push({ path: [...segments, name].join("/"), content });
-      }
-    }
+        return [{ path: [...segments, name].join("/"), content }];
+      }),
+    );
+    return nested.flat();
   };
-  await walk([]);
-  return files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const files = await walk([]);
+  return files.sort((a, b) => compareCodeUnits(a.path, b.path));
 }
 
 /** JSON and TypeScript files hold values inside double-quoted strings, so those are escaped there. */

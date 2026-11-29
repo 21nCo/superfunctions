@@ -14,7 +14,7 @@ import {
 } from "@clifn/core";
 import { CreateError } from "./errors.js";
 import { parsePackageName } from "./name.js";
-import { DEFAULT_TEMPLATE_DIR, readTemplate, renderTemplate } from "./template.js";
+import { compareCodeUnits, DEFAULT_TEMPLATE_DIR, readTemplate, renderTemplate } from "./template.js";
 
 /** The commander range generated projects depend on; `fromCommander` reads commander 11 to 15. */
 export const COMMANDER_VERSION = "^12.1.0";
@@ -180,41 +180,43 @@ async function entryKind(file: string): Promise<EntryKind> {
   }
 }
 
+/** The parent directories of a relative template path, outermost first: `a/b/c` gives `a` and `a/b`. */
+function parentsOf(file: string): string[] {
+  const parts = file.split("/");
+  return parts.slice(1).map((_part, depth) => parts.slice(0, depth + 1).join("/"));
+}
+
 /**
  * Before anything is written, refuses every template path that exists as something other than a regular file (a
  * symbolic link, dangling or not, a directory or a hard-linked file) and every existing parent that is not a real
  * directory, so a write can neither follow a link nor fail halfway and leave a partial project.
  */
 async function checkTemplatePaths(directory: string, paths: readonly string[]): Promise<void> {
-  const kinds = new Map<string, EntryKind>();
-  const kindOf = async (relative: string): Promise<EntryKind> => {
+  const kinds = new Map<string, Promise<EntryKind | "blocked">>();
+  // An entry is looked at only when its parent is a real directory; under anything else the parent is the conflict.
+  const kindOf = (relative: string): Promise<EntryKind | "blocked"> => {
     let kind = kinds.get(relative);
     if (kind === undefined) {
-      kind = await entryKind(path.join(directory, ...relative.split("/")));
+      const parent = path.posix.dirname(relative);
+      const parentKind = parent === "." ? Promise.resolve<EntryKind>("directory") : kindOf(parent);
+      kind = parentKind.then((found) =>
+        found === "directory" ? entryKind(path.join(directory, ...relative.split("/"))) : "blocked",
+      );
       kinds.set(relative, kind);
     }
     return kind;
   };
-  const conflicts = new Set<string>();
-  for (const file of paths) {
-    const parts = file.split("/");
-    let blocked = false;
-    for (let depth = 1; depth < parts.length && !blocked; depth += 1) {
-      const parent = parts.slice(0, depth).join("/");
-      const kind = await kindOf(parent);
-      if (kind !== "directory") {
-        blocked = true;
-        if (kind !== "missing") {
-          conflicts.add(parent);
-        }
-      }
-    }
-    if (!blocked && !["missing", "file"].includes(await kindOf(file))) {
-      conflicts.add(file);
-    }
-  }
+  const parents = new Set(paths.flatMap(parentsOf));
+  const checks: [string, readonly string[]][] = [
+    ...[...parents].map((parent): [string, readonly string[]] => [parent, ["directory", "missing", "blocked"]]),
+    ...paths.map((file): [string, readonly string[]] => [file, ["file", "missing", "blocked"]]),
+  ];
+  const found = await Promise.all(
+    checks.map(async ([relative, allowed]) => (allowed.includes(await kindOf(relative)) ? [] : [relative])),
+  );
+  const conflicts = new Set(found.flat());
   if (conflicts.size > 0) {
-    const entries = [...conflicts].sort();
+    const entries = [...conflicts].sort(compareCodeUnits);
     throw new CreateError(
       "CLIFN_CREATE_TARGET_CONFLICT",
       `Nothing was written: ${entries.join(", ")} in ${directory} must be a regular file or a directory (not a link). Move ${entries.length === 1 ? "it" : "them"} away and run again`,
@@ -224,7 +226,11 @@ async function checkTemplatePaths(directory: string, paths: readonly string[]): 
 }
 
 function shellQuote(value: string): string {
-  return /^[A-Za-z0-9@%+=:,./_-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+  if (/^[A-Za-z0-9@%+=:,./_-]+$/.test(value)) {
+    return value;
+  }
+  const escaped = value.replaceAll("'", String.raw`'\''`);
+  return `'${escaped}'`;
 }
 
 /** `./-P` rather than `-P`, which `cd` would read as an option. */
@@ -249,9 +255,8 @@ async function ask(prompt: PromptApi | undefined, label: string, fallback: strin
 }
 
 async function create(flags: ParsedFlags, options: CreateOptions, ctx: RunnerContext): Promise<CreateResult> {
-  const prompt = ctx.nonInteractive
-    ? undefined
-    : createPrompt(options.ask ? { ask: options.ask } : { output: process.stderr });
+  const promptOptions = options.ask ? { ask: options.ask } : { output: process.stderr };
+  const prompt = ctx.nonInteractive ? undefined : createPrompt(promptOptions);
 
   let name = flags.name;
   if (name === undefined) {
@@ -297,7 +302,8 @@ async function create(flags: ParsedFlags, options: CreateOptions, ctx: RunnerCon
 
   const steps = nextSteps(ctx.cwd, directory, bin);
   ctx.output.success(`Created ${name} (command ${bin}) in ${directory}`);
-  ctx.output.info(`Next steps:\n${steps.map((step) => `  ${step}`).join("\n")}`);
+  const indented = steps.map((step) => `  ${step}`).join("\n");
+  ctx.output.info(`Next steps:\n${indented}`);
   return {
     directory,
     name,

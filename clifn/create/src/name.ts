@@ -7,12 +7,22 @@ export const MAX_NAME_LENGTH = 214;
 /** The longest command name the starter derives; `@clifn/core` allows 64 characters in an app name. */
 export const MAX_BIN_LENGTH = 64;
 
-/** The command name for a package name with no letter or digit, such as `-` or `@_/_`. */
+/** The command name for a package name with no letter or digit, such as `@_/_` or `@acme/-`. */
 export const FALLBACK_BIN = "cli";
+
+/** Appended to a command name that Windows reserves for a device, such as `con` or `com1`. */
+export const DEVICE_NAME_SUFFIX = "-cli";
+
+/**
+ * Win32 device names, which core refuses as an app name on Windows (`isWin32AliasedSegment` in `@clifn/core`). A
+ * derived command holds only `a-z`, `0-9`, `-` and `_`, so the whole command is the stem and the superscript digits
+ * core also checks cannot occur.
+ */
+const WIN32_DEVICE_NAME = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/;
 
 /**
  * npm's rules for a new package name (those of `validate-npm-package-name` with `validForNewPackages`), as a closed
- * set. The whole name is lowercase, at most 214 characters and does not start with `.` or `_`; an unscoped name is
+ * set. The whole name is lowercase, at most 214 characters and does not start with `.`, `-` or `_`; an unscoped name is
  * not `node_modules`, `favicon.ico` or a Node.js core module. The name after the optional `@scope/` holds only
  * lowercase letters, digits, `-`, `.` and `_` and does not start with `.`; the scope may also hold the other
  * characters `encodeURIComponent` leaves alone (`~`, `!`, `*`, `'`, `(` and `)`), which npm no longer allows in the name.
@@ -36,7 +46,7 @@ export interface PackageName {
   name: string;
   /**
    * The command name: {@link commandName} of the part after the scope, or of the scope when that leaves nothing, or
-   * `cli` when neither has a letter or digit.
+   * `cli` when neither has a letter or digit, with `-cli` appended when that is a Windows device name (`con-cli`).
    */
   bin: string;
 }
@@ -66,8 +76,8 @@ export function parsePackageName(name: string): PackageName {
   if (name !== name.toLowerCase()) {
     throw invalid(name, "it has uppercase letters");
   }
-  if (name.startsWith(".") || name.startsWith("_")) {
-    throw invalid(name, "it starts with . or _");
+  if (/^[._-]/.test(name)) {
+    throw invalid(name, "it starts with ., - or _");
   }
   let part = name;
   let scope = "";
@@ -95,5 +105,7 @@ export function parsePackageName(name: string): PackageName {
   if (part.startsWith(".")) {
     throw invalid(name, "the name after the scope starts with .");
   }
-  return { name, bin: commandName(part) || commandName(scope) || FALLBACK_BIN };
+  const bin = commandName(part) || commandName(scope) || FALLBACK_BIN;
+  // The command also names the config and cache directories, which Windows cannot create under a device name.
+  return { name, bin: WIN32_DEVICE_NAME.test(bin) ? `${bin}${DEVICE_NAME_SUFFIX}` : bin };
 }

@@ -99,6 +99,16 @@ describe("create-clifn", () => {
     expect(manifest.description).toBe(DEFAULT_DESCRIPTION);
   });
 
+  it("keeps a Windows device name as the package name and gives the command and directory a suffix", async () => {
+    const result = await run(["--name", "@acme/con", "--json"]);
+
+    expect(result.code).toBe(0);
+    expect(parseDocument(result.stdout).data).toMatchObject({ name: "@acme/con", bin: "con-cli" });
+    const manifest = JSON.parse(await readFile(path.join(root, "con-cli", "package.json"), "utf8"));
+    expect(manifest).toMatchObject({ name: "@acme/con", bin: { "con-cli": "dist/cli.js" } });
+    expect(await readFile(path.join(root, "con-cli", "src/cli.ts"), "utf8")).toContain('const BIN = "con-cli";');
+  });
+
   it("writes into a directory named after the command when only --name is given", async () => {
     const result = await run(["--name", "@acme/deploy"]);
 
@@ -332,6 +342,7 @@ describe("create-clifn", () => {
   it.each([
     ["an uppercase name", ["--name", "MyCli"]],
     ["a name with a space", ["--name", "my cli"]],
+    ["a name starting with a hyphen", ["--name=-cli"]],
     ["a directory whose name is not a package name", []],
   ])("rejects %s with CLIFN_CREATE_INVALID_NAME and writes nothing", async (_case, flags) => {
     const result = await run(["Bad Dir", ...flags, "--json"]);
