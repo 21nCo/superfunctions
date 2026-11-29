@@ -788,13 +788,14 @@ async function loadAndServe(
     else process.stdout.write(table);
     return 0;
   }
+  // Logged before the stdio owner's last check: a reader the log callback adds is still a conflict.
+  log(formatSkipped(result));
   if (settings.httpPort !== undefined) watch?.stop();
   // The input ended or a stream failed while loading (setup was still checked): no client to serve.
   else if (watch?.signal.aborted) {
     const conflict = watch.conflict();
     return conflict ? fail(new McpUsageError(conflict)) : 0;
   }
-  log(formatSkipped(result));
   const server = createMcpFnServer({ info, registry: result.registry });
   if (settings.httpPort !== undefined) await serveHttp(server, settings.httpPort, options.signal, log);
   else await serveStdio(server, options.stdin ?? process.stdin, protocolOutput, options.signal, watch);
@@ -840,7 +841,7 @@ export const STDIN_EOF_LOAD_GRACE_MS = 5_000;
  * once read. Another reader ("data" or "readable", a pipe included) at `confirm()` or before serving
  * is a conflict: reading stops, nothing is put back, that reader's stream is never paused, and
  * `conflict()` says why serving is refused (exit 2). At MAX_READ_AHEAD it stops reading ahead and
- * pauses the input (backpressure, never a failure), leaving the rest queued for the transport to
+ * pauses the input, still listening (backpressure, never a failure), leaving the rest queued for the transport to
  * frame. After that pause the end can be seen only once serving reads it, so a load that never finishes is stopped only by
  * a signal, as a config that never finishes is. A failure aborts `signal` and `loadSignal`, so loading stops (its loader
  * killed once stdio is the mode) and serving never starts on a gone client; an end aborts
@@ -912,8 +913,7 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
     readAhead += chunk.length;
     if (readAhead < MAX_READ_AHEAD) return;
     // Backpressure only, never a failure or an end: the rest waits in the input for the transport.
-    input.off("data", onData);
-    reading = false;
+    // Still listening, so the input stays visibly read (another run on it is a conflict).
     input.pause();
   };
   input.on("error", onError);

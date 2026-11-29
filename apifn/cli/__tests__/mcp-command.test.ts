@@ -1360,7 +1360,7 @@ describe("apifn mcp loader and stdio framing", () => {
       if (phase === "after") {
         protocolInput.write(Buffer.alloc(MAX_STDIO_FRAME + 1, 0x20));
         await until(() => protocolInput.readableFlowing === false);
-        expect(protocolInput.listenerCount("data")).toBe(0);
+        expect(protocolInput.listenerCount("data")).toBe(1);
       }
       let pauses = 0;
       let callerRead = 0;
@@ -1385,6 +1385,50 @@ describe("apifn mcp loader and stdio framing", () => {
     ]);
     expect({ code, conflict: stderr.includes("The stdio input has another reader"), data: String(protocolInput.read()) }).toEqual({ code: 2, conflict: true, data: "kept\n" });
   }, 20_000);
+
+  it("refuses with exit 2 a reader the stderr callback adds while the skipped operations are reported, and a second run on an input the first still reads", async () => {
+    const spec = path.join(FIXTURE_DIR, "one-server.yml");
+    const logged = new PassThrough();
+    let stderr = "";
+    const code = await Promise.race([
+      runCli(["mcp", "--base-url", BASE], {
+        cwd: FIXTURE_DIR,
+        stdout: () => {},
+        stderr: (text) => {
+          stderr += text;
+          if (text.startsWith("Skipped operations")) logged.on("data", () => {});
+        },
+        protocolInput: logged,
+        protocolOutput: new PassThrough(),
+      }),
+      new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 10_000)),
+    ]);
+    expect({ code, conflict: stderr.includes("The stdio input has another reader") }).toEqual({ code: 2, conflict: true });
+    // The first run filled its read-ahead while its router loads: it still owns the input.
+    const dir = await configDir("apifn-mcp-read-ahead-second-", `export default { router: "./slow.ts" };\n`);
+    await writeFile(path.join(dir, "slow.ts"), `await new Promise((resolve) => setTimeout(resolve, 3_000));\nexport { default } from ${JSON.stringify(ROUTER)};\n`);
+    const protocolInput = new PassThrough();
+    const protocolOutput = new PassThrough();
+    const controller = new AbortController();
+    let out = "";
+    protocolOutput.on("data", (chunk: Buffer) => {
+      out += chunk.toString();
+      if (/"id":1[,}]/.test(out)) controller.abort();
+    });
+    const first = runCli(["mcp", "--base-url", BASE], { cwd: dir, signal: controller.signal, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput });
+    for (let waited = 0; protocolInput.listenerCount("data") !== 1 && waited < 10_000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+    protocolInput.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } })}\n`);
+    protocolInput.write(`${" ".repeat(MAX_STDIO_FRAME)}\n`);
+    let secondErr = "";
+    const second = await Promise.race([
+      runCli(["mcp", "--spec", spec], { cwd: FIXTURE_DIR, stdout: () => {}, stderr: (text) => (secondErr += text), protocolInput, protocolOutput: new PassThrough() }),
+      new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 10_000)),
+    ]);
+    expect({ second, conflict: secondErr.includes("The stdio input has another reader") }).toEqual({ second: 2, conflict: true });
+    // The first run still serves its own frames, in order.
+    expect(await Promise.race([first, new Promise<string>((resolve) => setTimeout(() => resolve("not answered"), 15_000))])).toBe(0);
+    expect(/"id":1[,}]/.test(out)).toBe(true);
+  }, 40_000);
 
   it("takes the input over when the transport starts, whoever paused it, and pauses it again on close only without another reader", async () => {
     const input = new PassThrough();
