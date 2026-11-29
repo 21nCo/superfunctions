@@ -19,6 +19,8 @@ const ERROR_EVENT_COLNO = intrinsic(ERROR_EVENT_PROTOTYPE, "colno");
 const ERROR_EVENT_ERROR = intrinsic(ERROR_EVENT_PROTOTYPE, "error");
 const REJECTION_EVENT_REASON = intrinsic(prototypeOf(globalValue("PromiseRejectionEvent")), "reason");
 const STRING_VALUE_OF = intrinsic(prototypeOf(globalValue("String")), "valueOf", "value");
+// URL parsing strips leading C0 controls and spaces, and ignores tabs and newlines in the scheme.
+const DATA_URL_FILENAME = /^[\u0000-\u0020]*d[\t\n\r]*a[\t\n\r]*t[\t\n\r]*a[\t\n\r]*:/i;
 
 let listeners = new Set<Listener>();
 let restore: (() => void) | undefined;
@@ -89,8 +91,7 @@ function thrown(value: unknown): Pick<Observation, "message" | "name" | "stack" 
     const stack = readDiagnostic(value, "stack")?.text;
     if (typeof stack === "string") {
       // Shortening a URL must not pull text into the retained prefix from
-      // beyond the original byte budget. However, scan a URL that crosses
-      // that boundary far enough to mask it as a whole.
+      // beyond the original byte budget.
       const original = serializeEntry({ ...result, stack });
       if (typeof original !== "object" || original === null || Array.isArray(original)) return result;
       const source = original.stack;
@@ -123,7 +124,10 @@ function readError(event: unknown, timestamp: number): Observation | undefined {
   // The browser's own text ("Uncaught Error: boom") when it has one.
   if (typeof message === "string" && message !== "") observation.message = text(message);
   const filename = platformRead(ERROR_EVENT_FILENAME, event);
-  if (typeof filename === "string" && filename !== "") observation.filename = text(redactUrl(filename));
+  // An inline script's URL includes its source. Keep only the numeric position.
+  if (typeof filename === "string" && filename !== "" && !DATA_URL_FILENAME.test(filename)) {
+    observation.filename = text(redactUrl(filename));
+  }
   const lineno = platformRead(ERROR_EVENT_LINENO, event);
   if (Number.isSafeInteger(lineno) && (lineno as number) >= 0) observation.lineno = lineno as number;
   const colno = platformRead(ERROR_EVENT_COLNO, event);

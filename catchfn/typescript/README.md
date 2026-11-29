@@ -186,8 +186,9 @@ uncaught error while it runs.
 
 - An uncaught error is read from a platform `ErrorEvent` through the getters
   captured at load: `message` is the browser's text (`"Uncaught Error: boom"`)
-  when it has one, `filename` goes through `redactUrl`, and `lineno` and
-  `colno` are kept. An `error` event that is not an `ErrorEvent` (one the page
+  when it has one. The collector omits `data:` filenames because they contain
+  inline source. Other filenames go through `redactUrl`. The numeric `lineno`
+  and `colno` are kept. An `error` event that is not an `ErrorEvent` (one the page
   dispatches itself) is ignored.
 - An unhandled rejection's reason is read through the captured
   `PromiseRejectionEvent` getter, and an `unhandledrejection` event that is

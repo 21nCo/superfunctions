@@ -61,6 +61,18 @@ describe("ErrorCollector", () => {
     expect(JSON.stringify(event)).not.toContain("script-secret");
   });
 
+  it.each(["data:", "DATA:", "\n d\ta\nt\ra:"])("omits inline script source from a %s filename", (scheme) => {
+    collector.start();
+    const script = "text/javascript,throw new Error('boom')%3B%20%2F%2F%20test-inline-source";
+    const error = new Error("boom");
+    error.stack = "Error: boom\n    at data:" + script + ":1:7";
+    window.dispatchEvent(new ErrorEvent("error", { error, filename: scheme + script, lineno: 1, colno: 7 }));
+    const [event] = collector.collect();
+    expect(event).toMatchObject({ source: "error", message: "boom", lineno: 1, colno: 7 });
+    expect(event).not.toHaveProperty("filename");
+    expect(JSON.stringify(event)).not.toContain("test-inline-source");
+  });
+
   it("records a thrown non-Error value and a cross-origin error without one", () => {
     collector.start();
     throwUncaught({ code: 42 });
