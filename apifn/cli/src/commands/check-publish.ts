@@ -102,6 +102,11 @@ function sameState(a: FileState, b: FileState): boolean {
   return sameContent(a, b) && a.ctimeNs === b.ctimeNs;
 }
 
+/** The same state and mode: a chmod can land in the same change-time tick (file times are as coarse as a clock tick). */
+function sameStateAndMode(a: FileState, b: FileState): boolean {
+  return sameState(a, b) && a?.mode === b?.mode;
+}
+
 /** Same inode with the same size and modification time (a new link or a rename changes ctime only). */
 function sameContent(a: FileState, b: FileState): boolean {
   if (a === null || b === null) return a === b;
@@ -730,7 +735,7 @@ function install(staged: Staged, hook: PublishHook | undefined, verify: Verify):
     throw changed(staged);
   }
   if (!sameState(currentState(staged.temp as string), staged.installed as FileState)) throw changed(staged);
-  if (verified && !sameState(currentState(staged.backup as string), verified)) throw changed(staged);
+  if (verified && !sameStateAndMode(currentState(staged.backup as string), verified)) throw changed(staged);
   renameSync(staged.temp as string, staged.destination);
   staged.temp = undefined;
   staged.published = true;
@@ -777,7 +782,7 @@ function rollBack(staged: Staged, hook: PublishHook | undefined): string | null 
     }
     // The destination again after the backup's read: one replaced meanwhile is left as it is.
     if (!sameState(currentState(staged.destination), staged.installed as FileState)) return `${staged.destination} changed after apifn check wrote it, so it was left as it is. Its previous bytes are in ${staged.backup}.`;
-    if (!sameState(currentState(staged.backup), verified)) return `${staged.backup}, apifn check's backup of ${staged.destination}, changed, so both were left as they are.`;
+    if (!sameStateAndMode(currentState(staged.backup), verified)) return `${staged.backup}, apifn check's backup of ${staged.destination}, changed, so both were left as they are.`;
     renameSync(staged.backup, staged.destination);
   } else {
     unlinkSync(staged.destination);
