@@ -83,8 +83,8 @@ export function isWellFormedId(value: unknown): value is string {
  * segment.
  */
 function versionSegment(versionId: string): string {
-  // Dots too, so `.` or `..` is never a dot segment the URL parser collapses.
-  return isWellFormedId(versionId) ? versionId : encodeURIComponent(versionId).replace(/\./g, "%2E");
+  if (/^(?:\.|%2e){1,2}$/i.test(versionId)) throw Object.assign(new Error("versionId is a dot segment"), { code: "FILEFN_INVALID_VERSION_ID" });
+  return isWellFormedId(versionId) ? versionId : encodeURIComponent(versionId);
 }
 
 /** Checks a decoded payload: true when it has the route's shape. */

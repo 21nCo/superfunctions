@@ -379,8 +379,7 @@ describe('the online upload accepts what the server sends', () => {
 describe('getFileVersion', () => {
   it.each([
     ['a well-formed version ID raw', 'ver.2026:1', 'ver.2026:1'],
-    ['a malformed version ID as one encoded segment', 'ver/../x', 'ver%2F%2E%2E%2Fx'],
-    ['a dot-segment version ID as one encoded segment', '..', '%2E%2E'],
+    ['a malformed version ID as one encoded segment', 'ver/../x', 'ver%2F..%2Fx'],
   ])('sends %s', async (_label, versionId, segment) => {
     const http = createHttpClient({ baseUrl: 'https://api.test/files' });
     mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: { fileId: FILE_ID, versionId } }));
@@ -388,6 +387,21 @@ describe('getFileVersion', () => {
     await http.getFileVersion(FILE_ID, versionId).catch(() => undefined);
 
     expect(requestUrls()).toEqual([`https://api.test/files/${FILE_ID}/versions/${segment}`]);
+  });
+
+  // client-version-dot-segment-normalization: a URL parser collapses each of these.
+  it.each(['.', '..', '%2e', '%2E%2E', '.%2e'])('refuses the dot-segment version ID %s in getFileVersion and uploadArtifact: nothing sent', async (versionId) => {
+    const http = createHttpClient({ baseUrl: 'https://api.test/files' });
+    mockFetch.mockResolvedValue(jsonResponse({ ok: true, data: { fileId: FILE_ID, versionId } }));
+
+    const read = await http.getFileVersion(FILE_ID, versionId).catch((e: unknown) => e);
+    const put = await http
+      .uploadArtifact({ fileId: FILE_ID, versionId, kind: 'thumbnail-small', data: blob(1), mimeType: 'image/webp' })
+      .catch((e: unknown) => e);
+
+    expect((read as { code?: string }).code).toBe('FILEFN_INVALID_VERSION_ID');
+    expect((put as { code?: string }).code).toBe('FILEFN_INVALID_VERSION_ID');
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
 
@@ -462,6 +476,50 @@ describe('client-replay-response-validation-lax: a status read that does not des
 
     expect((error as { code?: string }).code).toBe(UPLOAD_RESULT_INVALID_ERROR);
     expect(requestUrls()).toEqual(['https://api.test/files/upload/ups_1/status']);
+  });
+});
+
+describe('client-replay-response-validation-lax: a status read naming another file moves nothing', () => {
+  const otherFileStatus = { uploadSessionId: 'ups_1', fileId: 'file_00000000000000000000000000000002', status: 'in_progress', completionStarted: true, totalParts: 2, chunkSizeBytes: 5, fileSize: 10, recordedParts: [] };
+
+  it('startUpload refuses it: no part signed, no completion', async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', status: 'in_progress', totalParts: 2, chunkSizeBytes: 5 } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: otherFileStatus }));
+
+    const error = await manager().startUpload(replayInput).catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe(UPLOAD_RESULT_INVALID_ERROR);
+    expect(requestUrls()).toEqual(['https://api.test/files/upload/init', 'https://api.test/files/upload/ups_1/status']);
+  });
+
+  it('resumeUpload refuses it when the caller names the file: no completion', async () => {
+    const client = createFileFnClient({ baseUrl: 'https://api.test/files' });
+    mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: otherFileStatus }));
+
+    const error = await client.resumeUpload('ups_1', blob(10), { fileId: FILE_ID }).done().catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe(UPLOAD_RESULT_INVALID_ERROR);
+    expect(requestUrls()).toEqual(['https://api.test/files/upload/ups_1/status']);
+  });
+
+  it('reports exact progress from the session layout when the status omits it', async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', chunkSizeBytes: 5, totalParts: 2 } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { status: 'in_progress', recordedParts: [1] } }))
+      .mockResolvedValueOnce(jsonResponse({ url: 'https://storage.test/part2' }))
+      .mockResolvedValueOnce(jsonResponse({}, 200, { ETag: '"etag-2"' }))
+      .mockResolvedValueOnce(jsonResponse({ recorded: true }))
+      .mockResolvedValueOnce(jsonResponse({ fileId: FILE_ID, versionId: 'ver_1' }));
+    const m = manager();
+    const handle = m.createHandle(replayInput, (h) => m.startUpload(replayInput, h));
+    const bytes: number[] = [];
+    handle.onProgress((progress) => bytes.push(progress.bytesUploaded));
+
+    await handle.done();
+
+    expect(bytes).toEqual([10]);
+    expect(requestUrls()).toContain('https://api.test/files/upload/ups_1/parts/2/sign');
   });
 });
 

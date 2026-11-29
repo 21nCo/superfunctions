@@ -462,7 +462,7 @@ export class UploadManager {
     if ((initResponse.status === "in_progress" && !completionStarted) || legacyReplay) {
       // Skip the parts the server already recorded.
       const status = await this.httpClient.getUploadStatus(uploadSessionId, this.uploadSessionToken, signal);
-      this.checkStatusSnapshot(status);
+      this.checkStatusSnapshot(status, prepared.fileId);
       if (legacyReplay && status.status !== "pending" && status.status !== "in_progress") {
         throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads ${status.status}, and the server's replay cannot confirm it`, {
           uploadSessionId,
@@ -607,7 +607,7 @@ export class UploadManager {
       chunkSizeBytes: status.chunkSizeBytes,
       fileSize: status.fileSize,
     };
-    this.checkStatusSnapshot(status);
+    this.checkStatusSnapshot(status, handle?.fileId || undefined);
     if (handle) {
       handle.uploadSessionId = uploadSessionId;
       handle.uploadSessionToken = this.uploadSessionToken;
@@ -665,12 +665,13 @@ export class UploadManager {
     }
   }
 
-  /** A status read is used only when its ID, layout and parts (1..totalParts) fit this session. */
-  private checkStatusSnapshot(status: UploadStatusResponse): void {
+  /** A status read is used only when its IDs, layout and parts (1..totalParts) fit this session. */
+  private checkStatusSnapshot(status: UploadStatusResponse, expectedFileId?: string): void {
     const s = this.session!;
-    const differs = (value: unknown, expected: number) => value !== undefined && value !== expected;
+    const differs = (value: unknown, expected: unknown) => value !== undefined && value !== expected;
     if (
-      (status.uploadSessionId !== undefined && status.uploadSessionId !== s.uploadSessionId) ||
+      differs(status.uploadSessionId, s.uploadSessionId) ||
+      (expectedFileId !== undefined && differs(status.fileId, expectedFileId)) ||
       differs(status.totalParts, s.totalParts) ||
       differs(status.fileSize, s.fileSize) ||
       (s.totalParts > 1 && differs(status.chunkSizeBytes, s.chunkSizeBytes)) ||
@@ -683,17 +684,12 @@ export class UploadManager {
   }
 
   private calculateUploadedBytes(status: UploadStatusResponse): number {
+    const { totalParts, chunkSizeBytes, fileSize } = this.session!;
     let bytes = 0;
-    const recordedParts = status.recordedParts || status.uploadedParts || [];
-    for (const partNum of recordedParts) {
-      if (partNum < status.totalParts) {
-        bytes += status.chunkSizeBytes;
-      } else {
-        bytes +=
-          status.fileSize - (status.totalParts - 1) * status.chunkSizeBytes;
-      }
+    for (const partNum of status.recordedParts || status.uploadedParts || []) {
+      bytes += partNum < totalParts ? chunkSizeBytes : fileSize - (totalParts - 1) * chunkSizeBytes;
     }
-    return bytes;
+    return Number.isFinite(bytes) ? bytes : 0;
   }
 
   private async uploadAllParts(signal: AbortSignal): Promise<void> {
