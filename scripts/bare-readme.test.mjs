@@ -312,6 +312,18 @@ test('readmeProblems enforces the front-door README rules', () => {
   assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/core'"), patterns).join(), /no import from "fixture\/<subpath>"/);
   assert.equal(exportsSubpath({ './a/*.js': './a/*.js' }, './a/b.js'), true);
   assert.equal(exportsSubpath({ './a/*.js': './a/*.js' }, './a/.js'), false);
+  // Node's precedence: an exact key beats a pattern, the longer pattern prefix wins, and a null target blocks the path.
+  const blocked = { './operators/*': './dist/operators/*.js', './operators/private': null, './operators/internal/*': null };
+  assert.equal(exportsSubpath(blocked, './operators/public'), true);
+  assert.equal(exportsSubpath(blocked, './operators/private'), false);
+  assert.equal(exportsSubpath(blocked, './operators/internal/x'), false);
+  // The closing quote must match the opening quote of the same import form, in every form.
+  for (const line of ['const op = await import("fixture/operator@oops");', 'import "fixture/operator@oops";', '} from "fixture/operator@oops";', "import { a } from 'fixture/operator@oops';"]) {
+    assert.match(readmeProblems(good.replace("import { a } from 'fixture';", line), subpaths).join(), /no import from "fixture\/<subpath>"/, line);
+  }
+  for (const line of ['const op = await import("fixture/operator");', 'import "fixture/operator";', '} from "fixture/operator";']) {
+    assert.deepEqual(readmeProblems(good.replace("import { a } from 'fixture';", line), subpaths), [], line);
+  }
   // A root entry (or conditions at the top level) keeps the bare import.
   assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/operator'"), { name: 'fixture', exports: { '.': './i.js', './operator': './o.js' } }).join(), /no import from "fixture"/);
   assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/operator'"), { name: 'fixture', exports: { import: './i.js' } }).join(), /no import from "fixture"/);

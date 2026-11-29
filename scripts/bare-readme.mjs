@@ -427,15 +427,25 @@ export function renderReadme({ root, dir, name, core, cli, base, included = new 
   return `${lines.map(entry => entry.line).join('\n').replace(/\n+$/, '')}\n`;
 }
 
-/** True when `subpath` ("./x/y") is one of the keys of an `exports` map, or matches one of its "*" patterns. */
+/**
+ * True when Node would resolve `subpath` ("./x/y") through an `exports` map: an exact key wins, else the "*" pattern
+ * with the longest prefix (then the longest key); a `null` target blocks the path.
+ */
 export function exportsSubpath(exports, subpath) {
-  return Object.keys(exports).some(key => {
-    const star = key.indexOf('*');
-    if (star === -1) return key === subpath;
-    const prefix = key.slice(0, star);
-    const suffix = key.slice(star + 1);
-    return subpath.length > prefix.length + suffix.length && subpath.startsWith(prefix) && subpath.endsWith(suffix);
-  });
+  const keys = Object.keys(exports);
+  let key = keys.includes(subpath) && !subpath.includes('*') ? subpath : undefined;
+  if (key === undefined) {
+    const matching = keys.filter(candidate => {
+      const star = candidate.indexOf('*');
+      if (star === -1 || star !== candidate.lastIndexOf('*')) return false;
+      const prefix = candidate.slice(0, star);
+      const suffix = candidate.slice(star + 1);
+      return subpath.length > prefix.length + suffix.length && subpath.startsWith(prefix) && subpath.endsWith(suffix);
+    });
+    const prefixLength = candidate => candidate.indexOf('*');
+    key = matching.sort((a, b) => prefixLength(b) - prefixLength(a) || b.length - a.length)[0];
+  }
+  return key !== undefined && exports[key] !== null;
 }
 
 /** True when a package's `exports` map has subpath entries only (every key starts with "./" and none is "."). */
@@ -467,14 +477,15 @@ export function readmeProblems(text, manifest, { core = null, cli = null } = {})
   // A package whose exports are all subpaths (no "." entry) is imported through one of them, `<name>/<subpath>`.
   const subpathsOnly = isSubpathExports(manifest.exports);
   const imported = subpathsOnly ? `"${name}/<subpath>" (one of its exports)` : `"${name}"`;
-  const spec = `(['"])${escape(name)}${subpathsOnly ? '(/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)' : ''}\\1`;
-  const imports = new RegExp(`^\\s*(?:(?:import|export)\\b[^;/]*?\\bfrom\\s+${spec}|\\}\\s*from\\s+${spec}|import\\s+${spec}|(?:const|let|var)\\s[^;/]*?=\\s*(?:await\\s+)?(?:import|require)\\s*\\(\\s*${spec})`, 'm');
+  // Each alternative has its own quote and subpath groups, so its closing quote must match its own opening one.
+  const spec = n => `(?<q${n}>['"])${escape(name)}${subpathsOnly ? `(?<s${n}>/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)` : ''}\\k<q${n}>`;
+  const imports = new RegExp(`^\\s*(?:(?:import|export)\\b[^;/]*?\\bfrom\\s+${spec(1)}|\\}\\s*from\\s+${spec(2)}|import\\s+${spec(3)}|(?:const|let|var)\\s[^;/]*?=\\s*(?:await\\s+)?(?:import|require)\\s*\\(\\s*${spec(4)})`, 'm');
   // Each fenced line is matched where it starts, and only where that is code (not inside a comment, string or template).
   const scriptText = script.join('\n');
   const isCode = codePositions(scriptText);
   // The subpath must be one the package exports (exactly, or through a "./prefix/*" pattern); any other is refused by Node.
   const exported = specifier => specifier === undefined || exportsSubpath(manifest.exports, `.${specifier}`);
-  const importFound = [...scriptText.matchAll(new RegExp(imports.source, 'gm'))].some(match => isCode[match.index + match[0].search(/\S/)] && exported(match.slice(1).find(group => group?.startsWith('/'))));
+  const importFound = [...scriptText.matchAll(new RegExp(imports.source, 'gm'))].some(match => isCode[match.index + match[0].search(/\S/)] && exported([1, 2, 3, 4].map(n => match.groups[`s${n}`]).find(group => group !== undefined)));
   if (manifest.exports !== undefined && !importFound) {
     problems.push(`shows no import from ${imported} in a JavaScript or TypeScript code block, though the package exports modules`);
   }
