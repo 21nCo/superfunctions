@@ -301,6 +301,16 @@ describe("ErrorCollector", () => {
     expect(urlChecks).toBeLessThanOrEqual(128);
   });
 
+  it.each(["https", "https:", "https:/", "https://"])(
+    "masks a scheme or delimiter cut at %s independently of the discarded suffix",
+    (fragment) => {
+      const prefix = "    at load (" + fragment;
+      const output = (suffix: string) => redactStack(prefix + suffix, 128, prefix.length);
+      expect(output("://example.com/path:1:2)")).toBe("    at load ([REDACTED_URL]");
+      expect(output(": plain discarded text)")).toBe("    at load ([REDACTED_URL]");
+    },
+  );
+
   it("does not read the stack after the earlier diagnostics use the entry budget", () => {
     collector.start();
     const error = new Error("test-message");

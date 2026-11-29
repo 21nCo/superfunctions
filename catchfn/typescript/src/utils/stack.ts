@@ -3,10 +3,6 @@ const schemeStart = /[a-z]/i;
 const nonWhitespace = /\S/;
 const maskedUrl = "[REDACTED_URL]";
 
-function continuesUrl(character: string, inline: boolean): boolean {
-  return inline ? character !== "\r" && character !== "\n" : nonWhitespace.test(character);
-}
-
 /** Redact whole URLs before retaining a prefix of the result. */
 export function redactStack(stack: string, maxLength = Infinity, maxSourceLength = Infinity): string {
   const parts: string[] = [];
@@ -28,10 +24,11 @@ export function redactStack(stack: string, maxLength = Infinity, maxSourceLength
       continue;
     }
     const start = cursor++;
-    // A scheme-like run that crosses the source cutoff may be the start
-    // of a URL. Mask the retained part without scanning the discarded suffix.
+    // A scheme-like run or URL delimiter interrupted by the cutoff may
+    // be the start of a URL. Mask it without inspecting discarded text.
     while (cursor < sourceLimit && schemeCharacter.test(stack[cursor]!)) cursor += 1;
-    if (cursor === sourceLimit && cursor < stack.length && schemeCharacter.test(stack[cursor]!)) {
+    if (sourceLimit < stack.length &&
+        (cursor === sourceLimit || (stack[cursor] === ":" && cursor + 3 >= sourceLimit))) {
       retain(stack, copied, start);
       retain(maskedUrl, 0, maskedUrl.length);
       return parts.join("");
@@ -45,15 +42,16 @@ export function redactStack(stack: string, maxLength = Infinity, maxSourceLength
     let parentheses = 0;
     // Literal whitespace can be part of inline data. Mask the remainder of
     // that frame from the scheme, including any inline module source.
-    while (cursor < sourceLimit && continuesUrl(stack[cursor]!, dataUrl)) {
+    while (cursor < sourceLimit && (dataUrl
+      ? stack[cursor] !== "\r" && stack[cursor] !== "\n"
+      : nonWhitespace.test(stack[cursor]!))) {
       if (stack[cursor] === "(") parentheses += 1;
       if (stack[cursor] === ")") parentheses -= 1;
       cursor += 1;
     }
     // Keep a single delimiter from a parenthesized frame within the original
     // prefix. Digits within a URL token can be URL content or coordinates.
-    const tokenEnded = cursor === stack.length ||
-      (cursor <= sourceLimit && !continuesUrl(stack[cursor]!, dataUrl));
+    const tokenEnded = cursor < sourceLimit || cursor === stack.length;
     const hasFrameClose = tokenEnded && stack[start - 1] === "(" && parentheses < 0 && stack[cursor - 1] === ")";
     retain(stack, copied, start);
     retain(maskedUrl, 0, maskedUrl.length);
