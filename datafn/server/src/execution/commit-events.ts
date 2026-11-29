@@ -17,7 +17,7 @@
  * the application.
  */
 import { createHash, randomUUID } from "crypto";
-import { endpointList, findRelationMatch, getRelationJoinTableName } from "@datafn/core";
+import { endpointList, findRelationMatch, getRelationJoinTableName, normalizeRelationPayload } from "@datafn/core";
 import type { Adapter } from "@superfunctions/db";
 
 import type { DatafnPlugin, DatafnRelationSchema, DatafnSchema } from "../core-types.js";
@@ -335,8 +335,8 @@ function manyManyJoinTables(relation: DatafnRelationSchema): string[] {
 /**
  * Whether `mutation` can remove a row of a watched resource, so its events
  * must commit with it: a delete (its cascade can reach any resource) and an
- * unrelate of a many-many relation whose join table is watched (it deletes
- * join rows). Other operations only insert or update rows of schema
+ * unrelate that names a target of a many-many relation whose join table is
+ * watched (it deletes join rows). Other operations only insert or update rows of schema
  * resources and join tables. Decided from the request alone, before any
  * statement runs.
  */
@@ -351,9 +351,22 @@ export function commitEventsWriteMayDelete(
   for (const relationName of Object.keys(mutation.relations)) {
     const relation = findRelationMatch(schema, mutation.resource, relationName)?.relation;
     if (relation?.type !== "many-many") continue;
-    if (manyManyJoinTables(relation).some((table) => watched.has(table))) return true;
+    if (!manyManyJoinTables(relation).some((table) => watched.has(table))) continue;
+    if (unrelateTargetCount(mutation.relations[relationName]) !== 0) return true;
   }
   return false;
+}
+
+/**
+ * The number of targets an unrelate payload names: 0 deletes no join row. A
+ * payload executeUnrelate would reject counts as one, so it is refused too.
+ */
+function unrelateTargetCount(payload: unknown): number {
+  try {
+    return normalizeRelationPayload(payload).length;
+  } catch {
+    return 1;
+  }
 }
 
 /** Whether `db` can run the callback-style transactions commit events need. */

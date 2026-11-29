@@ -1256,6 +1256,18 @@ describe("DATA-54 commit events and unrelate of a watched join table", () => {
     expect((await deletedRecords(base)).map((record) => record.split(":")[0])).toEqual(["post_tags"]);
   });
 
+  it("applies, without transactions, an unrelate whose watched join relation names no target", async () => {
+    const db = withoutTransactions(memoryAdapter() as Adapter);
+    const app = await serveTagged(db);
+    const res = await app.send("mutation", app.mutation({
+      resource: "post", operation: "unrelate", id: "post:1", relations: { owner: "box:1", tags: [] },
+    }));
+    expect(res.body.result, JSON.stringify(res.body)).toMatchObject({ ok: true });
+    expect((await rowsOf(db, "post"))[0]?.ownerId ?? null).toBeNull();
+    expect(await rowsOf(db, "post_tags")).toHaveLength(1);
+    expect(await events(db)).toEqual([]);
+  });
+
   it("reports a commit-event refusal on a watched join-row unrelate like a delete's: its message, not retryable, not remembered", async () => {
     const base = memoryAdapter() as Adapter;
     let cutShort = true;
