@@ -195,7 +195,8 @@ export function droppedMembers(
       if (frame.dropped.length === 0) continue;
       // Under a pair member's key the sibling name is not known yet: walked as wrapped, and incomplete (fail closed).
       incomplete ||= frame.paired;
-      if (frame.slot) frame.slot.slotDropped = true;
+      // Every candidate slot that encloses it (an inner three-element array does not hide an outer pair's slot).
+      for (let outer = frame.slot; outer !== undefined && !outer.slotDropped; outer = outer.slot) outer.slotDropped = true;
       // A reader keeps the last member of a key; each earlier one is walked on its own (once).
       const last = new Map(frame.members!.map(([key], index) => [key, index]));
       const keys = new Set(frame.dropped.map(([key]) => key));

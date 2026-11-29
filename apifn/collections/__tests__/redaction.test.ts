@@ -4822,4 +4822,31 @@ describe("PR round 4 families", () => {
     expect(printed).toContain("expected: 200, actual: 500");
     expect(printed).not.toContain(echoed);
   });
+
+  it("PR round 4 delta 3: an unset script method, a reused console reporter, an outer pair slot and an attributed closing tag", async () => {
+    const unset = request("1-unset", { method: "GET", url: "{{baseUrl}}/a" }, { runtime: { scripts: [{ type: "pre-request", code: `req.method = undefined;` }] } } as never);
+    const streamed: unknown[] = [];
+    await expect(runCollection(collection([unset]), { environment: "test", allowScripts: true, httpClient: { send: async () => reply("ok") }, reporter: { onRequestComplete: (result) => void streamed.push(result) } })).resolves.toBeDefined();
+    expect(streamed[0]).toMatchObject({ method: "CUSTOM" });
+    const consoleText: string[] = [];
+    const consoleReporter = createConsoleReporter({ write: (text) => consoleText.push(text), color: false });
+    consoleReporter.onRequestComplete?.({ name: "direct-first", path: "p", method: "GET", url: "https://h.example.test/", status: "passed", duration: 1, assertions: [], request: { method: "GET", url: "https://h.example.test/", headers: {} } });
+    await runCollection(collection([request("2-run-row", { method: "GET", url: "{{baseUrl}}/b" })]), {
+      environment: "test",
+      httpClient: { send: async () => reply("ok") },
+      reporter: { onStart: (c, o) => consoleReporter.onStart?.(c, o), onRequestComplete: (result) => consoleReporter.onRequestComplete?.(result), onComplete: (done) => consoleReporter.onComplete?.(done) },
+    });
+    expect(consoleText.join("").match(/2-run-row/g)).toHaveLength(1);
+    const dropped = `${fake("outer-slot")}9Q`;
+    let incomplete = false;
+    const registry = createCredentialRegistry();
+    try {
+      registry.collectResponse({ body: `["access_token",["refresh_token",{"a":"${dropped}","a":"y"},"z"]]`, headers: json });
+    } catch {
+      incomplete = true;
+    }
+    expect(incomplete || registry.scrub(dropped) !== dropped).toBe(true);
+    const secret = letters("attributedclose");
+    expect(redactText(`<password hint="a>b">x</password junk="1">${secret}</password> tail`)).not.toContain(secret);
+  });
 });

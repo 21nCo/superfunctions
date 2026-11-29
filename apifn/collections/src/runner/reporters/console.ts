@@ -68,6 +68,7 @@ export function createConsoleReporter(options: ConsoleReporterOptions = {}): Run
   return {
     onStart(collection: Collection, options: RunOptions): void {
       const names = boundary.start(collection, options);
+      direct = 0;
       write(`\n${c.bold("apifn test")} — ${c.cyan(names.collection)}\n`);
       write(`${c.dim(`Environment: ${names.environment}`)}\n\n`);
     },
@@ -81,19 +82,21 @@ export function createConsoleReporter(options: ConsoleReporterOptions = {}): Run
       const result = boundary.result(unsanitized);
       // The runner's streamed record (fixed labels) prints nothing: its row comes from the final report in onComplete.
       // A direct caller's result prints its row now, and onComplete then prints only the summary.
-      if (unsanitized.name === STREAMED_NAME) return;
+      if (result.name === STREAMED_NAME) return;
       direct += 1;
       row(result);
     },
 
     onComplete(report: RunReport): void {
       const { summary, results } = boundary.report(report);
+      const printed = direct;
+      direct = 0;
       // A streamed record withholds the name and diagnostics a later request may reveal; the final report's are
       // printed here, one line per request.
-      if (direct === 0) {
-        if (results.length > 0) write("\n");
-        results.forEach(row);
-      }
+      // Rows a direct caller already printed (the first ones, in order) are not printed again.
+      const pending = results.slice(printed);
+      if (pending.length > 0) write("\n");
+      pending.forEach((result) => row(result));
       write("\n");
       write(`${"─".repeat(60)}\n`);
       write(`${c.bold("Results")}\n`);

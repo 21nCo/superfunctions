@@ -177,11 +177,12 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
         // Quoted attribute values may hold > or /> (hint="a/>b"). An own-name start tag this does not read as a
         // whole tag (an open quote) leaves the nesting unknown: no close is trusted (fail closed).
         const starts = [...window.matchAll(/<([\w.:-]{1,256})/g)].filter(({ 1: name, index }) => ownAt(name, index)).length;
-        const tags = [...window.matchAll(/<(\/?)([\w.:-]{1,256})(?:\s(?:"[^"]*"|'[^']*'|[^<>"'])*)?>/g)].filter(({ 2: name, index }) => ownAt(name, index));
+        // A closing tag is </name> with only whitespace before its >; one carrying attributes is not a close.
+        const tags = [...window.matchAll(/<\/([\w.:-]{1,256})\s*>|<([\w.:-]{1,256})(?:\s(?:"[^"]*"|'[^']*'|[^<>"'])*)?>/g)].filter(({ 1: closing, 2: opening, index }) => ownAt(closing ?? opening, index));
         let depth = 0;
-        const close = tags.filter(({ 1: closing }) => !closing).length !== starts ? undefined : tags.find(({ 0: whole, 1: closing }) => {
-          if (closing && depth === 0) return true;
-          depth += closing ? -1 : whole.endsWith("/>") ? 0 : 1;
+        const close = tags.filter(({ 1: closing }) => closing === undefined).length !== starts ? undefined : tags.find(({ 0: whole, 1: closing }) => {
+          if (closing !== undefined && depth === 0) return true;
+          depth += closing !== undefined ? -1 : whole.endsWith("/>") ? 0 : 1;
           return false;
         });
         valueEnd = close ? valueStart + close.index : text.length;

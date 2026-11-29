@@ -394,7 +394,8 @@ function withheldResult(result: RequestResult): RequestResult {
 /** Methods a streamed record names; any other method is spec text and shows as CUSTOM until the final report. */
 const STREAMED_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"]);
 const STREAMED_WARNINGS = new Set<string>(Object.values(PROVENANCE_WARNINGS));
-const streamedMethod = (method: string): string => (STREAMED_METHODS.has(method.toUpperCase()) ? method.toUpperCase() : "CUSTOM");
+// A script may leave the method unset or not text: that is CUSTOM too, never a throw before the record is sent.
+const streamedMethod = (method: unknown): string => (typeof method === "string" && STREAMED_METHODS.has(method.toUpperCase()) ? method.toUpperCase() : "CUSTOM");
 const STREAMED_LABEL = `${WITHHELD} (in the final report)`;
 
 /**
