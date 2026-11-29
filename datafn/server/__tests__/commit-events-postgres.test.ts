@@ -36,6 +36,7 @@ import {
   SQL_LIMIT_SECONDS,
   stillPending,
   within,
+  withAdminSession,
 } from "./helpers/live-db-work.js";
 
 const url = process.env.DATAFN_TEST_POSTGRES_URL;
@@ -108,23 +109,29 @@ async function stopProcess(db: Adapter): Promise<void> {
 /**
  * Ends those of this run's fixture sessions still open, from a short-lived
  * connection outside the pools (a teardown after a leak or a hung statement).
+ * Abortable until its end() settles: once the teardown's bound passes, the
+ * admin connection's socket is dropped, not waited for; an end() failure is
+ * reported.
  */
-async function terminateSessions(pids: readonly number[]): Promise<void> {
+async function terminateSessions(pids: readonly number[], signal: AbortSignal): Promise<void> {
   const client = new pg.Client({
     connectionString: url,
     application_name: `${APP}_admin`,
     connectionTimeoutMillis: 3_000,
     query_timeout: 3_000,
   });
-  try {
+  // pg.Client has no destroy(); destroying its socket drops the connection.
+  // The client then also emits 'error', which would crash the worker without
+  // a listener; the pending call's own rejection reports the failure.
+  client.on("error", () => undefined);
+  const session = { end: () => client.end(), destroy: () => client.connection.stream.destroy() };
+  await withAdminSession(session, signal, async () => {
     await client.connect();
     await client.query(
       "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid = ANY($1::int[]) AND application_name = $2",
       [pids, APP],
     );
-  } finally {
-    await client.end().catch(() => undefined);
-  }
+  });
 }
 
 let admin: Adapter;
