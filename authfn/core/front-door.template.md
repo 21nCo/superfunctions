@@ -165,7 +165,7 @@ Call this helper only from trusted server-side provisioning code. Cookie-session
 | `@authfn/multi-region` | Multi-region routing |
 | `@authfn/native-handoff` | Handing a session to a native app |
 | `@authfn/oauth-provider` | OAuth 2.1 authorization server |
-| `@authfn/oidc-issuer` | OpenID Connect discovery, JWKS and ID tokens |
+| `@authfn/oidc-issuer` | OpenID Connect discovery, JWKS and ID tokens (not on npm yet) |
 | `@authfn/schema-plugin` | Schema-only plugin helper |
 | `@authfn/lookup-cloudflare-do`, `@authfn/lookup-dynamodb` | Lookup stores for multi-region routing |
 | `@authfn/admin` | Admin routes and operations |

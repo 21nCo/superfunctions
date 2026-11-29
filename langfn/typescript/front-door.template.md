@@ -12,10 +12,11 @@ Current release targets: TypeScript `0.2.3`, Python `0.1.0`.
 npm install langfn@0.2.3
 ```
 
-Python users install the Python package:
+Python users install the Python package, which releases on its own schedule (see
+[its PyPI page](https://pypi.org/project/langfn/) for published versions):
 
 ```bash
-pip install langfn==0.1.0
+pip install langfn
 ```
 
 ## Quick start
