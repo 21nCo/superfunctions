@@ -1,0 +1,701 @@
+import {
+  type OfflineQueueReclaimResult,
+  type OfflineQueueUsage,
+  type OfflineQueueDirectoryHandle,
+  OfflineQueueError,
+  type OfflineQueueStageResult,
+} from './queue-contract.js';
+import type { QueueContext } from './queue-context.js';
+import {
+  type AfterReturn,
+  sha256Hex,
+  type Fence,
+  abortError,
+  withLinkedSignal,
+  type TxRevision,
+  revisionToken,
+  isQuotaError,
+  isAbort,
+  LAYOUT_DIR,
+  type JournalRecord,
+  type JournalRead,
+  getFile,
+  JOURNAL_FILE,
+  JOURNAL_VERSION,
+  partitionIdentity,
+  hasFile,
+  cancelMarker,
+  BUSY,
+  type PartitionMeta,
+  PARTITION_META_FILE,
+  randomId,
+  raiseRevision,
+  writeFile,
+  REVISION_MARK_PREFIX,
+  removeEntry,
+  listNames,
+  revisionMarkValue,
+  snapshot,
+  MAX_TOMBSTONES,
+  getDir,
+  isTerminalPhase,
+} from './queue-support.js';
+
+export async function reclaim(this: QueueContext): Promise<OfflineQueueReclaimResult> {
+  return this.disclosing((after) => this.reclaimNow(after));
+}
+
+export async function reclaimNow(this: QueueContext, after: AfterReturn): Promise<OfflineQueueReclaimResult> {
+  const { result, present, meta } = await this.transact(
+    async (root) => {
+      const partitionDir = await this.partitionDir(root);
+      const reclaimed = await this.reclaimIn(partitionDir, false);
+      return {
+        result: reclaimed,
+        present: new Set((await this.readAllIn(partitionDir)).map((record) => record.entryId)),
+        meta: await this.loadMeta(partitionDir),
+      };
+    },
+    { disclose: true },
+  );
+  after(() => this.forgetAbsent(present, meta.tombstones, meta.lastGeneration));
+  return result;
+}
+
+export async function usage(this: QueueContext): Promise<OfflineQueueUsage> {
+  return this.disclosing(() =>
+    this.transact(async (root) => this.measure(await this.partitionDir(root)), { disclose: true }),
+  );
+}
+
+export function partitionId(this: QueueContext): Promise<string> {
+  // A failed hash is not kept: the next call tries again.
+  this.partitionIdPromise ??= sha256Hex(this.identity).then(
+    (hex) => `p_${hex}`,
+    (error) => {
+      this.partitionIdPromise = undefined;
+      throw error;
+    },
+  );
+  return this.partitionIdPromise;
+}
+
+export async function partitionLockName(this: QueueContext): Promise<string> {
+  return `filefn-offline-queue:${this.rootDirName}:${await this.partitionId()}`;
+}
+
+export async function entryKey(this: QueueContext, entryId: string): Promise<string> {
+  return `e_${(await sha256Hex(JSON.stringify(['entry', entryId]))).slice(0, 40)}`;
+}
+
+/**
+ * Runs `fn` under the partition lock, behind a fence (see `Fence`) checked
+ * once the lock is held, right before every file commit or removal `fn`
+ * makes, and, with `disclose`, again before what `fn` read is returned.
+ * Throws FILEFN_QUEUE_DISPOSED once disposed, an AbortError once `signal`
+ * aborts, and FILEFN_QUEUE_PRINCIPAL_MISMATCH when the current principal is
+ * not the partition's.
+ */
+export async function transact<T>(
+  this: QueueContext,
+  fn: (root: OfflineQueueDirectoryHandle) => Promise<T>,
+  options: { signal?: AbortSignal; disclose?: boolean; anyPrincipal?: boolean } = {},
+): Promise<T> {
+  this.assertUsable();
+  const name = await this.partitionLockName();
+  const root = await this.getRoot!();
+  const signal = options.signal;
+  const fence: Fence = async () => {
+    this.assertUsable();
+    if (signal?.aborted) throw abortError();
+    // Only `withdrawDispatch` skips the principal (see there).
+    if (!options.anyPrincipal) await this.assertPrincipal(signal ?? this.lifetime.signal);
+    this.assertUsable();
+    if (signal?.aborted) throw abortError();
+  };
+  try {
+    // A stopped call (its pass or caller signal) stops waiting for the lock
+    // as a disposal does, without taking it.
+    return await withLinkedSignal([signal, this.lifetime.signal], (waiting) =>
+      this.coordinator!.request(name, { signal: waiting }, async () => {
+        await fence();
+        // Every transaction reads the partition revision first (see
+        // `seenRevision`); a change raises it before its first write.
+        const partitionDir = await this.partitionDir(root);
+        const read = await this.readRevision(partitionDir);
+        const tx: TxRevision = { partitionDir, epoch: read.epoch, value: read.value, bumped: false, marks: read.marks };
+        this.seenRevision = revisionToken(tx);
+        this.txFence = fence;
+        this.txRevision = tx;
+        try {
+          // A meta whose content was lost is rebuilt under a new epoch at
+          // once, so later reads agree on one revision again. Out of storage
+          // the rebuild waits for the next change; until then every read has
+          // its own token (a preview read in that state is read again).
+          if (read.corrupt) {
+            try {
+              // Never by a revision mark: a corrupt read's token is unique already.
+              await this.bumpRevision(false);
+            } catch (error) {
+              if (!isQuotaError(error)) throw error;
+            }
+          }
+          const value = await fn(root);
+          if (options.disclose) await fence();
+          return value;
+        } finally {
+          this.txFence = undefined;
+          this.txRevision = undefined;
+        }
+      }),
+    );
+  } catch (error) {
+    if (this.disposed && isAbort(error)) {
+      throw new OfflineQueueError('FILEFN_QUEUE_DISPOSED', 'Offline queue was disposed');
+    }
+    throw error;
+  }
+}
+
+export async function partitionDir(
+  this: QueueContext,
+  root: OfflineQueueDirectoryHandle,
+): Promise<OfflineQueueDirectoryHandle> {
+  const queueRoot = await root.getDirectoryHandle(this.rootDirName, { create: true });
+  const layout = await queueRoot.getDirectoryHandle(LAYOUT_DIR, { create: true });
+  return layout.getDirectoryHandle(await this.partitionId(), { create: true });
+}
+
+/** Reads a journal, returning null for a missing, unreadable, newer-version or foreign one. */
+/** The journal, or null. A cancelled generation (see `cancelMarker`) reads as absent. */
+export async function readJournal(this: QueueContext, dir: OfflineQueueDirectoryHandle): Promise<JournalRecord | null> {
+  const read = await this.inspectJournal(dir);
+  return read.state === 'ok' && !read.cancelled ? read.record : null;
+}
+
+/**
+ * Classifies a journal. OPFS commits a write only when it closes, so a
+ * journal that does not parse (empty, or cut short) never held a committed
+ * state: it is the remains of a first staging that crashed (`corrupt`), and
+ * safe to remove. A newer layout or another binding is `foreign` and never
+ * touched. Only content that was read and fails to parse is `corrupt`: a
+ * read that fails (a transient NotReadableError, say) says nothing about
+ * what is committed, so the error propagates and nothing is removed,
+ * rebuilt or reused on the strength of it.
+ */
+export async function inspectJournal(this: QueueContext, dir: OfflineQueueDirectoryHandle): Promise<JournalRead> {
+  const blob = await getFile(dir, JOURNAL_FILE);
+  if (!blob) return { state: 'missing' };
+  const text = await blob.text();
+  let parsed: JournalRecord;
+  try {
+    parsed = JSON.parse(text) as JournalRecord;
+  } catch {
+    return { state: 'corrupt' };
+  }
+  if (!parsed || typeof parsed !== 'object' || typeof parsed.journalVersion !== 'number') return { state: 'corrupt' };
+  if (parsed.journalVersion !== JOURNAL_VERSION || !parsed.binding) return { state: 'foreign' };
+  // The binding is checked on every read, not only by directory.
+  if (
+    parsed.binding.partitionId !== (await this.partitionId()) ||
+    partitionIdentity(parsed.binding) !== this.identity
+  ) {
+    return { state: 'foreign' };
+  }
+  if (!parsed.current || typeof parsed.current.generation !== 'number' || typeof parsed.entryId !== 'string')
+    return { state: 'corrupt' };
+  // A journal without recorded requirements needs every hook.
+  parsed.current.requires ??= { verify: true, publish: true };
+  // A published generation is never read as cancelled: its result stays.
+  if (
+    parsed.current.phase !== 'published' &&
+    typeof parsed.current.operationId === 'string' &&
+    (await hasFile(dir, cancelMarker(parsed.current.operationId)))
+  ) {
+    return { state: 'ok', record: parsed, cancelled: true };
+  }
+  return { state: 'ok', record: parsed };
+}
+
+/** Runs `fn` while holding the entry's own lock, or returns BUSY when another tab or call holds it. */
+export async function withEntryLock<T>(
+  this: QueueContext,
+  entryId: string,
+  fn: () => Promise<T>,
+): Promise<T | typeof BUSY> {
+  this.assertUsable();
+  const lockName = `${await this.partitionLockName()}:entry:${await this.entryKey(entryId)}`;
+  return this.coordinator!.request(lockName, { ifAvailable: true }, async (lock) => (lock ? fn() : BUSY));
+}
+
+/**
+ * The partition's meta file. A missing one, or one whose content does not
+ * parse (never committed), is rebuilt: its generation counter from the
+ * journals, with no tombstones or migration marks. A read that fails
+ * propagates: the committed meta may hold a higher counter, tombstones and
+ * migration marks, so it is never rebuilt (or overwritten) from a failure.
+ */
+export async function loadMeta(this: QueueContext, partitionDir: OfflineQueueDirectoryHandle): Promise<PartitionMeta> {
+  const partitionId = await this.partitionId();
+  const blob = await getFile(partitionDir, PARTITION_META_FILE);
+  if (blob) {
+    const text = await blob.text();
+    try {
+      const meta = JSON.parse(text) as Partial<PartitionMeta>;
+      if (meta.partitionId === partitionId && Number.isSafeInteger(meta.lastGeneration)) {
+        return {
+          journalVersion: JOURNAL_VERSION,
+          partitionId,
+          lastGeneration: meta.lastGeneration!,
+          migrated: Array.isArray(meta.migrated) ? meta.migrated.filter((id) => typeof id === 'string') : [],
+          migratedKeys: Array.isArray(meta.migratedKeys)
+            ? meta.migratedKeys.filter((key) => typeof key === 'string')
+            : [],
+          tombstones: Array.isArray(meta.tombstones) ? meta.tombstones : [],
+          revision: Number.isSafeInteger(meta.revision) ? meta.revision! : 0,
+          epoch: typeof meta.epoch === 'string' ? meta.epoch : '',
+        };
+      }
+    } catch {
+      // Cut short by a crash: rebuilt below.
+    }
+  }
+  let lastGeneration = 0;
+  for (const record of Object.values(await this.scanIn(partitionDir)).flat()) {
+    lastGeneration = Math.max(lastGeneration, record.current.generation);
+  }
+  // Keys of migrations the lost meta recorded are found in the journals that took them over.
+  // A new epoch: no revision an earlier read saw is ever matched again.
+  return {
+    journalVersion: JOURNAL_VERSION,
+    partitionId,
+    lastGeneration,
+    migrated: [],
+    migratedKeys: [],
+    tombstones: [],
+    revision: 0,
+    epoch: randomId('rev'),
+  };
+}
+
+export async function writeMeta(
+  this: QueueContext,
+  partitionDir: OfflineQueueDirectoryHandle,
+  meta: PartitionMeta,
+): Promise<void> {
+  const tx = this.txRevision;
+  // The transaction's partition revision travels with every meta write:
+  // raised by the first change of the transaction, kept by later ones.
+  if (tx?.bumped) {
+    meta.epoch = tx.epoch;
+    meta.revision = tx.value;
+  } else if (tx) {
+    raiseRevision(tx, meta);
+  }
+  await writeFile(partitionDir, PARTITION_META_FILE, JSON.stringify(meta), this.txFence);
+  if (tx && !tx.bumped) this.noteRevision(tx, meta);
+  if (tx) await this.clearRevisionMarks(tx);
+}
+
+/**
+ * Raises the partition revision once per transaction, before its first
+ * journal write or removal commits (see `PartitionMeta.revision`): a read
+ * that comes later in partition order always sees a higher revision than
+ * any read that missed the change.
+ */
+export async function bumpRevision(this: QueueContext, markWhenFull = true): Promise<void> {
+  const tx = this.txRevision;
+  if (!tx || tx.bumped) return;
+  const meta = await this.loadMeta(tx.partitionDir);
+  raiseRevision(tx, meta);
+  try {
+    await writeFile(tx.partitionDir, PARTITION_META_FILE, JSON.stringify(meta), this.txFence);
+  } catch (error) {
+    if (!isQuotaError(error) || !markWhenFull) throw error;
+    // Out of storage: raised by an empty revision mark instead, above every
+    // revision read so far (the transaction read every mark), so no read
+    // after this change shares a token with one before it. If even the mark
+    // cannot be created, the quota error propagates and nothing changed.
+    // The marks it supersedes go, so at most one is left while the disk is full.
+    const value = Math.max(tx.value + 1, meta.revision);
+    await this.txFence?.();
+    await tx.partitionDir.getFileHandle(`${REVISION_MARK_PREFIX}${value}`, { create: true });
+    tx.value = value;
+    tx.bumped = true;
+    this.seenRevision = revisionToken(tx);
+    await this.clearRevisionMarks(tx);
+    tx.marks.push(`${REVISION_MARK_PREFIX}${value}`);
+    return;
+  }
+  this.noteRevision(tx, meta);
+  await this.clearRevisionMarks(tx);
+}
+
+/**
+ * Removes the revision marks a committed write now covers (its revision is
+ * at or above them). A mark left behind (a switch or disposal fenced the
+ * removal, or it failed) only keeps the revision at or below the committed one.
+ */
+export async function clearRevisionMarks(this: QueueContext, tx: TxRevision): Promise<void> {
+  for (const mark of tx.marks.splice(0)) {
+    try {
+      await this.txFence?.();
+      await removeEntry(tx.partitionDir, mark);
+    } catch {
+      // A mark left behind only keeps the revision at or below the meta's.
+    }
+  }
+}
+
+export function noteRevision(this: QueueContext, tx: TxRevision, meta: PartitionMeta): void {
+  tx.epoch = meta.epoch ?? '';
+  tx.value = meta.revision;
+  tx.bumped = true;
+  this.seenRevision = revisionToken(tx);
+}
+
+/**
+ * The partition revision as committed. Only a missing meta is revision 0
+ * (nothing was ever changed). A read that fails propagates: the
+ * transaction writes nothing on the strength of it. A meta whose content
+ * does not parse is `corrupt`: its token is unique, so it matches no other
+ * read, and the transaction rebuilds it under a new epoch.
+ */
+export async function readRevision(
+  this: QueueContext,
+  partitionDir: OfflineQueueDirectoryHandle,
+): Promise<{ epoch: string; value: number; marks: string[]; corrupt?: true }> {
+  // Revision marks (see `REVISION_MARK_PREFIX`) raise the meta's revision.
+  const marks: string[] = [];
+  let marked = 0;
+  for (const name of await listNames(partitionDir, 'file')) {
+    const value = revisionMarkValue(name);
+    if (value === undefined) continue;
+    marks.push(name);
+    marked = Math.max(marked, value);
+  }
+  const blob = await getFile(partitionDir, PARTITION_META_FILE);
+  if (!blob) return { epoch: '', value: marked, marks };
+  const text = await blob.text();
+  let meta: Partial<PartitionMeta>;
+  try {
+    meta = JSON.parse(text) as Partial<PartitionMeta>;
+  } catch {
+    return { epoch: randomId('unread'), value: marked, marks, corrupt: true };
+  }
+  if (!meta || meta.partitionId !== (await this.partitionId()) || !Number.isSafeInteger(meta.lastGeneration)) {
+    return { epoch: randomId('unread'), value: marked, marks, corrupt: true };
+  }
+  return {
+    epoch: typeof meta.epoch === 'string' ? meta.epoch : '',
+    value: Math.max(Number.isSafeInteger(meta.revision) ? meta.revision! : 0, marked),
+    marks,
+  };
+}
+
+/** Removes a file or directory once the transaction's fence passes. */
+export async function removePath(
+  this: QueueContext,
+  dir: OfflineQueueDirectoryHandle,
+  name: string,
+  recursive = false,
+): Promise<void> {
+  await this.txFence?.();
+  // Out of storage, the revision is raised right after the removal that
+  // frees space (still under the partition lock, before any other read);
+  // reclamation never waits on a meta write the full disk refuses.
+  let raised = true;
+  try {
+    await this.bumpRevision();
+  } catch (error) {
+    if (!isQuotaError(error)) throw error;
+    raised = false;
+  }
+  // Fenced directly before the destructive call: a switch or dispose while
+  // the revision write closed keeps the bytes for their principal.
+  await this.txFence?.();
+  await removeEntry(dir, name, recursive);
+  if (!raised) await this.bumpRevision();
+}
+
+/**
+ * Written before journals are removed or replaced by a new generation: a
+ * tombstone for each published generation (so waiters in other tabs still
+ * see it published), and the legacy source and taken-over key of each
+ * migrated generation (so neither is admitted or taken over again).
+ */
+export async function noteRemoval(
+  this: QueueContext,
+  partitionDir: OfflineQueueDirectoryHandle,
+  records: JournalRecord[],
+): Promise<void> {
+  const published = records.filter((record) => record.current.phase === 'published');
+  const migrated = records.flatMap((record) => (record.migratedFrom ? [record.migratedFrom] : []));
+  const migratedKeys = records.flatMap((record) => (record.migratedKey ? [record.migratedKey] : []));
+  if (published.length === 0 && migrated.length === 0) return;
+  const meta = await this.loadMeta(partitionDir);
+  const now = Date.now();
+  const removedAt = new Date(now).toISOString();
+  meta.migrated = [...new Set([...meta.migrated, ...migrated])];
+  meta.migratedKeys = [...new Set([...meta.migratedKeys, ...migratedKeys])];
+  const kept = meta.tombstones.filter(
+    (tombstone) =>
+      now - Date.parse(tombstone.removedAt) < this.terminalRetentionMs &&
+      !published.some(
+        (record) => record.entryId === tombstone.entryId && record.current.generation === tombstone.generation,
+      ),
+  );
+  meta.tombstones = [
+    ...kept,
+    ...published.map((record) => ({
+      entryId: record.entryId,
+      generation: record.current.generation,
+      removedAt,
+      entry: snapshot(record),
+    })),
+  ].slice(-MAX_TOMBSTONES);
+  await this.writeMeta(partitionDir, meta);
+}
+
+export async function readEntry(
+  this: QueueContext,
+  root: OfflineQueueDirectoryHandle,
+  entryId: string,
+  withCancelled = false,
+): Promise<{ dir: OfflineQueueDirectoryHandle; record: JournalRecord; cancelled?: true } | null> {
+  const dir = await getDir(await this.partitionDir(root), await this.entryKey(entryId));
+  if (!dir) return null;
+  const read = await this.inspectJournal(dir);
+  if (read.state !== 'ok' || read.record.entryId !== entryId || (read.cancelled && !withCancelled)) return null;
+  return { dir, record: read.record, ...(read.cancelled ? { cancelled: true as const } : {}) };
+}
+
+export async function requireRecord(
+  this: QueueContext,
+  root: OfflineQueueDirectoryHandle,
+  entryId: string,
+): Promise<{ dir: OfflineQueueDirectoryHandle; record: JournalRecord; cancelled?: true }> {
+  const found = await this.readEntry(root, entryId);
+  if (!found) throw new OfflineQueueError('FILEFN_QUEUE_NOT_FOUND', 'Entry not found', { entryId });
+  return found;
+}
+
+export async function readAll(this: QueueContext, root: OfflineQueueDirectoryHandle): Promise<JournalRecord[]> {
+  return this.readAllIn(await this.partitionDir(root));
+}
+
+export async function readAllIn(
+  this: QueueContext,
+  partitionDir: OfflineQueueDirectoryHandle,
+): Promise<JournalRecord[]> {
+  return (await this.scanIn(partitionDir)).records;
+}
+
+/**
+ * Every journal of the partition: `records`, and in `cancelled` the
+ * generations whose cancellation is recorded but not finished. Those are
+ * read as absent, yet their migration source, key and generation number
+ * still count until the removal that records them (see `finishCancelled`).
+ */
+export async function scanIn(
+  this: QueueContext,
+  partitionDir: OfflineQueueDirectoryHandle,
+): Promise<{ records: JournalRecord[]; cancelled: JournalRecord[] }> {
+  const records: JournalRecord[] = [];
+  const cancelled: JournalRecord[] = [];
+  for (const name of await listNames(partitionDir, 'directory')) {
+    const dir = await getDir(partitionDir, name);
+    const read = dir ? await this.inspectJournal(dir) : null;
+    if (read?.state !== 'ok' || name !== (await this.entryKey(read.record.entryId))) continue;
+    (read.cancelled ? cancelled : records).push(read.record);
+  }
+  return { records, cancelled };
+}
+
+/**
+ * Finishes a recorded cancellation: the data goes first (out of storage,
+ * the journal writes below need the room it frees), then the tombstone and
+ * migration marks are written, and the entry goes last. A crash or a full
+ * disk at any step leaves it cancelled, for a later cancel, staging or
+ * reclamation to finish. Returns the bytes freed.
+ */
+export async function finishCancelled(
+  this: QueueContext,
+  partitionDir: OfflineQueueDirectoryHandle,
+  dir: OfflineQueueDirectoryHandle,
+  name: string,
+  record: JournalRecord,
+  tally: OfflineQueueReclaimResult = { removedEntries: 0, removedFiles: 0, freedBytes: 0 },
+): Promise<void> {
+  for (const file of await listNames(dir, 'file')) {
+    if (file === JOURNAL_FILE || file === cancelMarker(record.current.operationId)) continue;
+    const size = (await getFile(dir, file))?.size ?? 0;
+    await this.removePath(dir, file);
+    tally.freedBytes += size;
+    tally.removedFiles += 1;
+  }
+  await this.noteRemoval(partitionDir, [record]);
+  await this.removePath(partitionDir, name, true);
+  tally.removedEntries += 1;
+}
+
+export async function writeRecord(
+  this: QueueContext,
+  dir: OfflineQueueDirectoryHandle,
+  record: JournalRecord,
+): Promise<void> {
+  // Every write of a generation that is not final journals this instance's
+  // hooks as requirements in the same write (steps, manual reconcile, holds,
+  // cleanup alike), so no path that moves or reopens it lets a later
+  // instance without one of those hooks skip its step.
+  const hooks = this.options.hooks;
+  if (!isTerminalPhase(record.current.phase)) {
+    record.current.requires.verify ||= Boolean(hooks?.verify);
+    record.current.requires.publish ||= Boolean(hooks?.publish);
+  }
+  await this.bumpRevision();
+  record.revision += 1;
+  record.updatedAt = new Date().toISOString();
+  await writeFile(dir, JOURNAL_FILE, JSON.stringify(record), this.txFence);
+}
+
+/** `target` is the entry being staged: reclamation never removes it, so the new generation keeps its directory. */
+export async function ensureCapacity(
+  this: QueueContext,
+  partitionDir: OfflineQueueDirectoryHandle,
+  addEntries: number,
+  addBytes: number,
+  target: string,
+): Promise<Extract<OfflineQueueStageResult, { reason: 'capacity' }> | null> {
+  const fits = (usage: OfflineQueueUsage) =>
+    usage.entries + addEntries <= this.limits.maxEntries && usage.bytes + addBytes <= this.limits.maxBytes;
+  let usage = await this.measure(partitionDir);
+  if (fits(usage)) return null;
+  await this.reclaimIn(partitionDir, true, target);
+  usage = await this.measure(partitionDir);
+  if (fits(usage)) return null;
+  const limit = usage.entries + addEntries > this.limits.maxEntries ? 'entries' : 'bytes';
+  return { status: 'refused', reason: 'capacity', limit, usage, limits: this.limits };
+}
+
+/** Entries are directories; bytes are every data file present, orphans included. */
+export async function measure(
+  this: QueueContext,
+  partitionDir: OfflineQueueDirectoryHandle,
+): Promise<OfflineQueueUsage> {
+  let entries = 0;
+  let bytes = 0;
+  for (const name of await listNames(partitionDir, 'directory')) {
+    const dir = await getDir(partitionDir, name);
+    if (!dir) continue;
+    entries += 1;
+    for (const file of await listNames(dir, 'file')) {
+      if (file === JOURNAL_FILE) continue;
+      bytes += (await getFile(dir, file))?.size ?? 0;
+    }
+  }
+  return { entries, bytes };
+}
+
+/**
+ * Removes, under the partition lock: entry directories without a journal
+ * (a staging that never committed), data files the journal does not name,
+ * the data of a published generation, and published entries past their
+ * retention (any age under `pressure`; a tombstone keeps reporting them
+ * published). A journal that never committed (`corrupt`) counts as no
+ * journal. Provisional entries and journals of another binding or layout
+ * are never removed. Of `protect` (the entry being staged), only data
+ * files its journal does not name are removed (all of them when it has no
+ * committed journal): its journal and current data stay. A published
+ * entry's data is removed before its tombstone is written, so the
+ * tombstone write fits in the room the data frees.
+ */
+export async function reclaimIn(
+  this: QueueContext,
+  partitionDir: OfflineQueueDirectoryHandle,
+  pressure: boolean,
+  protect?: string,
+): Promise<OfflineQueueReclaimResult> {
+  const result: OfflineQueueReclaimResult = { removedEntries: 0, removedFiles: 0, freedBytes: 0 };
+  const unfinished: Array<{ dir: OfflineQueueDirectoryHandle; name: string; record: JournalRecord }> = [];
+  const now = Date.now();
+  for (const name of await listNames(partitionDir, 'directory')) {
+    const dir = await getDir(partitionDir, name);
+    if (!dir) continue;
+    const files = await listNames(dir, 'file');
+    const dataBytes = async (file: string) => (await getFile(dir, file))?.size ?? 0;
+    const read = await this.inspectJournal(dir);
+    if (read.state === 'ok' && read.cancelled) {
+      // Out of storage, its bytes are freed and its removal is retried once
+      // the rest of the partition has been reclaimed (that may make room).
+      try {
+        await this.finishCancelled(partitionDir, dir, name, read.record, result);
+      } catch (error) {
+        if (!isQuotaError(error)) throw error;
+        unfinished.push({ dir, name, record: read.record });
+      }
+      continue;
+    }
+    if (name === protect) {
+      if (read.state === 'foreign') continue;
+      // Without a committed journal (a first staging that crashed before
+      // it), no file of the entry is named by anything: all its data goes,
+      // so the restage that follows is not refused for its own remains.
+      const named = read.state === 'ok' ? read.record.current.dataFile : undefined;
+      for (const file of files) {
+        if (file === JOURNAL_FILE || file === named) continue;
+        result.freedBytes += await dataBytes(file);
+        await this.removePath(dir, file);
+        result.removedFiles += 1;
+      }
+      continue;
+    }
+    if (read.state === 'missing' || read.state === 'corrupt') {
+      for (const file of files) if (file !== JOURNAL_FILE) result.freedBytes += await dataBytes(file);
+      await this.removePath(partitionDir, name, true);
+      result.removedEntries += 1;
+      continue;
+    }
+    if (read.state !== 'ok') continue;
+    const record = read.record;
+    const cur = record.current;
+    if (cur.phase === 'published' && (pressure || now - Date.parse(record.updatedAt) >= this.terminalRetentionMs)) {
+      // Its data goes first: out of storage, the tombstone write below
+      // needs the room the data frees. A crash in between leaves a
+      // published journal without data, which nothing reads and the next
+      // reclamation removes the same way.
+      for (const file of files) {
+        if (file === JOURNAL_FILE) continue;
+        result.freedBytes += await dataBytes(file);
+        await this.removePath(dir, file);
+      }
+      await this.noteRemoval(partitionDir, [record]);
+      await this.removePath(partitionDir, name, true);
+      result.removedEntries += 1;
+      continue;
+    }
+    let changed = false;
+    for (const file of files) {
+      if (file === JOURNAL_FILE) continue;
+      const keep = file === cur.dataFile && cur.phase !== 'published';
+      if (keep) continue;
+      result.freedBytes += await dataBytes(file);
+      await this.removePath(dir, file);
+      result.removedFiles += 1;
+      if (file === cur.dataFile) {
+        cur.dataRemoved = true;
+        changed = true;
+      }
+    }
+    if (changed) await this.writeRecord(dir, record);
+  }
+  for (const { dir, name, record } of unfinished) {
+    try {
+      await this.finishCancelled(partitionDir, dir, name, record, result);
+    } catch (error) {
+      // Still recorded as cancelled: the next reclamation finishes it.
+      if (!isQuotaError(error)) throw error;
+    }
+  }
+  return result;
+}

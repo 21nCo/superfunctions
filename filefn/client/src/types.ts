@@ -4,7 +4,7 @@ import type {
   OfflineQueuePartition,
   OfflineQueuePrincipal,
   OfflineQueueUploader,
-} from './offline/queue.js';
+} from './offline/queue-contract.js';
 import type {
   HeicPreprocessorOptions,
   PendingLocalSourceMetadata,
