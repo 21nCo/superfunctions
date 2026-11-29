@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-/** CI and the two publish workflows this change is allowed to pin. */
+/** CI, the JavaScript test results reporter (it holds an OIDC token) and the two publish workflows. */
 const workflows = [
   '.github/workflows/ci.yml',
+  '.github/workflows/javascript-test-results.yml',
   '.github/workflows/publish-python.yml',
   '.github/workflows/publish-tag.yml',
 ];
