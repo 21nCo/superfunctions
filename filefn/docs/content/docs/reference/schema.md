@@ -39,18 +39,20 @@ Indexes:
 - Unique `<namespace>_sessions_idem_idx` on `idempotencyKey` (many null keys allowed); the column is also declared unique, which Prisma emits as `@unique`.
 - `(expiresAt)` for sweepers.
 
-Before migrating an existing table to schema version 2, make sure no two sessions share an `idempotencyKey`. A store whose schema lacked the unique index (for example, a Prisma schema generated before 0.8.0) may have duplicates, and then creating the index fails. Keep one session per key and clear the key on the others: a completed one if there is one (so a retry never publishes again), otherwise the oldest. The others stay usable by session ID, and a replay of the key gets the kept session. For PostgreSQL with the default namespace:
+Before migrating an existing table to schema version 2, make sure no two sessions share an `idempotencyKey`. A store whose schema lacked the unique index (for example, a Prisma schema generated before 0.8.0) may have duplicates, and then creating the index fails. Keep one session per key and clear the key on the others. Keep the one furthest along: completed, then publishing or completing, then in progress, then pending, then ended (expired, aborted or refused); among equals, the oldest. A retry then never replaces an upload that can still publish. A key with more than one completed, publishing or completing session has already published twice or may still do so: reconcile it by hand before you run the statement. The others stay usable by session ID, and a replay of the key gets the kept session. For PostgreSQL with the default namespace:
 
 ```sql
 UPDATE filefn_upload_sessions AS s
 SET "idempotencyKey" = NULL, "idempotencyPayloadHash" = NULL
 WHERE s."idempotencyKey" IS NOT NULL AND EXISTS (
   SELECT 1 FROM filefn_upload_sessions AS o
-  WHERE o."idempotencyKey" = s."idempotencyKey"
+  WHERE o."idempotencyKey" = s."idempotencyKey" AND o."uploadSessionId" <> s."uploadSessionId"
     AND (
-      (o.status = 'completed' AND s.status <> 'completed')
-      OR ((o.status = 'completed') = (s.status = 'completed')
-        AND (o."createdAt" < s."createdAt" OR (o."createdAt" = s."createdAt" AND o."uploadSessionId" < s."uploadSessionId")))
+      CASE o.status WHEN 'completed' THEN 0 WHEN 'publishing' THEN 1 WHEN 'completing' THEN 1 WHEN 'in_progress' THEN 2 WHEN 'pending' THEN 3 ELSE 4 END,
+      o."createdAt", o."uploadSessionId"
+    ) < (
+      CASE s.status WHEN 'completed' THEN 0 WHEN 'publishing' THEN 1 WHEN 'completing' THEN 1 WHEN 'in_progress' THEN 2 WHEN 'pending' THEN 3 ELSE 4 END,
+      s."createdAt", s."uploadSessionId"
     )
 );
 ```
