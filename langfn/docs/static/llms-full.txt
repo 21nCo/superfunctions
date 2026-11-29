@@ -166,7 +166,7 @@ export function langFnHandler(router: WebRouter): RequestHandler {
 
 The `langfn` TypeScript package provides model calls, prompts, structured output, tools, chains, state graphs, agents, memory, RAG, observability, evaluation, HTTP routes, and MCP adapters. Start with [getting started](/docs/getting-started) and use the [provider matrix](/docs/reference/compatibility) when choosing a model.
 
-This site describes the current `dev` branch TypeScript source, an unpublished adoption targeting package version `0.2.4`. The root LangFn README still lists Python and `@langfn/admin`, but neither package is present in this checkout. Its linked `SPEC.md` is also absent. Do not infer those surfaces from the root README or assume a same-version registry artifact includes these dev changes. Verify the actual installed artifact before adoption.
+This site describes the current `dev` branch TypeScript source, an unpublished adoption targeting package version `0.2.4`. The root LangFn README still lists Python, which is not present in this checkout, and links `SPEC.md`, which is `next`'s dual-language `0.1.0` contract rather than this release's. `@langfn/admin`, the optional Super Console capability, is in `langfn/admin`; this site does not cover it. Do not infer Python surfaces from the root README or `SPEC.md`, or assume a same-version registry artifact includes these dev changes. Verify the actual installed artifact before adoption.
 
 ---
 
@@ -287,7 +287,7 @@ The [release gate](/docs/reference/release-gate) details HTTP scope and trace-st
 > Source availability, release checks, and external proof boundaries.
 
 
-The [LangFn README](https://github.com/21nCo/super-functions/blob/dev/langfn/README.md) describes a dual-language SDK and an `@langfn/admin` package, but `langfn/typescript` is the only implementation package in this tree; `langfn/docs` is this site and `COMPATIBILITY.md` and `RELEASE_GATE.md` are metadata. The TypeScript adoption is unpublished and its Python Google adapter has not received these changes. Verify the built or packed source and separately inspect any registry artifact before relying on a feature. There is no shared `getSchema` CLI discovery contract for adapter tables.
+The [LangFn README](https://github.com/21nCo/super-functions/blob/dev/langfn/README.md) describes a dual-language SDK, but this tree has no Python package: `langfn/typescript` is the SDK, `langfn/admin` is the optional `@langfn/admin` Super Console capability, `langfn/docs` is this site, and `COMPATIBILITY.md`, `RELEASE_GATE.md` and `SPEC.md` are metadata (`SPEC.md` is `next`'s dual-language `0.1.0` contract). The TypeScript adoption is unpublished and its Python Google adapter has not received these changes. Verify the built or packed source and separately inspect any registry artifact before relying on a feature. There is no shared `getSchema` CLI discovery contract for adapter tables.
 
 Run `npm run gate:langfn-release` from the repository root for TypeScript build, type checking, the full TypeScript test suite, and built import checks. The gate does not run a duplication check. Live Gemini qualification remains separate. Green static docs checks do not establish a provider's live behavior, database migration, hosted HTTP security, or release readiness.
 
