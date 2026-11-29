@@ -17,7 +17,7 @@
  * the application.
  */
 import { createHash, randomUUID } from "crypto";
-import { endpointList, getRelationJoinTableName } from "@datafn/core";
+import { endpointList, findRelationMatch, getRelationJoinTableName } from "@datafn/core";
 import type { Adapter } from "@superfunctions/db";
 
 import type { DatafnPlugin, DatafnRelationSchema, DatafnSchema } from "../core-types.js";
@@ -204,9 +204,14 @@ export function commitEventsCascadeUnidentified(resource: string, relation: stri
   );
 }
 
-/** The message a delete gets when the adapter cannot commit its event with it. */
+/**
+ * The message a write that can remove a watched row (a delete, or an
+ * unrelate of a watched join table) gets when the adapter cannot commit its
+ * events with it.
+ */
 export const COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE =
-  "Deletes need database transactions while commit events are enabled, and this adapter does not support them";
+  "Deletes, and unrelates of a watched join table, need database transactions while commit events are enabled, " +
+  "and this adapter does not support them";
 
 function invalid(message: string): never {
   throw new DatafnCommitEventsError("DATAFN_COMMIT_EVENTS_INVALID", message);
@@ -309,10 +314,7 @@ export function assertCommitEventsSchema(
         return policy === "cascade" || policy === "detach" || policy === "setNull";
       });
       if (!cascades) continue;
-      const joinTables = relation.joinTable
-        ? [relation.joinTable]
-        : endpointList(relation.from).map((from) => getRelationJoinTableName(relation, from));
-      for (const table of joinTables) if (watched.has(table)) refuse(table);
+      for (const table of manyManyJoinTables(relation)) if (watched.has(table)) refuse(table);
       continue;
     }
     // many-one rows reference `to`; one-many and htree rows reference `from`.
@@ -321,6 +323,37 @@ export function assertCommitEventsSchema(
     const referencing = relation.type === "many-one" ? relation.from : relation.to;
     for (const resource of endpointList(referencing)) if (watched.has(resource)) refuse(resource);
   }
+}
+
+/** Every table a many-many relation's join rows can be stored in. */
+function manyManyJoinTables(relation: DatafnRelationSchema): string[] {
+  return relation.joinTable
+    ? [relation.joinTable]
+    : endpointList(relation.from).map((from) => getRelationJoinTableName(relation, from));
+}
+
+/**
+ * Whether `mutation` can remove a row of a watched resource, so its events
+ * must commit with it: a delete (its cascade can reach any resource) and an
+ * unrelate of a many-many relation whose join table is watched (it deletes
+ * join rows). Other operations only insert or update rows of schema
+ * resources and join tables. Decided from the request alone, before any
+ * statement runs.
+ */
+export function commitEventsWriteMayDelete(
+  schema: DatafnSchema,
+  config: Pick<DatafnCommitEventsConfig, "resources">,
+  mutation: { operation: string; resource: string; relations?: Record<string, unknown> },
+): boolean {
+  if (mutation.operation === "delete") return true;
+  if (mutation.operation !== "unrelate" || !mutation.relations) return false;
+  const watched = new Set(config.resources);
+  for (const relationName of Object.keys(mutation.relations)) {
+    const relation = findRelationMatch(schema, mutation.resource, relationName)?.relation;
+    if (relation?.type !== "many-many") continue;
+    if (manyManyJoinTables(relation).some((table) => watched.has(table))) return true;
+  }
+  return false;
 }
 
 /** Whether `db` can run the callback-style transactions commit events need. */

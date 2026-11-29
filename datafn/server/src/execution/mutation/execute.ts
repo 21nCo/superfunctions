@@ -45,7 +45,9 @@ import {
 import { getDatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+  commitEventsWriteMayDelete,
   COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+  DatafnCommitEventsError,
   ensureCommitEventTables,
   getDatafnCommitEventsConfig,
   isCommitEventsInvalid,
@@ -983,6 +985,9 @@ async function executeMutationCore(
             ));
           }
         } catch (e: any) {
+          // DATA-54: an unrelate deletes join rows; a commit-event failure
+          // on a watched one goes to the transaction's handler, as on a delete.
+          if (e instanceof DatafnCommitEventsError) throw e;
           // EXE-010: Log original error for observability
           logger?.error("Mutation unrelate failed", { error: String(e), operation: "unrelate", resource: mutation.resource });
           opResult = { ok: false, code: "INTERNAL", message: "Internal error", path: "$" };
@@ -999,9 +1004,10 @@ async function executeMutationCore(
     }
   } catch (error: any) {
     // DATA-54: a commit-event refusal inside the write (a cascade the
-    // database would finish without events, say) goes to the transaction's
-    // handler, which reports its message and does not store it.
-    if (isCommitEventsInvalid(error)) throw error;
+    // database would finish without events, say) or an unavailable fence
+    // goes to the transaction's handler, which reports its message and
+    // retryable flag and does not store it.
+    if (isCommitEventsInvalid(error) || isCommitEventsUnavailable(error)) throw error;
     if (mutation.operation === "share") {
       failedShareCompensation = getFailedShareCompensation(error);
     }
@@ -1380,12 +1386,14 @@ export async function executeMutation(
   }
 
   // DATA-54: a delete's commit events must commit with it. Without a
-  // transaction they cannot, so refuse before any statement (a cascade
-  // could otherwise stop part way). Not stored for idempotency: the
-  // adapter or plugin may change before a retry.
+  // transaction they cannot, so refuse before any statement a write that
+  // can remove a watched row (any delete, since its cascade can reach one,
+  // or an unrelate of a watched join table), which could otherwise stop
+  // part way. Not stored for idempotency: the adapter or plugin may change
+  // before a retry.
   if (
     commitEvents &&
-    mutation.operation === "delete" &&
+    commitEventsWriteMayDelete(schema, commitEvents, mutation) &&
     !insideTransaction &&
     !supportsCommitEventTransactions(db)
   ) {

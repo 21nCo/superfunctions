@@ -1168,6 +1168,132 @@ describe("DATA-54 commit events without transactions", () => {
   });
 });
 
+/**
+ * Posts owned by a box, tagged through the watched join table `post_tags`
+ * and labelled through the unwatched `post_labels`. An unrelate of `tags`
+ * deletes a watched join row.
+ */
+const joinSchema = {
+  resources: [
+    { name: "box", version: 1, fields: [] },
+    { name: "post", version: 1, fields: [{ name: "ownerId", type: "string", required: false, nullable: true }] },
+    { name: "tag", version: 1, fields: [] },
+    { name: "label", version: 1, fields: [] },
+  ],
+  relations: [
+    { from: "post", to: "box", type: "many-one", relation: "owner", fkField: "ownerId" },
+    { from: "post", to: "tag", type: "many-many", relation: "tags", joinTable: "post_tags" },
+    { from: "post", to: "label", type: "many-many", relation: "labels", joinTable: "post_labels" },
+  ],
+};
+
+describe("DATA-54 commit events and unrelate of a watched join table", () => {
+  const rowsOf = async (db: Adapter, model: string) =>
+    (await db.findMany({ model, where: [], namespace: "datafn" } as any)) as Array<Record<string, unknown>>;
+  const failedRemembered = async (db: Adapter) => {
+    let rows: Array<Record<string, unknown>> = [];
+    try {
+      rows = await db.internal.findMany("__datafn_idempotency", []);
+    } catch {
+      // No write was remembered at all.
+    }
+    return rows.map((row) => JSON.parse(String(row.result))).filter((result) => !result.ok);
+  };
+  /** Serves the join schema watching post_tags; post:1 is owned by box:1, tagged tag:1 and labelled label:1. */
+  async function serveTagged(db: Adapter) {
+    const app = await serveCleanup(db, [recordEventsPlugin(["post_tags"])], { schema: joinSchema });
+    for (const fields of [
+      { resource: "box", operation: "insert", id: "box:1", record: {} },
+      { resource: "tag", operation: "insert", id: "tag:1", record: {} },
+      { resource: "label", operation: "insert", id: "label:1", record: {} },
+      { resource: "post", operation: "insert", id: "post:1", record: { ownerId: "box:1" } },
+      { resource: "post", operation: "relate", id: "post:1", relations: { tags: "tag:1", labels: "label:1" } },
+    ]) {
+      const res = await app.send("mutation", app.mutation(fields));
+      expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
+    }
+    expect(await rowsOf(db, "post_tags")).toHaveLength(1);
+    return app;
+  }
+
+  it("refuses, without transactions, an unrelate that would delete a watched join row before any statement", async () => {
+    const base = memoryAdapter() as Adapter;
+    const db = withoutTransactions(base);
+    const app = await serveTagged(db);
+    // The owner link comes first: an unrelate that ran entry by entry would
+    // clear it before reaching the watched join row.
+    const unrelate = { resource: "post", operation: "unrelate", id: "post:1", relations: { owner: "box:1", tags: "tag:1" } };
+    const viaMutation = { version: 1, clientId: "c", mutationId: "unrelate-m", ...unrelate };
+    const viaTransact = { atomic: false, steps: [{ mutation: { version: 1, clientId: "c", mutationId: "unrelate-t", ...unrelate } }] };
+    const viaPush = { clientId: "client:push", mutations: [{ version: 1, clientId: "client:push", mutationId: "unrelate-p", ...unrelate }] };
+
+    const refused = await app.send("mutation", viaMutation);
+    expect(refused.body.result).toMatchObject({ ok: false, errors: [{ code: "DFQL_UNSUPPORTED", path: "operation", retryable: false }] });
+    expect(String(refused.body.result.errors[0].message)).toContain("unrelates of a watched join table");
+    const transacted = await app.send("transact", viaTransact);
+    expect(JSON.stringify(transacted.body)).toContain("DFQL_UNSUPPORTED");
+    const pushed = await app.send("push", viaPush);
+    expect(pushed.body.result.errors).toMatchObject([{ code: "DFQL_UNSUPPORTED", path: "operation", retryable: false }]);
+
+    // Nothing was written: the owner link and the join row are both kept.
+    expect((await rowsOf(db, "post"))[0]?.ownerId).toBe("box:1");
+    expect(await rowsOf(db, "post_tags")).toHaveLength(1);
+    expect(await events(db)).toEqual([]);
+    expect(await failedRemembered(base)).toEqual([]);
+
+    // An unrelate that removes no watched row keeps working.
+    const unlabelled = await app.send("mutation", app.mutation({ resource: "post", operation: "unrelate", id: "post:1", relations: { labels: "label:1" } }));
+    expect(unlabelled.body.result, JSON.stringify(unlabelled.body)).toMatchObject({ ok: true });
+    expect(await rowsOf(db, "post_labels")).toEqual([]);
+
+    // The refused request applies once the host runs on an adapter with transactions.
+    const withTransactions = await serveCleanup(base, [recordEventsPlugin(["post_tags"])], { schema: joinSchema });
+    const applied = await withTransactions.send("mutation", viaMutation);
+    expect(applied.body.result, JSON.stringify(applied.body)).toMatchObject({ ok: true });
+    expect(applied.body.result.deduped).not.toBe(true);
+    expect((await rowsOf(base, "post"))[0]?.ownerId ?? null).toBeNull();
+    expect(await rowsOf(base, "post_tags")).toEqual([]);
+    expect((await deletedRecords(base)).map((record) => record.split(":")[0])).toEqual(["post_tags"]);
+  });
+
+  it("reports a commit-event refusal on a watched join-row unrelate like a delete's: its message, not retryable, not remembered", async () => {
+    const base = memoryAdapter() as Adapter;
+    let cutShort = true;
+    const truncating = interceptInternal(base, async (method, table, args, call) => {
+      if (cutShort && method === "create" && table === COMMIT_EVENT_OUTBOX_TABLE) {
+        const [row] = args;
+        return call({ ...row, payload: String(row.payload).slice(0, 10) });
+      }
+      return call(...args);
+    });
+    const app = await serveTagged(truncating);
+    const message = "did not store the commit event's payload as written";
+    const unrelate = { resource: "post", operation: "unrelate", id: "post:1", relations: { tags: "tag:1" } };
+    const replay = () => app.send("mutation", { version: 1, clientId: "c", mutationId: "unrelate-mismatch-m1", ...unrelate });
+
+    const refused = await replay();
+    expect(refused.body.result, JSON.stringify(refused.body)).toMatchObject({ ok: false, errors: [{ code: "INTERNAL", retryable: false }] });
+    expect(String(refused.body.result.errors[0].message)).toContain(message);
+    const transacted = await app.transact([unrelate]);
+    expect(transacted.body).toMatchObject({ ok: false, error: { code: "INTERNAL", details: { retryable: false } } });
+    expect(String(transacted.body.error.message)).toContain(message);
+    const pushed = await app.push([unrelate]);
+    expect(pushed.body.result.errors).toMatchObject([{ code: "MUTATION_FAILED", retryable: false }]);
+    expect(String(pushed.body.result.errors[0].message)).toContain(message);
+    expect(await rowsOf(base, "post_tags")).toHaveLength(1);
+    expect(await events(base)).toEqual([]);
+    expect(await failedRemembered(base)).toEqual([]);
+
+    // Once the column holds the payload, the same mutation applies.
+    cutShort = false;
+    const applied = await replay();
+    expect(applied.body.result, JSON.stringify(applied.body)).toMatchObject({ ok: true });
+    expect(applied.body.result.deduped).not.toBe(true);
+    expect(await rowsOf(base, "post_tags")).toEqual([]);
+    expect(await events(base)).toHaveLength(1);
+  });
+});
+
 describe("DATA-54 commit event contract", () => {
   it("validates the plugin and finds it among the server plugins", () => {
     expect(() => datafnCommitEventsPlugin({ resources: [], onDelete: () => {} })).toThrow(DatafnCommitEventsError);

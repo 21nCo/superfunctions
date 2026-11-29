@@ -54,6 +54,7 @@ import type { DatafnLogger } from "../../logger.js";
 import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import {
   COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
+  commitEventsWriteMayDelete,
   COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   DatafnCommitEventsError,
   ensureCommitEventTables,
@@ -1525,11 +1526,13 @@ export async function executePush(
         await recordMutationSuccess(mut, mutationRevision);
       }
     } else {
-      if (commitEvents && mut.operation === "delete") {
-        // DATA-54: a delete's commit events must commit with it, which needs
-        // a transaction. Refuse before any statement. Not stored for
-        // idempotency (as on /mutation): the adapter or plugin may change
-        // before a retry, which must then apply the delete.
+      if (commitEvents && commitEventsWriteMayDelete(schema, commitEvents, mut)) {
+        // DATA-54: the commit events of a write that can remove a watched
+        // row (any delete, or an unrelate of a watched join table) must
+        // commit with it, which needs a transaction. Refuse before any
+        // statement. Not stored for idempotency (as on /mutation): the
+        // adapter or plugin may change before a retry, which must then
+        // apply the write.
         await recordMutationFailure(mut, "DFQL_UNSUPPORTED", COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE, "operation", {
           remember: false,
         });
