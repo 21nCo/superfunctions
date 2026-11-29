@@ -310,7 +310,7 @@ function foldPostgresIdentifier(name: string): string {
 }
 
 /**
- * A CLI before 0.2.4 emitted PostgreSQL column names unquoted, so a table it
+ * A CLI before 0.2.5 emitted PostgreSQL column names unquoted, so a table it
  * created holds a camelCase column such as idempotencyKey as idempotencykey,
  * and the diff reports the camelCase column missing and the folded one extra.
  * Adding the quoted column would strand the data in an empty duplicate, and
@@ -462,15 +462,8 @@ function generateAlterTableSQL(
   }
 
   for (const index of diff.missingIndexes ?? []) {
-    const folded = foldPostgresIdentifier(index.name);
-    if (dialect === 'postgres' && folded !== index.name) {
-      // The quoted name never matches a folded index, so the required
-      // definition is always created; a predecessor is left for the operator.
-      statements.push(
-        `-- If an earlier CLI created ${index.name} unquoted on ${diff.tableName}, it remains as ${folded} and is redundant once this runs:`,
-        `-- DROP INDEX IF EXISTS ${folded};`,
-      );
-    }
+    // On PostgreSQL a mixed-case name is quoted, so it never matches an index
+    // an earlier CLI folded and the required definition is always created.
     statements.push(generateCreateIndexSQL(diff.tableName, index, dialect, schema));
   }
   for (const index of diff.changedIndexes ?? []) {

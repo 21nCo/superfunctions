@@ -2146,7 +2146,7 @@ describe("PostgreSQL identifiers that case folding would change", () => {
   it.each(Object.keys(allGenerators) as Array<keyof typeof allGenerators>)(
     "refuses a %s migration that would add a quoted duplicate of a column an earlier CLI folded",
     (name) => {
-      // The table as a pre-0.2.4 CLI created it on PostgreSQL: unquoted camelCase folded,
+      // The table as an earlier CLI created it on PostgreSQL: unquoted camelCase folded,
       // here without the UNIQUE and NOT NULL the schema now requires of claimToken.
       const required = {
         ...sessions,
@@ -2188,11 +2188,10 @@ describe("PostgreSQL identifiers that case folding would change", () => {
       );
       const create = generators[name](createMigrationPlan("filefn", 1, 2, diffTables([mixed], [legacy], "filefn")), [mixed], "postgres").content;
       expect(create).toContain(
-        "-- DROP INDEX IF EXISTS filefn_sessions_idem_idx;\n" +
         'CREATE UNIQUE INDEX IF NOT EXISTS "filefn_Sessions_idem_idx" ON filefn_upload_sessions ("idempotencyKey");',
       );
-      const executable = create.split("\n").filter((line) => !line.trimStart().startsWith("--"));
-      expect(executable.filter((line) => line.includes("filefn_sessions_idem_idx"))).toEqual([]);
+      // Its spelling says nothing about its table or definition, so no line, comment or not, names it.
+      expect(create.split("\n").filter((line) => line.includes("filefn_sessions_idem_idx"))).toEqual([]);
       expect(create).not.toContain("ALTER INDEX");
 
       const nonUnique = postgresTable(
