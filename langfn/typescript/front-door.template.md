@@ -4,12 +4,12 @@
 
 This is the TypeScript package, `langfn` on npm. The Python SDK releases separately.
 
-Current release targets: TypeScript `0.2.3`, Python `0.1.0`.
+Current release targets: TypeScript `0.2.4`, Python `0.1.0`.
 
 ## Install
 
 ```bash
-npm install langfn@0.2.3
+npm install langfn@0.2.4
 ```
 
 The Python package releases on its own schedule. Its only PyPI release (0.0.1) is an early build that fails on
