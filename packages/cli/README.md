@@ -467,13 +467,13 @@ The repository includes a local harness proving this path in `packages/cli/src/_
 ### Prisma
 
 ```javascript
-import { PrismaClient } from '@prisma/client';
+import { prisma } from './src/db.js'; // your app's initialized Prisma client
 
 export default defineConfig({
   adapter: {
     type: 'prisma',
     prisma: {
-      prisma: new PrismaClient(),
+      prisma,
     }
   },
 });
