@@ -146,15 +146,28 @@ export function parseMcpArgv(argv: string[]): McpArgs {
   return args;
 }
 
-/** True when the first positional of `argv` (options and their values skipped) is `mcp`. */
+/**
+ * How many tokens after option `token` cac reads as its value before the command name, as
+ * check-args.ts reads them: an `mcp` value option takes its separate value; a known flag,
+ * `--no-<name>` or `--name=value` takes none; any other option takes the next token that is not
+ * an option (cac's parser gives it that value), so `apifn --output mcp generate` runs generate.
+ */
+function valueTokensBeforeCommand(token: string, next: string | undefined): number {
+  // cac's parser reads `--no-<name>` as `<name>: false`, consuming nothing.
+  if (token.includes("=") || token.startsWith("--no-")) return 0;
+  const name = kebab(token.replace(/^--?/, ""));
+  if (takesValue(name)) return isSeparateValue(next) ? 1 : 0;
+  if (Object.hasOwn(FLAGS, name) || SHORT_FLAGS.has(token)) return 0;
+  return next !== undefined && !next.startsWith("-") ? 1 : 0;
+}
+
+/** True when the first positional of `argv` (options and the values cac gives them skipped) is `mcp`. */
 export function isMcpInvocation(argv: string[]): boolean {
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === "--") return false;
     if (!token.startsWith("-") || token === "-") return token === "mcp";
-    if (token.startsWith("--") && !token.includes("=") && takesValue(kebab(token.slice(2))) && isSeparateValue(argv[i + 1])) {
-      i += 1;
-    }
+    i += valueTokensBeforeCommand(token, argv[i + 1]);
   }
   return false;
 }

@@ -103,7 +103,8 @@ function validateMcpConfig(value: unknown): void {
   ensureStringArray(mcp.exclude, "mcp.exclude");
   ensureBoolean(mcp.allowMutations, "mcp.allowMutations");
   ensureBoolean(mcp.includeDeprecated, "mcp.includeDeprecated");
-  ensureInteger(mcp.timeout, "mcp.timeout", 1, Number.MAX_SAFE_INTEGER);
+  // The largest delay a Node timer accepts.
+  ensureInteger(mcp.timeout, "mcp.timeout", 1, 2_147_483_647);
   ensureInteger(mcp.maxResponseBytes, "mcp.maxResponseBytes", 1, Number.MAX_SAFE_INTEGER);
   ensureInteger(mcp.http, "mcp.http", 0, 65535);
   if (mcp.headers !== undefined) {

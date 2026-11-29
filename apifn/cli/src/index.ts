@@ -14,7 +14,7 @@ import { runServeCommand } from "./commands/serve.js";
 import { runMockCommand } from "./commands/mock.js";
 import { runSnippetCommand } from "./commands/snippet.js";
 import { runSdkGenerateCommand } from "./commands/sdk.js";
-import { runMcpCommand } from "./commands/mcp.js";
+import { redirectConsoleToStderr, runMcpCommand } from "./commands/mcp.js";
 import { attachMcpValues, isMcpInvocation, parseMcpArgv, type McpArgs } from "./commands/mcp-args.js";
 import { createOutput } from "./utils/output.js";
 
@@ -573,24 +573,31 @@ export async function runCli(
       const globals = getGlobals();
       const writeStderr = runOptions.stderr ?? ((text: string) => process.stderr.write(text));
       const args = mcpArgs ?? parseMcpArgv(argv);
-      let config;
+      // From before the config module loads until the server stops, console output goes to
+      // stderr: stdout carries only protocol messages (or the --list table).
+      const restoreConsole = redirectConsoleToStderr();
       try {
-        ({ config } = await loadConfig({ cwd: runOptions.cwd, configPath: args.configPath }));
-      } catch (error) {
-        writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
-        exitCode = 2;
-        return;
+        let config;
+        try {
+          ({ config } = await loadConfig({ cwd: runOptions.cwd, configPath: args.configPath }));
+        } catch (error) {
+          writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
+          exitCode = 2;
+          return;
+        }
+        const result = await runMcpCommand({
+          args,
+          config,
+          cwd: runOptions.cwd,
+          quiet: globals.quiet,
+          writeStdout: runOptions.stdout ?? ((text: string) => process.stdout.write(text)),
+          writeStderr,
+          signal: runOptions.signal,
+        });
+        if (result !== 0) exitCode = result;
+      } finally {
+        restoreConsole();
       }
-      const result = await runMcpCommand({
-        args,
-        config,
-        cwd: runOptions.cwd,
-        quiet: globals.quiet,
-        writeStdout: runOptions.stdout ?? ((text: string) => process.stdout.write(text)),
-        writeStderr,
-        signal: runOptions.signal,
-      });
-      if (result !== 0) exitCode = result;
     });
 
   cli.help();

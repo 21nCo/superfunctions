@@ -1,6 +1,7 @@
 // Fixture router for `apifn mcp`: two reads, one mutation and one deprecated read.
 // Writes to the console at import, which stdio mode must keep off stdout.
 console.log("fixture router loaded");
+console.dir({ fixture: "router dir" });
 
 const user = {
   type: "object",

@@ -12,6 +12,8 @@ import { build } from "tsup";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createMcpFnClient, streamableHttpTarget, type McpFnClient } from "@mcpfn/client";
 import { stdioTarget } from "@mcpfn/client/stdio";
+import { isMcpInvocation } from "../src/commands/mcp-args.js";
+import { ownHosts, redirectConsoleToStderr } from "../src/commands/mcp.js";
 import { runCli } from "../src/index.js";
 import { tempDir } from "./temp-dirs.js";
 
@@ -180,8 +182,11 @@ describe("apifn mcp over stdio (built CLI)", () => {
     const messages = stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(messages.every((message) => message.jsonrpc === "2.0")).toBe(true);
     expect(messages[0]).toMatchObject({ id: 1, result: { serverInfo: { name: "Fixture API", version: "2.3.4" } } });
-    expect(stdout).not.toContain("fixture router loaded");
-    expect(stderr).toContain("fixture router loaded");
+    // The config module and the router log at import (console.log and console.dir): stderr only.
+    for (const line of ["fixture config loaded", "fixture router loaded", "router dir"]) {
+      expect(stdout).not.toContain(line);
+      expect(stderr).toContain(line);
+    }
     expect(stderr).toContain("Skipped operations (2):");
     expect(stderr).toContain("POST /users (createUser): [mutation-not-allowed]");
   }, 30_000);
@@ -310,10 +315,52 @@ describe("apifn mcp options and config (in process)", () => {
       [["--list", "--header-env", "Authorization"], "--header-env expects <Header>=<ENV_VAR>"],
       [["--list", "--timeout", "soon", "--base-url", "http://127.0.0.1:9"], "--timeout must be an integer"],
       [["--list", "--http", "70000", "--base-url", "http://127.0.0.1:9"], "--http must be an integer from 0 to 65535"],
+      [["--list", "--timeout", "2147483648", "--base-url", "http://127.0.0.1:9"], "--timeout must be an integer from 1 to 2147483647"],
+      // Only the environment's own variables count: Object.prototype.toString is not a value.
+      [["--list", "--header-env", "X-Odd=toString", "--base-url", "http://127.0.0.1:9"], "Environment variable toString (for header X-Odd) is not set"],
     ];
     for (const [argv, message] of cases) {
       const result = await list(argv);
       expect({ argv, code: result.code, stderr: result.stderr }).toEqual({ argv, code: 2, stderr: expect.stringContaining(message) });
     }
+  });
+});
+
+describe("apifn mcp dispatch and process state", () => {
+  it("is the command only when mcp is the first positional cac sees", () => {
+    for (const argv of [["mcp"], ["--config", "apifn.config.ts", "mcp"], ["--verbose", "mcp"], ["--no-color", "mcp"], ["--output=x", "mcp"]]) {
+      expect({ argv, mcp: isMcpInvocation(argv) }).toEqual({ argv, mcp: true });
+    }
+    // Another command's option value spelled `mcp`: cac gives it to the option.
+    for (const argv of [["--output", "mcp", "generate"], ["--env", "mcp", "test", "./nope"], ["-o", "mcp", "generate"]]) {
+      expect({ argv, mcp: isMcpInvocation(argv) }).toEqual({ argv, mcp: false });
+    }
+  });
+
+  it("leaves sibling commands whose option value is mcp to those commands", async () => {
+    for (const argv of [["--output", "mcp", "generate", "./nope.ts"], ["--env", "mcp", "test", "./nope"]]) {
+      let stderr = "";
+      await runCli(argv, { cwd: FIXTURE_DIR, stdout: () => {}, stderr: (text) => (stderr += text) });
+      expect({ argv, stderr }).toEqual({ argv, stderr: expect.not.stringContaining("Unknown option") });
+      expect(stderr).not.toContain("apifn mcp");
+    }
+  });
+
+  it("restores the console only when the last overlapping redirect ends", () => {
+    const original = { log: console.log, dir: console.dir };
+    const first = redirectConsoleToStderr();
+    const second = redirectConsoleToStderr();
+    expect(console.dir).not.toBe(original.dir);
+    first();
+    first();
+    expect(console.log).not.toBe(original.log);
+    second();
+    expect(console.log).toBe(original.log);
+    expect(console.dir).toBe(original.dir);
+  });
+
+  it("accepts its own loopback Host, without a port only on port 80", () => {
+    expect([...ownHosts(80)].sort()).toEqual(["127.0.0.1", "127.0.0.1:80", "localhost", "localhost:80"]);
+    expect([...ownHosts(8080)].sort()).toEqual(["127.0.0.1:8080", "localhost:8080"]);
   });
 });

@@ -1,3 +1,4 @@
+import { Console } from "node:console";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -39,6 +40,8 @@ interface McpSettings {
 
 const HTTP_PATH = "/mcp";
 const HTTP_HOST = "127.0.0.1";
+/** The largest delay a Node timer accepts; a longer `setTimeout` fires at once. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 function parseInteger(value: string, flag: string, min: number, max: number): number {
   const parsed = /^\d+$/.test(value) ? Number(value) : Number.NaN;
@@ -61,7 +64,7 @@ function resolveSettings(args: McpArgs, config: ApifnConfig): McpSettings {
     includeDeprecated: args.includeDeprecated ?? mcp.includeDeprecated ?? false,
     prefix: args.prefix ?? mcp.prefix,
     headers,
-    timeoutMs: args.timeout !== undefined ? parseInteger(args.timeout, "--timeout", 1, Number.MAX_SAFE_INTEGER) : mcp.timeout,
+    timeoutMs: args.timeout !== undefined ? parseInteger(args.timeout, "--timeout", 1, MAX_TIMEOUT_MS) : mcp.timeout,
     maxResponseBytes:
       args.maxResponseBytes !== undefined
         ? parseInteger(args.maxResponseBytes, "--max-response-bytes", 1, Number.MAX_SAFE_INTEGER)
@@ -112,10 +115,12 @@ function resolveBaseUrl(doc: Record<string, unknown>, baseUrl: string | undefine
 
 /** Reads each header's value from its environment variable; an error names the variable, never a value. */
 function resolveHeaders(settings: McpSettings, env: Readonly<Record<string, string | undefined>>): Record<string, string> {
-  const headers: Record<string, string> = {};
+  // A null-prototype record keeps a header named `__proto__`; only the environment's own
+  // variables count, so an unset `toString` is missing rather than Object.prototype.toString.
+  const headers: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const [header, variable] of settings.headers.values()) {
-    const value = env[variable];
-    if (value === undefined) throw new McpUsageError(`Environment variable ${variable} (for header ${header}) is not set`);
+    const value = Object.hasOwn(env, variable) ? env[variable] : undefined;
+    if (typeof value !== "string") throw new McpUsageError(`Environment variable ${variable} (for header ${header}) is not set`);
     headers[header] = value;
   }
   return headers;
@@ -152,42 +157,87 @@ function formatTools(result: FromOpenApiResult<undefined>): string {
   return `Tools (${result.tools.length}):\n${lines.join("\n")}${lines.length ? "\n" : ""}`;
 }
 
+/** Every console method; the stdout-bound ones (log, info, debug, dir, table, count, time...) matter. */
+const CONSOLE_METHODS = [
+  "log", "info", "debug", "dir", "dirxml", "table", "count", "countReset", "time", "timeEnd", "timeLog",
+  "group", "groupCollapsed", "groupEnd", "trace", "warn", "error", "assert",
+] as const;
+
+let redirectDepth = 0;
+let savedConsole: Record<string, unknown> | undefined;
+
 /**
- * Console output from the router module goes to stderr: in stdio mode stdout is the protocol
- * channel, and `--list` prints only the table there.
+ * Sends all console output to stderr until the returned function is called: in stdio mode stdout
+ * is the protocol channel, and `--list` prints only the table there. Covers the config and router
+ * modules' import-time output. Overlapping redirects share one swap, restored when the last ends.
  */
-function redirectConsoleToStderr(): () => void {
-  const saved = { log: console.log, info: console.info, debug: console.debug };
-  console.log = console.info = console.debug = (...values: unknown[]) => console.error(...values);
-  return () => Object.assign(console, saved);
+export function redirectConsoleToStderr(): () => void {
+  const target = console as unknown as Record<string, unknown>;
+  if (redirectDepth === 0) {
+    const stderrConsole = new Console({ stdout: process.stderr, stderr: process.stderr }) as unknown as Record<
+      string,
+      (...values: unknown[]) => void
+    >;
+    savedConsole = {};
+    for (const method of CONSOLE_METHODS) {
+      savedConsole[method] = target[method];
+      target[method] = stderrConsole[method].bind(stderrConsole);
+    }
+  }
+  redirectDepth += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    redirectDepth -= 1;
+    if (redirectDepth === 0 && savedConsole) {
+      Object.assign(target, savedConsole);
+      savedConsole = undefined;
+    }
+  };
 }
 
-function waitForAbort(signal: AbortSignal | undefined, extra?: (done: () => void) => void): Promise<void> {
+/** Resolves on abort or when `stdin` ends or closes, removing every listener it added. */
+function waitForShutdown(signal: AbortSignal | undefined, stdin?: NodeJS.ReadableStream): Promise<void> {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve();
-    signal?.addEventListener("abort", () => resolve(), { once: true });
-    extra?.(resolve);
+    const done = () => {
+      signal?.removeEventListener("abort", done);
+      stdin?.removeListener("end", done);
+      stdin?.removeListener("close", done);
+      resolve();
+    };
+    signal?.addEventListener("abort", done, { once: true });
+    stdin?.once("end", done);
+    stdin?.once("close", done);
   });
 }
 
 async function serveStdio(server: McpFnServer<undefined>, signal: AbortSignal | undefined): Promise<void> {
   await server.serveStdio();
-  await waitForAbort(signal, (done) => {
-    process.stdin.once("end", done);
-    process.stdin.once("close", done);
-  });
+  await waitForShutdown(signal, process.stdin);
   await server.close();
+}
+
+/** The Host values that name this server: loopback with its port, or without it on port 80. */
+export function ownHosts(port: number): Set<string> {
+  const hosts = new Set([`${HTTP_HOST}:${port}`, `localhost:${port}`]);
+  if (port === 80) {
+    hosts.add(HTTP_HOST);
+    hosts.add("localhost");
+  }
+  return hosts;
 }
 
 async function forward(
   handler: (request: Request) => Promise<Response>,
   req: IncomingMessage,
   res: ServerResponse,
-  port: number
+  hosts: Set<string>
 ): Promise<void> {
   // Only this server's own loopback Host names, so a DNS-rebinding page cannot reach it.
   const host = (req.headers.host ?? "").toLowerCase();
-  if (host !== `${HTTP_HOST}:${port}` && host !== `localhost:${port}`) {
+  if (!hosts.has(host)) {
     res.writeHead(403).end();
     return;
   }
@@ -229,9 +279,9 @@ async function serveHttp(
   log: (text: string) => void
 ): Promise<void> {
   const handler = await server.createWebStandardHandler();
-  let boundPort = port;
+  let hosts = ownHosts(port);
   const http = createServer((req, res) => {
-    forward(handler, req, res, boundPort).catch(() => {
+    forward(handler, req, res, hosts).catch(() => {
       if (!res.headersSent) res.writeHead(500);
       res.end();
     });
@@ -244,9 +294,10 @@ async function serveHttp(
     });
   });
   const address = http.address();
-  boundPort = typeof address === "object" && address ? address.port : port;
+  const boundPort = typeof address === "object" && address ? address.port : port;
+  hosts = ownHosts(boundPort);
   log(`MCP server listening on http://${HTTP_HOST}:${boundPort}${HTTP_PATH}\n`);
-  await waitForAbort(signal);
+  await waitForShutdown(signal);
   http.closeAllConnections();
   await new Promise<void>((resolve) => http.close(() => resolve()));
   await server.close();

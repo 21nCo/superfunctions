@@ -76,6 +76,8 @@ describe("config loading", () => {
       ["{ headers: { Authorization: 'Bearer x y' } }", "mcp.headers.Authorization must name an environment variable"],
       ["{ http: 70000 }", "mcp.http must be an integer from 0 to 65535"],
       ["{ timeout: 0 }", "mcp.timeout must be an integer"],
+      // Node timers fire at once past 2^31-1 ms, so the field names its own limit.
+      ["{ timeout: 2147483648 }", "mcp.timeout must be an integer from 1 to 2147483647"],
       ["{ include: 'getUser' }", "mcp.include must be a string[]"],
       ["['spec.yml']", "mcp must be an object"],
     ];
