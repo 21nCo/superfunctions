@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.5
+
+- PostgreSQL migrations (Drizzle and Prisma SQL): a column or index name that PostgreSQL would fold to lowercase (camelCase, as the ORMs create it) is double-quoted in `CREATE TABLE`, `ADD COLUMN`, `CREATE INDEX` and `DROP INDEX`, so an index on an ORM-created column such as `"idempotencyKey"` no longer fails with `column "idempotencykey" does not exist`. Lowercase names, and every name on MySQL and SQLite, are emitted unquoted as before.
+- A PostgreSQL table an earlier CLI created holds such names folded (`idempotencykey`). When a missing column matches an extra column only by that folding, generation (Drizzle, Prisma and Kysely) now fails with an error naming the table and the `ALTER TABLE public.<table> RENAME COLUMN idempotencykey TO "idempotencyKey"` statements to check and run, instead of adding an empty quoted duplicate that strands the data. When the folded column is also a schema field in the table, or more than one missing field folds to it, the error names the competing fields and suggests no rename. A missing mixed-case index is always created under its exact quoted name; a folded predecessor is never renamed, reused or dropped.
+
 ## 0.2.3
 
 - Released with the bare `superfunctions` package, the Superfunctions front door: `npx superfunctions` runs this CLI at the same version (and so does the `sfs` alias once `superfunctions` is installed). A project that adds `superfunctions` should drop a direct `@superfunctions/cli` dependency or keep it at the same version, since both provide the `superfunctions` and `sfs` commands.

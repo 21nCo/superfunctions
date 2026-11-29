@@ -294,6 +294,71 @@ function mysqlCurrentColumnDefinition(
 }
 
 /**
+ * An identifier for generated DDL. PostgreSQL folds an unquoted identifier
+ * to lowercase, so a name that folding would change (camelCase, as ORMs
+ * create it) is double-quoted there; every other name, and every name on
+ * MySQL and SQLite (case-insensitive identifiers), is emitted as is.
+ */
+function sqlIdentifier(name: string, dialect: Dialect): string {
+  if (dialect !== 'postgres' || /^[a-z_][a-z0-9_$]*$/.test(name)) return name;
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+/** The name PostgreSQL stores for an unquoted identifier (ASCII A-Z folded). */
+function foldPostgresIdentifier(name: string): string {
+  return name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+/**
+ * A CLI before 0.2.5 emitted PostgreSQL column names unquoted, so a table it
+ * created holds a camelCase column such as idempotencyKey as idempotencykey,
+ * and the diff reports the camelCase column missing and the folded one extra.
+ * Adding the quoted column would strand the data in an empty duplicate, and
+ * a rename cannot be proven to match the field's definition, so stop with
+ * the rename for the operator to check and run. When the folded column is
+ * also a schema field in the table, or more than one missing column folds to
+ * it, no single rename is right, so stop without suggesting one.
+ */
+function assertNoLegacyFoldedColumns(diff: TableDiff, schema: TableSchema | undefined, dialect: Dialect): void {
+  if (dialect !== 'postgres') return;
+  const missing = diff.missingColumns ?? [];
+  const extra = new Set(diff.extraColumns ?? []);
+  const present = new Set(
+    Object.entries(schema?.fields ?? {})
+      .map(([name, field]) => field.fieldName ?? name)
+      .filter((column) => !missing.includes(column)),
+  );
+  const claims = new Map<string, string[]>();
+  for (const column of missing) {
+    const folded = foldPostgresIdentifier(column);
+    if (folded === column || !(extra.has(folded) || present.has(folded))) continue;
+    claims.set(folded, [...(claims.get(folded) ?? []), column]);
+  }
+  const conflicts = [...claims].filter(([folded, columns]) => present.has(folded) || columns.length > 1);
+  if (conflicts.length > 0) {
+    throw new Error(
+      `Cannot generate PostgreSQL migration for ${diff.tableName}: ` +
+        conflicts
+          .map(([folded, columns]) => `fields ${[...columns, ...(present.has(folded) ? [folded] : [])].join(', ')} all fold to the existing column ${folded}`)
+          .join('; ') +
+        '. An earlier CLI may have stored any of them there unquoted; move the data and rename the columns by hand, then generate again.',
+    );
+  }
+  // The CLI inspects only the public schema, so the rename names it rather
+  // than whichever table search_path resolves first.
+  const table = `public.${sqlIdentifier(diff.tableName, dialect)}`;
+  const renames = [...claims].map(
+    ([folded, [column]]) =>
+      `ALTER TABLE ${table} RENAME COLUMN ${sqlIdentifier(folded, dialect)} TO ${sqlIdentifier(column, dialect)};`,
+  );
+  if (renames.length === 0) return;
+  throw new Error(
+    `Cannot generate PostgreSQL migration for ${diff.tableName}: an earlier CLI created columns unquoted, so PostgreSQL folded their names. ` +
+      `Check each column's type, nullability, uniqueness and indexes against the schema, rename it, then generate again: ${renames.join(' ')}`,
+  );
+}
+
+/**
  * Generate CREATE TABLE statement
  */
 function generateCreateTableSQL(
@@ -308,7 +373,7 @@ function generateCreateTableSQL(
   for (const [fieldName, field] of Object.entries(schema.fields)) {
     const colName = field.fieldName ?? fieldName;
     const sqlType = fieldTypeToSQL(field, dialect);
-    const parts = [colName, sqlType];
+    const parts = [sqlIdentifier(colName, dialect), sqlType];
 
     if (field.required) {
       parts.push('NOT NULL');
@@ -332,7 +397,7 @@ function generateCreateTableSQL(
   // Add primary key (assume 'id' field is primary)
   const idField = Object.keys(schema.fields).find((f) => f === 'id');
   if (idField) {
-    columns.push(`  PRIMARY KEY (${schema.fields[idField].fieldName ?? 'id'})`);
+    columns.push(`  PRIMARY KEY (${sqlIdentifier(schema.fields[idField].fieldName ?? 'id', dialect)})`);
   }
 
   const ifNotExistsClause = ifNotExists ? 'IF NOT EXISTS ' : '';
@@ -371,6 +436,8 @@ function generateAlterTableSQL(
     statements.push(generateDropIndexSQL(diff.tableName, index.name, dialect));
   }
 
+  assertNoLegacyFoldedColumns(diff, schema, dialect);
+
   // Add missing columns
   if (diff.missingColumns) {
     for (const colName of diff.missingColumns) {
@@ -384,11 +451,7 @@ function generateAlterTableSQL(
       if (field.required) parts.push('NOT NULL');
       if (field.unique) parts.push('UNIQUE');
 
-      if (dialect === 'mysql') {
-        statements.push(`ALTER TABLE ${diff.tableName} ADD COLUMN ${colName} ${parts.join(' ')};`);
-      } else {
-        statements.push(`ALTER TABLE ${diff.tableName} ADD COLUMN ${colName} ${parts.join(' ')};`);
-      }
+      statements.push(`ALTER TABLE ${diff.tableName} ADD COLUMN ${sqlIdentifier(colName, dialect)} ${parts.join(' ')};`);
     }
   }
 
@@ -398,7 +461,7 @@ function generateAlterTableSQL(
       `-- WARNING: The following columns exist but are not in the schema:`
     );
     for (const colName of diff.extraColumns) {
-      statements.push(`-- ALTER TABLE ${diff.tableName} DROP COLUMN ${colName};`);
+      statements.push(`-- ALTER TABLE ${diff.tableName} DROP COLUMN ${sqlIdentifier(colName, dialect)};`);
     }
   }
 
@@ -425,6 +488,8 @@ function generateAlterTableSQL(
   }
 
   for (const index of diff.missingIndexes ?? []) {
+    // On PostgreSQL a mixed-case name is quoted, so it never matches an index
+    // an earlier CLI folded and the required definition is always created.
     statements.push(generateCreateIndexSQL(diff.tableName, index, dialect, schema));
   }
   for (const index of diff.changedIndexes ?? []) {
@@ -571,13 +636,13 @@ function generateCreateIndexSQL(
     }
   }
   const columns = index.columns.map((column) => {
-    if (dialect !== 'mysql') return column;
+    if (dialect !== 'mysql') return sqlIdentifier(column, dialect);
     const preservedPrefixLength = mysqlPrefixLengths.get(column);
     if (preservedPrefixLength) return `${column}(${preservedPrefixLength})`;
     return mysqlTextColumns.has(column) ? `${column}(191)` : column;
   });
   const mysqlUsing = mysqlIndexType ? ` USING ${mysqlIndexType}` : '';
-  return `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${ifNotExists}${index.name}${mysqlUsing} ON ${tableName} (${columns.join(', ')});`;
+  return `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${ifNotExists}${sqlIdentifier(index.name, dialect)}${mysqlUsing} ON ${tableName} (${columns.join(', ')});`;
 }
 
 function generateDropIndexSQL(
@@ -587,7 +652,7 @@ function generateDropIndexSQL(
 ): string {
   return dialect === 'mysql'
     ? `DROP INDEX ${indexName} ON ${tableName};`
-    : `DROP INDEX IF EXISTS ${indexName};`;
+    : `DROP INDEX IF EXISTS ${sqlIdentifier(indexName, dialect)};`;
 }
 
 function schemaIndexes(schema: TableSchema): Array<{ name: string; columns: string[]; unique: boolean }> {
@@ -805,6 +870,7 @@ export function generateKyselyMigration(
       const dropAddedColumns: string[] = [];
       const revertChangedColumns: string[] = [];
       const restoreRebuiltIndexes: string[] = [];
+      assertNoLegacyFoldedColumns(diff, schema, dialect);
       if (schema && diff.missingColumns) {
         for (const colName of diff.missingColumns) {
           const field = Object.entries(schema.fields).find(
