@@ -76,7 +76,11 @@ export interface McpFnOAuthClientProviderOptions {
    * How long one worker's claim on a token refresh lasts without renewal, in
    * milliseconds. The holder renews it while its token request is
    * outstanding; a sent request is never abandoned, and its response is
-   * applied against the token version it started from. Defaults to 30 seconds.
+   * applied against the token version it started from. The claim records
+   * that its request was sent: once such a claim expires unanswered, no
+   * other worker presents that refresh token; one that finds it waits one
+   * more claim lifetime for the holder's rotation, then reports
+   * `MCPFN_OAUTH_REAUTHORIZATION_REQUIRED`. Defaults to 30 seconds.
    */
   refreshClaimTtlMs?: number;
   /**
@@ -610,6 +614,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     }
     const version = base.version!;
     const deadline = this.now() + 2 * this.refreshClaimTtlMs;
+    // Set once an expired claim is found whose holder sent this refresh
+    // token and never stored an answer.
+    let unansweredSince: number | undefined;
     let delay = REFRESH_WAIT_FIRST_DELAY_MS;
     for (;;) {
       const current = await this.store.getTokenRecord!();
@@ -617,7 +624,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       // token rejected: a refresh of it still under way may restore it.
       const rejectedHere = !current.tokens && current.rejectedVersion === version;
       if (current.version !== version && !rejectedHere) return this.answerWithCurrent(base, current);
-      if (this.now() >= deadline) {
+      if (unansweredSince !== undefined) {
+        if (this.now() >= unansweredSince + this.refreshClaimTtlMs) {
+          return this.reauthorizationRequired(version);
+        }
+      } else if (this.now() >= deadline) {
         return {
           snapshot: oauthErrorSnapshot(
             "temporarily_unavailable",
@@ -630,7 +641,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         tokenVersion: version,
         expiresAt: this.now() + this.refreshClaimTtlMs,
       };
-      if (await this.store.claimTokenRefresh!(claim, this.now())) {
+      const claimed = await this.store.claimTokenRefresh!(claim, this.now());
+      if (claimed === "dispatched") {
+        // The server may have consumed this refresh token: never present it
+        // again. Wait for the holder's late rotation, re-reading the tokens.
+        unansweredSince ??= this.now();
+      } else if (claimed) {
         if (rejectedHere) {
           // No refresh of this version is under way now. The holder that was
           // may have restored its rotation over the removal and released the
@@ -653,10 +669,32 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   /**
+   * A refresh of `version` was sent under a claim that expired without its
+   * answer being stored, and none arrived within one more claim lifetime.
+   * Its refresh token is not presented again: the session needs a new
+   * authorization. The SDK's invalidation that follows removes `version`
+   * only while it is still stored; the holder's rotation, should it still
+   * arrive, is stored over that removal.
+   */
+  private async reauthorizationRequired(version: string): Promise<CoordinatedResult> {
+    await this.emit("token-refresh", "failed", "MCPFN_OAUTH_REAUTHORIZATION_REQUIRED", {
+      storage: this.store.security,
+    });
+    return {
+      snapshot: oauthErrorSnapshot(
+        "invalid_grant",
+        "Another worker sent this refresh token and its result never arrived; authorize again",
+      ),
+      rejection: { kind: "refresh", version },
+    };
+  }
+
+  /**
    * Sends the refresh while holding the claim, and binds its outcome to the
    * version it started from. Resolves `undefined`, sending nothing, when the
-   * session moved on before the claim landed or the claim is no longer
-   * certainly held when the request would leave.
+   * session moved on before the claim landed, the claim is no longer
+   * certainly held when the request would leave, or the claim could not be
+   * marked dispatched first.
    *
    * Once sent, the request is never abandoned: the authorization server may
    * already have consumed the refresh token, so only its response can carry
@@ -677,6 +715,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       // A claim acknowledged late may already have lapsed, and another worker
       // may have taken it: send only while it is held with a margin to spare.
       if (!lease.usable()) return undefined;
+      // Recorded in the claim before the request leaves, so a worker that
+      // finds this claim expired never presents the refresh token again.
+      if (!await lease.dispatch()) return undefined;
       const snapshot = await snapshotOf(await send());
       const parsed = parseTokenResponse(snapshot);
       if (parsed) {
@@ -746,6 +787,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private holdClaim(claim: McpFnTokenRefreshClaim) {
     const ttl = this.refreshClaimTtlMs;
     const margin = Math.max(1, Math.floor(ttl / 4));
+    let held = claim;
     let heldUntil = claim.expiresAt;
     let renewing = true;
     let kept = false;
@@ -757,7 +799,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         renewing = false;
         return;
       }
-      const renewed = { ...claim, expiresAt: this.now() + ttl };
+      const renewed = { ...held, expiresAt: this.now() + ttl };
       if (await this.store.renewTokenRefresh!(renewed, this.now())) heldUntil = renewed.expiresAt;
       else renewing = false;
     };
@@ -769,6 +811,28 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     return {
       /** Held, by this worker's clock, for longer than the renewal margin. */
       usable: () => renewing && this.now() < heldUntil - margin,
+      /**
+       * Marks the live claim dispatched, with a conditional update that waits
+       * for any renewal in flight; resolves whether it landed with the claim
+       * still usable. A failed or uncertain write sends nothing.
+       */
+      dispatch: async (): Promise<boolean> => {
+        if (renewal) await renewal;
+        if (!renewing) return false;
+        const marked = { ...held, dispatched: true, expiresAt: this.now() + ttl };
+        const marking = this.store.renewTokenRefresh!(marked, this.now()).catch(() => false);
+        // Keeps the timer from starting a renewal that would race the mark.
+        renewal = marking.then(() => undefined);
+        const landed = await marking;
+        renewal = undefined;
+        if (!landed) {
+          renewing = false;
+          return false;
+        }
+        held = marked;
+        heldUntil = marked.expiresAt;
+        return this.now() < heldUntil - margin;
+      },
       /** When the claim lapses, by this worker's clock, unless renewed again. */
       heldUntil: () => heldUntil,
       /** Leaves the claim to expire on its own instead of releasing it. */

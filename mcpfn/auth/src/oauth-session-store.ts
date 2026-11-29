@@ -75,8 +75,18 @@ export interface McpFnTokenRefreshClaim {
   holder: string;
   /** Version of the stored tokens whose refresh token the holder presents. */
   tokenVersion: string;
-  /** Epoch milliseconds; afterwards another refresh may take the claim over. */
+  /**
+   * Epoch milliseconds; afterwards another refresh may take the claim over,
+   * unless the claim is `dispatched`.
+   */
   expiresAt: number;
+  /**
+   * Set, by a conditional update of the holder's live claim, before the
+   * holder's request leaves. The authorization server may then have consumed
+   * the refresh token, so once such a claim expires no other refresh may
+   * present it: `claimTokenRefresh()` resolves `"dispatched"` instead.
+   */
+  dispatched?: boolean;
 }
 
 /**
@@ -171,15 +181,21 @@ export interface McpFnOAuthSessionStore {
   /**
    * The session has one refresh claim. Stores `claim` unless another
    * holder's claim, for any token version, is stored and has not expired at
-   * `now`; resolves whether it was stored. Atomic across every worker.
-   * Required when `consistency` is `"compare-and-set"`.
+   * `now` (resolves `false`), or another holder's expired claim for the same
+   * `tokenVersion` is stored with `dispatched` set (resolves `"dispatched"`:
+   * that refresh token may already be consumed and must not be presented
+   * again). Resolves `true` when it stored `claim`. Atomic across every
+   * worker. A store keeps a dispatched claim until it is released or
+   * replaced, rather than evicting it when it expires. Required when
+   * `consistency` is `"compare-and-set"`.
    */
-  claimTokenRefresh?(claim: McpFnTokenRefreshClaim, now: number): Promise<boolean>;
+  claimTokenRefresh?(claim: McpFnTokenRefreshClaim, now: number): Promise<boolean | "dispatched">;
   /**
-   * Extends the holder's claim to `claim.expiresAt` only while the stored
-   * claim belongs to `claim.holder` and has not expired at `now`; resolves
-   * whether it did. It never takes a claim that lapsed or was released.
-   * Required with `claimTokenRefresh`.
+   * Replaces the holder's claim with `claim` (a later `expiresAt`, or
+   * `dispatched` set) only while the stored claim belongs to `claim.holder`
+   * and has not expired at `now`; resolves whether it did. It never takes a
+   * claim that lapsed or was released, and keeps every field of `claim`,
+   * including `dispatched`. Required with `claimTokenRefresh`.
    */
   renewTokenRefresh?(claim: McpFnTokenRefreshClaim, now: number): Promise<boolean>;
   /** Removes the claim if `holder` still holds it. Required with `claimTokenRefresh`. */
@@ -259,8 +275,9 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
     return true;
   }
 
-  async claimTokenRefresh(claim: McpFnTokenRefreshClaim, now: number): Promise<boolean> {
+  async claimTokenRefresh(claim: McpFnTokenRefreshClaim, now: number): Promise<boolean | "dispatched"> {
     if (isHeldByAnother(this.refreshClaim, claim.holder, now)) return false;
+    if (isUnansweredDispatch(this.refreshClaim, claim)) return "dispatched";
     this.refreshClaim = { ...claim };
     return true;
   }
@@ -605,11 +622,13 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     },
     async claimTokenRefresh(claim, now) {
       const stored = await read<McpFnTokenRefreshClaim>("refresh-claim");
-      if (isHeldByAnother(asRefreshClaim(stored.value), claim.holder, now)) return false;
+      const current = asRefreshClaim(stored.value);
+      if (isHeldByAnother(current, claim.holder, now)) return false;
+      if (isUnansweredDispatch(current, claim)) return "dispatched";
       // Conditional on the claim read, so of concurrent claimants one lands.
       return write("refresh-claim", claim, {
         expectedVersion: versioned ? conditionOf(stored) : undefined,
-        retainUntil: claim.expiresAt,
+        ...claimRetention(claim),
       });
     },
     async renewTokenRefresh(claim, now) {
@@ -617,7 +636,7 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       if (!isHeldBy(asRefreshClaim(stored.value), claim.holder, now)) return false;
       return write("refresh-claim", claim, {
         expectedVersion: versioned ? conditionOf(stored) : undefined,
-        retainUntil: claim.expiresAt,
+        ...claimRetention(claim),
       });
     },
     async releaseTokenRefresh(holder) {
@@ -686,18 +705,36 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     async takeLegacyPendingAuthorization(state) {
       const stored = await read<string>("state");
       if (typeof stored.value !== "string" || stored.value !== state) return undefined;
-      if (versioned && !await write("state", undefined, { expectedVersion: stored.version! })) {
-        return undefined;
-      }
-      const codeVerifier = await get<string>("verifier");
-      try {
+      // The verifier is read before anything is written: a read that fails
+      // leaves both slots as they were, so the callback can be retried.
+      const verifier = await read<string>("verifier");
+      const codeVerifier = typeof verifier.value === "string" && verifier.value
+        ? { codeVerifier: verifier.value }
+        : undefined;
+      if (!versioned) {
         await options.store.delete(key("verifier"));
         await options.store.delete(key("state"));
-      } catch (error) {
-        // A versioned take already landed its removal marker; only cleanup failed.
-        if (!versioned) throw error;
+        return codeVerifier;
       }
-      return typeof codeVerifier === "string" && codeVerifier ? { codeVerifier } : undefined;
+      // Conditional on the state read, which came before the verifier read:
+      // when it lands, the state was the same throughout, so of concurrent
+      // callbacks one takes it, and a flow a pre-0.2.0 worker started since
+      // (which writes its state first) makes it fail.
+      if (!await write("state", undefined, { expectedVersion: stored.version! })) return undefined;
+      if (!verifier.present) return undefined;
+      // Empties the verifier slot only while it still holds the verifier
+      // read. Slots are never deleted outright here: that could remove a flow
+      // a pre-0.2.0 worker started after the take.
+      let unchanged: boolean;
+      try {
+        unchanged = await write("verifier", undefined, { expectedVersion: verifier.version! });
+      } catch {
+        // Only cleanup failed: the state was claimed with the verifier read.
+        unchanged = true;
+      }
+      // A verifier written since the read may not belong to this state: it
+      // is left for its own flow, and this callback gets none.
+      return unchanged ? codeVerifier : undefined;
     },
     async clear(scope) {
       const retiresPending = scope === "all" || scope === "state" || scope === "verifier";
@@ -750,6 +787,25 @@ function isHeldByAnother(claim: McpFnTokenRefreshClaim | undefined, holder: stri
   return claim !== undefined && claim.holder !== holder && claim.expiresAt > now;
 }
 
+/**
+ * Another holder's claim on the same token version whose request was sent and
+ * never answered within the claim's lifetime. Only called once
+ * `isHeldByAnother()` is false, so such a claim has expired.
+ */
+function isUnansweredDispatch(
+  stored: McpFnTokenRefreshClaim | undefined,
+  claim: McpFnTokenRefreshClaim,
+): boolean {
+  return stored?.dispatched === true &&
+    stored.holder !== claim.holder &&
+    stored.tokenVersion === claim.tokenVersion;
+}
+
+/** A dispatched claim outlives its expiry: it is kept until released or replaced. */
+function claimRetention(claim: McpFnTokenRefreshClaim): McpFnEncryptedSessionRecordPutOptions {
+  return claim.dispatched ? {} : { retainUntil: claim.expiresAt };
+}
+
 function asRefreshClaim(value: unknown): McpFnTokenRefreshClaim | undefined {
   if (!value || typeof value !== "object") return undefined;
   const claim = value as Partial<McpFnTokenRefreshClaim>;
@@ -760,7 +816,12 @@ function asRefreshClaim(value: unknown): McpFnTokenRefreshClaim | undefined {
   ) {
     return undefined;
   }
-  return { holder: claim.holder, tokenVersion: claim.tokenVersion, expiresAt: claim.expiresAt };
+  return {
+    holder: claim.holder,
+    tokenVersion: claim.tokenVersion,
+    expiresAt: claim.expiresAt,
+    ...(claim.dispatched === true ? { dispatched: true } : {}),
+  };
 }
 
 function unwrapEnvelope<T>(parsed: unknown): T | undefined {

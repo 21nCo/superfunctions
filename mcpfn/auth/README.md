@@ -187,7 +187,11 @@ clear may have removed those.
 
 An authorization still pending in the single state and verifier slots of a
 version before 0.2.0 when the upgrade is deployed is completed once, by the
-callback presenting its state; both slots are then emptied. Those slots record
+callback presenting its state; both slots are then emptied. Its verifier is
+read before its state is taken, so a read that fails leaves it for a retried
+callback. On a versioned store the verifier is handed over only while it is
+still the one read with the state, and an authorization a pre-0.2.0 worker
+starts meanwhile keeps its slots. Those slots record
 no start time, so the legacy authorization stays acceptable only until the
 session starts its next authorization (or clears its pending
 authorizations), which empties the state slot, as starting another
@@ -211,7 +215,16 @@ write fails is retried, with capped backoff and no attempt limit, until the
 claim deadline: one claim lifetime after the response arrived, or earlier if
 the claim's renewals failed and it lapses sooner. Renewal continues and the
 claim is kept meanwhile; if the write still fails at the deadline, the claim
-is left to expire rather than released, and the error is surfaced. A response lost in transit after the server accepted the
+is left to expire rather than released, and the error is surfaced. Before
+its request leaves, the holder records in its claim, with a conditional
+update, that the request was sent; when that write fails, nothing is sent.
+No worker takes over an expired claim that records a sent request for the
+token version still stored, since the server may have consumed that refresh
+token: it waits one more claim lifetime, re-reading the tokens, and uses the
+holder's rotation if it is stored meanwhile. Otherwise it answers
+`invalid_grant` and reports `MCPFN_OAUTH_REAUTHORIZATION_REQUIRED`; the
+SDK's invalidation removes that token version and the session authorizes
+again (a rotation the holder stores later still replaces the removal). A response lost in transit after the server accepted the
 refresh is a limit of the protocol: that rotation is lost and the session
 needs a new authorization. Claim expiry compares the clocks of different
 workers: keep them within a quarter of `refreshClaimTtlMs` of each other. The other workers wait until the
@@ -233,8 +246,8 @@ automatically. When calling the SDK's `auth()` directly, pass
 `fetchFn: provider.coordinateFetch()`, or give the transport
 `fetch: provider.coordinateFetch()`. A claim lasts 30 seconds without renewal
 (`refreshClaimTtlMs`); a waiting worker gives up with
-`temporarily_unavailable` after twice that, and a claim left by a stopped
-worker is taken over once it expires.
+`temporarily_unavailable` after twice that, and a claim left by a worker that
+stopped before sending its request is taken over once it expires.
 
 `invalidateCredentials("tokens")` is how the SDK reports a rejected grant. A
 rejection that came through `coordinateFetch()` removes the version it was
@@ -284,6 +297,10 @@ operations (and `takeLegacyPendingAuthorization` to complete authorizations
 left by an earlier version), and by declaring `consistency:
 "compare-and-set"` with `getTokenRecord()`, `compareAndSetTokens()`,
 `claimTokenRefresh()`, `renewTokenRefresh()` and `releaseTokenRefresh()`.
+`claimTokenRefresh()` must resolve `"dispatched"`, storing nothing, while
+another holder's expired claim for the same token version records
+`dispatched`, and keep such a claim until it is released or replaced;
+`renewTokenRefresh()` must store every field of the claim it is given.
 `clear("all" | "state" | "verifier")` must empty the single state/verifier
 slots it covers before it retires the pending authorizations, and with
 `"all"` retire them and remove the tokens in one write.

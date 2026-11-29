@@ -310,11 +310,13 @@ describe("OAuth sessions across workers and restarts", () => {
 
     // Worker B starts refreshing the same refresh token while A's refresh is
     // still unanswered; A's answer is released once B has found A's claim.
+    // A reads the claim to take it and again to mark it dispatched before it
+    // sends; B's attempt to take it is the third read.
     const b = worker(fixture, records);
     const release = fixture.holdRefreshes();
     let claimReads = 0;
     records.onGet = (key) => {
-      if (key.endsWith(":refresh-claim") && ++claimReads === 2) release();
+      if (key.endsWith(":refresh-claim") && ++claimReads === 3) release();
     };
     const first = auth(a, { serverUrl: fixture.resource, fetchFn: a.coordinateFetch() });
     await fixture.firstRefresh;
