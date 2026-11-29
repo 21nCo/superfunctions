@@ -268,7 +268,7 @@ const RUN = `${process.pid}-${Date.now()}`;
 export async function serveCleanup(
   db: Adapter,
   plugins: unknown[] = [attachmentCleanupPlugin()],
-  options: { tenant?: string; track?: <T>(work: Promise<T>) => Promise<T>; schema?: unknown } = {},
+  options: { tenant?: string; track?: <T>(work: Promise<T>) => Promise<T>; schema?: unknown; rest?: boolean } = {},
 ) {
   const tenant = options.tenant;
   const track = options.track ?? (<T>(work: Promise<T>) => work);
@@ -279,6 +279,7 @@ export async function serveCleanup(
     allowUnknownResources: true,
     plugins,
     ...(tenant ? { namespaceProvider: { getNamespace: () => tenant } } : {}),
+    ...(options.rest ? { rest: true } : {}),
   } as any);
   // Unique per server and run, so servers sharing a database (also one kept
   // between runs) never replay each other's mutations.

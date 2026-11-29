@@ -39,6 +39,7 @@ import {
   serveCleanup,
   uploadObject,
 } from "./helpers/commit-events-fixture.js";
+import { DbIdempotencyStore } from "../src/execution/idempotency-db.js";
 
 function pgliteAsPool(pg: PGlite): PostgresPool {
   const client = {
@@ -1306,6 +1307,114 @@ describe("DATA-54 commit events and unrelate of a watched join table", () => {
     expect(applied.body.result.deduped).not.toBe(true);
     expect(await rowsOf(base, "post_tags")).toEqual([]);
     expect(await events(base)).toHaveLength(1);
+  });
+});
+
+/**
+ * `db` as a server sees it when the process stops after a write commits but
+ * before its result is stored outside the write's transaction: every
+ * idempotency record written outside a transaction is lost, and those written
+ * inside one are kept.
+ */
+function losingResultsStoredAfterCommit(db: Adapter): Adapter {
+  const internal = new Proxy(db.internal as any, {
+    get(target, method) {
+      const value = Reflect.get(target, method, target);
+      if (typeof value !== "function") return value;
+      return (table: string, ...args: any[]) =>
+        table === "__datafn_idempotency" && (method === "create" || method === "update")
+          ? Promise.resolve(method === "update" ? 0 : undefined)
+          : value.call(target, table, ...args);
+    },
+  });
+  return new Proxy(db as any, {
+    get(target, key) {
+      if (key === "internal") return internal;
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as Adapter;
+}
+
+describe.each(variants)("DATA-54 commit events and a replay after a stop between commit and its stored result (%s)", { timeout: 60_000 }, (_name, makeDb) => {
+  type App = Awaited<ReturnType<typeof serveCleanup>>;
+  const restDelete = async (app: App, id: string, mutationId: string) => {
+    const res = await app.server.router.handle(
+      new Request(`http://localhost/datafn/resources/attachment/${encodeURIComponent(id)}?clientId=c&mutationId=${encodeURIComponent(mutationId)}`, { method: "DELETE" }),
+    );
+    return { status: res.status, body: (await res.json()) as Json };
+  };
+  // Each sends the same delete of att:1 every time it is called, and returns its result.
+  const deletes: Array<[string, (app: App, mutationId: string) => Promise<Json>]> = [
+    ["/mutation", async (app, mutationId) =>
+      (await app.send("mutation", app.mutation({ resource: "attachment", operation: "delete", id: "att:1", mutationId }))).body.result],
+    ["/mutation with a guard", async (app, mutationId) =>
+      (await app.send("mutation", app.mutation({ resource: "attachment", operation: "delete", id: "att:1", mutationId, if: { objectId: "obj-1" } }))).body.result],
+    ["REST DELETE", async (app, mutationId) => { const res = await restDelete(app, "att:1", mutationId); return res.body.result ?? res; }],
+    ["/transact (atomic: false)", async (app, mutationId) =>
+      (await app.send("transact", { atomic: false, steps: [{ mutation: app.mutation({ resource: "attachment", operation: "delete", id: "att:1", mutationId }) }] })).body.result.results[0]],
+    ["/transact", async (app, mutationId) =>
+      (await app.send("transact", { steps: [{ mutation: app.mutation({ resource: "attachment", operation: "delete", id: "att:1", mutationId }) }] })).body.result.results[0]],
+    ["/push", async (app, mutationId) => {
+      const body = (await app.send("push", {
+        clientId: "c",
+        mutations: [{ version: 1, clientId: "c", mutationId, resource: "attachment", operation: "delete", id: "att:1" }],
+      })).body;
+      return { ok: body.result?.applied?.includes(mutationId) === true, errors: body.result?.errors ?? [] };
+    }],
+  ];
+
+  it.each(deletes)("%s: the replay is settled by the result stored with the write, keeping a record recreated under the same id", async (_route, remove) => {
+    const db = await makeDb();
+    const app = await serveCleanup(losingResultsStoredAfterCommit(db), undefined, { rest: true });
+    await app.attach("att:1", "obj-1");
+    const mutationId = `replayed-delete-${Math.random().toString(36).slice(2)}`;
+
+    const first = await remove(app, mutationId);
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    expect(await attachmentIds(db)).toEqual([]);
+    // The id is used again, for a record that references another object.
+    await app.attach("att:1", "obj-2");
+
+    const replayed = await remove(app, mutationId);
+    expect(replayed.ok, JSON.stringify(replayed)).toBe(true);
+    expect(await attachmentIds(db)).toEqual(["att:1"]);
+    expect(objectIdsOf(await events(db))).toEqual(["obj-1"]);
+  });
+
+  it("keeps storing the result after commit for a store that cannot bind to the write's transaction", async () => {
+    const proto = DbIdempotencyStore.prototype as any;
+    const withDb = proto.withDb;
+    proto.withDb = undefined;
+    try {
+      const db = await makeDb();
+      const app = await serveCleanup(losingResultsStoredAfterCommit(db));
+      await app.attach("att:1", "obj-1");
+      const mutationId = `replayed-delete-${Math.random().toString(36).slice(2)}`;
+      expect((await deletes[0][1](app, mutationId)).ok).toBe(true);
+      await app.attach("att:1", "obj-2");
+
+      // Nothing was stored with the write, so the replay runs it again: the
+      // window the guide describes for such a store.
+      expect((await deletes[0][1](app, mutationId)).ok).toBe(true);
+      expect(await attachmentIds(db)).toEqual([]);
+      expect(objectIdsOf(await events(db))).toEqual(["obj-1", "obj-2"]);
+    } finally {
+      proto.withDb = withDb;
+    }
+  });
+
+  it("stores the result once, with the write, so a replay without a stop is deduplicated", async () => {
+    const db = await makeDb();
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    const mutationId = `replayed-delete-${Math.random().toString(36).slice(2)}`;
+    expect((await deletes[0][1](app, mutationId)).ok).toBe(true);
+    await app.attach("att:1", "obj-2");
+    const replayed = await app.send("mutation", app.mutation({ resource: "attachment", operation: "delete", id: "att:1", mutationId }));
+    expect(replayed.body.result).toMatchObject({ ok: true, deduped: true });
+    expect(await attachmentIds(db)).toEqual(["att:1"]);
+    expect(objectIdsOf(await events(db))).toEqual(["obj-1"]);
   });
 });
 

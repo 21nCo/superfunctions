@@ -1327,6 +1327,58 @@ export async function executeMutation(
   // clientId and mutationId are optional. When absent, skip idempotency tracking.
   // EXE-009: Use crypto.randomUUID() for unpredictable anonymous mutation IDs
   const effectiveMutationId = mutation.mutationId || randomUUID();
+  // DATA-41: a stored revision is issued only while the current server and
+  // resource issue revisions, and only to a retry of the record the stored
+  // revision belongs to.
+  const dedupedReplay = (cached: MutationResult): MutationResult => {
+    const { rev: _stored, revTarget: _target, ...replayed } = cached;
+    const rev = replayedRevision(cached, mutation);
+    return {
+      ...replayed,
+      ...(rev !== undefined && issuesRevisions(schema, mutation.resource) ? { rev } : {}),
+      deduped: true,
+    };
+  };
+  // DATA-54: with commit events installed, a write's request identity
+  // commits with the write. Inside its own transaction, after the fence, the
+  // write reads its stored result through a store bound to the transaction
+  // (a replay that the check above missed, because the first run committed
+  // but stopped before storing outside it, returns that result and writes
+  // nothing), and a success is stored there before commit, not after. So a
+  // replay can never run a committed delete again, delete a record recreated
+  // under the same id, and enqueue cleanup for its object. A store without
+  // withDb keeps storing after commit.
+  const txIdempotencyStore =
+    commitEvents && mutation.clientId && mutation.mutationId && idempotencyStore.withDb
+      ? idempotencyStore
+      : null;
+  let txReplay: MutationResult | null = null;
+  let txIdempotencyStored = false;
+  /** Returns true when a stored result settles this write inside the transaction. */
+  const replayInsideTransaction = async (txAdapter: Adapter): Promise<boolean> => {
+    if (!txIdempotencyStore) return false;
+    const stored = await txIdempotencyStore.withDb!(txAdapter).get(mutation.clientId!, mutation.mutationId!);
+    if (!stored || isRetryableMutationResult(stored)) return false;
+    txReplay = stored;
+    return true;
+  };
+  /** Stores a successful result through the transaction, and reads it back. */
+  const storeInsideTransaction = async (txAdapter: Adapter, result: MutationResult): Promise<void> => {
+    if (!txIdempotencyStore || !result.ok) return;
+    const txStore = txIdempotencyStore.withDb!(txAdapter);
+    await txStore.set(mutation.clientId!, mutation.mutationId!, withRevisionTarget(result, mutation));
+    // A store may log and swallow a failed write; the write must not commit
+    // without its result, so read it back and roll back when it is missing.
+    const stored = await txStore.get(mutation.clientId!, mutation.mutationId!);
+    if (!stored?.ok) throw new Error("The mutation result could not be stored with the write");
+    txIdempotencyStored = true;
+  };
+  /** The reply to a replay found inside the transaction, after it committed nothing. */
+  const settleTxReplay = async (): Promise<MutationResult> => {
+    await releasePermissionDirectoryTask();
+    if (permissionDirectoryTaskId) await reconcilePermissionDirectoryAfterCommit();
+    return dedupedReplay(txReplay!);
+  };
 
   // Check idempotency only when both IDs are provided
   if (mutation.clientId && mutation.mutationId) {
@@ -1335,16 +1387,7 @@ export async function executeMutation(
       mutation.mutationId,
     );
     if (cached && !isRetryableMutationResult(cached)) {
-      // DATA-41: a stored revision is issued only while the current server
-      // and resource issue revisions, and only to a retry of the record the
-      // stored revision belongs to.
-      const { rev: _stored, revTarget: _target, ...replayed } = cached as MutationResult;
-      const rev = replayedRevision(cached, mutation);
-      return {
-        ...replayed,
-        ...(rev !== undefined && issuesRevisions(schema, mutation.resource) ? { rev } : {}),
-        deduped: true,
-      };
+      return dedupedReplay(cached);
     }
   }
 
@@ -1514,9 +1557,12 @@ export async function executeMutation(
       await changeTracking.ensureReady();
       await changeTracking.ensureRevisionsReady();
       if (commitEvents) await ensureCommitEventTables(db, namespace);
+      // No DDL inside the transaction (MySQL commits it implicitly).
+      if (txIdempotencyStore) await txIdempotencyStore.ensureReady?.();
       await (db as any).transaction(async (txAdapter: Adapter) => {
         // DATA-54: the fence first, so commit-event decisions never interleave.
         if (commitEvents) await takeCommitEventFence(txAdapter, namespace);
+        if (await replayInsideTransaction(txAdapter)) return;
         // DATA-41: the write's own statements decide which revisions it raises.
         const txDb = withWriteEvidence(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
         // DI-002: Re-read record inside transaction to prevent TOCTOU
@@ -1557,6 +1603,7 @@ export async function executeMutation(
           // effects and change tracking together.
           throw { __datafnMutationFailed: true };
         }
+        await storeInsideTransaction(txAdapter, txMutationResult);
       });
     } catch (err: any) {
       if (err?.__datafnGuardFailed) {
@@ -1571,6 +1618,7 @@ export async function executeMutation(
       }
     }
 
+    if (txReplay) return await settleTxReplay();
     if (guardFailed) {
       await releasePermissionDirectoryTask();
       if (permissionDirectoryTaskId) {
@@ -1602,7 +1650,7 @@ export async function executeMutation(
       if (searchProvider && (txMutationResult as MutationResult).ok) {
         await tryUpdateSearchIndex(searchProvider, mutation, db, namespace, logger, multiRegionRuntime);
       }
-      if (mutation.clientId && mutation.mutationId && !commitEventsUncached) {
+      if (mutation.clientId && mutation.mutationId && !commitEventsUncached && !txIdempotencyStored) {
         await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
       }
       return txMutationResult as MutationResult;
@@ -1657,8 +1705,11 @@ export async function executeMutation(
       await changeTracking.ensureReady();
       await changeTracking.ensureRevisionsReady();
       if (commitEvents) await ensureCommitEventTables(db, namespace);
+      // No DDL inside the transaction (MySQL commits it implicitly).
+      if (txIdempotencyStore) await txIdempotencyStore.ensureReady?.();
       await (db as any).transaction(async (txAdapter: Adapter) => {
         if (commitEvents) await takeCommitEventFence(txAdapter, namespace);
+        if (await replayInsideTransaction(txAdapter)) return;
         const txDb = withWriteEvidence(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
         txMutationResult = await executeMutationCore(
           mutation,
@@ -1678,6 +1729,7 @@ export async function executeMutation(
         if (!txMutationResult.ok) {
           throw { __datafnMutationFailed: true };
         }
+        await storeInsideTransaction(txAdapter, txMutationResult);
       });
     } catch (err: any) {
       if (!err?.__datafnMutationFailed) {
@@ -1690,6 +1742,7 @@ export async function executeMutation(
       }
     }
 
+    if (txReplay) return await settleTxReplay();
     if (txMutationResult) {
       await releasePermissionDirectoryTask();
       if ((txMutationResult as MutationResult).ok) {
@@ -1700,7 +1753,7 @@ export async function executeMutation(
       if (searchProvider && (txMutationResult as MutationResult).ok) {
         await tryUpdateSearchIndex(searchProvider, mutation, db, namespace, logger, multiRegionRuntime);
       }
-      if (mutation.clientId && mutation.mutationId && !commitEventsUncached) {
+      if (mutation.clientId && mutation.mutationId && !commitEventsUncached && !txIdempotencyStored) {
         await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
       }
       return txMutationResult as MutationResult;

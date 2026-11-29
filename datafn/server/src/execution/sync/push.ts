@@ -389,6 +389,9 @@ export async function executePush(
     });
   } else {
     await changeTracking.ensureReady();
+    // DATA-54: the idempotency table too, before any write transaction
+    // stores a result in it (no DDL inside one: MySQL commits it implicitly).
+    if (commitEvents && idempotencyStore.withDb) await idempotencyStore.ensureReady?.();
     if (commitEvents) {
       try {
         await ensureCommitEventTables(db, namespace);
@@ -1238,15 +1241,43 @@ export async function executePush(
   /**
    * Record a mutation as successfully applied.
    */
-  async function recordMutationSuccess(mut: any, revision?: DatafnPushRevision) {
+  async function recordMutationSuccess(mut: any, revision?: DatafnPushRevision, storedWithWrite = false) {
     applied.push(mut.mutationId);
-    const result: MutationResult = {
+    if (revision) revisions[mut.mutationId] = revision;
+    if (!storedWithWrite) await idempotencyStore.set(mut.clientId, mut.mutationId, successResult(mut, revision));
+    batchLocalSeen.set(`${mut.clientId}:${mut.mutationId}`, true);
+  }
+
+  /** The result stored for a mutation that was applied. */
+  function successResult(mut: any, revision?: DatafnPushRevision): MutationResult {
+    return {
       ok: true, mutationId: mut.mutationId, affectedIds: [mut.id], errors: [], deduped: false,
       ...(revision ? { rev: revision.rev, revTarget: { resource: revision.resource, id: revision.id } } : {}),
     };
-    if (revision) revisions[mut.mutationId] = revision;
-    await idempotencyStore.set(mut.clientId, mut.mutationId, result);
-    batchLocalSeen.set(`${mut.clientId}:${mut.mutationId}`, true);
+  }
+
+  /** Whether a stored result settles a replayed mutation without running it again. */
+  function settlesReplay(stored: MutationResult | null): stored is MutationResult {
+    return Boolean(stored && (stored.ok || (stored.errors?.length && !isRetryableMutationResult(stored))));
+  }
+
+  /** Reports a replayed mutation from its stored result. */
+  function replayStoredResult(mut: any, stored: MutationResult) {
+    const batchKey = `${mut.clientId}:${mut.mutationId}`;
+    if (stored.ok) {
+      applied.push(mut.mutationId);
+      // A deduplicated reply carries the stored revision without a row, so
+      // it discloses nothing the caller cannot read now, and only to a
+      // retry of the record that revision belongs to.
+      const replayRev = replayedRevision(stored, mut);
+      if (replayRev !== undefined && issuesRevisions(schema, mut.resource)) {
+        revisions[mut.mutationId] = { resource: mut.resource, id: mut.id, rev: replayRev };
+      }
+      batchLocalSeen.set(batchKey, true);
+      return;
+    }
+    errors.push({ mutationId: mut.mutationId, code: stored.errors[0].code, message: stored.errors[0].message, path: stored.errors[0].path || "$", retryable: false });
+    batchLocalSeen.set(batchKey, false);
   }
 
   // ---- Process each mutation ----
@@ -1332,26 +1363,9 @@ export async function executePush(
 
     // Cross-batch dedup
     const cached = await idempotencyStore.get(mut.clientId, mut.mutationId);
-    if (cached) {
-      if (cached.ok) {
-        applied.push(mut.mutationId);
-        // A deduplicated reply carries the stored revision without a row, so
-        // it discloses nothing the caller cannot read now, and only to a
-        // retry of the record that revision belongs to.
-        const replayRev = replayedRevision(cached, mut);
-        if (replayRev !== undefined && issuesRevisions(schema, mut.resource)) {
-          revisions[mut.mutationId] = { resource: mut.resource, id: mut.id, rev: replayRev };
-        }
-        batchLocalSeen.set(batchKey, true);
-        continue;
-      } else if (
-        cached.errors?.length &&
-        !isRetryableMutationResult(cached)
-      ) {
-        errors.push({ mutationId: mut.mutationId, code: cached.errors[0].code, message: cached.errors[0].message, path: cached.errors[0].path || "$", retryable: false });
-        batchLocalSeen.set(batchKey, false);
-        continue;
-      }
+    if (settlesReplay(cached)) {
+      replayStoredResult(mut, cached);
+      continue;
     }
 
     const shareableAuthz = await validateShareableOperationAccess({
@@ -1419,10 +1433,26 @@ export async function executePush(
       let mutationRecorded: ChangeEntryInput[] = [];
       const mutationResourceSeqs: Record<string, number> = {};
       const pendingChangeEvents: number[] = [];
+      // DATA-54: with commit events installed, the mutation's request
+      // identity commits with it (see executeMutation): under the fence, a
+      // result stored by a run that committed but stopped before the check
+      // above could see it settles the replay, and a success is stored
+      // inside the transaction rather than after it.
+      const txIdempotency = commitEvents && idempotencyStore.withDb ? idempotencyStore : null;
+      let txReplay: MutationResult | null = null;
+      let storedWithWrite = false;
       try {
         await (db as any).transaction(async (txAdapter: Adapter) => {
           // DATA-54: the fence first, so commit-event decisions never interleave.
           if (commitEvents) await takeCommitEventFence(txAdapter, namespace);
+          const txStore = txIdempotency?.withDb!(txAdapter);
+          if (txStore) {
+            const stored = await txStore.get(mut.clientId, mut.mutationId);
+            if (settlesReplay(stored)) {
+              txReplay = stored;
+              return;
+            }
+          }
           // DATA-41: the write's own statements decide which revisions it raises.
           const txDb = withWriteEvidence(withCommitEvents(txAdapter, commitEvents, namespace, true), true);
           // Execute operation inside transaction
@@ -1467,6 +1497,15 @@ export async function executePush(
           // failure rolls the whole write back (no retry in an aborted one).
           await recordWriteChangesWithRetry(txChangeTracking, recorded, txDb, 2, logger);
           mutationRevision = await postWriteRevision(mut, txDb, recorded, true);
+          if (txStore) {
+            await txStore.set(mut.clientId, mut.mutationId, successResult(mut, mutationRevision));
+            // A store may log and swallow a failed write; the mutation must
+            // not commit without its result, so read it back.
+            if (!(await txStore.get(mut.clientId, mut.mutationId))?.ok) {
+              throw new Error("The mutation result could not be stored with the write");
+            }
+            storedWithWrite = true;
+          }
         });
         sequenceAllocation.initialBatchAllocated = txSequenceAllocation.initialBatchAllocated;
         sequenceAllocation.pool = txSequenceAllocation.pool;
@@ -1520,10 +1559,14 @@ export async function executePush(
         }
       }
 
-      if (mutationSucceeded) {
+      if (mutationSucceeded && txReplay) {
+        // The transaction wrote nothing but the fence.
+        await reconcilePermissionDirectoryAfterSettlement(true);
+        replayStoredResult(mut, txReplay);
+      } else if (mutationSucceeded) {
         noteBatchRevisions(mutationRecorded);
         await reconcilePermissionDirectoryAfterSettlement(true);
-        await recordMutationSuccess(mut, mutationRevision);
+        await recordMutationSuccess(mut, mutationRevision, storedWithWrite);
       }
     } else {
       if (commitEvents && commitEventsWriteMayDelete(schema, commitEvents, mut)) {
