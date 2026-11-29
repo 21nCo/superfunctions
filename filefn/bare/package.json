@@ -1,6 +1,6 @@
 {
   "name": "filefn",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "description": "FileFn: import \"filefn\" for @filefn/server",
   "type": "module",
   "exports": {
@@ -20,7 +20,7 @@
     "test": "node --test test/front-door.test.mjs"
   },
   "dependencies": {
-    "@filefn/server": "0.7.2"
+    "@filefn/server": "0.8.0"
   },
   "license": "MIT",
   "repository": {
