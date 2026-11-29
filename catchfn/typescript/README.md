@@ -43,9 +43,9 @@ errors.stop();
 sockets.stop();
 ```
 
-## Evidence events v1
+## Evidence event formats
 
-Every event has `schemaVersion: 1`, a `kind` (`"console"`, `"network"`,
+Every event has a `schemaVersion`, a `kind` (`"console"`, `"network"`,
 `"breadcrumb"`, `"error"` or `"websocket"`), a `seq` capture-order number and a `timestamp` in epoch
 milliseconds, plus the fields of its kind. The format is closed: extra fields
 are invalid. Check an event with `validateEvidenceEvent(event)` (returns a list
@@ -65,14 +65,15 @@ callable `toJSON`.
 
 Captured events are frozen.
 
-Starting with 0.2.0, console collectors record metadata. Use `argumentCount`
+Starting with 0.2.0, console collectors record metadata with `schemaVersion: 2`.
+The other collectors continue to emit version 1. Use `argumentCount`
 to show how many arguments were passed. The original console call receives
 the arguments unchanged, and the collector never inspects their contents.
 Wrapped calls omit coordinates and never request a stack. If your instrumentation
 already knows the numeric call site, use `collector.record(level, argumentCount,
 lineno, colno)` to record it directly. This method can be used without starting
-the console wrappers. V1 validators still accept saved events with `args`
-from earlier releases.
+the console wrappers. The current validators accept saved v1 events with `args`
+from earlier releases. Update validators before consuming the new console events.
 
 ## Time-window queries
 
@@ -195,9 +196,9 @@ uncaught error while it runs.
 - A thrown value or reason that is an `Error` gives `name`, `message` and
   `stack`, serialized as one entry; reading diagnostics can run the error's own
   getters. A linear scan replaces absolute stack URLs with
-  `[REDACTED_URL]` before applying the size limit. Recognizable frames
-  may retain numeric positions when the URL has an unambiguous boundary
-  with those digits. Any other value is serialized into
+  `[REDACTED_URL]` before applying the size limit. A URL token's numeric
+  suffix can belong to the URL, so the scan masks it too. The browser's
+  numeric error-event fields described above still carry locations. Any other value is serialized into
   `value`, and `message` holds it as text (a string as is, anything else as
   its JSON). An uncaught error whose `ErrorEvent.error` is `null` or
   `undefined` has no `value`: a cross-origin `"Script error."` and an

@@ -72,6 +72,7 @@ assert.equal(globalThis.WebSocket, pageSocket);
 assert.equal(errors.size(), 0);
 const events = [...consoleCollector.collect(), ...network.collect(), ...breadcrumbs.collect({ since: 0 }), ...sockets.collect()];
 assert.deepEqual(events.map((event) => event.kind), ["console", "network", "breadcrumb", "websocket", "websocket"]);
+assert.deepEqual(events.map((event) => event.schemaVersion), [2, 1, 1, 1, 1]);
 assert.equal(events.at(-1).size, 3);
 for (const event of events) assert.deepEqual(validateEvidenceEvent(JSON.parse(JSON.stringify(event))), []);
 assert.ok(!JSON.stringify(events).includes("packed-secret"));
@@ -83,7 +84,7 @@ const cjsConsumer = `
 const assert = require("node:assert/strict");
 const catchfn = require("catchfn");
 assert.equal(typeof catchfn.ConsoleCollector, "function");
-assert.equal(catchfn.evidenceEventSchema.$id, "urn:catchfn:evidence-event:v1");
+assert.equal(catchfn.evidenceEventSchema.$id, "urn:catchfn:evidence-event:v2");
 const buffer = new catchfn.RingBuffer(2);
 for (const timestamp of [1, 2, 3]) buffer.push({ timestamp });
 assert.deepEqual(buffer.query({ since: 2, until: 3 }).map((entry) => entry.timestamp), [2, 3]);

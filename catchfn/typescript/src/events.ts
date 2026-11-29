@@ -1,14 +1,15 @@
 /**
- * Evidence events, schema version 1.
+ * Versioned evidence events.
  *
  * Every collector records its observations as one of these events. The
- * format is closed: a v1 event has exactly the fields below, and a consumer
+ * formats are closed: an event has exactly the fields below, and a consumer
  * can check one with {@link validateEvidenceEvent} or with any JSON Schema
  * validator and {@link evidenceEventSchema}.
  */
 import type { SerializedValue } from "./utils/serialization.js";
 
 export const EVIDENCE_SCHEMA_VERSION = 1 as const;
+export const CONSOLE_EVIDENCE_SCHEMA_VERSION = 2 as const;
 
 export const EVIDENCE_KINDS = ["console", "network", "breadcrumb", "error", "websocket"] as const;
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
@@ -43,7 +44,8 @@ export interface EvidenceEventBase {
   timestamp: number;
 }
 
-export interface ConsoleEvidenceEvent extends EvidenceEventBase {
+export interface ConsoleEvidenceEvent extends Omit<EvidenceEventBase, "schemaVersion"> {
+  schemaVersion: typeof CONSOLE_EVIDENCE_SCHEMA_VERSION;
   kind: "console";
   level: ConsoleLevel;
   argumentCount: number;
@@ -138,11 +140,11 @@ const base = {
 
 const stringRecord = { type: "object", additionalProperties: { type: "string" } } as const;
 
-/** JSON Schema (draft 2020-12) for one v1 evidence event. */
+/** JSON Schema (draft 2020-12) for one supported evidence event. */
 export const evidenceEventSchema = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "urn:catchfn:evidence-event:v1",
-  title: "catchfn evidence event v1",
+  $id: "urn:catchfn:evidence-event:v2",
+  title: "catchfn evidence event",
   oneOf: [
     {
       type: "object",
@@ -150,6 +152,7 @@ export const evidenceEventSchema = {
       required: ["schemaVersion", "kind", "seq", "timestamp", "level", "argumentCount", "source"],
       properties: {
         ...base,
+        schemaVersion: { const: CONSOLE_EVIDENCE_SCHEMA_VERSION },
         kind: { const: "console" },
         level: { enum: [...CONSOLE_LEVELS] },
         argumentCount: safeInteger,
@@ -286,7 +289,13 @@ interface Shape {
 
 const shapes: Record<EvidenceKind, Shape> = {
   console: {
-    required: { ...common, level: oneOf(CONSOLE_LEVELS), argumentCount: isNonNegativeInteger, source: (value) => value === "console" },
+    required: {
+      ...common,
+      schemaVersion: (value) => value === CONSOLE_EVIDENCE_SCHEMA_VERSION,
+      level: oneOf(CONSOLE_LEVELS),
+      argumentCount: isNonNegativeInteger,
+      source: (value) => value === "console",
+    },
     optional: { lineno: isNonNegativeInteger, colno: isNonNegativeInteger },
   },
   network: {
@@ -337,14 +346,14 @@ const legacyConsole: Shape = {
 };
 
 /**
- * Check a value against the v1 event format. Returns the list of problems;
- * an empty list means the value is a valid v1 event.
+ * Check a value against the supported event formats. An empty problem
+ * list means the value is a valid evidence event.
  */
 export function validateEvidenceEvent(value: unknown): string[] {
   try {
     return problems(value);
   } catch {
-    // A throwing getter, a proxy or a structure too deep to walk is not a v1 event.
+    // A throwing getter, a proxy or a structure too deep to walk is invalid.
     return ["event could not be read"];
   }
 }

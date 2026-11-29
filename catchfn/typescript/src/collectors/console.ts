@@ -1,4 +1,4 @@
-import { CONSOLE_LEVELS, EVIDENCE_SCHEMA_VERSION, freezeEvent, takeSeq, type ConsoleEvidenceEvent, type ConsoleLevel } from "../events.js";
+import { CONSOLE_EVIDENCE_SCHEMA_VERSION, CONSOLE_LEVELS, freezeEvent, takeSeq, type ConsoleEvidenceEvent, type ConsoleLevel } from "../events.js";
 import { nonnegativeInteger, now } from "../utils/platform.js";
 import { RingBuffer, assertCapacity, type CollectWindow } from "../utils/ring-buffer.js";
 
@@ -93,7 +93,7 @@ export class ConsoleCollector {
     const timestamp = now();
     if (timestamp === undefined) return;
     this.events.push(freezeEvent({
-      schemaVersion: EVIDENCE_SCHEMA_VERSION,
+      schemaVersion: CONSOLE_EVIDENCE_SCHEMA_VERSION,
       kind: "console",
       seq: takeSeq(),
       timestamp,

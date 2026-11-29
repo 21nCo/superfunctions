@@ -24,12 +24,12 @@ afterEach(() => {
 });
 
 describe("ConsoleCollector capture", () => {
-  it("records every level as a v1 console event and still calls the page's console", () => {
+  it("records every level as a v2 console event and still calls the page's console", () => {
     collector.start();
     for (const level of CONSOLE_LEVELS) console[level](`via ${level}`, 1);
     const events = collector.collect();
     expect(events.map((event) => event.level)).toEqual([...CONSOLE_LEVELS]);
-    expect(events[0]).toMatchObject({ schemaVersion: 1, kind: "console", source: "console", argumentCount: 2 });
+    expect(events[0]).toMatchObject({ schemaVersion: 2, kind: "console", source: "console", argumentCount: 2 });
     for (const level of CONSOLE_LEVELS) expect(page[level]).toHaveBeenCalledWith(`via ${level}`, 1);
     const seqs = events.map((event) => event.seq);
     expect([...seqs].sort((a, b) => a - b)).toEqual(seqs);

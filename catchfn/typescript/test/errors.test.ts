@@ -79,7 +79,7 @@ describe("ErrorCollector", () => {
     expect(collector.collect()).toEqual([]);
   });
 
-  it("masks script URLs in the stack and keeps unambiguous numeric positions", () => {
+  it("masks script URLs and their ambiguous suffixes in the stack", () => {
     collector.start();
     const error = new Error("from script");
     // Userinfo is built at runtime, so no credential-shaped URL is committed.
@@ -106,7 +106,7 @@ describe("ErrorCollector", () => {
       expect(event.stack).not.toContain("test-user");
       expect(event.stack).not.toContain("4321");
       expect(event.stack).toContain("at deep ([REDACTED_URL])");
-      expect(event.stack).toContain("at spaced ([REDACTED_URL]:11:22)  \n");
+      expect(event.stack).toContain("at spaced ([REDACTED_URL])  \n");
       expect(event.stack).toMatch(/load@\[REDACTED_URL\]$/);
     }
     expect(collector.size()).toBe(2);
@@ -139,7 +139,7 @@ describe("ErrorCollector", () => {
     Object.defineProperty(error, "stack", { value: new String("    at https://example.com/app.js:11:22") });
     reject(error);
     expect(collector.collect()[0]).toMatchObject({
-      message: "test-boxed-message", stack: "    at [REDACTED_URL]:11:22",
+      message: "test-boxed-message", stack: "    at [REDACTED_URL]",
     });
     expect(conversion).not.toHaveBeenCalled();
   });
@@ -205,6 +205,18 @@ describe("ErrorCollector", () => {
     nested.password = "test-inner-password";
     const stack = "Error: test-frame\n    at fn (" + outer.href + nested.href + ":11:22)";
     expect(redactStack(stack)).toBe("Error: test-frame\n    at fn ([REDACTED_URL])");
+  });
+
+  it("masks digits belonging to a long path before a line-only position", () => {
+    const stack = "    at fn (https://example.com/" + "a".repeat(11_000) + "/report:123456789:42)";
+    expect(redactStack(stack)).toBe("    at fn ([REDACTED_URL])");
+  });
+
+  it("bounds retained delimiters before assembling a redacted stack", () => {
+    const stack = "    at fn (https://example.com/app.js:1:2" + ")".repeat(1_000_000);
+    const output = redactStack(stack, 128);
+    expect(output).toHaveLength(128);
+    expect(output).toMatch(/^    at fn \(\[REDACTED_URL\]\)+$/);
   });
 
   it("stops parsing before frames beyond the retained stack prefix", () => {

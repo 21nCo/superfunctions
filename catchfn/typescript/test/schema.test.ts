@@ -5,7 +5,7 @@ import { validateWithSchema } from "./schema-helper.js";
 
 const valid = {
   console: { schemaVersion: 1, kind: "console", seq: 0, timestamp: 1, level: "warn", args: ["x", { a: [1] }] },
-  consoleMetadata: { schemaVersion: 1, kind: "console", seq: 0, timestamp: 1, level: "warn", argumentCount: 2, source: "console", lineno: 4, colno: 5 },
+  consoleMetadata: { schemaVersion: 2, kind: "console", seq: 0, timestamp: 1, level: "warn", argumentCount: 2, source: "console", lineno: 4, colno: 5 },
   network: { schemaVersion: 1, kind: "network", seq: 1, timestamp: 2, transport: "fetch", method: "GET", url: "/a", status: 200, statusText: "OK", duration: 3.5, requestHeaders: { a: "b" } },
   breadcrumb: { schemaVersion: 1, kind: "breadcrumb", seq: 2, timestamp: 3, type: "user", message: "m", data: { k: null }, category: "c", level: "warning" },
   error: { schemaVersion: 1, kind: "error", seq: 3, timestamp: 4, source: "error", message: "boom", name: "TypeError", stack: "TypeError: boom", filename: "/app.js", lineno: 1, colno: 0 },
@@ -20,6 +20,7 @@ const valid = {
 const invalid: Array<[string, unknown]> = [
   ["a non-object", "event"],
   ["another schema version", { ...valid.console, schemaVersion: 2 }],
+  ["console metadata claiming the legacy version", { ...valid.consoleMetadata, schemaVersion: 1 }],
   ["an unknown kind", { ...valid.console, kind: "trace" }],
   ["a missing required field", { ...valid.console, args: undefined }],
   ["an extra field", { ...valid.console, extra: true }],
@@ -55,7 +56,7 @@ const invalid: Array<[string, unknown]> = [
 
 const strip = (value: unknown) => JSON.parse(JSON.stringify(value));
 
-describe("evidence event v1 schema", () => {
+describe("versioned evidence event schema", () => {
   it.each(Object.entries(valid))("accepts a %s event in both validators", (_kind, event) => {
     expect(validateWithSchema(event), JSON.stringify(validateWithSchema.errors)).toBe(true);
     expect(validateEvidenceEvent(event)).toEqual([]);
