@@ -134,10 +134,10 @@ It connects to the database, compares each library's schema with the tables ther
 
 ### 4. Apply Migrations
 
-Review the generated files, then apply them to the database `generate-migration` connected to. Every migration, for
-every adapter, also records the library's new version in the `_superfunctions_schema_versions` table, which nothing
-creates for you. Create it once per database, before the first migration (PostgreSQL and SQLite; on MySQL make
-`namespace` a `VARCHAR(255)`):
+Review the generated files, then apply them to the database `generate-migration` connected to. These steps are for the
+Drizzle setup above; Prisma and Kysely projects follow [Adapter Support](https://github.com/21nCo/superfunctions/blob/dev/packages/cli/README.md#adapter-support). Every migration also
+records the library's new version in the `_superfunctions_schema_versions` table, which nothing creates for you. Create
+it once per database, before the first migration (PostgreSQL and SQLite; on MySQL make `namespace` a `VARCHAR(255)`):
 
 ```sql
 CREATE TABLE IF NOT EXISTS _superfunctions_schema_versions (
@@ -147,37 +147,30 @@ CREATE TABLE IF NOT EXISTS _superfunctions_schema_versions (
 );
 ```
 
-The format depends on the adapter:
+Drizzle migrations are plain SQL files (`<timestamp>_<library>_v<version>.sql`). The Drizzle connection reads the version
+table only when you give it the table's Drizzle definition as `adapter.drizzle.schemaVersionsTable`, so
+`generate-migration` and `status` see each library's current version (without it they plan every run from version 0):
 
-- **Drizzle** writes plain SQL files (`<timestamp>_<library>_v<version>.sql`). The Drizzle connection reads the version
-  table only when you give it the table's Drizzle definition as `adapter.drizzle.schemaVersionsTable`, so
-  `generate-migration` and `status` see each library's current version (without it they plan every run from version 0):
+```javascript
+import { integer, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
 
-  ```javascript
-  import { integer, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
+const schemaVersionsTable = pgTable('_superfunctions_schema_versions', {
+  namespace: text('namespace').primaryKey(),
+  version: integer('version').notNull(),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+});
+// adapter: { type: 'drizzle', drizzle: { dialect: 'postgres', connectionString, schemaVersionsTable } }
+```
 
-  const schemaVersionsTable = pgTable('_superfunctions_schema_versions', {
-    namespace: text('namespace').primaryKey(),
-    version: integer('version').notNull(),
-    updatedAt: timestamp('updated_at').notNull().defaultNow(),
-  });
-  // adapter: { type: 'drizzle', drizzle: { dialect: 'postgres', connectionString, schemaVersionsTable } }
-  ```
+Then apply each file, in order, with your database client, stopping at the first error. For PostgreSQL, substituting
+the generated filename:
 
-  Then apply each file, in order, with your database client, stopping at the first error. For PostgreSQL, substituting
-  the generated filename:
+```bash
+psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -f "migrations/1700000000000_authfn_v1.sql"
+```
 
-  ```bash
-  psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -f "migrations/1700000000000_authfn_v1.sql"
-  ```
-
-- **Prisma** writes Prisma migration folders (`<timestamp>_<library>_v<version>/migration.sql`); with `migrationsDir`
-  set to `prisma/migrations`, apply them with `npx prisma migrate deploy`.
-- **Kysely** writes TypeScript migration modules with `up` and `down`; apply them with your Kysely migrator, for example
-  `npx kysely-ctl migrate up` (install `kysely-ctl` first).
-
-`npx superfunctions how-to-migrate` prints the Prisma and Kysely commands above; for Drizzle it suggests `drizzle-kit`,
-which applies a Drizzle schema rather than these SQL files, so apply them with your database client as shown.
+`npx superfunctions how-to-migrate` suggests `drizzle-kit` for Drizzle, which applies a Drizzle schema rather than
+these SQL files, so apply them with your database client as shown.
 
 `superfunctions init` writes the config as a plain object, which loads without `@superfunctions/cli` installed. The
 examples above import `defineConfig` from `@superfunctions/cli` for editor types; that needs `@superfunctions/cli` as
