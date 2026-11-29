@@ -91,13 +91,17 @@ export function separatorEnd(text: string, start: number, end: number): number {
   let k = start - 2;
   while (k >= 0 && k > start - 64 && /[\w.-]/.test(text[k])) k -= 1;
   if (text[start - 1] === "<" || (text[start - 1] === ":" && text[k] === "<")) {
-    // The tag ends at the first > outside a quoted attribute value (attr="a>b"); /> closes an empty element.
+    // The tag ends at the first > outside a quoted attribute value (attr="a>b"); /> closes an empty element. A quote
+    // left open in the bound fails closed: the first > in it ends the tag.
     let quote = "";
+    let first = -1;
     for (let j = end; j < Math.min(text.length, end + 256); j += 1) {
+      if (text[j] === ">" && first < 0) first = j;
       if (quote !== "") quote = text[j] === quote ? "" : quote;
       else if (text[j] === '"' || text[j] === "'") quote = text[j];
       else if (text[j] === ">") return text[j - 1] === "/" ? -1 : j + 1;
     }
+    if (quote !== "" && first >= 0 && text[first - 1] !== "/") return first + 1;
   }
   return -1;
 }

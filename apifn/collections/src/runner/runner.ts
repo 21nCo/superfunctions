@@ -388,6 +388,22 @@ function withheldResult(result: RequestResult): RequestResult {
   };
 }
 
+/**
+ * A sanitized result as streamed before the run's registry is complete: the request as sent (its credentials were
+ * collected before the send) and the outcomes (status, codes, durations, assertion names and pass/fail); the
+ * response's headers and body, assertion values and error text are withheld (the final report holds them).
+ */
+function streamedResult(result: RequestResult): RequestResult {
+  const withheld = `${WITHHELD} (in the final report)`;
+  return {
+    ...result,
+    response: result.response && { status: result.response.status, size: result.response.size, headers: {}, body: withheld },
+    assertions: result.assertions.map(({ name, passed }) => ({ name, passed })),
+    attempts: result.attempts?.map(({ attempt, statusCode, duration }) => ({ attempt, statusCode, duration })),
+    error: result.error === undefined ? undefined : withheld,
+  };
+}
+
 function sanitizeResult(result: RequestResult, redactHeaders: string[], registry: CredentialRegistry, provenanceIncomplete = false, resanitize = false): RequestResult {
   try {
     return sanitizeRequestResult(result, { redactHeaders, registry, provenanceIncomplete, resanitize });
@@ -841,13 +857,14 @@ export async function runCollection(
     return { incomplete: false, result: sanitizeResult(skippedResult(entry), redactList, registry) };
   };
   // onRequestComplete runs as each result is finished, before the next send, so a callback that throws stops the
-  // run there. It gets a fresh sanitization (a new object with the sanitizer's state), so a reporter that writes to it
-  // cannot change the report. A value a later request first reveals cannot be retracted from a streamed record; the
-  // returned report and onComplete are built with the registry as it stands at completion.
+  // run there (parallel workers send nothing more). A streamed record cannot be retracted, and a later request may
+  // reveal a value this response echoed, so it carries only what the registry already covers (streamedResult); the
+  // returned report and onComplete hold every detail, sanitized with the registry as it stands at completion.
+  let failure: { error: unknown } | undefined;
   const stream = (index: number): void => {
     if (!reporter?.onRequestComplete) return;
     const { result, incomplete } = results[index]!;
-    const copy = sanitizeResult(result, redactList, registry, incomplete, true);
+    const copy = streamedResult(sanitizeResult(result, redactList, registry, incomplete, true));
     resultItems.set(copy, entries[index].item);
     reporter.onRequestComplete(copy);
   };
@@ -881,7 +898,7 @@ export async function runCollection(
     let pointer = 0;
 
     async function worker(): Promise<void> {
-      while (pointer < entries.length) {
+      while (pointer < entries.length && !failure) {
         const index = pointer;
         pointer += 1;
 
@@ -890,27 +907,31 @@ export async function runCollection(
         }
 
         const scripts = selected.get(entries[index]);
-        if (!scripts) {
-          skipAndReport(index);
-          continue;
-        }
-
-        const finished = await run(entries[index], scripts, true);
-        results[index] = finished;
-        stream(index);
-        if (options.bail && failed(finished)) {
-          bailTriggered = true;
+        try {
+          if (!scripts) {
+            skipAndReport(index);
+            continue;
+          }
+          const finished = await run(entries[index], scripts, true);
+          results[index] = finished;
+          if (options.bail && failed(finished)) {
+            bailTriggered = true;
+          }
+          if (!failure) stream(index);
+        } catch (error) {
+          failure ??= { error };
         }
       }
     }
 
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    if (failure) throw failure.error;
   } else {
     for (let index = 0; index < entries.length; index += 1) {
       const entry = entries[index];
 
       if (options.bail && bailTriggered) {
-        results[index] = skip(entry);
+        skipAndReport(index);
         continue;
       }
 

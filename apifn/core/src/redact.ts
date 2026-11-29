@@ -339,9 +339,10 @@ class Registry implements CredentialRegistry {
       const oauth = exchangeIn(parsed.value);
       walkJson(parsed.value, this.collecting(oauth));
       // Members a parser drops (earlier duplicates in one object) are on the wire: each is walked as a kept member is,
-      // with its object's scalar pair siblings ({"name":"access_token","value":V,"name":"x"}); a credential-named number
-      // is recorded as written too (123456e1). Dropped values past the body's own length make provenance incomplete.
-      const scan = droppedMembers(body, (key) => key.length <= 256 && isParamName(key, this.names, true), (key) => NAME_KEYS.has(key.toLowerCase()) || VALUE_KEYS.has(key.toLowerCase()));
+      // and a dropped pair member pairs every value with a credential name ({"name":"access_token","value":V,"name":"x"});
+      // a credential-named number is recorded as written too (123456e1). Past the body's length, provenance is incomplete.
+      const pair = (key: string) => (NAME_KEYS.has(key.toLowerCase()) ? "name" : VALUE_KEYS.has(key.toLowerCase()) ? "value" : undefined);
+      const scan = droppedMembers(body, (key) => key.length <= 256 && isParamName(key, this.names, true), pair);
       if (!scan) this.incompleteSeen = true;
       for (const member of scan?.dropped ?? []) walkJson(member, this.collecting(oauth));
       for (const [key, written] of scan?.numbers ?? []) mask(this.collecting(oauth), key, [JSON.parse(written) as unknown, written], "member");
@@ -596,7 +597,7 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   const key = percentDecode(segments[keyed].slice(start, eq));
   // A URL under a key that names no credential (a ;next= value with userinfo) keeps its host, path and parts, its userinfo
   // and credentials redacted as a URL's are; one the parser reads with userinfo only once decoded is cut whole.
-  const nested = cut && !(isBaseBodyKey(key) || isParamName(key, ctx.names)) ? safe(() => new URL(tail), undefined) : undefined;
+  const nested = cut && depth < MAX_NESTING && !(isBaseBodyKey(key) || isParamName(key, ctx.names)) ? safe(() => new URL(tail), undefined) : undefined;
   if (nested && (nested.username !== "" || nested.password !== "")) {
     segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${urlIn(tail, ctx, undefined, depth + 1)}`;
     segments.length = keyed + 1;
@@ -639,8 +640,11 @@ function keyedCut(segments: string[], ctx: Context): [number, number, number] | 
     if (scheme !== "" && !BARE_SCHEME.test(scheme)) return false;
     let next = i + 1;
     while (next < segments.length && segments[next] === "") next += 1;
-    const url = next < segments.length && percentDecode(segments[next]).includes("@") ? safe(() => new URL(percentDecode([value, ...segments.slice(i + 1, next + 1)].join("/")), scheme === "" ? DUMMY_BASE : undefined), undefined) : undefined;
-    return url !== undefined && (url.username !== "" || url.password !== "");
+    // Read as written (a %2F in the password) and decoded (a %40 for its @): either with userinfo cuts, and so does
+    // an authority with an @ that neither reading parses (u:V%2Fz%40o), failing closed.
+    const joined = [value, ...segments.slice(i + 1, next + 1)].join("/");
+    const urls = [joined, percentDecode(joined)].map((text) => safe(() => new URL(text, scheme === "" ? DUMMY_BASE : undefined), undefined));
+    return next < segments.length && percentDecode(segments[next]).includes("@") && (urls.every((url) => url === undefined) || urls.some((url) => url !== undefined && (url.username !== "" || url.password !== "")));
   };
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i];

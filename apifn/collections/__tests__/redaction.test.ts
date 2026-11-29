@@ -4117,6 +4117,26 @@ describe("PR round 2 families", () => {
     }
   });
 
+  it("cuts a %2F password as written and bounds nested URL readings", () => {
+    const value = letters("slashedpassword");
+    const url = `https://h.example.test/a;next=https://u:${value}%2Fmore%40o.example.test/x`;
+    // Neither reading parses the authority: it is cut whole and the source is incomplete (its diagnostics withheld).
+    expect(redactUrl(url)).not.toContain(value);
+    expect(captured((registry) => registry.collectRequest({ url }), value).incomplete).toBe(true);
+    // Read as written, the password is V/z: masked, and registered whole.
+    const plain = `https://h.example.test/a;next=https://u:${value}%2Fz@o.example.test/x`;
+    expect(redactUrl(plain)).not.toContain(value);
+    expect(captured((registry) => registry.collectRequest({ url: plain }), `${value}/z`)).toEqual({ scrubbed: true, incomplete: false });
+    const nested = (n: number) => `https://h.example.test${`/a;n=https://u:${value}@o.example.test`.repeat(n)}/end`;
+    expect(redactUrl(nested(64))).not.toContain(value);
+    const timed = (text: string) => {
+      const started = performance.now();
+      for (let run = 0; run < 3; run += 1) redactUrl(text);
+      return Math.max(performance.now() - started, 1);
+    };
+    expect(timed(nested(2_000)) / timed(nested(250))).toBeLessThan(16);
+  });
+
   it("keeps a nested URL's host and path under a non-credential path key, redacting its userinfo", () => {
     const value = fake("nested-safe");
     const base = "https://h.example.test/a/b/c";
@@ -4142,6 +4162,24 @@ describe("PR round 2 families", () => {
     // A dropped member under another name that is no pair registers nothing and keeps the body's diagnostics.
     expect(captured(json('{"message":"ordinary","message":"later","detail":"ordinary"}'), "ordinary")).toEqual({ scrubbed: false, incomplete: false });
     expect(captured(json('{"message":{"a":1},"message":"later"}'), "later")).toEqual({ scrubbed: false, incomplete: false });
+    // Both halves of a pair dropped, in either order: each value pairs with the credential name.
+    for (const body of [`{"name":"access_token","value":"${value}","name":"ordinary","value":"safe"}`, `{"value":"${value}","name":"access_token","value":"x","name":"y"}`]) {
+      expect(captured(json(body), value), body).toEqual({ scrubbed: true, incomplete: false });
+    }
+  });
+
+  it("scans many duplicates of one key beside a long value in linear time", () => {
+    const body = (n: number) => `{"note":"${"n".repeat(n)}",${'"k":1,'.repeat(n)}"k":2}`;
+    const timed = (text: string) => {
+      const samples: number[] = [];
+      for (let sample = 0; sample < 5; sample += 1) {
+        const started = performance.now();
+        createCredentialRegistry().collectResponse({ body: text });
+        samples.push(performance.now() - started);
+      }
+      return Math.max(samples.sort((a, b) => a - b)[2], 1);
+    };
+    expect(timed(body(80_000)) / timed(body(10_000))).toBeLessThan(16);
   });
 
   it("scans duplicate members in linear time on an adversarial string", () => {
@@ -4173,6 +4211,8 @@ describe("PR round 2 families", () => {
     const value = letters("openquoteplain");
     expect(captured((registry) => registry.collectRequest({ headers: { cookie: `theme="${value}; Path=/` } }), value)).toEqual({ scrubbed: true, incomplete: false });
     expect(captured((registry) => registry.collectResponse({ headers: { "set-cookie": `theme="${value}; Path=/` } }), value)).toEqual({ scrubbed: true, incomplete: false });
+    const punctuated = ["test", "!", "open", "!", "quote"].join("");
+    expect(captured((registry) => registry.collectResponse({ headers: { "set-cookie": `theme="${punctuated}; Path=/` } }), punctuated)).toEqual({ scrubbed: true, incomplete: false });
   });
 
   it("registers three-character values from every structured candidate as whole words", () => {
@@ -4191,8 +4231,9 @@ describe("PR round 2 families", () => {
 
   it("masks a password element's next-line value when an attribute holds >", () => {
     const value = fake("xml-attribute");
-    const body = `<creds><password hint="a>b">\n${value}\n</password></creds>`;
-    expect(redactText(body)).not.toContain(value);
+    for (const body of [`<creds><password hint="a>b">\n${value}\n</password></creds>`, `<creds><password hint="x>\n${value}\n</password></creds>`]) {
+      expect(redactText(body), body).not.toContain(value);
+    }
   });
 
   it("stops the run at a throwing completion callback and streams a copy that keeps the sanitizer's state", async () => {
@@ -4202,17 +4243,48 @@ describe("PR round 2 families", () => {
     await expect(runCollection(collection(items), { environment: "test", httpClient, reporter: { onRequestComplete: () => { throw new Error("sink down"); } } })).rejects.toThrow("sink down");
     expect(sent).toEqual(["https://api.example.test/one"]);
 
-    // A callback that forwards its copy of a capped JSON body through the public boundary keeps the returned body.
+    // A callback that forwards its streamed copy (no response body: a capped JSON body is in the final report only)
+    // through the public boundary gets the same record back.
     const limit = 10 * 1024 * 1024;
     const big = JSON.stringify({ items: "p".repeat(limit) });
-    const forwarded: string[] = [];
+    const forwarded: Array<[unknown, unknown]> = [];
     const report = await runCollection(collection([request("big", { method: "GET", url: "{{baseUrl}}/big" })]), {
       environment: "test",
       httpClient: { send: async () => reply(big, { "content-type": "application/json" }) },
-      reporter: { onRequestComplete: (result) => void forwarded.push(String(sanitizeRequestResult(result).response?.body)) },
+      reporter: { onRequestComplete: (result) => void forwarded.push([sanitizeRequestResult(result), result]) },
     });
-    expect(forwarded).toEqual([report.results[0]?.response?.body]);
+    expect(forwarded[0]?.[0]).toEqual(forwarded[0]?.[1]);
+    expect(Buffer.byteLength(report.results[0]?.response?.body ?? "", "utf8")).toBeLessThanOrEqual(limit);
   }, 60_000);
+
+  it("stops parallel workers at a throwing callback and streams bail-skipped items", async () => {
+    const sent: string[] = [];
+    const httpClient: HttpClient = { send: async (req) => (sent.push(req.url), await new Promise((resolve) => setTimeout(resolve, req.url.endsWith("/one") ? 1 : 30)), reply("ok")) };
+    const items = ["one", "two", "three", "four"].map((name) => request(name, { method: "GET", url: `{{baseUrl}}/${name}` }));
+    await expect(runCollection(collection(items), { environment: "test", httpClient, parallel: true, concurrency: 2, reporter: { onRequestComplete: () => { throw new Error("sink down"); } } })).rejects.toThrow("sink down");
+    expect(sent.length).toBe(2);
+    const streamed: string[] = [];
+    const failing = testScript(`test("fails", function() { expect(1).to.equal(2); });`);
+    await runCollection(collection([request("a", { method: "GET", url: "{{baseUrl}}/a" }, failing), request("b", { method: "GET", url: "{{baseUrl}}/b" })]), {
+      environment: "test",
+      allowScripts: true,
+      bail: true,
+      httpClient: { send: async () => reply("ok") },
+      reporter: { onRequestComplete: (result) => void streamed.push(`${result.name}:${result.status}`) },
+    });
+    expect(streamed).toEqual(["a:failed", "b:skipped"]);
+  });
+
+  it("streams no response data a later request may reveal; the final report and onComplete hold it scrubbed", async () => {
+    const revealed = fake("streamed-reveal");
+    const httpClient: HttpClient = { send: async (req) => (req.url.endsWith("/echo") ? reply(`upstream said ${revealed}`) : reply(JSON.stringify({ access_token: revealed }), { "content-type": "application/json" })) };
+    const echo = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+    const items = [request("1-echo", { method: "GET", url: "{{baseUrl}}/echo" }, echo), request("2-token", { method: "GET", url: "{{baseUrl}}/token" })];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
+    for (const [where, text] of Object.entries(outputs)) expect(text.includes(revealed), where).toBe(false);
+    expect(report.results[0]?.assertions[0]).toMatchObject({ passed: false, actual: "upstream said [REDACTED]" });
+    expect(outputs.console).toContain("echo");
+  });
 
   it("covers every output for the round-2 forms: body echoes and assertion actuals", async () => {
     const encoded = letters("encodedoutput");
