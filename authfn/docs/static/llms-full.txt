@@ -11070,7 +11070,7 @@ if (result.status === 'two-factor-required') askForSecondFactor(result.challenge
 
 ## Restorable session
 
-`createRestorableSession` restores a session hint at startup, shows it tentatively until the authority confirms it, and drops results that went stale after a sign-out, a sign-in as another account or a regional move. It needs Web Crypto (`crypto.randomUUID` or `crypto.getRandomValues`) to tell the writers sharing a store apart, and throws without it.
+`createRestorableSession` restores a session hint at startup, shows it tentatively until the authority confirms it, and drops results that went stale after a sign-out, a sign-in as another account or a regional move.
 
 ```ts
 import {

@@ -404,6 +404,32 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
   const ownWrites = new Map<string, Set<string>>();
   let transitionSeq = 0;
   let controller: AbortController | null = null;
+  /**
+   * Releases a run's wait for `fetchSession` when this session cancels it,
+   * however the adapter's abort listeners behave (they can stop the event,
+   * or dispatch a synthetic one on a live signal).
+   */
+  const cancellations = new WeakMap<AbortController, () => void>();
+  const abortRun = (run: AbortController | null): void => {
+    if (run) {
+      cancellations.get(run)?.();
+      run.abort();
+    }
+  };
+  const untilCancelled = <T>(run: AbortController, start: () => T | Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const cancel = () => reject(new Error('The session cancelled this request'));
+      if (run.signal.aborted) {
+        cancel();
+        return;
+      }
+      cancellations.set(run, cancel);
+      try {
+        Promise.resolve(start()).then(resolve, reject);
+      } catch (error) {
+        reject(error);
+      }
+    });
   let disposed = false;
   let following = false;
   let starting: Promise<AuthFnRestorableSessionState> | null = null;
@@ -449,7 +475,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     const reserved = ++refreshSeq;
     const aborted = controller;
     controller = null;
-    aborted?.abort();
+    abortRun(aborted);
     return reserved;
   };
   /**
@@ -1220,7 +1246,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     const ctl = new AbortController();
     controller = ctl;
     // The superseded refresh's abort listeners run after this one took over.
-    previous?.abort();
+    abortRun(previous);
     if (!current()) {
       return yieldToLatest();
     }
@@ -1260,7 +1286,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       let outcome: Outcome;
       try {
         // A superseded run settles when it is aborted, even if the adapter ignores the signal.
-        outcome = classify(await untilAborted(ctl.signal, () => options.fetchSession({ authority: scope, signal: ctl.signal })));
+        outcome = classify(await untilCancelled(ctl, () => options.fetchSession({ authority: scope, signal: ctl.signal })));
       } catch {
         outcome = { kind: 'unverified', error: TRANSPORT_ERROR };
       }
@@ -1671,45 +1697,13 @@ function createWriterId(): string {
   if (typeof webCrypto?.randomUUID === 'function') {
     return webCrypto.randomUUID();
   }
-  if (typeof webCrypto?.getRandomValues !== 'function') {
-    // Ids every writer sharing a store can tell apart need a random source; a clock and counter can collide.
-    throw new TypeError('createRestorableSession needs Web Crypto (crypto.randomUUID or crypto.getRandomValues)');
+  if (typeof webCrypto?.getRandomValues === 'function') {
+    return Array.from(webCrypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
   }
-  return Array.from(webCrypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-/**
- * Settles with what `start()` returns, or rejects as soon as `signal` aborts,
- * so an adapter that ignores it cannot hold the caller. The listener is added
- * before the adapter sees the signal, so none of its listeners can suppress it.
- */
-function untilAborted<T>(signal: AbortSignal, start: () => T | Promise<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    if (signal.aborted) {
-      onAbort();
-    } else {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-    let work: Promise<T>;
-    try {
-      work = Promise.resolve(start());
-    } catch (error) {
-      signal.removeEventListener('abort', onAbort);
-      reject(error);
-      return;
-    }
-    work.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(error);
-      }
-    );
-  });
+  // Node 18 has no global Web Crypto. The id is not a secret; it only has to
+  // differ between writers sharing a store, including in other processes.
+  const random = () => Math.random().toString(36).slice(2); // NOSONAR: uniqueness id, not a credential
+  return `${Date.now().toString(36)}.${random()}.${random()}`;
 }
 
 function parseHint(value: unknown): AuthFnSessionHint | null {

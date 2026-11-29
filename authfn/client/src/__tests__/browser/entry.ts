@@ -73,6 +73,7 @@ function makeSharedSessions(authority = `${location.origin}/auth`): AuthFnRestor
   makeSession,
   makeSharedSessions,
   session: () => restorable,
+  createRestorableSession,
   sessionStates,
   sessionStore: () => createIndexedDbSessionHintStore()
 };

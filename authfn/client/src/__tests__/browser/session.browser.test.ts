@@ -7,6 +7,7 @@ import { createTestServer } from '../test-server.js';
 import { memoryAdapter } from '../../../../../packages/db/src/testing/index.js';
 import type {
   AuthFnRestorableSession,
+  AuthFnRestorableSessionOptions,
   AuthFnRestorableSessionState,
   AuthFnSessionEnvelope,
   AuthFnSessionHintStore
@@ -32,6 +33,7 @@ declare const authfnTest: {
   makeSession(authority?: string): AuthFnRestorableSession;
   makeSharedSessions(authority?: string): AuthFnRestorableSession[];
   session(): AuthFnRestorableSession;
+  createRestorableSession(options: AuthFnRestorableSessionOptions): AuthFnRestorableSession;
   sessionStates: string[];
   sessionStore(): AuthFnSessionHintStore;
 };
@@ -264,5 +266,29 @@ describe('createRestorableSession in Chromium', () => {
     expect(await second.evaluate(async (authority) =>
       authfnTest.label(await authfnTest.makeSession(authority).start()), US_AUTHORITY)).toBe(`authenticated:${ada}`);
     expect(await states(second)).toEqual(['idle', 'restoring', `tentative:${ada}`, `authenticated:${ada}`]);
+  });
+
+  it('settles a superseded start() whose adapter stops the abort event in the capture phase and never answers', async () => {
+    const tab = await openPage();
+    const outcome = await tab.evaluate(async (us) => {
+      const session = authfnTest.createRestorableSession({
+        authority: `${location.origin}/auth`,
+        store: authfnTest.sessionStore(),
+        fetchSession: async ({ authority, signal }) => {
+          if (authority === us) {
+            return { ok: true, data: { session: null, token: null }, requestId: 'test-request' };
+          }
+          // A capture listener runs before every listener added without capture, and stops the event.
+          signal.addEventListener('abort', (event) => event.stopImmediatePropagation(), { capture: true });
+          return new Promise(() => undefined);
+        }
+      });
+      const started = session.start().then(() => 'settled');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await session.setAuthority(us);
+      const result = await Promise.race([started, new Promise((resolve) => setTimeout(() => resolve('pending'), 2_000))]);
+      return [result, authfnTest.label(session.getState())];
+    }, US_AUTHORITY);
+    expect(outcome).toEqual(['settled', 'signed-out:authority']);
   });
 });

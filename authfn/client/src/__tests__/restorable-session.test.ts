@@ -4124,7 +4124,8 @@ describe('createRestorableSession: round-1 delta review cases', () => {
       if (authority === US) {
         return Promise.resolve(answer(userSession('user-a', 'session-a')));
       }
-      signal.addEventListener('abort', (event) => event.stopImmediatePropagation());
+      // A capture listener runs before every other one at the target and stops the event.
+      signal.addEventListener('abort', (event) => event.stopImmediatePropagation(), { capture: true });
       return new Promise(() => undefined);
     };
     const { session } = tab({ fetchSession, store });
@@ -4141,11 +4142,30 @@ describe('createRestorableSession: round-1 delta review cases', () => {
     expect(await session.start()).toMatchObject({ status: 'authenticated', authority: US });
   });
 
-  it('refuses to start without Web Crypto instead of deriving writer ids from the clock', () => {
+  it('applies an answer from an adapter that dispatched a synthetic abort event on its live signal', async () => {
+    const { store, stored } = recordingStore();
+    await seed(store, 'user-a', 'session-a');
+    const fetchSession: AuthFnRestorableSessionOptions['fetchSession'] = async ({ signal }) => {
+      signal.dispatchEvent(new Event('abort'));
+      return answer(null);
+    };
+    const { session } = tab({ fetchSession, store });
+    expect(await session.start()).toMatchObject({ status: 'signed-out', cause: 'authority' });
+    expect(await stored()).toMatchObject({ revision: 2, hint: null });
+  });
+
+  it('writes with distinct writer ids without global Web Crypto, as on Node 18', async () => {
     vi.stubGlobal('crypto', undefined);
     try {
-      expect(() => createRestorableSession({ authority: EU, fetchSession: offline, store: createMemorySessionHintStore() }))
-        .toThrow('createRestorableSession needs Web Crypto');
+      const shared = recordingStore();
+      const online = answeringAuthority(() => answer(userSession('user-a', 'session-a')));
+      await tab({ fetchSession: online.fetchSession, store: shared.store }).session.start();
+      await tab({ fetchSession: online.fetchSession, store: shared.store }).session.signedOut();
+      expect(shared.writes).toHaveLength(2);
+      const [first, second] = shared.writes;
+      expect(first!.writer).toBeTruthy();
+      expect(second!.writer).not.toBe(first!.writer);
+      expect(second!.writeId).not.toBe(first!.writeId);
     } finally {
       vi.unstubAllGlobals();
     }
