@@ -269,10 +269,13 @@ between `<!-- region:<region> -->` and `<!-- endregion:<region> -->` of a produc
 README, with relative links pointed at GitHub and the core's imports, installs and
 `npx <cli>` runs renamed to the bare package. A template must include the CLI
 README's `commands` region and the core README's `usage` region when it fronts
-them. Write links inline, as `[text](path)` and `![alt](path)` (no title, or a
-double-quoted one); the check scans the whole generated README, code examples
-included, and fails on any relative target left there, on reference definitions and
-reference-style images, on images inside links, and on raw HTML URL attributes. The Packages section
+them. The generator reads a small subset of Markdown and fails closed outside it:
+includes start at column 0, no code block sits inside a blockquote, and links are
+inline, `[text](path)` or `![alt](path)` (no title, or a double-quoted one), with a
+plain relative path (letters, digits, `.`, `_`, `-`, `/` and an optional `#fragment`)
+or an absolute URL. The check scans the whole generated README as text, code
+examples included, and fails on any relative target left there, on any `]:` (so no
+reference definitions) and on any raw HTML tag with attributes. The Packages section
 must name the scoped core and CLI. Edit the template or the source READMEs, then run
 `npm run readmes:bare`; CI runs `node --test scripts/bare-readme.test.mjs`, which
 fails on an out-of-date README or one that breaks these rules. A README change

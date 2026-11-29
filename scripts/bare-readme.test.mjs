@@ -141,20 +141,22 @@ test('absolutizeLinks points relative links at GitHub and leaves the rest alone'
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-  // Angle-bracket destinations, relative or absolute, are accepted.
-  assert.deepEqual(absolutizeLinks(['[Guide](<./Setup Guide.md>) and [Site](<https://example.com/a b>)'], 'pkg/core/README.md', BASE), [
-    `[Guide](<${blob('pkg/core/Setup Guide.md')}>) and [Site](<https://example.com/a b>)`,
-  ]);
+  // Only plain relative paths are rewritten: angle brackets, spaces, queries, percent-encoding and entities are left
+  // as written, for linkProblems to reject.
+  for (const line of ['[Guide](<./Setup Guide.md>)', '[Swift](../swift?plain=1)', '[Docs](&#47;README.md)', '[Docs](./a%2Fb.md)']) {
+    assert.deepEqual(absolutizeLinks([line], 'pkg/core/README.md', BASE), [line], line);
+    assert.notDeepEqual(linkProblems(line), [], line);
+  }
   // A reference definition keeps its title; inline code and fences may show any form.
   assert.deepEqual(absolutizeLinks(['[logo]: ./logo.png "Architecture"', 'Write `![Logo][logo]` or `[x](./x.md \'t\')`.'], 'pkg/core/README.md', BASE), [
     '[logo]: ./logo.png "Architecture"',
     'Write `![Logo][logo]` or `[x](./x.md \'t\')`.',
   ]);
-  // A query string or fragment is kept but not used for the folder check.
+  // A fragment is kept but not used for the folder check.
   const queryRoot = mkdtempSync(path.join(tmpdir(), 'bare-readme-query-'));
   mkdirSync(path.join(queryRoot, 'pkg/swift'), { recursive: true });
   try {
-    assert.deepEqual(absolutizeLinks(['[Swift](../swift?plain=1#readme)'], 'pkg/core/README.md', BASE, queryRoot), [`[Swift](${BASE}/tree/dev/pkg/swift?plain=1#readme)`]);
+    assert.deepEqual(absolutizeLinks(['[Swift](../swift#readme)'], 'pkg/core/README.md', BASE, queryRoot), [`[Swift](${BASE}/tree/dev/pkg/swift#readme)`]);
   } finally {
     rmSync(queryRoot, { recursive: true, force: true });
   }
@@ -206,29 +208,32 @@ test('frontDoorSpecifiers renames imports, installs and npx runs of the core and
   const names = { name: 'fixture', core: '@fixture/core', cli: '@fixture/cli' };
   assert.deepEqual(frontDoorSpecifiers(['npm install @fixture/core @fixture/cli@1.2.3'], names), ['npm install fixture@1.2.3']);
   assert.throws(() => frontDoorSpecifiers(['npm install @fixture/core@1 @fixture/cli@2'], names), BareReadmeError);
+  // A shell comment is kept as written and never sets the version; one naming the core or CLI is refused.
+  assert.deepEqual(frontDoorSpecifiers(['npm install @fixture/core # the library'], names), ['npm install fixture # the library']);
+  assert.throws(() => frontDoorSpecifiers(['npm install @fixture/core # For CLI-only users: @fixture/cli@1.2.3'], names), /comment names/);
 });
 
-test('linkProblems rejects every relative target and broken image form the rewriter leaves', () => {
+test('linkProblems rejects every relative target, reference definition and HTML tag with attributes', () => {
   const rewrite = line => absolutizeLinks([line], 'pkg/core/README.md', BASE).join('\n');
   for (const line of [
-    '![Logo][logo]', '![logo][]', '![logo]',
-    '[![Logo](./logo.png)](./guide.md)', '[![Logo](./logo.png)](https://example.com/guide)', '[Docs ![badge](./badge.svg)](https://example.com)',
+    '[![Logo](./logo.png)](./guide.md)',
+    '[Docs ![badge](./badge svg)](https://example.com)',
     "[guide](./guide.md 'Guide')", '[guide](./guide.md (Guide))',
     "<img src='./logo.png'>", '<a href=./guide.md>guide</a>', '<img src="https://example.com/a.png">', '[x]: https://example.com', '[setup]: <./Setup Guide.md>', '<a href="./x.md">x</a>', '<img alt=\'x\'src="./a.png">', '<img/src="./a.png">', '<IMG SRC = "./logo.png">', "<a href = './guide.md'>Guide</a>", '<img srcset="./a.png 1x, ./b.png 2x">', '<video poster="./p.png">',
-    '> [guide]: ./guide.md', '- [guide]: ./guide.md', '[guide]:', '[a\\]b]: ./guide.md',
+    '> [guide]: ./guide.md', '- [guide]: ./guide.md', '- > [guide]: ./guide.md', '1. > - [guide]: ./guide.md', '[guide]:', '[a\\]b]: ./guide.md', '[multi\nline]: ./guide.md',
+    '<blockquote cite="./source.md">x</blockquote>', '<object data="./manual.pdf"></object>', '<form action="./submit">', '<a\nhref="./x.md">x</a>', '<div data-action="expand">x</div>', '<br/>',
     '<img alt="a > b" src="./logo.png">', '<a title="Open > Settings" href="./guide.md">Guide</a>',
-    '![Build\nstatus][badge]',
     '> ```md\n> [x](./x.md)\n> ```',
   ]) {
     assert.notDeepEqual(linkProblems(rewrite(line)), [], line);
   }
   // The supported forms come out clean once rewritten.
   // (A code span closes only on a backtick run of the same length, so the link after ``a`b`` is a real link.)
-  for (const line of ['<div data-action="expand">x</div>', '[x](./x.md)', '![x](./x.png "t")', '[x](https://example.com) [y](#y) [z](mailto:a@b.c)', '``a`b`` [x](./x.md) `c`', 'Use `[` in a sentence.\n\n![x](./x.png)']) {
+  for (const line of ['[Preview](https://example.com/view?src=logo.png)', '[Setup (CLI)](./guide.md)', '[![Logo](./logo.png)](https://example.com/guide)', '<https://example.com>', 'Line<br>break', '[x](./x.md)', '![x](./x.png "t")', '[x](https://example.com) [y](#y) [z](mailto:a@b.c)', '``a`b`` [x](./x.md) `c`', 'Use `[` in a sentence.\n\n![x](./x.png)']) {
     assert.deepEqual(linkProblems(rewrite(line)), [], line);
   }
-  // A fence in a blockquote ends with the blockquote; a closed html fence may show a comment opener.
-  assert.deepEqual(absolutizeLinks(['> ```text', '> quoted', '', 'After [x](./x.md)'], 'pkg/core/README.md', BASE).at(-1), `After [x](${blob('pkg/core/x.md')})`);
+  // With no reference definitions allowed, a reference-style image resolves to nothing and renders as plain text.
+  for (const line of ['![Logo][logo]', '![logo][]', '![Build\nstatus][badge]']) assert.deepEqual(linkProblems(rewrite(line)), [], line);
   // Code shows link syntax only with absolute URLs.
   assert.notDeepEqual(linkProblems('```md\n[x](./x.md)\n```'), []);
   assert.deepEqual(linkProblems('```md\n[x](https://example.com/x.md)\n```'), []);
@@ -255,6 +260,9 @@ test('readmeProblems enforces the front-door README rules', () => {
   assert.match(readmeProblems(good.replace("from 'fixture'", "from '@fixture/core'"), manifest).join(), /no import from "fixture"/);
   assert.match(readmeProblems(good.replace('## Packages', '## Other'), manifest).join(), /no "## Packages" section/);
   assert.match(readmeProblems(good.replace('## Usage\n## Packages', '## Packages\n## Usage\n## More'), manifest).join(), /one of the last two/);
+  // An import counts only in a JavaScript or TypeScript code block, not in a shell comment.
+  const shellOnly = ['# fixture', '```bash', 'npm install fixture # the library: import { a } from "fixture"', 'npx fixture init', '```', '## Packages'].join('\n');
+  assert.match(readmeProblems(shellOnly, manifest).join(), /no import from "fixture" in a JavaScript or TypeScript code block/);
   // Prose mentions don't count as the install or import.
   assert.match(readmeProblems(['# fixture', 'Run npm install fixture.', '## Packages'].join('\n'), { name: 'fixture', exports: {} }).join(), /no `npm install fixture`/);
 });
@@ -348,6 +356,15 @@ test('--check reports an out-of-date README, a broken rule, a missing region and
   const openComment = checkout(t);
   write(path.join(openComment, 'fixture/cli/README.md'), '# @fixture/cli\n<!-- region:commands -->\nnpx @fixture/cli init\n<!--\n<!-- endregion:commands -->\n');
   assert.match((await run({ root: openComment })).problems.join('\n'), /leaves an HTML comment open/);
+
+  // Includes start at column 0 (an indented one may be an indented code block), and code blocks stay out of blockquotes.
+  const indented = checkout(t, { template: '# fixture\n\n    <!-- include ../cli/README.md#commands -->\n' });
+  assert.match((await run({ root: indented })).problems.join('\n'), /not of the form <!-- include <path>#<region> --> at column 0/);
+  const quotedTemplate = checkout(t, { template: '# fixture\n\n> ```md\n> > ```\n> [x](./x.md)\n> ```\n' });
+  assert.match((await run({ root: quotedTemplate })).problems.join('\n'), /code block inside a blockquote/);
+  const quotedRegion = checkout(t);
+  write(path.join(quotedRegion, 'fixture/cli/README.md'), '# @fixture/cli\n<!-- region:commands -->\n> ```bash\n> npx @fixture/cli init\n> ```\n<!-- endregion:commands -->\n');
+  assert.match((await run({ root: quotedRegion })).problems.join('\n'), /region "commands" has a code block inside a blockquote/);
 
   const noTemplate = checkout(t);
   rmSync(path.join(noTemplate, 'fixture/bare/README.template.md'));
