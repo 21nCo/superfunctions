@@ -769,6 +769,105 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
   },
 );
 
+describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversioned"])(
+  "an exchange between codeVerifier() and its coordinated send (%s store)",
+  (kind) => {
+    const exchanged = {
+      access_token: "test-access-exchange",
+      refresh_token: "test-refresh-exchange",
+      token_type: "Bearer",
+    };
+
+    /** A token endpoint answering every code exchange; `sent` counts the requests that reached it. */
+    function tokenEndpoint() {
+      const endpoint = {
+        sent: 0,
+        fetchFn: (async () => {
+          endpoint.sent += 1;
+          return json(200, exchanged);
+        }) as FetchLike,
+      };
+      return endpoint;
+    }
+
+    /** The SDK's own `finishAuth()`: the provider that started the flow exchanges its code. */
+    async function startedFlow(session: () => McpFnOAuthSessionStore, verifier: string) {
+      const provider = worker(session());
+      const state = await provider.state();
+      await provider.saveCodeVerifier(verifier);
+      await provider.redirectToAuthorization(authorizationUrl(state, verifier));
+      return { provider, state };
+    }
+
+    it("completes the flow whose verifier it presents after the same provider starts another one", async () => {
+      const session = sharedSession(kind);
+      const { provider, state } = await startedFlow(session, "test-code-verifier-a");
+      await expect(provider.codeVerifier()).resolves.toBe("test-code-verifier-a");
+      // A second sign-in starts on the same provider before the first exchange is sent.
+      const next = await provider.state();
+      await provider.saveCodeVerifier("test-code-verifier-b");
+      await provider.redirectToAuthorization(authorizationUrl(next, "test-code-verifier-b"));
+
+      const endpoint = tokenEndpoint();
+      const response = await provider.coordinateFetch(endpoint.fetchFn)(
+        TOKEN_URL,
+        exchangeRequest("test-code-verifier-a"),
+      );
+      await provider.saveTokens({ ...(await response.json() as OAuthTokens), issuer: ISSUER } as OAuthTokens);
+
+      await expect(worker(session()).tokens()).resolves.toEqual({ ...exchanged, issuer: ISSUER });
+      // The exchange finished its own flow, and only that one.
+      await expect(session().getPendingAuthorization!(state)).resolves.toBeUndefined();
+      await expect(session().getPendingAuthorization!(next)).resolves.toMatchObject({
+        state: next,
+        codeVerifier: "test-code-verifier-b",
+      });
+    });
+
+    it.each([
+      ["this", false],
+      ["this", true],
+      ["another", false],
+      ["another", true],
+    ] as const)(
+      "sends no token request and stores no tokens once %s worker clears the session (another start in between: %s)",
+      async (clearer, startedAnother) => {
+        const session = sharedSession(kind);
+        await worker(session()).saveTokens(tokenSet("one"));
+        const { provider } = await startedFlow(session, "test-code-verifier-a");
+        await expect(provider.codeVerifier()).resolves.toBe("test-code-verifier-a");
+        if (startedAnother) await provider.state();
+        await (clearer === "this" ? provider : worker(session())).invalidateCredentials("all");
+
+        const endpoint = tokenEndpoint();
+        await expect(provider.coordinateFetch(endpoint.fetchFn)(
+          TOKEN_URL,
+          exchangeRequest("test-code-verifier-a"),
+        )).rejects.toMatchObject({ code: "MCPFN_STATE_UNKNOWN" });
+        expect(endpoint.sent).toBe(0);
+        await expect(worker(session()).tokens()).resolves.toBeUndefined();
+      },
+    );
+
+    it("sends no token request for a validated callback once another worker clears the session", async () => {
+      const session = sharedSession(kind);
+      const { state } = await startedFlow(session, "test-code-verifier-a");
+      const completing = worker(session());
+      await completing.validateAuthorizationState(state);
+      await expect(completing.codeVerifier()).resolves.toBe("test-code-verifier-a");
+      await worker(session()).invalidateCredentials("all");
+
+      const endpoint = tokenEndpoint();
+      await expect(completing.coordinateFetch(endpoint.fetchFn)(
+        TOKEN_URL,
+        exchangeRequest("test-code-verifier-a"),
+      )).rejects.toMatchObject({ code: "MCPFN_STATE_UNKNOWN" });
+      expect(endpoint.sent).toBe(0);
+      await expect(worker(session()).tokens()).resolves.toBeUndefined();
+    });
+  },
+);
+
 describe.each([true, false])("encrypted pending records with slow writes (versioned: %s)", (versioned) => {
   /** Pauses the next write of a pending record until `resume()`. */
   function pausingSession() {
@@ -1081,10 +1180,14 @@ function refreshRequest(refreshToken: string): RequestInit {
   };
 }
 
-function exchangeRequest(): RequestInit {
+function exchangeRequest(codeVerifier?: string): RequestInit {
   return {
     method: "POST",
-    body: new URLSearchParams({ grant_type: "authorization_code", code: "test-code" }),
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code: "test-code",
+      ...(codeVerifier === undefined ? {} : { code_verifier: codeVerifier }),
+    }),
   };
 }
 
@@ -2203,6 +2306,102 @@ describe("stores without versioning", () => {
     await expect(store.getTokenRecord!()).rejects.toThrow(/without a version/);
   });
 });
+
+type UnversionedKind = "encrypted-unversioned" | "explicit memory store" | "no store";
+
+/** A provider over a store without compare-and-set, holding `tokenSet("one")`. */
+async function unversionedProvider(
+  kind: UnversionedKind,
+  overrides: Partial<McpFnOAuthClientProviderOptions> = {},
+) {
+  const provider = kind === "no store"
+    ? createMcpFnOAuthClientProvider({
+      redirectUrl: REDIRECT,
+      clientMetadata: { redirect_uris: [REDIRECT] },
+      openAuthorization: () => undefined,
+      ...overrides,
+    })
+    : worker(kind === "explicit memory store" ? new MemoryMcpFnOAuthSessionStore() : sharedSession(kind)(), overrides);
+  await provider.saveTokens(tokenSet("one"));
+  return provider;
+}
+
+/** The MCP SDK's refresh, split where its token response has arrived and is not saved yet. */
+async function refreshUntilAnswered(provider: ReturnType<typeof worker>, fetchFn: FetchLike) {
+  const tokens = await provider.tokens();
+  const response = await provider.coordinateFetch(fetchFn)(TOKEN_URL, refreshRequest(tokens!.refresh_token!));
+  const body = await response.json() as Record<string, string>;
+  return {
+    ok: response.ok,
+    body,
+    save: () => provider.saveTokens({ refresh_token: tokens!.refresh_token, ...body, issuer: ISSUER } as never),
+  };
+}
+
+describe.each<UnversionedKind>(["encrypted-unversioned", "explicit memory store", "no store"])(
+  "a refresh on one provider without compare-and-set (%s)",
+  (kind) => {
+    it("is joined by a later refresh that arrives before its rotation is saved", async () => {
+      const provider = await unversionedProvider(kind);
+      const server = authorizationServer();
+      const first = await refreshUntilAnswered(provider, server.fetchFn);
+      // The SDK has the rotation in hand but has not saved it: the store still
+      // hands out the refresh token the server has just consumed.
+      const late = await refreshUntilAnswered(provider, server.fetchFn);
+      expect(late).toMatchObject({ ok: true, body: first.body });
+      await first.save();
+      await late.save();
+
+      expect(server.presented).toEqual(["test-refresh-one"]);
+      await expect(provider.tokens()).resolves.toEqual(rotated(2));
+      // Once saved, the next refresh presents the rotated refresh token.
+      await expect(sdkRefresh(provider, server.fetchFn)).resolves.toBe("AUTHORIZED");
+      expect(server.presented).toEqual(["test-refresh-one", "test-refresh-r2"]);
+    });
+
+    it("is not joined once it failed", async () => {
+      const provider = await unversionedProvider(kind);
+      const server = authorizationServer();
+      let outage = true;
+      const flaky: FetchLike = async (url, init) => {
+        if (!outage) return server.fetchFn(url, init);
+        outage = false;
+        return json(503, { error: "temporarily_unavailable" });
+      };
+      await expect(sdkRefresh(provider, flaky)).resolves.toBe("temporarily_unavailable");
+      await expect(sdkRefresh(provider, flaky)).resolves.toBe("AUTHORIZED");
+      expect(server.presented).toEqual(["test-refresh-one"]);
+      await expect(provider.tokens()).resolves.toEqual(rotated(2));
+    });
+
+    it("is released one claim lifetime after an answer that is never saved", async () => {
+      const provider = await unversionedProvider(kind, { refreshClaimTtlMs: 50 });
+      let sent = 0;
+      const answering: FetchLike = async () => {
+        sent += 1;
+        return json(200, { access_token: `test-access-r${sent}`, refresh_token: `test-refresh-r${sent}`, token_type: "Bearer" });
+      };
+      const abandoned = await refreshUntilAnswered(provider, answering);
+      await expect(refreshUntilAnswered(provider, answering)).resolves.toMatchObject({ body: abandoned.body });
+      expect(sent).toBe(1);
+      await sleep(80);
+      await refreshUntilAnswered(provider, answering);
+      expect(sent).toBe(2);
+    });
+
+    it("is not joined after the tokens are removed", async () => {
+      const provider = await unversionedProvider(kind);
+      const server = authorizationServer();
+      await refreshUntilAnswered(provider, server.fetchFn);
+      await provider.invalidateCredentials("tokens");
+      // An answer from before the removal is never handed to a later refresh.
+      const late = await provider.coordinateFetch(server.fetchFn)(TOKEN_URL, refreshRequest("test-refresh-one"));
+      expect(late.ok).toBe(false);
+      expect(server.presented).toEqual(["test-refresh-one", "test-refresh-one"]);
+      await expect(provider.tokens()).resolves.toBeUndefined();
+    });
+  },
+);
 
 /** A store without per-flow records or versioning: one pending state and verifier slot. */
 function singleSlotStore(): McpFnOAuthSessionStore {

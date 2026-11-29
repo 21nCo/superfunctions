@@ -18,9 +18,13 @@ import {
   type McpFnStartedMockOAuthServer,
 } from "../src/index.js";
 
-/** One session's records, shared by every worker; `versioned` honours expectedVersion. */
+/**
+ * One session's records, shared by every worker; `versioned` honours
+ * expectedVersion. `onPut` runs before each write lands.
+ */
 function sharedRecords(versioned: boolean): McpFnEncryptedSessionRecordStore & {
   onGet?: (key: string) => void;
+  onPut?: (key: string) => Promise<void> | void;
 } {
   const records = new Map<string, McpFnEncryptedSessionRecord>();
   let writes = 0;
@@ -33,6 +37,7 @@ function sharedRecords(versioned: boolean): McpFnEncryptedSessionRecordStore & {
       return record ? { ...record } : null;
     },
     async put(key, value, options) {
+      await this.onPut?.(key);
       await Promise.resolve();
       if (versioned && options?.expectedVersion !== undefined &&
         (records.get(key)?.version ?? null) !== options.expectedVersion) {
@@ -350,5 +355,52 @@ describe("OAuth sessions across workers and restarts", () => {
       await clientB.close();
     }
     expect(fixture.refreshTokensPresented).toHaveLength(1);
+  });
+  it("uses exactly one rotation when a refresh on the same worker starts before the first one's tokens are saved (unversioned store)", async () => {
+    const fixture = await setup();
+    const records = sharedRecords(false);
+    let callback: URL | undefined;
+    const provider = worker(fixture, records, {
+      openAuthorization: async (url) => { callback = await approve(url); },
+    });
+    await provider.saveClientInformation({ client_id: fixture.server.oauth.clientId });
+    await expect(auth(provider, { serverUrl: fixture.resource })).resolves.toBe("REDIRECT");
+    await provider.validateAuthorizationState(callback!.searchParams.get("state")!);
+    await expect(auth(provider, {
+      serverUrl: fixture.resource,
+      authorizationCode: callback!.searchParams.get("code")!,
+    })).resolves.toBe("AUTHORIZED");
+    const issued = (await provider.tokens())!;
+    expect(issued.refresh_token).toBeTruthy();
+
+    // The first refresh has its rotation in hand; while its save is held, a
+    // second refresh on the same worker reads the refresh token the server
+    // has just consumed and sends its token request.
+    let second: Promise<string> | undefined;
+    let secondSent!: () => void;
+    const secondSending = new Promise<void>((resolve) => { secondSent = resolve; });
+    const coordinated = provider.coordinateFetch();
+    const secondFetch: typeof coordinated = (url, init) => {
+      if (init?.body instanceof URLSearchParams && init.body.get("grant_type") === "refresh_token") secondSent();
+      return coordinated(url, init);
+    };
+    records.onPut = async (key) => {
+      if (!key.endsWith(":tokens") || second) return;
+      second = auth(provider, { serverUrl: fixture.resource, fetchFn: secondFetch });
+      await Promise.race([secondSending, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+    };
+    const first = await auth(provider, { serverUrl: fixture.resource, fetchFn: coordinated });
+    expect(second).toBeDefined();
+    const results = [first, await second!];
+    records.onPut = undefined;
+
+    expect(results).toEqual(["AUTHORIZED", "AUTHORIZED"]);
+    expect(fixture.refreshTokensPresented).toEqual([issued.refresh_token]);
+    const current = (await provider.tokens())!;
+    expect(current.refresh_token).toBeTruthy();
+    expect(current.refresh_token).not.toBe(issued.refresh_token);
+    await expect(fixture.server.oauth.verifyAccessToken(current.access_token)).resolves.toMatchObject({
+      clientId: fixture.server.oauth.clientId,
+    });
   });
 });

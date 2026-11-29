@@ -169,8 +169,13 @@ failed callback leaves the session's other pending authorizations in place,
 and a callback that did not take an authorization never abandons the one
 another callback took. `invalidateCredentials("all")` (or `"state"` or
 `"verifier"`) retires all pending authorizations on every worker; a callback
-that took its authorization before then neither exchanges its code nor stores
-tokens afterwards. The record store receives `retainUntil` as a put option,
+that took its authorization before then stores no tokens afterwards. Its code
+is not exchanged when `codeVerifier()` runs after the clear, or when its token
+request goes through `coordinateFetch()`, which checks the exchange again right
+before sending it; a request already sent when the clear lands still reaches
+the authorization server, and its tokens are refused. A token request sent
+through `coordinateFetch()` completes the authorization whose PKCE verifier it
+carries, even if the same provider started another authorization meanwhile. The record store receives `retainUntil` as a put option,
 24 hours (`MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS`) after the
 authorization expires, and may delete the record then; a callback later than
 that is reported as unknown. One provider instance completes one callback at
@@ -291,7 +296,12 @@ backend that keeps an earlier hint when a put omits it.
 `new MemoryMcpFnOAuthSessionStore({ consistency:
 "compare-and-set" })` is versioned within its process; by default it is
 last-writer-wins, as in 0.1.0, so the SDK's own refreshes through it need no
-`coordinateFetch()`. A versioned encrypted session keeps its pending-authorization
+`coordinateFetch()`. Without compare-and-set (including a provider's private
+store), a refresh that `coordinateFetch()` shares stays joinable after its
+answer arrives until the SDK saves the rotated tokens, the tokens are removed,
+or one claim lifetime passes: a refresh that starts on the same provider in
+between gets the same answer instead of presenting the consumed refresh token
+again. A refresh that fails is not shared with later ones. A versioned encrypted session keeps its pending-authorization
 generation in the token record, so a token write can be conditioned on it.
 A memory store, including the private one of a provider created without a
 `store`, holds at most 64 pending authorizations. When it is full, starting

@@ -178,6 +178,12 @@ interface RecordedOutcome {
  */
 type RecordedOutcomes = RecordedOutcome[];
 
+interface UnsavedFlight {
+  key: string;
+  flight: Promise<CoordinatedResult>;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 interface HandedOutRefreshToken {
   version: string | undefined;
   issuer: unknown;
@@ -214,6 +220,20 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   /** Refresh tokens `tokens()` handed out, with the stored version they were last read at. */
   private readonly handedOut = new Map<string, HandedOutRefreshToken>();
   private readonly refreshFlights = new Map<string, Promise<CoordinatedResult>>();
+  /**
+   * On a store without compare-and-set: refresh flights whose rotation was
+   * answered but not yet saved, by the token response the SDK will save.
+   * Each stays in `refreshFlights` until that save, so a later refresh of
+   * the same refresh token on this provider joins it instead of presenting
+   * the rotated refresh token again.
+   */
+  private readonly unsavedFlights = new Map<string, UnsavedFlight>();
+  /**
+   * The exchange each verifier `codeVerifier()` handed out belongs to. A
+   * coordinated token request names its exchange by its `code_verifier`, so
+   * a later `state()`, callback or clear on this instance cannot replace it.
+   */
+  private readonly verifierExchanges = new Map<string, ExchangeContext>();
   /** Outcomes of coordinated token requests, by the token response the SDK will save. */
   private readonly outcomes = new Map<string, RecordedOutcomes>();
   /** Coordinated requests the authorization server rejected, latest last. */
@@ -286,7 +306,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   /**
    * Wraps `fetch` so token requests the MCP SDK sends through it are
    * coordinated. Concurrent refreshes from one token version on this instance
-   * share one request; on a compare-and-set store only the worker holding
+   * share one request (without compare-and-set, until its rotation is
+   * saved); on a compare-and-set store only the worker holding
    * the session's refresh claim presents the refresh token, renewing the
    * claim while its request is outstanding, and the others reuse the tokens
    * it stores. Each outcome is bound to the token version its request
@@ -304,19 +325,20 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       let result: CoordinatedResult;
       let presented: string | undefined;
       if (grant.type === "authorization_code") {
-        result = await this.coordinatedExchange(() => send(url, init));
+        result = await this.coordinatedExchange(grant.codeVerifier, () => send(url, init));
       } else {
         presented = grant.refreshToken;
         const handed = this.handedOut.get(grant.refreshToken);
         const key = handed?.version === undefined ? `token:${grant.refreshToken}` : `version:${handed.version}`;
         let flight = this.refreshFlights.get(key);
         if (!flight) {
-          flight = this.coordinatedRefresh(
-            grant.refreshToken,
-            handed,
-            () => send(url, init),
-          ).finally(() => this.refreshFlights.delete(key));
-          this.refreshFlights.set(key, flight);
+          const started = this.coordinatedRefresh(grant.refreshToken, handed, () => send(url, init));
+          this.refreshFlights.set(key, started);
+          started.then(
+            (settled) => this.settleFlight(key, started, settled, grant.refreshToken),
+            () => this.releaseFlight(key, started),
+          );
+          flight = started;
         }
         result = await flight;
       }
@@ -378,6 +400,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   async saveTokens(value: OAuthTokens): Promise<void> {
+    await this.storeSavedTokens(value);
+    // The rotation is stored: a refresh flight kept for it can end.
+    this.releaseUnsavedFlight(value);
+  }
+
+  private async storeSavedTokens(value: OAuthTokens): Promise<void> {
     const recorded = this.takeOutcome(value);
     const outcome = recorded?.outcome;
     if (outcome === "stored" || outcome === "current") {
@@ -463,6 +491,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     }
     if (!value) throw new Error("No PKCE verifier is available for this MCP authorization session");
     this.exchange = context;
+    remember(this.verifierExchanges, value, context);
     return value;
   }
 
@@ -514,6 +543,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   async invalidateCredentials(scope: McpFnOAuthCredentialScope): Promise<void> {
+    // A refresh answered before the tokens were removed is not shared with
+    // a later refresh: its save would bring the removed session back.
+    if (scope === "tokens" || scope === "all") this.releaseUnsavedFlights();
     if (scope === "tokens") return this.invalidateTokens();
     // Recorded rejections are kept: each removes only the token version it
     // was rejected at, so one older than this clear removes nothing newer.
@@ -566,6 +598,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         throw error;
       }
       await this.options.revoke(tokens);
+      this.releaseUnsavedFlights();
       await this.store.clear("tokens");
       await this.emit("token-revocation", "succeeded");
     } catch (error) {
@@ -579,10 +612,23 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   /**
    * A coordinated authorization-code exchange: its response carries the
    * exchange it belongs to, so its save completes that exchange and no other.
+   * The exchange is the one `codeVerifier()` handed `codeVerifier` out for,
+   * whatever this instance started, validated or cleared since. It is
+   * checked again right before the request leaves: an exchange whose
+   * authorization was cleared or retired meanwhile sends nothing.
    */
-  private async coordinatedExchange(send: () => Promise<Response>): Promise<CoordinatedResult> {
-    const context = this.exchange ?? { epoch: this.clearEpoch, taken: false };
+  private async coordinatedExchange(
+    codeVerifier: string | undefined,
+    send: () => Promise<Response>,
+  ): Promise<CoordinatedResult> {
+    const context = (codeVerifier === undefined ? undefined : this.verifierExchanges.get(codeVerifier)) ??
+      this.exchange ??
+      { epoch: this.clearEpoch, taken: false };
     context.coordinated = true;
+    if (!await this.isExchangeCurrent(context)) {
+      this.abandon(context);
+      throw invalidatedAuthorization("before its code was exchanged");
+    }
     let snapshot: TokenResponseSnapshot;
     try {
       snapshot = await snapshotOf(await send());
@@ -910,6 +956,62 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       },
       outcome: "current",
     };
+  }
+
+  /**
+   * A refresh flight settled. With compare-and-set, the rotation is already
+   * stored and the flight ends. Without it the SDK stores the rotation only
+   * when it saves the response, so a flight answered with tokens stays
+   * joinable until that save, a clear of the tokens, or one claim lifetime,
+   * whichever comes first; any other answer ends it now.
+   */
+  private settleFlight(
+    key: string,
+    flight: Promise<CoordinatedResult>,
+    result: CoordinatedResult,
+    presented: string,
+  ): void {
+    const parsed = this.versioned ? undefined : parseTokenResponse(result.snapshot);
+    if (!parsed) {
+      this.releaseFlight(key, flight);
+      return;
+    }
+    const saved = tokenResponseKey({ refresh_token: presented, ...parsed });
+    const earlier = this.unsavedFlights.get(saved);
+    if (earlier) {
+      clearTimeout(earlier.timer);
+      this.releaseFlight(earlier.key, earlier.flight);
+    }
+    const timer = setTimeout(() => {
+      if (this.unsavedFlights.get(saved)?.flight === flight) this.unsavedFlights.delete(saved);
+      this.releaseFlight(key, flight);
+    }, this.refreshClaimTtlMs);
+    (timer as { unref?: () => void }).unref?.();
+    this.unsavedFlights.set(saved, { key, flight, timer });
+  }
+
+  private releaseFlight(key: string, flight: Promise<CoordinatedResult>): void {
+    if (this.refreshFlights.get(key) === flight) this.refreshFlights.delete(key);
+  }
+
+  /** Ends the refresh flight kept until `value` was saved, if any. */
+  private releaseUnsavedFlight(value: OAuthTokens): void {
+    if (this.unsavedFlights.size === 0) return;
+    const { issuer: _issuer, ...response } = value as OAuthTokens & { issuer?: unknown };
+    const saved = tokenResponseKey(response);
+    const unsaved = this.unsavedFlights.get(saved);
+    if (!unsaved) return;
+    this.unsavedFlights.delete(saved);
+    clearTimeout(unsaved.timer);
+    this.releaseFlight(unsaved.key, unsaved.flight);
+  }
+
+  private releaseUnsavedFlights(): void {
+    for (const unsaved of this.unsavedFlights.values()) {
+      clearTimeout(unsaved.timer);
+      this.releaseFlight(unsaved.key, unsaved.flight);
+    }
+    this.unsavedFlights.clear();
   }
 
   private recordResult(result: CoordinatedResult, presented: string | undefined): void {
@@ -1297,7 +1399,7 @@ function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
 }
 
 type TokenGrant =
-  | { type: "authorization_code" }
+  | { type: "authorization_code"; codeVerifier?: string }
   | { type: "refresh_token"; refreshToken: string };
 
 /** Recognises the token requests the MCP SDK sends (a form-encoded POST body). */
@@ -1305,7 +1407,10 @@ function tokenGrantOf(init: RequestInit | undefined): TokenGrant | undefined {
   if (!init || (init.method ?? "GET").toUpperCase() !== "POST") return undefined;
   if (!(init.body instanceof URLSearchParams)) return undefined;
   const grantType = init.body.get("grant_type");
-  if (grantType === "authorization_code") return { type: "authorization_code" };
+  if (grantType === "authorization_code") {
+    const codeVerifier = init.body.get("code_verifier");
+    return codeVerifier ? { type: "authorization_code", codeVerifier } : { type: "authorization_code" };
+  }
   const refreshToken = init.body.get("refresh_token");
   if (grantType === "refresh_token" && refreshToken) return { type: "refresh_token", refreshToken };
   return undefined;
