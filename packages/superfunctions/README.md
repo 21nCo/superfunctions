@@ -134,23 +134,24 @@ It connects to the database, compares each library's schema with the tables ther
 
 ### 4. Apply Migrations
 
-Review the generated files, then apply them to the database `generate-migration` connected to. Each migration also
-records the library's new version in the CLI's schema-version table. The format depends on the adapter:
+Review the generated files, then apply them to the database `generate-migration` connected to. Every migration, for
+every adapter, also records the library's new version in the `_superfunctions_schema_versions` table, which nothing
+creates for you. Create it once per database, before the first migration (PostgreSQL and SQLite; on MySQL make
+`namespace` a `VARCHAR(255)`):
 
-- **Drizzle** writes plain SQL files (`<timestamp>_<library>_v<version>.sql`). They update the
-  `_superfunctions_schema_versions` table, which the Drizzle connection neither creates nor reads unless you give it the
-  table. Create it once, before the first migration:
+```sql
+CREATE TABLE IF NOT EXISTS _superfunctions_schema_versions (
+  namespace TEXT PRIMARY KEY,
+  version INTEGER NOT NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+```
 
-  ```sql
-  CREATE TABLE IF NOT EXISTS _superfunctions_schema_versions (
-    namespace TEXT PRIMARY KEY,
-    version INTEGER NOT NULL,
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-  );
-  ```
+The format depends on the adapter:
 
-  and pass its Drizzle definition as `adapter.drizzle.schemaVersionsTable`, so `generate-migration` and `status` read
-  each library's current version (without it they plan every run from version 0):
+- **Drizzle** writes plain SQL files (`<timestamp>_<library>_v<version>.sql`). The Drizzle connection reads the version
+  table only when you give it the table's Drizzle definition as `adapter.drizzle.schemaVersionsTable`, so
+  `generate-migration` and `status` see each library's current version (without it they plan every run from version 0):
 
   ```javascript
   import { integer, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
