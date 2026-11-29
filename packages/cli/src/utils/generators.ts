@@ -311,29 +311,25 @@ function foldPostgresIdentifier(name: string): string {
 
 /**
  * A CLI before 0.2.4 emitted PostgreSQL column names unquoted, so a table it
- * created holds a camelCase column such as idempotencyKey as idempotencykey.
- * The diff then reports the camelCase column missing and the folded one
- * extra. Map each such missing column to the folded column that holds its
- * data, so the migration renames it instead of adding an empty duplicate.
+ * created holds a camelCase column such as idempotencyKey as idempotencykey,
+ * and the diff reports the camelCase column missing and the folded one extra.
+ * Adding the quoted column would strand the data in an empty duplicate, and
+ * a rename cannot be proven to match the field's definition, so stop with
+ * the rename for the operator to check and run.
  */
-function legacyFoldedColumns(diff: TableDiff, dialect: Dialect): Map<string, string> {
-  const renames = new Map<string, string>();
-  if (dialect !== 'postgres') return renames;
+function assertNoLegacyFoldedColumns(diff: TableDiff, dialect: Dialect): void {
+  if (dialect !== 'postgres') return;
   const extraColumns = new Set(diff.extraColumns ?? []);
-  const claimedBy = new Map<string, string>();
-  for (const column of diff.missingColumns ?? []) {
+  const renames = (diff.missingColumns ?? []).flatMap((column) => {
     const folded = foldPostgresIdentifier(column);
-    if (folded === column || !extraColumns.has(folded)) continue;
-    const other = claimedBy.get(folded);
-    if (other) {
-      throw new Error(
-        `Cannot generate PostgreSQL migration for ${diff.tableName}: columns ${other} and ${column} both match the case-folded column ${folded}; rename it explicitly`,
-      );
-    }
-    claimedBy.set(folded, column);
-    renames.set(column, folded);
-  }
-  return renames;
+    if (folded === column || !extraColumns.has(folded)) return [];
+    return [`ALTER TABLE ${diff.tableName} RENAME COLUMN ${folded} TO ${sqlIdentifier(column, dialect)};`];
+  });
+  if (renames.length === 0) return;
+  throw new Error(
+    `Cannot generate PostgreSQL migration for ${diff.tableName}: an earlier CLI created columns unquoted, so PostgreSQL folded their names. ` +
+      `Check each column's type, nullability, uniqueness and indexes against the schema, rename it, then generate again: ${renames.join(' ')}`,
+  );
 }
 
 /**
@@ -414,19 +410,11 @@ function generateAlterTableSQL(
     statements.push(generateDropIndexSQL(diff.tableName, index.name, dialect));
   }
 
-  const legacyColumns = legacyFoldedColumns(diff, dialect);
-  for (const [column, folded] of legacyColumns) {
-    statements.push(
-      `-- ${folded} holds ${column}: an earlier CLI created it unquoted, so PostgreSQL folded its name`,
-      `ALTER TABLE ${diff.tableName} RENAME COLUMN ${sqlIdentifier(folded, dialect)} TO ${sqlIdentifier(column, dialect)};`,
-    );
-  }
-  const renamedFrom = new Map([...legacyColumns].map(([column, folded]) => [folded, column]));
+  assertNoLegacyFoldedColumns(diff, dialect);
 
   // Add missing columns
   if (diff.missingColumns) {
     for (const colName of diff.missingColumns) {
-      if (legacyColumns.has(colName)) continue;
       const field = Object.entries(schema.fields).find(
         ([name, f]) => (f.fieldName ?? name) === colName
       )?.[1];
@@ -442,12 +430,11 @@ function generateAlterTableSQL(
   }
 
   // Drop extra columns (commented out by default for safety)
-  const extraColumns = (diff.extraColumns ?? []).filter((column) => !renamedFrom.has(column));
-  if (extraColumns.length > 0) {
+  if (diff.extraColumns && diff.extraColumns.length > 0) {
     statements.push(
       `-- WARNING: The following columns exist but are not in the schema:`
     );
-    for (const colName of extraColumns) {
+    for (const colName of diff.extraColumns) {
       statements.push(`-- ALTER TABLE ${diff.tableName} DROP COLUMN ${sqlIdentifier(colName, dialect)};`);
     }
   }
@@ -477,25 +464,16 @@ function generateAlterTableSQL(
   for (const index of diff.missingIndexes ?? []) {
     const folded = foldPostgresIdentifier(index.name);
     if (dialect === 'postgres' && folded !== index.name) {
-      // An earlier CLI created this index unquoted, under its folded name.
+      // The quoted name never matches a folded index, so the required
+      // definition is always created; a predecessor is left for the operator.
       statements.push(
-        `ALTER INDEX IF EXISTS ${sqlIdentifier(folded, dialect)} RENAME TO ${sqlIdentifier(index.name, dialect)};`,
+        `-- If an earlier CLI created ${index.name} unquoted on ${diff.tableName}, it remains as ${folded} and is redundant once this runs:`,
+        `-- DROP INDEX IF EXISTS ${folded};`,
       );
     }
     statements.push(generateCreateIndexSQL(diff.tableName, index, dialect, schema));
   }
   for (const index of diff.changedIndexes ?? []) {
-    // Renaming a legacy column carries its index along; rebuild only a real change.
-    const currentType = index.current.indexType?.toUpperCase();
-    if (
-      renamedFrom.size > 0 &&
-      index.current.unique === index.required.unique &&
-      (!currentType || currentType === 'BTREE') &&
-      index.current.columns.length === index.required.columns.length &&
-      index.current.columns.every(
-        (column, position) => (renamedFrom.get(column) ?? column) === index.required.columns[position],
-      )
-    ) continue;
     if (dialect !== 'mysql') {
       statements.push(generateDropIndexSQL(diff.tableName, index.name, dialect));
     }
@@ -873,6 +851,7 @@ export function generateKyselyMigration(
       const dropAddedColumns: string[] = [];
       const revertChangedColumns: string[] = [];
       const restoreRebuiltIndexes: string[] = [];
+      assertNoLegacyFoldedColumns(diff, dialect);
       if (schema && diff.missingColumns) {
         for (const colName of diff.missingColumns) {
           const field = Object.entries(schema.fields).find(

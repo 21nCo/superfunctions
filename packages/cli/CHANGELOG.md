@@ -3,7 +3,7 @@
 ## 0.2.4
 
 - PostgreSQL migrations (Drizzle and Prisma SQL): a column or index name that PostgreSQL would fold to lowercase (camelCase, as the ORMs create it) is double-quoted in `CREATE TABLE`, `ADD COLUMN`, `CREATE INDEX` and `DROP INDEX`, so an index on an ORM-created column such as `"idempotencyKey"` no longer fails with `column "idempotencykey" does not exist`. Lowercase names, and every name on MySQL and SQLite, are emitted unquoted as before.
-- A PostgreSQL table an earlier CLI created holds such names folded (`idempotencykey`). When a missing column matches an extra column only by that folding, the migration now renames the folded column (`ALTER TABLE ... RENAME COLUMN idempotencykey TO "idempotencyKey"`) instead of adding an empty duplicate, keeping its data and the indexes on it; a missing mixed-case index first renames its folded predecessor (`ALTER INDEX IF EXISTS ... RENAME TO "..."`). Generation fails with an error naming the table and columns when two required columns fold to the same existing column.
+- A PostgreSQL table an earlier CLI created holds such names folded (`idempotencykey`). When a missing column matches an extra column only by that folding, generation (Drizzle, Prisma and Kysely) now fails with an error naming the table and the `ALTER TABLE ... RENAME COLUMN idempotencykey TO "idempotencyKey"` statements to check and run, instead of adding an empty quoted duplicate that strands the data. A missing mixed-case index is always created under its exact quoted name; a folded predecessor is never renamed or reused, and the migration notes it as a commented-out `DROP INDEX`.
 
 ## 0.2.3
 
