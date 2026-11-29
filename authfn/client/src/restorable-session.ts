@@ -326,6 +326,14 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    * other's writes forever.
    */
   let contradicted: string | null = null;
+  /**
+   * Whether this tab holds an answer for the current authority: a host
+   * transition, or an authority answer published from a refresh (persisted
+   * or memory-only). With a record this tab reflects (`adopted`), it ends
+   * restoration: from then on every refresh, `start()` included, applies a
+   * read record by the refresh rules. An authority change resets it.
+   */
+  let answered = false;
   /** Whether a host transition of the current authority has no record ordered against it. */
   const isUnsettled = (): boolean => unsettled.has(authority);
   /** Whether `record` was stored by this tab before the transition that `ownBefore` was captured for. */
@@ -668,6 +676,9 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
 
   /** Publishes an authoritative refresh answer; a change of identity starts a new generation. */
   const applyAnswer = (outcome: Outcome, hint: AuthFnSessionHint | null): void => {
+    if (outcome.kind === 'signed-out' || outcome.kind === 'authenticated') {
+      answered = true;
+    }
     if (outcome.kind === 'signed-out' || hint === null) {
       if (state.status === 'signed-out' || !fenced(advance().gen)) {
         setState({ status: 'signed-out', ...base(), cause: 'authority' });
@@ -913,6 +924,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     const baseline = seen;
     const gen = ++generation;
     contradicted = null;
+    answered = true;
     const seq = ++transitionSeq;
     transitions.set(authority, seq);
     const ownBefore: ReadonlySet<string> = new Set(ownWrites.get(authority));
@@ -1058,6 +1070,11 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     }
     const scope = authority;
     const epoch = scopeEpoch;
+    // Decided before the display status is rewritten below: a restore shows
+    // the record as restored only while this tab has neither an answer nor a
+    // record it reflects for this authority (the first start, or after an
+    // authority change). Every apply of this refresh uses the same decision.
+    const restoring = input.restore === true && !answered && adopted === null;
     if (state.status === 'idle') {
       setState({ status: 'restoring', ...base() });
     } else if (state.status === 'unverified') {
@@ -1069,10 +1086,6 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     let revalidating = input.revalidating === true;
     /** Applies a record read for this refresh and says what that did; `false` when a host callback superseded it. */
     const apply = (record: StoredRecord): Applied => {
-      // A restore shows the record only while nothing answered yet; once the
-      // session holds an answer (a host sign-in or sign-out, or a refresh), a
-      // record newer than the one it reflects is applied like any refresh's.
-      const restoring = input.restore === true && (state.status === 'restoring' || state.status === 'tentative');
       const applied = restoring ? applyRestored(record) : adoptBaseline(record);
       if (applied === false || disposed || seq !== refreshSeq) {
         return false;
@@ -1245,6 +1258,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       adopted = null;
       // An unsettled transition stays with its authority.
       contradicted = null;
+      answered = false;
       // The host's policy decides whether the previous authority's hint stays
       // shown until the new authority's record or answer replaces it.
       const fence = advance();

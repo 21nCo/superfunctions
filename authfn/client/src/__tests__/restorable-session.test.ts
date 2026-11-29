@@ -2912,3 +2912,80 @@ describe('createRestorableSession: a record this tab contradicted, on later refr
     tabY.session.dispose();
   });
 });
+
+describe('createRestorableSession: start() after an answered and then unverified state', () => {
+  it('applies a record another tab stored since exactly as refresh() does', async () => {
+    // `signedIn`: a host sign-in answered; `reflected`: a refresh() offline only read A, so no answer but a record reflected.
+    const cases = [
+      { setup: 'signedIn', peer: 'user-b', policy: 'approve', online: true },
+      { setup: 'signedIn', peer: 'user-b', policy: 'reject', online: true },
+      { setup: 'signedIn', peer: 'user-b', policy: 'reject', online: false },
+      { setup: 'signedIn', peer: 'sign-out', policy: 'approve', online: false },
+      { setup: 'reflected', peer: 'user-b', policy: 'approve', online: true }
+    ] as const;
+    for (const { setup, peer, policy, online } of cases) {
+      const outcomes: Record<string, unknown> = {};
+      for (const entry of ['start', 'refresh'] as const) {
+        const name = `${entry} ${setup} ${peer} ${policy} ${online ? 'online' : 'offline'}`;
+        const shared = createMemorySessionHintStore();
+        // No notifications: the peer's record is seen only when a refresh reads it.
+        const { store, writes } = recordingStore(shared, false);
+        const authority = fakeAuthority();
+        const { session, statuses } = tab({
+          fetchSession: authority.fetchSession,
+          store,
+          ...(policy === 'reject' ? { restore: (hint: AuthFnSessionHint) => hint.actorId !== 'user-b' } : {})
+        });
+        if (setup === 'signedIn') {
+          await session.signedIn(userSession('user-a', 'session-a'));
+        } else {
+          await seed(shared, 'user-a', 'session-a');
+        }
+        const offline = session.refresh();
+        await settle();
+        authority.last().reject(new TypeError('Failed to fetch'));
+        expect(await offline, name).toMatchObject({ status: 'unverified', hint: { actorId: 'user-a' } });
+        expect(await put(shared, 1, peer === 'sign-out' ? null : hintOf('user-b', 'session-b')), name).toBe(true);
+        const unverifiedHints: Array<string | null> = [];
+        session.subscribe((state) => {
+          if (state.status === 'unverified') {
+            unverifiedHints.push(state.hint?.actorId ?? null);
+          }
+        });
+        // `subscribe` reported the current state; only what the entry publishes counts.
+        unverifiedHints.length = 0;
+        statuses.length = 0;
+
+        const running = entry === 'start' ? session.start() : session.refresh();
+        await settle();
+        if (online) {
+          authority.last().resolve(answer(userSession('user-a', 'session-a')));
+        } else {
+          authority.last().reject(new TypeError('Failed to fetch'));
+        }
+        const result = await running;
+        const stored = await shared.read(EU);
+        if (peer === 'sign-out') {
+          // A stored sign-out survives the failed revalidation.
+          expect(label(result), name).toBe('signed-out:storage');
+          expect(statuses, name).not.toContain('unverified');
+        } else {
+          // This tab's authority contradicts the other tab's account, or the policy rejected it: it stays stored.
+          expect(stored, name).toMatchObject({ revision: 2, hint: { actorId: 'user-b' } });
+          expect(writes, name).toHaveLength(setup === 'signedIn' ? 1 : 0);
+          if (!online) {
+            // The rejected replacement is never shown, and the hint it replaced is dropped.
+            expect(result, name).toMatchObject({ status: 'unverified', hint: null });
+            expect(unverifiedHints, name).not.toContain('user-a');
+          }
+        }
+        if (policy === 'reject') {
+          expect(statuses, name).not.toContain('tentative:user-b');
+        }
+        outcomes[entry] = { state: label(result), hint: 'hint' in result ? result.hint?.actorId ?? null : undefined, stored, fetches: authority.calls.length, writes: writes.length };
+        session.dispose();
+      }
+      expect(outcomes.start, `${setup} ${peer} ${policy} ${online}`).toEqual(outcomes.refresh);
+    }
+  });
+});
