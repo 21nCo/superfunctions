@@ -10,8 +10,10 @@
  * if they are missing; existing shared tables and other runs' rows are never
  * dropped or deleted. With DATAFN_TEST_MYSQL_COLLATION (for example the
  * case-, accent- and trailing-space-insensitive utf8mb4_general_ci), the
- * shared tables are created with that collation and must have it, which
- * shows DataFn's own tables need no particular one. Every write, drain and cleanup is scoped to a namespace
+ * shared tables, their namespace columns included, are created with that
+ * collation and must have it, which shows DataFn's own scan, claim and fence
+ * need no particular one. (Namespace storage tooling selects by the namespace
+ * text, so the guide's DDL gives that column utf8mb4_0900_bin.) Every write, drain and cleanup is scoped to a namespace
  * unique to this run. Each "process" is its own connection pool; a restart
  * is a new pool over the same database. DATAFN_TEST_MYSQL_ENGINE_DATABASE
  * names a second, empty scratch database on the same server for the engine
@@ -66,6 +68,16 @@ const engineDatabase = process.env.DATAFN_TEST_MYSQL_ENGINE_DATABASE;
 // A run that must not skip sets this, so a missing server fails the suite.
 if (!url && process.env.DATAFN_TEST_MYSQL_REQUIRED === "1") {
   throw new Error("DATAFN_TEST_MYSQL_REQUIRED is set but DATAFN_TEST_MYSQL_URL is not");
+}
+
+/** The collation of each table's `namespace` column, in the order given. */
+async function namespaceCollations(tables: string[]): Promise<string[]> {
+  const rows = await admin.rawSql!.query(
+    "SELECT TABLE_NAME AS name, COLLATION_NAME AS coll FROM information_schema.COLUMNS " +
+      `WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = 'namespace' AND TABLE_NAME IN (${tables.map(() => "?").join(", ")})`,
+    tables,
+  );
+  return tables.map((table) => String(rows.find((row) => row.name === table)?.coll));
 }
 
 /** The guide's MySQL DDL for the commit-event tables, as statements. */
@@ -300,13 +312,18 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
       expect(scratch(statement)).not.toBe(statement);
       await admin.rawSql!.execute(scratch(statement));
     }
+    // Namespace storage tooling selects both tables by the namespace text, so
+    // the guide gives that column an exact collation.
+    expect(await namespaceCollations([ddlFences, ddlOutbox])).toEqual(["utf8mb4_0900_bin", "utf8mb4_0900_bin"]);
     await admin.rawSql!.execute(`DROP TABLE IF EXISTS \`${ddlOutbox}\``);
     await admin.rawSql!.execute(`DROP TABLE IF EXISTS \`${ddlFences}\``);
     // Then the shared tables, as a migration would create them, if missing.
     for (const statement of ddl) {
       expect(statement).toMatch(/^CREATE TABLE IF NOT EXISTS /);
       expect(statement).toMatch(/DEFAULT CHARSET = utf8mb4;?$/);
-      await admin.rawSql!.execute(collation ? `${statement} COLLATE = ${collation}` : statement);
+      await admin.rawSql!.execute(
+        collation ? `${statement.replaceAll("COLLATE utf8mb4_0900_bin", `COLLATE ${collation}`)} COLLATE = ${collation}` : statement,
+      );
     }
     const shared = await admin.rawSql!.query(
       "SELECT TABLE_NAME AS name, TABLE_COLLATION AS coll, " +
@@ -316,7 +333,10 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     );
     // Tables kept from a build before namespace keys must be recreated.
     expect(Number(shared.find((table) => table.name === COMMIT_EVENT_OUTBOX_TABLE)?.keyed), "outbox has namespace_key").toBe(1);
-    if (collation) expect(shared.map((table) => table.coll)).toEqual([collation, collation]);
+    if (collation) {
+      expect(shared.map((table) => table.coll)).toEqual([collation, collation]);
+      expect(await namespaceCollations([COMMIT_EVENT_FENCE_TABLE, COMMIT_EVENT_OUTBOX_TABLE])).toEqual([collation, collation]);
+    }
     for (const statement of internalTableDdl()) await admin.rawSql!.execute(statement);
     await admin.rawSql!.execute(`CREATE TABLE \`${noteTable}\` (id varchar(191) primary key, \`__ns\` text, title text) ENGINE = InnoDB`);
     await admin.rawSql!.execute(attachmentDdl());
@@ -674,9 +694,12 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
         last_error: "", created_at: now, updated_at: now,
       });
     }
-    // A case-insensitive collation (the guide's default included) matches look-alikes by namespace text.
+    // A folding collation matches look-alikes by namespace text; the guide's
+    // utf8mb4_0900_bin (or any binary one) matches only the exact namespace.
     const byText = await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "namespace", op: "eq", value: ns }]);
-    if (!collation || /_ci$/.test(collation)) expect(byText.length).toBeGreaterThan(1);
+    const [outboxCollation] = await namespaceCollations([COMMIT_EVENT_OUTBOX_TABLE]);
+    if (/_ci$/.test(outboxCollation)) expect(byText.length).toBeGreaterThan(1);
+    if (/_bin$/.test(outboxCollation)) expect(byText.map((row) => row.namespace)).toEqual([ns]);
     const big = "x".repeat(100_000);
     const decisions: unknown[] = [];
     const resolved: string[] = [];

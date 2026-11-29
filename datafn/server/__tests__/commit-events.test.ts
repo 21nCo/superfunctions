@@ -903,6 +903,9 @@ describe("DATA-54 commit events and database-enforced cascades", { timeout: 60_0
     const started = serveCleanup(memoryAdapter() as Adapter, [recordEventsPlugin(resources)], { schema });
     await expect(started).rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
     await expect(started).rejects.toThrow(message);
+    // An existing database keeps the installed constraint until its migration drops it.
+    await expect(started).rejects.toThrow(/apply the migration that drops its installed ON DELETE CASCADE before enabling commit events/);
+    await expect(started).rejects.toThrow("commit-events#enqueue-events-with-the-delete");
     // The same schema starts without the plugin.
     await expect(serveCleanup(memoryAdapter() as Adapter, [], { schema })).resolves.toBeTruthy();
   });

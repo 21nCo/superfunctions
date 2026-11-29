@@ -24,6 +24,8 @@ Logical roles:
 - `permission_directory_outbox`
 - `commit_events`, `commit_event_fences` ([commit events](/docs/documentation/server/commit-events); not drained by namespace tooling)
 
+  Like every namespace table, both are selected by their `namespace` text. DataFn itself compares only their exact `namespace_key`, but namespace tooling's copy, verify, cleanup, fence and backup need an exact comparison on the `namespace` column (on MySQL a binary `NO PAD` collation such as `utf8mb4_0900_bin`; PostgreSQL's default deterministic collations and SQLite's `BINARY` are exact), or namespace values that no collation folds together (case, accents, width, trailing spaces). Otherwise an operation on one namespace also selects another namespace's pending events and fence, and a cleanup loses its cleanups. Raw SQL that cleans up these rows should select them by `namespace_key` (see [Tables](/docs/documentation/server/commit-events#tables)).
+
 Operations: `copy`, `verify`, `cleanup`, `fence`, `drain`, `backup`.
 
 Only `permission_directory_outbox` participates in `drain`. Physical names are resolved by `@datafn/server`.

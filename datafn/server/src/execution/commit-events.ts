@@ -304,7 +304,9 @@ export function assertCommitEventsSchema(
       invalid(
         `Commit events cannot watch ${resource}: relation "${name}" deletes it through a database cascade ` +
           `(integrity "database" with onDelete cascade), which can remove a ${resource} row without its commit event. ` +
-          `Give the relation integrity "application"`,
+          `Give the relation integrity "application". On an existing database, also apply the migration that drops ` +
+          `its installed ON DELETE CASCADE before enabling commit events, and check that no cascading foreign key ` +
+          `remains on the watched tables (see /docs/documentation/server/commit-events#enqueue-events-with-the-delete)`,
       );
     if (relation.type === "many-many") {
       // Each join row references both sides; the generators cascade it on
