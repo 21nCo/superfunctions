@@ -1186,7 +1186,7 @@ describe("apifn mcp loader and stdio framing", () => {
   }, 30_000);
 
   /** Serves `frames` written before serving starts (or right after initialize), returning the ids answered in order. */
-  async function serveEarly(dir: string, frames: string[], phase: "before" | "after", last: number): Promise<{ ids: unknown[]; code: unknown }> {
+  async function serveEarly(dir: string, frames: string[], phase: "before" | "after", last: number, args = ["--spec", path.join(FIXTURE_DIR, "one-server.yml")]): Promise<{ ids: unknown[]; code: unknown }> {
     const protocolInput = new PassThrough();
     const protocolOutput = new PassThrough();
     const controller = new AbortController();
@@ -1202,7 +1202,7 @@ describe("apifn mcp loader and stdio framing", () => {
     const rest = () => frames.forEach((frame) => protocolInput.write(frame));
     if (phase === "before") rest();
     else protocolOutput.once("data", rest);
-    const run = runCli(["mcp", "--spec", path.join(FIXTURE_DIR, "one-server.yml")], { cwd: dir, signal: controller.signal, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput });
+    const run = runCli(["mcp", ...args], { cwd: dir, signal: controller.signal, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput });
     await Promise.race([done, run, new Promise((resolve) => setTimeout(resolve, 40_000))]);
     controller.abort();
     const code = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 5_000))]);
@@ -1216,6 +1216,15 @@ describe("apifn mcp loader and stdio framing", () => {
     const count = Math.ceil(MAX_STDIO_FRAME / 1_000) + 500;
     const frames = Array.from({ length: count }, (_, index) => ping(index + 1, "x".repeat(1_000)));
     const { ids, code } = await serveEarly(dir, frames, "before", count);
+    expect({ code, answered: ids.length, inOrder: ids.every((id, index) => id === index) }).toEqual({ code: 0, answered: count + 1, inOrder: true });
+  }, 60_000);
+
+  it("answers every frame of more than the read-ahead limit sent while a router load outlasts the end grace, the input still open", async () => {
+    const dir = await configDir("apifn-mcp-read-ahead-slow-", `export default { router: "./slow.ts", mcp: { baseUrl: ${JSON.stringify(BASE)} } };\n`);
+    await writeFile(path.join(dir, "slow.ts"), `await new Promise((resolve) => setTimeout(resolve, ${STDIN_EOF_LOAD_GRACE_MS + 1_500}));\nexport { default } from ${JSON.stringify(ROUTER)};\n`);
+    const count = Math.ceil(MAX_STDIO_FRAME / 1_000) + 500;
+    const frames = Array.from({ length: count }, (_, index) => ping(index + 1, "x".repeat(1_000)));
+    const { ids, code } = await serveEarly(dir, frames, "before", count, []);
     expect({ code, answered: ids.length, inOrder: ids.every((id, index) => id === index) }).toEqual({ code: 0, answered: count + 1, inOrder: true });
   }, 60_000);
 
@@ -1303,7 +1312,7 @@ describe("apifn mcp loader and stdio framing", () => {
     expect(await serve(2)).toEqual({ id: 2, code: 0 });
   }, 30_000);
 
-  it("exits 2 saying so, leaving no loader, when a client fills the read-ahead and ends its input while a router import never settles", async () => {
+  it("treats a full read-ahead as backpressure, never as an end: a router import that never settles is then stopped only by a signal", async () => {
     const dir = await configDir("apifn-mcp-read-ahead-end-", `export default { router: "./never.ts" };\n`);
     await writeFile(path.join(dir, "never.ts"), `console.error("loader-pid=" + process.pid);\nawait new Promise(() => {});\nexport default {};\n`);
     const protocolInput = new PassThrough();
@@ -1311,8 +1320,10 @@ describe("apifn mcp loader and stdio framing", () => {
     let pid = 0;
     let loading!: () => void;
     const started = new Promise<void>((resolve) => (loading = resolve));
+    const controller = new AbortController();
     const run = runCli(["mcp", "--base-url", BASE], {
       cwd: dir,
+      signal: controller.signal,
       stdout: () => {},
       stderr: (text) => {
         stderr += text;
@@ -1328,9 +1339,9 @@ describe("apifn mcp loader and stdio framing", () => {
     await started;
     // Past the limit, then a tail and the end: the end can never be read while the input is paused.
     protocolInput.end(Buffer.alloc(MAX_STDIO_FRAME + 1024, 0x20));
-    const limit = STDIN_EOF_LOAD_GRACE_MS + LOADER_KILL_GRACE_MS + 3_000;
-    expect(await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), limit))])).toBe(2);
-    expect(stderr).toContain(`The stdio client sent ${MAX_STDIO_FRAME} bytes while loading`);
+    expect(await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), STDIN_EOF_LOAD_GRACE_MS + 1_500))])).toBe("still loading");
+    controller.abort();
+    expect(await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), LOADER_KILL_GRACE_MS + 3_000))])).toBe(0);
     expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
   }, 30_000);
 
@@ -1358,42 +1369,79 @@ describe("apifn mcp loader and stdio framing", () => {
     expect(await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), LOADER_KILL_GRACE_MS + 3_000))])).toBe(0);
   }, 30_000);
 
-  it("leaves a caller's pause on the input when the transport starts", async () => {
+  it("never pauses a stream another reader attached after stdio was confirmed, at the read-ahead limit", async () => {
+    const dir = await configDir("apifn-mcp-read-ahead-shared-", `export default { router: "./slow.ts" };\n`);
+    await writeFile(path.join(dir, "slow.ts"), `await new Promise((resolve) => setTimeout(resolve, 3_000));\nexport { default } from ${JSON.stringify(ROUTER)};\n`);
+    const protocolInput = new PassThrough();
+    const controller = new AbortController();
+    const run = runCli(["mcp", "--base-url", BASE], { cwd: dir, signal: controller.signal, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput: new PassThrough() });
+    for (let waited = 0; protocolInput.listenerCount("data") !== 1 && waited < 10_000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+    let callerRead = 0;
+    let pauses = 0;
+    protocolInput.on("data", (chunk: Buffer) => (callerRead += chunk.length));
+    protocolInput.on("pause", () => pauses++);
+    protocolInput.write(Buffer.alloc(MAX_STDIO_FRAME + 1, 0x20));
+    protocolInput.write(Buffer.alloc(1024 * 1024, 0x20));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // The read-ahead is left to the other reader: no pause, and only that reader still listens.
+    expect({ pauses, flowing: protocolInput.readableFlowing, callerRead, readers: protocolInput.listenerCount("data") }).toEqual({ pauses: 0, flowing: true, callerRead: MAX_STDIO_FRAME + 1 + 1024 * 1024, readers: 1 });
+    controller.abort();
+    expect(await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), LOADER_KILL_GRACE_MS + 3_000))])).toBe(0);
+  }, 30_000);
+
+  it("takes the input over when the transport starts, whoever paused it, and pauses it again on close only without another reader", async () => {
     const input = new PassThrough();
     input.pause();
     input.write("{}\n");
-    for (const _ of [1, 2]) {
-      // Kept across a close and a second start: the pause is still the caller's.
-      const transport = new LineTransport(input, new PassThrough());
-      await transport.start();
-      await new Promise((resolve) => setImmediate(resolve));
-      expect({ flowing: input.readableFlowing, queued: input.readableLength }).toEqual({ flowing: false, queued: 3 });
-      await transport.close();
-    }
+    const transport = new LineTransport(input, new PassThrough());
+    await transport.start();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect({ flowing: input.readableFlowing, queued: input.readableLength }).toEqual({ flowing: true, queued: 0 });
+    await transport.close();
+    expect(input.readableFlowing).toBe(false);
+    const reader = () => {};
+    input.on("data", reader);
+    const shared = new LineTransport(input, new PassThrough());
+    await shared.start();
+    await shared.close();
+    expect({ flowing: input.readableFlowing, readers: input.listenerCount("data") }).toEqual({ flowing: true, readers: 1 });
+    input.off("data", reader);
   });
 
-  it("exits 2 instead of serving a stdio input its caller paused, also after resuming and pausing one this command paused", async () => {
+  it("serves a stdio input whoever paused it, by one per-run contract: a caller's pause, an unpipe, a pause after an earlier run's setup error", async () => {
     const spec = path.join(FIXTURE_DIR, "one-server.yml");
-    const serve = (protocolInput: PassThrough, args: string[] = []) => {
-      let stderr = "";
-      const run = runCli(["mcp", "--spec", spec, ...args], { cwd: FIXTURE_DIR, stdout: () => {}, stderr: (text) => (stderr += text), protocolInput, protocolOutput: new PassThrough() });
-      return Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 10_000))]).then((code) => ({ code, paused: stderr.includes("The stdio input is paused") }));
+    const frame = (id: number) => `${JSON.stringify({ jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } })}\n`;
+    const serve = async (protocolInput: PassThrough) => {
+      const protocolOutput = new PassThrough();
+      const controller = new AbortController();
+      let out = "";
+      protocolOutput.on("data", (chunk: Buffer) => {
+        out += chunk.toString();
+        if (/"id":1[,}]/.test(out)) controller.abort();
+      });
+      const run = runCli(["mcp", "--spec", spec], { cwd: FIXTURE_DIR, signal: controller.signal, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput });
+      return { code: await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("not answered"), 10_000))]), answered: /"id":1[,}]/.test(out) };
     };
     const paused = new PassThrough();
     paused.pause();
-    paused.write("kept\n");
-    expect(await serve(paused)).toEqual({ code: 2, paused: true });
-    expect({ flowing: paused.readableFlowing, data: String(paused.read()) }).toEqual({ flowing: false, data: "kept\n" });
-    // Paused by this command's setup cleanup, then resumed and paused again by the caller.
+    paused.write(frame(1));
+    expect(await serve(paused)).toEqual({ code: 0, answered: true });
+    // Node's unpipe() pauses the source exactly as pause() does.
+    const unpiped = new PassThrough();
+    const sink = new PassThrough();
+    unpiped.pipe(sink);
+    unpiped.unpipe(sink);
+    unpiped.write(frame(1));
+    expect(await serve(unpiped)).toEqual({ code: 0, answered: true });
+    // An earlier run's setup error put its read-ahead back and paused the input; the caller drains and pauses it again.
     const reused = new PassThrough();
-    reused.write("kept\n");
-    expect((await serve(reused, ["--header-env", "X-Other=APIFN_MCP_TEST_MISSING"])).code).toBe(2);
-    reused.resume();
+    reused.write(frame(9));
+    const failed = await runCli(["mcp", "--spec", spec, "--header-env", "X-Other=APIFN_MCP_TEST_MISSING"], { cwd: FIXTURE_DIR, stdout: () => {}, stderr: () => {}, protocolInput: reused, protocolOutput: new PassThrough() });
+    expect({ failed, putBack: String(reused.read()) }).toEqual({ failed: 2, putBack: frame(9) });
     reused.pause();
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(await serve(reused)).toEqual({ code: 2, paused: true });
-    expect(String(reused.read())).toBe("kept\n");
-  }, 30_000);
+    reused.write(frame(1));
+    expect(await serve(reused)).toEqual({ code: 0, answered: true });
+  }, 40_000);
 
   it("exits on a setup error or a config-selected list while stdin stays open", async () => {
     const listDir = await configDir("apifn-mcp-open-stdin-", `export default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)}, list: true } };\n`);
