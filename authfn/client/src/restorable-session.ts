@@ -920,6 +920,11 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    * tab asked the store to write before the transition (`ownBefore`), even
    * one it has not seen acknowledged; any other record stored after the
    * baseline (a newer sign-in or sign-out) is kept, and the authority decides.
+   * Without a baseline (no record of the authority was read when the host
+   * reported it: before or during `start()`'s read, or right after
+   * `setAuthority`), the first record read after the report is the one it
+   * replaces: a sign-out is always written over it, a sign-in unless it
+   * already holds the same session.
    */
   const persistTransition = async (input: {
     scope: string;
@@ -928,7 +933,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     gen: number;
     hint: AuthFnSessionHint | null;
     baseline: StoredRecord | null;
-    supersedes: ReadonlySet<string>;
+    supersedes: Set<string>;
     ownBefore: ReadonlySet<string>;
     supersession: Supersession;
   }): Promise<AuthFnRestorableSessionState> => {
@@ -936,6 +941,8 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     const latest = () => transitions.get(scope) === seq;
     const shown = () => !disposed && gen === generation;
     let expected = input.baseline;
+    /** Whether a record of this authority is ordered against the report: the baseline, or the first one read after it. */
+    let ordered = expected !== null;
     for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
       if (!latest()) {
         return state;
@@ -956,6 +963,20 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       if (expected && versionKey(stored) === versionKey(expected)) {
         report(new Error('The session hint store refused a write at the current revision'));
         return state;
+      }
+      if (!ordered) {
+        ordered = true;
+        if (hint === null || !sameSession(stored.hint, hint)) {
+          // Read first after a report made with no record read: whatever it
+          // holds was stored before the report, as far as this tab can tell,
+          // so it is the record the transition replaces. A sign-out is always
+          // written over it (fail closed), and announced to other tabs.
+          if (stored.hint) {
+            supersedes.add(sessionKey(stored.hint));
+          }
+          expected = stored;
+          continue;
+        }
       }
       if (
         stored.hint === undefined
@@ -1013,6 +1034,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
 
   /** Starts a host transition: its baseline and the stored sessions it supersedes are fixed now. */
   const beginTransition = (shows: null | undefined) => {
+    // Grows by the first record read when there is no baseline yet (see `persistTransition`).
     const supersedes = new Set<string>();
     for (const hint of [seen?.hint, heldHint()]) {
       if (hint && hint.authority === authority) {

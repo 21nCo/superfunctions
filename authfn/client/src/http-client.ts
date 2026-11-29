@@ -134,7 +134,9 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
           }
         }
 
-        response = await fetchImpl(url, {
+        // A fetch that ignores the signal still settles at the abort; a
+        // response that arrives after it is released, never returned.
+        response = await untilAborted(fetchImpl(url, {
           method: request.method,
           headers,
           credentials,
@@ -143,7 +145,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
           // target, so such a request stops at the redirect instead.
           ...(request.sensitiveBody === true ? { redirect: 'manual' as const } : {}),
           ...(request.signal ? { signal: request.signal } : {})
-        });
+        }), request.signal, releaseBody);
       } catch (error) {
         report?.({
           method: request.method,
@@ -201,7 +203,10 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
         };
       }
 
-      const raw = await response.text();
+      // A body reader that ignores the signal settles at the abort too, and
+      // a body that finished after the abort is not a result.
+      const raw = await untilAborted(response.text(), request.signal);
+      request.signal?.throwIfAborted();
       if (!raw) {
         if (!response.ok) {
           return {
@@ -588,7 +593,11 @@ function isAuthFnEnvelope(value: unknown): value is { ok: boolean; requestId: st
 }
 
 /** `pending`, or a rejection with the signal's reason as soon as `signal` aborts. */
-function untilAborted<T>(pending: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+function untilAborted<T>(
+  pending: Promise<T>,
+  signal: AbortSignal | undefined,
+  discardLate?: (late: T) => void
+): Promise<T> {
   if (!signal) {
     return pending;
   }
@@ -599,6 +608,17 @@ function untilAborted<T>(pending: Promise<T>, signal: AbortSignal | undefined): 
     } else {
       signal.addEventListener('abort', abort, { once: true });
     }
-    pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    pending
+      .then(
+        (value) => {
+          if (signal.aborted) {
+            // The abort settled this already: the value has no one to receive it.
+            discardLate?.(value);
+          }
+          resolve(value);
+        },
+        reject
+      )
+      .finally(() => signal.removeEventListener('abort', abort));
   });
 }

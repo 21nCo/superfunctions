@@ -688,11 +688,13 @@ describe('createRestorableSession: fenced revalidation', () => {
   });
 
   it('does not downgrade a session the host signed in before start', async () => {
-    const { store } = recordingStore();
+    const { store, stored } = recordingStore();
     await seed(store, 'user-a', 'session-a');
     const authority = fakeAuthority();
     const { session, statuses } = tab({ fetchSession: authority.fetchSession, store });
     await session.signedIn(userSession('user-b', 'session-b'));
+    // The sign-in replaces the record stored before it, though start() had not read it.
+    expect(await stored()).toMatchObject({ revision: 2, hint: { actorId: 'user-b', sessionId: 'session-b' } });
     void session.start();
     await settle();
     expect(session.getState()).toMatchObject({ status: 'authenticated', session: { actorId: 'user-b' } });
@@ -1131,7 +1133,7 @@ describe('createRestorableSession: host transitions over a revalidation', () => 
     expect(tabB.session.getState()).toMatchObject({ status: 'signed-out', cause: 'storage' });
   });
 
-  it('keeps another tab\'s sign-in first seen after a sign-out reported before any read', async () => {
+  it('writes a sign-out reported before any read over the first record read after it, fail closed', async () => {
     const shared = createMemorySessionHintStore();
     await seed(shared, 'user-a', 'session-a');
     const a = recordingStore(shared);
@@ -1148,13 +1150,13 @@ describe('createRestorableSession: host transitions over a revalidation', () => 
     await signedOut;
     await settle();
 
-    expect(a.writes).toEqual([]);
-    expect(await shared.read(EU)).toMatchObject({ revision: 2, hint: { actorId: 'user-b' } });
+    // Tab A read no record before its report, so B's sign-in has no known
+    // order to it: the sign-out replaces the first record A reads.
+    expect(a.writes).toEqual([expect.objectContaining({ revision: 3, hint: null })]);
+    expect(await shared.read(EU)).toMatchObject({ revision: 3, hint: null });
     expect(tabA.session.getState()).toMatchObject({ status: 'signed-out', cause: 'sign-out' });
-    // The authority decides.
-    authorityA.last().resolve(answer(userSession('user-b', 'session-b')));
-    await settle();
-    expect(tabA.session.getState()).toMatchObject({ status: 'authenticated', session: { actorId: 'user-b' } });
+    expect(tabB.session.getState()).toMatchObject({ status: 'signed-out', cause: 'storage' });
+    expect(authorityA.calls).toEqual([]);
   });
 });
 
@@ -2107,6 +2109,72 @@ describe('createRestorableSession with the AuthFn client and server', () => {
       }
     }
     expect(sent).toEqual([]);
+  });
+
+  it('settles an aborted getSession at the abort when fetch ignores the signal, and drops a late success', async () => {
+    const regionalOver = (fetchImpl: typeof fetch) => createAuthFnRegionalClient({
+      defaultRegionId: 'eu',
+      resolveBaseUrl: () => EU,
+      storage: { get: async () => null, set: async () => undefined, delete: async () => undefined },
+      clientOptions: { fetch: fetchImpl }
+    });
+    const success = () => new Response(JSON.stringify({ ok: true, data: { session: null }, requestId: 'test-late' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    });
+    for (const lateness of ['never', 'late'] as const) {
+      const answers: Array<(response: Response) => void> = [];
+      const deafFetch: typeof fetch = () => new Promise<Response>((resolve) => {
+        answers.push(resolve);
+      });
+      for (const client of [createAuthFnClient({ baseUrl: EU, fetch: deafFetch }), regionalOver(deafFetch)]) {
+        const controller = new AbortController();
+        const pending = client.getSession({ signal: controller.signal });
+        await vi.waitFor(() => expect(answers).toHaveLength(1));
+        controller.abort();
+        await expect(pending).resolves.toMatchObject({
+          ok: false,
+          error: { code: 'AUTHFN_NETWORK_ERROR', retryable: true }
+        });
+        if (lateness === 'late') {
+          const late = success();
+          answers[0]!(late);
+          await settle();
+          await expect(pending).resolves.toMatchObject({ ok: false });
+        }
+        answers.length = 0;
+      }
+    }
+  });
+
+  it('settles an aborted getSession at the abort when the body reader ignores the signal', async () => {
+    const headersArrived: string[] = [];
+    const deafBody: typeof fetch = async (input) => {
+      headersArrived.push(String(input));
+      return new Response(new ReadableStream<Uint8Array>({ start() {} }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    };
+    const direct = createAuthFnClient({ baseUrl: EU, fetch: deafBody });
+    const regional = createAuthFnRegionalClient({
+      defaultRegionId: 'eu',
+      resolveBaseUrl: () => EU,
+      storage: { get: async () => null, set: async () => undefined, delete: async () => undefined },
+      clientOptions: { fetch: deafBody }
+    });
+    for (const client of [direct, regional]) {
+      const controller = new AbortController();
+      const pending = client.getSession({ signal: controller.signal });
+      await vi.waitFor(() => expect(headersArrived.length).toBeGreaterThan(0));
+      headersArrived.length = 0;
+      await settle();
+      controller.abort();
+      await expect(pending).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'AUTHFN_NETWORK_ERROR', retryable: true }
+      });
+    }
   });
 });
 
@@ -3597,5 +3665,127 @@ describe('createRestorableSession: results current when the promise settles', ()
     const result = await tabbed.session.setAuthority(US);
     expect(result.status).toBe('disposed');
     expectCurrent(tabbed.session, result);
+  });
+});
+
+describe('createRestorableSession: host transitions reported before any record was read', () => {
+  type Seeded = 'user-a' | 'tombstone';
+  type Point = 'before start()' | 'during start()\'s read' | 'right after setAuthority';
+  /** Every state a session showed, with the actor of any hint it carried. */
+  const shownStates = (session: ReturnType<typeof createRestorableSession>) => {
+    const shown: string[] = [];
+    const describeState = (state: AuthFnRestorableSessionState) =>
+      `${label(state)}${'hint' in state && state.hint ? `/${state.hint.actorId}` : ''}`;
+    shown.push(describeState(session.getState()));
+    session.subscribe((state) => shown.push(describeState(state)));
+    return shown;
+  };
+  /** Stores `seeded` through an earlier session object, as a page loaded before this one would. */
+  const seedByEarlierSession = async (shared: AuthFnSessionHintStore, seeded: Seeded, authority: string) => {
+    const earlier = createRestorableSession({
+      authority,
+      store: shared,
+      now: () => NOW,
+      fetchSession: answeringAuthority(() => answer(seeded === 'user-a' ? userSession('user-a', 'session-a') : null)).fetchSession
+    });
+    await earlier.start();
+    earlier.dispose();
+    const record = await shared.read(authority);
+    expect(record).toMatchObject({ revision: 1, hint: seeded === 'user-a' ? { actorId: 'user-a' } : null });
+    return record!;
+  };
+
+  describe.each([
+    ['user-a', 'signedOut'],
+    ['user-a', 'signedIn'],
+    ['tombstone', 'signedOut'],
+    ['tombstone', 'signedIn']
+  ] as Array<[Seeded, 'signedOut' | 'signedIn']>)('stored %s, then %s()', (seeded, transition) => {
+    const final = transition === 'signedIn' ? userSession('user-b', 'session-b') : null;
+    const expectedHint = final ? { actorId: 'user-b', sessionId: 'session-b' } : null;
+
+    it.each(['before start()', 'during start()\'s read', 'right after setAuthority'] as Point[])('reported %s', async (point) => {
+      const shared = createMemorySessionHintStore();
+      const scope = point === 'right after setAuthority' ? US : EU;
+      const earlier = await seedByEarlierSession(shared, seeded, scope);
+      // A peer tab that adopted the stored record and whose authority has not answered.
+      const peer = tab({ authority: scope, fetchSession: fakeAuthority().fetchSession, store: shared });
+      void peer.session.start();
+      await settle();
+
+      const { store, writes, readGate } = recordingStore(shared);
+      let respond: AuthFnSessionEnvelope = answer(final);
+      const session = createRestorableSession({
+        authority: EU,
+        store,
+        now: () => NOW,
+        fetchSession: answeringAuthority(() => respond).fetchSession
+      });
+      const shown = shownStates(session);
+      let result: Promise<AuthFnRestorableSessionState>;
+      const report = () =>
+        (transition === 'signedIn' ? session.signedIn(userSession('user-b', 'session-b')) : session.signedOut());
+      if (point === 'before start()') {
+        result = report();
+        void session.start();
+      } else if (point === 'during start()\'s read') {
+        readGate.hold();
+        void session.start();
+        await settle();
+        result = report();
+        readGate.release();
+      } else {
+        respond = answer(userSession('user-c', 'session-c'));
+        await session.start();
+        expect(session.getState()).toMatchObject({ status: 'authenticated', session: { actorId: 'user-c' } });
+        respond = answer(final);
+        void session.setAuthority(US);
+        result = report();
+      }
+      const resolved = await result;
+      await settle();
+
+      // The transition replaced the record stored before it, at the next
+      // revision; an authority answer may confirm it afterwards.
+      expect(writes.filter((write) => write.authority === scope).at(0)).toMatchObject({ revision: 2, hint: expectedHint });
+      const record = await shared.read(scope);
+      expect(record).toMatchObject({ hint: expectedHint });
+      expect(record?.writer).toEqual(expect.any(String));
+      expect(record?.writer).not.toBe(earlier.writer);
+      if (final) {
+        expect(resolved).toMatchObject({ status: 'authenticated', session: { actorId: 'user-b' } });
+        expect(session.getState()).toMatchObject({ status: 'authenticated', session: { actorId: 'user-b' } });
+      } else {
+        expect(resolved).toMatchObject({ status: 'signed-out' });
+        expect(session.getState()).toMatchObject({ status: 'signed-out' });
+      }
+      expect(shown.filter((entry) => entry.endsWith('/user-a'))).toEqual([]);
+      // The peer tab follows the record this tab wrote.
+      expect(label(peer.session.getState())).toBe(final ? 'tentative:user-b' : 'signed-out:storage');
+
+      // A restart, online or offline, never shows the replaced account.
+      for (const online of [true, false]) {
+        const restarted = createRestorableSession({
+          authority: scope,
+          store: shared,
+          now: () => NOW,
+          fetchSession: answeringAuthority(() => (online ? answer(final) : failure(true))).fetchSession
+        });
+        const restartShown = shownStates(restarted);
+        await restarted.start();
+        await settle();
+        expect(restartShown.filter((entry) => entry.endsWith('/user-a'))).toEqual([]);
+        if (final) {
+          expect(restarted.getState()).toMatchObject(online
+            ? { status: 'authenticated', session: { actorId: 'user-b' } }
+            : { status: 'unverified', hint: { actorId: 'user-b' }, transient: true });
+        } else {
+          expect(restarted.getState()).toMatchObject({ status: 'signed-out', cause: online ? 'authority' : 'storage' });
+        }
+        restarted.dispose();
+      }
+      session.dispose();
+      peer.session.dispose();
+    });
   });
 });
