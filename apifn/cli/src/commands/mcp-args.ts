@@ -154,7 +154,8 @@ export function parseMcpArgv(argv: string[]): McpArgs {
  * parser, its options and its matching rule, not a table kept here. cac runs the last of them, so
  * `apifn mcp` (registered last) must run only when it alone claims `argv`: `apifn --force init mcp`
  * still runs init with the operand `mcp`, as before mcp existed. The trial parse prints nothing
- * (help and version output are held back) and leaves no command matched.
+ * (help and version output are held back) and leaves no command matched; an argv the parser
+ * throws on claims no command.
  */
 export function commandsClaiming(cli: CAC, argv: string[]): string[] {
   const claimed: string[] = [];
@@ -169,6 +170,9 @@ export function commandsClaiming(cli: CAC, argv: string[]): string[] {
   cli.showVersionOnExit = false;
   try {
     cli.parse(["node", cli.name, ...argv], { run: false });
+  } catch {
+    // An argv cac's parser throws on claims nothing here: the real parse reports the error.
+    claimed.length = 0;
   } finally {
     cli.showHelpOnExit = showHelpOnExit;
     cli.showVersionOnExit = showVersionOnExit;

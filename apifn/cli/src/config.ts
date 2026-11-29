@@ -134,6 +134,29 @@ function validateMcpConfig(value: unknown): void {
   }
 }
 
+/**
+ * A plain copy of a validated `mcp` block holding every field the command reads, inherited and
+ * non-enumerable ones included, with `headers` copied into a plain record: the value the mcp
+ * loader sends to the server over IPC, which keeps only own enumerable properties. The copy is
+ * validated again, so what is sent is what was checked.
+ */
+export function snapshotMcpConfig(mcp: ApifnMcpConfig): ApifnMcpConfig {
+  const source = mcp as Record<string, unknown>;
+  const snapshot: Record<string, unknown> = {};
+  for (const key of MCP_FIELDS) {
+    const value = source[key];
+    if (value === undefined) continue;
+    if (key === "headers" && value && typeof value === "object") {
+      // Validation allows only string keys holding enumerable data properties.
+      snapshot.headers = Object.fromEntries(Object.entries(value));
+    } else {
+      snapshot[key] = Array.isArray(value) ? Array.prototype.slice.call(value) : value;
+    }
+  }
+  validateMcpConfig(snapshot);
+  return snapshot as ApifnMcpConfig;
+}
+
 function validateConfig(raw: unknown): ApifnConfig {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("Config must export an object");

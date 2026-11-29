@@ -13,7 +13,7 @@ import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMcpFnClient, streamableHttpTarget, type McpFnClient } from "@mcpfn/client";
 import { stdioTarget } from "@mcpfn/client/stdio";
-import { isOwnHost, ownHosts, runMcpCommand, waitForShutdown } from "../src/commands/mcp.js";
+import { isOwnHost, LineTransport, ownHosts, runMcpCommand, waitForShutdown } from "../src/commands/mcp.js";
 import { parseMcpArgv } from "../src/commands/mcp-args.js";
 import { runCli } from "../src/index.js";
 import { tempDir } from "./temp-dirs.js";
@@ -499,5 +499,136 @@ describe("apifn mcp dispatch and process state", () => {
     for (const host of [undefined, "", "localhost..:8080", "localhost:8081", "localhost", "rebound.example.test:8080", "localhost.example.test:8080"]) {
       expect({ host, own: isOwnHost(host, 8080) }).toEqual({ host, own: false });
     }
+  });
+});
+
+describe("apifn mcp loader and stdio framing", () => {
+  const ROUTER = path.join(FIXTURE_DIR, "router.ts");
+  const BASE = "http://127.0.0.1:9";
+
+  async function configDir(prefix: string, source: string): Promise<string> {
+    const dir = await tempDir(prefix);
+    await writeFile(path.join(dir, "apifn.config.ts"), source);
+    return dir;
+  }
+
+  async function listIn(cwd: string) {
+    let stdout = "";
+    let stderr = "";
+    const code = await runCli(["mcp", "--list"], { cwd, stdout: (text) => (stdout += text), stderr: (text) => (stderr += text) });
+    return { code, stdout, stderr };
+  }
+
+  it("serves inherited and non-enumerable mcp fields as the config validated them", async () => {
+    const inherited = await configDir(
+      "apifn-mcp-inherited-",
+      `const mcp = Object.create({ exclude: ["listUsers"] });\nmcp.baseUrl = ${JSON.stringify(BASE)};\n` +
+        `export default { router: ${JSON.stringify(ROUTER)}, mcp };\n`
+    );
+    const listed = await listIn(inherited);
+    expect(listed.code).toBe(0);
+    expect(listed.stdout).toMatch(/^ {2}getUser /m);
+    expect(listed.stdout).not.toMatch(/^ {2}listUsers /m);
+    expect(listed.stdout).toMatch(/listUsers.*\[excluded\]/);
+
+    // A credential header the config declares must not vanish on the way to the server.
+    const hidden = await configDir(
+      "apifn-mcp-hidden-headers-",
+      `const mcp = { baseUrl: ${JSON.stringify(BASE)} };\n` +
+        `Object.defineProperty(mcp, "headers", { value: { "X-Upstream-Key": "APIFN_MCP_TEST_UNSET_KEY" }, enumerable: false });\n` +
+        `export default { router: ${JSON.stringify(ROUTER)}, mcp };\n`
+    );
+    const missing = await listIn(hidden);
+    expect(missing.code).toBe(2);
+    expect(missing.stderr).toContain("Environment variable APIFN_MCP_TEST_UNSET_KEY (for header X-Upstream-Key) is not set");
+  }, 60_000);
+
+  it("takes the loader's tagged reply, not a message a user module sends first", async () => {
+    const dir = await configDir(
+      "apifn-mcp-send-",
+      `process.send?.({ ready: true });\nprocess.send?.({ type: "other", ok: false, error: "not the loader" });\n` +
+        `export default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)} } };\n`
+    );
+    const result = await listIn(dir);
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: expect.not.stringContaining("not the loader") });
+    expect(result.stdout).toMatch(/^Tools \(2\):/);
+  }, 60_000);
+
+  it("forwards everything the user modules print before the loader exits", async () => {
+    const size = 4 * 1024 * 1024;
+    const dir = await configDir(
+      "apifn-mcp-flush-",
+      `process.stdout.write("o".repeat(${size}) + "END-STDOUT\\n");\nprocess.stderr.write("e".repeat(${size}) + "END-STDERR\\n");\n` +
+        `export default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)} } };\n`
+    );
+    const result = await listIn(dir);
+    expect(result.code).toBe(0);
+    expect({ stdout: result.stderr.split("o").length - 1 >= size, end: result.stderr.includes("END-STDOUT") }).toEqual({ stdout: true, end: true });
+    expect({ stderr: result.stderr.split("e").length - 1 >= size, end: result.stderr.includes("END-STDERR") }).toEqual({ stderr: true, end: true });
+    expect(result.stdout).not.toContain("END-");
+  }, 60_000);
+
+  it("fails with exit 2, leaving no loader behind, when writeStderr throws", async () => {
+    let calls = 0;
+    const code = await runMcpCommand({
+      args: parseMcpArgv(["mcp", "--base-url", BASE, "--list"]),
+      cwd: FIXTURE_DIR,
+      writeStdout: () => {},
+      writeStderr: () => {
+        calls += 1;
+        throw new Error("stderr sink closed");
+      },
+    });
+    expect(code).toBe(2);
+    expect(calls).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("exits when the server goes away while user code is still loading", async () => {
+    const dir = await configDir(
+      "apifn-mcp-orphan-",
+      `console.log("config loading");\nsetInterval(() => {}, 1000);\nawait new Promise(() => {});\nexport default {};\n`
+    );
+    const loader = spawn(process.execPath, [path.join(BUILD_DIR, "mcp-loader.js")], { cwd: dir, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+    children.push(loader);
+    const exited = new Promise<number | null>((resolve) => loader.once("exit", (code) => resolve(code)));
+    loader.send({ cwd: dir });
+    await new Promise<void>((resolve) => loader.stdout!.on("data", (chunk: Buffer) => chunk.toString().includes("config loading") && resolve()));
+    // The IPC channel closes as it does when the server process is killed.
+    loader.disconnect();
+    const outcome = await Promise.race([exited, new Promise<string>((resolve) => setTimeout(() => resolve("still running"), 5_000))]);
+    expect(outcome).not.toBe("still running");
+  }, 60_000);
+
+  it("drops a stdio line longer than the frame limit and keeps reading the lines after it", () => {
+    const input = new PassThrough();
+    const transport = new LineTransport(input, new PassThrough(), 64);
+    const messages: unknown[] = [];
+    const errors: string[] = [];
+    transport.onmessage = (message) => messages.push(message);
+    transport.onerror = (error) => errors.push(error.message);
+    void transport.start();
+    const frame = (id: number) => JSON.stringify({ jsonrpc: "2.0", id, method: "ping" });
+
+    // A valid frame split across chunks.
+    input.write(frame(1).slice(0, 10));
+    input.write(`${frame(1).slice(10)}\n`);
+    // An unterminated line past the limit, over several chunks, then its end and a valid frame.
+    input.write("x".repeat(40));
+    input.write("x".repeat(40));
+    input.write("x".repeat(400));
+    // Reported and dropped as soon as it passes the limit, not buffered until its newline.
+    expect(errors).toHaveLength(1);
+    input.write(`xxx\n${frame(2)}\n`);
+    // A whole oversized line inside one chunk, between valid frames.
+    input.write(`${frame(3)}\n${"y".repeat(100)}\n${frame(4).slice(0, 5)}`);
+    input.write(`${frame(4).slice(5)}\n`);
+
+    expect(messages.map((message) => (message as { id: number }).id)).toEqual([1, 2, 3, 4]);
+    expect(errors).toEqual([expect.stringContaining("longer than 64"), expect.stringContaining("longer than 64")]);
+  });
+
+  it("reports a trial parse cac throws on through the guarded parse, not a rejection", async () => {
+    const result = await runCaptured(["--no-_", "mcp"]);
+    expect(result.code).not.toBe(0);
   });
 });

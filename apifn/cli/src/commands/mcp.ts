@@ -127,10 +127,21 @@ async function loadInChild(
     stdio: ["ignore", "pipe", "pipe", "ipc"],
     serialization: "json",
   });
+  // An embedder's writeStderr that throws must not escape a pipe listener as an uncaught
+  // exception: the first failure stops the loader and fails the load.
+  let forwardError: unknown;
   const output = [child.stdout, child.stderr].filter((stream) => stream !== null);
   for (const stream of output) {
     stream.setEncoding("utf8");
-    stream.on("data", (text: string) => writeStderr(text));
+    stream.on("data", (text: string) => {
+      if (forwardError !== undefined) return;
+      try {
+        writeStderr(text);
+      } catch (error) {
+        forwardError = error ?? new Error("writeStderr failed");
+        child.kill();
+      }
+    });
   }
   // A process the user modules started may hold the output pipes after the loader exits: stop
   // waiting for them shortly after the exit, so they cannot keep this process alive.
@@ -141,7 +152,10 @@ async function loadInChild(
     const { result, code, spawnError } = await new Promise<{ result?: McpLoadResult; code: number | null; spawnError?: Error }>(
       (resolve) => {
         let result: McpLoadResult | undefined;
-        child.once("message", (message: McpLoadResult) => (result = message));
+        // Only the loader's tagged reply: a user module may send messages of its own while it loads.
+        child.on("message", (message: unknown) => {
+          if (result === undefined && isLoadResult(message)) result = message;
+        });
         child.on("error", (error) => resolve({ code: null, spawnError: error }));
         child.once("close", (code) => resolve({ result, code }));
         // A failed send means the loader already exited; "close" reports that.
@@ -150,6 +164,10 @@ async function loadInChild(
     );
     if (signal?.aborted) return undefined;
     if (spawnError) throw new McpUsageError(`apifn mcp could not start its loader: ${spawnError.message}`);
+    if (forwardError !== undefined) {
+      const reason = forwardError instanceof Error ? forwardError.message : String(forwardError);
+      throw new McpUsageError(`apifn mcp could not forward the loader's output: ${reason}`);
+    }
     if (result?.ok === true && result.doc && typeof result.doc === "object" && !Array.isArray(result.doc)) {
       return { doc: result.doc, mcp: result.mcp ?? {} };
     }
@@ -160,6 +178,14 @@ async function loadInChild(
     // Every path, a throw included, leaves no loader behind waiting on its IPC channel.
     if (child.exitCode === null && child.signalCode === null) child.kill();
   }
+}
+
+function isLoadResult(message: unknown): message is McpLoadResult {
+  return (
+    typeof message === "object" &&
+    message !== null &&
+    (message as { type?: unknown }).type === ("apifn-mcp-load-result" satisfies McpLoadResult["type"])
+  );
 }
 
 /** `--base-url`, else the document's single `servers` entry with its variables' defaults. */
@@ -233,26 +259,51 @@ function formatTools(result: FromOpenApiResult<undefined>): string {
 type McpTransport = Parameters<McpFnServer<undefined>["connect"]>[0];
 type JsonRpcMessage = Parameters<McpTransport["send"]>[0];
 
-/** MCP's stdio framing: one JSON-RPC message per line, read from `input` and written to `output`. */
+/** The longest stdio line the server buffers, as the MCP SDK's own stdio transport allows. */
+export const MAX_STDIO_FRAME = 10 * 1024 * 1024;
+
+/**
+ * MCP's stdio framing: one JSON-RPC message per line, read from `input` and written to `output`.
+ * A line longer than `maxFrame` characters is reported through `onerror` and dropped up to its
+ * newline, so a client cannot grow the buffer without bound; the lines after it still count.
+ */
 export class LineTransport implements McpTransport {
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onmessage?: McpTransport["onmessage"];
   private buffer = "";
+  /** True while the rest of an oversized line is being dropped. */
+  private discarding = false;
   private readonly decoder = new StringDecoder("utf8");
 
   constructor(
     private readonly input: Readable,
-    private readonly output: Writable
+    private readonly output: Writable,
+    private readonly maxFrame = MAX_STDIO_FRAME
   ) {}
 
+  private oversized(): void {
+    this.onerror?.(new Error(`A stdio message is longer than ${this.maxFrame} characters; it was dropped`));
+  }
+
   private readonly onData = (chunk: Buffer | string) => {
-    this.buffer += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
+    let text = typeof chunk === "string" ? chunk : this.decoder.write(chunk);
+    if (this.discarding) {
+      const end = text.indexOf("\n");
+      if (end === -1) return;
+      this.discarding = false;
+      text = text.slice(end + 1);
+    }
+    this.buffer += text;
     let newline = this.buffer.indexOf("\n");
     while (newline !== -1) {
       const line = this.buffer.slice(0, newline).replace(/\r$/, "");
       this.buffer = this.buffer.slice(newline + 1);
       newline = this.buffer.indexOf("\n");
+      if (line.length > this.maxFrame) {
+        this.oversized();
+        continue;
+      }
       if (!line.trim()) continue;
       let message: unknown;
       try {
@@ -266,6 +317,11 @@ export class LineTransport implements McpTransport {
         continue;
       }
       this.onmessage?.(message as JsonRpcMessage);
+    }
+    if (this.buffer.length > this.maxFrame) {
+      this.oversized();
+      this.buffer = "";
+      this.discarding = true;
     }
   };
 
@@ -285,6 +341,7 @@ export class LineTransport implements McpTransport {
     this.input.off("error", this.onInputError);
     if (this.input.listenerCount("data") === 0) this.input.pause();
     this.buffer = "";
+    this.discarding = false;
     this.onclose?.();
   }
 }
@@ -428,7 +485,11 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
     if (!options.quiet) options.writeStderr(text);
   };
   const fail = (error: unknown) => {
-    options.writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
+    try {
+      options.writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
+    } catch {
+      // A broken stderr sink still gets the exit code.
+    }
     return 2;
   };
   let flags: FlagNumbers;

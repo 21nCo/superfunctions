@@ -13,7 +13,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
-import { loadConfig, type ApifnMcpConfig } from "../config.js";
+import { loadConfig, snapshotMcpConfig, type ApifnMcpConfig } from "../config.js";
 import { buildSpecFromRouter } from "./generate.js";
 
 export interface McpLoadRequest {
@@ -23,14 +23,25 @@ export interface McpLoadRequest {
   specPath?: string;
 }
 
-export type McpLoadResult =
+/**
+ * The loader's one reply. `type` tells it apart from any message a user module sends with
+ * `process.send` while it loads.
+ */
+export type McpLoadResult = { type: "apifn-mcp-load-result" } & (
   | { ok: true; doc: Record<string, unknown>; mcp: ApifnMcpConfig }
-  | { ok: false; error: string };
+  | { ok: false; error: string }
+);
+
+const RESULT_TYPE = "apifn-mcp-load-result" satisfies McpLoadResult["type"];
+/** How long the loader waits for its piped output to flush before it exits anyway. */
+const FLUSH_TIMEOUT_MS = 5_000;
 
 async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unknown>; mcp: ApifnMcpConfig }> {
   const { cwd } = request;
   const { config } = await loadConfig({ cwd, configPath: request.configPath });
-  const mcp = config.mcp ?? {};
+  // Every validated field, inherited or non-enumerable ones included: IPC keeps only own
+  // enumerable properties, which would drop them without a word.
+  const mcp = snapshotMcpConfig(config.mcp ?? {});
   const specPath = request.specPath ?? (request.routerPath === undefined ? mcp.spec : undefined);
   if (specPath !== undefined) {
     const parsed: unknown = parseYaml(await readFile(path.resolve(cwd, specPath), "utf8"));
@@ -46,21 +57,39 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
   return { doc: doc as unknown as Record<string, unknown>, mcp };
 }
 
+/**
+ * Exits once everything written to stdout and stderr so far has been handed to the pipes the
+ * server reads: on platforms where pipe writes are asynchronous, `process.exit` would drop it.
+ */
+function flushThenExit(): void {
+  let pending = 2;
+  const done = () => {
+    pending -= 1;
+    if (pending === 0) process.exit(0);
+  };
+  // A user module that replaced a stream's write and never calls back cannot hold the loader.
+  setTimeout(() => process.exit(0), FLUSH_TIMEOUT_MS);
+  for (const stream of [process.stdout, process.stderr]) stream.write("", done);
+}
+
 function reply(result: McpLoadResult): void {
   try {
-    process.send!(result, () => process.exit(0));
+    process.send!(result, flushThenExit);
   } catch (error) {
     // A value the IPC channel cannot serialize (a BigInt in the document, say).
     const message = `The loaded document cannot be sent to the server: ${error instanceof Error ? error.message : String(error)}`;
-    process.send!({ ok: false, error: message } satisfies McpLoadResult, () => process.exit(0));
+    process.send!({ type: RESULT_TYPE, ok: false, error: message } satisfies McpLoadResult, flushThenExit);
   }
 }
 
 if (typeof process.send === "function") {
+  // The server is gone (killed, say) or stopped waiting: exit, even while a user module holds a
+  // timer or socket open, rather than outlive it.
+  process.once("disconnect", () => process.exit(1));
   process.once("message", (request: McpLoadRequest) => {
     load(request).then(
-      ({ doc, mcp }) => reply({ ok: true, doc, mcp }),
-      (error: unknown) => reply({ ok: false, error: error instanceof Error ? error.message : String(error) })
+      ({ doc, mcp }) => reply({ type: RESULT_TYPE, ok: true, doc, mcp }),
+      (error: unknown) => reply({ type: RESULT_TYPE, ok: false, error: error instanceof Error ? error.message : String(error) })
     );
   });
 }
