@@ -342,6 +342,25 @@ type JsonRpcMessage = Parameters<McpTransport["send"]>[0];
 /** The longest stdio line the server buffers, as the MCP SDK's own stdio transport allows. */
 export const MAX_STDIO_FRAME = 10 * 1024 * 1024;
 
+/** Inputs this command paused itself (read-ahead, shutdown, setup cleanup): never taken as a caller's pause. */
+const ownPauses = new WeakSet<Readable>();
+
+function pauseOwn(input: Readable): void {
+  input.pause();
+  ownPauses.add(input);
+}
+
+/** Resumes an input only if this command paused it, leaving a caller's pause as it is. */
+function resumeOwn(input: Readable): void {
+  if (!ownPauses.delete(input)) return;
+  if (input.readableFlowing === false) input.resume();
+}
+
+/** True when the input is paused and not by this command: the caller's to resume. */
+function callerPaused(input: Readable): boolean {
+  return input.readableFlowing === false && !ownPauses.has(input);
+}
+
 /**
  * MCP's stdio framing: one JSON-RPC message per line, read from `input` and written to `output`.
  * A line longer than `maxFrame` characters is reported through `onerror` and dropped up to its
@@ -350,7 +369,7 @@ export const MAX_STDIO_FRAME = 10 * 1024 * 1024;
  * a stream failure the stdio owner saw before start (`earlier`), is reported through `onerror` and
  * closes the transport: every pending and later send rejects, and `closed` settles. What the owner
  * read before start is framed first, ahead of anything read later, with the same per-line rule.
- * The input is resumed only to undo the owner's own backpressure pause, never a caller's pause.
+ * The input is resumed only to undo this command's own pause, never a caller's pause.
  * After the close the output keeps a no-op "error" listener, so a late write failure is never uncaught.
  */
 export class LineTransport implements McpTransport {
@@ -450,7 +469,7 @@ export class LineTransport implements McpTransport {
   }
 
   async start(): Promise<void> {
-    const { chunks: buffered, paused } = this.earlier?.take() ?? { chunks: [], paused: false };
+    const buffered = this.earlier?.take() ?? [];
     // Readable resumes an input on a "data" listener unless it was paused.
     this.input.on("data", this.onData);
     this.input.on("error", this.onInputError);
@@ -464,7 +483,7 @@ export class LineTransport implements McpTransport {
     else if (this.input.errored) this.fail(this.input.errored);
     // No data event can come between these: the owner's chunks are framed before any later one.
     for (const chunk of buffered) if (!this.isClosed) this.onData(chunk);
-    if (!this.isClosed && paused) this.input.resume();
+    if (!this.isClosed) resumeOwn(this.input);
   }
 
   async send(message: JsonRpcMessage): Promise<void> {
@@ -505,7 +524,7 @@ export class LineTransport implements McpTransport {
     this.output.off("finish", this.onOutputEnd);
     // A write accepted before the close may still fail (EPIPE): never as an uncaught stream error.
     if (!this.output.listeners("error").includes(ignoreOutputError)) this.output.on("error", ignoreOutputError);
-    if (this.input.listenerCount("data") === 0) this.input.pause();
+    if (this.input.listenerCount("data") === 0) pauseOwn(this.input);
     this.buffer = "";
     this.discarding = false;
     for (const settle of [...this.pending]) settle(new Error("The stdio transport closed before the message was written"));
@@ -809,8 +828,8 @@ interface StdioWatch {
   readonly graceExpired: () => boolean;
   /** The loader reported stdio as the mode: from now on the input is read ahead for the transport. */
   readonly confirm: () => void;
-  /** Hands over what was read so far, and whether the owner paused the input; it reads no more. */
-  readonly take: () => { chunks: Array<Buffer | string>; paused: boolean };
+  /** Hands over what was read so far; the owner reads no more. */
+  readonly take: () => Array<Buffer | string>;
   readonly stop: () => void;
 }
 
@@ -829,8 +848,8 @@ export const STDIN_EOF_LOAD_GRACE_MS = 5_000;
  * error, an output error, close or finish) and whether the input ended or closed, never reading,
  * resuming or pausing the caller's input. After `confirm()` it reads the input ahead for the
  * transport (`take()`), unless the caller paused it or reads it itself: a paused pipe reports its
- * end only once read. At MAX_READ_AHEAD it pauses the input, leaving the rest queued for the
- * transport to frame. A failure aborts `signal` and `loadSignal`, so loading stops (its loader
+ * end only once read. At MAX_READ_AHEAD it stops reading and pauses the input, leaving the rest
+ * queued for the transport to frame (a caller that resumes it reads the rest itself). A failure aborts `signal` and `loadSignal`, so loading stops (its loader
  * killed once stdio is the mode) and serving never starts on a gone client; an end aborts
  * `signal` at once and `loadSignal` after STDIN_EOF_LOAD_GRACE_MS. A failure before start is
  * neither uncaught nor lost: the transport fails with it at start. `stop()` is idempotent and
@@ -869,23 +888,22 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
   };
   let chunks: Array<Buffer | string> = [];
   let readAhead = 0;
-  let paused = false;
   let reading = false;
-  const onData = (chunk: Buffer | string) => {
-    chunks.push(chunk);
-    readAhead += chunk.length;
-    if (readAhead < MAX_READ_AHEAD || paused) return;
-    paused = true;
-    input.pause();
-  };
   const take = () => {
     if (reading) input.off("data", onData);
     reading = false;
     clearTimeout(grace);
-    const read = { chunks, paused };
+    const read = chunks;
     chunks = [];
-    paused = false;
     return read;
+  };
+  const onData = (chunk: Buffer | string) => {
+    chunks.push(chunk);
+    readAhead += chunk.length;
+    if (readAhead < MAX_READ_AHEAD) return;
+    input.off("data", onData);
+    reading = false;
+    pauseOwn(input);
   };
   input.on("error", onError);
   input.on("end", onInputEnd);
@@ -909,9 +927,10 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
       if (confirmed || stopped) return;
       confirmed = true;
       // Only the input's sole consumer reads it: a caller's pause or its own reader stays as it was.
-      if (input.readableFlowing !== false && input.listenerCount("data") === 0 && !input.readableEnded && !input.destroyed) {
+      if (!callerPaused(input) && input.listenerCount("data") === 0 && !input.readableEnded && !input.destroyed) {
         reading = true;
         input.on("data", onData);
+        resumeOwn(input);
       }
       armGrace();
     },
@@ -923,10 +942,11 @@ function watchStdio(input: Readable, output: Writable): StdioWatch {
       if (stopped) return;
       stopped = true;
       // Not served on stdio: the input is the caller's again, paused with what was read put back.
-      const sole = reading && input.listenerCount("data") === 1;
-      const { chunks: read } = take();
-      if (!taken && sole) {
-        input.pause();
+      const sole = input.listenerCount("data") === (reading ? 1 : 0);
+      const owned = reading || chunks.length > 0;
+      const read = take();
+      if (!taken && sole && owned) {
+        pauseOwn(input);
         if (!input.readableEnded && !input.destroyed) for (const chunk of read.reverse()) input.unshift(chunk);
       }
       releaseErrors(input, onError);

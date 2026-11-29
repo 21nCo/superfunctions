@@ -1277,6 +1277,56 @@ describe("apifn mcp loader and stdio framing", () => {
     }
   }, 60_000);
 
+  it("serves a retry on the same protocol input after an earlier run paused it on a setup error or on shutdown", async () => {
+    const spec = path.join(FIXTURE_DIR, "one-server.yml");
+    const protocolInput = new PassThrough();
+    const frame = (id: number) => `${JSON.stringify({ jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } })}\n`;
+    const serve = async (id: number) => {
+      const protocolOutput = new PassThrough();
+      const controller = new AbortController();
+      let out = "";
+      protocolOutput.on("data", (chunk: Buffer) => {
+        out += chunk.toString();
+        if (new RegExp(`"id":${id}[,}]`).test(out)) controller.abort();
+      });
+      const run = runCli(["mcp", "--spec", spec], { cwd: FIXTURE_DIR, signal: controller.signal, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput });
+      return { id, code: await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("not answered"), 10_000))]) };
+    };
+    // Read once stdio is confirmed, then put back and paused when setup fails.
+    protocolInput.write(frame(1));
+    const failed = await runCli(["mcp", "--spec", spec, "--header-env", "X-Other=APIFN_MCP_TEST_MISSING"], { cwd: FIXTURE_DIR, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput: new PassThrough() });
+    expect({ failed, flowing: protocolInput.readableFlowing }).toEqual({ failed: 2, flowing: false });
+    expect(await serve(1)).toEqual({ id: 1, code: 0 });
+    // Paused again by the transport's close: the next run still reads it.
+    expect(protocolInput.readableFlowing).toBe(false);
+    protocolInput.write(frame(2));
+    expect(await serve(2)).toEqual({ id: 2, code: 0 });
+  }, 30_000);
+
+  it("stops reading ahead at the limit, leaving what a caller then reads to the caller", async () => {
+    const dir = await configDir("apifn-mcp-read-ahead-caller-", `export default { router: "./slow.ts" };\n`);
+    await writeFile(path.join(dir, "slow.ts"), `await new Promise((resolve) => setTimeout(resolve, 3_000));\nexport { default } from ${JSON.stringify(ROUTER)};\n`);
+    const protocolInput = new PassThrough();
+    const controller = new AbortController();
+    const run = runCli(["mcp", "--base-url", BASE], { cwd: dir, signal: controller.signal, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput: new PassThrough() });
+    const until = async (check: () => boolean) => {
+      for (let waited = 0; !check() && waited < 10_000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    // Stdio confirmed: the command reads ahead, then stops at the limit.
+    await until(() => protocolInput.listenerCount("data") === 1);
+    protocolInput.write(Buffer.alloc(MAX_STDIO_FRAME + 1, 0x20));
+    await until(() => protocolInput.readableFlowing === false);
+    expect(protocolInput.listenerCount("data")).toBe(0);
+    let callerRead = 0;
+    protocolInput.on("data", (chunk: Buffer) => (callerRead += chunk.length));
+    protocolInput.resume();
+    protocolInput.write(Buffer.alloc(1024 * 1024, 0x20));
+    await until(() => callerRead >= 1024 * 1024);
+    expect({ callerRead, readers: protocolInput.listenerCount("data") }).toEqual({ callerRead: 1024 * 1024, readers: 1 });
+    controller.abort();
+    expect(await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), LOADER_KILL_GRACE_MS + 3_000))])).toBe(0);
+  }, 30_000);
+
   it("leaves a caller's pause on the input when the transport starts", async () => {
     const input = new PassThrough();
     input.pause();
