@@ -96,6 +96,15 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
         },
         onComplete(unsanitized: LogfnRunReport) {
             const report = boundary.report(unsanitized);
+            // A streamed record withholds diagnostics a later request may reveal; the final report's are logged here.
+            for (const result of Array.isArray(report.results) ? report.results : []) {
+                if (result?.status !== "failed" && result?.status !== "error") continue;
+                logfn.error("collection_request_diagnostics", result.error ?? "Request failed assertions", {
+                    request_name: result.name,
+                    status: result.status,
+                    failed_assertions: Array.isArray(result.assertions) ? result.assertions.filter((a: any) => !a?.passed) : result.assertions,
+                });
+            }
             logfn.info("collection_run_complete", {
                 duration_ms: report.duration,
                 summary: report.summary,

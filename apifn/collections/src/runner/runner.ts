@@ -390,15 +390,15 @@ function withheldResult(result: RequestResult): RequestResult {
 
 /**
  * A sanitized result as streamed before the run's registry is complete: the request as sent (its credentials were
- * collected before the send) and the outcomes (status, codes, durations, assertion names and pass/fail); the
- * response's headers and body, assertion values and error text are withheld (the final report holds them).
+ * collected before the send) and the outcomes (status, codes, durations, assertion pass/fail); the response's headers
+ * and body, assertion names and values and error text are withheld (the final report and onComplete hold them).
  */
 function streamedResult(result: RequestResult): RequestResult {
   const withheld = `${WITHHELD} (in the final report)`;
   return {
     ...result,
     response: result.response && { status: result.response.status, size: result.response.size, headers: {}, body: withheld },
-    assertions: result.assertions.map(({ name, passed }) => ({ name, passed })),
+    assertions: result.assertions.map(({ passed }) => ({ name: withheld, passed })),
     attempts: result.attempts?.map(({ attempt, statusCode, duration }) => ({ attempt, statusCode, duration })),
     error: result.error === undefined ? undefined : withheld,
   };
@@ -437,6 +437,8 @@ async function executeRequest(
     reporter?: RunReporter;
     isolateContext?: boolean;
     scripts: RequestScripts;
+    /** True once a parallel sibling's completion callback failed: no further attempt is sent. */
+    stopped?: () => boolean;
   }
 ): Promise<Finished> {
   const { scripts, registry, metadata } = options;
@@ -631,7 +633,7 @@ async function executeRequest(
     }
     const statusCode = resolved.statusCode;
     const responseBody = resolved.body;
-    if (statusCode >= 500 && attempt < options.retries) {
+    if (statusCode >= 500 && attempt < options.retries && !options.stopped?.()) {
       continue;
     }
 
@@ -890,6 +892,7 @@ export async function runCollection(
       reporter,
       isolateContext,
       scripts,
+      stopped: () => failure !== undefined,
     });
   const failed = (finished: Finished): boolean => finished.result.status === "failed" || finished.result.status === "error";
 

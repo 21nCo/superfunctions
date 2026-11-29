@@ -641,10 +641,10 @@ function keyedCut(segments: string[], ctx: Context): [number, number, number] | 
     let next = i + 1;
     while (next < segments.length && segments[next] === "") next += 1;
     // Read as written (a %2F in the password) and decoded (a %40 for its @): either with userinfo cuts, and so does
-    // an authority with an @ that neither reading parses (u:V%2Fz%40o), failing closed.
+    // an authority with a decoded @ that does not parse as written (u%2FV%40o), failing closed.
     const joined = [value, ...segments.slice(i + 1, next + 1)].join("/");
     const urls = [joined, percentDecode(joined)].map((text) => safe(() => new URL(text, scheme === "" ? DUMMY_BASE : undefined), undefined));
-    return next < segments.length && percentDecode(segments[next]).includes("@") && (urls.every((url) => url === undefined) || urls.some((url) => url !== undefined && (url.username !== "" || url.password !== "")));
+    return next < segments.length && percentDecode(segments[next]).includes("@") && (urls[0] === undefined || urls.some((url) => url !== undefined && (url.username !== "" || url.password !== "")));
   };
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i];

@@ -91,7 +91,16 @@ export function createConsoleReporter(options: ConsoleReporterOptions = {}): Run
     },
 
     onComplete(report: RunReport): void {
-      const { summary } = boundary.report(report);
+      const { summary, results } = boundary.report(report);
+      // A streamed record withholds diagnostics a later request may reveal; the final report's are printed here.
+      for (const result of results.filter((item) => item.status === "failed" || item.status === "error")) {
+        write(`\n  ${c.red(`✗ ${result.name}`)}\n`);
+        if (result.error) write(`         ${c.red(result.error)}\n`);
+        for (const assertion of result.assertions.filter((item) => !item.passed)) {
+          const detail = assertion.expected !== undefined && assertion.actual !== undefined ? ` (expected: ${JSON.stringify(assertion.expected)}, actual: ${JSON.stringify(assertion.actual)})` : assertion.error ? ` (${assertion.error})` : "";
+          write(`         ${c.red(`✗ ${assertion.name}${detail}`)}\n`);
+        }
+      }
       write("\n");
       write(`${"─".repeat(60)}\n`);
       write(`${c.bold("Results")}\n`);

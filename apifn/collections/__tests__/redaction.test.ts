@@ -4286,6 +4286,83 @@ describe("PR round 2 families", () => {
     expect(outputs.console).toContain("echo");
   });
 
+  it("delta review 2: dropped pair containers and names, encoded authorities, spaced open quotes, quoted pairs", () => {
+    const value = fake("delta-two");
+    const json = (body: string) => (registry: ReturnType<typeof createCredentialRegistry>) => registry.collectResponse({ body, headers: { "content-type": "application/json" } });
+    for (const body of [`{"value":{"access_token":"${value}"},"value":"safe"}`, `{"key":{"token":"${value}"},"key":1}`, `{"name":"code","name":"access_token","name":"ordinary","value":"${value}","value":"safe"}`]) {
+      expect(captured(json(body), value), body).toEqual({ scrubbed: true, incomplete: false });
+    }
+    let nested = "{}";
+    const wrapped = (n: number) => {
+      nested = "{}";
+      for (let level = 0; level < n; level += 1) nested = `{"name":${nested},"name":"ordinary"}`;
+      return nested;
+    };
+    const timed = (text: string) => {
+      const started = performance.now();
+      // Nested dropped values past the body's length fail closed (incomplete), after linear work.
+      for (let run = 0; run < 3; run += 1) expect(() => createCredentialRegistry().collectResponse({ body: text })).toThrow();
+      return Math.max(performance.now() - started, 1);
+    };
+    expect(timed(wrapped(2_000)) / timed(wrapped(250))).toBeLessThan(16);
+    const encoded = letters("encodedusername");
+    const url = `https://h.example.test/a;next=https://u%2F${encoded}%40o.example.test/x`;
+    expect(redactUrl(url)).not.toContain(encoded);
+    const punctuated = ["test", "!", "cookie", "!", "value"].join("");
+    for (const header of [{ cookie: `theme= "${punctuated}; Path=/` }, { "set-cookie": `theme= "${punctuated}; Path=/` }]) {
+      expect(captured((registry) => registry.collectResponse({ headers: header }), punctuated), JSON.stringify(header)).toEqual({ scrubbed: true, incomplete: false });
+    }
+    expect(captured((registry) => registry.collectRequest({ headers: { authorization: 'Digest username="ops", response="x\\!y"' } }), "x!y")).toEqual({ scrubbed: true, incomplete: false });
+  });
+
+  it("delta review 2: streamed records withhold assertion names; onComplete renders the final diagnostics", async () => {
+    const revealed = fake("named-reveal");
+    const httpClient: HttpClient = {
+      send: async (req) => {
+        if (req.url.endsWith("/down")) throw new Error("connection refused");
+        return req.url.endsWith("/echo") ? reply(revealed) : reply(JSON.stringify({ access_token: revealed }), { "content-type": "application/json" });
+      },
+    };
+    const named = testScript(`test(res.body, function() { expect(res.body).to.equal("x"); });`);
+    const items = [request("1-echo", { method: "GET", url: "{{baseUrl}}/echo" }, named), request("2-token", { method: "GET", url: "{{baseUrl}}/token" }), request("3-down", { method: "GET", url: "{{baseUrl}}/down" })];
+    const logs = logCollector();
+    const consoleText: string[] = [];
+    const consoleReporter = createConsoleReporter({ write: (text) => consoleText.push(text), color: false });
+    await runCollection(collection(items), {
+      environment: "test",
+      allowScripts: true,
+      httpClient,
+      reporter: {
+        onRequestComplete: (result) => (logs.reporter.onRequestComplete?.(result), consoleReporter.onRequestComplete?.(result)),
+        onComplete: (report) => (logs.reporter.onComplete?.(report as never), consoleReporter.onComplete?.(report)),
+      },
+    });
+    const outputs = { console: consoleText.join(""), logfn: JSON.stringify(logs.records) };
+    for (const [where, text] of Object.entries(outputs)) {
+      expect(text.includes(revealed), where).toBe(false);
+      expect(text, where).toContain("connection refused");
+      expect(text, where).toContain("[REDACTED]");
+    }
+  });
+
+  it("delta review 2: a parallel callback failure stops a sibling's retry", async () => {
+    const sent: string[] = [];
+    let release: (() => void) | undefined;
+    const httpClient: HttpClient = {
+      send: async (req) => {
+        sent.push(req.url);
+        if (req.url.endsWith("/a")) return reply("ok");
+        await new Promise<void>((resolve) => (release = resolve));
+        return { status: 503, headers: {}, body: "busy", size: 4, duration: 1 };
+      },
+    };
+    const items = [request("a", { method: "GET", url: "{{baseUrl}}/a" }), request("b", { method: "GET", url: "{{baseUrl}}/b" })];
+    const run = runCollection(collection(items), { environment: "test", httpClient, parallel: true, concurrency: 2, retries: 1, reporter: { onRequestComplete: (result) => { if (result.name === "a") { setTimeout(() => release?.(), 5); throw new Error("sink down"); } } } });
+    await expect(run).rejects.toThrow("sink down");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(sent.filter((url) => url.endsWith("/b")).length).toBe(1);
+  });
+
   it("covers every output for the round-2 forms: body echoes and assertion actuals", async () => {
     const encoded = letters("encodedoutput");
     const cookie = letters("openquoteoutput");

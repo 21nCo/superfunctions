@@ -143,9 +143,9 @@ export function droppedMembers(
     frame.seen!.add(key);
     frame.members.push([key, start, end]);
   };
-  const emit = (walk: Record<string, unknown>, size: number): boolean => {
+  const emit = (size: number, walk: () => Record<string, unknown>): boolean => {
     budget -= size;
-    dropped.push(walk);
+    if (budget >= 0) dropped.push(walk());
     return budget >= 0;
   };
   for (let i = 0; i < text.length; i += 1) {
@@ -160,10 +160,11 @@ export function droppedMembers(
       // A reader keeps the last member of a key; each earlier one is walked on its own (once).
       const last = new Map(frame.members!.map(([key], index) => [key, index]));
       const keys = new Set(frame.dropped.map(([key]) => key));
-      for (const [index, item] of frame.members!.entries()) if (!pair(item[0]) && keys.has(item[0]) && last.get(item[0]) !== index && !emit({ [item[0]]: parse(item) }, item[2] - item[1])) return undefined;
+      for (const [index, item] of frame.members!.entries()) if (keys.has(item[0]) && last.get(item[0]) !== index && !emit(item[2] - item[1], () => ({ [item[0]]: parse(item) }))) return undefined;
       if (![...keys].some((key) => pair(key))) continue;
-      const name = frame.members!.filter(([key]) => pair(key) === "name").map((item) => [item[0], parse(item)] as const).find(([, value]) => typeof value === "string" && credential(value));
-      if (name) for (const item of frame.members!) if (pair(item[0]) === "value" && !emit({ [name[0]]: name[1], [item[0]]: parse(item) }, item[2] - item[1])) return undefined;
+      // Every distinct credential name a string name member holds (any may pass the gate), with every value member.
+      const names = new Map(frame.members!.filter(([key, start]) => pair(key) === "name" && text[start] === '"').map((item) => [parse(item), item[0]] as const).filter(([name]) => credential(name as string)));
+      for (const item of frame.members!) if (pair(item[0]) === "value") for (const [name, key] of names) if (!emit(item[2] - item[1], () => ({ [key]: name, [item[0]]: parse(item) }))) return undefined;
     } else if (c === '"') {
       const end = jsonStringEnd(text, i);
       let at = end + 1;
@@ -426,5 +427,6 @@ export function shortPieces(value: string, key?: string): string[] {
   const tokens = value.split(/\s+/).filter((token) => token !== "");
   const scheme = key !== undefined && AUTH_HEADERS.has(key.trim().toLowerCase()) && tokens.length > 1 && KNOWN_AUTH_SCHEMES.has(tokens[0].toLowerCase()) ? 1 : 0;
   const quoted = quotedMembers(value).filter(([index, content]) => isOpaqueValue(content) || !descriptiveAt(value, index));
-  return [value, ...tokens.slice(scheme), ...quoted.map(([, content]) => content)].filter((piece) => piece.length === 3);
+  const contents = quoted.flatMap(([, content]) => [content, content.replace(/\\([\s\S])/g, "$1")]);
+  return [value, ...tokens.slice(scheme), ...contents].filter((piece) => piece.length === 3);
 }
