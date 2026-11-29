@@ -465,7 +465,7 @@ export function readmeProblems(text, manifest, { core = null, cli = null } = {})
   const subpathsOnly = isSubpathExports(manifest.exports);
   const imported = subpathsOnly ? `"${name}/<subpath>" (an exact export key)` : `"${name}"`;
   // Each alternative has its own quote and subpath groups, so its closing quote must match its own opening one.
-  const spec = n => `(?<q${n}>['"])${escape(name)}${subpathsOnly ? `(?<s${n}>/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)` : ''}\\k<q${n}>`;
+  const spec = n => `(?<q${n}>['"])${escape(name)}${subpathsOnly ? `(?<s${n}>/[^'"\\s]+)` : ''}\\k<q${n}>`;
   const imports = new RegExp(`^\\s*(?:(?:import|export)\\b[^;/]*?\\bfrom\\s+${spec(1)}|\\}\\s*from\\s+${spec(2)}|import\\s+${spec(3)}|(?:const|let|var)\\s[^;/]*?=\\s*(?:await\\s+)?(?:import|require)\\s*\\(\\s*${spec(4)})`, 'm');
   // Each fenced line is matched where it starts, and only where that is code (not inside a comment, string or template).
   const scriptText = script.join('\n');
