@@ -47,6 +47,7 @@ function __clifn_demo_path --description 'Print the demo subcommand path on the 
                 string match -q -- '*|none' "$kind"; or break
                 set from (string replace -r -- '[|][^|]*$' '' "$kind")
                 set rest -(string sub -s 3 -- "$rest")
+                test "$rest" = '--'; and return 1
                 set flag "$rest"
                 set found (__clifn_demo_definer "$path" "$rest")
                 test -z "$from"; or string match -q -- "$from|*" "$found"; or string match -q -- "$from/*" "$found"; or set found ''

@@ -1142,8 +1142,8 @@ describe("fish completion script", () => {
     // subcommand, so --mode is not offered. A flag without a value leaves the rest of the word to be read again whole
     // (-p here, a declared -op in -vop, --out in -v-out) by the level that defines the letter or one below it, never an
     // ancestor; a letter that takes a value or that the spec does not hold there (-p80, a hidden -x in -xp) ends the
-    // word without skipping the next one. `-vo ` reports -o as the flag whose value is at the cursor. A declared
-    // old-style name such as -port still matches whole first.
+    // word without skipping the next one, and -v- leaves a standalone --. `-vo ` reports -o as the flag whose value is
+    // at the cursor. A declared old-style name such as -port still matches whole first.
     expect(fn("path")).toContain(
       [
         `            set flag "$word"`,
@@ -1156,6 +1156,7 @@ describe("fish completion script", () => {
         `                string match -q -- '*|none' "$kind"; or break`,
         `                set from (string replace -r -- '[|][^|]*$' '' "$kind")`,
         `                set rest -(string sub -s 3 -- "$rest")`,
+        `                test "$rest" = '--'; and return 1`,
         `                set flag "$rest"`,
         `                set found (__clifn_demo_definer "$path" "$rest")`,
         `                test -z "$from"; or string match -q -- "$from|*" "$found"; or string match -q -- "$from/*" "$found"; or set found ''`,

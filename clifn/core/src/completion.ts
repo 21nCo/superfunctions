@@ -1395,6 +1395,8 @@ function renderFish(root: Level): string {
     `                string match -q -- '*|none' "$kind"; or break`,
     `                set from (string replace -r -- '[|][^|]*$' '' "$kind")`,
     `                set rest -(string sub -s 3 -- "$rest")`,
+    // -v- leaves --, which ends the flags as a standalone -- does.
+    `                test "$rest" = '--'; and return 1`,
     `                set flag "$rest"`,
     `                set found (${prefix}_definer "$path" "$rest")`,
     `                test -z "$from"; or string match -q -- "$from|*" "$found"; or string match -q -- "$from/*" "$found"; or set found ''`,
