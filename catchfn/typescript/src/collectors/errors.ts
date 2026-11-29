@@ -19,8 +19,8 @@ const ERROR_EVENT_COLNO = intrinsic(ERROR_EVENT_PROTOTYPE, "colno");
 const ERROR_EVENT_ERROR = intrinsic(ERROR_EVENT_PROTOTYPE, "error");
 const REJECTION_EVENT_REASON = intrinsic(prototypeOf(globalValue("PromiseRejectionEvent")), "reason");
 const STRING_VALUE_OF = intrinsic(prototypeOf(globalValue("String")), "valueOf", "value");
-// URL parsing strips leading C0 controls and spaces, and ignores tabs and newlines in the scheme.
-const DATA_URL_FILENAME = /^[\u0000-\u0020]*d[\t\n\r]*a[\t\n\r]*t[\t\n\r]*a[\t\n\r]*:/i;
+// Match the prefix after redactUrl's trim and the URL parser's C0, tab, and newline cleanup.
+const DATA_URL_FILENAME = /^[\u0000-\u0020\s]*d[\t\n\r]*a[\t\n\r]*t[\t\n\r]*a[\t\n\r]*:/i;
 
 let listeners = new Set<Listener>();
 let restore: (() => void) | undefined;

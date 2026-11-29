@@ -61,7 +61,7 @@ describe("ErrorCollector", () => {
     expect(JSON.stringify(event)).not.toContain("script-secret");
   });
 
-  it.each(["data:", "DATA:", "\n d\ta\nt\ra:"])("omits inline script source from a %s filename", (scheme) => {
+  it.each(["data:", "DATA:", "\n d\ta\nt\ra:", "\u00a0\uFEFFdata:"])("omits inline script source from a %s filename", (scheme) => {
     collector.start();
     const script = "text/javascript,throw new Error('boom')%3B%20%2F%2F%20test-inline-source";
     const error = new Error("boom");
