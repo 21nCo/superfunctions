@@ -2,7 +2,8 @@ import { EVIDENCE_SCHEMA_VERSION, freezeEvent, takeSeq, type ErrorEvidenceEvent 
 import { apply, attribute, globalValue, intrinsic, listen, now, platform, platformRead, prototypeOf, unlisten, UNREADABLE, type Intrinsic } from "../utils/platform.js";
 import { redactUrl } from "../utils/redaction.js";
 import { RingBuffer, assertCapacity, type CollectWindow } from "../utils/ring-buffer.js";
-import { MAX_ENTRY_BYTES, serializeEntry, truncateToBytes, utf8Length, type SerializedValue } from "../utils/serialization.js";
+import { redactStack } from "../utils/stack.js";
+import { MAX_ENTRY_BYTES, serializeEntry, STRING_SUFFIX, truncateToBytes, UNSERIALIZABLE, utf8Length, type SerializedValue } from "../utils/serialization.js";
 
 /** What a window listener observed, already serialized and bounded. */
 type Observation = Omit<ErrorEvidenceEvent, "schemaVersion" | "kind" | "seq">;
@@ -17,6 +18,9 @@ const ERROR_EVENT_LINENO = intrinsic(ERROR_EVENT_PROTOTYPE, "lineno");
 const ERROR_EVENT_COLNO = intrinsic(ERROR_EVENT_PROTOTYPE, "colno");
 const ERROR_EVENT_ERROR = intrinsic(ERROR_EVENT_PROTOTYPE, "error");
 const REJECTION_EVENT_REASON = intrinsic(prototypeOf(globalValue("PromiseRejectionEvent")), "reason");
+const STRING_VALUE_OF = intrinsic(prototypeOf(globalValue("String")), "valueOf", "value");
+// Match the prefix after redactUrl's trim and the URL parser's C0, tab, and newline cleanup.
+const DATA_URL_FILENAME = /^[\u0000-\u0020]*d[\t\n\r]*a[\t\n\r]*t[\t\n\r]*a[\t\n\r]*:/i;
 
 let listeners = new Set<Listener>();
 let restore: (() => void) | undefined;
@@ -38,38 +42,28 @@ function describe(value: SerializedValue): string {
   return text(typeof value === "string" ? value : JSON.stringify(value));
 }
 
-// A URL in a stack frame, from its scheme to the next whitespace.
-const STACK_URL = /[a-z][a-z0-9+.-]*:\/\/\S+/gi;
-
-/** Count of `character` in `text`. */
-function count(text: string, character: string): number {
-  return text.split(character).length - 1;
+interface Diagnostic {
+  text: string;
+  originalSizeKnown: boolean;
 }
 
-/**
- * A stack with each frame's script URL passed through `redactUrl`, keeping
- * the `:line:column` suffix, so it reveals no more than `filename` does. A
- * URL may hold parentheses itself (`app(1).js`); only the closing ones a V8
- * frame adds after it (`at f (url:1:2)`), which leave it unbalanced, are not
- * part of it.
- */
-function redactStack(stack: string): string {
-  return stack.replace(STACK_URL, (match) => {
-    let url = match;
-    let closing = "";
-    while (url.endsWith(")") && count(url, ")") > count(url, "(")) {
-      url = url.slice(0, -1);
-      closing = ")" + closing;
-    }
-    // A frame ends in `:line:column` (or `:line`); any earlier digits are the URL's own.
-    const position = /(?::\d+){1,2}$/.exec(url)?.[0] ?? "";
-    return redactUrl(url.slice(0, url.length - position.length)) + position + closing;
-  });
+function readDiagnostic(error: Error, field: "name" | "message" | "stack"): Diagnostic | undefined {
+  let value: unknown;
+  try {
+    value = error[field];
+  } catch {
+    return { text: UNSERIALIZABLE, originalSizeKnown: true };
+  }
+  if (typeof value === "string") return { text: value, originalSizeKnown: true };
+  const unboxed = platformRead(STRING_VALUE_OF, value);
+  // The earlier serializer could call custom conversions on a boxed string.
+  // Its serialized size is unknown, even though its intrinsic text is safe.
+  return typeof unboxed === "string" ? { text: unboxed, originalSizeKnown: false } : undefined;
 }
 
 /**
  * The thrown value or rejection reason. An `Error` keeps its name, message
- * and stack (serialized as one entry, like a console argument); any other
+ * and stack (serialized as one entry); any other
  * value is serialized whole into `value`.
  */
 function thrown(value: unknown): Pick<Observation, "message" | "name" | "stack" | "value"> {
@@ -77,17 +71,37 @@ function thrown(value: unknown): Pick<Observation, "message" | "name" | "stack" 
     const serialized = serializeEntry(value);
     return { message: describe(serialized), value: serialized };
   }
-  const serialized = serializeEntry(value);
+  const name = readDiagnostic(value, "name");
+  const message = readDiagnostic(value, "message");
+  const serialized = serializeEntry({
+    ...(name ? { name: name.text } : {}),
+    ...(message ? { message: message.text } : {}),
+  });
   const record = typeof serialized === "object" && serialized !== null && !Array.isArray(serialized) ? serialized : {};
   const result: Pick<Observation, "message" | "name" | "stack"> = {
     message: typeof record.message === "string" ? record.message : "",
   };
   if (typeof record.name === "string") result.name = record.name;
-  if (typeof record.stack === "string") {
-    // Redaction can lengthen a URL; the stack keeps to what is left of the entry.
-    const budget = MAX_ENTRY_BYTES - utf8Length(JSON.stringify({ name: result.name ?? "", message: result.message, stack: "" }));
-    const stack = truncateToBytes(redactStack(record.stack), budget);
-    if (stack !== undefined) result.stack = stack;
+  // If a diagnostic was omitted or cut, its original cost is unavailable.
+  // Leave the stack unread rather than allowing it to fill the freed space.
+  if (!name?.originalSizeKnown || !message?.originalSizeKnown ||
+      name.text !== record.name || message.text !== record.message) return result;
+  const budget = MAX_ENTRY_BYTES - utf8Length(JSON.stringify({ ...result, stack: "" })) + 2;
+  if (budget >= 2) {
+    const stack = readDiagnostic(value, "stack")?.text;
+    if (typeof stack === "string") {
+      // Shortening a URL must not pull text into the retained prefix from
+      // beyond the original byte budget.
+      const original = serializeEntry({ ...result, stack });
+      if (typeof original !== "object" || original === null || Array.isArray(original)) return result;
+      const source = original.stack;
+      if (typeof source !== "string") return result;
+      const wasShortened = source !== stack;
+      const inputEnd = source.length - (wasShortened ? STRING_SUFFIX.length : 0);
+      const redacted = redactStack(stack, budget + 1, inputEnd);
+      const bounded = truncateToBytes(wasShortened ? redacted + STRING_SUFFIX : redacted, budget);
+      if (bounded !== undefined) result.stack = bounded;
+    }
   }
   return result;
 }
@@ -110,7 +124,10 @@ function readError(event: unknown, timestamp: number): Observation | undefined {
   // The browser's own text ("Uncaught Error: boom") when it has one.
   if (typeof message === "string" && message !== "") observation.message = text(message);
   const filename = platformRead(ERROR_EVENT_FILENAME, event);
-  if (typeof filename === "string" && filename !== "") observation.filename = text(redactUrl(filename));
+  // An inline script's URL includes its source. Keep only the numeric position.
+  if (typeof filename === "string" && filename !== "" && !DATA_URL_FILENAME.test(filename.trimStart())) {
+    observation.filename = text(redactUrl(filename));
+  }
   const lineno = platformRead(ERROR_EVENT_LINENO, event);
   if (Number.isSafeInteger(lineno) && (lineno as number) >= 0) observation.lineno = lineno as number;
   const colno = platformRead(ERROR_EVENT_COLNO, event);

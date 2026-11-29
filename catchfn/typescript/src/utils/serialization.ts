@@ -41,7 +41,7 @@ export const UNSERIALIZABLE = "[Unserializable]";
 // pushes the entry past the byte limit. The longest marker is the object form
 // `,"[Truncated 200]":"<up to 16 digits> more"`, under this.
 const MARKER_RESERVE = 48;
-const STRING_SUFFIX = "…" + TRUNCATED;
+export const STRING_SUFFIX = "…" + TRUNCATED;
 
 const encoder = new TextEncoder();
 
@@ -160,8 +160,7 @@ function readProperty(source: object, key: string): unknown {
 /**
  * Serialize one entry under the closed set and the per-entry caps.
  *
- * `rootDepth` is the container level the value itself occupies; collectors
- * pass 0 for an argument list so that each argument keeps all five levels.
+ * `rootDepth` is the container level the value itself occupies.
  */
 export function serializeEntry(value: unknown, rootDepth = 1): SerializedValue {
   const ancestors = new Set<object>();

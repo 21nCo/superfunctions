@@ -6,6 +6,7 @@ export { WebSocketCollector } from "./collectors/websocket.js";
 export {
   BREADCRUMB_LEVELS,
   BREADCRUMB_TYPES,
+  CONSOLE_EVIDENCE_SCHEMA_VERSION,
   CONSOLE_LEVELS,
   ERROR_SOURCES,
   EVIDENCE_KINDS,
@@ -20,6 +21,7 @@ export {
   type BreadcrumbLevel,
   type BreadcrumbType,
   type ConsoleEvidenceEvent,
+  type LegacyConsoleEvidenceEvent,
   type ConsoleLevel,
   type ErrorEvidenceEvent,
   type ErrorSource,

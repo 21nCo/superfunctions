@@ -31,6 +31,19 @@ const esmConsumer = `
 import assert from "node:assert/strict";
 import { BreadcrumbCollector, ConsoleCollector, ErrorCollector, NetworkCollector, WebSocketCollector, validateEvidenceEvent, redactUrl, EVIDENCE_SCHEMA_VERSION } from "catchfn";
 assert.equal(EVIDENCE_SCHEMA_VERSION, 1);
+const globalError = Object.getOwnPropertyDescriptor(globalThis, "Error");
+let errorReads = 0;
+Object.defineProperty(globalThis, "Error", { configurable: true, get() {
+  errorReads += 1;
+  throw new globalError.value("test-global-error-read");
+} });
+try {
+  // A distinct module URL forces the bundled module to initialize again.
+  await import(import.meta.resolve("catchfn") + "?fresh");
+} finally {
+  Object.defineProperty(globalThis, "Error", globalError);
+}
+assert.equal(errorReads, 0);
 const page = globalThis.fetch = async () => new Response("ok", { status: 200 });
 const original = console.info;
 const consoleCollector = new ConsoleCollector(5);
@@ -59,6 +72,7 @@ assert.equal(globalThis.WebSocket, pageSocket);
 assert.equal(errors.size(), 0);
 const events = [...consoleCollector.collect(), ...network.collect(), ...breadcrumbs.collect({ since: 0 }), ...sockets.collect()];
 assert.deepEqual(events.map((event) => event.kind), ["console", "network", "breadcrumb", "websocket", "websocket"]);
+assert.deepEqual(events.map((event) => event.schemaVersion), [2, 1, 1, 1, 1]);
 assert.equal(events.at(-1).size, 3);
 for (const event of events) assert.deepEqual(validateEvidenceEvent(JSON.parse(JSON.stringify(event))), []);
 assert.ok(!JSON.stringify(events).includes("packed-secret"));
@@ -70,7 +84,7 @@ const cjsConsumer = `
 const assert = require("node:assert/strict");
 const catchfn = require("catchfn");
 assert.equal(typeof catchfn.ConsoleCollector, "function");
-assert.equal(catchfn.evidenceEventSchema.$id, "urn:catchfn:evidence-event:v1");
+assert.equal(catchfn.evidenceEventSchema.$id, "urn:catchfn:evidence-event:v2");
 const buffer = new catchfn.RingBuffer(2);
 for (const timestamp of [1, 2, 3]) buffer.push({ timestamp });
 assert.deepEqual(buffer.query({ since: 2, until: 3 }).map((entry) => entry.timestamp), [2, 3]);
@@ -79,10 +93,11 @@ console.log(JSON.stringify({ consumer: "cjs", ok: true }));
 `;
 
 const typedConsumer = `
-import { ConsoleCollector, type EvidenceEvent, type ConsoleEvidenceEvent, type CollectWindow } from "catchfn";
+import { ConsoleCollector, type EvidenceEvent, type EvidenceEventBase, type ConsoleEvidenceEvent, type CollectWindow } from "catchfn";
 const window: CollectWindow = { since: 0, until: Date.now() };
 const events: ConsoleEvidenceEvent[] = new ConsoleCollector().collect(window);
 export const all: EvidenceEvent[] = events;
+export const common: EvidenceEventBase[] = events;
 `;
 
 const browserConsumer = `
