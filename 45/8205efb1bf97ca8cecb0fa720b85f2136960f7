@@ -1,0 +1,59 @@
+clifn/core/CHANGELOG.md
+  s_b7546bb15c0313::t_226860989129d7 3-8
+clifn/core/README.md
+  s_b7546bb15c0313::t_15f205085f7060 296,298,301-302,306,314,321
+clifn/core/package.json
+  s_b7546bb15c0313::t_72d820c2c40915 3
+clifn/core/src/completion.ts
+  s_b7546bb15c0313::t_40fb0b47cd198e 2-3,11,110,119,1242-1456,1805,1827-1838
+clifn/core/tests/completion.test.ts
+  s_5a86c214ff9c75::t_4d2bc93d518ef3 28,403-425,1336-1592,2340,2356,2360-2372,2405-2410
+clifn/core/tests/fixtures/completion/demo.zsh.golden
+  s_5a86c214ff9c75::t_f651c45f13f757 1-197
+clifn/docs/content/docs/cli-builder.md
+  s_b7546bb15c0313::t_8a0a02023e3fbb 36
+clifn/docs/content/docs/reference/core-readme.md
+  s_b7546bb15c0313::t_a660e44d9cc177 299,301,304-305,309,317,324
+clifn/docs/content/docs/reference/exports.md
+  s_b7546bb15c0313::t_25467dda218d30 22
+clifn/docs/static/llms-full.txt
+  s_b7546bb15c0313::t_d52a56994e11b9 82,630,632,635-636,640,648,655,815
+devfn/cli/package.json
+  s_b7546bb15c0313::t_932a68da9dd9c2 17
+devfn/config/package.json
+  s_b7546bb15c0313::t_9313a89552127b 22
+extfn/cli/__tests__/dev.test.ts
+  s_b7546bb15c0313::t_5f332c117e2ab3 97
+extfn/cli/package.json
+  s_b7546bb15c0313::t_fa12062a7aa0d0 38
+mailfn/cli/package.json
+  s_b7546bb15c0313::t_982f2d93e88ccf 17
+package-lock.json
+  s_b7546bb15c0313::t_edd670d6c8583e 8404,10485,10561,11161,15547,59744
+plugfn/cli/package.json
+  s_b7546bb15c0313::t_940f9caa2f556c 39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "458205efb1bf97ca8cecb0fa720b85f2136960f7",
+  "prompts": {},
+  "sessions": {
+    "s_5a86c214ff9c75": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "09e8e09e-cce6-4cce-a9a1-c340ea0ab8c5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_b7546bb15c0313": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1896e3e0-cbe7-4fb2-b40a-dbb9a6bdc4e0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
