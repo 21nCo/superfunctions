@@ -167,10 +167,24 @@ function codePositions(source) {
   return code;
 }
 
-/** Text with HTML comments removed, and any comment delimiter left over (an unclosed one) replaced by a space. */
+/**
+ * Text with its HTML comments removed, scanned with indexOf (no partial replace of the delimiters). A delimiter left
+ * over, a `-->` with no opener or a `<!--` with no closer, is reported as `stray` (its 1-based line) instead of being
+ * rewritten, so the caller fails rather than guessing what the page shows.
+ */
 function withoutComments(text) {
-  // A leftover delimiter becomes a space, so it can't join the text around it into a name the page doesn't show.
-  return text.replace(/<!--[\s\S]*?-->/g, '').replace(/<!--|-->/g, ' ');
+  let out = '';
+  let index = 0;
+  for (;;) {
+    const open = text.indexOf('<!--', index);
+    const close = text.indexOf('-->', index);
+    if (close !== -1 && (open === -1 || close < open)) return { text: out, stray: text.slice(0, close).split('\n').length };
+    if (open === -1) return { text: out + text.slice(index), stray: null };
+    out += text.slice(index, open);
+    const end = text.indexOf('-->', open + 4);
+    if (end === -1) return { text: out, stray: text.slice(0, open).split('\n').length };
+    index = end + 3;
+  }
 }
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -406,7 +420,9 @@ export function renderReadme({ root, dir, name, core, cli, base, included = new 
     const joined = prose.join('\n');
     if (joined.lastIndexOf('<!--') > joined.lastIndexOf('-->')) throw new BareReadmeError(`${source} region "${include[2]}" leaves an HTML comment open`);
     // An empty region (blank or only comments) includes nothing, so it does not count towards the regions a template must include.
-    if (withoutComments(region.join('\n')).trim() !== '') included.add(`${source}#${include[2]}`);
+    const visible = withoutComments(region.join('\n'));
+    if (visible.stray !== null) throw new BareReadmeError(`${source} region "${include[2]}" has a stray HTML comment delimiter (<!-- or -->) on its line ${visible.stray}`);
+    if (visible.text.trim() !== '') included.add(`${source}#${include[2]}`);
     out.push(...frontDoorSpecifiers(absolutizeLinks(shiftHeadings(region, Number(include[3] ?? 0)), source, base, root), { name, core, cli }));
   }
   flush();
@@ -455,7 +471,9 @@ export function readmeProblems(text, manifest, { core = null, cli = null } = {})
     // The section names the scoped packages this front door stands for.
     const start = prose.findIndex(line => /^##\s+Packages\s*$/.test(line));
     const end = prose.findIndex((line, index) => index > start && /^##\s/.test(line));
-    const section = withoutComments(prose.slice(start, end === -1 ? undefined : end).join('\n'));
+    const visible = withoutComments(prose.slice(start, end === -1 ? undefined : end).join('\n'));
+    if (visible.stray !== null) problems.push(`its "## Packages" section has a stray HTML comment delimiter (<!-- or -->) on the section's line ${visible.stray}`);
+    const section = visible.text;
     for (const scoped of [core, cli].filter(Boolean)) {
       if (!new RegExp(`(?<![\\w@/.-])${escape(scoped)}(?![\\w/-]|\\.[\\w])`).test(section)) problems.push(`its "## Packages" section does not name ${scoped}`);
     }

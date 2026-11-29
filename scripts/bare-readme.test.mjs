@@ -271,8 +271,10 @@ test('readmeProblems enforces the front-door README rules', () => {
   // Exact names, in visible text.
   assert.equal(readmeProblems(good.replace('## Packages', '## Packages\n\n`@fixture/core-old` and `@fixture/cli-old`'), manifest, { core: '@fixture/core', cli: '@fixture/cli' }).length, 2);
   assert.equal(readmeProblems(good.replace('## Packages', '## Packages\n\n<!-- @fixture/core @fixture/cli -->'), manifest, { core: '@fixture/core', cli: '@fixture/cli' }).length, 2);
-  // A stray comment delimiter splitting a name never joins the parts into the name.
-  assert.equal(readmeProblems(good.replace('## Packages', '## Packages\n\n`@fixture/co-->re` and `@fixture/c-->li`'), manifest, { core: '@fixture/core', cli: '@fixture/cli' }).length, 2);
+  // A stray comment delimiter in the section is refused, never rewritten into (or out of) a name.
+  for (const names of ['`@fixture/co-->re` and `@fixture/c-->li`', '`@fixture/core-->old` and `@fixture/cli-->old`', '@fixture/core @fixture/cli <!-- unclosed']) {
+    assert.match(readmeProblems(good.replace('## Packages', `## Packages\n\n${names}`), manifest, { core: '@fixture/core', cli: '@fixture/cli' }).join(), /stray HTML comment delimiter/, names);
+  }
   assert.match(readmeProblems(good.replace('npx fixture init', ''), manifest).join(), /no `npx fixture`/);
   assert.deepEqual(readmeProblems(good.replace('npx fixture init', ''), { name: 'fixture', exports: {} }), []);
   assert.match(readmeProblems(good.replace("from 'fixture'", "from '@fixture/core'"), manifest).join(), /no import from "fixture"/);
@@ -398,6 +400,11 @@ test('--check reports an out-of-date README, a broken rule, a missing region and
   const quotedRegion = checkout(t);
   write(path.join(quotedRegion, 'fixture/cli/README.md'), '# @fixture/cli\n<!-- region:commands -->\n> ```bash\n> npx @fixture/cli init\n> ```\n<!-- endregion:commands -->\n');
   assert.match((await run({ facades: {}, root: quotedRegion })).problems.join('\n'), /region "commands" has a code block inside a blockquote/);
+
+  // A stray --> in an included region is refused, not rewritten.
+  const strayRegion = checkout(t);
+  write(path.join(strayRegion, 'fixture/cli/README.md'), '# @fixture/cli\n<!-- region:commands -->\n```bash\nnpx @fixture/cli init\n```\nThen --> done.\n<!-- endregion:commands -->\n');
+  assert.match((await run({ facades: {}, root: strayRegion })).problems.join('\n'), /region "commands" has a stray HTML comment delimiter/);
 
   const noTemplate = checkout(t);
   rmSync(path.join(noTemplate, 'fixture/bare/README.template.md'));
