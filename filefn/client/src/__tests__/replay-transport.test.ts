@@ -370,3 +370,17 @@ describe('the online upload accepts what the server sends', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('getFileVersion', () => {
+  it.each([
+    ['a well-formed version ID raw', 'ver.2026:1', 'ver.2026:1'],
+    ['a malformed version ID as one encoded segment', 'ver/../x', 'ver%2F..%2Fx'],
+  ])('sends %s', async (_label, versionId, segment) => {
+    const http = createHttpClient({ baseUrl: 'https://api.test/files' });
+    mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: { fileId: FILE_ID, versionId } }));
+
+    await http.getFileVersion(FILE_ID, versionId).catch(() => undefined);
+
+    expect(requestUrls()).toEqual([`https://api.test/files/${FILE_ID}/versions/${segment}`]);
+  });
+});

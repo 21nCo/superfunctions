@@ -689,7 +689,7 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
     async getFileVersion(fileId, versionId, signal) {
       return request<Record<string, unknown>>(
         "GET",
-        `/${encodeURIComponent(fileId)}/versions/${versionId}`,
+        `/${encodeURIComponent(fileId)}/versions/${versionSegment(versionId)}`,
         undefined,
         signal,
         retryOptions,
