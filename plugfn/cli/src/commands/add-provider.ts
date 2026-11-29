@@ -32,7 +32,7 @@ export async function addProviderCommand(options: {
   console.log('\nNext steps:');
   console.log('  1. Edit the provider file to add your actions and triggers');
   console.log('  2. Register the provider in your config');
-  console.log('  3. Test your provider with: plugfn test --provider ' + options.name);
+  console.log('  3. See plugfn test --help for action diagnostics and trusted config options');
 }
 
 function generateProviderTemplate(name: string, authType: string): string {

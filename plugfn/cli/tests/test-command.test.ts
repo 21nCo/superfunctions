@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -30,11 +30,12 @@ describe('plugfn cli test command', () => {
     expect(report.checks.oauth).toBe(true);
   });
 
-  it('loads runtime from plugfn.config.ts when no runtime dependency is injected', async () => {
+  it('loads an explicitly trusted TS runtime from the injected workspace', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'plugfn-cli-'));
-    writeFileSync(
-      join(cwd, 'plugfn.config.ts'),
-      `export const plug = {
+    try {
+      writeFileSync(
+        join(cwd, 'plugfn.config.ts'),
+        `export const plug = {
   config: {
     baseUrl: 'https://app.example.com',
     integrations: {
@@ -58,19 +59,26 @@ describe('plugfn cli test command', () => {
     async ['issues.get']() { return { id: 1 }; }
   }
 };`
-    );
+      );
 
-    const report = await runProviderDiagnostics(
-      {
+      const diagnostics = {
         provider: 'github',
         userId: 'user_1',
         action: 'issues.get',
-      },
-      { cwd }
-    );
+        config: 'plugfn.config.ts',
+      };
+      const refused = await runProviderDiagnostics(diagnostics, { cwd });
+      expect(refused.error).toMatchObject({
+        code: 'CLI_RUNTIME_LOAD_FAILED',
+        message: expect.stringContaining('--config <path> --trust-config'),
+      });
 
-    expect(report.ok).toBe(true);
-    expect(report.metadata.configPath).toContain('plugfn.config.ts');
+      const report = await runProviderDiagnostics({ ...diagnostics, trustConfig: true }, { cwd });
+      expect(report.ok).toBe(true);
+      expect(report.metadata.configPath).toBe(join(cwd, 'plugfn.config.ts'));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it('fails with CLI_PROVIDER_CHECK_FAILED for broken connection resolution', async () => {
