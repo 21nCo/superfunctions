@@ -1,6 +1,7 @@
 # @superfunctions/cli
 
-Command-line tool for managing Superfunctions library schemas and migrations.
+Command-line tool for managing Superfunctions library schemas and migrations. The `superfunctions` package runs it as
+`npx superfunctions`, at the same version.
 
 ## Installation
 
@@ -19,51 +20,31 @@ npm install kysely              # For Kysely
 
 ### Quick Start
 
+<!-- region:quickstart -->
 #### 1. Initialize Your Libraries
 
-Configure your libraries once in your application code:
-
-```typescript
-// src/conduct.ts
-import { createConductBackend } from 'conduct';
-import { adapter } from './db';
-
-export const conduct = createConductBackend({
-  database: adapter,
-  storage: s3Storage,
-  
-  // Schema customizations
-  additionalFields: {
-    project: {
-      department: { type: 'string', required: false },
-      priority: { type: 'number', required: false },
-    }
-  },
-  
-  plugins: [
-    conductAuditPlugin(),
-  ]
-});
-```
+Configure your libraries once in your application code. The CLI finds each library's initialization call by the
+function its package names in the `superfunctions` field of its `package.json` (for example `authfn` for AuthFn and
+`plugFn` for PlugFn):
 
 ```typescript
 // src/auth.ts
-import { createAuthFn } from '@superfunctions/authfn';
+import { authfn } from 'authfn';
+
+export const authApp = authfn({ namespace: 'authfn', plugins: [] });
+```
+
+```typescript
+// src/integrations.ts
+import { plugFn } from 'plugfn';
 import { adapter } from './db';
 
-export const auth = createAuthFn({
+export const plug = plugFn({
   database: adapter,
-  
-  additionalFields: {
-    user: {
-      role: { type: 'string', required: true },
-      department: { type: 'string', required: false },
-    }
-  },
-  
-  plugins: [
-    authFnTwoFactorPlugin(),
-  ],
+  auth: authProvider,
+  baseUrl: 'https://app.example.com',
+  encryptionKey: process.env.ENCRYPTION_KEY!,
+  integrations: {},
 });
 ```
 
@@ -87,8 +68,8 @@ export default defineConfig({
   
   // Point to files that initialize libraries
   libraries: [
-    './src/conduct.ts',
     './src/auth.ts',
+    './src/integrations.ts',
   ],
   
   migrationsDir: './migrations',
@@ -144,48 +125,32 @@ export default defineConfig({
 #### 3. Generate Migrations
 
 ```bash
-npx superfunctions generate
+npx superfunctions generate-migration
 ```
 
-**Output:**
-```
-🔍 Parsing library initialization files...
-   ✅ ./src/conduct.ts: Found 1 initialization(s)
-   ✅ ./src/auth.ts: Found 1 initialization(s)
-
-📦 Found 2 library initialization(s):
-   - conduct (createConductBackend)
-   - authfn (createAuthFn)
-
-📖 Processing conduct...
-   ✅ Generated schema (v1, 8 tables)
-
-📖 Processing authfn...
-   ✅ Generated schema (v1, 4 tables)
-
-💾 Writing migration files...
-   ✅ ./migrations/1234567890_conduct_v1.sql
-   ✅ ./migrations/1234567891_authfn_v1.sql
-
-✨ Generated 2 migration file(s)
-
-💡 Next steps:
-   1. Review the generated migration files
-   2. Apply migrations using your ORM tool:
-      npx drizzle-kit push
-```
+It connects to the database, compares each library's schema with the tables there, and writes a migration file into
+`migrationsDir` for each library that is behind.
 
 #### 4. Apply Migrations
 
-Use your ORM tool to apply migrations:
+Review the generated files, then apply them to the database `generate-migration` connected to. Each migration also
+records the library's new version in the CLI's schema-version table, which `generate-migration` creates there. The format depends on the adapter:
 
-```bash
-npx drizzle-kit push
-# or
-npx prisma migrate deploy
-# or  
-npx kysely migrate latest
-```
+- **Drizzle** writes plain SQL files (`<timestamp>_<library>_v<version>.sql`). Apply each one, in order, with your
+  database client, stopping at the first error. For PostgreSQL, substituting the generated filename:
+
+  ```bash
+  psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -f "migrations/1700000000000_authfn_v1.sql"
+  ```
+
+- **Prisma** writes Prisma migration folders (`<timestamp>_<library>_v<version>/migration.sql`); with `migrationsDir`
+  set to `prisma/migrations`, apply them with `npx prisma migrate deploy`.
+- **Kysely** writes TypeScript migration modules with `up` and `down`; apply them with your Kysely migrator, for example
+  `npx kysely-ctl migrate up` (install `kysely-ctl` first).
+
+`npx superfunctions how-to-migrate` prints the Prisma and Kysely commands above; for Drizzle it suggests `drizzle-kit`,
+which applies a Drizzle schema rather than these SQL files, so apply them with your database client as shown.
+<!-- endregion:quickstart -->
 
 ### Benefits of This Approach
 
@@ -347,51 +312,35 @@ The CLI will automatically include the audit_logs table in the generated migrati
 
 ## CLI Commands
 
-### `generate [library]`
-
-Generate migration files from schema diffs.
-
-```bash
-# Generate for all libraries
-npx superfunctions generate
-
-# Generate for specific library
-npx superfunctions generate conduct
-
-# Dry run (preview without writing)
-npx superfunctions generate --dry-run
-```
-
-### `status`
-
-Check current schema versions and migration status.
+<!-- region:commands -->
+Every command that reads the config takes `-c, --config <path>` (default `superfunctions.config.js`).
 
 ```bash
-npx superfunctions status
+npx superfunctions init                                # write superfunctions.config.js (--force to overwrite)
+npx superfunctions validate                            # check the config's structure
+npx superfunctions status                              # schema version status for every library
+npx superfunctions generate-migration                  # migrations for every library
+npx superfunctions generate-migration authfn           # one library
+npx superfunctions generate-migration --dry-run        # preview without writing files
+npx superfunctions generate-schema --adapter drizzle --dialect postgres
+npx superfunctions stores generate --dry-run           # provisioning artifacts for configured RuntimeStores
+npx superfunctions how-to-migrate                      # how to apply migrations with your ORM
 ```
 
-**Output:**
-```
-📊 Schema Status
+| Command | What it does |
+| --- | --- |
+| `init` | Writes a `superfunctions.config.js` for the ORM found in `package.json` (`-f, --force` overwrites one) |
+| `validate` | Checks that the config has `adapter.type` and `migrationsDir` |
+| `status` | Shows each library's current and latest schema version |
+| `generate-migration [library]` | Writes migration files from schema diffs, for every library or one (`--dry-run` previews) |
+| `generate-schema` | Writes ORM schema files from the libraries' abstract schemas (`--library`, `--adapter` drizzle, prisma or kysely, `--dialect` postgres, mysql or sqlite, `--output` default `./superfunctions`, `--force`) |
+| `stores generate` | Writes provisioning artifacts for configured RuntimeStores (`--output` default `./superfunctions/stores`, `--force`, `--dry-run`) |
+| `how-to-migrate` | Prints the ORM migration command for the configured adapter (see quick start step 4 for Drizzle) |
 
-Library: conduct
-  Current version: 1
-  Latest version: 1
-  Status: ✅ Up-to-date
-
-Library: authfn
-  Current version: 0
-  Latest version: 1
-  Status: ⚠️  Needs migration
-```
-
-### `validate`
-
-Validate configuration file structure.
-
-```bash
-npx superfunctions validate
-```
+`status` connects to the database and compares each library's stored schema version with its latest. It reads the
+libraries' own config files, `<library>.config.ts` (or `.js`, `.mjs`) in the project root or under `src/`, `lib/` or
+`server/` (for example `authfn.config.ts`), not the `libraries` list that `generate-migration` uses.
+<!-- endregion:commands -->
 
 ---
 
@@ -466,7 +415,7 @@ export default defineConfig({
 });
 ```
 
-Generated migrations work with `drizzle-kit push`.
+Generated Drizzle migrations are plain SQL files; apply them with your database client (see step 4 of the quick start).
 
 #### Conduct schema fallback for composite unique + CHECK constraints
 
@@ -514,7 +463,7 @@ export default defineConfig({
 });
 ```
 
-Generated migrations work with `npx prisma migrate deploy`.
+Generated migrations are Prisma migration folders; apply them with `npx prisma migrate deploy`.
 
 ### Kysely
 
@@ -530,19 +479,20 @@ export default defineConfig({
 });
 ```
 
-Generated migrations work with `npx kysely migrate latest`.
+Generated migrations are Kysely migration modules; apply them with your Kysely migrator, such as `npx kysely-ctl migrate up` (install `kysely-ctl` first).
 
 ---
 
 ## Troubleshooting
 
+<!-- region:troubleshooting -->
 ### No library initializations found
 
 **Problem**: CLI can't find library initialization calls in your files.
 
 **Solution**: 
 - Make sure files are specified correctly in `libraries` array
-- Verify function names match registry (e.g., `createConductBackend`, not `initConduct`)
+- Verify each call uses the function the library's `package.json` names in `superfunctions.initFunction` (e.g., `authfn`, `plugFn`)
 - Check that initialization calls are at the top level (not inside functions/conditions)
 
 ### Cannot extract config
@@ -552,16 +502,12 @@ Generated migrations work with `npx kysely migrate latest`.
 **Solution**:
 ```typescript
 // Instead of:
-const conduct = createConductBackend(getConfig());
+export const authApp = authfn(getConfig());
 
 // Do this:
-export const conductConfig = {
-  additionalFields: { ... },
-  plugins: [ ... ]
-};
-export const conduct = createConductBackend({
-  database: adapter,
-  ...conductConfig
+export const authApp = authfn({
+  namespace: 'authfn',
+  plugins: [],
 });
 ```
 
@@ -570,6 +516,7 @@ export const conduct = createConductBackend({
 **Problem**: Library hasn't integrated with CLI yet.
 
 **Solution**: Contact library maintainer or see "For Library Authors" section to add support.
+<!-- endregion:troubleshooting -->
 
 ---
 

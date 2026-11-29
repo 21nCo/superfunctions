@@ -10,6 +10,7 @@ npm install plugfn @plugfn/providers @superfunctions/db@0.3.4 @superfunctions/ht
 
 ## Quick start
 
+<!-- region:usage -->
 ```ts
 import { createPlugFnRouter, plugFn } from 'plugfn';
 import { githubProvider, linearProvider } from '@plugfn/providers';
@@ -36,6 +37,7 @@ plug.providers.register(linearProvider);
 
 const router = createPlugFnRouter(plug);
 ```
+<!-- endregion:usage -->
 
 ## Shared foundations
 
@@ -51,46 +53,48 @@ PlugFn TypeScript is expected to build on shared packages rather than bespoke co
 
 ## Route mounting
 
-Route exposure should flow through `@superfunctions/http` adapters.
+<!-- region:routes -->
+`createPlugFnRouter(plug)` returns a `@superfunctions/http` router; mount it with that framework's adapter.
 
 ### Express
 
 ```ts
 import express from 'express';
-import { createExpressAdapter } from '@superfunctions/http-express';
-import { createRouter } from '@superfunctions/http';
-import { createPlugFnRouter, plugFn } from 'plugfn';
+import { toExpress } from '@superfunctions/http-express';
+import { createPlugFnRouter } from 'plugfn';
 
 const app = express();
-const adapter = createExpressAdapter(app);
-adapter.mount(createRouter({ routes: createPlugFnRouter(plug) }), '/api/plugfn');
+// Pass the original request bytes through: signed webhook deliveries are verified against them. Keep the limit in
+// step with the router's request body limit (2 MiB by default).
+app.use('/api/plugfn', express.raw({ type: '*/*', limit: '2mb' }), toExpress(createPlugFnRouter(plug)));
 ```
 
 ### Fastify
 
 ```ts
 import Fastify from 'fastify';
-import { createFastifyAdapter } from '@superfunctions/http-fastify';
-import { createRouter } from '@superfunctions/http';
-import { createPlugFnRouter, plugFn } from 'plugfn';
+import { toFastify } from '@superfunctions/http-fastify';
+import { createPlugFnRouter } from 'plugfn';
 
 const app = Fastify();
-const adapter = createFastifyAdapter(app);
-adapter.mount(createRouter({ routes: createPlugFnRouter(plug) }), '/api/plugfn');
+app.register(toFastify(createPlugFnRouter(plug)), { prefix: '/api/plugfn' });
 ```
+
+Fastify parses JSON bodies before the adapter sees them, and the adapter serializes them again, so a signed webhook
+delivery can fail verification through this mount. Serve PlugFn's webhook routes through a mount that passes the
+original bytes (Express with `express.raw`, or Hono).
 
 ### Hono
 
 ```ts
 import { Hono } from 'hono';
-import { createHonoAdapter } from '@superfunctions/http-hono';
-import { createRouter } from '@superfunctions/http';
-import { createPlugFnRouter, plugFn } from 'plugfn';
+import { toHono } from '@superfunctions/http-hono';
+import { createPlugFnRouter } from 'plugfn';
 
 const app = new Hono();
-const adapter = createHonoAdapter(app);
-adapter.mount(createRouter({ routes: createPlugFnRouter(plug) }), '/api/plugfn');
+app.route('/api/plugfn', toHono(createPlugFnRouter(plug)));
 ```
+<!-- endregion:routes -->
 
 ## Provider scope
 

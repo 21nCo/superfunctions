@@ -1,6 +1,8 @@
 # MemoryFn
 
-The TypeScript package `@memoryfn/core` provides scoped memory storage, embedding-based retrieval, revisioned updates and forgetting. This worktree adopts the implementation from next and hardens its storage and lifecycle for hosted consumers.
+<!-- region:intro -->
+The TypeScript package `@memoryfn/core` provides scoped memory storage, embedding-based retrieval, revisioned updates and forgetting for agents and applications.
+<!-- endregion:intro -->
 
 ```ts
 import { memoryfn } from '@memoryfn/core';
@@ -12,7 +14,7 @@ await memory.close();
 
 Use injected Postgres storage for durable data and configure an embedder for semantic retrieval. The process-local adapter is intended for tests and explicit ephemeral use. SQLite requires a supplied adapter.
 
-Read [TypeScript storage, migrations and lifecycle](typescript/README.md). Application membership, sharing and authoritative deletion state remain the consumer's responsibility. This is an unpublished candidate; the registry version does not identify these local changes.
+Read [TypeScript storage, migrations and lifecycle](typescript/README.md). Application membership, sharing and authoritative deletion state remain the consumer's responsibility.
 
 The function-owned `@memoryfn/admin` package ([admin](admin/README.md)) exposes only the operations this runtime backs today: environment-scoped `memoryfn.memories.search` and `memoryfn.memories.ingest`. The binding derives tenant and container scope from the authenticated Super Console context; callers cannot select another tenant.
 
