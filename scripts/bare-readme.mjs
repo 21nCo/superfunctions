@@ -92,8 +92,10 @@ function headingAnchors(text) {
   for (const line of proseLines(text)) {
     const heading = /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
     if (!heading) continue;
-    // The anchor comes from the displayed text: a link or image shows its label, code its contents, a tag nothing.
-    const shown = heading[1].replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<[^>]*>/g, '').replace(/[<>`]/g, '');
+    // A heading holding raw HTML gets no anchor: its displayed text isn't worked out here, so a link to it is refused.
+    if (/[<>]/.test(heading[1])) continue;
+    // The anchor comes from the displayed text: a link or image shows its label, code its contents.
+    const shown = heading[1].replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/`/g, '');
     const slug = shown.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
     const count = seen.get(slug) ?? 0;
     seen.set(slug, count + 1);
