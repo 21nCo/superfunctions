@@ -1366,8 +1366,7 @@ function renderFish(root: Level): string {
     // -s). Commander reads its first letter, when a flag without a value, and then the rest of the word again as a word
     // of its own (-p, a declared -op, or --out after -v-), by the level that defines that letter or one below it, never
     // by an ancestor, whose parse is over. A letter that takes a value, or that the spec does not hold there, ends the
-    // reading (-p80, -xp). cac/mri read every letter as a one-letter flag, so the readings agree only when the rest is
-    // one letter.
+    // reading (-p80, -xp).
     `function ${prefix}_group --description ${fishQuote(
       "Print the flag a group of one-letter flags such as -vp names at a subcommand path as commander reads it, and its <path>|<kind>",
     )}`,
@@ -1389,57 +1388,43 @@ function renderFish(root: Level): string {
     `    return 1`,
     `end`,
     ``,
+    // The spec does not say which parser built it, so the walk reads the command line as commander does (c) or as
+    // cac/mri does (m), and each condition below holds where either reading does: the cursor gets what each reading
+    // would offer, and neither hides the other's. Both read a declared name such as -port whole first and end the flags
+    // at a literal --. Commander reads a group with the helper above and takes the word after a flag with a required
+    // value as that value even when it starts with - (-v-config --format, --config --). mri reads each letter of a
+    // single-dash word as a flag and gives the last letter, like any flag it does not know, the next word unless that
+    // starts with -, or the flag's word holds =; a switch takes none.
     `function ${prefix}_path --description ${fishQuote(
-      `Print the ${root.name} subcommand path on the command line, or with an argument the flags whose value is at the cursor; fail after --`,
+      `Print the ${root.name} subcommand path on the command line as commander (c) or cac (m) reads it, whether the word at the cursor is a value, and the flags it is a value of; fail after --`,
     )}`,
     `    set -l words (commandline -opc)`,
     `    set -e words[1]`,
     `    set -l path ''`,
-    `    set -l flag ''`,
-    `    set -l values`,
-    `    set -l take ''`,
+    `    set -l flags`,
     `    set -l skip none`,
     `    for word in $words`,
-    `        set -l after $take`,
-    `        set values`,
-    `        set take ''`,
     `        if test $skip = value; or begin; test $skip = optional; and not string match -q -- '-*' "$word"; end`,
     `            set skip none`,
     `            continue`,
     `        end`,
     `        set skip none`,
-    // Commander reads the word after a group naming a flag with a required value as that value, even when it starts
-    // with - (-v-config --format, -v-out --), so the walk keeps commander's path there.
-    `        if test -n "$after"; and string match -q -- '-*' "$word"`,
-    `            continue`,
-    `        end`,
     `        if test "$word" = '--'`,
     `            return 1`,
     `        end`,
     `        if string match -q -- '-*' "$word"`,
-    `            set flag "$word"`,
+    `            set flags "$word"`,
     `            set -l found (${prefix}_definer "$path" "$word")`,
-    // Where commander reads a longer flag with a value (-v-out, -vop with a declared -op), cac/mri read the last letter,
-    // which takes the next word that does not start with - unless it is a switch. The walk skips that word only where
-    // both readings take it as a value (-v-out run), and keeps both flags, so the values of each are offered at the
-    // cursor; where only commander does, the subcommands are offered too.
-    `            if test -z "$found"; and set -l read (${prefix}_group "$path" "$word")`,
-    `                set flag $read[1]`,
-    `                if string match -qr -- '^-[^-]$' "$flag"`,
-    `                    set found $read[2]`,
-    `                else if not string match -q -- '*|none' $read[2]`,
-    `                    string match -q -- '*|value' $read[2]; and set take 1`,
-    `                    set values $flag`,
-    `                    set -l last -(string sub -s -1 -- "$word")`,
-    `                    set -l kind (${prefix}_definer "$path" $last)`,
-    `                    if not string match -q -- '*|none' "$kind"`,
-    `                        set skip optional`,
-    `                        test -n "$kind"; and set -a values $last`,
-    `                    end`,
-    `                end`,
+    `            if test -n "$found"`,
+    `            else if test $argv[1] = c`,
+    `                set -l read (${prefix}_group "$path" "$word"); and set flags $read[1]; and set found $read[2]`,
+    `            else if not string match -q -- '*=*' "$word"`,
+    `                string match -qr -- '^-[^-]' "$word"; and set flags -(string sub -s -1 -- "$word")`,
+    `                set found (${prefix}_definer "$path" "$flags"); or set found '|optional'`,
     `            end`,
     `            string match -q -- '*|value' "$found"; and set skip value`,
     `            string match -q -- '*|optional' "$found"; and set skip optional`,
+    `            test $argv[1] = m; and test $skip = value; and set skip optional`,
     `            continue`,
     `        end`,
     `        switch "$path|$word"`,
@@ -1455,49 +1440,53 @@ function renderFish(root: Level): string {
   lines.push(
     `        end`,
     `    end`,
-    // With optional, succeed only where the word at the cursor is a value for every reading; with value, also where it
-    // is one for commander alone.
-    `    if set -q argv[1]`,
-    `        test $skip = optional; or begin; test $argv[1] = value; and set -q values[1]; end; or return 1`,
-    `        set -q values[1]; or set values $flag`,
     // printf, not echo: fish's echo reads a flag such as -n or -e as its own option.
-    `        printf '%s\\n' $values`,
-    `        return 0`,
-    `    end`,
-    `    echo $path`,
+    `    printf '%s\\n' "$path" $skip $flags`,
     `end`,
     ``,
     `function ${prefix}_at --description ${fishQuote(
-      "Test whether the command line is at this subcommand path and the word at the cursor is not a value a flag may leave out",
+      "Test whether a reading of the command line is at this subcommand path and the word at the cursor is not a value",
     )}`,
-    `    set -l path (${prefix}_path); or return 1`,
-    `    test "$path" = "$argv[1]"; or return 1`,
-    `    set -l cur (commandline -ct)`,
-    `    string match -q -- '-*' "$cur"; or not ${prefix}_path optional >/dev/null`,
-    `end`,
-    ``,
-    `function ${prefix}_owns --description ${fishQuote("Test whether this subcommand path defines the flag at the command line's path")}`,
-    `    set -l path (${prefix}_path); or return 1`,
-    `    set -l found (${prefix}_definer "$path" "$argv[2]")`,
-    `    string match -q -- "$argv[1]|*" "$found"`,
-    `end`,
-    ``,
-    `function ${prefix}_value --description ${fishQuote(
-      "Test whether the word at the cursor is the value of one of these flags this subcommand path defines, which may be left out or follows a group",
-    )}`,
-    `    set -l cur (commandline -ct)`,
-    `    string match -q -- '-*' "$cur"; and return 1`,
-    `    for flag in (${prefix}_path value)`,
-    `        contains -- "$flag" $argv[2..-1]; and ${prefix}_owns $argv[1] "$flag"; and return 0`,
+    `    for reading in c m`,
+    `        set -l state (${prefix}_path $reading); or continue`,
+    `        test "$state[1]" = "$argv[1]"; and test $state[2] = none; and return 0`,
     `    end`,
     `    return 1`,
     `end`,
     ``,
+    `function ${prefix}_owns --description ${fishQuote("Test whether this subcommand path defines the flag at a reading's path")}`,
+    `    for reading in c m`,
+    `        set -l state (${prefix}_path $reading); or continue`,
+    `        string match -q -- "$argv[1]|*" (${prefix}_definer "$state[1]" "$argv[2]"); and return 0`,
+    `    end`,
+    `    return 1`,
+    `end`,
+    ``,
+    // A value commander requires is the word at the cursor even when it starts with -; one mri reads only when not.
+    `function ${prefix}_value --description ${fishQuote(
+      "Test whether the word at the cursor is, in a reading, the value of one of these flags this subcommand path defines",
+    )}`,
+    `    set -l cur (commandline -ct)`,
+    `    for reading in c m`,
+    `        set -l state (${prefix}_path $reading); or continue`,
+    `        test $state[2] = value; or begin; test $state[2] = optional; and not string match -q -- '-*' "$cur"; end; or continue`,
+    `        for flag in $state[3..-1]`,
+    `            contains -- "$flag" $argv[2..-1]; and string match -q -- "$argv[1]|*" (${prefix}_definer "$state[1]" "$flag"); and return 0`,
+    `        end`,
+    `    end`,
+    `    return 1`,
+    `end`,
+    ``,
+    `function ${prefix}_ended --description ${fishQuote("Test whether a reading of the command line has passed a standalone --")}`,
+    `    not ${prefix}_path c >/dev/null; or not ${prefix}_path m >/dev/null`,
+    `end`,
+    ``,
   );
 
-  // Every line is gated on a function that fails after a standalone --, so no flags, subcommands or choices are offered
-  // there. Deliberately no unconditional `complete -c <name> -f` line: fish's default file completion still applies
-  // after --, as bash's `complete -o default` does.
+  // Every line is gated on a function that fails once both readings pass a standalone --, so no flags, subcommands or
+  // choices are offered there. Deliberately no unconditional `complete -c <name> -f` line: fish's default file
+  // completion still applies after --, as bash's `complete -o default` does, and -F keeps it where only one reading has
+  // passed one (-v-config --: commander reads -- as --config's value, mri as the end of the flags).
   const complete = (condition: string, parts: string[], description: string): string =>
     [
       `complete -c ${root.name} -n ${fishQuote(condition)}`,
@@ -1506,6 +1495,7 @@ function renderFish(root: Level): string {
     ].join(" ");
   const at = (level: Level): string => (level.key === "" ? '""' : level.key);
 
+  lines.push(complete(`${prefix}_ended`, ["-F"], ""));
   for (const level of levels) {
     for (const child of level.children) {
       for (const word of [child.name, ...child.aliases]) {
@@ -1526,18 +1516,14 @@ function renderFish(root: Level): string {
         const parts = names.map((name) =>
           name.startsWith("--") ? `-l ${fishQuote(name.slice(2))}` : `${isOldStyle(name) ? "-o" : "-s"} ${fishQuote(name.slice(1))}`,
         );
-        if (flag.value === "value") {
-          // -r reads the next word as the value (-x is -r -f).
-          parts.push(...(choices.length > 0 ? ["-x", ...choices] : ["-r", "-F"]));
-        } else if (flag.value === "optional") {
-          // No -r, so a following word that starts with - completes as a flag. Without -r fish offers the values only
-          // in --name=value and -nvalue form and after an old-style name; the value line below adds them after a
-          // separate --name or -n while the word at the cursor does not start with -.
+        // No -r (-x is -r -f), even for a required value: fish then reads the next word as that value alone and skips
+        // every other line, hiding what the other reading offers there (mri's -p in -vop where commander reads a
+        // declared -op, or a following flag mri reads). Without -r fish offers the values in --name=value and -nvalue
+        // form and after an old-style name; the value line adds them after a separate flag or a group.
+        if (flag.value !== "none") {
           parts.push(...values);
         }
         lines.push(complete(`${prefix}_owns ${at(level)} ${names[0]}`, parts, flag.description));
-        // The value line also offers the values of a flag a group such as -v-out or -vop names, which fish does not
-        // read itself.
         if (flag.value !== "none") {
           lines.push(complete(`${prefix}_value ${at(level)} ${names.join(" ")}`, values, flag.description));
         }
