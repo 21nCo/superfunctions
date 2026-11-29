@@ -6,10 +6,14 @@
 ARG NODE_IMAGE=node:22-trixie-slim
 
 FROM ${NODE_IMAGE} AS base
+# CI passes the current week so cached builds still pick up Debian package
+# updates at least weekly; it changes nothing in the image.
+ARG APT_REFRESH=
 # ffmpeg and tesseract (with English language data) are native tools the processors
 # call. libvips is Debian's build, which reads PDFs through poppler; sharp is
 # compiled against it below because sharp's prebuilt libvips has no PDF loader.
-RUN apt-get update \
+RUN echo "apt refresh: ${APT_REFRESH:-none}" \
+  && apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates ffmpeg libvips42t64 tesseract-ocr tesseract-ocr-eng \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app

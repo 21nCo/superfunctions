@@ -97,6 +97,11 @@ jobs:
         if: ${{ github.event.pull_request.head.repo.fork != true }}
         uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
+      # Cached Debian package layers are rebuilt once a week (ISO week), so package updates still reach CI.
+      - name: Pick the package refresh week
+        id: apt-refresh
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
       - name: Build the image's build stage
         if: ${{ github.event.pull_request.head.repo.fork != true }}
         uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
@@ -105,6 +110,7 @@ jobs:
           context: .
           file: filefn/processing/container/Dockerfile
           target: build
+          build-args: APT_REFRESH=${{ steps.apt-refresh.outputs.week }}
           platforms: linux/amd64
           tags: filefn-processing-container:build
           load: true
@@ -129,6 +135,7 @@ jobs:
           project: ${{ env.DEPOT_PROJECT_ID }}
           context: .
           file: filefn/processing/container/Dockerfile
+          build-args: APT_REFRESH=${{ steps.apt-refresh.outputs.week }}
           platforms: linux/amd64
           tags: filefn-processing-container:ci
           load: true
