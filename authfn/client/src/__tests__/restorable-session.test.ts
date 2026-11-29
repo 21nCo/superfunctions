@@ -2757,10 +2757,12 @@ describe('createRestorableSession: an unwritten host transition belongs to its a
     session.dispose();
   });
 
-  it('stays unsettled through a move to another authority and back', async () => {
+  it('stays unsettled through a move to another authority and back, still showing what the host reported', async () => {
     for (const how of ['signedIn', 'signedOut'] as const) {
       const shared = createMemorySessionHintStore();
       await seed(shared, 'user-a', 'session-a');
+      // The other authority's hint is one the restore policy approves.
+      await seed(shared, 'user-u', 'session-u', US);
       let failWrites = 0;
       const store: AuthFnSessionHintStore = {
         read: (scope) => shared.read(scope),
@@ -2770,10 +2772,16 @@ describe('createRestorableSession: an unwritten host transition belongs to its a
             throw new Error('test write failure');
           }
           return shared.compareAndSet(write);
-        }
+        },
+        subscribe: shared.subscribe!.bind(shared)
       };
       const authority = fakeAuthority();
-      const { session, statuses } = tab({ fetchSession: authority.fetchSession, store, onError: () => undefined });
+      const { session, statuses } = tab({
+        fetchSession: authority.fetchSession,
+        store,
+        restore: () => true,
+        onError: () => undefined
+      });
       void session.start();
       await settle();
       authority.last().resolve(answer(userSession('user-a', 'session-a')));
@@ -2782,20 +2790,50 @@ describe('createRestorableSession: an unwritten host transition belongs to its a
 
       failWrites = 1;
       await (how === 'signedIn' ? session.signedIn(userSession('user-b', 'session-b')) : session.signedOut());
-      const shownLabel = how === 'signedIn' ? 'authenticated:user-b' : 'signed-out:sign-out';
-      expect(label(session.getState()), how).toBe(shownLabel);
-      const from = statuses.length;
+      expect(label(session.getState()), how).toBe(how === 'signedIn' ? 'authenticated:user-b' : 'signed-out:sign-out');
 
       void session.setAuthority(US);
       await settle();
+      expect(label(session.getState()), how).toBe('tentative:user-u');
       authority.last().reject(new TypeError('Failed to fetch'));
       await settle();
+      const from = statuses.length;
       void session.setAuthority(EU);
+      // Shown at once, before the restore reads the store: never the carried hint.
+      const reported = how === 'signedIn' ? 'tentative:user-b' : 'signed-out:sign-out';
+      expect(label(session.getState()), how).toBe(reported);
       await settle();
       authority.last().reject(new TypeError('Failed to fetch'));
       await settle();
-      expect(session.getState(), how).toMatchObject({ status: 'unverified', authority: EU, hint: null });
-      expect(statuses.slice(from), how).not.toContain('tentative:user-a');
+      const offline = how === 'signedIn'
+        ? { status: 'unverified', authority: EU, hint: { actorId: 'user-b' }, transient: true }
+        : { status: 'signed-out', authority: EU, cause: 'sign-out' };
+      expect(session.getState(), how).toMatchObject(offline);
+
+      // A second offline refresh and another tab's revalidation of the replaced session leave it shown.
+      void session.refresh();
+      await settle();
+      authority.last().reject(new TypeError('Failed to fetch'));
+      await settle();
+      expect(session.getState(), how).toMatchObject(offline);
+      const fetches = authority.calls.length;
+      expect(await put(shared, 2, hintOf('user-a', 'session-a'))).toBe(true);
+      await settle();
+      if (authority.calls.length > fetches) {
+        authority.last().reject(new TypeError('Failed to fetch'));
+        await settle();
+      }
+      expect(session.getState(), how).toMatchObject(offline);
+      const returned = statuses.slice(from);
+      expect(returned, how).not.toContain('tentative:user-a');
+      expect(returned, how).not.toContain('tentative:user-u');
+      expect(returned, how).not.toContain('restoring');
+      if (how === 'signedOut') {
+        expect(returned, how).not.toContain('unverified');
+        expect(returned.every((entry) => entry === 'signed-out:sign-out'), how).toBe(true);
+      } else {
+        expect(returned.every((entry) => entry === 'tentative:user-b' || entry === 'unverified'), how).toBe(true);
+      }
 
       void session.refresh();
       await settle();
@@ -2804,7 +2842,8 @@ describe('createRestorableSession: an unwritten host transition belongs to its a
       expect(label(session.getState()), how)
         .toBe(how === 'signedIn' ? 'authenticated:user-b' : 'signed-out:authority');
       expect(await shared.read(EU), how)
-        .toMatchObject({ revision: 3, hint: how === 'signedIn' ? { actorId: 'user-b' } : null });
+        .toMatchObject({ revision: 4, hint: how === 'signedIn' ? { actorId: 'user-b' } : null });
+      expect(await shared.read(US), how).toMatchObject({ revision: 1, hint: { actorId: 'user-u' } });
       session.dispose();
     }
   });
@@ -3150,4 +3189,82 @@ describe('createRestorableSession: a peer session this tab holds an answer again
       session.dispose();
     }
   );
+});
+
+describe('createRestorableSession: the first readable record after an answer shown in memory alone', () => {
+  it.each([
+    ['a peer sign-out', 'refresh', null],
+    ['a peer sign-out', 'start', null],
+    ['another session', 'refresh', hintOf('user-b', 'session-b')],
+    ['another session', 'start', hintOf('user-b', 'session-b')]
+  ] as const)('applies %s the failed reads missed, through %s()', async (_kind, recoverWith, peer) => {
+    const name = `${peer ? 'peer B' : 'peer sign-out'} via ${recoverWith}`;
+    const shared = createMemorySessionHintStore();
+    let failReads = 2;
+    const writes: AuthFnSessionHintRecord[] = [];
+    const store: AuthFnSessionHintStore = {
+      async read(scope) {
+        if (failReads > 0) {
+          failReads -= 1;
+          throw new Error('test read failure');
+        }
+        return shared.read(scope);
+      },
+      async compareAndSet(write) {
+        const replaced = await shared.compareAndSet(write);
+        if (replaced) {
+          writes.push(write.record);
+        }
+        return replaced;
+      }
+    };
+    const authority = fakeAuthority();
+    const { session, statuses } = tab({ fetchSession: authority.fetchSession, store, onError: () => undefined });
+    void (recoverWith === 'start' ? session.refresh() : session.start());
+    await settle();
+    authority.last().resolve(answer(userSession('user-a', 'session-a')));
+    await settle();
+    // Both reads failed: the answer is shown in memory alone.
+    expect(label(session.getState()), name).toBe('authenticated:user-a');
+    expect(failReads, name).toBe(0);
+    expect(writes, name).toEqual([]);
+
+    expect(await put(shared, 0, peer)).toBe(true);
+    void (recoverWith === 'start' ? session.start() : session.refresh());
+    await settle();
+    if (peer === null) {
+      expect(label(session.getState()), name).toBe('signed-out:storage');
+      for (let round = 0; round < 2; round += 1) {
+        authority.last().reject(new TypeError('Failed to fetch'));
+        await settle();
+        expect(label(session.getState()), name).toBe('signed-out:storage');
+        if (round === 0) {
+          void session.refresh();
+          await settle();
+        }
+      }
+      expect(statuses, name).not.toContain('unverified');
+      void session.refresh();
+      await settle();
+      authority.last().resolve(answer(userSession('user-a', 'session-a')));
+      await settle();
+      expect(label(session.getState()), name).toBe('authenticated:user-a');
+      expect(writes, name).toHaveLength(1);
+      expect(await shared.read(EU), name).toMatchObject({ revision: 2, hint: { actorId: 'user-a' } });
+    } else {
+      expect(label(session.getState()), name).toBe('tentative:user-b');
+      authority.last().resolve(answer(userSession('user-a', 'session-a')));
+      await settle();
+      // This tab's authority contradicts the stored session: held in memory, never written over it.
+      expect(label(session.getState()), name).toBe('authenticated:user-a');
+      void session.refresh();
+      await settle();
+      authority.last().resolve(answer(userSession('user-a', 'session-a')));
+      await settle();
+      expect(label(session.getState()), name).toBe('authenticated:user-a');
+      expect(writes, name).toEqual([]);
+      expect(await shared.read(EU), name).toMatchObject({ revision: 1, hint: { actorId: 'user-b' } });
+    }
+    session.dispose();
+  });
 });

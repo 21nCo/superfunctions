@@ -53,7 +53,9 @@ export interface AuthFnSessionHintRecord {
   /**
    * An opaque id random per write, never derived from the user. Two writes
    * never share one, so a store that was reset and reused a revision cannot
-   * make another write look like the record a writer read.
+   * make another write look like the record a writer read. Records without
+   * one that share a revision and hint cannot be told apart: a store that can
+   * be reset and reuse revisions must keep it or give each record one.
    */
   readonly writeId?: string;
 }
@@ -70,8 +72,8 @@ export interface AuthFnSessionHintWrite {
    * with the value it holds for the authority (`null` when none), and does
    * not write (and resolves `false`) when it does not return `true`. The
    * fence compares that value with the record the writer read, so a store
-   * that was reset and reused the revision for another record is not
-   * overwritten. A store that can still roll the write back before it
+   * that was reset and reused the revision for another record that carries a
+   * `writeId` (or differs in any other field) is not overwritten. A store that can still roll the write back before it
    * becomes visible (IndexedDB before its transaction commits) checks it
    * again and does.
    */
@@ -111,7 +113,11 @@ export type AuthFnRestorableSessionState =
   /**
    * The authority gave no answer (offline, transport or server error) or an
    * answer that is not a valid session response. The hint, if any, is still
-   * tentative and still persisted. `transient` is the error's `retryable`.
+   * tentative: the hint this tab last held, never one the store has signed
+   * out. It may be held in memory only, when this tab's sign-in lost to, or
+   * its authority's answer contradicts, a session another tab stored, or a
+   * sign-in the host reported could not be written; a restart restores the
+   * stored record instead. `transient` is the error's `retryable`.
    */
   | AuthFnRestorableSessionStateOf<'unverified', {
     readonly hint: AuthFnSessionHint | null;
@@ -162,7 +168,9 @@ export interface AuthFnRestorableSessionOptions {
    * Whether a persisted hint may be shown tentatively. By default (`true`)
    * one is restored when the current authority validated it and it has not
    * expired; `false` never restores. On an authority change the policy also
-   * decides whether the previous authority's hint stays shown.
+   * decides whether the previous authority's hint stays shown, unless the
+   * new authority has a host sign-in or sign-out that was never written:
+   * that is shown again instead.
    */
   restore?: boolean | ((hint: AuthFnSessionHint, context: AuthFnRestoreContext) => boolean);
   /**
@@ -247,11 +255,16 @@ type Outcome =
  * A record as read: `hint` is `undefined` when nothing readable is stored
  * (no record, or a malformed one), which is never a sign-out.
  */
-/** What a host transition replaced: stored sessions and this tab's earlier writes (write ids). */
+/**
+ * What a host transition replaced (stored sessions and this tab's earlier
+ * writes, by write id) and what it shows: `null` for a sign-out, the
+ * sign-in's hint, or `undefined` while that hint is being built.
+ */
 interface Supersession {
   readonly scope: string;
   readonly supersedes: ReadonlySet<string>;
   readonly ownBefore: ReadonlySet<string>;
+  shows: AuthFnSessionHint | null | undefined;
 }
 
 /**
@@ -499,6 +512,19 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       return false;
     }
     setState(approved && hint ? { status: 'tentative', ...base(), hint } : { status: 'restoring', ...base() });
+    return !fenced(gen);
+  };
+  /**
+   * Shows what an unsettled host transition of the current authority shows:
+   * its sign-out, or its sign-in's hint as tentative (never a hint carried
+   * from another authority); `false` when a state listener superseded it.
+   */
+  const showTransition = (transition: Supersession): boolean => {
+    const gen = generation;
+    const { shows } = transition;
+    setState(shows === null
+      ? { status: 'signed-out', ...base(), cause: 'sign-out' }
+      : shows ? { status: 'tentative', ...base(), hint: shows } : { status: 'restoring', ...base() });
     return !fenced(gen);
   };
   const buildHint = (session: AuthFnSession, validatedBy: string): AuthFnSessionHint => {
@@ -954,7 +980,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
   };
 
   /** Starts a host transition: its baseline and the stored sessions it supersedes are fixed now. */
-  const beginTransition = () => {
+  const beginTransition = (shows: null | undefined) => {
     const supersedes = new Set<string>();
     for (const hint of [seen?.hint, heldHint()]) {
       if (hint && hint.authority === authority) {
@@ -969,7 +995,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     const seq = ++transitionSeq;
     transitions.set(authority, seq);
     const ownBefore: ReadonlySet<string> = new Set(ownWrites.get(authority));
-    const supersession: Supersession = { scope: authority, supersedes, ownBefore };
+    const supersession: Supersession = { scope: authority, supersedes, ownBefore, shows };
     unsettled.set(authority, supersession);
     const transition = { scope: authority, epoch: scopeEpoch, seq, gen, baseline, supersedes, ownBefore, supersession };
     // Last: an abort listener reporting another transition now supersedes this one.
@@ -1035,8 +1061,10 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     if (reflects(record)) {
       return isContradicted ? 'contradicted' : 'kept';
     }
-    if (isUnsettled() || (adopted === null && state.status !== 'restoring' && state.status !== 'tentative')) {
-      // A host transition or an answer this tab shows has no known order to the record: the authority decides.
+    if (isUnsettled()) {
+      // A host transition with no record ordered against it outranks what was
+      // read: the authority decides. Any other record is applied, including
+      // the first one readable after an answer shown in memory alone.
       return 'kept';
     }
     adopted = versionKey(record);
@@ -1264,11 +1292,13 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       if (disposed) {
         return Promise.resolve(state);
       }
-      const transition = beginTransition();
+      const transition = beginTransition(undefined);
       if (!follow(transition)) {
         return Promise.resolve(state);
       }
       const hint = buildHint(session, transition.scope);
+      // Shown again whenever its authority becomes current while it is unsettled.
+      transition.supersession.shows = hint;
       // The `persist` hook may have reported another transition or disposed the session.
       if (!disposed && transition.gen === generation) {
         setState({ status: 'authenticated', ...base(), session, hint });
@@ -1279,7 +1309,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       if (disposed) {
         return Promise.resolve(state);
       }
-      const transition = beginTransition();
+      const transition = beginTransition(null);
       if (!follow(transition)) {
         return Promise.resolve(state);
       }
@@ -1302,18 +1332,21 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       scopeEpoch += 1;
       seen = null;
       adopted = null;
-      // An unsettled transition stays with its authority.
       contradicted = null;
       pending = null;
-      answered = false;
-      // The host's policy decides whether the previous authority's hint stays
-      // shown until the new authority's record or answer replaces it.
+      // An unsettled transition stays with its authority, and so does what it
+      // shows: a tab returning to it holds the host's answer there again.
+      const transition = unsettled.get(resolved);
+      answered = transition !== undefined;
       const fence = advance();
       if (fenced(fence.gen)) {
         return yieldToLatest();
       }
+      // Otherwise the host's policy decides whether the previous authority's
+      // hint stays shown until the new authority's record or answer replaces it.
+      const shown = transition ? showTransition(transition) : showRestored(held);
       // A refresh an abort or state listener started for the new authority replaces the restore.
-      return showRestored(held) && fence.seq === refreshSeq ? runRefresh({ restore: true }) : yieldToLatest();
+      return shown && fence.seq === refreshSeq ? runRefresh({ restore: true }) : yieldToLatest();
     },
     dispose() {
       if (disposed) {
@@ -1697,7 +1730,8 @@ function sessionKey(hint: AuthFnSessionHint): string {
 /**
  * One version of a stored record: a canonical serialization of the whole
  * record as parsed, including its write id. A store that was reset can reuse
- * a revision for another record, which then differs in some field.
+ * a revision for another record, which differs in its write id when both
+ * carry one; identical records without one are indistinguishable.
  */
 function versionKey(record: StoredRecord): string {
   const { hint } = record;
