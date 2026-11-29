@@ -1140,20 +1140,25 @@ describe("fish completion script", () => {
   it("reads a group of flags such as -vp as commander does, so its value is skipped as after -p", () => {
     // `demo serve -vp start --m` must complete as `demo serve -p start --m`: start is the value of -p, not the
     // subcommand, so --mode is not offered. A flag without a value leaves the rest of the word to be read again whole
-    // (-p here, a declared -op in -vop, --out in -v-out); a letter that takes a value or that the spec does not hold
-    // (-p80, a hidden -x in -xp) ends the word without skipping the next one. `-vo ` reports -o as the flag whose value
-    // is at the cursor. A declared old-style name such as -port still matches whole first.
+    // (-p here, a declared -op in -vop, --out in -v-out) by the level that defines the letter or one below it, never an
+    // ancestor; a letter that takes a value or that the spec does not hold there (-p80, a hidden -x in -xp) ends the
+    // word without skipping the next one. `-vo ` reports -o as the flag whose value is at the cursor. A declared
+    // old-style name such as -port still matches whole first.
     expect(fn("path")).toContain(
       [
         `            set flag "$word"`,
         `            set -l found (__clifn_demo_definer "$path" "$word")`,
         `            set -l rest "$word"`,
+        `            set -l from ''`,
         `            while test -z "$found"; and string match -qr -- '^-[^-].' "$rest"`,
         `                set -l kind (__clifn_demo_definer "$path" -(string sub -s 2 -l 1 -- "$rest"))`,
+        `                test -z "$from"; or string match -q -- "$from|*" "$kind"; or string match -q -- "$from/*" "$kind"; or break`,
         `                string match -q -- '*|none' "$kind"; or break`,
+        `                set from (string replace -r -- '[|][^|]*$' '' "$kind")`,
         `                set rest -(string sub -s 3 -- "$rest")`,
         `                set flag "$rest"`,
         `                set found (__clifn_demo_definer "$path" "$rest")`,
+        `                test -z "$from"; or string match -q -- "$from|*" "$found"; or string match -q -- "$from/*" "$found"; or set found ''`,
         `            end`,
         `            string match -q -- '*|value' "$found"; and set skip value`,
         `            string match -q -- '*|optional' "$found"; and set skip optional`,

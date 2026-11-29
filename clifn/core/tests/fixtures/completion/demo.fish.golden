@@ -40,12 +40,16 @@ function __clifn_demo_path --description 'Print the demo subcommand path on the 
             set flag "$word"
             set -l found (__clifn_demo_definer "$path" "$word")
             set -l rest "$word"
+            set -l from ''
             while test -z "$found"; and string match -qr -- '^-[^-].' "$rest"
                 set -l kind (__clifn_demo_definer "$path" -(string sub -s 2 -l 1 -- "$rest"))
+                test -z "$from"; or string match -q -- "$from|*" "$kind"; or string match -q -- "$from/*" "$kind"; or break
                 string match -q -- '*|none' "$kind"; or break
+                set from (string replace -r -- '[|][^|]*$' '' "$kind")
                 set rest -(string sub -s 3 -- "$rest")
                 set flag "$rest"
                 set found (__clifn_demo_definer "$path" "$rest")
+                test -z "$from"; or string match -q -- "$from|*" "$found"; or string match -q -- "$from/*" "$found"; or set found ''
             end
             string match -q -- '*|value' "$found"; and set skip value
             string match -q -- '*|optional' "$found"; and set skip optional
