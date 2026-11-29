@@ -22,7 +22,10 @@ const SESSION_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const TOKEN_VALUE = /^[\x21-\x7e]{1,4096}$/;
 /** Runs long enough to be an API token (Cloudflare's are 40 characters); IDs are 32 hex characters and survive. */
 const TOKEN_SHAPE = /[\w-]{40,}/g;
-const ERROR_NAME = /^[A-Za-z]\w{0,63}$/;
+/** Transport error names a cause may keep: a fixed list, so no caller-chosen text gets through. */
+const ERROR_NAMES = new Set(['Error', 'TypeError', 'AbortError', 'TimeoutError', 'NetworkError', 'RangeError', 'SyntaxError']);
+/** Node's errno and undici codes, such as `ECONNRESET` or `UND_ERR_SOCKET`. */
+const ERROR_CODE = /^(?:E[A-Z]{2,15}|UND_ERR_[A-Z_]{1,24})$/;
 const MAX_MESSAGE_LENGTH = 200;
 const MAX_BODY_BYTES = 1024 * 1024;
 const MINT_REQUEST_TIMEOUT_MS = 30_000;
@@ -159,30 +162,41 @@ function redact(text: string, secrets: readonly string[]): string {
   return redactKnown(text, secrets).replace(TOKEN_SHAPE, '[redacted]');
 }
 
-/** Grammar violations with any known secret replaced in their item and message: a caller's input may contain one. */
+/**
+ * Grammar violations with any known secret, and anything shaped like an API
+ * token, replaced in their item and message: a caller's input may hold one,
+ * such as a child value this minter returned passed back as a script name.
+ */
 function redactViolations(violations: readonly ScopeViolation[], secrets: readonly string[]): ScopeViolation[] {
   return violations.map((v) => ({
     ...v,
-    item: typeof v.item === 'string' ? redactKnown(v.item, secrets) : v.item,
-    message: redactKnown(v.message, secrets),
+    item: typeof v.item === 'string' ? redact(v.item, secrets) : v.item,
+    message: redact(v.message, secrets),
   }));
 }
 
-/** A cause with the original error's redacted message and plain-identifier name only; every read is guarded. */
-function redactedCause(error: unknown, secrets: readonly string[]): Error {
+/**
+ * A transport failure's cause: the thrown error's name and, on Node, its
+ * `cause.code` (such as `ECONNRESET`), each only from a fixed vocabulary, and
+ * a fixed message. The thrown message is never kept: a `fetch` wrapper may put
+ * anything in it, including a child value the minter does not know at that
+ * point. Every read is guarded.
+ */
+function transportCause(error: unknown): Error {
   let name = 'Error';
-  let message = 'non-Error value';
+  let code = '';
   try {
     if (error instanceof Error) {
       const rawName: unknown = error.name;
-      const rawMessage: unknown = error.message;
-      if (typeof rawName === 'string' && ERROR_NAME.test(redact(rawName, secrets))) name = rawName;
-      message = typeof rawMessage === 'string' ? rawMessage : '';
+      if (typeof rawName === 'string' && ERROR_NAMES.has(rawName)) name = rawName;
+      const inner: unknown = error.cause;
+      const rawCode: unknown = typeof inner === 'object' && inner !== null ? (inner as { code?: unknown }).code : undefined;
+      if (typeof rawCode === 'string' && ERROR_CODE.test(rawCode)) code = ` (${rawCode})`;
     }
   } catch {
-    message = 'unreadable error';
+    // Unreadable: keep the defaults.
   }
-  const cause = new Error(redact(message, secrets).slice(0, MAX_MESSAGE_LENGTH));
+  const cause = new Error(`the request failed${code}`);
   cause.name = name;
   return cause;
 }
@@ -199,11 +213,30 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T | typeof TI
   }
 }
 
-/** Reads a body within the read timeout and size limit; `undefined` when it cannot be read whole. */
+/** Cancels a body left unread, ignoring every failure. */
+function discard(response: unknown): void {
+  try {
+    const body: unknown = (response as { body?: unknown } | null)?.body;
+    if (body instanceof ReadableStream) body.cancel().catch(() => undefined);
+  } catch {
+    // Nothing to cancel.
+  }
+}
+
+/**
+ * Reads a body within the read timeout and size limit; `undefined` when it
+ * cannot be read whole, including when its reader cannot be acquired (a body
+ * already locked or used by a `fetch` wrapper).
+ */
 async function readBody(response: Response): Promise<string | undefined> {
-  const body = response.body;
-  if (!body) return '';
-  const reader = body.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    const body = response.body;
+    if (!body) return '';
+    reader = body.getReader();
+  } catch {
+    return undefined;
+  }
   const decoder = new TextDecoder();
   const deadline = Date.now() + BODY_READ_TIMEOUT_MS;
   let text = '';
@@ -220,8 +253,16 @@ async function readBody(response: Response): Promise<string | undefined> {
   } catch {
     // Unreadable: cancelled below.
   }
-  reader.cancel().catch(() => undefined);
+  try {
+    reader.cancel().catch(() => undefined);
+  } catch {
+    // Already released.
+  }
   return undefined;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 function parseJson(text: string | undefined): Record<string, unknown> | undefined {
@@ -329,9 +370,16 @@ interface ListedToken {
  * `lifetime` is `ScopeNotGrantable`. The answer must echo the name,
  * `expires_on` and policies exactly; otherwise the token is deleted and the
  * mint fails. `revoke` calls `DELETE /accounts/{id}/tokens/{token_id}` and
- * resolves only when Cloudflare confirms the delete, or answers 404 and a full
- * token list no longer has the token. `list({ namePrefix })` pages through
+ * resolves only when Cloudflare confirms the delete, or answers 404 and both
+ * `GET /accounts/{id}/tokens/{token_id}` answers 404 and a full token list no
+ * longer has the token. `list({ namePrefix })` pages through
  * `GET /accounts/{id}/tokens` and keeps the tokens with that name prefix.
+ *
+ * A same-key mint waits for a pending one until that mint's own deadlines
+ * (POST, body and three cleanup DELETEs) have passed; a cleanup that must
+ * prove a 404 with extra reads can take longer, and the waiting caller then
+ * rejects with `mint_outcome_unknown` while the key stays held, and a later
+ * same-key mint returns the outcome the first one settled to.
  *
  * A POST that fails after it was sent (no answer within 30 seconds, a
  * connection failure, a 5xx, or a success whose body cannot be read) may
@@ -399,6 +447,11 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   function confirmDeleted(tokenId: string, expiresAtMs: number | undefined): void {
     const left = expiresAtMs === undefined ? CLOUDFLARE_TOKEN_MAX_LIFETIME_SECONDS * 1000 : Math.max(0, expiresAtMs - now());
     deletedTokens.set(tokenId, Math.max(deletedTokens.get(tokenId) ?? 0, holdClock() + left + MAX_CLOCK_SKEW_MS));
+    releaseDeleted(tokenId);
+  }
+
+  /** Frees every finished key whose POST issued `tokenId`, a token known to be deleted. */
+  function releaseDeleted(tokenId: string): void {
     for (const [key, entry] of keyedMints) {
       if (entry.done && tokenOf(entry) === tokenId) {
         entry.revoked = true;
@@ -437,25 +490,40 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     try {
       outcome = await within(fetched, timeoutMs);
     } catch (error) {
-      throw fail('provider_unavailable', `Cloudflare could not be reached (${method} ${path})`, secrets, { retryable: true, cause: redactedCause(error, secrets) });
+      throw fail('provider_unavailable', `Cloudflare could not be reached (${method} ${path})`, secrets, { retryable: true, cause: transportCause(error) });
     }
     if (outcome === TIMED_OUT) {
       controller.abort();
       // A late answer is discarded unread.
-      fetched.then((late) => late.body?.cancel().catch(() => undefined), () => undefined);
+      fetched.then(discard, () => undefined);
       throw fail('provider_unavailable', `Cloudflare did not answer ${method} ${path} in time`, secrets, { retryable: true });
+    }
+    let status: unknown;
+    try {
+      status = (outcome as { status?: unknown } | null)?.status;
+    } catch {
+      status = undefined;
+    }
+    if (typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599) {
+      discard(outcome);
+      throw fail('provider_unavailable', `The fetch for ${method} ${path} answered without a readable HTTP status`, secrets, { retryable: true });
     }
     return outcome;
   }
 
   /**
    * Every token in the account, reading every page `total_pages` advertises.
-   * Fails rather than return a partial list, so a sweeper never misses an orphan.
+   * Fails rather than return a partial list: `total_pages` and `total_count`
+   * are fixed by page 1, every later page must repeat them, and the scan must
+   * end with exactly `total_count` distinct tokens. An offset scan of a list
+   * that changes while it is read can still miss a token (one deleted and one
+   * created between pages), so a list never proves a token absent on its own.
    */
   async function listTokens(secrets: readonly string[]): Promise<ListedToken[]> {
     const tokens = new Map<string, ListedToken>();
     /** Fixed by page 1: every later page must agree, or the list may be partial. */
     let pages: number | undefined;
+    let count: number | undefined;
     for (let page = 1; ; page++) {
       const response = await send('GET', `/accounts/${parentAccount}/tokens?page=${page}&per_page=${LIST_PAGE_SIZE}`, undefined, REQUEST_TIMEOUT_MS, secrets);
       const text = await readBody(response);
@@ -465,8 +533,9 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       const info = record?.result_info;
       const fields = typeof info === 'object' && info !== null ? (info as Record<string, unknown>) : undefined;
       const totalPages = fields?.total_pages;
-      // Without total_pages the minter cannot tell whether it saw every token, so a sweeper could miss an orphan.
-      if (record?.success !== true || !Array.isArray(result) || typeof totalPages !== 'number' || !Number.isSafeInteger(totalPages) || totalPages < 0) {
+      const totalCount = fields?.total_count;
+      // Without total_pages and total_count the minter cannot tell whether it saw every token, so a sweeper could miss an orphan.
+      if (record?.success !== true || !Array.isArray(result) || !isCount(totalPages) || !isCount(totalCount)) {
         throw fail('provider_error', 'Cloudflare answered the token list with a body the minter cannot read', secrets, { status: 200 });
       }
       // Fixed diagnostics only: these fields are provider-controlled.
@@ -478,8 +547,9 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
           throw fail('provider_error', `The account has more than ${MAX_LIST_PAGES * LIST_PAGE_SIZE} tokens; list stops there`, secrets, { status: 200 });
         }
         pages = totalPages;
-      } else if (totalPages !== pages) {
-        throw fail('provider_error', 'Cloudflare changed total_pages while the token list was read', secrets, { status: 200, retryable: true });
+        count = totalCount;
+      } else if (totalPages !== pages || totalCount !== count) {
+        throw fail('provider_error', 'The token list changed while it was read (total_pages or total_count)', secrets, { status: 200, retryable: true });
       }
       if (result.length > 0 && page > pages) {
         throw fail('provider_error', 'Cloudflare listed tokens on a page past total_pages', secrets, { status: 200, retryable: true });
@@ -494,13 +564,33 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       }
       if (page >= pages) break;
     }
+    if (tokens.size !== count) {
+      throw fail('provider_error', 'The token list changed while it was read (it did not hold total_count tokens)', secrets, { status: 200, retryable: true });
+    }
     return [...tokens.values()];
   }
 
   /**
+   * After a DELETE answered 404, proves the token gone: a direct
+   * `GET /accounts/{id}/tokens/{token_id}` must answer 404 too (a 404 to the
+   * DELETE alone may be a wrong route), and a full token list must not have
+   * it. Anything else rejects, retryably when the token may still exist.
+   */
+  async function confirmAbsent(tokenId: string, secrets: readonly string[]): Promise<void> {
+    const response = await send('GET', `/accounts/${parentAccount}/tokens/${tokenId}`, undefined, REQUEST_TIMEOUT_MS, secrets);
+    const text = await readBody(response);
+    if (response.status >= 200 && response.status < 300) {
+      throw fail('provider_error', 'Cloudflare answered 404 to deleting a token it still returns', secrets, { status: response.status, retryable: true });
+    }
+    if (response.status !== 404) throw statusFailure(response.status, 'reading the token', providerMessage(text, secrets, true), secrets);
+    if ((await listTokens(secrets)).some((token) => token.id === tokenId)) {
+      throw fail('provider_error', 'Cloudflare answered 404 to deleting a token it still lists', secrets, { status: 404, retryable: true });
+    }
+  }
+
+  /**
    * Deletes a token, resolving only when the deletion is confirmed: a 2xx whose
-   * body reports success for this token ID, or a 404 after which a full token
-   * list no longer has it (a 404 alone may be a wrong route, not a deleted token).
+   * body reports success for this token ID, or a 404 that `confirmAbsent` proves.
    */
   async function deleteToken(tokenId: string, expiresAtMs: number | undefined, secrets: readonly string[]): Promise<void> {
     const response = await send('DELETE', `/accounts/${parentAccount}/tokens/${tokenId}`, undefined, REQUEST_TIMEOUT_MS, secrets);
@@ -517,9 +607,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
         });
       }
     } else if (status === 404) {
-      if ((await listTokens(secrets)).some((token) => token.id === tokenId)) {
-        throw fail('provider_error', 'Cloudflare answered 404 to deleting a token it still lists', secrets, { status, retryable: true });
-      }
+      await confirmAbsent(tokenId, secrets);
     } else {
       throw statusFailure(status, 'deleting the token', providerMessage(text, secrets, true), secrets);
     }
@@ -556,7 +644,8 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     entry: KeyedMint | undefined,
   ): Promise<never> {
     if (entry) entry.holdUntil = expiresAtMs === undefined ? Number.POSITIVE_INFINITY : Math.max(entry.holdUntil, entry.holdFor(expiresAtMs));
-    if (await deleteWithRetry(tokenId, expiresAtMs, secrets)) {
+    // A concurrent revoke (of a handle `list` returned) may have confirmed the delete while this cleanup failed.
+    if ((await deleteWithRetry(tokenId, expiresAtMs, secrets)) || isDeleted(tokenId)) {
       const error = fail('provider_error', `Cloudflare issued a token that ${problem}; it was deleted`, secrets, { status });
       notIssued.add(error);
       throw error;
@@ -624,10 +713,19 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     return Object.freeze({ secret: value, expiresAt: new Date(expiresOnMs), revokeHandle: handle(tokenId, body.name, expiresOnMs) });
   }
 
-  /** Frees held keys whose hold ended; a key whose mint is still pending is never freed here. */
+  /**
+   * Frees held keys whose hold ended, and forgets deletion records past their
+   * token's expiry. A key is held exactly while a token from its POST may be
+   * live: until `holdUntil` (raised before any cleanup request), and while its
+   * mint is pending, also until `joinUntil`. A pending mint past both is freed
+   * too, so a key whose invocation ended without settling it (a Worker that
+   * returned after the POST was sent) is not held forever.
+   */
   function pruneHolds(): void {
     const at = holdClock();
-    for (const [key, entry] of keyedMints) if (entry.done && at >= entry.holdUntil) keyedMints.delete(key);
+    for (const [key, entry] of keyedMints) {
+      if (at >= entry.holdUntil && (entry.done || at >= entry.joinUntil)) keyedMints.delete(key);
+    }
     for (const [tokenId, until] of deletedTokens) if (at >= until) deletedTokens.delete(tokenId);
   }
 
@@ -697,8 +795,8 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
       const name = `${namePrefix}${sessionId}`;
       const fingerprint = JSON.stringify([name, policies, ttl]);
+      pruneHolds();
       if (idempotencyKey !== undefined) {
-        pruneHolds();
         const existing = keyedMints.get(idempotencyKey);
         if (existing) {
           if (existing.fingerprint !== fingerprint) throw fail('invalid_request', 'This idempotencyKey is already in use for a different mint request', parentOnly);
@@ -744,14 +842,21 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
         throw error;
       } finally {
         entry.done = true;
+        // A delete confirmed while this mint was pending frees its key now.
+        const tokenId = tokenOf(entry);
+        if (tokenId !== undefined && isDeleted(tokenId)) releaseDeleted(tokenId);
         settle();
       }
     },
 
     async revoke(revokeHandle: CloudflareTokenRevokeHandle): Promise<void> {
       if (!issued.has(revokeHandle)) throw new TypeError('revoke needs a revokeHandle this Cloudflare token minter returned');
-      // Revoking an already revoked credential resolves without asking again.
-      if (revokedHandles.has(revokeHandle) || isDeleted(revokeHandle.tokenId)) return;
+      pruneHolds();
+      // Revoking an already revoked credential resolves without asking again, and frees any key still held for it.
+      if (revokedHandles.has(revokeHandle) || isDeleted(revokeHandle.tokenId)) {
+        releaseDeleted(revokeHandle.tokenId);
+        return;
+      }
       await deleteToken(revokeHandle.tokenId, revokeHandle.expiresAt?.getTime(), parentOnly);
       revokedHandles.add(revokeHandle);
     },
@@ -761,6 +866,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       if (typeof prefix !== 'string' || !prefix.startsWith(namePrefix)) {
         throw fail('invalid_request', `list needs a namePrefix that starts with ${JSON.stringify(namePrefix)}`, parentOnly);
       }
+      pruneHolds();
       const found: CloudflareTokenListing[] = [];
       for (const token of await listTokens(parentOnly)) {
         if (!token.name.startsWith(prefix)) continue;

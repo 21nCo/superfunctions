@@ -7,6 +7,6 @@
     "declaration": false,
     "declarationMap": false
   },
-  "include": ["tests/cloudflare-tokens/**/*.ts"],
+  "include": ["tests/cloudflare-tokens/**/*.ts", "tests/workerd/cloudflare-tokens.test.ts"],
   "exclude": ["node_modules", "dist"]
 }
