@@ -1193,10 +1193,12 @@ describe("fish completion script", () => {
         `        if string match -q -- '-*' "$word"`,
         `            set flags "$word"`,
         `            set -l found (__clifn_demo_definer "$path" "$word")`,
-        `            if test -n "$found"`,
+        `            if test $argv[1] = m; and string match -qr -- '^-+no-' "$word"`,
+        `                set found ''`,
+        `            else if test -n "$found"`,
         `            else if test $argv[1] = c`,
         `                set -l read (__clifn_demo_group "$path" "$word"); and set flags $read[1]; and set found $read[2]`,
-        `            else if not string match -q -- '*=*' "$word"; and not string match -qr -- '^-+no-' "$word"`,
+        `            else if not string match -q -- '*=*' "$word"`,
         `                string match -qr -- '^-[^-]' "$word"; and set flags -(string sub -s -1 -- "$word")`,
         `                set found (__clifn_demo_definer "$path" "$flags"); or set found '|optional'`,
         `            end`,
@@ -1215,8 +1217,8 @@ describe("fish completion script", () => {
       "    end",
       "    return 1",
     ]);
-    // mri reads --no-color and -no-color as a negation that takes no value: `tool --no-color run --ro` does not offer
-    // a program-only --root. A required value keeps -r (-x), so fish offers no group that runs past it (-fv).
+    // mri reads --no-color and -no-color as a negation that takes no value, even when declared with one: `tool
+    // --no-color run --ro` does not offer a program-only --root. A required value keeps -r (-x), so fish offers no group that runs past it (-fv).
     expect(lines).toContain(`complete -c demo -n '__clifn_demo_owns "" --format' -l 'format' -s 'f' -x -a 'text json' -d 'Output format: text or json'`);
     // The value lines offer --format's, --port's and --mode's values after a group names them.
     expect(lines).toContain(`complete -c demo -n '__clifn_demo_value "" --format -f' -f -a 'text json' -d 'Output format: text or json'`);

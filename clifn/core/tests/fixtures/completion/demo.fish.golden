@@ -58,10 +58,12 @@ function __clifn_demo_path --description 'Print the demo subcommand path on the 
         if string match -q -- '-*' "$word"
             set flags "$word"
             set -l found (__clifn_demo_definer "$path" "$word")
-            if test -n "$found"
+            if test $argv[1] = m; and string match -qr -- '^-+no-' "$word"
+                set found ''
+            else if test -n "$found"
             else if test $argv[1] = c
                 set -l read (__clifn_demo_group "$path" "$word"); and set flags $read[1]; and set found $read[2]
-            else if not string match -q -- '*=*' "$word"; and not string match -qr -- '^-+no-' "$word"
+            else if not string match -q -- '*=*' "$word"
                 string match -qr -- '^-[^-]' "$word"; and set flags -(string sub -s -1 -- "$word")
                 set found (__clifn_demo_definer "$path" "$flags"); or set found '|optional'
             end

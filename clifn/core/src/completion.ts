@@ -1394,7 +1394,7 @@ function renderFish(root: Level): string {
     // at a literal --. Commander reads a group with the helper above and takes the word after a flag with a required
     // value as that value even when it starts with - (-v-config --format, --config --). mri reads each letter of a
     // single-dash word as a flag and gives the last letter, like any flag it does not know, the next word unless that
-    // starts with -, or the flag's word holds = or starts with no- (a negation such as --no-color); a switch takes none.
+    // starts with -, or the flag's word holds =; a switch, or a negation such as --no-color even when declared, takes none.
     `function ${prefix}_path --description ${fishQuote(
       `Print the ${root.name} subcommand path on the command line as commander (c) or cac (m) reads it, whether the word at the cursor is a value, and the flags it is a value of; fail after --`,
     )}`,
@@ -1415,10 +1415,12 @@ function renderFish(root: Level): string {
     `        if string match -q -- '-*' "$word"`,
     `            set flags "$word"`,
     `            set -l found (${prefix}_definer "$path" "$word")`,
-    `            if test -n "$found"`,
+    `            if test $argv[1] = m; and string match -qr -- '^-+no-' "$word"`,
+    `                set found ''`,
+    `            else if test -n "$found"`,
     `            else if test $argv[1] = c`,
     `                set -l read (${prefix}_group "$path" "$word"); and set flags $read[1]; and set found $read[2]`,
-    `            else if not string match -q -- '*=*' "$word"; and not string match -qr -- '^-+no-' "$word"`,
+    `            else if not string match -q -- '*=*' "$word"`,
     `                string match -qr -- '^-[^-]' "$word"; and set flags -(string sub -s -1 -- "$word")`,
     `                set found (${prefix}_definer "$path" "$flags"); or set found '|optional'`,
     `            end`,
@@ -1505,20 +1507,34 @@ function renderFish(root: Level): string {
   }
   // A split flag (see splitFlags) gets one line per name gated on that name; one line gated on its first name
   // completes every name of any other flag.
-  const oldStyle = levels.flatMap((level) =>
-    level.ownFlags.flatMap((flag) => flagNames(flag).filter(isOldStyle).map((name) => ({ level, flag, last: name.slice(-1) }))),
-  );
-  const below = (upper: Level, lower: Level): boolean =>
-    upper.key === "" ? lower.key !== "" : lower.key.startsWith(`${upper.key}/`);
-  // A one-letter name of this flag that ends an old-style name in effect at some path where this flag is too.
-  const endsOldStyle = (level: Level, flag: Flag, name: string): boolean =>
-    !name.startsWith("--") &&
-    !isOldStyle(name) &&
-    oldStyle.some(
-      (other) =>
-        other.last === name.slice(1) &&
-        (other.level === level || (below(other.level, level) && other.flag.inherited) || (below(level, other.level) && flag.inherited)),
+  // The last letters of the old-style names at each level: its own, those it passes down, and those below it.
+  type Ends = { own: Set<string>; passed: Set<string>; below: Set<string> };
+  const ends = new Map<string, Ends>();
+  for (const level of levels) {
+    const names = level.ownFlags.flatMap((flag) => flagNames(flag).filter(isOldStyle).map((name) => ({ flag, last: name.slice(-1) })));
+    const passed = names.filter(({ flag }) => flag.inherited);
+    ends.set(level.key, { own: new Set(names.map(({ last }) => last)), passed: new Set(passed.map(({ last }) => last)), below: new Set() });
+  }
+  const endsAt = (key: string): Ends => ends.get(key) as Ends;
+  for (const level of [...levels].reverse()) {
+    for (const child of level.children) {
+      for (const last of [...endsAt(child.key).own, ...endsAt(child.key).below]) {
+        endsAt(level.key).below.add(last);
+      }
+    }
+  }
+  // A one-letter name of this flag that ends an old-style name in effect at some path where this flag is too: at its
+  // level, passed down from an ancestor (at most three), or below it when the flag passes down.
+  const endsOldStyle = (level: Level, flag: Flag, name: string): boolean => {
+    const last = name.slice(1);
+    return (
+      !name.startsWith("--") &&
+      !isOldStyle(name) &&
+      (endsAt(level.key).own.has(last) ||
+        (flag.inherited && endsAt(level.key).below.has(last)) ||
+        level.path.some((_, depth) => endsAt(level.path.slice(0, depth).join("/")).passed.has(last)))
     );
+  };
   for (const level of levels) {
     for (const flag of level.ownFlags) {
       // A flag line holds while this level's definition is the one in effect at the command line's path.
