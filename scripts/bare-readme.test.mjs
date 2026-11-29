@@ -1,0 +1,314 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  BareReadmeError,
+  GENERATED_NOTE,
+  absolutizeLinks,
+  extractRegion,
+  frontDoorSpecifiers,
+  githubBase,
+  readmeProblems,
+  run,
+  shiftHeadings,
+} from './bare-readme.mjs';
+
+const BASE = 'https://github.com/example/repo';
+const blob = file => `${BASE}/blob/dev/${file}`;
+
+function write(file, text) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, text);
+}
+
+/** A checkout with @fixture/core, @fixture/cli and the bare package `fixture` fronting both. */
+function checkout(t, { template } = {}) {
+  const root = mkdtempSync(path.join(tmpdir(), 'bare-readme-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repository = { type: 'git', url: 'git+https://github.com/example/repo.git', directory: 'fixture/bare' };
+  write(path.join(root, 'fixture/core/package.json'), JSON.stringify({ name: '@fixture/core', version: '1.0.0' }));
+  write(path.join(root, 'fixture/cli/package.json'), JSON.stringify({ name: '@fixture/cli', version: '1.0.0' }));
+  write(path.join(root, 'fixture/bare/package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', exports: { '.': './index.js' }, bin: { fixture: './bin/cli.mjs' }, repository }));
+  write(path.join(root, 'release-packages.json'), JSON.stringify([
+    { slug: 'fixture-core', path: 'fixture/core', name: '@fixture/core' },
+    { slug: 'fixture-cli', path: 'fixture/cli', name: '@fixture/cli' },
+    { slug: 'fixture', path: 'fixture/bare', name: 'fixture', kind: 'bare', core: 'fixture-core', cli: 'fixture-cli' },
+  ]));
+  write(path.join(root, 'fixture/core/README.md'), [
+    '# @fixture/core',
+    '<!-- region:usage -->',
+    '```ts',
+    "import { thing } from '@fixture/core';",
+    "import { extra } from '@fixture/core/extra';",
+    '```',
+    'See [the guide](../docs/guide.md#setup).',
+    '<!-- endregion:usage -->',
+    '',
+  ].join('\n'));
+  write(path.join(root, 'fixture/cli/README.md'), [
+    '# @fixture/cli',
+    '<!-- region:intro -->',
+    'The fixture CLI.',
+    '<!-- endregion:intro -->',
+    '<!-- region:commands -->',
+    '#### Commands',
+    '```bash',
+    'npm install --save-dev @fixture/cli',
+    'npx @fixture/cli init',
+    '```',
+    '<!-- endregion:commands -->',
+    '',
+  ].join('\n'));
+  write(path.join(root, 'fixture/bare/README.template.md'), template ?? [
+    '# fixture',
+    '',
+    'Fixture does things. Its CLI is `@fixture/cli`: `npm install @fixture/cli` installs only that.',
+    '',
+    '## Install',
+    '',
+    '```bash',
+    'npm install fixture',
+    '```',
+    '',
+    '## Usage',
+    '',
+    '<!-- include ../core/README.md#usage -->',
+    '',
+    '<!-- include ../cli/README.md#commands shift=-1 -->',
+    '',
+    '## Packages',
+    '',
+    '- `@fixture/core`, `@fixture/cli` ([source](../core))',
+    '',
+  ].join('\n'));
+  return root;
+}
+
+test('githubBase reads the repository URL', () => {
+  assert.equal(githubBase({ url: 'git+https://github.com/21nCo/superfunctions.git' }), 'https://github.com/21nCo/superfunctions');
+  assert.equal(githubBase('github:owner/name'.replace('github:', 'https://github.com/')), 'https://github.com/owner/name');
+  assert.throws(() => githubBase({ url: 'https://gitlab.com/a/b.git' }), BareReadmeError);
+});
+
+test('extractRegion returns the lines between the markers, and refuses a missing region', () => {
+  assert.deepEqual(extractRegion('a\n<!-- region:x -->\nb\nc\n<!-- endregion:x -->\nd', 'x', 'f.md'), ['b', 'c']);
+  assert.throws(() => extractRegion('<!-- region:x -->\nb', 'x', 'f.md'), /f\.md has no region "x"/);
+  assert.throws(() => extractRegion('nothing', 'y', 'f.md'), BareReadmeError);
+});
+
+test('shiftHeadings moves headings outside code fences only', () => {
+  assert.deepEqual(shiftHeadings(['#### A', '```sh', '# comment', '```', '## B'], -1), ['### A', '```sh', '# comment', '```', '# B']);
+  assert.throws(() => shiftHeadings(['# A'], -1), BareReadmeError);
+});
+
+test('absolutizeLinks points relative links at GitHub and leaves the rest alone', () => {
+  const out = absolutizeLinks([
+    'See [guide](../docs/guide.md#setup), [site](https://example.com), [here](#local) and ![logo](./logo.png "Logo").',
+    '[ref]: ./ref.md',
+    'Code `[x](./not-a-link.md)` stays.',
+    '<img src="img/a.png"> <a href="../docs/">docs</a>',
+    '```md',
+    '[inside](./fence.md)',
+    '```',
+  ], 'pkg/core/README.md', BASE);
+  assert.deepEqual(out, [
+    `See [guide](${blob('pkg/docs/guide.md')}#setup), [site](https://example.com), [here](#local) and ![logo](${BASE}/raw/dev/pkg/core/logo.png "Logo").`,
+    `[ref]: ${blob('pkg/core/ref.md')}`,
+    'Code `[x](./not-a-link.md)` stays.',
+    `<img src="${BASE}/raw/dev/pkg/core/img/a.png"> <a href="${blob('pkg/docs')}">docs</a>`,
+    '```md',
+    '[inside](./fence.md)',
+    '```',
+  ]);
+  assert.throws(() => absolutizeLinks(['[up](../../../outside.md)'], 'pkg/core/README.md', BASE), /links outside the repository/);
+  // A leading slash is the repository root; a code-span label is still a link; a link inside a code span is not.
+  assert.deepEqual(absolutizeLinks(['[guide](/docs/guide.md#a) [repo](/)', 'Run [`init`](./init.md), not `[x](./x.md)`.'], 'pkg/core/README.md', BASE), [
+    `[guide](${blob('docs/guide.md')}#a) [repo](${BASE})`,
+    `Run [\`init\`](${blob('pkg/core/init.md')}), not \`[x](./x.md)\`.`,
+  ]);
+  assert.deepEqual(absolutizeLinks(['[guide]: <./guide.md>'], 'pkg/core/README.md', BASE), [`[guide]: <${blob('pkg/core/guide.md')}>`]);
+  assert.deepEqual(absolutizeLinks(['[setup]: <./Setup Guide.md>'], 'pkg/core/README.md', BASE), [`[setup]: <${blob('pkg/core/Setup Guide.md')}>`]);
+  // With the checkout at hand, a link to a folder points at its tree page.
+  const root = mkdtempSync(path.join(tmpdir(), 'bare-readme-links-'));
+  mkdirSync(path.join(root, 'pkg/python'), { recursive: true });
+  try {
+    assert.deepEqual(absolutizeLinks(['[python](../python) and [missing](../nope.md)'], 'pkg/core/README.md', BASE, root), [
+      `[python](${BASE}/tree/dev/pkg/python) and [missing](${blob('pkg/nope.md')})`,
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  // Link forms outside the supported set fail instead of reaching npm unrewritten.
+  for (const line of ['![Logo][logo]', '![logo][]', '![logo]', '[![Logo](./logo.png)](./guide.md)', '[![Logo](./logo.png)](https://example.com/guide)', "[guide](./guide.md 'Guide')", '[guide](./guide.md (Guide))', "<img src='./logo.png'>", '<a href=./guide.md>guide</a>']) {
+    assert.throws(() => absolutizeLinks([line, '[logo]: ./logo.png'], 'pkg/core/README.md', BASE), BareReadmeError, line);
+  }
+  // Angle-bracket destinations, relative or absolute, are accepted.
+  assert.deepEqual(absolutizeLinks(['[Guide](<./Setup Guide.md>) and [Site](<https://example.com/a b>)'], 'pkg/core/README.md', BASE), [
+    `[Guide](<${blob('pkg/core/Setup Guide.md')}>) and [Site](<https://example.com/a b>)`,
+  ]);
+  // A reference definition keeps its title; inline code and fences may show any form.
+  assert.deepEqual(absolutizeLinks(['[logo]: ./logo.png "Architecture"', 'Write `![Logo][logo]` or `[x](./x.md \'t\')`.'], 'pkg/core/README.md', BASE), [
+    `[logo]: ${blob('pkg/core/logo.png')} "Architecture"`,
+    'Write `![Logo][logo]` or `[x](./x.md \'t\')`.',
+  ]);
+  // A query string or fragment is kept but not used for the folder check.
+  const queryRoot = mkdtempSync(path.join(tmpdir(), 'bare-readme-query-'));
+  mkdirSync(path.join(queryRoot, 'pkg/swift'), { recursive: true });
+  try {
+    assert.deepEqual(absolutizeLinks(['[Swift](../swift?plain=1#readme)'], 'pkg/core/README.md', BASE, queryRoot), [`[Swift](${BASE}/tree/dev/pkg/swift?plain=1#readme)`]);
+  } finally {
+    rmSync(queryRoot, { recursive: true, force: true });
+  }
+  // Rewriting an earlier link never shifts a later code span out from under its literal HTML.
+  assert.deepEqual(absolutizeLinks(['[a](./a.md) then `<a href="./literal.md">`'], 'pkg/core/README.md', BASE), [
+    `[a](${blob('pkg/core/a.md')}) then \`<a href="./literal.md">\``,
+  ]);
+});
+
+test('frontDoorSpecifiers renames imports, installs and npx runs of the core and CLI', () => {
+  const out = frontDoorSpecifiers([
+    "import { a } from '@fixture/core';",
+    'import { b } from "@fixture/core";',
+    "import '@fixture/core';",
+    "const c = await import('@fixture/core');",
+    "const d = require('@fixture/core');",
+    "import { e } from '@fixture/core/sub';",
+    "import { f } from '@fixture/core-extra';",
+    'npm install @fixture/core @fixture/cli other',
+    'npm i -D @fixture/cli',
+    '$ pnpm add @fixture/core',
+    'npx @fixture/cli init',
+    'npx -y @fixture/cli init',
+    'npm exec --package=@fixture/cli -- fixture init',
+    'The package "@fixture/core" is described in prose.',
+  ], { name: 'fixture', core: '@fixture/core', cli: '@fixture/cli' });
+  assert.deepEqual(out, [
+    "import { a } from 'fixture';",
+    'import { b } from "fixture";',
+    "import 'fixture';",
+    "const c = await import('fixture');",
+    "const d = require('fixture');",
+    "import { e } from '@fixture/core/sub';",
+    "import { f } from '@fixture/core-extra';",
+    'npm install fixture other',
+    'npm i -D fixture',
+    '$ pnpm add fixture',
+    'npx fixture init',
+    'npx -y fixture init',
+    'npm exec --package=fixture -- fixture init',
+    'The package "@fixture/core" is described in prose.',
+  ]);
+  assert.deepEqual(frontDoorSpecifiers(["import x from '@fixture/core';"], { name: 'fixture', core: null, cli: null }), ["import x from '@fixture/core';"]);
+});
+
+test('readmeProblems enforces the front-door README rules', () => {
+  const manifest = { name: 'fixture', exports: {}, bin: { fixture: './bin/cli.mjs' } };
+  const good = ['# fixture', '```bash', 'npm install fixture', 'npx fixture init', '```', '```ts', "import { a } from 'fixture';", '```', '## Usage', '## Packages', '## License'].join('\n');
+  assert.deepEqual(readmeProblems(good, manifest), []);
+  assert.deepEqual(readmeProblems(good.replace('npm install fixture', 'npm install @fixture/core'), manifest), ['shows no `npm install fixture` in a code block']);
+  assert.match(readmeProblems(good.replace('npx fixture init', ''), manifest).join(), /no `npx fixture`/);
+  assert.deepEqual(readmeProblems(good.replace('npx fixture init', ''), { name: 'fixture', exports: {} }), []);
+  assert.match(readmeProblems(good.replace("from 'fixture'", "from '@fixture/core'"), manifest).join(), /no import from "fixture"/);
+  assert.match(readmeProblems(good.replace('## Packages', '## Other'), manifest).join(), /no "## Packages" section/);
+  assert.match(readmeProblems(good.replace('## Usage\n## Packages', '## Packages\n## Usage\n## More'), manifest).join(), /one of the last two/);
+  // Prose mentions don't count as the install or import.
+  assert.match(readmeProblems(['# fixture', 'Run npm install fixture.', '## Packages'].join('\n'), { name: 'fixture' }).join(), /no `npm install fixture`/);
+});
+
+test('run writes the README from its template, then --check passes', async t => {
+  const root = checkout(t);
+  const first = await run({ root });
+  assert.deepEqual(first, { problems: [], changed: ['fixture/bare/README.md'] });
+  const readme = readFileSync(path.join(root, 'fixture/bare/README.md'), 'utf8');
+  assert.equal(readme, [
+    GENERATED_NOTE,
+    '',
+    '# fixture',
+    '',
+    // The template's own text keeps the names it was written with.
+    'Fixture does things. Its CLI is `@fixture/cli`: `npm install @fixture/cli` installs only that.',
+    '',
+    '## Install',
+    '',
+    '```bash',
+    'npm install fixture',
+    '```',
+    '',
+    '## Usage',
+    '',
+    '```ts',
+    "import { thing } from 'fixture';",
+    "import { extra } from '@fixture/core/extra';",
+    '```',
+    `See [the guide](${blob('fixture/docs/guide.md')}#setup).`,
+    '',
+    '### Commands',
+    '```bash',
+    'npm install --save-dev fixture',
+    'npx fixture init',
+    '```',
+    '',
+    '## Packages',
+    '',
+    `- \`@fixture/core\`, \`@fixture/cli\` ([source](${BASE}/tree/dev/fixture/core))`,
+    '',
+  ].join('\n'));
+  assert.deepEqual(await run({ root, check: true }), { problems: [], changed: [] });
+});
+
+test('--check reports an out-of-date README, a broken rule, a missing region and a missing template', async t => {
+  const root = checkout(t);
+  await run({ root });
+  write(path.join(root, 'fixture/cli/README.md'), readFileSync(path.join(root, 'fixture/cli/README.md'), 'utf8').replace('init', 'start'));
+  assert.deepEqual((await run({ root, check: true })).problems, ['fixture/bare (fixture): README.md is out of date; run `npm run readmes:bare`']);
+
+  const noNpx = checkout(t, { template: '# fixture\n\n```bash\nnpm install fixture\n```\n\n```ts\nimport { a } from "fixture";\n```\n\n## Packages\n' });
+  assert.deepEqual((await run({ root: noNpx, check: true })).problems, [
+    'fixture/bare (fixture): README shows no `npx fixture` in a code block, though the package has a command',
+    "fixture/bare (fixture): README.template.md does not include the CLI's fixture/cli/README.md#commands (or it is empty)",
+    "fixture/bare (fixture): README.template.md does not include the core's fixture/core/README.md#usage (or it is empty)",
+    'fixture/bare (fixture): README.md is out of date; run `npm run readmes:bare`',
+  ]);
+
+  const badRegion = checkout(t, { template: '# fixture\n\n<!-- include ../core/README.md#nope -->\n' });
+  assert.deepEqual((await run({ root: badRegion })).problems, ['fixture/bare (fixture): fixture/core/README.md has no region "nope" (<!-- region:nope --> ... <!-- endregion:nope -->)']);
+
+  const noCliInclude = checkout(t, { template: '# fixture\n\n```bash\nnpm install fixture\nnpx fixture init\n```\n\n<!-- include ../core/README.md#usage -->\n\n## Packages\n' });
+  assert.deepEqual((await run({ root: noCliInclude })).problems, ["fixture/bare (fixture): README.template.md does not include the CLI's fixture/cli/README.md#commands (or it is empty)"]);
+
+  // Another region of the CLI's README does not stand in for its commands.
+  const wrongRegion = checkout(t, { template: '# fixture\n\n```bash\nnpm install fixture\nnpx fixture init\n```\n\n<!-- include ../core/README.md#usage -->\n\n<!-- include ../cli/README.md#intro -->\n\n## Packages\n' });
+  assert.deepEqual((await run({ root: wrongRegion })).problems, ["fixture/bare (fixture): README.template.md does not include the CLI's fixture/cli/README.md#commands (or it is empty)"]);
+
+  // A required region left empty (markers kept) includes nothing.
+  const emptyCommands = checkout(t);
+  write(path.join(emptyCommands, 'fixture/cli/README.md'), '# @fixture/cli\n<!-- region:commands -->\n\n<!-- endregion:commands -->\n');
+  assert.deepEqual((await run({ root: emptyCommands })).problems, [
+    'fixture/bare (fixture): README shows no `npx fixture` in a code block, though the package has a command',
+    "fixture/bare (fixture): README.template.md does not include the CLI's fixture/cli/README.md#commands (or it is empty)",
+  ]);
+
+  // A region holding only a comment includes nothing either.
+  const commentOnly = checkout(t);
+  write(path.join(commentOnly, 'fixture/cli/README.md'), '# @fixture/cli\n<!-- region:commands -->\n<!-- TODO: restore -->\n<!-- endregion:commands -->\n');
+  assert.match((await run({ root: commentOnly })).problems.join('\n'), /does not include the CLI's fixture\/cli\/README.md#commands \(or it is empty\)/);
+
+  const noTemplate = checkout(t);
+  rmSync(path.join(noTemplate, 'fixture/bare/README.template.md'));
+  assert.deepEqual((await run({ root: noTemplate, check: true })).problems, ['fixture/bare (fixture): has no README.template.md; a front-door package\'s README is generated from one']);
+});
+
+test('blank lines collapse between parts but not inside code blocks', async t => {
+  const template = '# fixture\n\n\n\nIntro.\n\n```bash\nnpm install fixture\nnpx fixture init\n\n\n# after two blank lines\n```\n\n<!-- include ../core/README.md#usage -->\n\n<!-- include ../cli/README.md#commands -->\n\n## Packages\n';
+  const root = checkout(t, { template });
+  assert.deepEqual((await run({ root })).problems, []);
+  const readme = readFileSync(path.join(root, 'fixture/bare/README.md'), 'utf8');
+  assert.match(readme, /# fixture\n\nIntro\./);
+  assert.match(readme, /npx fixture init\n\n\n# after two blank lines/);
+});
+
+test('the repository\'s front-door READMEs are up to date', async () => {
+  assert.deepEqual(await run({ check: true }), { problems: [], changed: [] });
+});
