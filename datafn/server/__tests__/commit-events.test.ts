@@ -796,34 +796,44 @@ describe.each(variants)("DATA-54 commit events (%s)", { timeout: 60_000 }, (_nam
 
 /**
  * Folders whose parent relation cascades; with `integrity: "database"` the
- * database cascades it as well (ON DELETE CASCADE on PostgreSQL).
+ * database cascades it as well (ON DELETE CASCADE on PostgreSQL). Each doc
+ * belongs to a folder, and only DataFn cascades that relation.
  */
 const folderSchema = (integrity: "application" | "database") => ({
-  resources: [{ name: "folder", version: 1, fields: [{ name: "parentId", type: "string", required: false, nullable: true }] }],
+  resources: [
+    { name: "folder", version: 1, fields: [{ name: "parentId", type: "string", required: false, nullable: true }] },
+    { name: "doc", version: 1, fields: [{ name: "folderId", type: "string", required: false, nullable: true }] },
+  ],
   relations: [
     { from: "folder", to: "folder", type: "many-one", relation: "parent", fkField: "parentId", onDelete: { to: "cascade" }, integrity },
+    { from: "doc", to: "folder", type: "many-one", relation: "folder", fkField: "folderId", onDelete: { to: "cascade" }, integrity: "application" },
   ],
 });
 
-const folderEventsPlugin = () => datafnCommitEventsPlugin({
-  resources: ["folder"],
+/** Watches `resources`; each event's payload names the deleted record. */
+const recordEventsPlugin = (resources: string[]) => datafnCommitEventsPlugin({
+  resources,
   async onDelete(ctx) {
-    await ctx.enqueueCommitEvent({ type: "folder.deleted", payload: { id: ctx.id } });
+    await ctx.enqueueCommitEvent({ type: "record.deleted", payload: { resource: ctx.resource, id: ctx.id } });
   },
 });
 
-/** PGlite with a folder table; `cascade` adds the ON DELETE CASCADE foreign key DataFn's generators emit. */
+/**
+ * PGlite with folder and doc tables; `cascade` adds the ON DELETE CASCADE
+ * foreign key DataFn's generators emit for the folder's parent.
+ */
 async function pgliteFolders(cascade: boolean): Promise<Adapter> {
   const pg = new PGlite();
   const kysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
-  const db = kyselyAdapter({ db: kysely, dialect: "postgres", schema: { folder: "folder" } }) as Adapter;
+  const db = kyselyAdapter({ db: kysely, dialect: "postgres", schema: { folder: "folder", doc: "doc" } }) as Adapter;
   await db.rawSql!.execute(
     `CREATE TABLE "folder" (id text primary key, "__ns" text, "parentId" text${cascade ? ` REFERENCES "folder"(id) ON DELETE CASCADE` : ""})`,
   );
+  await db.rawSql!.execute(`CREATE TABLE "doc" (id text primary key, "__ns" text, "folderId" text)`);
   return db;
 }
 
-/** Boxes whose parts ("part" and "part:sub") the database cascades away. */
+/** Boxes whose parts ("part" and "part:sub") DataFn cascades away. */
 const partSchema = {
   resources: [
     { name: "box", version: 1, fields: [] },
@@ -840,18 +850,10 @@ const partSchema = {
     relation: from === "part" ? "box" : "subBox",
     fkField: "boxId",
     onDelete: { to: "cascade" },
-    integrity: "database",
   })),
 };
 
-const partEventsPlugin = () => datafnCommitEventsPlugin({
-  resources: ["part", "part:sub"],
-  async onDelete(ctx) {
-    await ctx.enqueueCommitEvent({ type: "part.deleted", payload: { resource: ctx.resource, id: ctx.id } });
-  },
-});
-
-/** PGlite with box, part and part:sub tables, each part cascading from its box. */
+/** PGlite with box, part and part:sub tables. */
 async function pgliteParts(): Promise<Adapter> {
   const pg = new PGlite();
   const kysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
@@ -862,9 +864,7 @@ async function pgliteParts(): Promise<Adapter> {
   }) as Adapter;
   await db.rawSql!.execute(`CREATE TABLE "box" (id text primary key, "__ns" text)`);
   for (const table of ["part", "part_sub"]) {
-    await db.rawSql!.execute(
-      `CREATE TABLE "${table}" (id text primary key, "__ns" text, "boxId" text REFERENCES "box"(id) ON DELETE CASCADE)`,
-    );
+    await db.rawSql!.execute(`CREATE TABLE "${table}" (id text primary key, "__ns" text, "boxId" text)`);
   }
   return db;
 }
@@ -872,12 +872,71 @@ async function pgliteParts(): Promise<Adapter> {
 const folderIds = async (db: Adapter) =>
   (await db.findMany({ model: "folder", where: [], namespace: "datafn" } as any)).map((row: any) => String(row.id)).sort();
 
-const deletedFolderIds = async (db: Adapter) =>
-  (await events(db)).map((row) => (JSON.parse(String(row.payload)) as { id: string }).id).sort();
+/** The deleted records the events name, as `resource:id`, sorted. */
+const deletedRecords = async (db: Adapter) =>
+  (await events(db))
+    .map((row) => JSON.parse(String(row.payload)) as { resource: string; id: string })
+    .map(({ resource, id }) => `${resource}:${id}`)
+    .sort();
 
 describe("DATA-54 commit events and database-enforced cascades", { timeout: 60_000 }, () => {
-  /** Serves the folder schema and writes the cycle f1.parent = f2, f2.parent = f1. */
-  async function serveCycle(db: Adapter, integrity: "application" | "database", plugins: unknown[] = [folderEventsPlugin()]) {
+  const many = (from: string, to: string, onDelete: unknown, extra: Json = {}) =>
+    ({ from, to, type: "many-one", relation: "owner", fkField: "ownerId", onDelete, ...extra });
+  const resourcesOf = (...names: string[]) => names.map((name) => ({
+    name,
+    version: 1,
+    fields: [
+      { name: "ownerId", type: "string", required: false, nullable: true },
+      { name: "parentId", type: "string", required: false, nullable: true },
+    ],
+  }));
+
+  it.each<[string, Json, string[], string]>([
+    ["a many-one relation with integrity database", { resources: resourcesOf("box", "part"), relations: [many("part", "box", { to: "cascade" }, { integrity: "database" })] }, ["part"], 'watch part: relation "owner"'],
+    ["a many-one relation with a string onDelete", { resources: resourcesOf("box", "part"), relations: [many("part", "box", "cascade", { integrity: "database" })] }, ["part"], 'watch part: relation "owner"'],
+    ["the schema's relationIntegrity", { relationIntegrity: "database", resources: resourcesOf("box", "part"), relations: [many("part", "box", { to: "cascade" })] }, ["part"], 'watch part: relation "owner"'],
+    ["a polymorphic many-one relation", { resources: resourcesOf("box", "crate", "part"), relations: [many("part", ["box", "crate"], { to: "cascade" }, { integrity: "database" })] }, ["part"], 'watch part: relation "owner"'],
+    ["a one-many relation", { resources: resourcesOf("box", "part"), relations: [{ from: "box", to: "part", type: "one-many", relation: "parts", inverse: "ownerId", fkField: "ownerId", onDelete: { from: "cascade" }, integrity: "database" }] }, ["part"], 'watch part: relation "parts"'],
+    ["an htree relation", { resources: resourcesOf("folder"), relations: [{ from: "folder", to: "folder", type: "htree", relation: "children", fkField: "parentId", onDelete: "cascade", integrity: "database" }] }, ["folder"], 'watch folder: relation "children"'],
+    ["a many-many relation's watched join table", { resources: resourcesOf("post", "tag"), relations: [{ from: "post", to: "tag", type: "many-many", relation: "tags", joinTable: "post_tags", onDelete: { from: "detach" }, integrity: "database" }] }, ["post_tags"], 'watch post_tags: relation "tags"'],
+  ])("refuses to start while a watched resource is the referencing side of a database cascade: %s", async (_name, schema, resources, message) => {
+    const started = serveCleanup(memoryAdapter() as Adapter, [recordEventsPlugin(resources)], { schema });
+    await expect(started).rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_INVALID" });
+    await expect(started).rejects.toThrow(message);
+    // The same schema starts without the plugin.
+    await expect(serveCleanup(memoryAdapter() as Adapter, [], { schema })).resolves.toBeTruthy();
+  });
+
+  it.each<[string, Json, string[]]>([
+    ["a relation that overrides the schema's database integrity with application", { relationIntegrity: "database", resources: resourcesOf("box", "part"), relations: [many("part", "box", { to: "cascade" }, { integrity: "application" })] }, ["part"]],
+    ["a database relation that sets the watched side's key to null", { resources: resourcesOf("box", "part"), relations: [many("part", "box", { to: "setNull" }, { integrity: "database" })] }, ["part"]],
+    ["a database relation that restricts", { resources: resourcesOf("box", "part"), relations: [many("part", "box", { to: "restrict" }, { integrity: "database" })] }, ["part"]],
+    ["a database relation that cascades only when the watched side itself is deleted", { resources: resourcesOf("box", "part"), relations: [many("part", "box", { from: "cascade", to: "setNull" }, { integrity: "database" })] }, ["part"]],
+    ["a database cascade whose referencing side is not watched", { resources: resourcesOf("box", "part"), relations: [many("part", "box", { to: "cascade" }, { integrity: "database" })] }, ["box"]],
+    ["a database many-many relation whose join table is not watched", { resources: resourcesOf("post", "tag"), relations: [{ from: "post", to: "tag", type: "many-many", relation: "tags", joinTable: "post_tags", onDelete: { from: "detach" }, integrity: "database" }] }, ["post", "tag"]],
+  ])("starts with %s", async (_name, schema, resources) => {
+    await expect(serveCleanup(memoryAdapter() as Adapter, [recordEventsPlugin(resources)], { schema })).resolves.toBeTruthy();
+  });
+
+  it("deletes a database-cascaded folder tree, reporting the watched docs DataFn cascades from it", async () => {
+    const db = await pgliteFolders(true);
+    const app = await serveCleanup(db, [recordEventsPlugin(["doc"])], { schema: folderSchema("database") });
+    const write = async (fields: Json) => {
+      const res = await app.send("mutation", app.mutation(fields));
+      expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
+    };
+    await write({ resource: "folder", operation: "insert", id: "f1", record: {} });
+    await write({ resource: "folder", operation: "insert", id: "f2", record: { parentId: "f1" } });
+    await write({ resource: "doc", operation: "insert", id: "d1", record: { folderId: "f1" } });
+    await write({ resource: "doc", operation: "insert", id: "d2", record: { folderId: "f2" } });
+    const deleted = await app.remove("f1", "folder");
+    expect(deleted.body.result, JSON.stringify(deleted.body)).toMatchObject({ ok: true });
+    expect(await folderIds(db)).toEqual([]);
+    expect(await deletedRecords(db)).toEqual(["doc:d1", "doc:d2"]);
+  });
+
+  /** Serves the folder schema and writes the cycle f1.parent = f2, f2.parent = f1, with doc d1 in f1 and d2 in f2. */
+  async function serveCycle(db: Adapter, integrity: "application" | "database", plugins: unknown[]) {
     const app = await serveCleanup(db, plugins, { schema: folderSchema(integrity) });
     const write = async (fields: Json) => {
       const res = await app.send("mutation", app.mutation({ resource: "folder", ...fields }));
@@ -886,6 +945,8 @@ describe("DATA-54 commit events and database-enforced cascades", { timeout: 60_0
     await write({ operation: "insert", id: "f1", record: {} });
     await write({ operation: "insert", id: "f2", record: { parentId: "f1" } });
     await write({ operation: "merge", id: "f1", record: { parentId: "f2" } });
+    await write({ resource: "doc", operation: "insert", id: "d1", record: { folderId: "f1" } });
+    await write({ resource: "doc", operation: "insert", id: "d2", record: { folderId: "f2" } });
     return { app, write };
   }
 
@@ -904,7 +965,7 @@ describe("DATA-54 commit events and database-enforced cascades", { timeout: 60_0
     "refuses a delete whose cascade reaches a row again through a database-cascaded relation, on /mutation, /transact and /push (%s)",
     async (_name, makeDb) => {
       const db = await makeDb();
-      const { app, write } = await serveCycle(db, "database");
+      const { app, write } = await serveCycle(db, "database", [recordEventsPlugin(["doc"])]);
       const replay = () => app.send("mutation", { version: 1, clientId: "c", mutationId: "m1", resource: "folder", operation: "delete", id: "f1" });
 
       const refused = await replay();
@@ -917,7 +978,7 @@ describe("DATA-54 commit events and database-enforced cascades", { timeout: 60_0
       expect(pushed.body.result.errors).toMatchObject([{ code: "MUTATION_FAILED", retryable: false }]);
       expect(String(pushed.body.result.errors[0].message)).toContain('reaches folder f1 again through relation "parent"');
 
-      // Every refusal rolled back: both rows are kept, with no event, and
+      // Every refusal rolled back: the rows are kept, with no event, and
       // none of them is remembered for idempotency.
       expect(await folderIds(db)).toEqual(["f1", "f2"]);
       expect(await events(db)).toEqual([]);
@@ -926,44 +987,45 @@ describe("DATA-54 commit events and database-enforced cascades", { timeout: 60_0
       expect(remembered.filter((result) => !result.ok)).toEqual([]);
 
       // Once the cycle is broken, the same mutation deletes both folders
-      // (one through the database's cascade where there is one), each with
-      // its event.
+      // (one through the database's cascade where there is one) and both
+      // docs, each doc with its event.
       await write({ operation: "merge", id: "f1", record: { parentId: null } });
       const applied = await replay();
       expect(applied.body.result, JSON.stringify(applied.body)).toMatchObject({ ok: true });
       expect(applied.body.result.deduped).not.toBe(true);
       expect(await folderIds(db)).toEqual([]);
-      expect(await deletedFolderIds(db)).toEqual(["f1", "f2"]);
+      expect(await deletedRecords(db)).toEqual(["doc:d1", "doc:d2"]);
     },
   );
 
   it.each<[string, () => Promise<Adapter>]>([
     ["memory", async () => memoryAdapter() as Adapter],
     ["PostgreSQL (PGlite) without a foreign key", () => pgliteFolders(false)],
-  ])("deletes a cycle the application alone cascades, with one event per folder (%s)", async (_name, makeDb) => {
+  ])("deletes a cycle the application alone cascades, with one event per watched record (%s)", async (_name, makeDb) => {
     const db = await makeDb();
-    const { app } = await serveCycle(db, "application");
+    const { app } = await serveCycle(db, "application", [recordEventsPlugin(["folder", "doc"])]);
     const deleted = await app.remove("f1", "folder");
     expect(deleted.body.result, JSON.stringify(deleted.body)).toMatchObject({ ok: true });
     expect(await folderIds(db)).toEqual([]);
-    expect(await deletedFolderIds(db)).toEqual(["f1", "f2"]);
+    expect(await deletedRecords(db)).toEqual(["doc:d1", "doc:d2", "folder:f1", "folder:f2"]);
   });
 
-  it("deletes a folder that is its own parent, and its children, under a database cascade with one event each", async () => {
+  it("deletes a folder that is its own parent, and its children, under a database cascade with one event per doc", async () => {
     const db = await pgliteFolders(true);
-    const app = await serveCleanup(db, [folderEventsPlugin()], { schema: folderSchema("database") });
+    const app = await serveCleanup(db, [recordEventsPlugin(["doc"])], { schema: folderSchema("database") });
     const write = async (fields: Json) => {
-      const res = await app.send("mutation", app.mutation({ resource: "folder", ...fields }));
+      const res = await app.send("mutation", app.mutation(fields));
       expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
     };
-    await write({ operation: "insert", id: "f1", record: {} });
-    await write({ operation: "merge", id: "f1", record: { parentId: "f1" } });
-    await write({ operation: "insert", id: "f2", record: { parentId: "f1" } });
-    await write({ operation: "insert", id: "f3", record: { parentId: "f2" } });
+    await write({ resource: "folder", operation: "insert", id: "f1", record: {} });
+    await write({ resource: "folder", operation: "merge", id: "f1", record: { parentId: "f1" } });
+    await write({ resource: "folder", operation: "insert", id: "f2", record: { parentId: "f1" } });
+    await write({ resource: "folder", operation: "insert", id: "f3", record: { parentId: "f2" } });
+    for (const n of [1, 2, 3]) await write({ resource: "doc", operation: "insert", id: `d${n}`, record: { folderId: `f${n}` } });
     const deleted = await app.remove("f1", "folder");
     expect(deleted.body.result, JSON.stringify(deleted.body)).toMatchObject({ ok: true });
     expect(await folderIds(db)).toEqual([]);
-    expect(await deletedFolderIds(db)).toEqual(["f1", "f2", "f3"]);
+    expect(await deletedRecords(db)).toEqual(["doc:d1", "doc:d2", "doc:d3"]);
   });
 
   it.each<[string, () => Promise<Adapter>]>([
@@ -973,7 +1035,7 @@ describe("DATA-54 commit events and database-enforced cascades", { timeout: 60_0
     "refuses a delete whose database cascade reaches a row without an id, on /mutation, /transact and /push (%s)",
     async (_name, makeDb) => {
       const db = await makeDb();
-      const app = await serveCleanup(db, [folderEventsPlugin()], { schema: folderSchema("database") });
+      const app = await serveCleanup(db, [recordEventsPlugin(["doc"])], { schema: folderSchema("database") });
       const inserted = await app.send("mutation", app.mutation({ resource: "folder", operation: "insert", id: "f1", record: {} }));
       expect(inserted.body.result?.ok, JSON.stringify(inserted.body)).toBe(true);
       // A child stored outside DataFn with an empty id: the traversal cannot
@@ -1005,12 +1067,12 @@ describe("DATA-54 commit events and database-enforced cascades", { timeout: 60_0
 
   it.each<[string, () => Promise<Adapter>]>([
     ["memory", async () => memoryAdapter() as Adapter],
-    ["PostgreSQL (PGlite) with ON DELETE CASCADE", () => pgliteParts()],
+    ["PostgreSQL (PGlite)", () => pgliteParts()],
   ])(
-    "tells apart resources whose name and id share a colon under a database cascade, with one event each (%s)",
+    "tells apart resources whose name and id share a colon in a cascade, with one event each (%s)",
     async (_name, makeDb) => {
       const db = await makeDb();
-      const app = await serveCleanup(db, [partEventsPlugin()], { schema: partSchema });
+      const app = await serveCleanup(db, [recordEventsPlugin(["part", "part:sub"])], { schema: partSchema });
       const write = async (fields: Json) => {
         const res = await app.send("mutation", app.mutation(fields));
         expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
@@ -1409,10 +1471,11 @@ describe("DATA-54 commit event contract", () => {
     expect(objectIdsOf(await events(base))).toEqual(["obj-1"]);
   });
 
-  it("fails the delete, leaving no event, when the database cuts the payload short", async () => {
+  it("refuses the delete on /mutation and /push, leaving no event and nothing remembered, when the database cuts the payload short", async () => {
     const base = memoryAdapter() as Adapter;
+    let cutShort = true;
     const truncating = interceptInternal(base, async (method, table, args, call) => {
-      if (method === "create" && table === COMMIT_EVENT_OUTBOX_TABLE) {
+      if (cutShort && method === "create" && table === COMMIT_EVENT_OUTBOX_TABLE) {
         const [row] = args;
         return call({ ...row, payload: String(row.payload).slice(0, 10) });
       }
@@ -1420,10 +1483,28 @@ describe("DATA-54 commit event contract", () => {
     });
     const app = await serveCleanup(truncating);
     await app.attach("att:1", "obj-1");
-    const removed = await app.remove("att:1");
-    expect(removed.body.result.ok).toBe(false);
+    const message = "did not store the commit event's payload as written";
+    const replay = () => app.send("mutation", { version: 1, clientId: "c", mutationId: "mismatch-m1", resource: "attachment", operation: "delete", id: "att:1" });
+
+    const removed = await replay();
+    expect(removed.body.result, JSON.stringify(removed.body)).toMatchObject({ ok: false, errors: [{ code: "INTERNAL", retryable: false }] });
+    expect(String(removed.body.result.errors[0].message)).toContain(message);
+    const pushed = await app.push([{ resource: "attachment", operation: "delete", id: "att:1" }]);
+    expect(pushed.body.result.errors).toMatchObject([{ code: "MUTATION_FAILED", retryable: false }]);
+    expect(String(pushed.body.result.errors[0].message)).toContain(message);
     expect(await attachmentIds(base)).toEqual(["att:1"]);
     expect(await events(base)).toEqual([]);
+    // Neither refusal is remembered for idempotency.
+    const remembered = (await base.internal.findMany("__datafn_idempotency", [])).map((row) => JSON.parse(String(row.result)));
+    expect(remembered.filter((result) => !result.ok)).toEqual([]);
+
+    // Once the column holds the payload, the same mutation applies.
+    cutShort = false;
+    const applied = await replay();
+    expect(applied.body.result, JSON.stringify(applied.body)).toMatchObject({ ok: true });
+    expect(applied.body.result.deduped).not.toBe(true);
+    expect(await attachmentIds(base)).toEqual([]);
+    expect(objectIdsOf(await events(base))).toEqual(["obj-1"]);
   });
 
   it("delivers the decision as stored: one the database cuts short is never delivered", async () => {

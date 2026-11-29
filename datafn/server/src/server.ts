@@ -77,7 +77,7 @@ import {
   type DatafnPublicLinksPlugin,
 } from "./plugins/public-links.js";
 import { getDatafnMultiRegionRuntimeConfig } from "./plugins/multi-region.js";
-import { assertCommitEventsAdapter, getDatafnCommitEventsConfig } from "./execution/commit-events.js";
+import { assertCommitEventsAdapter, assertCommitEventsSchema, getDatafnCommitEventsConfig } from "./execution/commit-events.js";
 import {
   DATAFN_ROUTING_ASSERTION_HEADER,
   DatafnRoutingError,
@@ -1085,6 +1085,9 @@ export async function createDatafnServer<TContext = any>(
   }
 
   const schemaWithBuiltins = ensureBuiltinTemporal(ensureBuiltinKv(schemaValidation.result));
+  // DATA-54: refuse a schema whose database cascades can remove a watched row.
+  const commitEventsConfig = getDatafnCommitEventsConfig(plugins);
+  if (commitEventsConfig) assertCommitEventsSchema(schemaWithBuiltins, commitEventsConfig);
   const validatedSchema = excludeInternalResources(schemaWithBuiltins, internalResourceNames);
   configureRevisions(validatedSchema, config.revisions);
 
@@ -1110,7 +1113,7 @@ export async function createDatafnServer<TContext = any>(
 
   const configuredDatabase = config.database ?? config.db;
   // DATA-54: refuse an adapter commit events cannot work on, before any write.
-  if (getDatafnCommitEventsConfig(plugins)) assertCommitEventsAdapter(configuredDatabase);
+  if (commitEventsConfig) assertCommitEventsAdapter(configuredDatabase);
 
   // Initialize database adapter if provided and implements Adapter interface
   if (

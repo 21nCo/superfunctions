@@ -17,9 +17,10 @@
  * the application.
  */
 import { createHash, randomUUID } from "crypto";
+import { endpointList, getRelationJoinTableName } from "@datafn/core";
 import type { Adapter } from "@superfunctions/db";
 
-import type { DatafnPlugin } from "../core-types.js";
+import type { DatafnPlugin, DatafnRelationSchema, DatafnSchema } from "../core-types.js";
 import type { DatafnLogger } from "../logger.js";
 import { adapterIdentity, ensureInternalTable, registerAdapterWrapper } from "./internal-tables.js";
 
@@ -157,12 +158,15 @@ export function isCommitEventsUnavailable(error: unknown): boolean {
 /**
  * Whether `error` is a commit-event configuration refusal (a commit-event
  * table on a non-transactional MySQL engine, a namespace commit events cannot
- * key, a hook misuse). Nothing was written, and the refusal holds only until
- * the deployment or hook is fixed, so a write does not store it for
- * idempotency: a replay after the fix applies the write.
+ * key, a hook misuse, or a commit-event column that does not store what was
+ * written). Nothing was written, and the refusal holds only until the
+ * deployment or hook is fixed, so a write reports its message as not
+ * retryable and does not store it for idempotency: a replay after the fix
+ * applies the write.
  */
 export function isCommitEventsInvalid(error: unknown): error is DatafnCommitEventsError {
-  return error instanceof DatafnCommitEventsError && error.code === "DATAFN_COMMIT_EVENTS_INVALID";
+  return error instanceof DatafnCommitEventsError &&
+    (error.code === "DATAFN_COMMIT_EVENTS_INVALID" || error.code === "DATAFN_COMMIT_EVENTS_STORAGE_MISMATCH");
 }
 
 /** Answered by an adapter `withCommitEvents` wrapped (and by wrappers that forward it). */
@@ -260,6 +264,63 @@ export function getDatafnCommitEventsConfig(
     found = config;
   }
   return found;
+}
+
+type DeletePolicySide = "from" | "to";
+
+function deletePolicyOf(relation: DatafnRelationSchema, side: DeletePolicySide): string | undefined {
+  const policy = relation.onDelete;
+  if (typeof policy === "string") return policy;
+  if (policy && typeof policy === "object") return (policy as Record<string, string | undefined>)[side];
+  return undefined;
+}
+
+/**
+ * Throws DATAFN_COMMIT_EVENTS_INVALID when a watched resource can be removed
+ * by a database cascade: it is the referencing side of a relation whose
+ * effective integrity is "database" (the relation's own, else the schema's
+ * `relationIntegrity`, as the generators decide whether to emit the foreign
+ * key) and that deletes it when the referenced row is deleted. DataFn reads
+ * the referencing rows before it deletes the referenced one, without locking
+ * them, so a row another write attaches in between (or one DataFn skips)
+ * would be removed by the database's ON DELETE CASCADE without its commit
+ * event. Such relations must use integrity "application" while their
+ * referencing resource is watched. Checked once, when the server starts.
+ */
+export function assertCommitEventsSchema(
+  schema: Pick<DatafnSchema, "relations" | "relationIntegrity">,
+  config: Pick<DatafnCommitEventsConfig, "resources">,
+): void {
+  const watched = new Set(config.resources);
+  for (const relation of schema.relations ?? []) {
+    if ((relation.integrity ?? schema.relationIntegrity ?? "application") !== "database") continue;
+    const name = relation.relation ?? relation.inverse ?? relation.type;
+    const refuse = (resource: string): never =>
+      invalid(
+        `Commit events cannot watch ${resource}: relation "${name}" deletes it through a database cascade ` +
+          `(integrity "database" with onDelete cascade), which can remove a ${resource} row without its commit event. ` +
+          `Give the relation integrity "application"`,
+      );
+    if (relation.type === "many-many") {
+      // Each join row references both sides; the generators cascade it on
+      // every policy but restrict.
+      const cascades = (["from", "to"] as const).some((side) => {
+        const policy = deletePolicyOf(relation, side);
+        return policy === "cascade" || policy === "detach" || policy === "setNull";
+      });
+      if (!cascades) continue;
+      const joinTables = relation.joinTable
+        ? [relation.joinTable]
+        : endpointList(relation.from).map((from) => getRelationJoinTableName(relation, from));
+      for (const table of joinTables) if (watched.has(table)) refuse(table);
+      continue;
+    }
+    // many-one rows reference `to`; one-many and htree rows reference `from`.
+    const referencedSide: DeletePolicySide = relation.type === "many-one" ? "to" : "from";
+    if (deletePolicyOf(relation, referencedSide) !== "cascade") continue;
+    const referencing = relation.type === "many-one" ? relation.from : relation.to;
+    for (const resource of endpointList(referencing)) if (watched.has(resource)) refuse(resource);
+  }
 }
 
 /** Whether `db` can run the callback-style transactions commit events need. */
