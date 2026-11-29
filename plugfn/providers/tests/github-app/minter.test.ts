@@ -1167,12 +1167,58 @@ describe('GitHub App minter: an idempotency key never issues a second live token
           expect([(await rejection(m.mint(request))).code, dispatched]).toEqual(['mint_outcome_unknown', 1]);
           deliver();
         }
-        await vi.waitFor(() => expect(github.calls.filter((call) => call.method === 'DELETE').length).toBe(1));
+        // The read and the revocation finish inside the work registered with waitUntil.
         await Promise.all(tasks);
-        expect([tasks.length > 0, github.live.size]).toEqual([true, 0]);
+        expect([tasks.length > 0, github.calls.filter((call) => call.method === 'DELETE').length, github.live.size]).toEqual([true, 1, 0]);
         // Its token is confirmed revoked, so the key is free: the next mint sends a new POST.
         await m.mint(request);
         expect(posts(github.calls)).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  }
+
+  for (const when of ['as it is aborted', 'a moment after it is aborted'] as const) {
+    it(`reads a 201 a fetch delivers ${when}, with its body a moment later, and revokes its token inside waitUntil`, async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let sent!: () => void;
+        const posted = new Promise<void>((resolve) => (sent = resolve));
+        const body = controlledBody();
+        let issued = '';
+        const github = statefulGitHub({
+          onPost: (token) => {
+            issued = token;
+            return new Response(body.stream, { status: 201 });
+          },
+        });
+        const fake = ((input: string, init?: RequestInit) => {
+          if (init!.method !== 'POST') return github.fetch(input, init);
+          let ready: Response | undefined;
+          void github.fetch(input, init).then((response) => (ready = response));
+          sent();
+          // This fetch answers only once aborted.
+          return new Promise<Response>((resolve) =>
+            init!.signal!.addEventListener('abort', () => (when === 'as it is aborted' ? resolve(ready!) : setTimeout(() => resolve(ready!), 1))),
+          );
+        }) as typeof fetch;
+        const tasks: Promise<unknown>[] = [];
+        const { minter: m } = minter([], { fetch: fake, waitUntil: (task) => tasks.push(task) });
+        const outcome = rejection(m.mint({ installation: 42, scope: SCOPE, ttl: 3600, idempotencyKey: 'test-operation-abort-answer' }));
+        await posted;
+        await vi.advanceTimersByTimeAsync(POST_TIMEOUT_MS);
+        expect((await outcome).code).toBe('mint_outcome_unknown');
+        await vi.advanceTimersByTimeAsync(LATE_WINDOW_MS);
+        let drained = false;
+        void Promise.all(tasks).then(() => (drained = true));
+        await vi.advanceTimersByTimeAsync(1);
+        // The answer is still being read inside the registered work when its body arrives.
+        expect(drained).toBe(false);
+        body.push(JSON.stringify(recordedAccessToken(issued)));
+        await vi.advanceTimersByTimeAsync(0);
+        await Promise.all(tasks);
+        expect([drained, github.calls.filter((call) => call.method === 'DELETE').length, github.live.size]).toEqual([true, 1, 0]);
       } finally {
         vi.useRealTimers();
       }
@@ -1545,8 +1591,8 @@ describe('GitHub App minter: an idempotency key never issues a second live token
       expect([retried.code, retried.revokeHandle === undefined, deletes(github.calls), posts(github.calls)]).toEqual(['rejected_credential_not_revoked', false, 1, 1]);
       await vi.advanceTimersByTimeAsync(3 * 10_000);
       expect(deletes(github.calls)).toBe(3);
-      // Each unanswered DELETE is still watched for a late answer, inside waitUntil, for a bounded time.
-      await vi.advanceTimersByTimeAsync(20_000);
+      // Each unanswered DELETE is still watched for a late answer, inside waitUntil, for a bounded time (the late window, then the abort's grace).
+      await vi.advanceTimersByTimeAsync(LATE_WINDOW_MS + 1_000);
       await Promise.all(tasks);
       // A revoke with no answer settles as retryable, and a later revoke tries again.
       const stalled = rejection(m.revoke(retried.revokeHandle as GitHubAppRevokeHandle));

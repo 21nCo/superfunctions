@@ -61,6 +61,8 @@ const BODY_READ_TIMEOUT_MS = 10_000;
  * Workers allow `waitUntil` work after a response.
  */
 const LATE_BODY_LIMIT_MS = 20_000;
+/** How long an answer that a request's final abort delivers is still taken, and its body read, after that abort. */
+const ABORT_ANSWER_GRACE_MS = 1_000;
 /** GitHub's limit on the repositories one installation token can name. */
 export const GITHUB_MAX_TOKEN_REPOSITORIES = 500;
 /** Error bodies larger than this are cancelled and treated as unreadable. */
@@ -802,32 +804,36 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
    * cancelled. The request is aborted only when no headers have arrived
    * {@link LATE_BODY_LIMIT_MS} after the caller's deadline; a late answer is
    * handled within what is left of that window (its body read may run on to
-   * its own limit). Workers keep `waitUntil` work for at most 30 seconds after
-   * the response, which covers a `DELETE`'s 10 + 20 seconds but not a keyed
-   * POST's 60 + 20.
+   * its own limit), and an answer the abort itself delivers within
+   * {@link ABORT_ANSWER_GRACE_MS} of it. Workers keep `waitUntil` work for at
+   * most 30 seconds after the response, which covers a `DELETE`'s 10 + 20
+   * seconds (not that last grace) but not a keyed POST's 60 + 20.
    */
   function observeLate(sent: Promise<Response>, controller: AbortController, deadline: RequestDeadline, expired: () => boolean): void {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let answered = false;
-    const windowEnd = new Promise<typeof TIMED_OUT>((resolve) => {
-      timer = setTimeout(() => {
-        if (!answered) controller.abort(new Error(`No response within ${deadline.ms + LATE_BODY_LIMIT_MS} ms`));
-        resolve(TIMED_OUT);
-      }, deadline.ms + LATE_BODY_LIMIT_MS);
-    });
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const after = (ms: number): Promise<typeof TIMED_OUT> => new Promise((resolve) => timers.push(setTimeout(() => resolve(TIMED_OUT), ms)));
+    const windowEnd = after(deadline.ms + LATE_BODY_LIMIT_MS);
+    const observe = async (): Promise<void> => {
+      let response = await Promise.race([sent, windowEnd]);
+      let limit = windowEnd;
+      if (response === TIMED_OUT) {
+        controller.abort(new Error(`No response within ${deadline.ms + LATE_BODY_LIMIT_MS} ms`));
+        // A fetch may answer as it is aborted: that answer gets a short grace of its own.
+        limit = after(ABORT_ANSWER_GRACE_MS);
+        response = await Promise.race([sent, limit]);
+        if (response === TIMED_OUT) {
+          // A fetch that ignores the abort may still answer: handled where the runtime allows.
+          void sent.then((late) => deadline.late(late, new Promise(() => undefined))).catch(() => undefined);
+          return;
+        }
+      }
+      if (expired()) await deadline.late(response, limit);
+    };
     const lifetime = keepAlive();
     lifetime.extend(
-      Promise.race([sent, windowEnd])
-        .then((response) => {
-          if (response === TIMED_OUT) {
-            // A fetch that ignores the abort may still answer: handled where the runtime allows.
-            return void sent.then((late) => deadline.late(late, new Promise(() => undefined))).catch(() => undefined);
-          }
-          answered = true;
-          return expired() ? deadline.late(response, windowEnd) : undefined;
-        })
+      observe()
         .catch(() => undefined)
-        .finally(() => clearTimeout(timer)),
+        .finally(() => timers.forEach((timer) => clearTimeout(timer))),
     );
     lifetime.end();
   }
