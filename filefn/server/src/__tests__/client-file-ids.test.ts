@@ -8,6 +8,10 @@ import { createNotFoundError } from '@superfunctions/storage/internal/errors';
 import type { Authorizer } from '@superfunctions/files';
 import { createDefaultAuthorizer, createFileFn, type FileFnConfig, type QuotaProvider } from '../index.js';
 import { getSchemaMap } from '../schema.js';
+// The schema and migration generators the superfunctions CLI runs for this schema.
+import { generateKyselyMigration } from '../../../../packages/cli/src/utils/generators.js';
+import { generatePrismaSchemaFile } from '../../../../packages/cli/src/utils/schema-generators.js';
+import { createMigrationPlan, diffTables } from '../../../../packages/cli/src/utils/schema-diff.js';
 import { generateFileFnId } from '../ids.js';
 import {
   createKeyedSerializer,
@@ -3740,10 +3744,84 @@ describe('idempotency key admission of overlapping inits', () => {
     }
   });
 
-  it('declares the session key unique on the field, so every generated schema enforces it', () => {
+  it('declares the session key unique in the forms Prisma, Kysely and migrations of existing tables read', () => {
     const sessions = getSchemaMap().uploadSessions;
     expect(sessions.fields.idempotencyKey).toMatchObject({ unique: true });
-    expect((sessions.indexes ?? []).filter((index) => index.fields.includes('idempotencyKey'))).toEqual([]);
+    expect(generatePrismaSchemaFile({ schemas: [sessions] } as never, 'filefn', 'filefn')).toMatch(/\n\s+idempotencyKey String\? @unique\n/);
+    const tableName = 'filefn_upload_sessions';
+    // Kysely's builder, or the SQL it runs on MySQL.
+    const keyIndex = /createIndex\('filefn_sessions_idem_idx'\)\.on\('filefn_upload_sessions'\)\.columns\(\["idempotencyKey"\]\)\.unique\(\)|CREATE UNIQUE INDEX filefn_sessions_idem_idx ON filefn_upload_sessions \(idempotencyKey\)/g;
+    for (const dialect of ['postgres', 'sqlite', 'mysql'] as const) {
+      // A fresh Kysely schema: the index once (Kysely's createTable reads no field flag).
+      const fresh = generateKyselyMigration(createMigrationPlan('filefn', 0, 1, [{ tableName, action: 'create' }]), [sessions], dialect);
+      expect(fresh.content.match(keyIndex)).toHaveLength(1);
+      // A table from before this release without the key's index (its columns as they are) gets it.
+      const columns = Object.entries(sessions.fields).map(([name, field]) => ({
+        dialect,
+        tableName,
+        columnName: field.fieldName ?? name,
+        dataType: dialect === 'mysql' ? 'varchar' : 'text',
+        columnType: dialect === 'mysql' ? 'varchar(255)' : undefined,
+        maxLength: dialect === 'mysql' ? 255 : null,
+        isNullable: !field.required,
+        defaultValue: null,
+        isPrimaryKey: false,
+        isUnique: false,
+      }));
+      const existing = {
+        name: tableName,
+        columns,
+        indexes: [{ name: 'filefn_sessions_expires_idx', tableName, columns: ['expiresAt'], isUnique: false }],
+        constraints: [],
+        ...(dialect === 'mysql' ? { engine: 'InnoDB', rowFormat: 'Dynamic', innodbPageSize: 16_384, serverVersion: '8.4.3', characterSetMaxBytes: 4 } : {}),
+      };
+      const diffs = diffTables([sessions], [existing as never], 'filefn');
+      const migrated = generateKyselyMigration(createMigrationPlan('filefn', 1, 2, diffs), [sessions], dialect);
+      expect(migrated.content.match(keyIndex)).toHaveLength(1);
+    }
+  });
+
+  it('keeps a session pending admission out of the key lookup of a 0.7 server, so its identical retry is never a conflict', async () => {
+    const base = memoryAdapter();
+    let reach!: () => void;
+    const reached = new Promise<void>((resolve) => { reach = resolve; });
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => { open = resolve; });
+    // The init holds at its admission read, after its session is inserted.
+    const database = {
+      ...base,
+      async findMany(params) {
+        const rows = (await base.findMany(params)) as unknown[];
+        if (params.model === 'uploadSessions' && params.where?.some((w) => w.field === 'idempotencyKey') && rows.length > 0) {
+          reach();
+          await opened;
+        }
+        return rows as any;
+      },
+    } as Adapter;
+    const app = createApp({ mode: 'multipart', database });
+    const init = app.init('alice', CLIENT_ID, bytes, KEY);
+    await reached;
+    // A 0.7 server looks the scoped key up and compares the stored payload hash exactly.
+    const [pending] = await base.findMany<{ idempotencyKey: string; idempotencyPayloadHash: string }>({ model: 'uploadSessions', namespace: 'filefn' });
+    const scopedKey = pending.idempotencyKey.replace(/^pending:/, '');
+    const seenByOldServer = await base.findOne<{ idempotencyPayloadHash: string }>({
+      model: 'uploadSessions',
+      where: [{ field: 'idempotencyKey', operator: 'eq', value: scopedKey }],
+      namespace: 'filefn',
+    });
+    open();
+    const admitted = await init;
+    expect(admitted.status).toBe(200);
+    const [row] = await keyedSessions(base) as Array<{ idempotencyKey: string; idempotencyPayloadHash: string }>;
+    expect(row.idempotencyKey).toBe(scopedKey);
+    // The identical retry's hash is the admitted one: the old server must not have seen another.
+    expect(seenByOldServer === null || seenByOldServer.idempotencyPayloadHash === row.idempotencyPayloadHash).toBe(true);
+    expect(pending.idempotencyPayloadHash).toBe(row.idempotencyPayloadHash);
+    expect((await app.init('alice', CLIENT_ID, bytes, KEY)).json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
+    const other = await app.init('alice', CLIENT_ID, Buffer.from('a different payload'), KEY);
+    expect(other.status).toBe(409);
+    expect(other.json.error.code).not.toBe('FILEFN_UPLOAD_COMPLETION_IN_PROGRESS');
   });
 
   it('never returns two sessions for one key through two wrappers over a store that claims, but does not enforce, a unique key', async () => {
