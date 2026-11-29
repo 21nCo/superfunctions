@@ -9,13 +9,15 @@ import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { build } from "tsup";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMcpFnClient, streamableHttpTarget, type McpFnClient } from "@mcpfn/client";
 import { stdioTarget } from "@mcpfn/client/stdio";
 import { isOwnHost, LineTransport, LOADER_KILL_GRACE_MS, ownHosts, runMcpCommand, waitForShutdown } from "../src/commands/mcp.js";
 import { parseMcpArgv } from "../src/commands/mcp-args.js";
+import { assertPlainData } from "../src/commands/mcp-plain-data.js";
 import { runCli } from "../src/index.js";
+import { withSignalAbort } from "../src/signals.js";
 import { tempDir } from "./temp-dirs.js";
 
 const PACKAGE_DIR = path.join(import.meta.dirname, "..");
@@ -577,6 +579,18 @@ describe("apifn mcp loader and stdio framing", () => {
     return dir;
   }
 
+  // A config whose loader ignores its closed IPC channel and SIGTERM and never finishes loading.
+  const STUBBORN_CONFIG =
+    `process.removeAllListeners("disconnect");\nprocess.on("disconnect", () => {});\nprocess.on("SIGTERM", () => {});\n` +
+    `setInterval(() => {}, 1000);\nconsole.error("loader-pid=" + process.pid);\nawait new Promise(() => {});\nexport default {};\n`;
+
+  async function runSplit(argv: string[], cwd: string) {
+    let stdout = "";
+    let stderr = "";
+    const code = await runCli(argv, { cwd, stdout: (text) => (stdout += text), stderr: (text) => (stderr += text) });
+    return { code, stdout, stderr };
+  }
+
   async function listIn(cwd: string) {
     let stdout = "";
     let stderr = "";
@@ -604,11 +618,7 @@ describe("apifn mcp loader and stdio framing", () => {
   }, 60_000);
 
   it("stops a loader that ignores SIGTERM and never finishes loading when the command is aborted", async () => {
-    const dir = await configDir(
-      "apifn-mcp-stubborn-",
-      `process.removeAllListeners("disconnect");\nprocess.on("disconnect", () => {});\nprocess.on("SIGTERM", () => {});\n` +
-        `setInterval(() => {}, 1000);\nconsole.error("loader-pid=" + process.pid);\nawait new Promise(() => {});\nexport default {};\n`
-    );
+    const dir = await configDir("apifn-mcp-stubborn-", STUBBORN_CONFIG);
     const controller = new AbortController();
     let stderr = "";
     let pid = 0;
@@ -635,6 +645,39 @@ describe("apifn mcp loader and stdio framing", () => {
     expect(Date.now() - abortedAt).toBeGreaterThanOrEqual(LOADER_KILL_GRACE_MS - 100);
     expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
   }, 60_000);
+
+  it("stops a stubborn loader, then ends by the same signal, when the built binary gets SIGTERM, SIGINT or SIGHUP while loading", async () => {
+    const dir = await configDir("apifn-mcp-stubborn-bin-", STUBBORN_CONFIG);
+    for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+      const child = spawn(process.execPath, [BIN, "mcp", "--base-url", BASE], { cwd: dir, env: childEnv(), stdio: ["pipe", "pipe", "pipe"] });
+      children.push(child);
+      let stderr = "";
+      const loaderPid = await new Promise<number>((resolve) =>
+        child.stderr.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString();
+          const match = /loader-pid=(\d+)/.exec(stderr);
+          if (match) resolve(Number(match[1]));
+        })
+      );
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+        child.once("exit", (code, exitSignal) => resolve({ code, signal: exitSignal }))
+      );
+      child.kill(signal);
+      const outcome = await Promise.race([exited, new Promise<string>((resolve) => setTimeout(() => resolve("still running"), LOADER_KILL_GRACE_MS + 5_000))]);
+      expect({ signal, outcome }).toEqual({ signal, outcome: { code: null, signal } });
+      expect(() => process.kill(loaderPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    }
+  }, 60_000);
+
+  it("owns the process signals through the binary's owner only while mcp runs", async () => {
+    const counts = () => (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((signal) => process.listenerCount(signal));
+    const before = counts();
+    let during: number[] = [];
+    const code = await withSignalAbort((owner) =>
+      runCli(["mcp", "--base-url", BASE, "--list"], { ...owner, cwd: FIXTURE_DIR, stdout: () => (during = counts()), stderr: () => {} })
+    );
+    expect({ code, during, after: counts() }).toEqual({ code: 0, during: before.map((count) => count + 1), after: before });
+  }, 30_000);
 
   it("takes the loader's tagged reply, not a message a user module sends first", async () => {
     const dir = await configDir(
@@ -753,16 +796,131 @@ describe("apifn mcp loader and stdio framing", () => {
       output.destroy(failure);
       await expect(sending).rejects.toThrow("closed before the message was written");
       await transport.closed;
+      // Only the no-op error sink a closed transport leaves behind.
       expect({ closes, drain: output.listenerCount("drain"), error: output.listenerCount("error"), close: output.listenerCount("close") }).toEqual({
         closes: 1,
         drain: 0,
-        error: 0,
+        error: 1,
         close: 0,
       });
       expect(errors).toEqual([failure ? "test output failure" : "The stdio output closed"]);
       await expect(transport.send(message)).rejects.toThrow("is closed");
     }
   });
+
+  it("closes at start, once, for an output destroyed or ended before serving started", async () => {
+    for (const [label, output] of [
+      ["destroyed", Object.assign(new PassThrough(), { label: "destroyed" })],
+      ["ended", Object.assign(new PassThrough(), { label: "ended" })],
+    ] as const) {
+      if (label === "destroyed") output.destroy();
+      else output.end();
+      const transport = new LineTransport(new PassThrough(), output);
+      const errors: string[] = [];
+      let closes = 0;
+      transport.onerror = (error) => errors.push(error.message);
+      transport.onclose = () => (closes += 1);
+      await transport.start();
+      await transport.closed;
+      expect({ label, closes, errors }).toEqual({ label, closes: 1, errors: ["The stdio output closed before serving started"] });
+      await expect(transport.send({ jsonrpc: "2.0", id: 1, result: {} })).rejects.toThrow("is closed");
+    }
+  });
+
+  it("settles a backpressured send when an output without autoDestroy finishes, and swallows a late error", async () => {
+    // Holds each write's callback: the send waits for a drain, and once the output is ending the
+    // completed write emits only "finish" (no drain, and no close without autoDestroy).
+    const held: Array<() => void> = [];
+    const output = new Writable({ highWaterMark: 1, autoDestroy: false, write: (_chunk, _encoding, callback) => void held.push(() => callback()) });
+    const transport = new LineTransport(new PassThrough(), output);
+    const errors: string[] = [];
+    transport.onerror = (error) => errors.push(error.message);
+    await transport.start();
+    const sending = transport.send({ jsonrpc: "2.0", id: 1, result: {} });
+    expect(output.listenerCount("drain")).toBe(1);
+    output.end();
+    held.shift()!();
+    await expect(sending).rejects.toThrow("closed before the message was written");
+    await transport.closed;
+    expect(errors).toEqual(["The stdio output closed"]);
+    expect(["drain", "finish", "close"].map((event) => output.listenerCount(event))).toEqual([0, 0, 0]);
+    // A write accepted before the close failing afterwards (EPIPE): no uncaught stream error.
+    expect(output.listenerCount("error")).toBe(1);
+    expect(() => output.emit("error", new Error("test late EPIPE"))).not.toThrow();
+    expect(errors).toEqual(["The stdio output closed"]);
+  });
+
+  it("returns from stdio serving when its protocol output goes away while the config loads, stdin still open", async () => {
+    const protocolInput = new PassThrough();
+    const protocolOutput = new PassThrough();
+    const run = runCli(["mcp", "--base-url", BASE], { cwd: FIXTURE_DIR, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput });
+    protocolOutput.destroy();
+    const outcome = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 20_000))]);
+    expect(outcome).toBe(0);
+    expect(protocolInput.readableEnded).toBe(false);
+  }, 30_000);
+
+  it("accepts only plain data in the loaded document, naming the path of anything else", () => {
+    const shared = { type: "string" };
+    // undefined values (the generator's own optional fields) and shared values cross unchanged.
+    expect(() => assertPlainData({ a: shared, b: [shared, null, 1, true, "x"], c: undefined, d: Object.create(null) })).not.toThrow();
+    const holey: unknown[] = [];
+    holey[1] = "x";
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    for (const [value, message] of [
+      [{ security: [new Map([["keyAuth", []]])] }, "$.security[0] is a Map, not a plain object"],
+      [{ tags: new Set(["a"]) }, "$.tags is a Set"],
+      [{ paths: { "/x": { when: new Date(0) } } }, '$.paths["/x"].when is a Date'],
+      [{ a: new (class Requirement {})() }, "$.a is a Requirement"],
+      [{ a: new (class List extends Array {})() }, "$.a is a List, not a plain array"],
+      [Object.defineProperty({}, "a", { get: () => 1, enumerable: true }), "$.a is an accessor"],
+      [Object.defineProperty({}, "a", { value: 1, enumerable: false }), "$.a is not enumerable"],
+      [{ [Symbol("s")]: 1 }, "$ has a symbol key"],
+      [{ n: Number.NaN }, "$.n is NaN, not a finite number"],
+      [{ n: Infinity }, "$.n is Infinity"],
+      [{ n: 1n }, "$.n is bigint, not JSON data"],
+      [{ f: () => 1 }, "$.f is function"],
+      [{ h: holey }, "$.h is an array with holes"],
+      [{ e: Object.assign(["a"], { extra: 1 }) }, "$.e is an array with holes or extra properties"],
+      [cyclic, "$.self refers back"],
+    ] as const) {
+      expect(() => assertPlainData(value)).toThrow(message);
+    }
+  });
+
+  it("fails a document the IPC channel would change instead of serving what it became, and hands undefined scopes over as they are", async () => {
+    const spec = (security: string) =>
+      `openapi: 3.1.0\ninfo: { title: Omap API, version: 1.0.0 }\nservers: [{ url: "https://api.example.test" }]\n` +
+      `components: { securitySchemes: { keyAuth: { type: apiKey, in: header, name: X-Key } } }\n${security}` +
+      `paths:\n  /secret:\n    get:\n      operationId: getSecret\n      responses: { "200": { description: Secret } }\n`;
+    const dir = await tempDir("apifn-mcp-omap-");
+    await writeFile(path.join(dir, "omap.yml"), spec("security:\n  - !!omap [ { keyAuth: [] } ]\n"));
+    await writeFile(path.join(dir, "plain.yml"), spec("security:\n  - { keyAuth: [] }\n"));
+    const listed = await runSplit(["mcp", "--spec", "plain.yml", "--list"], dir);
+    expect({ code: listed.code, stdout: listed.stdout }).toEqual({ code: 0, stdout: expect.stringMatching(/^Tools \(1\):\n {2}getSecret/) });
+    // A !!omap requirement is a Map, which JSON over IPC turned into {} (anonymous): exit 2, in list and stdio mode.
+    const omapList = await runSplit(["mcp", "--spec", "omap.yml", "--list"], dir);
+    expect({ code: omapList.code, stdout: omapList.stdout }).toEqual({ code: 2, stdout: "" });
+    expect(omapList.stderr).toContain("omap.yml is not plain data: $.security[0] is a Map, not a plain object");
+    const protocolOutput = new PassThrough();
+    let frames = "";
+    protocolOutput.on("data", (chunk: Buffer) => (frames += chunk.toString()));
+    const omapStdio = await runCli(["mcp", "--spec", "omap.yml"], { cwd: dir, stdout: () => {}, stderr: () => {}, protocolInput: new PassThrough(), protocolOutput });
+    expect({ code: omapStdio, frames }).toEqual({ code: 2, frames: "" });
+
+    // A router requirement whose scopes are undefined reaches mcpFn as it is, which refuses it
+    // (JSON would have sent {} and served the operation as anonymous).
+    await writeFile(
+      path.join(dir, "router.ts"),
+      `export default { getRoutes: () => [{ method: "GET", path: "/secret", handler: async () => Response.json({}), ` +
+        `meta: { operationId: "getSecret", security: [{ keyAuth: undefined }], responses: { 200: { description: "Secret" } } } }] };\n`
+    );
+    const undefinedScopes = await runSplit(["mcp", "router.ts", "--base-url", BASE, "--list"], dir);
+    expect(undefinedScopes.code).toBe(0);
+    expect(undefinedScopes.stdout).toMatch(/^Tools \(0\):\n/);
+    expect(undefinedScopes.stdout).toMatch(/GET \/secret \(getSecret\): \[\S+\] .*scopes of the security scheme "keyAuth" are not a list of strings/);
+  }, 60_000);
 
   it("reports a trial parse cac throws on through the guarded parse, not a rejection", async () => {
     const result = await runCaptured(["--no-_", "mcp"]);

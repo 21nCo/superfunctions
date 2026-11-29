@@ -49,6 +49,9 @@ const HTTP_HOST = "127.0.0.1";
 const MAX_TIMEOUT_MS = 2_147_483_647;
 /** How long a stopped loader has to exit after SIGTERM before it gets SIGKILL. */
 export const LOADER_KILL_GRACE_MS = 1_000;
+/** After the loader exits, how long its output pipes may stay idle, and at most stay open. */
+const PIPE_IDLE_MS = 500;
+const PIPE_CAP_MS = 5_000;
 
 function parseInteger(value: string, flag: string, min: number, max: number): number {
   const parsed = /^\d+$/.test(value) ? Number(value) : Number.NaN;
@@ -127,7 +130,9 @@ async function loadInChild(
   const child = spawn(process.execPath, loaderArgs(loaderFile()), {
     cwd: request.cwd,
     stdio: ["ignore", "pipe", "pipe", "ipc"],
-    serialization: "json",
+    // Structured clone, not JSON: the loader sends only plain data (mcp-plain-data.ts), which it
+    // reproduces exactly, `undefined` values included ({ keyAuth: undefined } must not become {}).
+    serialization: "advanced",
   });
   // Stops the loader: its IPC channel closes (the loader exits on that), it gets SIGTERM, and
   // SIGKILL after a short grace, so a user module that ignores SIGTERM or never yields cannot
@@ -150,6 +155,7 @@ async function loadInChild(
   for (const stream of output) {
     stream.setEncoding("utf8");
     stream.on("data", (text: string) => {
+      releasePipesWhenIdle();
       if (forwardError !== undefined) return;
       try {
         writeStderr(text);
@@ -159,9 +165,22 @@ async function loadInChild(
       }
     });
   }
-  // A process the user modules started may hold the output pipes after the loader exits: stop
-  // waiting for them shortly after the exit, so they cannot keep this process alive.
-  child.once("exit", () => setTimeout(() => output.forEach((stream) => stream.destroy()), 500).unref());
+  // A process the user modules started may hold the output pipes after the loader exits: once the
+  // loader has exited, stop waiting for them after they have been idle for a moment (what the
+  // loader wrote before exiting may still be arriving) and at the latest after a cap, so they
+  // cannot keep this process alive.
+  let exitedAt: number | undefined;
+  let pipeTimer: NodeJS.Timeout | undefined;
+  const releasePipesWhenIdle = () => {
+    if (exitedAt === undefined) return;
+    clearTimeout(pipeTimer);
+    const wait = Math.max(0, Math.min(PIPE_IDLE_MS, exitedAt + PIPE_CAP_MS - Date.now()));
+    pipeTimer = setTimeout(() => output.forEach((stream) => stream.destroy()), wait).unref();
+  };
+  child.once("exit", () => {
+    exitedAt = Date.now();
+    releasePipesWhenIdle();
+  });
   signal?.addEventListener("abort", terminate, { once: true });
   try {
     const { result, code, spawnError } = await new Promise<{ result?: McpLoadResult; code: number | null; spawnError?: Error }>(
@@ -292,8 +311,9 @@ export const MAX_STDIO_FRAME = 10 * 1024 * 1024;
  * MCP's stdio framing: one JSON-RPC message per line, read from `input` and written to `output`.
  * A line longer than `maxFrame` characters is reported through `onerror` and dropped up to its
  * newline, so a client cannot grow the buffer without bound; the lines after it still count.
- * An output that fails or closes is reported through `onerror` and closes the transport: every
- * pending and later send rejects, and `closed` settles.
+ * An output that fails, closes, finishes or is already gone at start is reported through `onerror`
+ * and closes the transport: every pending and later send rejects, and `closed` settles. After the
+ * close the output keeps a no-op "error" listener, so a late write failure is never uncaught.
  */
 export class LineTransport implements McpTransport {
   onclose?: () => void;
@@ -366,27 +386,52 @@ export class LineTransport implements McpTransport {
 
   private readonly onInputError = (error: Error) => this.onerror?.(error);
 
-  private readonly onOutputError = (error: Error) => {
+  /**
+   * The output's terminal state, whenever it is seen (before start, on an event, or by a send):
+   * report it once through `onerror` and close the transport.
+   */
+  private fail(error: Error): void {
+    if (this.isClosed) return;
     this.onerror?.(error);
     void this.close();
-  };
+  }
 
-  private readonly onOutputClose = () => {
-    if (this.isClosed) return;
-    this.onerror?.(new Error("The stdio output closed"));
-    void this.close();
-  };
+  private readonly onOutputError = (error: Error) => this.fail(error);
+
+  /** "close", or "finish" (an output ended without autoDestroy emits only that). */
+  private readonly onOutputEnd = () => this.fail(new Error("The stdio output closed"));
+
+  /** True once the output can take no more writes: destroyed, ended, finished or errored. */
+  private outputGone(): boolean {
+    const { output } = this;
+    return output.destroyed || output.writableEnded || output.writableFinished || Boolean(output.errored);
+  }
 
   async start(): Promise<void> {
     this.input.on("data", this.onData);
     this.input.on("error", this.onInputError);
     this.output.on("error", this.onOutputError);
-    this.output.on("close", this.onOutputClose);
+    this.output.on("close", this.onOutputEnd);
+    this.output.on("finish", this.onOutputEnd);
+    // An output that went away before serving started (while the config loaded, say) emits nothing more.
+    if (this.outputGone()) this.fail(this.output.errored ?? new Error("The stdio output closed before serving started"));
   }
 
   async send(message: JsonRpcMessage): Promise<void> {
-    if (this.isClosed || this.output.destroyed || this.output.writableEnded) throw new Error("The stdio transport is closed");
-    if (this.output.write(`${JSON.stringify(message)}\n`)) return;
+    if (!this.isClosed && this.outputGone()) this.fail(this.output.errored ?? new Error("The stdio output closed"));
+    if (this.isClosed) throw new Error("The stdio transport is closed");
+    let written: boolean;
+    try {
+      // A write the output fails later (EPIPE) reports through its callback as well as "error".
+      written = this.output.write(`${JSON.stringify(message)}\n`, (error) => {
+        if (error) this.fail(error);
+      });
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.fail(failure);
+      throw failure;
+    }
+    if (written) return;
     await new Promise<void>((resolve, reject) => {
       const settle = (error?: Error) => {
         this.output.off("drain", onDrain);
@@ -406,7 +451,10 @@ export class LineTransport implements McpTransport {
     this.input.off("data", this.onData);
     this.input.off("error", this.onInputError);
     this.output.off("error", this.onOutputError);
-    this.output.off("close", this.onOutputClose);
+    this.output.off("close", this.onOutputEnd);
+    this.output.off("finish", this.onOutputEnd);
+    // A write accepted before the close may still fail (EPIPE): never as an uncaught stream error.
+    if (!this.output.listeners("error").includes(ignoreOutputError)) this.output.on("error", ignoreOutputError);
     if (this.input.listenerCount("data") === 0) this.input.pause();
     this.buffer = "";
     this.discarding = false;
@@ -415,6 +463,9 @@ export class LineTransport implements McpTransport {
     this.onclose?.();
   }
 }
+
+/** The error sink a closed {@link LineTransport} leaves on its output. */
+function ignoreOutputError(): void {}
 
 /**
  * Resolves on abort or when `stdin` ends or closes (at once if it already has), removing every

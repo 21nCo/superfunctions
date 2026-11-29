@@ -34,6 +34,12 @@ export interface CliRunOptions {
   /** Called with true when `apifn check` starts writing files and with false once they are committed or rolled back. */
   onPublishing?: (publishing: boolean) => void;
   /**
+   * Called with true when `apifn mcp` starts (before it starts the child process that loads the
+   * config and router) and with false once it has stopped; the `apifn` binary turns SIGINT,
+   * SIGTERM and SIGHUP into an abort of `signal` meanwhile, so the loader and server stop first.
+   */
+  onMcpRunning?: (running: boolean) => void;
+  /**
    * The protocol channel `apifn mcp` serves MCP over stdio on: newline-delimited JSON-RPC read from
    * `protocolInput` and written to `protocolOutput`. Without `protocolOutput`, frames go to the
    * `stdout` callback when one is given, else to process.stdout; without `protocolInput`, requests
@@ -599,16 +605,22 @@ export async function runCli(
       const args = mcpArgs ?? parseMcpArgv(argv);
       // The command loads the config and router in a child process whose output goes to stderr:
       // on stdio, stdout carries only protocol messages (and with --list only the table).
-      const result = await runMcpCommand({
-        args,
-        cwd: runOptions.cwd,
-        quiet: globals.quiet,
-        writeStdout: runOptions.stdout,
-        writeStderr,
-        signal: runOptions.signal,
-        stdin: runOptions.protocolInput,
-        stdout: runOptions.protocolOutput ?? (runOptions.stdout ? callbackWritable(runOptions.stdout) : undefined),
-      });
+      runOptions.onMcpRunning?.(true);
+      let result: number;
+      try {
+        result = await runMcpCommand({
+          args,
+          cwd: runOptions.cwd,
+          quiet: globals.quiet,
+          writeStdout: runOptions.stdout,
+          writeStderr,
+          signal: runOptions.signal,
+          stdin: runOptions.protocolInput,
+          stdout: runOptions.protocolOutput ?? (runOptions.stdout ? callbackWritable(runOptions.stdout) : undefined),
+        });
+      } finally {
+        runOptions.onMcpRunning?.(false);
+      }
       if (result !== 0) exitCode = result;
     });
 

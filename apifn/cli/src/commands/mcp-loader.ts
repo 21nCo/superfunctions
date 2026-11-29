@@ -15,6 +15,7 @@ import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { loadConfig, snapshotMcpConfig, type ApifnMcpConfig } from "../config.js";
 import { buildSpecFromRouter } from "./generate.js";
+import { assertPlainData } from "./mcp-plain-data.js";
 
 export interface McpLoadRequest {
   cwd: string;
@@ -48,13 +49,26 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error(`${specPath} is not an OpenAPI document object`);
     }
-    return { doc: parsed as Record<string, unknown>, mcp };
+    return { doc: plainDocument(parsed, specPath), mcp };
   }
   if (request.routerPath === undefined && config.router === undefined) {
     throw new Error("Pass [routerPath] or --spec <path>, or set router or mcp.spec in the config.");
   }
   const { doc } = await buildSpecFromRouter({ routerPath: request.routerPath, cwd, config });
-  return { doc: doc as unknown as Record<string, unknown>, mcp };
+  return { doc: plainDocument(doc, "The router's OpenAPI document"), mcp };
+}
+
+/**
+ * The document as the server will receive it: plain data only (see mcp-plain-data.ts), which the
+ * IPC channel's structured clone reproduces exactly, `undefined` values included.
+ */
+function plainDocument(doc: unknown, source: string): Record<string, unknown> {
+  try {
+    assertPlainData(doc);
+  } catch (error) {
+    throw new Error(`${source} is not plain data: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return doc as Record<string, unknown>;
 }
 
 /**
@@ -76,7 +90,7 @@ function reply(result: McpLoadResult): void {
   try {
     process.send!(result, flushThenExit);
   } catch (error) {
-    // A value the IPC channel cannot serialize (a BigInt in the document, say).
+    // A value the IPC channel cannot serialize (the mcp block or document were checked, so rare).
     const message = `The loaded document cannot be sent to the server: ${error instanceof Error ? error.message : String(error)}`;
     process.send!({ type: RESULT_TYPE, ok: false, error: message } satisfies McpLoadResult, flushThenExit);
   }
