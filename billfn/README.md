@@ -17,11 +17,13 @@ It currently ships:
 - Python SDK:
   - `billfn/python`
 
+<!-- region:design -->
 The core design is entitlement-first:
 
 - providers are the source of truth for money movement
 - `billfn` is the internal source of truth for entitlement state
 - downstream consumers should read entitlements and quotas, not provider payloads
+<!-- endregion:design -->
 
 The TypeScript client returns canonical error envelopes for transport failures, including
 connections interrupted after response headers arrive but before the body is read.
