@@ -327,6 +327,18 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
    */
   let contradicted: string | null = null;
   /**
+   * The session of a record another tab stored that this tab adopted (by a
+   * notification, a refresh's read or a host transition's conflict) and that
+   * no answer of this tab's authority has been ordered against yet. Until an
+   * answer is, every refresh revalidates it and holds a contradicting answer
+   * (another session or a sign-out) in memory; an offline, malformed or
+   * superseded revalidation leaves the obligation in place. It is cleared by
+   * an answer for that session, a write of this tab or another record. Only a
+   * tab holding an answer (`answered`) or a hint sets it; one without either
+   * answers for the record it read, like a restore.
+   */
+  let pending: string | null = null;
+  /**
    * Whether this tab holds an answer for the current authority: a host
    * transition, or an authority answer published from a refresh (persisted
    * or memory-only). With a record this tab reflects (`adopted`), it ends
@@ -336,6 +348,9 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
   let answered = false;
   /** Whether a host transition of the current authority has no record ordered against it. */
   const isUnsettled = (): boolean => unsettled.has(authority);
+  /** Whether `hint` names a session another tab stored that this tab must not overwrite with its own answer. */
+  const isPeer = (hint: AuthFnSessionHint | null | undefined): boolean =>
+    !!hint && (sessionKey(hint) === contradicted || sessionKey(hint) === pending);
   /** Whether `record` was stored by this tab before the transition that `ownBefore` was captured for. */
   const ownWrite = (record: StoredRecord, ownBefore: ReadonlySet<string>): boolean =>
     record.writer === writer && record.writeId !== undefined && ownBefore.has(record.writeId);
@@ -542,6 +557,10 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
         observe(epoch, record);
         adoptVersion(epoch, record);
         settle(scope, under);
+        if (epoch === scopeEpoch) {
+          // This tab's own record replaced whatever another tab stored.
+          pending = null;
+        }
       }
       return replaced;
     } catch (error) {
@@ -576,6 +595,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       return;
     }
     if (record.hint === null) {
+      pending = null;
       if (state.status === 'signed-out') {
         cancelRefresh();
       } else if (!fenced(advance().gen)) {
@@ -609,6 +629,8 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       }
       return;
     }
+    // Without an answer or a hint of its own, this tab answers for the record like a restore.
+    pending = answered || held ? sessionKey(record.hint) : null;
     const fence = advance();
     // A refresh a host callback started meanwhile revalidates it instead.
     if (!fenced(fence.gen) && showRestored(record.hint) && fence.seq === refreshSeq) {
@@ -688,6 +710,10 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     if (outcome.kind !== 'authenticated') {
       return;
     }
+    if (sessionKey(hint) === pending) {
+      // The authority answered for the peer session: it is this tab's to write again.
+      pending = null;
+    }
     const held = heldHint();
     if ((!held || !sameSession(held, hint)) && fenced(advance().gen)) {
       return;
@@ -738,6 +764,10 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       if (sameSession(stored.hint, hint)) {
         adoptVersion(epoch, stored);
         settle(scope, under);
+        if (epoch === scopeEpoch) {
+          // The answer agrees with the record another tab stored.
+          pending = null;
+        }
         const held = stored.hint && approve(stored.hint) ? stored.hint : hint;
         if (current()) {
           applyAnswer(outcome, held);
@@ -761,15 +791,21 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       // A record the first read missed may be newer than the answer: it is applied first.
       return { refetch: stored };
     }
-    if (input.revalidating && !isUnsettled() && baseline.hint && hint && !sameSession(hint, baseline.hint)) {
-      // This tab's authority contradicts the session another tab stored: it
-      // holds the answer here and leaves that record alone, unless a newer one replaced it.
+    if (
+      input.revalidating && !isUnsettled() && baseline.hint && !sameSession(hint, baseline.hint)
+      && (hint !== null || isPeer(baseline.hint))
+    ) {
+      // This tab's authority contradicts the session another tab stored, with
+      // another session or (for a peer session this tab holds an answer
+      // against) a sign-out: it holds the answer here and leaves that record
+      // alone, unless a newer one replaced it.
       const stored = await readRecord(scope, epoch);
       if (!current()) {
         return state;
       }
       if (stored === null || versionKey(stored) === versionKey(baseline) || sameSession(stored.hint, baseline.hint)) {
         contradicted = sessionKey(baseline.hint);
+        pending = null;
         if (stored) {
           adoptVersion(epoch, stored);
         }
@@ -903,8 +939,12 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
         }
         return state;
       }
-      // A sign-in another tab recorded after the baseline: keep it, and let the authority decide.
+      // A sign-in another tab recorded after the baseline: keep it, and let
+      // the authority decide; an answer contradicting it is held, not written.
       adoptVersion(epoch, stored);
+      if (epoch === scopeEpoch) {
+        pending = sessionKey(stored.hint);
+      }
       if (shown()) {
         void runRefresh();
       }
@@ -924,6 +964,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     const baseline = seen;
     const gen = ++generation;
     contradicted = null;
+    pending = null;
     answered = true;
     const seq = ++transitionSeq;
     transitions.set(authority, seq);
@@ -987,9 +1028,10 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     if (record.hint === undefined) {
       return 'kept';
     }
-    // Checked before `reflects`: a contradicted record stays contradicted on
-    // every later refresh, so the answer is held in memory and never written over it.
-    const isContradicted = record.hint !== null && sessionKey(record.hint) === contradicted;
+    // Checked before `reflects`: a contradicted record, or one of a peer
+    // session no answer was ordered against, stays so on every later refresh,
+    // so a contradicting answer is held in memory and never written over it.
+    const isContradicted = isPeer(record.hint);
     if (reflects(record)) {
       return isContradicted ? 'contradicted' : 'kept';
     }
@@ -1001,6 +1043,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
     const held = heldHint();
     const kept = (gen: number): Applied => (fenced(gen) ? false : 'kept');
     if (record.hint === null) {
+      pending = null;
       if (state.status === 'signed-out') {
         return 'kept';
       }
@@ -1008,6 +1051,10 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       const gen = ++generation;
       setState({ status: 'signed-out', ...base(), cause: 'storage' });
       return kept(gen);
+    }
+    if (isContradicted) {
+      // A newer record of the peer session: still not this tab's to overwrite.
+      return 'contradicted';
     }
     if (held && sameSession(record.hint, held)) {
       if (state.status !== 'authenticated') {
@@ -1021,9 +1068,8 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       setState({ ...state, hint: record.hint });
       return kept(gen);
     }
-    if (isContradicted) {
-      return 'contradicted';
-    }
+    // Without an answer or a hint of its own, this tab answers for the record like a restore.
+    pending = answered || held ? sessionKey(record.hint) : null;
     const gen = ++generation;
     const approved = approve(record.hint);
     if (fenced(gen)) {
@@ -1258,6 +1304,7 @@ export function createRestorableSession(options: AuthFnRestorableSessionOptions)
       adopted = null;
       // An unsettled transition stays with its authority.
       contradicted = null;
+      pending = null;
       answered = false;
       // The host's policy decides whether the previous authority's hint stays
       // shown until the new authority's record or answer replaces it.

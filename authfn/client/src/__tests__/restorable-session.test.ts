@@ -2989,3 +2989,165 @@ describe('createRestorableSession: start() after an answered and then unverified
     }
   });
 });
+
+describe('createRestorableSession: a peer session this tab holds an answer against', () => {
+  /** Two tabs on one store: X's authority answered A, Y's answers B, and B is stored (X contradicted it). */
+  async function contradictedTabs() {
+    const shared = createMemorySessionHintStore();
+    await seed(shared, 'user-a', 'session-a');
+    const x = recordingStore(shared);
+    const y = recordingStore(shared);
+    const answers = {
+      x: answer(userSession('user-a', 'session-a')) as AuthFnSessionEnvelope,
+      y: answer(userSession('user-b', 'session-b')) as AuthFnSessionEnvelope
+    };
+    const tabX = tab({ fetchSession: answeringAuthority(() => answers.x).fetchSession, store: x.store });
+    const tabY = tab({ fetchSession: answeringAuthority(() => answers.y).fetchSession, store: y.store });
+    await tabX.session.start();
+    await tabY.session.start();
+    await settle();
+    expect(label(tabX.session.getState())).toBe('authenticated:user-a');
+    expect(await shared.read(EU)).toMatchObject({ hint: { actorId: 'user-b' } });
+    return { shared, x, y, answers, tabX, tabY };
+  }
+
+  it('holds a sign-out answer in memory instead of signing out the tab that stored the peer session', async () => {
+    const { shared, x, answers, tabX, tabY } = await contradictedTabs();
+    answers.x = answer(null);
+    const xWrites = x.writes.length;
+
+    for (let round = 0; round < 3; round += 1) {
+      expect(label(await tabX.session.refresh()), `round ${round}`).toBe('signed-out:authority');
+      await settle();
+      expect(await shared.read(EU), `round ${round}`).toMatchObject({ hint: { actorId: 'user-b' } });
+      expect(label(tabY.session.getState()), `round ${round}`).toBe('authenticated:user-b');
+      await tabY.session.refresh();
+      await settle();
+      expect(await shared.read(EU), `round ${round}`).toMatchObject({ hint: { actorId: 'user-b' } });
+    }
+    expect(x.writes).toHaveLength(xWrites);
+    expect(tabY.statuses).not.toContain('signed-out:storage');
+    expect(label(tabX.session.getState())).toBe('signed-out:authority');
+    tabX.session.dispose();
+    tabY.session.dispose();
+  });
+
+  it('lets the tab that stored the session write the sign-out when both authorities answer it', async () => {
+    const { shared, y, answers, tabX, tabY } = await contradictedTabs();
+    answers.x = answer(null);
+    answers.y = answer(null);
+    await tabX.session.refresh();
+    await tabY.session.refresh();
+    await settle();
+    expect(await shared.read(EU)).toMatchObject({ hint: null });
+    expect(y.writes.at(-1)).toMatchObject({ hint: null });
+    expect(label(tabX.session.getState())).toBe('signed-out:authority');
+    expect(label(tabY.session.getState())).toBe('signed-out:authority');
+    await tabX.session.refresh();
+    await tabY.session.refresh();
+    await settle();
+    expect(label(tabX.session.getState())).toMatch(/^signed-out:/);
+    expect(label(tabY.session.getState())).toMatch(/^signed-out:/);
+    expect(await shared.read(EU)).toMatchObject({ hint: null });
+    tabX.session.dispose();
+    tabY.session.dispose();
+  });
+
+  it.each([
+    ['an offline revalidation', 'offline'],
+    ['a refresh() that supersedes the revalidation', 'superseded']
+  ] as const)('keeps revalidating an adopted peer session after %s, and never writes over it', async (_name, interruption) => {
+    const shared = createMemorySessionHintStore();
+    await seed(shared, 'user-a', 'session-a');
+    const x = recordingStore(shared);
+    const authority = fakeAuthority();
+    const { session } = tab({ fetchSession: authority.fetchSession, store: x.store });
+    const started = session.start();
+    await settle();
+    authority.last().resolve(answer(userSession('user-a', 'session-a')));
+    await started;
+    expect(x.writes).toHaveLength(1);
+
+    // Another tab stores B: this tab shows it as restored and revalidates it.
+    await put(shared, 2, hintOf('user-b', 'session-b'));
+    await settle();
+    expect(label(session.getState())).toBe('tentative:user-b');
+    expect(authority.calls).toHaveLength(2);
+    let refreshed: Promise<AuthFnRestorableSessionState>;
+    if (interruption === 'offline') {
+      authority.calls[1]!.reject(new TypeError('Failed to fetch'));
+      await settle();
+      expect(session.getState()).toMatchObject({ status: 'unverified', hint: { actorId: 'user-b' }, transient: true });
+      refreshed = session.refresh();
+      await settle();
+    } else {
+      refreshed = session.refresh();
+      await settle();
+      expect(authority.calls[1]!.signal.aborted).toBe(true);
+    }
+    authority.last().resolve(answer(userSession('user-a', 'session-a')));
+    expect(label(await refreshed)).toBe('authenticated:user-a');
+    await settle();
+    expect(x.writes).toHaveLength(1);
+    expect(await shared.read(EU)).toMatchObject({ revision: 3, hint: { actorId: 'user-b' } });
+    session.dispose();
+  });
+
+  it.each(['online', 'offline'] as const)(
+    'holds a %s answer over a peer sign-in that won over its sign-in write, and still follows that session',
+    async (network) => {
+      const shared = createMemorySessionHintStore();
+      await seed(shared, 'user-a', 'session-a');
+      const x = recordingStore(shared);
+      const authority = fakeAuthority();
+      const { session, statuses } = tab({ fetchSession: authority.fetchSession, store: x.store });
+      const started = session.start();
+      await settle();
+      authority.last().resolve(answer(userSession('user-a', 'session-a')));
+      await started;
+      expect(x.writes).toHaveLength(1);
+      const afterStart = statuses.length;
+
+      x.writeGate.hold();
+      const signedIn = session.signedIn(userSession('user-c', 'session-c'));
+      await settle();
+      expect(await put(shared, 2, hintOf('user-b', 'session-b'))).toBe(true);
+      x.writeGate.release();
+      await signedIn;
+      await settle();
+      // The peer sign-in is kept and the authority is asked.
+      expect(await shared.read(EU)).toMatchObject({ revision: 3, hint: { actorId: 'user-b' } });
+      expect(authority.calls).toHaveLength(2);
+      if (network === 'online') {
+        authority.last().resolve(answer(userSession('user-c', 'session-c')));
+        await settle();
+        expect(label(session.getState())).toBe('authenticated:user-c');
+      } else {
+        authority.last().reject(new TypeError('Failed to fetch'));
+        await settle();
+        expect(session.getState()).toMatchObject({ status: 'unverified', hint: { actorId: 'user-c' }, transient: true });
+      }
+      expect(x.writes).toHaveLength(1);
+      expect(await shared.read(EU)).toMatchObject({ revision: 3, hint: { actorId: 'user-b' } });
+      expect(statuses.slice(afterStart)).not.toContain('tentative:user-a');
+
+      // A later write of that session by the peer is followed, not ignored.
+      const calls = authority.calls.length;
+      await put(shared, 3, { ...hintOf('user-b', 'session-b'), validatedAt: NOW });
+      await settle();
+      if (network === 'offline') {
+        expect(label(session.getState())).toBe('tentative:user-b');
+        expect(authority.calls).toHaveLength(calls + 1);
+        authority.last().resolve(answer(userSession('user-c', 'session-c')));
+        await settle();
+        expect(label(session.getState())).toBe('authenticated:user-c');
+      } else {
+        // The online answer contradicted it: it is not revalidated again.
+        expect(authority.calls).toHaveLength(calls);
+      }
+      expect(x.writes).toHaveLength(1);
+      expect(await shared.read(EU)).toMatchObject({ revision: 4, hint: { actorId: 'user-b' } });
+      session.dispose();
+    }
+  );
+});
