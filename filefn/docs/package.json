@@ -47,6 +47,6 @@
     "@filefn/server": "0.7.3",
     "@superfunctions/db": "0.3.4",
     "@superfunctions/storage-r2": "0.3.0",
-    "authfn": "0.10.0"
+    "authfn": "0.10.1"
   }
 }

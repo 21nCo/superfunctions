@@ -299,6 +299,14 @@ test('readmeProblems enforces the front-door README rules', () => {
   }
   // Prose mentions don't count as the install or import.
   assert.match(readmeProblems(['# fixture', 'Run npm install fixture.', '## Packages'].join('\n'), { name: 'fixture', exports: {} }).join(), /no `npm install fixture`/);
+  // A package whose exports are all subpaths is imported through one of them; the bare name alone doesn't resolve.
+  const subpaths = { name: 'fixture', exports: { './operator': './operator.js' } };
+  assert.deepEqual(readmeProblems(good.replace("from 'fixture'", "from 'fixture/operator'"), subpaths), []);
+  assert.match(readmeProblems(good, subpaths).join(), /no import from "fixture\/<subpath>"/);
+  assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture-other/operator'"), subpaths).join(), /no import from "fixture\/<subpath>"/);
+  // A root entry (or conditions at the top level) keeps the bare import.
+  assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/operator'"), { name: 'fixture', exports: { '.': './i.js', './operator': './o.js' } }).join(), /no import from "fixture"/);
+  assert.match(readmeProblems(good.replace("from 'fixture'", "from 'fixture/operator'"), { name: 'fixture', exports: { import: './i.js' } }).join(), /no import from "fixture"/);
 });
 
 test('run writes the README from its template, then --check passes', async t => {
