@@ -1302,7 +1302,7 @@ describe('GitHub App minter: an idempotency key never issues a second live token
     }
   });
 
-  it('revokes a leading token of a late 201 when the late-body limit from its headers ends, cancelling the stalled body', async () => {
+  it('revokes a leading token of a late 201 when the late window ends, cancelling the stalled body', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       let deliver!: () => void;
@@ -1332,7 +1332,7 @@ describe('GitHub App minter: an idempotency key never issues a second live token
       deliver();
       await vi.advanceTimersByTimeAsync(0);
       body.push(`{"token":"${issued}",`, false);
-      await vi.advanceTimersByTimeAsync(LATE_WINDOW_MS - 1);
+      await vi.advanceTimersByTimeAsync(999);
       expect(deletes(github.calls)).toBe(0);
       await vi.advanceTimersByTimeAsync(1);
       await Promise.all(tasks);

@@ -811,7 +811,9 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
    * cancelled. The request is aborted only when no headers have arrived
    * {@link LATE_BODY_LIMIT_MS} after the caller's deadline, and an answer the
    * abort itself delivers within {@link ABORT_ANSWER_GRACE_MS} is still taken.
-   * A late answer's body gets {@link LATE_BODY_LIMIT_MS} from its headers.
+   * A late answer's body is read until that window ends (so a token already
+   * in its first bytes is revoked by then), or, for an answer the abort
+   * delivered, for {@link LATE_BODY_LIMIT_MS} from its headers.
    * Workers keep `waitUntil` work for at most 30 seconds after the response,
    * which covers a `DELETE`'s 10 + 20 seconds (its body is not read; not the
    * abort's grace) but not a keyed POST's window.
@@ -822,17 +824,19 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     const windowEnd = after(deadline.ms + LATE_BODY_LIMIT_MS);
     const observe = async (): Promise<void> => {
       let response = await Promise.race([sent, windowEnd]);
+      let limit = windowEnd;
       if (response === TIMED_OUT) {
         controller.abort(new Error(`No response within ${deadline.ms + LATE_BODY_LIMIT_MS} ms`));
         // A fetch may answer as it is aborted: that answer is still taken.
         response = await Promise.race([sent, after(ABORT_ANSWER_GRACE_MS)]);
+        limit = after(LATE_BODY_LIMIT_MS);
         if (response === TIMED_OUT) {
           // A fetch that ignores the abort may still answer: handled where the runtime allows.
           void sent.then((late) => deadline.late(late, new Promise(() => undefined))).catch(() => undefined);
           return;
         }
       }
-      if (expired()) await deadline.late(response, after(LATE_BODY_LIMIT_MS));
+      if (expired()) await deadline.late(response, limit);
     };
     const lifetime = keepAlive();
     lifetime.extend(
@@ -1035,8 +1039,8 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
   /**
    * Cleans up a keyed POST response that arrives after its deadline: a token
    * in a 201 is revoked, never returned, and any other body is released. The
-   * body is read until `limit` ({@link LATE_BODY_LIMIT_MS} from the headers),
-   * kept alive with `waitUntil` from the POST; when it ends, a token already
+   * body is read until `limit` (the end of the late window, see
+   * {@link observeLate}), kept alive with `waitUntil` from the POST; when it ends, a token already
    * in the body's first bytes is revoked and the rest is cancelled.
    */
   async function cleanUpLateResponse(response: Response, limit: Promise<typeof TIMED_OUT>, installationId: string, emit: KeyEvents): Promise<void> {
