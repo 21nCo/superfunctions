@@ -268,9 +268,10 @@ const RUN = `${process.pid}-${Date.now()}`;
 export async function serveCleanup(
   db: Adapter,
   plugins: unknown[] = [attachmentCleanupPlugin()],
-  options: { tenant?: string } = {},
+  options: { tenant?: string; track?: <T>(work: Promise<T>) => Promise<T> } = {},
 ) {
   const tenant = options.tenant;
+  const track = options.track ?? (<T>(work: Promise<T>) => work);
   const server = await createDatafnServer({
     schema: cleanupSchema,
     db,
@@ -283,7 +284,9 @@ export async function serveCleanup(
   // between runs) never replay each other's mutations.
   const prefix = `${RUN}-s${++servers}-`;
   let seq = 0;
-  const send = async (route: string, body: unknown): Promise<{ status: number; body: Json }> => {
+  // Every request goes through `track`, so a live suite knows it is running.
+  const send = (route: string, body: unknown): Promise<{ status: number; body: Json }> => track(request(route, body));
+  const request = async (route: string, body: unknown): Promise<{ status: number; body: Json }> => {
     const res = await server.router.handle(
       new Request(`http://localhost/datafn/${route}`, {
         method: "POST",

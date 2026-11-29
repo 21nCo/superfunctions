@@ -29,6 +29,14 @@ import {
   resolveByReferences,
   serveCleanup,
 } from "./helpers/commit-events-fixture.js";
+import {
+  deferred,
+  HOOK_MS,
+  liveWork,
+  SQL_LIMIT_SECONDS,
+  stillPending,
+  within,
+} from "./helpers/live-db-work.js";
 
 const url = process.env.DATAFN_TEST_POSTGRES_URL;
 // CI (.github/workflows/datafn-postgres.yml) sets this, so a missing server
@@ -49,10 +57,14 @@ const processes = new Map<Adapter, Kysely<any>>();
  * left idle ends) instead of blocking the suite, its reset or its cleanup.
  */
 const SESSION_LIMITS = [
-  "-c lock_timeout=20s",
-  "-c statement_timeout=20s",
+  `-c lock_timeout=${SQL_LIMIT_SECONDS}s`,
+  `-c statement_timeout=${SQL_LIMIT_SECONDS}s`,
   "-c idle_in_transaction_session_timeout=45s",
 ];
+
+/** Tracked writes, drains and checked-out connections of this suite. */
+const work = liveWork();
+const { gate, track } = work;
 
 /** A new connection pool over the database, as a separate process would have. */
 function startProcess(max = 4, isolation?: "repeatable read"): Adapter {
@@ -61,7 +73,7 @@ function startProcess(max = 4, isolation?: "repeatable read"): Adapter {
     ...(isolation ? [`-c default_transaction_isolation=${isolation.replace(" ", "\\ ")}`] : []),
   ].join(" ");
   const kysely = new Kysely<any>({
-    dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: url, max, options }) }),
+    dialect: work.countConnections(new PostgresDialect({ pool: new pg.Pool({ connectionString: url, max, options }) })),
   });
   const db = kyselyAdapter({
     db: kysely,
@@ -78,86 +90,23 @@ async function stopProcess(db: Adapter): Promise<void> {
   await kysely?.destroy();
 }
 
-function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
-/** Parked transactions' releases and pending work of the running test; `settle` frees and awaits them. */
-const releases: Array<() => void> = [];
-/** Tracked work still running; each entry removes itself when it settles. */
-const pending = new Set<Promise<unknown>>();
-
-/** A release the test fires, and `settle` fires too if the test ended first. */
-function gate(): { promise: Promise<void>; resolve: () => void } {
-  const parked = deferred();
-  releases.push(() => parked.resolve());
-  return parked;
-}
-
-/** `work`, awaited by `settle` before the next test, reset, drop or pool close. */
-function track<T>(work: Promise<T>): Promise<T> {
-  const entry: Promise<unknown> = work.then(
-    () => void pending.delete(entry),
-    () => void pending.delete(entry),
-  );
-  pending.add(entry);
-  return work;
-}
-
-/** `promise`, or a rejection naming `label` once `ms` pass first. */
-async function within<T>(promise: Promise<T>, label: string, ms = 15_000): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, fail) => {
-        timer = setTimeout(() => fail(new Error(`timed out waiting for ${label}`)), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * Releases every parked transaction and waits for all tracked work to
- * settle. Work still running after the wait stays tracked: the next reset
- * and afterAll then refuse to touch the database under it.
- */
-async function settle(): Promise<void> {
-  for (const release of releases.splice(0)) release();
-  await within(Promise.all([...pending]), "parked writes and drains to settle", 30_000);
-}
-
-/** Throws, naming `step`, while tracked work an earlier test left is still running. */
-function assertNoLeak(step: string): void {
-  if (pending.size > 0) {
-    throw new Error(`${pending.size} tracked write(s) or drain(s) are still running; ${step} is skipped so it never runs under them`);
-  }
-}
-
-/** Whether `promise` is still pending after `ms`. */
-async function stillPending(promise: Promise<unknown>, ms = 300): Promise<boolean> {
-  const marker = Symbol("pending");
-  const winner = await Promise.race([promise.then(() => null, () => null), new Promise((done) => setTimeout(() => done(marker), ms))]);
-  return winner === marker;
-}
-
 let admin: Adapter;
 
 describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout: 60_000 }, () => {
   beforeAll(async () => {
     admin = startProcess();
+    // Every fixture session bounds its lock waits and statements.
+    const [limits] = await admin.rawSql!.query(
+      "SELECT current_setting('lock_timeout') AS locks, current_setting('statement_timeout') AS statements",
+    );
+    expect(limits).toEqual({ locks: `${SQL_LIMIT_SECONDS}s`, statements: `${SQL_LIMIT_SECONDS}s` });
     await admin.rawSql!.execute(`CREATE TABLE "${noteTable}" (id text primary key, "__ns" text, title text)`);
     await admin.rawSql!.execute(`CREATE TABLE "${attachmentTable}" (id text primary key, "__ns" text, "objectId" text, "noteId" text)`);
-  });
+  }, HOOK_MS);
 
-  // Before any later reset and before afterAll drops tables or closes pools.
-  afterEach(settle);
+  // Before any later reset and before afterAll drops tables or closes pools;
+  // the hook timeout is above settle's window.
+  afterEach(() => work.settle(), HOOK_MS);
 
   afterAll(async () => {
     const failures: unknown[] = [];
@@ -168,12 +117,10 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
         failures.push(error);
       }
     };
-    if (pending.size > 0) {
-      // Database work is still running: leave the tables and pools to it
-      // (the sessions' lock and statement timeouts end it) and report the leak.
-      for (const release of releases.splice(0)) release();
-      assertNoLeak("dropping and cleaning the run's tables and closing its pools");
-    }
+    // While database work is still running, leave the tables and pools to it
+    // (the sessions' lock and statement timeouts end it) and report the leak.
+    await work.settle().catch(() => undefined);
+    work.assertNoLeak("dropping and cleaning the run's tables and closing its pools");
     try {
       await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS "${noteTable}"`));
       await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS "${attachmentTable}"`));
@@ -183,11 +130,11 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
       await Promise.all([...processes.values()].map((kysely) => kysely.destroy()));
     }
     if (failures.length > 0) throw new AggregateError(failures, "PostgreSQL cleanup failed");
-  });
+  }, HOOK_MS);
 
   /** Removes events and rows left by an earlier test. */
   async function reset(): Promise<void> {
-    assertNoLeak("this test's reset");
+    work.assertNoLeak("this test's reset");
     await admin.rawSql!.execute(`DELETE FROM "${attachmentTable}"`);
     await admin.rawSql!.execute(`DELETE FROM "${noteTable}"`);
     await ensureCommitEventTables(admin);
@@ -198,10 +145,10 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     (await admin.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "namespace", op: "eq", value: NS }]));
 
   /** This run's server on `db`. */
-  const serve = (db: Adapter, plugins?: unknown[]) => serveCleanup(db, plugins, { tenant: NS });
-  /** Drains this run's events only. */
+  const serve = (db: Adapter, plugins?: unknown[]) => serveCleanup(db, plugins, { tenant: NS, track });
+  /** Drains this run's events only, tracked. */
   const drain = (db: Adapter, options: Parameters<typeof drainCommitEvents>[1]) =>
-    drainCommitEvents(db, { namespace: NS, ...options });
+    track(drainCommitEvents(db, { namespace: NS, ...options }));
 
   it.each([
     ["READ COMMITTED", undefined],
@@ -353,7 +300,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     for (let i = 0; i < keys.length; i++) expect((await app.remove(`att:${i}`)).body.result.ok).toBe(true);
 
     const store = new FakeObjectStore(keys);
-    const results = await Promise.all(
+    const results = await work.all(
       Array.from({ length: 4 }, () =>
         drain(startProcess(2), { resolve: resolveByReferences, deliver: deliverTo(store) })),
     );
@@ -473,7 +420,7 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     const app = await serve(writer);
     const second = await serve(other);
     await app.attach("att:1", "obj-1");
-    await Promise.all([app.remove("att:1"), second.remove("att:1")]);
+    await work.all([app.remove("att:1"), second.remove("att:1")]);
     expect((await events()).map((row) => row.record_id)).toEqual(["att:1"]);
   });
 });

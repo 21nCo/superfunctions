@@ -40,6 +40,14 @@ import {
   resolveByReferences,
   serveCleanup,
 } from "./helpers/commit-events-fixture.js";
+import {
+  deferred,
+  HOOK_MS,
+  liveWork,
+  SQL_LIMIT_SECONDS,
+  stillPending,
+  within,
+} from "./helpers/live-db-work.js";
 
 const url = process.env.DATAFN_TEST_MYSQL_URL;
 const collation = process.env.DATAFN_TEST_MYSQL_COLLATION;
@@ -81,19 +89,26 @@ const runNamespaces = [NS, EARLIER_NS, PAD_NS, ...LOOK_ALIKES];
 
 const processes = new Map<Adapter, Kysely<any>>();
 
+/** Tracked writes, drains and checked-out connections of this suite. */
+const work = liveWork();
+const { gate, track } = work;
+
 /** A new connection pool over the database, as a separate process would have. */
 function startProcess(max = 4): Adapter {
   const kysely = new Kysely<any>({
-    dialect: new MysqlDialect({
+    dialect: work.countConnections(new MysqlDialect({
       pool: createPool({ ...connection(), connectionLimit: max }) as any,
       // Per-session limits, so a lock a test or a leaked transaction holds
       // ends the waiting statement instead of blocking the suite, its reset
-      // or its cleanup (max_execution_time bounds plain reads).
+      // or its cleanup: row locks (innodb_lock_wait_timeout), metadata locks
+      // a DELETE, DROP or CREATE waits on (lock_wait_timeout), and plain
+      // reads (max_execution_time).
       onCreateConnection: async (session) => {
-        await session.executeQuery(CompiledQuery.raw("SET SESSION innodb_lock_wait_timeout = 20"));
-        await session.executeQuery(CompiledQuery.raw("SET SESSION max_execution_time = 20000"));
+        await session.executeQuery(CompiledQuery.raw(`SET SESSION innodb_lock_wait_timeout = ${SQL_LIMIT_SECONDS}`));
+        await session.executeQuery(CompiledQuery.raw(`SET SESSION lock_wait_timeout = ${SQL_LIMIT_SECONDS}`));
+        await session.executeQuery(CompiledQuery.raw(`SET SESSION max_execution_time = ${SQL_LIMIT_SECONDS * 1000}`));
       },
-    }),
+    })),
   });
   const db = kyselyAdapter({
     db: kysely,
@@ -108,75 +123,6 @@ async function stopProcess(db: Adapter): Promise<void> {
   const kysely = processes.get(db);
   processes.delete(db);
   await kysely?.destroy();
-}
-
-function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
-/** Parked transactions' releases and pending work of the running test; `settle` frees and awaits them. */
-const releases: Array<() => void> = [];
-/** Tracked work still running; each entry removes itself when it settles. */
-const pending = new Set<Promise<unknown>>();
-
-/** A release the test fires, and `settle` fires too if the test ended first. */
-function gate(): { promise: Promise<void>; resolve: () => void } {
-  const parked = deferred();
-  releases.push(() => parked.resolve());
-  return parked;
-}
-
-/** `work`, awaited by `settle` before the next test, reset, drop or pool close. */
-function track<T>(work: Promise<T>): Promise<T> {
-  const entry: Promise<unknown> = work.then(
-    () => void pending.delete(entry),
-    () => void pending.delete(entry),
-  );
-  pending.add(entry);
-  return work;
-}
-
-/** `promise`, or a rejection naming `label` once `ms` pass first. */
-async function within<T>(promise: Promise<T>, label: string, ms = 15_000): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, fail) => {
-        timer = setTimeout(() => fail(new Error(`timed out waiting for ${label}`)), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * Releases every parked transaction and waits for all tracked work to
- * settle. Work still running after the wait stays tracked: the next reset
- * and afterAll then refuse to touch the database under it.
- */
-async function settle(): Promise<void> {
-  for (const release of releases.splice(0)) release();
-  await within(Promise.all([...pending]), "parked writes and drains to settle", 30_000);
-}
-
-/** Throws, naming `step`, while tracked work an earlier test left is still running. */
-function assertNoLeak(step: string): void {
-  if (pending.size > 0) {
-    throw new Error(`${pending.size} tracked write(s) or drain(s) are still running; ${step} is skipped so it never runs under them`);
-  }
-}
-
-/** Whether `promise` is still pending after `ms`. */
-async function stillPending(promise: Promise<unknown>, ms = 300): Promise<boolean> {
-  const marker = Symbol("pending");
-  const winner = await Promise.race([promise.then(() => null, () => null), new Promise((done) => setTimeout(() => done(marker), ms))]);
-  return winner === marker;
 }
 
 /** Pool settings from DATAFN_TEST_MYSQL_URL, with the password from DATAFN_TEST_MYSQL_PASSWORD. */
@@ -237,6 +183,11 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
       throw new Error(`DATAFN_TEST_MYSQL_URL is set but the mysql2 driver is not installed (npm install --no-save mysql2): ${String(error)}`);
     }
     admin = startProcess();
+    // Every fixture session bounds its lock waits and reads.
+    const [limits] = await admin.rawSql!.query(
+      "SELECT @@SESSION.innodb_lock_wait_timeout AS innodb, @@SESSION.lock_wait_timeout AS metadata, @@SESSION.max_execution_time AS execution",
+    );
+    expect(Object.values(limits).map(Number)).toEqual([SQL_LIMIT_SECONDS, SQL_LIMIT_SECONDS, SQL_LIMIT_SECONDS * 1000]);
     // The guide's DDL must run as written: check it on tables named for this
     // run, which are dropped again, so the shared tables are never replaced.
     const ddl = guideDdl();
@@ -267,14 +218,26 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     if (collation) expect(shared.map((table) => table.coll)).toEqual([collation, collation]);
     for (const [table, columns] of Object.entries(INTERNAL_TABLE_SCHEMAS)) {
       const cols = columns.map((c) => "\`" + c.name + "\` " + (c.primaryKey ? "VARCHAR(191) NOT NULL PRIMARY KEY" : c.type === "integer" ? "BIGINT" : "TEXT")).join(", ");
-      await admin.rawSql!.execute("CREATE TABLE IF NOT EXISTS \`" + table + "\` (" + cols + ")");
+      await admin.rawSql!.execute("CREATE TABLE IF NOT EXISTS \`" + table + "\` (" + cols + ") ENGINE = InnoDB");
     }
-    await admin.rawSql!.execute(`CREATE TABLE \`${noteTable}\` (id varchar(191) primary key, \`__ns\` text, title text)`);
-    await admin.rawSql!.execute(`CREATE TABLE \`${attachmentTable}\` (id varchar(191) primary key, \`__ns\` text, \`objectId\` text, \`noteId\` text)`);
-  });
+    await admin.rawSql!.execute(`CREATE TABLE \`${noteTable}\` (id varchar(191) primary key, \`__ns\` text, title text) ENGINE = InnoDB`);
+    await admin.rawSql!.execute(`CREATE TABLE \`${attachmentTable}\` (id varchar(191) primary key, \`__ns\` text, \`objectId\` text, \`noteId\` text) ENGINE = InnoDB`);
+    // The guide's precondition: every table a watched write, its cascade or
+    // the resolver writes is transactional, or the event and the delete (or
+    // the decision and the resolver's writes) do not commit together.
+    const written = [noteTable, attachmentTable, ...Object.keys(INTERNAL_TABLE_SCHEMAS)];
+    const engines = await admin.rawSql!.query(
+      `SELECT TABLE_NAME AS name, ENGINE AS engine FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (${written.map(() => "?").join(", ")})`,
+      written,
+    );
+    expect(Object.fromEntries(engines.map((table) => [table.name, table.engine]))).toEqual(
+      Object.fromEntries(written.map((table) => [table, "InnoDB"])),
+    );
+  }, HOOK_MS);
 
-  // Before any later reset and before afterAll drops tables or closes pools.
-  afterEach(settle);
+  // Before any later reset and before afterAll drops tables or closes pools;
+  // the hook timeout is above settle's window.
+  afterEach(() => work.settle(), HOOK_MS);
 
   afterAll(async () => {
     const failures: unknown[] = [];
@@ -285,12 +248,10 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
         failures.push(error);
       }
     };
-    if (pending.size > 0) {
-      // Database work is still running: leave the tables and pools to it
-      // (the sessions' lock and statement timeouts end it) and report the leak.
-      for (const release of releases.splice(0)) release();
-      assertNoLeak("dropping and cleaning the run's tables and closing its pools");
-    }
+    // While database work is still running, leave the tables and pools to it
+    // (the sessions' lock and statement timeouts end it) and report the leak.
+    await work.settle().catch(() => undefined);
+    work.assertNoLeak("dropping and cleaning the run's tables and closing its pools");
     try {
       await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${noteTable}\``));
       await attempt(() => admin?.rawSql?.execute(`DROP TABLE IF EXISTS \`${attachmentTable}\``));
@@ -306,11 +267,11 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
       await Promise.all([...processes.values()].map((kysely) => kysely.destroy()));
     }
     if (failures.length > 0) throw new AggregateError(failures, "MySQL cleanup failed");
-  });
+  }, HOOK_MS);
 
   /** Removes events and rows left by an earlier test. */
   async function reset(): Promise<void> {
-    assertNoLeak("this test's reset");
+    work.assertNoLeak("this test's reset");
     await admin.rawSql!.execute(`DELETE FROM \`${attachmentTable}\``);
     await admin.rawSql!.execute(`DELETE FROM \`${noteTable}\``);
     await ensureCommitEventTables(admin);
@@ -324,10 +285,10 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
   const events = () => eventsOf(NS);
 
   /** This run's server on `db`. */
-  const serve = (db: Adapter, plugins?: unknown[]) => serveCleanup(db, plugins, { tenant: NS });
-  /** Drains this run's events only. */
+  const serve = (db: Adapter, plugins?: unknown[]) => serveCleanup(db, plugins, { tenant: NS, track });
+  /** Drains this run's events only, tracked. */
   const drain = (db: Adapter, options: Parameters<typeof drainCommitEvents>[1]) =>
-    drainCommitEvents(db, { namespace: NS, ...options });
+    track(drainCommitEvents(db, { namespace: NS, ...options }));
 
   it("resolves only after an in-flight write that reattaches the object commits, and then skips it", async () => {
     await reset();
@@ -488,7 +449,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     for (let i = 0; i < keys.length; i++) expect((await app.remove(`att:${i}`)).body.result.ok).toBe(true);
 
     const store = new FakeObjectStore(keys);
-    const results = await Promise.all(
+    const results = await work.all(
       Array.from({ length: 4 }, () =>
         drain(startProcess(2), { resolve: resolveByReferences, deliver: deliverTo(store) })),
     );
@@ -604,7 +565,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     const ns = PAD_NS;
     // The look-alikes are older, so a scan by namespace text limited to one
     // row would read one of them first.
-    const rows = [[`e0-${run}`, ns, 1_000], ...LOOK_ALIKES.map((namespace, i) => [`e${i + 1}-${run}`, namespace, 2_000 + i])] as const;
+    const rows: Array<[string, string, number]> = [[`e0-${run}`, ns, 1_000], ...LOOK_ALIKES.map((namespace, i): [string, string, number] => [`e${i + 1}-${run}`, namespace, 2_000 + i])];
     for (const [id, namespace, ageMs] of rows) {
       const now = new Date(Date.now() - ageMs).toISOString();
       await admin.internal.create(COMMIT_EVENT_OUTBOX_TABLE, {
@@ -706,7 +667,7 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
     const app = await serve(writer);
     const second = await serve(other);
     await app.attach("att:1", "obj-1");
-    await Promise.all([app.remove("att:1"), second.remove("att:1")]);
+    await work.all([app.remove("att:1"), second.remove("att:1")]);
     expect((await events()).map((row) => row.record_id)).toEqual(["att:1"]);
   });
 });
