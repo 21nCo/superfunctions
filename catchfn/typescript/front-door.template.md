@@ -41,27 +41,37 @@ errors.stop();
 sockets.stop();
 ```
 
-## Evidence events v1
+## Evidence event formats
 
-Every event has `schemaVersion: 1`, a `kind` (`"console"`, `"network"`,
+Every event has a `schemaVersion`, a `kind` (`"console"`, `"network"`,
 `"breadcrumb"`, `"error"` or `"websocket"`), a `seq` capture-order number and a `timestamp` in epoch
 milliseconds, plus the fields of its kind. The format is closed: extra fields
 are invalid. Check an event with `validateEvidenceEvent(event)` (returns a list
 of problems, empty when valid) or with any JSON Schema 2020-12 validator and
 the exported `evidenceEventSchema`. Integer fields (`seq`, `timestamp`,
-`status`, `lineno`, `colno`, `size`, `code`) are safe integers in both, and nested records (`data`, header
-records, objects in `args`) must be plain or null-prototype objects without a
+`argumentCount`, `status`, `lineno`, `colno`, `size`, `code`) are safe integers in both, and nested records (`data`, header
+records, and objects in legacy `args`) must be plain or null-prototype objects without a
 callable `toJSON`.
 
 | kind | fields |
 | --- | --- |
-| `console` | `level` (`log`, `info`, `warn`, `error`, `debug`), `args` |
+| `console` | `level` (`log`, `info`, `warn`, `error`, `debug`), `argumentCount`, `source` (`console`), optional `lineno` and `colno` |
 | `network` | `transport` (`fetch`, `xhr`), `method`, `url`, optional `status`, `statusText`, `duration`, `requestHeaders`, `responseHeaders` |
 | `breadcrumb` | `type` (`navigation`, `console`, `network`, `user`, `custom`), optional `message`, `data`, `category`, `level` (`debug`, `info`, `warning`, `error`) |
 | `error` | `source` (`error`, `unhandledrejection`), `message`, optional `name`, `stack`, `filename`, `lineno`, `colno`, `value` |
 | `websocket` | `type` (`open`, `message`, `close`, `error`), `url`, optional `direction` (`sent`, `received`) and `size` (messages), `code` and `wasClean` (close) |
 
 Captured events are frozen.
+
+Starting with 0.2.0, console collectors record metadata with `schemaVersion: 2`.
+The other collectors continue to emit version 1. Use `argumentCount`
+to show how many arguments were passed. The original console call receives
+the arguments unchanged, and the collector never inspects their contents.
+Wrapped calls omit coordinates and never request a stack. If your instrumentation
+already knows the numeric call site, use `collector.record(level, argumentCount,
+lineno, colno)` to record it directly. This method can be used without starting
+the console wrappers. The current validators accept saved v1 events with `args`
+from earlier releases. Update validators before consuming the new console events.
 
 ## Time-window queries
 
@@ -174,17 +184,23 @@ uncaught error while it runs.
 
 - An uncaught error is read from a platform `ErrorEvent` through the getters
   captured at load: `message` is the browser's text (`"Uncaught Error: boom"`)
-  when it has one, `filename` goes through `redactUrl`, and `lineno` and
-  `colno` are kept. An `error` event that is not an `ErrorEvent` (one the page
+  when it has one. The collector omits `data:` filenames because they contain
+  inline source. Other filenames go through `redactUrl`. The numeric `lineno`
+  and `colno` are kept. An `error` event that is not an `ErrorEvent` (one the page
   dispatches itself) is ignored.
 - An unhandled rejection's reason is read through the captured
   `PromiseRejectionEvent` getter, and an `unhandledrejection` event that is
   not a `PromiseRejectionEvent` is ignored. Only on a runtime without that
   class is the reason read from the event's own `reason` data property.
 - A thrown value or reason that is an `Error` gives `name`, `message` and
-  `stack`, serialized as one entry; reading them can run the error's own
-  getters, as for a console argument. Each URL in the stack goes through
-  `redactUrl`, keeping its `:line:column` suffix. Any other value is serialized into
+  `stack`, serialized as one entry; reading diagnostics can run the error's own
+  getters. A linear scan replaces absolute and `data:` stack URLs with
+  `[REDACTED_URL]` without expanding the retained input prefix. A URL token's
+  numeric suffix can belong to the URL, so the scan masks it too. The browser's
+  numeric error-event fields described above still carry locations. A `data:`
+  token masks the rest of its line because inline source can include spaces
+  and frame-like text. That rule can also hide a function label that contains
+  `data:`. Any other value is serialized into
   `value`, and `message` holds it as text (a string as is, anything else as
   its JSON). An uncaught error whose `ErrorEvent.error` is `null` or
   `undefined` has no `value`: a cross-origin `"Script error."` and an
@@ -271,7 +287,7 @@ constructs through the page's own class and is not observed.
   or adding a listener) is a no-op, and a `stop()` during that install leaves
   the session at once: a socket constructed meanwhile is never observed, also
   after a restart. Each collector holds at most one subscription.
-- Timestamps of the error and WebSocket collectors come from the `Date.now`
+- Timestamps of the console, error and WebSocket collectors come from the `Date.now`
   captured at load. An observation whose clock gives anything but a
   nonnegative safe integer is dropped; the event or send itself is unchanged.
   Loading never throws: with no `Date.now` to capture then (a throwing
@@ -305,8 +321,7 @@ Captured values are snapshotted under a closed set of forms:
 One entry is at most 10 KB of UTF-8 JSON; strings are cut and containers stop
 early with a `"[Truncated]"` marker (the last array item, or a record key
 whose value counts the omitted keys; `"[Truncated 2]"`, ... when the record
-already holds that key). A console event's argument list is one
-entry, and each argument counts its depth from 1. A breadcrumb's `data` and
+already holds that key). A breadcrumb's `data` and
 `message`, a network event's `url` and each header record, an error event's
 `message`, `filename` and thrown value (an `Error`'s name, message and stack
 together, or `value`), and a websocket event's `url`, are entries.
