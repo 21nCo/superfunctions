@@ -254,6 +254,18 @@ product in this order: `<core-slug>-v<version>` and `<cli-slug>-v<version>`, the
 `<bare-slug>-v<version>` once both are published. CI runs the same checks, without
 the registry, on every bare entry, so the three versions move together.
 
+A bare package's README is the product's full README, which npm shows as the
+package's page: what the product is; `npx <name>` when it has a command and
+`npm install <name>` when it exports a core; the CLI's main commands with examples;
+SDK usage importing from `"<name>"` when it exports a core; configuration; and
+links to the docs. The scoped packages appear only in a short `## Packages` section
+near the end, never as a redirect. It is kept in step with the product's own
+READMEs (CLI usage from the CLI's README, SDK usage from the core's), with links as
+absolute GitHub URLs, since npm cannot resolve relative ones. A README change
+reaches npm only with a release of the bare package together with whichever of its
+core and CLI it has: with the feature it documents, or as a patch for a README-only
+change.
+
 ### Python libraries
 
 `.github/workflows/publish-python.yml` releases these 12 projects independently:
