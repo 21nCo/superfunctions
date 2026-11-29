@@ -1,7 +1,6 @@
 const schemeCharacter = /[a-z0-9+.-]/i;
 const schemeStart = /[a-z]/i;
 const nonWhitespace = /\S/;
-const dataHeaderCharacter = /[a-z0-9!#$%&'*+./;=_~\-]/i;
 const maskedUrl = "[REDACTED_URL]";
 
 /** Redact whole URLs before retaining a prefix of the result. */
@@ -28,11 +27,13 @@ export function redactStack(stack: string, maxLength = Infinity, maxSourceLength
     while (cursor < stack.length && schemeCharacter.test(stack[cursor]!)) cursor += 1;
     let dataUrl = false;
     if (cursor - start === 4 && stack[cursor] === ":" && stack.slice(start, cursor).toLowerCase() === "data") {
-      let delimiter = cursor + 1;
-      // The MIME header cannot contain a bare colon. A sequence of malformed
-      // data: prefixes therefore never rescans the remainder of the line.
-      while (delimiter < stack.length && dataHeaderCharacter.test(stack[delimiter]!)) delimiter += 1;
-      dataUrl = stack[delimiter] === ",";
+      let content = cursor + 1;
+      while (stack[content] === " " || stack[content] === "\t") content += 1;
+      const next = stack[content];
+      // A function name can end in "data:" immediately before its separate
+      // parenthesized location. A URL itself can contain quoted or spaced
+      // MIME parameters, so avoid interpreting its header.
+      dataUrl = next !== undefined && next !== "(" && next !== "\r" && next !== "\n";
     }
     if (!dataUrl && (!stack.startsWith("://", cursor) || !nonWhitespace.test(stack[cursor + 3] ?? ""))) continue;
 

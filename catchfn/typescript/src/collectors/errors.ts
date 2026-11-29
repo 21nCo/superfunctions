@@ -40,16 +40,23 @@ function describe(value: SerializedValue): string {
   return text(typeof value === "string" ? value : JSON.stringify(value));
 }
 
-function readDiagnostic(error: Error, field: "name" | "message" | "stack"): string | undefined {
+interface Diagnostic {
+  text: string;
+  originalSizeKnown: boolean;
+}
+
+function readDiagnostic(error: Error, field: "name" | "message" | "stack"): Diagnostic | undefined {
   let value: unknown;
   try {
     value = error[field];
   } catch {
-    return UNSERIALIZABLE;
+    return { text: UNSERIALIZABLE, originalSizeKnown: true };
   }
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return { text: value, originalSizeKnown: true };
   const unboxed = platformRead(STRING_VALUE_OF, value);
-  return typeof unboxed === "string" ? unboxed : undefined;
+  // The earlier serializer could call custom conversions on a boxed string.
+  // Its serialized size is unknown, even though its intrinsic text is safe.
+  return typeof unboxed === "string" ? { text: unboxed, originalSizeKnown: false } : undefined;
 }
 
 /**
@@ -65,8 +72,8 @@ function thrown(value: unknown): Pick<Observation, "message" | "name" | "stack" 
   const name = readDiagnostic(value, "name");
   const message = readDiagnostic(value, "message");
   const serialized = serializeEntry({
-    ...(typeof name === "string" ? { name } : {}),
-    ...(typeof message === "string" ? { message } : {}),
+    ...(name ? { name: name.text } : {}),
+    ...(message ? { message: message.text } : {}),
   });
   const record = typeof serialized === "object" && serialized !== null && !Array.isArray(serialized) ? serialized : {};
   const result: Pick<Observation, "message" | "name" | "stack"> = {
@@ -75,10 +82,11 @@ function thrown(value: unknown): Pick<Observation, "message" | "name" | "stack" 
   if (typeof record.name === "string") result.name = record.name;
   // If a diagnostic was omitted or cut, its original cost is unavailable.
   // Leave the stack unread rather than allowing it to fill the freed space.
-  if (name === undefined || message === undefined || name !== record.name || message !== record.message) return result;
+  if (!name?.originalSizeKnown || !message?.originalSizeKnown ||
+      name.text !== record.name || message.text !== record.message) return result;
   const budget = MAX_ENTRY_BYTES - utf8Length(JSON.stringify({ ...result, stack: "" })) + 2;
   if (budget >= 2) {
-    const stack = readDiagnostic(value, "stack");
+    const stack = readDiagnostic(value, "stack")?.text;
     if (typeof stack === "string") {
       // Shortening a URL must not pull text into the retained prefix from
       // beyond the original byte budget. However, scan a URL that crosses

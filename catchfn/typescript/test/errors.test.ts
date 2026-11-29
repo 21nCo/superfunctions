@@ -133,15 +133,21 @@ describe("ErrorCollector", () => {
     collector.start();
     const error = new Error();
     const message = new String("test-boxed-message");
-    const conversion = vi.fn(() => "test-converted-message");
+    const conversion = vi.fn(() => "x".repeat(11_000));
     message.toString = conversion;
     Object.defineProperty(error, "message", { value: message });
-    Object.defineProperty(error, "stack", { value: new String("    at https://example.com/app.js:11:22") });
+    const read = vi.fn(() => "    at /test-local-path.js:11:22");
+    Object.defineProperty(error, "stack", { get: read });
     reject(error);
-    expect(collector.collect()[0]).toMatchObject({
-      message: "test-boxed-message", stack: "    at [REDACTED_URL]",
-    });
+    expect(collector.collect()[0]).toMatchObject({ message: "test-boxed-message" });
+    expect(collector.collect()[0]).not.toHaveProperty("stack");
     expect(conversion).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+
+    const boxedStack = new Error("test-message");
+    Object.defineProperty(boxedStack, "stack", { value: new String("    at https://example.com/app.js:11:22") });
+    reject(boxedStack);
+    expect(collector.collect()[1]?.stack).toBe("    at [REDACTED_URL]");
   });
 
   it("redacts a URL even when its authority crosses the output limit", () => {
@@ -218,10 +224,13 @@ describe("ErrorCollector", () => {
     expect(output).toBe("    at fn ([REDACTED_URL])");
   });
 
-  it("masks inline data URL frames including unencoded spaces", () => {
-    const stack = "    at load (data:text/javascript,export const marker = 'test-inline-source':1:2)\n    at next (/next.js:3:4)";
-    expect(redactStack(stack)).toBe("    at load ([REDACTED_URL])\n    at next (/next.js:3:4)");
-  });
+  it.each(["text/javascript", "text/javascript; charset=utf-8", 'text/javascript;note="two words"'])(
+    "masks inline data URL frames with media header %s",
+    (header) => {
+      const stack = "    at load (data:" + header + ",export const marker = 'test-inline-source':1:2)\n    at next (/next.js:3:4)";
+      expect(redactStack(stack)).toBe("    at load ([REDACTED_URL])\n    at next (/next.js:3:4)");
+    },
+  );
 
   it("retains a frame with data: in its function name and an ordinary location", () => {
     const stack = "    at load data: (/test-local.js:1:29)";
