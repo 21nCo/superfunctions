@@ -1,0 +1,27 @@
+filefn/docs/content/docs/reference/changelog.md
+  s_1eb217f2cbe12c::t_9845030bc4a0d7 12-13
+filefn/docs/static/llms-full.txt
+  s_1eb217f2cbe12c::t_e9a0d79c46117b 8395-8396
+filefn/server/src/__tests__/client-file-ids.test.ts
+  s_1eb217f2cbe12c::t_5b01c4b303b67d 11-14,3747,3750-3824
+filefn/server/src/schema.ts
+  s_1eb217f2cbe12c::t_0fe8f5bfcc143a 69-75,86
+filefn/server/src/upload-sessions/service.ts
+  s_1eb217f2cbe12c::t_96db42e35ddddb 274-278,281-284,1653,1658,1667,1683,1690-1695,1697,1705-1706,1717,1933-1935,1969-1970,1974
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "346bc683b183a9a4e74068c60443f700bf80c145",
+  "prompts": {},
+  "sessions": {
+    "s_1eb217f2cbe12c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b2155d1-b0bb-4e5e-bb89-8414e78e1489",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
