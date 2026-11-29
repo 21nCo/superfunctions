@@ -93,7 +93,7 @@ function headingAnchors(text) {
     const heading = /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
     if (!heading) continue;
     // The anchor comes from the displayed text: a link or image shows its label, code its contents, a tag nothing.
-    const shown = heading[1].replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<[^>]*>/g, '').replace(/`/g, '');
+    const shown = heading[1].replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<[^>]*>/g, '').replace(/[<>`]/g, '');
     const slug = shown.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
     const count = seen.get(slug) ?? 0;
     seen.set(slug, count + 1);
@@ -165,6 +165,11 @@ function codePositions(source) {
     else if (c === state || (c === '\n' && state !== '`')) state = 'code';
   }
   return code;
+}
+
+/** Text with HTML comments removed, and any comment delimiter left over (an unclosed one) removed too. */
+function withoutComments(text) {
+  return text.replace(/<!--[\s\S]*?-->/g, '').replace(/<!--|-->/g, '');
 }
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -400,7 +405,7 @@ export function renderReadme({ root, dir, name, core, cli, base, included = new 
     const joined = prose.join('\n');
     if (joined.lastIndexOf('<!--') > joined.lastIndexOf('-->')) throw new BareReadmeError(`${source} region "${include[2]}" leaves an HTML comment open`);
     // An empty region (blank or only comments) includes nothing, so it does not count towards the regions a template must include.
-    if (region.join('\n').replace(/<!--[\s\S]*?-->/g, '').trim() !== '') included.add(`${source}#${include[2]}`);
+    if (withoutComments(region.join('\n')).trim() !== '') included.add(`${source}#${include[2]}`);
     out.push(...frontDoorSpecifiers(absolutizeLinks(shiftHeadings(region, Number(include[3] ?? 0)), source, base, root), { name, core, cli }));
   }
   flush();
@@ -449,7 +454,7 @@ export function readmeProblems(text, manifest, { core = null, cli = null } = {})
     // The section names the scoped packages this front door stands for.
     const start = prose.findIndex(line => /^##\s+Packages\s*$/.test(line));
     const end = prose.findIndex((line, index) => index > start && /^##\s/.test(line));
-    const section = prose.slice(start, end === -1 ? undefined : end).join('\n').replace(/<!--[\s\S]*?-->/g, '');
+    const section = withoutComments(prose.slice(start, end === -1 ? undefined : end).join('\n'));
     for (const scoped of [core, cli].filter(Boolean)) {
       if (!new RegExp(`(?<![\\w@/.-])${escape(scoped)}(?![\\w/-]|\\.[\\w])`).test(section)) problems.push(`its "## Packages" section does not name ${scoped}`);
     }
