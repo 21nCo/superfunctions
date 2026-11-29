@@ -55,13 +55,23 @@ export interface RecordedCall {
 /**
  * One recorded answer: a status and body; `echo`, a 200 echoing the POST body
  * as Cloudflare does (with `overrides` applied to the result); a thrown
- * transport error; or a request that never answers until aborted.
+ * transport error; a request that never answers until aborted; one that never
+ * settles at all, abort or not; or `then`, given once `after` resolves.
  */
 export type RecordedResponse =
   | { status: number; body?: unknown }
   | { echo: Record<string, unknown>; status?: number }
   | { throws: unknown }
-  | { hang: true };
+  | { hang: true }
+  | { never: true }
+  | { after: Promise<unknown>; then: RecordedResponse };
+
+/** A promise and the function that resolves it, for pausing a recorded answer. */
+export function gate(): { opened: Promise<void>; open: () => void } {
+  let open = (): void => undefined;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { opened, open };
+}
 
 /** A `fetch` that answers from a queue of recorded responses and records each call. */
 export function recordingFetch(responses: RecordedResponse[] = [{ echo: {} }]): { fetch: typeof fetch; calls: RecordedCall[] } {
@@ -73,15 +83,24 @@ export function recordingFetch(responses: RecordedResponse[] = [{ echo: {} }]): 
     calls.push({ method: init?.method ?? 'GET', url: String(input), headers, body: typeof init?.body === 'string' ? init.body : undefined });
     const next = queue.shift();
     if (!next) throw new Error('No recorded response left');
-    if ('throws' in next) throw next.throws;
-    if ('echo' in next) return new Response(JSON.stringify(recordedToken(String(init?.body), next.echo)), { status: next.status ?? 200 });
-    if ('hang' in next) {
-      return new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
-    }
-    const text = next.body === undefined ? null : typeof next.body === 'string' ? next.body : JSON.stringify(next.body);
-    return new Response(text, { status: next.status, headers: { 'content-type': 'application/json' } });
+    return answer(next, init);
   }) as typeof fetch;
   return { fetch: fake, calls };
+}
+
+async function answer(next: RecordedResponse, init: RequestInit | undefined): Promise<Response> {
+  if ('after' in next) {
+    await next.after;
+    return answer(next.then, init);
+  }
+  if ('never' in next) return new Promise<Response>(() => undefined);
+  if ('throws' in next) throw next.throws;
+  if ('echo' in next) return new Response(JSON.stringify(recordedToken(String(init?.body), next.echo)), { status: next.status ?? 200 });
+  if ('hang' in next) {
+    return new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+  }
+  const text = next.body === undefined ? null : typeof next.body === 'string' ? next.body : JSON.stringify(next.body);
+  return new Response(text, { status: next.status, headers: { 'content-type': 'application/json' } });
 }
 
 /** Cloudflare's v4 envelope. */

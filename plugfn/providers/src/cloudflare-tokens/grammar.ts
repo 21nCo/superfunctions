@@ -111,7 +111,8 @@ function normalizeCloudflareTokenScope(input: CloudflareTokenScope): {
   const keys = Object.keys(input);
   for (let i = 0; i < keys.length; i++) { // NOSONAR: deliberate own-index loop
     // An unknown key would otherwise be dropped, and the token not narrowed the way the caller meant.
-    if (!SCOPE_KEYS.has(keys[i]!)) throw new TypeError(`A Cloudflare token scope has no ${JSON.stringify(keys[i])} field`);
+    // The message never quotes the key: caller input may hold a secret.
+    if (!SCOPE_KEYS.has(keys[i]!)) throw new TypeError('A Cloudflare token scope has a field the grammar does not know');
   }
   const rawAccount: unknown = input.account;
   const account = strings(typeof rawAccount === 'string' ? [rawAccount] : rawAccount, 'account', (id) => CLOUDFLARE_ID.test(id), 'one account ID');
@@ -133,8 +134,9 @@ function readCatalogue(catalogue: unknown): CloudflarePermissionCatalogue {
     const access: unknown = isRecord(entry) ? entry.access : undefined;
     const resource: unknown = isRecord(entry) ? entry.resource : undefined;
     if (!CLOUDFLARE_ID.test(id) || !ACCESS.has(access) || !RESOURCES.has(resource)) {
+      // The message never quotes the key: caller input may hold a secret.
       throw new TypeError(
-        `permissionGroups[${JSON.stringify(id)}] must be a 32-character hexadecimal ID mapped to { access: "read" | "write", resource: "account" | "zone" | "workersScript" }`,
+        'permissionGroups must map 32-character hexadecimal IDs to { access: "read" | "write", resource: "account" | "zone" | "workersScript" }',
       );
     }
     copy[id] = Object.freeze({ access, resource } as CloudflarePermissionGroup);

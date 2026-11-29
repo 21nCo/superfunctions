@@ -70,7 +70,7 @@ export function toTokenPolicies(scope: CloudflareTokenNormalizedScope, catalogue
   for (let i = 0; i < scope.permissionGroups.length; i++) { // NOSONAR: deliberate own-index loop over the frozen snapshot
     const id = scope.permissionGroups[i]!;
     const group = catalogue[id];
-    if (!group) throw new TypeError(`Unknown Cloudflare permission group ${id}`);
+    if (!group) throw new TypeError('The scope names a permission group the catalogue does not list');
     groups[group.resource].push(id);
   }
   const resources: Record<CloudflarePermissionResource, string[]> = { account: [accountResource(account)], zone: [], workersScript: [] };
@@ -98,7 +98,7 @@ export function toTokenPolicies(scope: CloudflareTokenNormalizedScope, catalogue
 }
 
 function exact(item: string, dimension: string): string {
-  if (item.endsWith('*')) throw new TypeError(`A child token names exact ${dimension}, not the prefix glob ${JSON.stringify(item)}`);
+  if (item.endsWith('*')) throw new TypeError(`A child token names exact ${dimension}, not prefix globs`);
   return item;
 }
 
