@@ -251,6 +251,65 @@ describe("create-clifn", () => {
     }
   });
 
+  /** Each case makes `link` in the working directory a symbolic link; it must be refused with nothing written anywhere. */
+  it.each([
+    [
+      "a link to an empty directory",
+      [] as string[],
+      async (link: string) => {
+        await mkdir(path.join(root, "referent"));
+        await symlink(path.join(root, "referent"), link, "dir");
+      },
+    ],
+    [
+      "a link to a non-empty directory, with --force",
+      ["--force"],
+      async (link: string) => {
+        await mkdir(path.join(root, "referent"));
+        await writeFile(path.join(root, "referent", "README.md"), "keep me");
+        await writeFile(path.join(root, "referent", "package.json"), "keep me");
+        await symlink(path.join(root, "referent"), link, "dir");
+      },
+    ],
+    [
+      "a dangling link, with --force",
+      ["--force"],
+      async (link: string) => symlink(path.join(root, "referent"), link, "dir"),
+    ],
+  ])("refuses a project directory that is %s and writes nothing", async (_case, flags, make) => {
+    await make(path.join(root, "linked"));
+    const before = await filesUnder(root);
+
+    for (const json of [true, false]) {
+      const result = await run(["linked", "--yes", ...flags, ...(json ? ["--json"] : [])]);
+
+      expect(result.code).toBe(1);
+      if (json) {
+        expect(parseDocument(result.stdout)).toMatchObject({
+          ok: false,
+          error: { code: "CLIFN_CREATE_TARGET_CONFLICT", details: { entries: ["."] } },
+        });
+      } else {
+        expect(result.stderr).toContain("is a symbolic link");
+      }
+      expect(await filesUnder(root)).toEqual(before);
+    }
+    expect((await lstat(path.join(root, "linked"))).isSymbolicLink()).toBe(true);
+    for (const file of before) {
+      if (file.startsWith("referent/")) {
+        expect(await readFile(path.join(root, file), "utf8")).toBe("keep me");
+      }
+    }
+  });
+
+  it("reads --json after the -- terminator as a directory, not the flag, when reporting an error", async () => {
+    const result = await run(["--colour", "--", "--json"]);
+
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("--colour");
+  });
+
   it("prints a next step that cd cannot read as an option", async () => {
     const result = await run(["--yes", "--name", "tool", "--json", "--", "-P"]);
 

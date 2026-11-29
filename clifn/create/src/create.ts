@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { lstat, mkdir, readdir, stat } from "node:fs/promises";
+import { readFileSync, type Stats } from "node:fs";
+import { lstat, mkdir, readdir } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -125,18 +125,29 @@ function checkDescription(description: string): string {
   return description;
 }
 
-/** Refuses a path that is not a directory, and a non-empty directory unless `force`. Never deletes anything. */
+/**
+ * Refuses a project directory that is a symbolic link (dangling or not), a path that is not a directory, and a
+ * non-empty directory unless `force`. Links among its ancestors (such as macOS `/var`) are followed as usual. Never
+ * deletes anything.
+ */
 async function checkTarget(directory: string, force: boolean): Promise<void> {
-  let isDirectory: boolean;
+  let entry: Stats;
   try {
-    isDirectory = (await stat(directory)).isDirectory();
+    entry = await lstat(directory);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return;
     }
     throw error;
   }
-  if (!isDirectory) {
+  if (entry.isSymbolicLink()) {
+    throw new CreateError(
+      "CLIFN_CREATE_TARGET_CONFLICT",
+      `Nothing was written: ${directory} is a symbolic link. Choose the directory it points to, or a new one, and run again`,
+      { details: { directory, entries: ["."] } },
+    );
+  }
+  if (!entry.isDirectory()) {
     throw new CreateError("CLIFN_CREATE_TARGET_NOT_DIRECTORY", `${directory} exists and is not a directory`, {
       details: { directory },
     });
@@ -310,7 +321,9 @@ export async function main(argv: readonly string[], options: CreateOptions = {})
         : new CreateError("CLIFN_CREATE_USAGE", `${(error as Error).message}. Run create-clifn --help for usage`);
   }
   // A flag error is still reported as a JSON document when --json was given.
-  const json = flags?.json ?? argv.includes("--json");
+  // Read the way parseArgs reads it: a `--json` after the `--` terminator is a directory, not the flag.
+  const terminator = argv.indexOf("--");
+  const json = flags?.json ?? (terminator === -1 ? argv : argv.slice(0, terminator)).includes("--json");
   const env = options.env ?? process.env;
   const runner = resolveRunnerOptions(
     { json, yes: flags?.yes },
