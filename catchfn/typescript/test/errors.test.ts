@@ -153,7 +153,7 @@ describe("ErrorCollector", () => {
     error.stack = "Error: test-truncated-frame\n    at run (" + url.href + ":12:34)";
     reject(error);
     const [event] = collector.collect();
-    expect(event?.stack).toContain("at run ([REDACTED_URL])");
+    expect(event?.stack).toContain("at run ([REDACTED_URL]…[Truncated]");
     expect(JSON.stringify(event)).not.toContain("test-hidden-username");
     expect(JSON.stringify(event)).not.toContain("test-password");
   });
@@ -171,7 +171,7 @@ describe("ErrorCollector", () => {
     const error = new Error("test-frame");
     error.stack = "Error: test-frame\n    at fn (https://example.com/?token=" + "a".repeat(11_000) + ":1111:8)";
     reject(error);
-    expect(collector.collect()[0]?.stack).toBe("Error: test-frame\n    at fn ([REDACTED_URL])…[Truncated]");
+    expect(collector.collect()[0]?.stack).toBe("Error: test-frame\n    at fn ([REDACTED_URL]…[Truncated]");
   });
 
   it("keeps nested URL credentials out of the retained prefix after removing a long query", () => {
@@ -187,7 +187,7 @@ describe("ErrorCollector", () => {
     error.stack = "Error: test-frame\n    at fn (" + script.href + ":11:22)";
     reject(error);
     const [event] = collector.collect();
-    expect(event?.stack).toBe("Error: test-frame\n    at fn ([REDACTED_URL])…[Truncated]");
+    expect(event?.stack).toBe("Error: test-frame\n    at fn ([REDACTED_URL]…[Truncated]");
     expect(JSON.stringify(event)).not.toContain("test-redirect");
   });
 
@@ -212,16 +212,20 @@ describe("ErrorCollector", () => {
     expect(redactStack(stack)).toBe("    at fn ([REDACTED_URL])");
   });
 
-  it("bounds retained delimiters before assembling a redacted stack", () => {
+  it("retains only one frame delimiter even after a long run of parentheses", () => {
     const stack = "    at fn (https://example.com/app.js:1:2" + ")".repeat(1_000_000);
     const output = redactStack(stack, 128);
-    expect(output).toHaveLength(128);
-    expect(output).toMatch(/^    at fn \(\[REDACTED_URL\]\)+$/);
+    expect(output).toBe("    at fn ([REDACTED_URL])");
   });
 
   it("masks inline data URL frames including unencoded spaces", () => {
     const stack = "    at load (data:text/javascript,export const marker = 'test-inline-source':1:2)\n    at next (/next.js:3:4)";
     expect(redactStack(stack)).toBe("    at load ([REDACTED_URL])\n    at next (/next.js:3:4)");
+  });
+
+  it("retains a frame with data: in its function name and an ordinary location", () => {
+    const stack = "    at load data: (/test-local.js:1:29)";
+    expect(redactStack(stack)).toBe(stack);
   });
 
   it("does not bring later stack text into the retained prefix when a URL shrinks", () => {
@@ -230,7 +234,18 @@ describe("ErrorCollector", () => {
     error.stack = "    at load (https://example.com/" + "a".repeat(11_000)
       + ")\n    at data:text/javascript,test-inline-source\n    at test-later-frame";
     reject(error);
-    expect(collector.collect()[0]?.stack).toBe("    at load ([REDACTED_URL])…[Truncated]");
+    expect(collector.collect()[0]?.stack).toBe("    at load ([REDACTED_URL]…[Truncated]");
+  });
+
+  it("leaves the stack unread when an omitted diagnostic has an unknown cost", () => {
+    collector.start();
+    const error = new Error("test-message");
+    Object.defineProperty(error, "name", { value: { data: "x".repeat(11_000) } });
+    const read = vi.fn(() => "    at /test-private-path.js:1:2");
+    Object.defineProperty(error, "stack", { get: read });
+    reject(error);
+    expect(collector.collect()[0]).not.toHaveProperty("stack");
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("stops parsing before frames beyond the retained stack prefix", () => {

@@ -73,9 +73,9 @@ function thrown(value: unknown): Pick<Observation, "message" | "name" | "stack" 
     message: typeof record.message === "string" ? record.message : "",
   };
   if (typeof record.name === "string") result.name = record.name;
-  // Once an earlier diagnostic exhausts the entry, leave the stack unread.
-  if ((typeof name === "string" && name !== record.name) ||
-      (typeof message === "string" && message !== record.message)) return result;
+  // If a diagnostic was omitted or cut, its original cost is unavailable.
+  // Leave the stack unread rather than allowing it to fill the freed space.
+  if (name === undefined || message === undefined || name !== record.name || message !== record.message) return result;
   const budget = MAX_ENTRY_BYTES - utf8Length(JSON.stringify({ ...result, stack: "" })) + 2;
   if (budget >= 2) {
     const stack = readDiagnostic(value, "stack");
