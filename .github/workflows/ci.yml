@@ -178,7 +178,10 @@ jobs:
     name: JavaScript
     needs: plan
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true')
-    runs-on: ubuntu-latest
+    # An 8 vCPU, 32 GB Blacksmith runner: this job is the longest required check, and a full run takes about 11 minutes
+    # there against 30-48 on a GitHub-hosted runner. Blacksmith serves actions/cache (the npm and Turbo caches) from its
+    # own cache store, so the steps are the same as on a GitHub-hosted runner.
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -287,15 +290,30 @@ jobs:
           node scripts/turbo-cache-merge.mjs --record typecheck --steps-dir "$RUNNER_TEMP/turbo-steps" || true
           exit "$status"
 
-      # Avoid oversubscribing hosted runners with many concurrent Vitest pools. The filters exclude every DevFn
-      # package, even on a full run: the DevFn tests job runs those.
+      # Four packages' tests at a time on the 8 vCPU runner (two on the 4 vCPU GitHub-hosted runner before), so the
+      # concurrent Vitest pools don't oversubscribe it. The filters exclude every DevFn package, even on a full run: the
+      # DevFn tests job runs those. scripts/ci-vitest-junit.mjs, loaded into every Node process of the step, makes each
+      # Vitest run also write a JUnit report under test-results/vitest-junit/ without changing its console output; the
+      # next step uploads them for the JavaScript test results job.
       - name: Test
         if: needs.plan.outputs.has_js_test == 'true'
+        env:
+          NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
         run: |
           status=0
-          ./node_modules/.bin/turbo run test --concurrency=2 --summarize ${{ needs.plan.outputs.js_test_filters }} || status=$?
+          ./node_modules/.bin/turbo run test --concurrency=4 --summarize ${{ needs.plan.outputs.js_test_filters }} || status=$?
           node scripts/turbo-cache-merge.mjs --record test --steps-dir "$RUNNER_TEMP/turbo-steps" || true
           exit "$status"
+
+      - name: Upload test results
+        if: ${{ !cancelled() && needs.plan.outputs.has_js_test == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: javascript-test-results
+          path: test-results/vitest-junit/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Lint
         if: needs.plan.outputs.has_js_lint == 'true'
@@ -332,6 +350,40 @@ jobs:
         with:
           path: .turbo/cache
           key: ${{ steps.turbo-cache-restore.outputs.cache-primary-key }}
+
+  # Reports the JavaScript job's JUnit results to Depot's test results. Depot's report action uploads only from a job on
+  # a Depot runner, so this small job takes the results the JavaScript job uploaded and reports them; the action signs
+  # in to Depot with the job's GitHub OIDC token (no secret). It never decides a check: a missing artifact or a failed
+  # upload is a warning, and the job runs whatever the JavaScript job's result, so failed tests are reported too. It runs
+  # only when the repository variable DEPOT_TEST_RESULTS is "true": Depot's runners must first be allowed to take this
+  # public repository's jobs, or the job would wait in the queue and hold the whole run open. It never runs for a pull
+  # request from a fork: only pushes and pull requests from branches of this repository use the Depot runner.
+  javascript-test-results:
+    name: JavaScript test results
+    needs: javascript
+    if: >-
+      github.repository == '21nCo/superfunctions' && (!cancelled() && needs.javascript.result != 'skipped' &&
+      vars.DEPOT_TEST_RESULTS == 'true' &&
+      (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: depot-ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download test results
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: javascript-test-results
+          path: test-results
+
+      - name: Report test results to Depot
+        if: steps.download.outcome == 'success'
+        continue-on-error: true
+        uses: depot/test-report-action@2ad5779840a9c63e884fa26f11d019768a27a941 # v1.0.1
+        with:
+          path: test-results
 
   # DevFn's real-process tests (SFNS-293) run one package at a time, apart from every other package's tests. The plan
   # selects the DevFn part of the JavaScript test selection: a full run selects every DevFn package. Like the JavaScript
