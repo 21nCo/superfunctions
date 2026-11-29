@@ -20,7 +20,7 @@ const ERROR_EVENT_ERROR = intrinsic(ERROR_EVENT_PROTOTYPE, "error");
 const REJECTION_EVENT_REASON = intrinsic(prototypeOf(globalValue("PromiseRejectionEvent")), "reason");
 const STRING_VALUE_OF = intrinsic(prototypeOf(globalValue("String")), "valueOf", "value");
 // Match the prefix after redactUrl's trim and the URL parser's C0, tab, and newline cleanup.
-const DATA_URL_FILENAME = /^[\u0000-\u0020\s]*d[\t\n\r]*a[\t\n\r]*t[\t\n\r]*a[\t\n\r]*:/i;
+const DATA_URL_FILENAME = /^[\u0000-\u0020]*d[\t\n\r]*a[\t\n\r]*t[\t\n\r]*a[\t\n\r]*:/i;
 
 let listeners = new Set<Listener>();
 let restore: (() => void) | undefined;
@@ -125,7 +125,7 @@ function readError(event: unknown, timestamp: number): Observation | undefined {
   if (typeof message === "string" && message !== "") observation.message = text(message);
   const filename = platformRead(ERROR_EVENT_FILENAME, event);
   // An inline script's URL includes its source. Keep only the numeric position.
-  if (typeof filename === "string" && filename !== "" && !DATA_URL_FILENAME.test(filename)) {
+  if (typeof filename === "string" && filename !== "" && !DATA_URL_FILENAME.test(filename.trimStart())) {
     observation.filename = text(redactUrl(filename));
   }
   const lineno = platformRead(ERROR_EVENT_LINENO, event);

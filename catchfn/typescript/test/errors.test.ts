@@ -73,6 +73,13 @@ describe("ErrorCollector", () => {
     expect(JSON.stringify(event)).not.toContain("test-inline-source");
   });
 
+  it("keeps a relative filename when URL parsing treats data: as part of the path", () => {
+    collector.start();
+    const filename = "\u0001\u00a0data:notes.js";
+    window.dispatchEvent(new ErrorEvent("error", { message: "boom", filename, lineno: 1, colno: 7 }));
+    expect(collector.collect()[0]).toMatchObject({ filename, lineno: 1, colno: 7 });
+  });
+
   it("records a thrown non-Error value and a cross-origin error without one", () => {
     collector.start();
     throwUncaught({ code: 42 });
