@@ -81,6 +81,16 @@ describe("config loading", () => {
       ["{ headers: new Map([['Authorization', 'API_TOKEN']]) }", "mcp.headers must be an object"],
       ["{ headers: ['API_TOKEN'] }", "mcp.headers must be an object"],
       ["{ headers: { Authorization: 'Bearer x y' } }", "mcp.headers.Authorization must name an environment variable"],
+      // Entries Object.entries skips would also vanish: symbol keys, non-enumerable and accessor properties.
+      ["{ headers: { [Symbol('Authorization')]: 'API_TOKEN' } }", "mcp.headers keys must be header names, not symbols"],
+      [
+        "{ headers: Object.defineProperty({}, 'Authorization', { value: 'API_TOKEN', enumerable: false }) }",
+        "mcp.headers.Authorization must be a plain enumerable data property",
+      ],
+      [
+        "{ headers: Object.defineProperty({}, 'Authorization', { get: () => 'API_TOKEN', enumerable: true }) }",
+        "mcp.headers.Authorization must be a plain enumerable data property",
+      ],
       ["{ http: 70000 }", "mcp.http must be an integer from 0 to 65535"],
       ["{ timeout: 0 }", "mcp.timeout must be an integer"],
       // Node timers fire at once past 2^31-1 ms, so the field names its own limit.

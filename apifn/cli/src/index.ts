@@ -14,7 +14,7 @@ import { runServeCommand } from "./commands/serve.js";
 import { runMockCommand } from "./commands/mock.js";
 import { runSnippetCommand } from "./commands/snippet.js";
 import { runSdkGenerateCommand } from "./commands/sdk.js";
-import { guardStdout, runMcpCommand } from "./commands/mcp.js";
+import { runMcpCommand } from "./commands/mcp.js";
 import { attachMcpValues, commandsClaiming, parseMcpArgv, type McpArgs } from "./commands/mcp-args.js";
 import { createOutput } from "./utils/output.js";
 
@@ -573,28 +573,15 @@ export async function runCli(
       const globals = getGlobals();
       const writeStderr = runOptions.stderr ?? ((text: string) => process.stderr.write(text));
       const args = mcpArgs ?? parseMcpArgv(argv);
-      // From before the config module loads, stdout writes and console output go to stderr: on
-      // stdio, stdout carries only protocol messages (and --list only the table). The command
-      // releases the guard when the server stops, or once loaded in --http mode.
-      const guard = guardStdout();
-      let config;
-      try {
-        ({ config } = await loadConfig({ cwd: runOptions.cwd, configPath: args.configPath }));
-      } catch (error) {
-        guard.release();
-        writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
-        exitCode = 2;
-        return;
-      }
+      // The command loads the config and router in a child process whose output goes to stderr:
+      // on stdio, stdout carries only protocol messages (and with --list only the table).
       const result = await runMcpCommand({
         args,
-        config,
         cwd: runOptions.cwd,
         quiet: globals.quiet,
         writeStdout: runOptions.stdout,
         writeStderr,
         signal: runOptions.signal,
-        stdoutGuard: guard,
       });
       if (result !== 0) exitCode = result;
     });

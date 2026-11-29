@@ -13,7 +13,8 @@ import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMcpFnClient, streamableHttpTarget, type McpFnClient } from "@mcpfn/client";
 import { stdioTarget } from "@mcpfn/client/stdio";
-import { guardStdout, isOwnHost, ownHosts, waitForShutdown } from "../src/commands/mcp.js";
+import { isOwnHost, ownHosts, runMcpCommand, waitForShutdown } from "../src/commands/mcp.js";
+import { parseMcpArgv } from "../src/commands/mcp-args.js";
 import { runCli } from "../src/index.js";
 import { tempDir } from "./temp-dirs.js";
 
@@ -44,9 +45,10 @@ function sendJson(res: import("node:http").ServerResponse, status: number, value
 }
 
 beforeAll(async () => {
-  // The CLI as published: the package's own bin entry, bundled the way `tsup` builds it.
+  // The CLI as published: the package's own bin entry and the loader it runs beside it, bundled
+  // the way `tsup` builds them.
   await build({
-    entry: { bin: path.join(PACKAGE_DIR, "src", "bin.ts") },
+    entry: { bin: path.join(PACKAGE_DIR, "src", "bin.ts"), "mcp-loader": path.join(PACKAGE_DIR, "src", "commands", "mcp-loader.ts") },
     format: ["esm"],
     outDir: BUILD_DIR,
     platform: "node",
@@ -159,29 +161,11 @@ describe("apifn mcp over stdio (built CLI)", () => {
   }, 30_000);
 
   it("writes nothing but protocol messages to stdout, reports skips on stderr and exits when stdin ends", async () => {
-    const child = spawn(process.execPath, [BIN, "mcp", "--base-url", apiUrl], {
-      cwd: FIXTURE_DIR,
-      env: childEnv({ APIFN_MCP_FIXTURE_TICKS: "1" }),
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = spawn(process.execPath, [BIN, "mcp", "--base-url", apiUrl], { cwd: FIXTURE_DIR, env: childEnv(), stdio: ["pipe", "pipe", "pipe"] });
     children.push(child);
     let stdout = "";
     let stderr = "";
-    const stderrListeners = new Set<() => void>();
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
-      for (const listener of stderrListeners) listener();
-    });
-    const stderrMatches = (pattern: RegExp) =>
-      new Promise<void>((resolve) => {
-        const check = () => {
-          if (!pattern.test(stderr)) return;
-          stderrListeners.delete(check);
-          resolve();
-        };
-        stderrListeners.add(check);
-        check();
-      });
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
     const listed = new Promise<void>((resolve) => {
       child.stdout.on("data", (chunk: Buffer) => {
         stdout += chunk.toString();
@@ -193,24 +177,25 @@ describe("apifn mcp over stdio (built CLI)", () => {
     send({ method: "notifications/initialized" });
     send({ id: 2, method: "tools/list" });
     await listed;
-    // The router keeps writing to process.stdout and the console while the server runs: wait for
-    // a tick written after the tools/list answer, which must reach stderr too.
-    const ticks = stderr.match(/fixture router tick \d+/g)?.length ?? 0;
-    await stderrMatches(new RegExp(`(?:fixture router tick \\d+[\\s\\S]*){${ticks + 1}}`));
-    await stderrMatches(/fixture router console tick \d+/);
+    // Long enough for several ticks of the router's open timer, had it kept running.
+    await new Promise((resolve) => setTimeout(resolve, 150));
     child.stdin.end();
+    // The router's timer is still open where it was loaded; the server exits on stdin end regardless.
     const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
 
     expect(code).toBe(0);
     const messages = stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(messages.every((message) => message.jsonrpc === "2.0")).toBe(true);
     expect(messages[0]).toMatchObject({ id: 1, result: { serverInfo: { name: "Fixture API", version: "2.3.4" } } });
-    // The config module and the router write at import (console.log, console.dir and
-    // process.stdout.write) and the router keeps writing while serving: stderr only.
-    for (const line of ["fixture config loaded", "fixture config banner", "fixture router loaded", "router dir", "fixture router banner", "fixture router tick", "fixture router console tick"]) {
+    // The config module and the router write at import (console.log, console.dir,
+    // process.stdout.write and file descriptor 1): stderr only.
+    for (const line of ["fixture config loaded", "fixture config banner", "fixture config fd1", "fixture router loaded", "router dir", "fixture router banner", "fixture router fd1"]) {
       expect(stdout).not.toContain(line);
       expect(stderr).toContain(line);
     }
+    expect(stdout).not.toContain("fixture router tick");
+    // The timer stopped with loading: no tick reached stderr after the server started serving.
+    expect(stderr.slice(stderr.indexOf("Skipped operations"))).not.toContain("fixture router tick");
     expect(stderr).toContain("Skipped operations (2):");
     expect(stderr).toContain("POST /users (createUser): [mutation-not-allowed]");
   }, 30_000);
@@ -281,9 +266,10 @@ describe("apifn mcp --list and setup errors (built CLI)", () => {
     const result = await runBin(["mcp", "--base-url", "http://127.0.0.1:9", "--list"]);
     expect(result.code).toBe(0);
     expect(result.stdout).toMatchSnapshot();
-    // The config and router write to the console and process.stdout at import: stderr, not the table.
+    // The config and router write to the console, process.stdout and file descriptor 1 at import:
+    // stderr, not the table.
     expect(result.stdout.startsWith("Tools (2):\n")).toBe(true);
-    for (const line of ["fixture config loaded", "fixture config banner", "fixture router loaded", "fixture router banner"]) {
+    for (const line of ["fixture config loaded", "fixture config banner", "fixture config fd1", "fixture router loaded", "fixture router banner", "fixture router fd1"]) {
       expect(result.stdout).not.toContain(line);
       expect(result.stderr).toContain(line);
     }
@@ -336,7 +322,7 @@ describe("apifn mcp options and config (in process)", () => {
     expect(flagged.stdout).toContain("007listUsers");
     expect(flagged.stdout).not.toMatch(/^ +007createUser/m);
     expect(flagged.stdout).not.toContain("cfg_");
-  });
+  }, 60_000);
 
   it("prints the list and exits 0 when the config's mcp block sets list", async () => {
     const dir = await tempDir("apifn-mcp-config-list-");
@@ -349,7 +335,7 @@ describe("apifn mcp options and config (in process)", () => {
     expect(result.stdout).toMatch(/^Tools \(2\):\n {2}listUsers +GET \/users /);
     expect(result.stdout).toMatch(/^ {2}getUser +GET \/users\/\{id\} /m);
     expect(result.stdout).toContain("Skipped operations (2):");
-  });
+  }, 60_000);
 
   it("rejects malformed invocations with exit 2", async () => {
     const cases: Array<[string[], string]> = [
@@ -366,7 +352,7 @@ describe("apifn mcp options and config (in process)", () => {
       const result = await list(argv);
       expect({ argv, code: result.code, stderr: result.stderr }).toEqual({ argv, code: 2, stderr: expect.stringContaining(message) });
     }
-  });
+  }, 60_000);
 });
 
 /** Runs the CLI in process and returns what it printed, cac's console help included. */
@@ -433,36 +419,56 @@ describe("apifn mcp dispatch and process state", () => {
     }
   });
 
-  it("sends stdout writes and the console to stderr while held, restoring both when the last overlapping hold ends", () => {
-    const realWrite = vi.fn(() => true);
-    const stderrWrite = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    const ownWrite = Object.getOwnPropertyDescriptor(process.stdout, "write");
-    process.stdout.write = realWrite as unknown as typeof process.stdout.write;
-    const original = { log: console.log, dir: console.dir };
-    try {
-      const first = guardStdout();
-      const second = guardStdout();
-      process.stdout.write("module banner\n");
-      console.dir({ banner: true });
-      expect(realWrite).not.toHaveBeenCalled();
-      expect(stderrWrite).toHaveBeenCalledWith("module banner\n");
-      // The guard alone still reaches the real stdout.
-      second.write('{"jsonrpc":"2.0"}\n');
-      expect(realWrite).toHaveBeenCalledWith('{"jsonrpc":"2.0"}\n');
-      first.release();
-      first.release();
-      expect(console.log).not.toBe(original.log);
-      expect(process.stdout.write).not.toBe(realWrite);
-      second.release();
-      expect(console.log).toBe(original.log);
-      expect(console.dir).toBe(original.dir);
-      expect(process.stdout.write).toBe(realWrite);
-    } finally {
-      stderrWrite.mockRestore();
-      if (ownWrite) Object.defineProperty(process.stdout, "write", ownWrite);
-      else delete (process.stdout as { write?: unknown }).write;
-    }
-  });
+  it("leaves the console and process.stdout as they were in --list, --http and stdio modes, while serving too", async () => {
+    const methods = ["log", "info", "debug", "dir", "table", "warn", "error", "trace"] as const;
+    const before = { write: process.stdout.write, ...Object.fromEntries(methods.map((name) => [name, console[name]])) };
+    const unchanged = (when: string) => {
+      const now = { write: process.stdout.write, ...Object.fromEntries(methods.map((name) => [name, console[name]])) };
+      for (const [name, value] of Object.entries(before)) expect({ when, name, same: now[name as keyof typeof now] === value }).toEqual({ when, name, same: true });
+    };
+    const quietOptions = { cwd: FIXTURE_DIR, stdout: () => {}, stderr: () => {} };
+
+    expect(await runCli(["mcp", "--base-url", "http://127.0.0.1:9", "--list"], quietOptions)).toBe(0);
+    unchanged("after --list");
+
+    const http = new AbortController();
+    let httpLog = "";
+    let listening!: () => void;
+    const started = new Promise<void>((resolve) => (listening = resolve));
+    const httpRun = runCli(["mcp", "--base-url", "http://127.0.0.1:9", "--http", "0"], {
+      cwd: FIXTURE_DIR,
+      signal: http.signal,
+      stdout: () => {},
+      stderr: (text) => {
+        httpLog += text;
+        if (httpLog.includes("listening on")) listening();
+      },
+    });
+    await started;
+    unchanged("while serving --http");
+    http.abort();
+    expect(await httpRun).toBe(0);
+    unchanged("after --http");
+
+    // stdio through injected streams: the protocol channel is the stream, never process.stdout.
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    let frames = "";
+    const answered = new Promise<void>((resolve) =>
+      stdout.on("data", (chunk: Buffer) => {
+        frames += chunk.toString();
+        if (frames.includes('"id":1')) resolve();
+      })
+    );
+    const stdioRun = runMcpCommand({ args: parseMcpArgv(["mcp", "--base-url", "http://127.0.0.1:9"]), cwd: FIXTURE_DIR, writeStderr: () => {}, stdin, stdout });
+    stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1.0.0" } } })}\n`);
+    await answered;
+    unchanged("while serving stdio");
+    stdin.end();
+    expect(await stdioRun).toBe(0);
+    unchanged("after stdio");
+    expect(JSON.parse(frames.split("\n")[0])).toMatchObject({ jsonrpc: "2.0", id: 1, result: { serverInfo: { name: "Fixture API" } } });
+  }, 60_000);
 
   it("stops waiting at once for a stdin that already ended or was destroyed, and removes its listeners", async () => {
     const destroyed = new PassThrough();

@@ -1,34 +1,32 @@
-import { Console } from "node:console";
-import { readFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
-import { parse as parseYaml } from "yaml";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createMcpFnServer, type McpFnServer } from "@mcpfn/core";
 import { fromOpenAPI, httpExecutor, type FromOpenApiResult, type OpenApiDocumentFields, type OpenApiSkipCode } from "@mcpfn/core/openapi";
-import type { ApifnConfig } from "../config.js";
-import { buildSpecFromRouter } from "./generate.js";
+import type { ApifnMcpConfig } from "../config.js";
 import { McpUsageError, type McpArgs } from "./mcp-args.js";
+import type { McpLoadRequest, McpLoadResult } from "./mcp-loader.js";
 
 export interface McpCommandOptions {
   args: McpArgs;
-  config: ApifnConfig;
   cwd?: string;
-  /** Receives `--list` output (default: the guard's real stdout). */
+  /** Receives `--list` output (default: process.stdout). */
   writeStdout?: (text: string) => void;
+  /** Receives log lines and everything the config and router modules print while they load. */
   writeStderr: (text: string) => void;
   quiet?: boolean;
-  /** Stops a running server; the command then resolves with 0. */
+  /** Stops loading or a running server; the command then resolves with 0. */
   signal?: AbortSignal;
   env?: Readonly<Record<string, string | undefined>>;
-  /**
-   * A stdout guard the caller took before loading the config; the command takes its own otherwise.
-   * The command releases it: in stdio mode when the server stops, in HTTP mode once the router or
-   * spec has loaded, and on every early return.
-   */
-  stdoutGuard?: StdoutGuard;
+  /** The stdio protocol channel (default: process.stdin and process.stdout). */
+  stdin?: Readable;
+  stdout?: Writable;
 }
 
 /** The settings a run uses after `mcp` config and flags are merged (flags win). */
@@ -58,8 +56,25 @@ function parseInteger(value: string, flag: string, min: number, max: number): nu
   return parsed;
 }
 
-function resolveSettings(args: McpArgs, config: ApifnConfig): McpSettings {
-  const mcp = config.mcp ?? {};
+interface FlagNumbers {
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+  httpPort?: number;
+}
+
+/** The numeric flags, checked before any user code loads. */
+function parseFlagNumbers(args: McpArgs): FlagNumbers {
+  return {
+    timeoutMs: args.timeout !== undefined ? parseInteger(args.timeout, "--timeout", 1, MAX_TIMEOUT_MS) : undefined,
+    maxResponseBytes:
+      args.maxResponseBytes !== undefined
+        ? parseInteger(args.maxResponseBytes, "--max-response-bytes", 1, Number.MAX_SAFE_INTEGER)
+        : undefined,
+    httpPort: args.http !== undefined ? parseInteger(args.http, "--http", 0, 65535) : undefined,
+  };
+}
+
+function resolveSettings(args: McpArgs, flags: FlagNumbers, mcp: ApifnMcpConfig): McpSettings {
   const headers = new Map<string, [string, string]>();
   for (const [header, variable] of Object.entries(mcp.headers ?? {})) headers.set(header.toLowerCase(), [header, variable]);
   for (const [header, variable] of args.headerEnv ?? []) headers.set(header.toLowerCase(), [header, variable]);
@@ -71,29 +86,80 @@ function resolveSettings(args: McpArgs, config: ApifnConfig): McpSettings {
     includeDeprecated: args.includeDeprecated ?? mcp.includeDeprecated ?? false,
     prefix: args.prefix ?? mcp.prefix,
     headers,
-    timeoutMs: args.timeout !== undefined ? parseInteger(args.timeout, "--timeout", 1, MAX_TIMEOUT_MS) : mcp.timeout,
-    maxResponseBytes:
-      args.maxResponseBytes !== undefined
-        ? parseInteger(args.maxResponseBytes, "--max-response-bytes", 1, Number.MAX_SAFE_INTEGER)
-        : mcp.maxResponseBytes,
-    httpPort: args.http !== undefined ? parseInteger(args.http, "--http", 0, 65535) : mcp.http,
+    timeoutMs: flags.timeoutMs ?? mcp.timeout,
+    maxResponseBytes: flags.maxResponseBytes ?? mcp.maxResponseBytes,
+    httpPort: flags.httpPort ?? mcp.http,
   };
 }
 
-async function loadDocument(args: McpArgs, config: ApifnConfig, cwd: string): Promise<Record<string, unknown>> {
-  const specPath = args.specPath ?? (args.routerPath === undefined ? config.mcp?.spec : undefined);
-  if (specPath !== undefined) {
-    const parsed: unknown = parseYaml(await readFile(path.resolve(cwd, specPath), "utf8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new McpUsageError(`${specPath} is not an OpenAPI document object`);
+/** The loader entry beside this module: built JavaScript, or the TypeScript source under a test runner. */
+function loaderFile(): string {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  for (const name of ["mcp-loader.js", "mcp-loader.ts"]) {
+    const file = path.join(dir, name);
+    if (existsSync(file)) return file;
+  }
+  throw new Error(`apifn mcp: its loader is missing beside ${dir}`);
+}
+
+function loaderArgs(file: string): string[] {
+  if (!file.endsWith(".ts")) return [file];
+  // The TypeScript source (tests run the command from src): load it through jiti, as the config is.
+  const jiti = pathToFileURL(createRequire(import.meta.url).resolve("jiti")).href;
+  const source = `const m = await import(${JSON.stringify(jiti)}); ` +
+    `await (m.createJiti ?? m.default.createJiti)(import.meta.url).import(${JSON.stringify(file)});`;
+  return ["--input-type=module", "-e", source];
+}
+
+/**
+ * Loads the config and the router (or spec) in a child process (see mcp-loader.ts) whose output
+ * goes to `writeStderr`. Resolves with the document and the config's mcp block, or undefined when
+ * `signal` stops it; throws a usage error naming what failed to load.
+ */
+async function loadInChild(
+  request: McpLoadRequest,
+  writeStderr: (text: string) => void,
+  signal: AbortSignal | undefined
+): Promise<{ doc: Record<string, unknown>; mcp: ApifnMcpConfig } | undefined> {
+  if (signal?.aborted) return undefined;
+  const child = spawn(process.execPath, loaderArgs(loaderFile()), {
+    cwd: request.cwd,
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+    serialization: "json",
+  });
+  const output = [child.stdout, child.stderr].filter((stream) => stream !== null);
+  for (const stream of output) {
+    stream.setEncoding("utf8");
+    stream.on("data", (text: string) => writeStderr(text));
+  }
+  // A process the user modules started may hold the output pipes after the loader exits: stop
+  // waiting for them shortly after the exit, so they cannot keep this process alive.
+  child.once("exit", () => setTimeout(() => output.forEach((stream) => stream.destroy()), 500).unref());
+  const stop = () => child.kill();
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    const { result, code, spawnError } = await new Promise<{ result?: McpLoadResult; code: number | null; spawnError?: Error }>(
+      (resolve) => {
+        let result: McpLoadResult | undefined;
+        child.once("message", (message: McpLoadResult) => (result = message));
+        child.on("error", (error) => resolve({ code: null, spawnError: error }));
+        child.once("close", (code) => resolve({ result, code }));
+        // A failed send means the loader already exited; "close" reports that.
+        child.send(request, () => {});
+      }
+    );
+    if (signal?.aborted) return undefined;
+    if (spawnError) throw new McpUsageError(`apifn mcp could not start its loader: ${spawnError.message}`);
+    if (result?.ok === true && result.doc && typeof result.doc === "object" && !Array.isArray(result.doc)) {
+      return { doc: result.doc, mcp: result.mcp ?? {} };
     }
-    return parsed as Record<string, unknown>;
+    if (result?.ok === false) throw new McpUsageError(String(result.error));
+    throw new McpUsageError(`Loading the config and router stopped before it finished (exit code ${code ?? "none"})`);
+  } finally {
+    signal?.removeEventListener("abort", stop);
+    // Every path, a throw included, leaves no loader behind waiting on its IPC channel.
+    if (child.exitCode === null && child.signalCode === null) child.kill();
   }
-  if (args.routerPath === undefined && config.router === undefined) {
-    throw new McpUsageError("Pass [routerPath] or --spec <path>, or set router or mcp.spec in the config.");
-  }
-  const { doc } = await buildSpecFromRouter({ routerPath: args.routerPath, cwd, config });
-  return doc as unknown as Record<string, unknown>;
 }
 
 /** `--base-url`, else the document's single `servers` entry with its variables' defaults. */
@@ -164,85 +230,10 @@ function formatTools(result: FromOpenApiResult<undefined>): string {
   return `Tools (${result.tools.length}):\n${lines.join("\n")}${lines.length ? "\n" : ""}`;
 }
 
-/** Every console method; the stdout-bound ones (log, info, debug, dir, table, count, time...) matter. */
-const CONSOLE_METHODS = [
-  "log", "info", "debug", "dir", "dirxml", "table", "count", "countReset", "time", "timeEnd", "timeLog",
-  "group", "groupCollapsed", "groupEnd", "trace", "warn", "error", "assert",
-] as const;
-
-/** Keeps the real stdout for protocol messages (or the `--list` table) while it is held. */
-export interface StdoutGuard {
-  /** Writes to the real stdout; false asks the caller to wait for `drain`, as `Writable.write` does. */
-  write(text: string): boolean;
-  /** Ends this hold; repeat calls do nothing. Overlapping holds restore stdout when the last ends. */
-  release(): void;
-}
-
-type StdoutWrite = typeof process.stdout.write;
-
-interface SavedStdout {
-  console: Record<string, unknown>;
-  /** process.stdout's own `write` property, if it had one, to put back as it was. */
-  ownWrite?: PropertyDescriptor;
-  realWrite: StdoutWrite;
-}
-
-let guardDepth = 0;
-let saved: SavedStdout | undefined;
-
-/**
- * Sends `process.stdout.write` and every console method to stderr until the returned guard is
- * released; the guard alone still writes to the real stdout. In stdio mode stdout is the protocol
- * channel, so taking the guard before the config and router modules load keeps their import-time
- * and later output (console, banners, stream loggers) off it. Code that writes to file descriptor
- * 1 itself, bypassing process.stdout, is beyond its reach.
- */
-export function guardStdout(): StdoutGuard {
-  if (guardDepth === 0) {
-    const target = console as unknown as Record<string, unknown>;
-    const stderrConsole = new Console({ stdout: process.stderr, stderr: process.stderr }) as unknown as Record<
-      string,
-      (...values: unknown[]) => void
-    >;
-    saved = {
-      console: {},
-      ownWrite: Object.getOwnPropertyDescriptor(process.stdout, "write"),
-      realWrite: process.stdout.write,
-    };
-    for (const method of CONSOLE_METHODS) {
-      saved.console[method] = target[method];
-      target[method] = stderrConsole[method].bind(stderrConsole);
-    }
-    const toStderr = (...args: unknown[]): boolean =>
-      (process.stderr.write as (...values: unknown[]) => boolean).apply(process.stderr, args);
-    process.stdout.write = toStderr as StdoutWrite;
-  }
-  guardDepth += 1;
-  const realWrite = saved!.realWrite;
-  let released = false;
-  return {
-    write: (text) => realWrite.call(process.stdout, text),
-    release: () => {
-      if (released) return;
-      released = true;
-      guardDepth -= 1;
-      if (guardDepth === 0 && saved) {
-        Object.assign(console, saved.console);
-        if (saved.ownWrite) Object.defineProperty(process.stdout, "write", saved.ownWrite);
-        else delete (process.stdout as { write?: unknown }).write;
-        saved = undefined;
-      }
-    },
-  };
-}
-
 type McpTransport = Parameters<McpFnServer<undefined>["connect"]>[0];
 type JsonRpcMessage = Parameters<McpTransport["send"]>[0];
 
-/**
- * MCP's stdio framing, one JSON-RPC message per line, read from `input` and written through
- * `output` (the guard's real stdout) rather than `process.stdout.write`, which the guard redirects.
- */
+/** MCP's stdio framing: one JSON-RPC message per line, read from `input` and written to `output`. */
 export class LineTransport implements McpTransport {
   onclose?: () => void;
   onerror?: (error: Error) => void;
@@ -252,7 +243,7 @@ export class LineTransport implements McpTransport {
 
   constructor(
     private readonly input: Readable,
-    private readonly output: { write(text: string): boolean; drained(): Promise<void> }
+    private readonly output: Writable
   ) {}
 
   private readonly onData = (chunk: Buffer | string) => {
@@ -286,7 +277,7 @@ export class LineTransport implements McpTransport {
   }
 
   async send(message: JsonRpcMessage): Promise<void> {
-    if (!this.output.write(`${JSON.stringify(message)}\n`)) await this.output.drained();
+    if (!this.output.write(`${JSON.stringify(message)}\n`)) await new Promise((resolve) => this.output.once("drain", resolve));
   }
 
   async close(): Promise<void> {
@@ -317,14 +308,13 @@ export function waitForShutdown(signal: AbortSignal | undefined, stdin?: Readabl
   });
 }
 
-async function serveStdio(server: McpFnServer<undefined>, guard: StdoutGuard, signal: AbortSignal | undefined): Promise<void> {
-  const stdin = process.stdin;
-  await server.connect(
-    new LineTransport(stdin, {
-      write: (text) => guard.write(text),
-      drained: () => new Promise((resolve) => process.stdout.once("drain", () => resolve())),
-    })
-  );
+async function serveStdio(
+  server: McpFnServer<undefined>,
+  stdin: Readable,
+  stdout: Writable,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  await server.connect(new LineTransport(stdin, stdout));
   try {
     await waitForShutdown(signal, stdin);
   } finally {
@@ -432,65 +422,67 @@ async function serveHttp(
  * base URL with the operator's headers. Returns the exit code: 2 for a usage or setup error.
  */
 export async function runMcpCommand(options: McpCommandOptions): Promise<number> {
-  const cwd = options.cwd ?? process.cwd();
-  const { args, config } = options;
+  const cwd = path.resolve(options.cwd ?? process.cwd());
+  const { args } = options;
   const log = (text: string) => {
     if (!options.quiet) options.writeStderr(text);
   };
-  const guard = options.stdoutGuard ?? guardStdout();
+  const fail = (error: unknown) => {
+    options.writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 2;
+  };
+  let flags: FlagNumbers;
   try {
-    let settings: McpSettings;
-    try {
-      settings = resolveSettings(args, config);
-    } catch (error) {
-      options.writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
-      return 2;
-    }
-    let result: FromOpenApiResult<undefined>;
-    let info: { name: string; version: string };
-    try {
-      const doc = await loadDocument(args, config, cwd);
-      const executor = httpExecutor({
-        baseUrl: resolveBaseUrl(doc, settings.baseUrl),
-        headers: resolveHeaders(settings, options.env ?? process.env),
-        timeoutMs: settings.timeoutMs,
-        maxResponseBytes: settings.maxResponseBytes,
-      });
-      result = fromOpenAPI(doc as OpenApiDocumentFields, {
-        executor,
-        include: settings.include,
-        exclude: settings.exclude,
-        allowMutations: settings.allowMutations,
-        includeDeprecated: settings.includeDeprecated,
-        prefix: settings.prefix,
-      });
-      const docInfo = (doc.info ?? {}) as { title?: unknown; version?: unknown };
-      info = {
-        name: typeof docInfo.title === "string" && docInfo.title ? docInfo.title : "apifn",
-        version: typeof docInfo.version === "string" && docInfo.version ? docInfo.version : "0.0.0",
-      };
-    } catch (error) {
-      options.writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
-      return 2;
-    }
-
-    if (args.list || config.mcp?.list === true) {
-      const table = formatTools(result) + formatSkipped(result);
-      if (options.writeStdout) options.writeStdout(table);
-      else guard.write(table);
-      return 0;
-    }
-    log(formatSkipped(result));
-    const server = createMcpFnServer({ info, registry: result.registry });
-    if (settings.httpPort !== undefined) {
-      // stdout is not a protocol channel over HTTP: the loaded modules' later output keeps its place.
-      guard.release();
-      await serveHttp(server, settings.httpPort, options.signal, log);
-    } else {
-      await serveStdio(server, guard, options.signal);
-    }
-    return 0;
-  } finally {
-    guard.release();
+    flags = parseFlagNumbers(args);
+  } catch (error) {
+    return fail(error);
   }
+  let result: FromOpenApiResult<undefined>;
+  let info: { name: string; version: string };
+  let settings: McpSettings;
+  let list: boolean;
+  try {
+    const loaded = await loadInChild(
+      { cwd, configPath: args.configPath, routerPath: args.routerPath, specPath: args.specPath },
+      options.writeStderr,
+      options.signal
+    );
+    if (!loaded) return 0;
+    const { doc, mcp } = loaded;
+    settings = resolveSettings(args, flags, mcp);
+    list = args.list || mcp.list === true;
+    const executor = httpExecutor({
+      baseUrl: resolveBaseUrl(doc, settings.baseUrl),
+      headers: resolveHeaders(settings, options.env ?? process.env),
+      timeoutMs: settings.timeoutMs,
+      maxResponseBytes: settings.maxResponseBytes,
+    });
+    result = fromOpenAPI(doc as OpenApiDocumentFields, {
+      executor,
+      include: settings.include,
+      exclude: settings.exclude,
+      allowMutations: settings.allowMutations,
+      includeDeprecated: settings.includeDeprecated,
+      prefix: settings.prefix,
+    });
+    const docInfo = (doc.info ?? {}) as { title?: unknown; version?: unknown };
+    info = {
+      name: typeof docInfo.title === "string" && docInfo.title ? docInfo.title : "apifn",
+      version: typeof docInfo.version === "string" && docInfo.version ? docInfo.version : "0.0.0",
+    };
+  } catch (error) {
+    return fail(error);
+  }
+
+  if (list) {
+    const table = formatTools(result) + formatSkipped(result);
+    if (options.writeStdout) options.writeStdout(table);
+    else process.stdout.write(table);
+    return 0;
+  }
+  log(formatSkipped(result));
+  const server = createMcpFnServer({ info, registry: result.registry });
+  if (settings.httpPort !== undefined) await serveHttp(server, settings.httpPort, options.signal, log);
+  else await serveStdio(server, options.stdin ?? process.stdin, options.stdout ?? process.stdout, options.signal);
+  return 0;
 }

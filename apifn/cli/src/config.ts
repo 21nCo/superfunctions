@@ -118,9 +118,17 @@ function validateMcpConfig(value: unknown): void {
     if (prototype !== Object.prototype && prototype !== null) {
       throw new Error("mcp.headers must be an object of header name to environment variable name");
     }
-    for (const [header, variable] of Object.entries(mcp.headers as Record<string, unknown>)) {
+    // Every own key, so a symbol key or a non-enumerable or accessor entry, which the command
+    // would drop, is an error rather than a silently missing credential.
+    for (const key of Reflect.ownKeys(mcp.headers as object)) {
+      if (typeof key === "symbol") throw new Error("mcp.headers keys must be header names, not symbols");
+      const descriptor = Object.getOwnPropertyDescriptor(mcp.headers, key)!;
+      if (!descriptor.enumerable || !("value" in descriptor)) {
+        throw new Error(`mcp.headers.${key} must be a plain enumerable data property`);
+      }
+      const variable: unknown = descriptor.value;
       if (typeof variable !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(variable)) {
-        throw new Error(`mcp.headers.${header} must name an environment variable`);
+        throw new Error(`mcp.headers.${key} must name an environment variable`);
       }
     }
   }

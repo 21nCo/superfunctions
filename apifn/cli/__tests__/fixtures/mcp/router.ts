@@ -1,17 +1,18 @@
+import { writeSync } from "node:fs";
+
 // Fixture router for `apifn mcp`: two reads, one mutation and one deprecated read.
-// Writes to the console and to process.stdout at import, and (when the stdio test asks) while the
-// server runs, as a logger would; stdio mode must keep all of it off stdout.
+// Writes at import through the console, process.stdout and file descriptor 1, as a logger would,
+// and leaves a timer running that writes to file descriptor 1; stdio mode must keep all of it off
+// stdout, and the timer must neither write while the server runs nor keep the server alive.
 console.log("fixture router loaded");
 console.dir({ fixture: "router dir" });
 process.stdout.write("fixture router banner\n");
-if (process.env.APIFN_MCP_FIXTURE_TICKS === "1") {
-  let tick = 0;
-  setInterval(() => {
-    tick += 1;
-    process.stdout.write(`fixture router tick ${tick}\n`);
-    console.log(`fixture router console tick ${tick}`);
-  }, 25).unref();
-}
+writeSync(1, "fixture router fd1\n");
+let tick = 0;
+setInterval(() => {
+  tick += 1;
+  writeSync(1, `fixture router tick ${tick}\n`);
+}, 25);
 
 const user = {
   type: "object",
