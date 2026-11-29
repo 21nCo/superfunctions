@@ -12,6 +12,8 @@ export const KNOWN_AUTH_SCHEMES = new Set(["basic", "bearer", "digest", "dpop", 
 export const DESCRIPTIVE_PARAMS = new Set(["realm", "uri", "algorithm", "qop", "nc", "charset", "userhash"]);
 /** A descriptive Digest param's quoted value (realm="api.example.test"; an unclosed quote runs to the end), group 1. */
 const DESCRIPTIVE_QUOTED = new RegExp(`(?:^|[\\s,])(?:${[...DESCRIPTIVE_PARAMS].join("|")})\\s*=\\s*"((?:[^"\\\\]|\\\\.)*)"?`, "gi");
+/** The text before a descriptive Digest param's opening quote (realm= ), at its end. */
+const DESCRIPTIVE_BEFORE = new RegExp(`(?:^|[\\s,])(?:${[...DESCRIPTIVE_PARAMS].join("|")})\\s*=\\s*$`, "i");
 
 const utf8Bytes = new TextDecoder("utf-8");
 
@@ -295,12 +297,12 @@ export function derivePieces(span: string, key?: string, keep: KeepPiece = () =>
     const scheme = key !== undefined && AUTH_HEADERS.has(key.trim().toLowerCase()) ? /^\s*(\S+)\s+\S/.exec(form)?.[1] : undefined;
     for (const token of form.split(/\s+/)) if (token !== "" && !(token === scheme && KNOWN_AUTH_SCHEMES.has(token.toLowerCase())) && keep(token)) pieces.add(token);
     runsOf(form, key, keep, pieces);
-    // A quoted member with no run of credential characters as long as the floor (a punctuation-only secret) gives no
-    // run piece: its content is a piece whole.
-    // Each quote kind pairs on its own, every pair matched whatever its length, so pairs stay in phase.
+    // A quoted member's content is a piece whole (proof="a!^&*b" holds punctuation no run gives), except a descriptive
+    // Digest value that is not opaque (exclusion e). Each quote kind pairs on its own, so pairs stay in phase.
     for (const quoted of [...form.matchAll(/"([^"]*)"/g), ...form.matchAll(/'([^']*)'/g)]) {
       const content = quoted[1];
-      if (content.trim().length >= 4 && !/[A-Za-z0-9\-._~+/=%]{4}/.test(content) && keep(content)) pieces.add(content);
+      const descriptive = DESCRIPTIVE_BEFORE.test(form.slice(Math.max(0, quoted.index - 24), quoted.index)) && !isOpaqueValue(content);
+      if (content.trim().length >= 4 && !descriptive && keep(content)) pieces.add(content);
     }
     for (const basic of form.matchAll(/(?:^|[\s,"'])basic\s+([A-Za-z0-9+/=_-]{4,65536})/gi)) basicPasswords(basic[1]).forEach((password) => pieces.add(password));
   }

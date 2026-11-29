@@ -129,8 +129,9 @@ export function redactCookie(value: string, setCookie: boolean, found?: (name: s
           // reported under its own name as well as its field's cookie.
           const pair = attribute && !part.open && !whole && COOKIE_NAME.test(own);
           for (const name of new Set(pair ? [own, owner] : [attribute ? owner : own])) reportPart(part.text, name, part.open || whole || attribute, found);
-          // A name that is not a token is masked with its value (redactedPair): that text is a masked span too.
-          if (eq > 0 && !COOKIE_NAME.test(own)) found("", part.text.slice(0, eq), true);
+          // A part with no = or a name that is not a token is masked whole (redactedPair): it is not a cookie, so its
+          // name text and value are masked spans registered with no cookie gate.
+          if (eq < 0 || !COOKIE_NAME.test(own)) [part.text.slice(0, Math.max(eq, 0)), part.text.slice(eq + 1)].forEach((text) => found("", text, true));
         }
         out.push(kept ? part.sep + part.text : redactedPair(part));
       }

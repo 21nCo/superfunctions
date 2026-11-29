@@ -4030,9 +4030,32 @@ describe("PR round 1 delta-review families", () => {
     const value = fake("dropped-member");
     expect(captured((registry) => registry.collectResponse({ body: '[{"id":1,"token":{"kind":"pat"}},{"id":2,"token":{"kind":"pat"}}]' }), "pat").incomplete).toBe(false);
     expect(captured((registry) => registry.collectResponse({ body: '{"a":{"access_token":{"k":1}},"b":{"access_token":{"k":2}},"ok":true}' }), "true").incomplete).toBe(false);
-    for (const body of [`{"data":{"access_token":{"v":"${value}"}},"data":{}}`, `{"name":"access_token","value":"${value}","value":"x"}`]) {
-      expect(captured((registry) => registry.collectResponse({ body }), value), body).toEqual({ scrubbed: false, incomplete: true });
-    }
+    expect(captured((registry) => registry.collectResponse({ body: `{"data":{"access_token":{"v":"${value}"}},"data":{}}` }), value)).toEqual({ scrubbed: false, incomplete: true });
+    // A dropped text under another name (a pair's value) is recorded; a dropped number keeps the body's diagnostics.
+    expect(captured((registry) => registry.collectResponse({ body: `{"name":"access_token","value":"${value}","value":"x"}` }), value)).toEqual({ scrubbed: true, incomplete: false });
+    expect(captured((registry) => registry.collectResponse({ body: '{"count":1,"count":2}' }), "2").incomplete).toBe(false);
+    // The grant check reads data properties only: no getter read is added before the walk's reads, which record it.
+    let reads = 0;
+    const body = Object.defineProperty({ grant_type: "authorization_code" }, "access_token", { enumerable: true, get: () => ((reads += 1), reads <= 2 ? value : "ordinary") });
+    expect(captured((registry) => registry.collectRequest({ body }), value).scrubbed).toBe(true);
+  });
+
+  it("reads a nested URL value as the parser does and matches short values in hosts and quoted members", () => {
+    const value = fake("parsed-nested");
+    const base = "https://h.example.test/a/b/c";
+    expect(redactHeaders({ location: "/a;next=custom:/users@example.test/profile" }, { base }).location).toBe("/a;next=custom:/users@example.test/profile");
+    const spaced = `https://h.example.test/a;next=%20https://u:${value}@o.example.test/x`;
+    expect(redactUrl(spaced)).not.toContain(value);
+    expect(captured((registry) => registry.collectRequest({ url: spaced }), value)).toEqual({ scrubbed: true, incomplete: false });
+    const registry = createCredentialRegistry();
+    registry.collectRequest({ headers: { authorization: "MAC AbC" } });
+    expect(redactUrl("https://abc/", { registry })).not.toContain("abc");
+    expect(registry.scrub("MAC")).toBe("MAC");
+    const mixed = ["test", "!^&*", "more"].join("");
+    const quoted = createCredentialRegistry();
+    quoted.collectRequest({ headers: { authorization: `Custom proof="${mixed}" extra`, "proxy-authorization": 'Digest realm="&!?@"' } });
+    expect(quoted.scrub(`echo ${mixed} &!?@`)).toBe("echo [REDACTED] &!?@");
+    for (const cookie of ["bad name=testplainwords", "testplainwords"]) expect(captured((r) => r.collectRequest({ headers: { cookie } }), "testplainwords").scrubbed, cookie).toBe(true);
   });
 
   it("registers the masked name text of a cookie pair that does not parse", () => {
