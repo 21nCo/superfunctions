@@ -91,8 +91,13 @@ export function separatorEnd(text: string, start: number, end: number): number {
   let k = start - 2;
   while (k >= 0 && k > start - 64 && /[\w.-]/.test(text[k])) k -= 1;
   if (text[start - 1] === "<" || (text[start - 1] === ":" && text[k] === "<")) {
-    const close = text.slice(end, end + 256).search(/\/?>/);
-    if (close >= 0 && text[end + close] === ">") return end + close + 1;
+    // The tag ends at the first > outside a quoted attribute value (attr="a>b"); /> closes an empty element.
+    let quote = "";
+    for (let j = end; j < Math.min(text.length, end + 256); j += 1) {
+      if (quote !== "") quote = text[j] === quote ? "" : quote;
+      else if (text[j] === '"' || text[j] === "'") quote = text[j];
+      else if (text[j] === ">") return text[j - 1] === "/" ? -1 : j + 1;
+    }
   }
   return -1;
 }

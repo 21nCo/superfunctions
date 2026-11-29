@@ -840,8 +840,20 @@ export async function runCollection(
     remember(() => registry.collectRequest(interpolateRequest(entry.request, context, processEnv)));
     return { incomplete: false, result: sanitizeResult(skippedResult(entry), redactList, registry) };
   };
+  // onRequestComplete runs as each result is finished, before the next send, so a callback that throws stops the
+  // run there. It gets a fresh sanitization (a new object with the sanitizer's state), so a reporter that writes to it
+  // cannot change the report. A value a later request first reveals cannot be retracted from a streamed record; the
+  // returned report and onComplete are built with the registry as it stands at completion.
+  const stream = (index: number): void => {
+    if (!reporter?.onRequestComplete) return;
+    const { result, incomplete } = results[index]!;
+    const copy = sanitizeResult(result, redactList, registry, incomplete, true);
+    resultItems.set(copy, entries[index].item);
+    reporter.onRequestComplete(copy);
+  };
   const skipAndReport = (index: number): void => {
     results[index] = skip(entries[index]);
+    stream(index);
   };
 
   const results: Array<Finished | undefined> = new Array(entries.length);
@@ -885,6 +897,7 @@ export async function runCollection(
 
         const finished = await run(entries[index], scripts, true);
         results[index] = finished;
+        stream(index);
         if (options.bail && failed(finished)) {
           bailTriggered = true;
         }
@@ -909,6 +922,7 @@ export async function runCollection(
 
       const finished = await run(entry, scripts, false);
       results[index] = finished;
+      stream(index);
 
       if (options.bail && failed(finished)) {
         bailTriggered = true;
@@ -927,25 +941,12 @@ export async function runCollection(
   }
 
   // Each sanitized result is sanitized again with the registry as it stands at completion (idempotent), so a value
-  // a later (or parallel) request revealed is scrubbed from every earlier result too. Streaming sinks (LogFn,
-  // console) cannot retract a record, so onRequestComplete gets these final results, in item order, only now.
+  // a later (or parallel) request revealed is scrubbed from every earlier result in the report too.
   const reported = results.map((finished, index) => {
     const { result, incomplete } = finished!;
     const sanitized = sanitizeResult(result, redactList, registry, incomplete, true);
     resultItems.set(sanitized, entries[index].item);
     return sanitized;
-  });
-  // Each callback gets its own copy (sanitized data only), so a reporter that writes to it cannot change the report.
-  reported.forEach((result, index) => {
-    if (!reporter?.onRequestComplete) return;
-    let copy: RequestResult;
-    try {
-      copy = structuredClone(result);
-    } catch {
-      copy = withheldResult(result);
-    }
-    resultItems.set(copy, entries[index].item);
-    reporter.onRequestComplete(copy);
   });
   const completedAt = new Date();
   const report = buildRunReport({

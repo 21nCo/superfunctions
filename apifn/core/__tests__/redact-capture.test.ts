@@ -153,14 +153,17 @@ describe("derivePieces", () => {
   });
 
   it("derives in linear time and registers only through the weak-name gate", () => {
+    // A warm-up run, then the median of five samples, so one sample a loaded runner delays (GC, another worker)
+    // cannot move the ratio; a quadratic derivation gives 64 at 8x the input, linear gives about 8.
     const timed = (work: () => void) => {
-      let best = Number.POSITIVE_INFINITY;
-      for (let sample = 0; sample < 3; sample += 1) {
+      work();
+      const samples: number[] = [];
+      for (let sample = 0; sample < 5; sample += 1) {
         const started = performance.now();
         work();
-        best = Math.min(best, performance.now() - started);
+        samples.push(performance.now() - started);
       }
-      return Math.max(best, 1);
+      return Math.max(samples.sort((a, b) => a - b)[2], 1);
     };
     for (const unit of ['"x" ', "a=b&", "//h.example.test", "https:/u:p@", "\\u0041", "%41", "{a}", "[true,", "a/b=c "]) {
       const ratio = timed(() => derivePieces(unit.repeat(32_000))) / timed(() => derivePieces(unit.repeat(4_000)));

@@ -132,6 +132,8 @@ export function redactCookie(value: string, setCookie: boolean, found?: (name: s
           // A part with no = or a name that is not a token is masked whole (redactedPair): it is not a cookie, so its
           // name text and value are masked spans registered with no cookie gate.
           if (eq < 0 || !COOKIE_NAME.test(own)) [part.text.slice(0, Math.max(eq, 0)), part.text.slice(eq + 1)].forEach((text) => found("", text, true));
+          // A part with an open quote is masked to the end of its field whatever its name: that span is registered with no gate too.
+          else if (part.open) found("", part.text.slice(eq + 1), true);
         }
         out.push(kept ? part.sep + part.text : redactedPair(part));
       }

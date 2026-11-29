@@ -100,14 +100,83 @@ export function isRelativeRef(ref: string, baseScheme: string | undefined): bool
   return special && scheme === baseScheme && !authority.test(text.slice(scheme.length));
 }
 
-/** The JSON string (up to 64 KiB) or integer starting at i, or "" (scanned without a backtracking regex). */
-export function jsonScalarAt(text: string, i: number): string {
-  if (text[i] !== '"') return /^-?\d{1,64}/.exec(text.slice(i, i + 65))?.[0] ?? "";
-  for (let j = i + 1; j < text.length && j - i <= 65_536; j += 1) {
+/** The index of the quote closing the JSON string that starts at i (each character read once), or -1. */
+function jsonStringEnd(text: string, i: number): number {
+  for (let j = i + 1; j < text.length; j += 1) {
     if (text[j] === "\\") j += 1;
-    else if (text[j] === '"') return text.slice(i, j + 1);
+    else if (text[j] === '"') return j;
   }
-  return "";
+  return -1;
+}
+
+/** Where the JSON scalar (string, number or literal) starting at i ends. */
+function jsonScalarEnd(text: string, i: number): number {
+  if (text[i] === '"') return jsonStringEnd(text, i) + 1;
+  let j = i;
+  while (j < text.length && /[\w.+-]/.test(text[j])) j += 1;
+  return j;
+}
+
+/**
+ * In valid JSON text, the members JSON.parse drops (an earlier duplicate key in one object), each as an object of
+ * that member and its object's scalar members that pairKey names (name, value: the pair it may belong to), parsed; and
+ * every number under a credential-named key as [key, as written]. One pass, each string read once; undefined when the
+ * dropped values exceed the text's length in total (duplicates nested in dropped values).
+ */
+export function droppedMembers(
+  text: string,
+  credential: (key: string) => boolean,
+  pairKey: (key: string) => boolean,
+): { dropped: Array<Record<string, unknown>>; numbers: Array<[string, string]> } | undefined {
+  type Frame = { keys?: Map<string, [number, number]>; dropped: Array<[string, number, number]>; key?: string; start: number };
+  const frames: Frame[] = [];
+  const dropped: Array<Record<string, unknown>> = [];
+  const numbers: Array<[string, string]> = [];
+  let budget = text.length;
+  let pending: string | undefined;
+  const member = (frame: Frame | undefined, key: string, start: number, end: number): void => {
+    const earlier = frame?.keys?.get(key);
+    if (earlier) frame!.dropped.push([key, ...earlier]);
+    frame?.keys?.set(key, [start, end]);
+  };
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (c === "{" || c === "[") {
+      frames.push({ keys: c === "{" ? new Map() : undefined, dropped: [], key: pending, start: i });
+      pending = undefined;
+    } else if (c === "}" || c === "]") {
+      const frame = frames.pop()!;
+      if (frame.key !== undefined) member(frames[frames.length - 1], frame.key, frame.start, i + 1);
+      const pair = frame.dropped.length === 0 ? [] : [...frame.keys!].filter(([name, [from]]) => pairKey(name) && text[from] !== "{" && text[from] !== "[");
+      const siblings = Object.fromEntries(pair.map(([name, [from, to]]) => [name, JSON.parse(text.slice(from, to)) as unknown]));
+      for (const [key, start, end] of frame.dropped) {
+        budget -= end - start;
+        if (budget < 0) return undefined;
+        dropped.push({ ...siblings, [key]: JSON.parse(text.slice(start, end)) as unknown });
+      }
+    } else if (c === '"') {
+      const end = jsonStringEnd(text, i);
+      let at = end + 1;
+      while (/\s/.test(text[at] ?? "")) at += 1;
+      if (text[at] !== ":") {
+        i = end;
+        continue;
+      }
+      const key = JSON.parse(text.slice(i, end + 1)) as string;
+      at += 1;
+      while (/\s/.test(text[at] ?? "")) at += 1;
+      if (text[at] === "{" || text[at] === "[") {
+        pending = key;
+        i = at - 1;
+        continue;
+      }
+      const stop = jsonScalarEnd(text, at);
+      member(frames[frames.length - 1], key, at, stop);
+      if (text[at] !== '"' && /[\d-]/.test(text[at]) && credential(key)) numbers.push([key, text.slice(at, stop)]);
+      i = stop - 1;
+    }
+  }
+  return { dropped, numbers };
 }
 
 /** Runs work, or returns fallback when it throws. */
@@ -297,14 +366,55 @@ export function derivePieces(span: string, key?: string, keep: KeepPiece = () =>
     const scheme = key !== undefined && AUTH_HEADERS.has(key.trim().toLowerCase()) ? /^\s*(\S+)\s+\S/.exec(form)?.[1] : undefined;
     for (const token of form.split(/\s+/)) if (token !== "" && !(token === scheme && KNOWN_AUTH_SCHEMES.has(token.toLowerCase())) && keep(token)) pieces.add(token);
     runsOf(form, key, keep, pieces);
-    // A quoted member's content is a piece whole (proof="a!^&*b" holds punctuation no run gives), except a descriptive
-    // Digest value that is not opaque (exclusion e). Each quote kind pairs on its own, so pairs stay in phase.
-    for (const quoted of [...form.matchAll(/"([^"]*)"/g), ...form.matchAll(/'([^']*)'/g)]) {
-      const content = quoted[1];
-      const descriptive = DESCRIPTIVE_BEFORE.test(form.slice(Math.max(0, quoted.index - 24), quoted.index)) && !isOpaqueValue(content);
-      if (content.trim().length >= 4 && !descriptive && keep(content)) pieces.add(content);
+    // A quoted member's content, as written and with its escapes decoded, is a piece whole (proof="a!^&*b" holds
+    // punctuation no run gives), except a descriptive Digest value that is not opaque (exclusion e).
+    for (const [index, written] of quotedMembers(form)) {
+      const decoded = written.replace(/\\([\s\S])/g, "$1");
+      const descriptive = descriptiveAt(form, index) && !isOpaqueValue(decoded);
+      for (const content of new Set([written, decoded])) if (content.trim().length >= 4 && !descriptive && keep(content)) pieces.add(content);
     }
     for (const basic of form.matchAll(/(?:^|[\s,"'])basic\s+([A-Za-z0-9+/=_-]{4,65536})/gi)) basicPasswords(basic[1]).forEach((password) => pieces.add(password));
   }
   return pieces;
+}
+
+/**
+ * Each quoted member of a form as [opening quote, content as written]: a backslash inside quotes escapes the next
+ * character (an auth-param quoted-string), and each quote kind pairs on its own, so pairs stay in phase. Linear.
+ */
+function quotedMembers(form: string): Array<[number, string]> {
+  const members: Array<[number, string]> = [];
+  for (const quote of ['"', "'"]) {
+    let open = -1;
+    for (let j = 0; j < form.length; j += 1) {
+      if (form[j] === "\\" && open >= 0) j += 1;
+      else if (form[j] === quote && open < 0) open = j;
+      else if (form[j] === quote) {
+        members.push([open, form.slice(open + 1, j)]);
+        open = -1;
+      }
+    }
+  }
+  return members;
+}
+
+/** Whether the quote at index is a descriptive parameter's value (realm = "x"), across any whitespace around the =. */
+function descriptiveAt(form: string, index: number): boolean {
+  let k = index;
+  while (k > 0 && /\s/.test(form[k - 1])) k -= 1;
+  if (form[k - 1] !== "=") return false;
+  k -= 1;
+  while (k > 0 && /\s/.test(form[k - 1])) k -= 1;
+  return DESCRIPTIVE_BEFORE.test(`${form.slice(Math.max(0, k - 24), k)}=`);
+}
+
+/**
+ * The three-character pieces of a masked value, registered as whole words: the value, its whitespace tokens (an auth
+ * scheme only in its scheme position: Bearer mac gives mac) and its quoted members' contents (not a descriptive one).
+ */
+export function shortPieces(value: string, key?: string): string[] {
+  const tokens = value.split(/\s+/).filter((token) => token !== "");
+  const scheme = key !== undefined && AUTH_HEADERS.has(key.trim().toLowerCase()) && tokens.length > 1 && KNOWN_AUTH_SCHEMES.has(tokens[0].toLowerCase()) ? 1 : 0;
+  const quoted = quotedMembers(value).filter(([index, content]) => isOpaqueValue(content) || !descriptiveAt(value, index));
+  return [value, ...tokens.slice(scheme), ...quoted.map(([, content]) => content)].filter((piece) => piece.length === 3);
 }

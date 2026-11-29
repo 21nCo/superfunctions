@@ -2477,7 +2477,9 @@ describe("round 16 boundary families", () => {
 
   it("observes script writes without changing what a script does, reads or sends, and taints the report where it cannot read a value", async () => {
     const value = fake("observed-script");
-    const v = JSON.stringify(value);
+    // The fake value is letters and hyphens only, so it is quoted into script source as is (no escaping needed).
+    expect(value).toMatch(/^[a-z-]+$/);
+    const v = `"${value}"`;
     const sent: Array<{ url: string; headers: Record<string, string> }> = [];
     const httpClient: HttpClient = { send: async (req) => (sent.push({ url: req.url, headers: { ...req.headers } }), reply(200, `echo ${value}`)) };
     const scripts = (pre: string, tests?: string) => ({
@@ -3920,7 +3922,8 @@ describe("PR round 1 capture families", () => {
     expect(captured((registry) => registry.collectRequest({ headers: { authorization: 'Digest realm="api.example.test"' } }), "api.example.test").scrubbed).toBe(false);
     const leaf = fake("duplicate-container");
     for (const body of [`{"access_token":["${leaf}"],"access_token":"x"}`, `{"access_token":{"v":"${leaf}"},"access_token":"x"}`]) {
-      expect(captured((registry) => registry.collectResponse({ body }), leaf), body).toEqual({ scrubbed: false, incomplete: true });
+      // A dropped container is walked as a kept one is (PR round 2): its credential leaves are recorded.
+      expect(captured((registry) => registry.collectResponse({ body }), leaf), body).toEqual({ scrubbed: true, incomplete: false });
     }
     const shared = { k: ["tok" + "Ab9x".repeat(4)] };
     expect(captured((registry) => registry.collectResponse({ body: { meta: shared, password: shared } }), shared.k[0]).scrubbed).toBe(true);
@@ -4030,7 +4033,8 @@ describe("PR round 1 delta-review families", () => {
     const value = fake("dropped-member");
     expect(captured((registry) => registry.collectResponse({ body: '[{"id":1,"token":{"kind":"pat"}},{"id":2,"token":{"kind":"pat"}}]' }), "pat").incomplete).toBe(false);
     expect(captured((registry) => registry.collectResponse({ body: '{"a":{"access_token":{"k":1}},"b":{"access_token":{"k":2}},"ok":true}' }), "true").incomplete).toBe(false);
-    expect(captured((registry) => registry.collectResponse({ body: `{"data":{"access_token":{"v":"${value}"}},"data":{}}` }), value)).toEqual({ scrubbed: false, incomplete: true });
+    // A dropped container is walked as a kept one is (PR round 2), so its credential leaves are recorded.
+    expect(captured((registry) => registry.collectResponse({ body: `{"data":{"access_token":{"v":"${value}"}},"data":{}}` }), value)).toEqual({ scrubbed: true, incomplete: false });
     // A dropped text under another name (a pair's value) is recorded; a dropped number keeps the body's diagnostics.
     expect(captured((registry) => registry.collectResponse({ body: `{"name":"access_token","value":"${value}","value":"x"}` }), value)).toEqual({ scrubbed: true, incomplete: false });
     expect(captured((registry) => registry.collectResponse({ body: '{"count":1,"count":2}' }), "2").incomplete).toBe(false);
@@ -4088,5 +4092,145 @@ describe("PR round 1 delta-review families", () => {
     expect(JSON.stringify(report)).not.toContain(value);
     expect(JSON.stringify(completed)).not.toContain(value);
     expect(resultItemOf(report.results[0])?.name).toBe("one");
+  });
+});
+
+describe("PR round 2 families", () => {
+  const letters = (label: string) => ["test", label, "letters"].join("").replace(/[^a-z]/g, "");
+  const reply = (body: string, headers: Record<string, string> = {}): HttpClientResponse => ({ status: 200, headers, body, size: body.length, duration: 1 });
+  const captured = (collect: (registry: ReturnType<typeof createCredentialRegistry>) => void, value: string) => {
+    const registry = createCredentialRegistry();
+    let incomplete = false;
+    try {
+      collect(registry);
+    } catch {
+      incomplete = true;
+    }
+    return { scrubbed: registry.scrub(`echo ${value}`) !== `echo ${value}`, incomplete };
+  };
+
+  it("cuts and registers %40 userinfo under an empty or non-credential path key", () => {
+    const value = letters("encodedat");
+    for (const url of [`https://h.example.test/a;next=https://u:${value}%40o.example.test/x`, `https://h.example.test/a;=https://u:${value}%40o.example.test/x`, `https://h.example.test/next=https://u:${value}%40o.example.test/x`]) {
+      expect(redactUrl(url), url).not.toContain(value);
+      expect(captured((registry) => registry.collectRequest({ url }), value), url).toEqual({ scrubbed: true, incomplete: false });
+    }
+  });
+
+  it("keeps a nested URL's host and path under a non-credential path key, redacting its userinfo", () => {
+    const value = fake("nested-safe");
+    const base = "https://h.example.test/a/b/c";
+    const out = redactHeaders({ location: `/a;next=https://u:${value}@o.example.test/safe?q=1` }, { base }).location;
+    expect(out).not.toContain(value);
+    expect(out).toContain("o.example.test/safe?q=1");
+    // A dot-resolved relative reference keeps a leading space in its path (the parser strips it at the start of input).
+    for (const ref of [`token=${value}/../ report`, `token=${value}/../%20report`]) {
+      const emitted = redactHeaders({ location: ref }, { base }).location;
+      expect(emitted, ref).not.toContain(value);
+      expect(new URL(emitted, base).href, ref).toBe(new URL(ref.replace(value, "[REDACTED]"), base).href);
+    }
+  });
+
+  it("records dropped JSON members as a kept member's walk would, and whole numbers", () => {
+    const value = fake("dropped-pair");
+    const json = (body: string) => (registry: ReturnType<typeof createCredentialRegistry>) => registry.collectResponse({ body, headers: { "content-type": "application/json" } });
+    expect(captured(json('{"otp":123456e1,"otp":"replaced"}'), "1234560")).toEqual({ scrubbed: true, incomplete: false });
+    expect(captured(json('{"otp":1234.5,"otp":"replaced"}'), "1234.5")).toEqual({ scrubbed: true, incomplete: false });
+    expect(captured(json(`{"name":"access_token","value":"${value}","name":"unrelated"}`), value)).toEqual({ scrubbed: true, incomplete: false });
+    expect(captured(json(`{"name":"access_token","value":"${value}","value":"x"}`), value)).toEqual({ scrubbed: true, incomplete: false });
+    expect(captured(json(`{"data":{"access_token":"${value}"},"data":{}}`), value)).toEqual({ scrubbed: true, incomplete: false });
+    // A dropped member under another name that is no pair registers nothing and keeps the body's diagnostics.
+    expect(captured(json('{"message":"ordinary","message":"later","detail":"ordinary"}'), "ordinary")).toEqual({ scrubbed: false, incomplete: false });
+    expect(captured(json('{"message":{"a":1},"message":"later"}'), "later")).toEqual({ scrubbed: false, incomplete: false });
+  });
+
+  it("scans duplicate members in linear time on an adversarial string", () => {
+    const body = (n: number) => JSON.stringify({ a: `"\\a${'\\"\\a'.repeat(n)}`, a2: "x" });
+    const timed = (text: string) => {
+      const registry = createCredentialRegistry();
+      registry.collectResponse({ body: text });
+      const samples: number[] = [];
+      for (let sample = 0; sample < 5; sample += 1) {
+        const started = performance.now();
+        createCredentialRegistry().collectResponse({ body: text });
+        samples.push(performance.now() - started);
+      }
+      return Math.max(samples.sort((a, b) => a - b)[2], 1);
+    };
+    expect(timed(body(200_000)) / timed(body(25_000))).toBeLessThan(16);
+  });
+
+  it("registers escaped quoted auth-param values in both spellings and keeps a spaced descriptive realm", () => {
+    const head = letters("escapedproof");
+    const registry = createCredentialRegistry();
+    registry.collectRequest({ headers: { authorization: `Digest username="ops", response="${head}\\"!&?", realm${" ".repeat(40)}=  "api.example.test"` } });
+    expect(registry.scrub(`echo ${head}"!&? end`)).toBe("echo [REDACTED] end");
+    expect(registry.scrub(`echo ${head}\\"!&? end`)).toBe("echo [REDACTED] end");
+    expect(registry.scrub("echo api.example.test")).toBe("echo api.example.test");
+  });
+
+  it("registers an open-quote cookie value with no cookie-name gate", () => {
+    const value = letters("openquoteplain");
+    expect(captured((registry) => registry.collectRequest({ headers: { cookie: `theme="${value}; Path=/` } }), value)).toEqual({ scrubbed: true, incomplete: false });
+    expect(captured((registry) => registry.collectResponse({ headers: { "set-cookie": `theme="${value}; Path=/` } }), value)).toEqual({ scrubbed: true, incomplete: false });
+  });
+
+  it("registers three-character values from every structured candidate as whole words", () => {
+    for (const [collect, short] of [
+      [(r: ReturnType<typeof createCredentialRegistry>) => r.collectRequest({ url: "https://h.example.test/x?access_token=mac" }), "mac"],
+      [(r: ReturnType<typeof createCredentialRegistry>) => r.collectRequest({ headers: { authorization: "Bearer mac" } }), "mac"],
+      [(r: ReturnType<typeof createCredentialRegistry>) => r.collectRequest({ url: ["https://abc", "x@h.example.test/"].join(":") }), "abc"],
+      [(r: ReturnType<typeof createCredentialRegistry>) => r.collectRequest({ headers: { authorization: 'Digest username="ops", response="xyz"' } }), "xyz"],
+    ] as const) {
+      expect(captured(collect, short), short).toEqual({ scrubbed: true, incomplete: false });
+    }
+    const scheme = createCredentialRegistry();
+    scheme.collectRequest({ headers: { authorization: "MAC AbC" } });
+    expect(scheme.scrub("MAC")).toBe("MAC");
+  });
+
+  it("masks a password element's next-line value when an attribute holds >", () => {
+    const value = fake("xml-attribute");
+    const body = `<creds><password hint="a>b">\n${value}\n</password></creds>`;
+    expect(redactText(body)).not.toContain(value);
+  });
+
+  it("stops the run at a throwing completion callback and streams a copy that keeps the sanitizer's state", async () => {
+    const sent: string[] = [];
+    const httpClient: HttpClient = { send: async (req) => (sent.push(req.url), reply("ok")) };
+    const items = [request("one", { method: "GET", url: "{{baseUrl}}/one" }), request("two", { method: "GET", url: "{{baseUrl}}/two" }), request("three", { method: "GET", url: "{{baseUrl}}/three" })];
+    await expect(runCollection(collection(items), { environment: "test", httpClient, reporter: { onRequestComplete: () => { throw new Error("sink down"); } } })).rejects.toThrow("sink down");
+    expect(sent).toEqual(["https://api.example.test/one"]);
+
+    // A callback that forwards its copy of a capped JSON body through the public boundary keeps the returned body.
+    const limit = 10 * 1024 * 1024;
+    const big = JSON.stringify({ items: "p".repeat(limit) });
+    const forwarded: string[] = [];
+    const report = await runCollection(collection([request("big", { method: "GET", url: "{{baseUrl}}/big" })]), {
+      environment: "test",
+      httpClient: { send: async () => reply(big, { "content-type": "application/json" }) },
+      reporter: { onRequestComplete: (result) => void forwarded.push(String(sanitizeRequestResult(result).response?.body)) },
+    });
+    expect(forwarded).toEqual([report.results[0]?.response?.body]);
+  }, 60_000);
+
+  it("covers every output for the round-2 forms: body echoes and assertion actuals", async () => {
+    const encoded = letters("encodedoutput");
+    const cookie = letters("openquoteoutput");
+    const number = "765432e1";
+    const httpClient: HttpClient = {
+      async send(req) {
+        if (req.url.includes("/login")) return reply(`{"otp":${number},"otp":"x"}`, { "content-type": "application/json", "set-cookie": `theme="${cookie}; Path=/` });
+        return reply(`echo ${encoded} ${cookie} 7654320`);
+      },
+    };
+    const echo = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+    const items = [
+      request("1-login", { method: "GET", url: `{{baseUrl}}/login;next=https://u:${encoded}%40o.example.test/x` }),
+      request("2-echo", { method: "GET", url: "{{baseUrl}}/echo" }, echo),
+    ];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, httpClient });
+    for (const [where, text] of Object.entries(outputs)) for (const value of [encoded, cookie, "7654320"]) expect(text.includes(value), `${where} ${value}`).toBe(false);
+    expect(report.results[1]?.assertions[0]).toMatchObject({ passed: false, actual: "echo [REDACTED] [REDACTED] [REDACTED]" });
   });
 });
