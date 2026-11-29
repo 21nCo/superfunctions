@@ -271,6 +271,8 @@ test('readmeProblems enforces the front-door README rules', () => {
   // Exact names, in visible text.
   assert.equal(readmeProblems(good.replace('## Packages', '## Packages\n\n`@fixture/core-old` and `@fixture/cli-old`'), manifest, { core: '@fixture/core', cli: '@fixture/cli' }).length, 2);
   assert.equal(readmeProblems(good.replace('## Packages', '## Packages\n\n<!-- @fixture/core @fixture/cli -->'), manifest, { core: '@fixture/core', cli: '@fixture/cli' }).length, 2);
+  // A stray comment delimiter splitting a name never joins the parts into the name.
+  assert.equal(readmeProblems(good.replace('## Packages', '## Packages\n\n`@fixture/co-->re` and `@fixture/c-->li`'), manifest, { core: '@fixture/core', cli: '@fixture/cli' }).length, 2);
   assert.match(readmeProblems(good.replace('npx fixture init', ''), manifest).join(), /no `npx fixture`/);
   assert.deepEqual(readmeProblems(good.replace('npx fixture init', ''), { name: 'fixture', exports: {} }), []);
   assert.match(readmeProblems(good.replace("from 'fixture'", "from '@fixture/core'"), manifest).join(), /no import from "fixture"/);

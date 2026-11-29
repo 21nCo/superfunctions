@@ -167,9 +167,10 @@ function codePositions(source) {
   return code;
 }
 
-/** Text with HTML comments removed, and any comment delimiter left over (an unclosed one) removed too. */
+/** Text with HTML comments removed, and any comment delimiter left over (an unclosed one) replaced by a space. */
 function withoutComments(text) {
-  return text.replace(/<!--[\s\S]*?-->/g, '').replace(/<!--|-->/g, '');
+  // A leftover delimiter becomes a space, so it can't join the text around it into a name the page doesn't show.
+  return text.replace(/<!--[\s\S]*?-->/g, '').replace(/<!--|-->/g, ' ');
 }
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
