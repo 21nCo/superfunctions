@@ -75,7 +75,9 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
       idempotencyKey: { type: 'string', required: false, unique: true, maxLength: 255 },
       idempotencyPayloadHash: { type: 'string', required: false },
       // 'pending' while a keyed init has not admitted its session (0.8+).
-      idempotencyAdmission: { type: 'string', required: false, maxLength: 16 },
+      // Lowercase: the CLI adds a column to an existing table unquoted, and
+      // PostgreSQL folds an unquoted name to lowercase.
+      admission: { type: 'string', required: false, maxLength: 16 },
       completionVersionId: { type: 'string', required: false },
       completionClaim: { type: 'string', required: false },
       completionPublication: { type: 'json', required: false },
@@ -166,7 +168,7 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
   };
 
   return {
-    // 2: uploadSessions.idempotencyAdmission, the bounded unique idempotencyKey.
+    // 2: uploadSessions.admission, the bounded unique idempotencyKey.
     version: 2,
     schemas: [files, fileVersions, uploadSessions, uploadParts, filePermissions, fileShares, fileArtifacts],
   };

@@ -134,7 +134,7 @@ export interface UploadSession {
   createdAt: string;
   idempotencyKey?: string | null;
   idempotencyPayloadHash?: string | null;
-  idempotencyAdmission?: string | null;
+  admission?: string | null;
   completionVersionId?: string | null;
   /**
    * The claim of the completion call holding the session ('completing'):
@@ -272,7 +272,7 @@ function hashPayload(
  * with the caller's owner and tenant, so the (unique) column is per caller.
  */
 const SCOPED_IDEMPOTENCY_KEY = /^idem_[0-9a-f]{64}$/;
-// A keyed session's `idempotencyAdmission` until its init admits it (see
+// A keyed session's `admission` until its init admits it (see
 // admitOwnKey): this server never gives it to a replay. Its key and payload
 // hash are stored as for an admitted session, so a 0.7 server (which ignores
 // the field) running during a rolling upgrade gives an identical retry this
@@ -934,6 +934,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     });
   }
 
+  // A session whose final object no completion can publish any more.
+  function unpublishable(session: UploadSession): boolean {
+    return session.status === 'refused' || (session.status === 'expired' && session.completionClaim != null);
+  }
+
   function ownObjectRef(session: UploadSession): string | undefined {
     if (!storage.deleteObject || !session.completionVersionId) {
       return undefined;
@@ -1539,8 +1544,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           throw errors.forbidden();
         }
 
-        const sessionTenant = session.tenantId ?? null;
-        const callerTenant = ctx.tenantId ?? null;
+        // An empty tenant is stored as null (createSession), so it compares as absent.
+        const sessionTenant = session.tenantId || null;
+        const callerTenant = ctx.tenantId || null;
         if (sessionTenant !== callerTenant) {
           throw errors.forbidden();
         }
@@ -1662,7 +1668,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             model: 'uploadSessions',
             where: [
               { field: 'uploadSessionId', operator: 'eq', value: row.uploadSessionId },
-              { field: 'idempotencyAdmission', operator: 'eq', value: PENDING_ADMISSION },
+              { field: 'admission', operator: 'eq', value: PENDING_ADMISSION },
               // `unused`: only while no upload or completion has touched it.
               ...(unused
                 ? [
@@ -1690,54 +1696,57 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       const withdrawKey = (row: Pick<UploadSession, 'uploadSessionId'>) =>
         updateKeyIf(
           row,
-          { idempotencyKey: null, idempotencyPayloadHash: null, idempotencyAdmission: null, expiresAt: new Date(Date.now() - 1).toISOString() },
+          { idempotencyKey: null, idempotencyPayloadHash: null, admission: null, expiresAt: new Date(Date.now() - 1).toISOString() },
           (current) => !current?.idempotencyKey,
           true,
         );
-      // Admits another init's pending session as the key's one session.
-      const adoptKey = (row: UploadSession, key: string) =>
-        updateKeyIf(row, { idempotencyAdmission: null }, (current) => current?.idempotencyKey === key && !current.idempotencyAdmission);
       const touched = (row: UploadSession) => row.status !== 'pending' || row.completionClaim != null;
-      // `own`: this init's session, once it may have been inserted.
       // The sessions holding `key`: admitted, or pending its admission.
-      const holdersOf = (key: string) => db.findMany<UploadSession>({
+      const holdersOf = async (key: string) => (await db.findMany<UploadSession>({
         model: 'uploadSessions',
         where: [{ field: 'idempotencyKey', operator: 'eq', value: key }],
         namespace,
-      });
+      })).filter((row) => row.idempotencyKey === key);
       const isCallers = (row: UploadSession) =>
         row.ownerId === ctx.principalId && (row.tenantId || null) === (ctx.tenantId || null);
+      const admittedUnder = (key: string) => (current: UploadSession | null) =>
+        current?.idempotencyKey === key && !current.admission;
+      // One arbitration admits a session, whether its own init admits it
+      // (admitOwnKey) or a later init recovers an abandoned key (here): a
+      // pending session is admitted only by a write conditional on still being
+      // pending, made after a read in which it was the key's sole holder. Of
+      // two sessions admitted that way, each would have been inserted after
+      // the other's read, so one key never has two. A rival is removed only by
+      // withdrawing it (the same condition), never by admitting over it.
+      const recoverKey = async (key: string, holders: UploadSession[]) => {
+        // Only the caller's own sessions are admitted or withdrawn here. A 0.7
+        // server ignores the mark and may have given a pending session to a
+        // retry: one that an upload or completion touched is the candidate at
+        // once; otherwise, once every holder is abandoned (past
+        // SERIALIZED_WAIT_TIMEOUT_MS), the oldest. Anything else is in flight.
+        if (!holders.every(isCallers)) throw keyInFlight();
+        const used = holders.filter(touched);
+        const abandoned = holders.every((row) => Date.now() - Date.parse(row.createdAt) >= SERIALIZED_WAIT_TIMEOUT_MS);
+        if (used.length > 1 || (used.length === 0 && !abandoned)) throw keyInFlight();
+        const [candidate] = used.length === 1
+          ? used
+          : [...holders].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.uploadSessionId.localeCompare(b.uploadSessionId));
+        for (const rival of holders) {
+          if (rival !== candidate && !(await withdrawKey(rival))) throw keyInFlight();
+        }
+        const now = await holdersOf(key);
+        if (now.length !== 1 || now[0].uploadSessionId !== candidate.uploadSessionId) throw keyInFlight();
+        if (!(await updateKeyIf(candidate, { admission: null }, admittedUnder(key)))) throw keyInFlight();
+        return candidate;
+      };
       const replayOfKey = async (key: string, own?: string) => {
         const holders = await holdersOf(key);
-        // Only an admitted session is given back (see admitOwnKey). One still
-        // pending admission is this init's own, or another init's: in flight
-        // (a retryable refusal while no admitted one exists) until
-        // SERIALIZED_WAIT_TIMEOUT_MS, then abandoned. A 0.7 server ignores the
-        // mark and may have given a pending session to a retry, so one that an
-        // upload or completion touched is admitted at once, and of abandoned
-        // untouched ones the oldest is admitted and the rest withdrawn.
-        const admitted: UploadSession[] = [];
-        const abandoned: UploadSession[] = [];
-        let inFlight = false;
-        for (const holder of holders) {
-          if (holder.idempotencyKey !== key) continue;
-          if (holder.idempotencyAdmission !== PENDING_ADMISSION) admitted.push(holder);
-          else if (holder.uploadSessionId === own) return 'own' as const;
-          // Only the caller's own sessions are admitted or withdrawn here.
-          else if (!isCallers(holder)) inFlight = true;
-          else if (touched(holder)) {
-            if (await adoptKey(holder, key)) admitted.push(holder);
-            else inFlight = true;
-          } else if (Date.now() - Date.parse(holder.createdAt) < SERIALIZED_WAIT_TIMEOUT_MS) inFlight = true;
-          else abandoned.push(holder);
-        }
-        abandoned.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.uploadSessionId.localeCompare(b.uploadSessionId));
-        for (const holder of abandoned) {
-          if (admitted.length === 0 && (await adoptKey(holder, key))) admitted.push(holder);
-          else if (!(await withdrawKey(holder))) inFlight = true;
-        }
-        if (admitted.length > 1 || (admitted.length === 0 && inFlight)) throw keyInFlight();
-        let existing: UploadSession | null = admitted[0] ?? null;
+        // Only an admitted session is given back. One still pending admission
+        // is this init's own, or another init's (see recoverKey).
+        if (holders.some((row) => row.uploadSessionId === own && row.admission === PENDING_ADMISSION)) return 'own' as const;
+        const admitted = holders.filter((row) => row.admission !== PENDING_ADMISSION);
+        if (admitted.length > 1) throw keyInFlight();
+        let existing: UploadSession | null = admitted[0] ?? (holders.length > 0 ? await recoverKey(key, holders) : null);
         // A row found under the scoped value must be this caller's (a legacy
         // raw key could equal it); otherwise it is not this caller's session.
         if (existing && (existing.ownerId !== ctx.principalId || (existing.tenantId || null) !== (ctx.tenantId || null))) {
@@ -1962,7 +1971,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           idempotencyKey,
           idempotencyPayloadHash: idempotencyKey ? expectedHash : null,
           // Pending until admitOwnKey; an unkeyed session leaves the field unset.
-          ...(idempotencyKey ? { idempotencyAdmission: PENDING_ADMISSION } : {}),
+          ...(idempotencyKey ? { admission: PENDING_ADMISSION } : {}),
           // Only the hash is kept; the token is returned once, below.
           uploadSessionToken: null,
           uploadSessionTokenHash,
@@ -1989,24 +1998,19 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       };
       // An adapter's unique-constraint claim does not prove the store enforces
       // the key (a generated schema may lack the index), so a keyed session is
-      // inserted pending admission and admits itself only while it is the
-      // key's sole holder, by a write conditional on still being pending (an
-      // init that finds it abandoned withdraws it by the same condition). One
-      // that finds another holder withdraws its own key and gets a retryable
-      // refusal: two that see each other both give way, and a session is
-      // never returned before it is admitted, so one key never returns two.
+      // inserted pending admission and admitted by the arbitration recoverKey
+      // describes: while it is the key's sole holder. One that finds another
+      // holder withdraws its own key and gets a retryable refusal (two that
+      // see each other both give way), unless a recovering init admitted it
+      // meanwhile: then it is the key's session, and this init's.
       const admitOwnKey = async (key: string) => {
         const holders = await holdersOf(key);
         const own = { uploadSessionId };
-        if (holders.every((row) => row.uploadSessionId === uploadSessionId)) {
-          const admittedNow = await updateKeyIf(
-            own,
-            { idempotencyAdmission: null },
-            (current) => current?.idempotencyKey === key && current.idempotencyPayloadHash === expectedHash && !current.idempotencyAdmission,
-          );
-          if (admittedNow) return;
-        }
-        await withdrawKey(own);
+        const ownAdmitted = (current: UploadSession | null) =>
+          admittedUnder(key)(current) && current?.idempotencyPayloadHash === expectedHash;
+        if (holders.every((row) => row.uploadSessionId === uploadSessionId) && (await updateKeyIf(own, { admission: null }, ownAdmitted))) return;
+        if (await withdrawKey(own)) throw keyInFlight();
+        if (ownAdmitted(await db.findOne<UploadSession>({ model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }], namespace }))) return;
         throw keyInFlight();
       };
       if (!scopedIdempotencyKey) {
@@ -2049,7 +2053,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 await insertSession(null);
                 return 'inserted' as const;
               }
-              // An insert that reported an error but committed is this call's own session.
+              // An insert that reported an error but committed is this call's
+              // own session, pending or already admitted by a recovering init.
+              if (after !== 'own' && after.uploadSessionId === uploadSessionId) return 'inserted' as const;
               if (after !== 'own') {
                 await releaseUnusedStorage();
                 return after;
@@ -2483,6 +2489,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             throw admission.error;
           }
           parts = admission.parts;
+          // Admission takes time: a session that expired meanwhile is ended above, never taken over.
+          if (isExpiredAt(session.expiresAt)) continue;
           const claimed = await claimCompletion(session);
           if ('claim' in claimed) {
             claim = claimed.claim;
@@ -2909,7 +2917,9 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         let abortedMultipart = 0;
 
         // The sweep deletes a session's final object only when the session was
-        // refused: no completion can publish that object or let dedup share it.
+        // refused, or expired under a completion claim (a stale completion may
+        // have finalized it): no completion can publish that object or let
+        // dedup share it.
         // Any other expired session keeps its final object, as a completion of
         // it may still be running and publish it.
         // One reference lookup for the whole sweep keeps any refused session's
@@ -2917,7 +2927,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         const candidateRefs = new Set<string>();
         for (const session of expiredSessions) {
             const ownRef = ownObjectRef(session);
-            if (ownRef !== undefined && session.status === 'refused') candidateRefs.add(ownRef);
+            if (ownRef !== undefined && unpublishable(session)) candidateRefs.add(ownRef);
         }
         const referencedRefs = await findReferencedStorageRefs({ db, namespace, policies }, candidateRefs);
 
@@ -2956,7 +2966,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
             const partsDeleted = await deleteProxyTempPartObjects(session);
             const objectDeleted = session.status === 'refused'
                 ? (await deleteOwnUnpublishedObject(session, referencedRefs)) && (await deleteRefusedAttemptObjects(session))
-                : true;
+                : unpublishable(session) ? await deleteOwnUnpublishedObject(session, referencedRefs) : true;
             if (!partsDeleted || !objectDeleted) {
                 continue;
             }

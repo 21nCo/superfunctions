@@ -2227,6 +2227,29 @@ describe('upload completion fencing (FILE-19)', () => {
     expect(row.completionClaim).not.toBe(crashedClaim);
   });
 
+  for (const via of ['completion', 'replay'] as const) {
+    it(`a stale claim past the expiry ended by ${via === 'completion' ? 'a completion call' : 'an init replay of its key'} leaves no finalized object behind`, async () => {
+      const database = memoryAdapter();
+      const app = createApp({ mode: 'multipart', database });
+      const KEY = { 'x-idempotency-key': 'test-stale-claim-expiry-key' };
+      const body = Buffer.from('finalized, never published');
+      const started = via === 'replay' ? await app.init('user_a', CLIENT_ID, body, KEY) : undefined;
+      const staged = via === 'completion' ? await app.stage('user_a', CLIENT_ID, 'finalized, never published') : undefined;
+      const uploadSessionId = started ? started.json.data.uploadSessionId : staged!.uploadSessionId;
+      const key = (await rawSession(database, uploadSessionId))!.storageKey;
+      // A completer finalized the object, then stalled before 'publishing' and lost its claim.
+      app.fixture.objects.set(key, body);
+      const staleClaim = `${new Date(Date.now() - 901_000).toISOString()} stalled`;
+      await setSession(database, uploadSessionId, { status: 'completing', completionClaim: staleClaim, expiresAt: new Date(Date.now() - 1_000).toISOString() });
+      if (staged) expect((await staged.complete()).status).toBe(410);
+      else expect((await app.init('user_a', CLIENT_ID, body, KEY)).json.data).toMatchObject({ uploadSessionId, status: 'expired' });
+      expect(await rawSession(database, uploadSessionId)).toMatchObject({ status: 'expired', completionClaim: staleClaim });
+      await app.fileFn.services.uploads.cleanupExpiredSessions();
+      expect(await rawSession(database, uploadSessionId)).toBeNull();
+      expect(app.fixture.objects.has(key)).toBe(false);
+    });
+  }
+
   it('a completion behind a live claim of another process gets the retryable 409 after the wait bound, changing nothing', async () => {
     const database = memoryAdapter();
     const app = createApp({ mode: 'multipart', database });
@@ -3759,7 +3782,7 @@ describe('idempotency key admission of overlapping inits', () => {
       expect(fresh.content.match(keyIndex)).toHaveLength(1);
       // An install recorded at schema version 1 (this release's columns but
       // the admission one, no key index) is migrated through the CLI's path.
-      const columns = Object.entries(sessions.fields).filter(([name]) => name !== 'idempotencyAdmission').map(([name, field]) => ({
+      const columns = Object.entries(sessions.fields).filter(([name]) => name !== 'admission').map(([name, field]) => ({
         dialect,
         tableName,
         columnName: field.fieldName ?? name,
@@ -3790,7 +3813,11 @@ describe('idempotency key admission of overlapping inits', () => {
         currentTables: [existing as never],
       });
       expect(migrated?.migrationFile.content.match(keyIndex)).toHaveLength(1);
-      expect(migrated?.migrationFile.content).toContain('idempotencyAdmission');
+      expect(migrated?.migrationFile.content).toContain('admission');
+      // Added unquoted, so a name PostgreSQL would fold must not be used.
+      for (const [name] of Object.entries(sessions.fields).filter(([field]) => !columns.some((column) => column.columnName === field))) {
+        expect(name).toBe(name.toLowerCase());
+      }
     }
   });
 
@@ -3819,7 +3846,7 @@ describe('idempotency key admission of overlapping inits', () => {
     // hash exactly: a match is replayed, a mismatch is a conflict, and no row
     // means it inserts a session of its own.
     const [pending] = await base.findMany<{ idempotencyKey: string; idempotencyPayloadHash: string }>({ model: 'uploadSessions', namespace: 'filefn' });
-    expect(pending).toMatchObject({ idempotencyAdmission: 'pending' });
+    expect(pending).toMatchObject({ admission: 'pending' });
     const scopedKey = pending.idempotencyKey;
     const seenByOldServer = await base.findOne<{ uploadSessionId: string; idempotencyPayloadHash: string }>({
       model: 'uploadSessions',
@@ -3829,11 +3856,11 @@ describe('idempotency key admission of overlapping inits', () => {
     open();
     const admitted = await init;
     expect(admitted.status).toBe(200);
-    const [row] = await keyedSessions(base) as Array<{ idempotencyKey: string; idempotencyPayloadHash: string; idempotencyAdmission?: string | null }>;
+    const [row] = await keyedSessions(base) as Array<{ idempotencyKey: string; idempotencyPayloadHash: string; admission?: string | null }>;
     expect(row.idempotencyKey).toBe(scopedKey);
     // The old server replays the session this init then admitted.
     expect(seenByOldServer).toMatchObject({ uploadSessionId: admitted.json.data.uploadSessionId, idempotencyPayloadHash: row.idempotencyPayloadHash });
-    expect(row).toMatchObject({ idempotencyAdmission: null });
+    expect(row).toMatchObject({ admission: null });
     expect(pending.idempotencyPayloadHash).toBe(row.idempotencyPayloadHash);
     expect((await app.init('alice', CLIENT_ID, bytes, KEY)).json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
     const other = await app.init('alice', CLIENT_ID, Buffer.from('a different payload'), KEY);
@@ -3962,67 +3989,113 @@ describe('idempotency key admission of overlapping inits', () => {
     expect(await rawSession(database, uploadSessionId)).toBeNull();
   });
 
-  it('never hands out a session pending admission, and recovers a key whose inits were interrupted before admitting', async () => {
+  // A inserts first; B's insert lands before A's and B reads itself alone,
+  // then both hold before admitting. `oldest` picks whose createdAt is older.
+  async function interruptedInits(oldest: 'a' | 'b', beforeRecoveryUpdate?: () => Promise<void>) {
+    const base = memoryAdapter();
+    const gate = () => {
+      let open!: () => void;
+      const opened = new Promise<void>((resolve) => { open = resolve; });
+      let reach!: () => void;
+      const reached = new Promise<void>((resolve) => { reach = resolve; });
+      return { open, opened, reach, reached };
+    };
+    const aInsert = gate();
+    const aAdmit = gate();
+    const bAdmit = gate();
+    let creates = 0;
+    let admissionReads = 0;
+    const wrap = (recovering = false) => ({
+      ...base,
+      async create(params) {
+        if (params.model === 'uploadSessions' && ++creates === 1) {
+          aInsert.reach();
+          await aInsert.opened;
+        }
+        return base.create(params);
+      },
+      async findMany(params) {
+        const keyed = params.model === 'uploadSessions' && params.where?.some((w) => w.field === 'idempotencyKey');
+        const rows = (await base.findMany(params)) as Array<{ uploadSessionId: string }>;
+        if (keyed && rows.length > 0 && admissionReads < 2) {
+          const own = ++admissionReads === 1 ? bAdmit : aAdmit;
+          own.reach();
+          await own.opened;
+        }
+        return rows as any;
+      },
+      async update(params) {
+        if (recovering && params.model === 'uploadSessions' && beforeRecoveryUpdate) {
+          const hook = beforeRecoveryUpdate;
+          beforeRecoveryUpdate = undefined;
+          await hook();
+        }
+        return base.update(params);
+      },
+    }) as Adapter;
+    const storageFixture = createStorage('multipart');
+    const [one, two, three] = [wrap(), wrap(), wrap(true)].map((database) => createApp({ mode: 'multipart', database, storageFixture }));
+    const start = Date.now();
+    const a = one.init('alice', CLIENT_ID, bytes, KEY);
+    await aInsert.reached;
+    vi.setSystemTime(oldest === 'a' ? start + 1 : start - 1);
+    const b = two.init('alice', CLIENT_ID, bytes, KEY);
+    await bAdmit.reached;
+    aInsert.open();
+    await aAdmit.reached;
+    return { base, a, b, three, aAdmit, bAdmit };
+  }
+
+  it.each(['a', 'b'] as const)('never hands out a session pending admission, and recovers a key whose inits were interrupted before admitting (oldest %s)', async (oldest) => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
-      const base = memoryAdapter();
-      const gate = () => {
-        let open!: () => void;
-        const opened = new Promise<void>((resolve) => { open = resolve; });
-        let reach!: () => void;
-        const reached = new Promise<void>((resolve) => { reach = resolve; });
-        return { open, opened, reach, reached };
-      };
-      // A's insert waits until B's is in; each holds before its admission read.
-      const aInsert = gate();
-      const aAdmit = gate();
-      const bAdmit = gate();
-      let creates = 0;
-      let admissionReads = 0;
-      const wrap = () => ({
-        ...base,
-        async create(params) {
-          if (params.model === 'uploadSessions' && ++creates === 1) {
-            aInsert.reach();
-            await aInsert.opened;
-          }
-          return base.create(params);
-        },
-        async findMany(params) {
-          const keyed = params.model === 'uploadSessions' && params.where?.some((w) => w.field === 'idempotencyKey');
-          const rows = (await base.findMany(params)) as Array<{ uploadSessionId: string }>;
-          if (keyed && rows.length > 0 && admissionReads < 2) {
-            const own = ++admissionReads === 1 ? bAdmit : aAdmit;
-            own.reach();
-            await own.opened;
-          }
-          return rows as any;
-        },
-      }) as Adapter;
-      const storageFixture = createStorage('multipart');
-      const [one, two, three] = [wrap(), wrap(), wrap()].map((database) => createApp({ mode: 'multipart', database, storageFixture }));
-      const a = one.init('alice', CLIENT_ID, bytes, KEY);
-      await aInsert.reached;
-      const b = two.init('alice', CLIENT_ID, bytes, KEY);
-      await bAdmit.reached;
-      aInsert.open();
-      await aAdmit.reached;
+      const { base, a, b, three, aAdmit, bAdmit } = await interruptedInits(oldest);
       // Both inserted, neither admitted: an init now is refused, never given either.
       expect(await keyedSessions(base)).toHaveLength(2);
       const busy = await three.init('alice', CLIENT_ID, bytes, KEY);
       expect(busy.status).toBe(409);
       // Past the wait bound both are abandoned: the oldest is admitted (a 0.7
-      // server may have given either out), the other withdrawn.
-      vi.setSystemTime(Date.now() + SERIALIZED_WAIT_TIMEOUT_MS + 1);
+      // server may have given either out), the other withdrawn first.
+      vi.setSystemTime(Date.now() + SERIALIZED_WAIT_TIMEOUT_MS + 2);
       const admitted = await three.init('alice', CLIENT_ID, bytes, KEY);
       expect(admitted.status).toBe(200);
       aAdmit.open();
       bAdmit.open();
-      const resumed = [await a, await b];
-      expect(resumed.map((result) => result.status).sort()).toEqual([200, 409]);
-      expect(resumed.find((result) => result.status === 200)!.json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
+      const resumed = { a: await a, b: await b };
+      // The oldest init's own session is the admitted one; the other gave way.
+      expect(resumed[oldest].status).toBe(200);
+      expect(resumed[oldest === 'a' ? 'b' : 'a'].status).toBe(409);
+      expect(resumed[oldest].json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
       expect((await keyedSessions(base)).map((row) => row.uploadSessionId)).toEqual([admitted.json.data.uploadSessionId]);
       expect((await three.init('alice', CLIENT_ID, bytes, KEY)).json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never admits a recovered session over one its own init admitted after the recovery read', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let bDone!: Promise<{ status: number; json: any }>;
+      let bAdmitGate!: { open: () => void };
+      // The recovering init's first write waits until B (sole holder in its
+      // own read) has admitted itself and answered.
+      const { base, a, b, three, aAdmit, bAdmit } = await interruptedInits('a', async () => {
+        bAdmitGate.open();
+        await bDone;
+      });
+      bAdmitGate = bAdmit;
+      bDone = b;
+      vi.setSystemTime(Date.now() + SERIALIZED_WAIT_TIMEOUT_MS + 2);
+      const recovered = await three.init('alice', CLIENT_ID, bytes, KEY);
+      const answered = await b;
+      expect(answered.status).toBe(200);
+      // A is older, but B is admitted: the recovery gives way, never a second session.
+      expect(recovered.status).toBe(409);
+      aAdmit.open();
+      expect((await a).status).toBe(409);
+      expect((await keyedSessions(base)).map((row) => row.uploadSessionId)).toEqual([answered.json.data.uploadSessionId]);
+      expect((await three.init('alice', CLIENT_ID, bytes, KEY)).json.data.uploadSessionId).toBe(answered.json.data.uploadSessionId);
     } finally {
       vi.useRealTimers();
     }

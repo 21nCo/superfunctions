@@ -27,7 +27,7 @@ filefn ships seven tables, all prefixed with `namespace` (default `filefn`).
 | `tenantId` | string? | |
 | `idempotencyKey` | string? (max 255) | The client's key hashed with its owner and tenant (`idem_<sha256>`); unique. |
 | `idempotencyPayloadHash` | string? | |
-| `idempotencyAdmission` | string? | `"pending"` while a keyed init has not admitted its session, otherwise null. Added in `@filefn/server` 0.8.0 (schema version 2); add this nullable column to existing tables before the first 0.8 instance takes keyed inits. |
+| `admission` | string? | `"pending"` while a keyed init has not admitted its session, otherwise null. Added in `@filefn/server` 0.8.0 (schema version 2); its name is lowercase so the CLI's unquoted `ADD COLUMN` matches on PostgreSQL. Add this nullable column to existing tables before the first 0.8 instance takes keyed inits. |
 | `completionClaim` | string? | `<ISO time> <random>` (with ` retake` appended once the session was claimed before, then the comma-separated nonces of earlier retakes whose objects may remain): the claim of the completion call holding the session (`completing`) or that moved it to `publishing`, or of the last call that stitched an object and released it. A `publishing` session's claim carries its publication revision after the time (`<ISO time>/<revision> ...`), renewed with every rewrite of the publication. `file-deleted` on a completed session whose file was deleted: kept for good, the expiry sweep's record of the publication whose late rows it removes. Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `completionPublication` | json? | Set with the move to `publishing`: `{ versionId, storageKey, checksumSha256Base64, baseVersionId, unusedKeys }`, what the completion publishes (`baseVersionId` is the file version it replaces, `null` for a new file), plus `finishedBy` (the call that completed it) and `fileDeleted` and `fileDeletedAt` (set by a file delete). Added in `@filefn/server` 0.6.1; add this nullable column to existing tables. |
 | `expiresAt` | string | ISO. |
@@ -38,6 +38,20 @@ Indexes:
 - PK on `uploadSessionId`.
 - Unique `<namespace>_sessions_idem_idx` on `idempotencyKey` (many null keys allowed); the column is also declared unique, which Prisma emits as `@unique`.
 - `(expiresAt)` for sweepers.
+
+Before migrating an existing table to schema version 2, make sure no two sessions share an `idempotencyKey`. A store whose schema lacked the unique index (for example, a Prisma schema generated before 0.8.0) may have duplicates, and then creating the index fails. Keep one session per key (the oldest) and clear the key on the others. They stay usable by session ID, and a replay of the key gets the kept session. For PostgreSQL with the default namespace:
+
+```sql
+UPDATE filefn_upload_sessions AS s
+SET "idempotencyKey" = NULL, "idempotencyPayloadHash" = NULL
+WHERE s."idempotencyKey" IS NOT NULL AND EXISTS (
+  SELECT 1 FROM filefn_upload_sessions AS o
+  WHERE o."idempotencyKey" = s."idempotencyKey"
+    AND (o."createdAt" < s."createdAt" OR (o."createdAt" = s."createdAt" AND o."uploadSessionId" < s."uploadSessionId"))
+);
+```
+
+On MySQL or SQLite, run the same statement with that dialect's identifier quoting (MySQL also needs the subquery wrapped in a derived table).
 
 ## `filefn_upload_parts`
 

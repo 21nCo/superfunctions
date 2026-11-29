@@ -7,7 +7,8 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/filefn/client/src/**",
         "$TURBO_ROOT$/filefn/viewer/src/**",
-        "$TURBO_ROOT$/packages/storage-r2/src/**"
+        "$TURBO_ROOT$/packages/storage-r2/src/**",
+        "$TURBO_ROOT$/packages/cli/src/**"
       ]
     },
     "typecheck": {
@@ -15,7 +16,8 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/filefn/client/src/**",
         "$TURBO_ROOT$/filefn/viewer/src/**",
-        "$TURBO_ROOT$/packages/storage-r2/src/**"
+        "$TURBO_ROOT$/packages/storage-r2/src/**",
+        "$TURBO_ROOT$/packages/cli/src/**"
       ]
     },
     "test": {
@@ -23,7 +25,8 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/filefn/client/src/**",
         "$TURBO_ROOT$/filefn/viewer/src/**",
-        "$TURBO_ROOT$/packages/storage-r2/src/**"
+        "$TURBO_ROOT$/packages/storage-r2/src/**",
+        "$TURBO_ROOT$/packages/cli/src/**"
       ]
     }
   }

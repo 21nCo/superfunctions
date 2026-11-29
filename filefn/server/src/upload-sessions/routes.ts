@@ -49,7 +49,8 @@ export const REPLAY_SCOPE_HEADER = 'x-filefn-replay-scope';
  * `replayScope`. It names no identifier.
  */
 export function replayScopeOf(principal: Pick<FileFnPrincipal, 'principalId' | 'tenantId'>): string {
-  const scope = JSON.stringify(['filefn-replay-scope', principal.principalId, principal.tenantId ?? null]);
+  // An empty tenant is absent, as the session stores and checks it.
+  const scope = JSON.stringify(['filefn-replay-scope', principal.principalId, principal.tenantId || null]);
   return `rs_${createHash('sha256').update(scope).digest('hex')}`;
 }
 
