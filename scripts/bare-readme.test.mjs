@@ -116,9 +116,9 @@ test('absolutizeLinks points relative links at GitHub and leaves the rest alone'
   ], 'pkg/core/README.md', BASE);
   assert.deepEqual(out, [
     `See [guide](${blob('pkg/docs/guide.md')}#setup), [site](https://example.com), [here](#local) and ![logo](${BASE}/raw/dev/pkg/core/logo.png "Logo").`,
-    `[ref]: ${blob('pkg/core/ref.md')}`,
+    '[ref]: ./ref.md',
     'Code `[x](./not-a-link.md)` stays.',
-    `<img src="${BASE}/raw/dev/pkg/core/img/a.png"> <a href="${blob('pkg/docs')}">docs</a>`,
+    '<img src="img/a.png"> <a href="../docs/">docs</a>',
     '```md',
     '[inside](./fence.md)',
     '```',
@@ -129,8 +129,8 @@ test('absolutizeLinks points relative links at GitHub and leaves the rest alone'
     `[guide](${blob('docs/guide.md')}#a) [repo](${BASE})`,
     `Run [\`init\`](${blob('pkg/core/init.md')}), not \`[x](./x.md)\`.`,
   ]);
-  assert.deepEqual(absolutizeLinks(['[guide]: <./guide.md>'], 'pkg/core/README.md', BASE), [`[guide]: <${blob('pkg/core/guide.md')}>`]);
-  assert.deepEqual(absolutizeLinks(['[setup]: <./Setup Guide.md>'], 'pkg/core/README.md', BASE), [`[setup]: <${blob('pkg/core/Setup Guide.md')}>`]);
+  // Reference definitions and raw HTML are not rewritten (linkProblems rejects them).
+  assert.deepEqual(absolutizeLinks(['[guide]: <./guide.md>'], 'pkg/core/README.md', BASE), ['[guide]: <./guide.md>']);
   // With the checkout at hand, a link to a folder points at its tree page.
   const root = mkdtempSync(path.join(tmpdir(), 'bare-readme-links-'));
   mkdirSync(path.join(root, 'pkg/python'), { recursive: true });
@@ -147,7 +147,7 @@ test('absolutizeLinks points relative links at GitHub and leaves the rest alone'
   ]);
   // A reference definition keeps its title; inline code and fences may show any form.
   assert.deepEqual(absolutizeLinks(['[logo]: ./logo.png "Architecture"', 'Write `![Logo][logo]` or `[x](./x.md \'t\')`.'], 'pkg/core/README.md', BASE), [
-    `[logo]: ${blob('pkg/core/logo.png')} "Architecture"`,
+    '[logo]: ./logo.png "Architecture"',
     'Write `![Logo][logo]` or `[x](./x.md \'t\')`.',
   ]);
   // A query string or fragment is kept but not used for the folder check.
@@ -202,6 +202,10 @@ test('frontDoorSpecifiers renames imports, installs and npx runs of the core and
     'The package "@fixture/core" is described in prose.',
   ]);
   assert.deepEqual(frontDoorSpecifiers(["import x from '@fixture/core';"], { name: 'fixture', core: null, cli: null }), ["import x from '@fixture/core';"]);
+  // One explicit version survives deduplication; two different ones are refused.
+  const names = { name: 'fixture', core: '@fixture/core', cli: '@fixture/cli' };
+  assert.deepEqual(frontDoorSpecifiers(['npm install @fixture/core @fixture/cli@1.2.3'], names), ['npm install fixture@1.2.3']);
+  assert.throws(() => frontDoorSpecifiers(['npm install @fixture/core@1 @fixture/cli@2'], names), BareReadmeError);
 });
 
 test('linkProblems rejects every relative target and broken image form the rewriter leaves', () => {
@@ -210,7 +214,7 @@ test('linkProblems rejects every relative target and broken image form the rewri
     '![Logo][logo]', '![logo][]', '![logo]',
     '[![Logo](./logo.png)](./guide.md)', '[![Logo](./logo.png)](https://example.com/guide)', '[Docs ![badge](./badge.svg)](https://example.com)',
     "[guide](./guide.md 'Guide')", '[guide](./guide.md (Guide))',
-    "<img src='./logo.png'>", '<a href=./guide.md>guide</a>', '<IMG SRC = "./logo.png">', "<a href = './guide.md'>Guide</a>", '<img srcset="./a.png 1x, ./b.png 2x">', '<video poster="./p.png">',
+    "<img src='./logo.png'>", '<a href=./guide.md>guide</a>', '<img src="https://example.com/a.png">', '[x]: https://example.com', '[setup]: <./Setup Guide.md>', '<a href="./x.md">x</a>', '<img alt=\'x\'src="./a.png">', '<img/src="./a.png">', '<IMG SRC = "./logo.png">', "<a href = './guide.md'>Guide</a>", '<img srcset="./a.png 1x, ./b.png 2x">', '<video poster="./p.png">',
     '> [guide]: ./guide.md', '- [guide]: ./guide.md', '[guide]:', '[a\\]b]: ./guide.md',
     '<img alt="a > b" src="./logo.png">', '<a title="Open > Settings" href="./guide.md">Guide</a>',
     '![Build\nstatus][badge]',
@@ -220,9 +224,11 @@ test('linkProblems rejects every relative target and broken image form the rewri
   }
   // The supported forms come out clean once rewritten.
   // (A code span closes only on a backtick run of the same length, so the link after ``a`b`` is a real link.)
-  for (const line of ['[setup]: <./Setup Guide.md>', '<div data-action="expand">x</div>', '[x](./x.md)', '![x](./x.png "t")', '[x]: ./x.md', '<a href="./x.md">x</a>', '<img src="./x.png">', '[x](https://example.com) [y](#y) [z](mailto:a@b.c)', '``a`b`` [x](./x.md) `c`']) {
+  for (const line of ['<div data-action="expand">x</div>', '[x](./x.md)', '![x](./x.png "t")', '[x](https://example.com) [y](#y) [z](mailto:a@b.c)', '``a`b`` [x](./x.md) `c`', 'Use `[` in a sentence.\n\n![x](./x.png)']) {
     assert.deepEqual(linkProblems(rewrite(line)), [], line);
   }
+  // A fence in a blockquote ends with the blockquote; a closed html fence may show a comment opener.
+  assert.deepEqual(absolutizeLinks(['> ```text', '> quoted', '', 'After [x](./x.md)'], 'pkg/core/README.md', BASE).at(-1), `After [x](${blob('pkg/core/x.md')})`);
   // Code shows link syntax only with absolute URLs.
   assert.notDeepEqual(linkProblems('```md\n[x](./x.md)\n```'), []);
   assert.deepEqual(linkProblems('```md\n[x](https://example.com/x.md)\n```'), []);
@@ -239,6 +245,8 @@ test('readmeProblems enforces the front-door README rules', () => {
   // The Packages section names the scoped core and CLI.
   assert.deepEqual(readmeProblems(good, manifest, { core: '@fixture/core', cli: '@fixture/cli' }), ['its "## Packages" section does not name @fixture/core', 'its "## Packages" section does not name @fixture/cli']);
   assert.deepEqual(readmeProblems(good.replace('## Packages', '## Packages\n\n`@fixture/core` and `@fixture/cli`'), manifest, { core: '@fixture/core', cli: '@fixture/cli' }), []);
+  assert.deepEqual(readmeProblems(good.replace('npx fixture init', 'npx fixture@latest init'), manifest), []);
+  assert.deepEqual(readmeProblems(good.replace('## Packages', '## Packages\n\nUse @fixture/core. Run @fixture/cli.'), manifest, { core: '@fixture/core', cli: '@fixture/cli' }), []);
   // Exact names, in visible text.
   assert.equal(readmeProblems(good.replace('## Packages', '## Packages\n\n`@fixture/core-old` and `@fixture/cli-old`'), manifest, { core: '@fixture/core', cli: '@fixture/cli' }).length, 2);
   assert.equal(readmeProblems(good.replace('## Packages', '## Packages\n\n<!-- @fixture/core @fixture/cli -->'), manifest, { core: '@fixture/core', cli: '@fixture/cli' }).length, 2);
