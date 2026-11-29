@@ -328,33 +328,29 @@ describe('Cloudflare token minter: revoke', () => {
     expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE', 'DELETE']);
   });
 
-  it('takes a 404 as deleted only when a direct read also answers 404 and a full token list no longer has the token', async () => {
-    const notFound: RecordedResponse = { status: 404, body: failure(7003, 'Could not route to /accounts/x/tokens/y, perhaps your object identifier is invalid?') };
-    const gone = minterWith([{ echo: {} }, notFound, notFound, { status: 200, body: listPage([{ id: cfId(0x71), name: 'plugfn:other' }], 1, 1) }]);
-    await gone.minter.revoke((await gone.minter.mint({ installation: INSTALLATION, scope: SCOPE, ttl: 600 })).revokeHandle);
-    expect(gone.calls.map((c) => [c.method, c.url])).toEqual([
+  it.each([
+    ['a route-shaped 404 (7003)', failure(7003, 'Could not route to /accounts/x/tokens/y, perhaps your object identifier is invalid?')],
+    ['a bare 404', undefined],
+  ])('never takes %s as a delete before expiry: revoke rejects retryably, the key stays held, and after expiry it resolves', async (_label, body) => {
+    const notFound: RecordedResponse = { status: 404, body };
+    const { minter, calls, advance } = minterWith([{ echo: {} }, notFound, notFound]);
+    const keyed = { installation: INSTALLATION, scope: SCOPE, ttl: 600, idempotencyKey: 'key-404' };
+    const { revokeHandle } = await minter.mint(keyed);
+    for (let i = 0; i < 2; i++) {
+      const error = await rejection(minter.revoke(revokeHandle));
+      expect([error.code, error.retryable, error.status, i]).toEqual(['provider_error', true, 404, i]);
+    }
+    // The same key still replays the live credential: no second POST.
+    expect((await minter.mint(keyed)).revokeHandle).toBe(revokeHandle);
+    expect(calls.map((c) => [c.method, c.url])).toEqual([
       ['POST', `${BASE}/accounts/${ACCOUNT}/tokens`],
       ['DELETE', `${BASE}/accounts/${ACCOUNT}/tokens/${TOKEN_ID}`],
-      ['GET', `${BASE}/accounts/${ACCOUNT}/tokens/${TOKEN_ID}`],
-      ['GET', `${BASE}/accounts/${ACCOUNT}/tokens?page=1&per_page=50`],
+      ['DELETE', `${BASE}/accounts/${ACCOUNT}/tokens/${TOKEN_ID}`],
     ]);
-
-    const live = minterWith([
-      { echo: {} },
-      notFound,
-      notFound,
-      { status: 200, body: listPage([{ id: TOKEN_ID, name: `plugfn:${SESSION}` }], 1, 1) },
-      notFound,
-      { status: 200, body: envelope({ id: TOKEN_ID, name: `plugfn:${SESSION}`, status: 'active' }) },
-      notFound,
-      notFound,
-      { status: 404, body: failure(7003, 'Could not route to /accounts/x/tokens') },
-    ]);
-    const { revokeHandle } = await live.minter.mint({ installation: INSTALLATION, scope: SCOPE, ttl: 600 });
-    for (let i = 0; i < 2; i++) expect([(await rejection(live.minter.revoke(revokeHandle))).code, i]).toEqual(['provider_error', i]);
-    expect((await rejection(live.minter.revoke(revokeHandle))).code).toBe('installation_not_found');
-    // The direct read that still returned the token ended that revoke without a list.
-    expect(live.calls.map((c) => c.method)).toEqual(['POST', 'DELETE', 'GET', 'GET', 'DELETE', 'GET', 'DELETE', 'GET', 'GET']);
+    // Past expires_on (12:10) plus the five-minute tolerance the token is inactive: revoke resolves with no request.
+    advance(15 * 60_000);
+    await minter.revoke(revokeHandle);
+    expect(calls).toHaveLength(3);
   });
 
   it.each([
@@ -580,12 +576,11 @@ describe('Cloudflare token minter: idempotency keys', () => {
 
 describe('Cloudflare token minter: round-2 invariants', () => {
   const keyed = { installation: INSTALLATION, scope: SCOPE, ttl: 600, idempotencyKey: 'test-operation-1' };
-  const notFound: RecordedResponse = { status: 404, body: failure(7003, 'Could not route to /accounts/x/tokens/y') };
   const posts = (calls: { method: string }[]) => calls.filter((c) => c.method === 'POST');
 
-  it('never quotes a provider-supplied page field, from list or from a revoke that lists after a 404', async () => {
+  it('never quotes a provider-supplied page field from list, nor a 404 message from a revoke', async () => {
     const odd = envelope([], { result_info: { page: PARENT_TOKEN, per_page: 50, total_pages: 1 } });
-    const { minter } = minterWith([{ status: 200, body: odd }, { echo: {} }, notFound, { status: 200, body: odd }]);
+    const { minter } = minterWith([{ status: 200, body: odd }, { echo: {} }, { status: 404, body: failure(7003, `no route for ${PARENT_TOKEN}`) }]);
     const listError = await rejection(minter.list({ namePrefix: 'plugfn:' }));
     const { revokeHandle } = await minter.mint({ installation: INSTALLATION, scope: SCOPE, ttl: 600 });
     const revokeError = await rejection(minter.revoke(revokeHandle));
@@ -625,35 +620,16 @@ describe('Cloudflare token minter: round-2 invariants', () => {
     expect((await rejection(minter.list({ namePrefix: 'plugfn:' }))).code).toBe('provider_error');
   });
 
-  it('does not confirm a 404 delete from an inconsistent list: the handle stays usable and the key stays held', async () => {
-    const { minter, calls } = minterWith([
-      { echo: {} },
-      notFound,
-      notFound,
-      { status: 200, body: listPage([{ id: cfId(1), name: 'plugfn:a' }], 1, 3) },
-      { status: 200, body: listPage([], 2, 1) },
-      { status: 200, body: envelope({ id: TOKEN_ID }) },
-    ]);
-    const minted = await minter.mint(keyed);
-    expect((await rejection(minter.revoke(minted.revokeHandle))).code).toBe('provider_error');
-    expect(await minter.mint(keyed)).toEqual(minted);
-    expect(posts(calls)).toHaveLength(1);
-    await minter.revoke(minted.revokeHandle);
-    expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE', 'GET', 'GET', 'GET', 'DELETE']);
-  });
-
   it('holds the key before cleanup starts: a same-key mint during a stalled cleanup past the requested hold sends no POST', async () => {
     const stalled = gate();
     // The rejected token reports a later expires_on (13:10), so it may be live past the requested hold.
     const { minter, calls, advance } = minterWith([
       { echo: { name: 'plugfn:other', expires_on: '2026-11-28T13:10:00Z' } },
-      notFound,
-      notFound,
-      { after: stalled.opened, then: { status: 200, body: listPage([], 1, 1) } },
+      { after: stalled.opened, then: { status: 200, body: envelope({ id: TOKEN_ID }) } },
       { echo: { id: cfId(0x71) } },
     ]);
     const first = rejection(minter.mint(keyed));
-    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE', 'GET', 'GET']));
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE']));
     advance(15 * 60_000 + 1); // past the requested expires_on (12:10) plus the five-minute tolerance
     expect((await rejection(minter.mint(keyed))).code).toBe('mint_outcome_unknown');
     expect(posts(calls)).toHaveLength(1);
@@ -741,41 +717,9 @@ describe('Cloudflare token minter: round-2 invariants', () => {
 
 describe('Cloudflare token minter: round-3 invariants', () => {
   const keyed = { installation: INSTALLATION, scope: SCOPE, ttl: 600, idempotencyKey: 'test-operation-1' };
-  const notFound: RecordedResponse = { status: 404, body: failure(7003, 'Could not route to /accounts/x/tokens/y') };
   const posts = (calls: { method: string }[]) => calls.filter((c) => c.method === 'POST');
   /** `n` listed tokens with IDs `from`, `from + 1`, … */
   const tokens = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ id: cfId(from + i), name: `plugfn:s${from + i}` }));
-
-  it('never confirms a 404 delete from a list that shifted between pages: the revoke rejects and the key stays held', async () => {
-    // The live target (TOKEN_ID) sat at position 51 of 52; an unrelated delete moved it onto page 1 after page 1 was read.
-    const firstPage = { status: 200, body: listPage(tokens(1, 50), 1, 2, 52) };
-    const { minter, calls } = minterWith([
-      { echo: {} },
-      // The direct read still returns the token.
-      notFound,
-      { status: 200, body: envelope({ id: TOKEN_ID, name: `plugfn:${SESSION}`, status: 'active' }) },
-      // total_count drops on page 2.
-      notFound,
-      notFound,
-      firstPage,
-      { status: 200, body: listPage(tokens(0x200, 1), 2, 2, 51) },
-      // total_count is stale on page 2: the pages hold fewer tokens than it says.
-      notFound,
-      notFound,
-      firstPage,
-      { status: 200, body: listPage(tokens(0x200, 1), 2, 2, 52) },
-      { status: 200, body: envelope({ id: TOKEN_ID }) },
-    ]);
-    const minted = await minter.mint(keyed);
-    for (let i = 0; i < 3; i++) {
-      const error = await rejection(minter.revoke(minted.revokeHandle));
-      expect([error.code, error.retryable, i]).toEqual(['provider_error', true, i]);
-      expect(await minter.mint(keyed)).toEqual(minted);
-    }
-    expect(posts(calls)).toHaveLength(1);
-    await minter.revoke(minted.revokeHandle);
-    expect(calls.at(-1)!.method).toBe('DELETE');
-  });
 
   it('fails list() when total_count changes between pages or the pages do not hold total_count tokens', async () => {
     const { minter } = minterWith([
@@ -1105,5 +1049,100 @@ describe('Cloudflare token minter: one key state and one token state', () => {
     expect(b.expiresAt.toISOString()).toBe('2026-11-28T12:10:00.000Z');
     expect(b.revokeHandle).toBe(a.revokeHandle);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('Cloudflare token minter: evidence from answers and listings', () => {
+  const keyed = { installation: INSTALLATION, scope: SCOPE, ttl: 600, idempotencyKey: 'test-operation-evidence' };
+  const posts = (calls: { method: string }[]) => calls.filter((c) => c.method === 'POST');
+  const denied = { status: 403, body: failure(9109, 'Unauthorized to access requested resource') };
+  const pastRequestedHold = 15 * 60_000 + 1; // the requested expires_on (12:10) plus the five-minute tolerance
+  /** A one-token listing of the minted token, with the given `expires_on` and status. */
+  const listing = (expiresOn: string | null, status = 'active') =>
+    envelope([{ id: TOKEN_ID, name: `plugfn:${SESSION}`, status, expires_on: expiresOn, policies: [] }], {
+      result_info: { page: 1, per_page: 50, count: 1, total_count: 1, total_pages: 1 },
+    });
+
+  it.each<[number, string, unknown]>([
+    [400, 'a short value', 'test-short-child-value'],
+    [500, 'a short value', 'test-short-child-value'],
+    [400, 'a value that is not a string', { token: 'test-short-child-value' }],
+  ])('keeps what a %i create answer names as %s, and echoes, out of the error', async (status, _label, value) => {
+    const echoed = 'test-short-child-value';
+    const body = { success: false, errors: [{ code: 1000, message: `rejected token ${echoed}` }], messages: [], result: { value } };
+    const { minter } = minterWith([{ status, body }]);
+    const error = await rejection(minter.mint({ installation: INSTALLATION, scope: SCOPE, ttl: 600 }));
+    expect(error.status).toBe(status);
+    expect(error.message).toContain('1000');
+    for (const text of [error.message, String(error.stack), JSON.stringify(error)]) expect(text).not.toContain(echoed);
+  });
+
+  it('keeps a token state indexed while its expiry is unknown, so a later listing reaches the key and the old handle', async () => {
+    const { minter, calls, advance } = minterWith([
+      { echo: { expires_on: null } },
+      denied,
+      { status: 200, body: listing(null) },
+      { status: 200, body: envelope({ id: TOKEN_ID }) },
+      { echo: { id: cfId(0x71) } },
+    ]);
+    const error = await rejection(minter.mint(keyed));
+    expect(error.code).toBe('rejected_credential_not_revoked');
+    advance(25 * 3_600_000); // longer than a child token's longest lifetime, with no list meanwhile
+    const [listed] = await minter.list({ namePrefix: 'plugfn:' });
+    await minter.revoke(listed!.revokeHandle);
+    await minter.revoke(error.revokeHandle as never);
+    expect((await minter.mint(keyed)).revokeHandle.tokenId).toBe(cfId(0x71));
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE', 'GET', 'DELETE', 'POST']);
+  });
+
+  it('extends a key hold to a later expires_on a listing reports for its token', async () => {
+    const { minter, calls, advance } = minterWith([{ echo: {} }, { status: 200, body: listing('2026-11-28T13:10:00Z') }, { echo: { id: cfId(0x71) } }]);
+    await minter.mint(keyed);
+    await minter.list({ namePrefix: 'plugfn:' });
+    advance(pastRequestedHold);
+    const error = await rejection(minter.mint(keyed));
+    expect([error.code, error.retryable]).toEqual(['provider_unavailable', true]);
+    expect(posts(calls)).toHaveLength(1);
+    advance(60 * 60_000); // past 13:10 plus the tolerance
+    expect((await minter.mint(keyed)).revokeHandle.tokenId).toBe(cfId(0x71));
+  });
+
+  it('holds a key while a listing reports no expiry for its token', async () => {
+    const { minter, calls, advance } = minterWith([{ echo: {} }, { status: 200, body: listing(null) }, { echo: { id: cfId(0x71) } }]);
+    await minter.mint(keyed);
+    await minter.list({ namePrefix: 'plugfn:' });
+    for (const ms of [pastRequestedHold, 2 * 86_400_000]) {
+      advance(ms);
+      expect((await rejection(minter.mint(keyed))).code).toBe('provider_unavailable');
+    }
+    expect(posts(calls)).toHaveLength(1);
+  });
+
+  it('takes a 4xx whose result object names other fields as evidence: the key stays held', async () => {
+    const body = { success: true, errors: [], messages: [], result: { name: `plugfn:${SESSION}`, status: 'active' } };
+    const { minter, calls, advance } = minterWith([{ status: 429, body }, { echo: { id: cfId(0x71) } }]);
+    expect((await rejection(minter.mint(keyed))).code).toBe('mint_outcome_unknown');
+    for (const ms of [pastRequestedHold, 2 * 86_400_000]) {
+      advance(ms);
+      expect((await rejection(minter.mint(keyed))).code).toBe('mint_outcome_unknown');
+    }
+    expect(posts(calls)).toHaveLength(1);
+  });
+
+  it.each([
+    ['an empty result object', {}],
+    ['no result', undefined],
+  ])('still frees the key at once after a 4xx with %s', async (_label, result) => {
+    const body = { success: false, errors: [{ code: 1000, message: 'refused' }], messages: [], ...(result === undefined ? {} : { result }) };
+    const { minter, calls } = minterWith([{ status: 429, body }, { echo: { id: cfId(0x71) } }]);
+    expect((await rejection(minter.mint(keyed))).code).toBe('provider_unavailable');
+    expect((await minter.mint(keyed)).revokeHandle.tokenId).toBe(cfId(0x71));
+    expect(posts(calls)).toHaveLength(2);
+  });
+
+  it('reports a listed status outside active, disabled and expired as unknown', async () => {
+    const { minter } = minterWith([{ status: 200, body: listing('2026-11-28T12:10:00Z', `held-by-${PARENT_TOKEN}`) }]);
+    const [listed] = await minter.list({ namePrefix: 'plugfn:' });
+    expect(listed!.status).toBe('unknown');
   });
 });
