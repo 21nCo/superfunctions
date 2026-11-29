@@ -269,10 +269,11 @@ between `<!-- region:<region> -->` and `<!-- endregion:<region> -->` of a produc
 README, with relative links pointed at GitHub and the core's imports, installs and
 `npx <cli>` runs renamed to the bare package. A template must include the CLI
 README's `commands` region and the core README's `usage` region when it fronts
-them. Write links as `[text](path)`, `![alt](path)`, reference definitions, or
-`<a href="…">`/`<img src="…">`; other forms that could carry a relative path
-(reference-style images, an image inside a link, titles or HTML attributes not in
-double quotes) fail the check. Edit the template or the source READMEs, then run
+them. Write links as `[text](path)`, `![alt](path)`, reference definitions at the
+start of a line, or `<a href="…">`/`<img src="…">`; the check scans the whole
+generated README, code examples included, and fails on any relative target left
+there, on reference-style images and on images inside links. The Packages section
+must name the scoped core and CLI. Edit the template or the source READMEs, then run
 `npm run readmes:bare`; CI runs `node --test scripts/bare-readme.test.mjs`, which
 fails on an out-of-date README or one that breaks these rules. A README change
 reaches npm only with a release of the bare package together with whichever of its
