@@ -13,7 +13,7 @@ an LLM-based assistant in a single shot. For a page index, see /docs/llms.txt.
 > Create a TypeScript client and run a deterministic model call.
 
 
-The TypeScript package is named `langfn` and exports a root client plus named subpaths. The current source manifest targets `0.2.4`; build or pack this checkout when testing the unpublished dev contract.
+The TypeScript package is named `langfn` (`npm install langfn@0.2.4`) and exports a root client plus named subpaths.
 
 ```ts
 import { langfn } from "langfn";
@@ -166,7 +166,7 @@ export function langFnHandler(router: WebRouter): RequestHandler {
 
 The `langfn` TypeScript package provides model calls, prompts, structured output, tools, chains, state graphs, agents, memory, RAG, observability, evaluation, HTTP routes, and MCP adapters. Start with [getting started](/docs/getting-started) and use the [provider matrix](/docs/reference/compatibility) when choosing a model.
 
-This site describes the current `dev` branch TypeScript source, an unpublished adoption targeting package version `0.2.4`. The root LangFn README still lists Python and `@langfn/admin`, but neither package is present in this checkout. Its linked `SPEC.md` is also absent. Do not infer those surfaces from the root README or assume a same-version registry artifact includes these dev changes. Verify the actual installed artifact before adoption.
+This site describes the `langfn` TypeScript package published on npm as `0.2.4` (`npm install langfn@0.2.4`). The root LangFn README also mentions Python and `@langfn/admin`; neither is part of this TypeScript package, and neither is documented here.
 
 ---
 
@@ -287,7 +287,7 @@ The [release gate](/docs/reference/release-gate) details HTTP scope and trace-st
 > Source availability, release checks, and external proof boundaries.
 
 
-The [LangFn README](https://github.com/21nCo/super-functions/blob/dev/langfn/README.md) describes a dual-language SDK and an `@langfn/admin` package, but `langfn/typescript` is the only implementation package in this tree; `langfn/docs` is this site and `COMPATIBILITY.md` and `RELEASE_GATE.md` are metadata. The TypeScript adoption is unpublished and its Python Google adapter has not received these changes. Verify the built or packed source and separately inspect any registry artifact before relying on a feature. There is no shared `getSchema` CLI discovery contract for adapter tables.
+The [LangFn README](https://github.com/21nCo/super-functions/blob/dev/langfn/README.md) describes a dual-language SDK and an `@langfn/admin` package, but `langfn/typescript` is the only implementation package in this tree; `langfn/docs` is this site and `COMPATIBILITY.md` and `RELEASE_GATE.md` are metadata. The TypeScript package is published on npm as `langfn` 0.2.4; the Python Google adapter has not received these changes. There is no shared `getSchema` CLI discovery contract for adapter tables.
 
 Run `npm run gate:langfn-release` from the repository root for TypeScript build, type checking, the full TypeScript test suite, and built import checks. The gate does not run a duplication check. Live Gemini qualification remains separate. Green static docs checks do not establish a provider's live behavior, database migration, hosted HTTP security, or release readiness.
 
@@ -315,7 +315,7 @@ Read [prompt exports](https://github.com/21nCo/super-functions/blob/dev/langfn/t
 > First-party TypeScript provider capability matrix.
 
 
-This unpublished TypeScript adoption has the following adapter capabilities. Python remains in the separately maintained next snapshot; its Google adapter has not received these changes.
+The TypeScript package (`langfn` 0.2.4 on npm) has the following adapter capabilities. Python remains in the separately maintained next snapshot; its Google adapter has not received these changes.
 
 | Provider | completion | chat | streaming | tools | embeddings | evaluation | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -415,14 +415,11 @@ Current release target: `0.2.4`.
 
 ## Install
 
-From the repository root, build this checkout before using its TypeScript exports:
-
 ```bash
-npm install
-npm run build --workspace=langfn
+npm install langfn@0.2.4
 ```
 
-For a separate application, pack this built workspace and install the resulting tarball. A same-version registry package may contain different code from this unpublished source.
+To work on the SDK itself, build it from the repository root with `npm install` and `npm run build --workspace=langfn`.
 
 Python is outside this TypeScript source adoption. This site does not prescribe a Python registry installation; inspect its separately maintained source and release line.
 
