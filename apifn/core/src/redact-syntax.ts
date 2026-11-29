@@ -2,7 +2,7 @@
  * URL and credential-header syntax shared by the redaction passes: how the WHATWG parser reads a reference before
  * tokenizing it, and the auth-scheme and auth-param vocabulary of credential headers. Pure functions, no registry.
  */
-import { REDACTED, formDecode, isOpaqueValue, percentDecode } from "./redact-keys.js";
+import { REDACTED, formDecode, isOpaqueValue, percentDecode, trimEnds } from "./redact-keys.js";
 
 /** Headers whose value starts with an auth scheme (RFC 9110 credentials). */
 export const AUTH_HEADERS = new Set(["authorization", "proxy-authorization"]);
@@ -119,16 +119,16 @@ export function safe<T, F>(work: () => T, fallback: F): T | F {
 
 /**
  * How a decoded parameter value is read: as a URL reference when it is rooted as one (a scheme with slashes, a
- * leading slash, ? or #) or the WHATWG parser reads it as an absolute URL (https:u:t=V@host, a leading space or tab,
+ * leading slash, ? or #) or the WHATWG parser reads it as an absolute URL (a special scheme then userinfo without slashes, a leading space or tab,
  * which the parser strips); such an absolute URL with an = is read as a parameter list too ("both", the union of
  * the two readings). Otherwise it is a parameter list when it has an = (email=u@x&access_token=V is a list, whatever
- * @ ? # it holds), a relative reference when it has @ ? or # (u:V@host), else not nested.
+ * @ ? # it holds), a relative reference when it has @ ? or # (userinfo before a host), else not nested.
  */
 export function nestedKind(value: string): "url" | "params" | "both" | undefined {
   // An absolute URL (with a scheme the parser accepts) is a URL first; with an = its list reading is added.
   const text = urlText(value);
   if (schemeOf(text) && safe(() => new URL(value), undefined)) return value.includes("=") ? "both" : "url";
-  // Leading C0 controls, spaces, tabs and newlines, which the parser removes, never hide a rooted reference (' //user:t=V@host').
+  // Leading C0 controls, spaces, tabs and newlines, which the parser removes, never hide a rooted reference (a space before // and userinfo).
   if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/?#]/.test(text)) return "url";
   if (value.includes("=")) return "params";
   return /[@?#]/.test(value) ? "url" : undefined;
@@ -250,7 +250,7 @@ function runsOf(text: string, key: string | undefined, keep: KeepPiece, out: Set
   const excluded = excludedIn(text, key);
   let named: string | undefined;
   const add = (piece: string): void => {
-    for (const item of new Set([piece, piece.replace(/^\/+|\/+$/g, "")])) if (item !== "" && keep(item, named)) out.add(item);
+    for (const item of new Set([piece, trimEnds(piece, "/")])) if (item !== "" && keep(item, named)) out.add(item);
   };
   let i = 0;
   while (i < text.length) {
@@ -295,6 +295,13 @@ export function derivePieces(span: string, key?: string, keep: KeepPiece = () =>
     const scheme = key !== undefined && AUTH_HEADERS.has(key.trim().toLowerCase()) ? /^\s*(\S+)\s+\S/.exec(form)?.[1] : undefined;
     for (const token of form.split(/\s+/)) if (token !== "" && !(token === scheme && KNOWN_AUTH_SCHEMES.has(token.toLowerCase())) && keep(token)) pieces.add(token);
     runsOf(form, key, keep, pieces);
+    // A quoted member with no run of credential characters as long as the floor (a punctuation-only secret) gives no
+    // run piece: its content is a piece whole.
+    // Each quote kind pairs on its own, every pair matched whatever its length, so pairs stay in phase.
+    for (const quoted of [...form.matchAll(/"([^"]*)"/g), ...form.matchAll(/'([^']*)'/g)]) {
+      const content = quoted[1];
+      if (content.trim().length >= 4 && !/[A-Za-z0-9\-._~+/=%]{4}/.test(content) && keep(content)) pieces.add(content);
+    }
     for (const basic of form.matchAll(/(?:^|[\s,"'])basic\s+([A-Za-z0-9+/=_-]{4,65536})/gi)) basicPasswords(basic[1]).forEach((password) => pieces.add(password));
   }
   return pieces;

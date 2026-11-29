@@ -112,7 +112,7 @@ function redactedPair({ text, sep }: CookiePart): string {
  * receives every value it replaced, under its cookie's name (a part without = has an empty name; a Set-Cookie
  * attribute part belongs to its field's cookie), so what is redacted and what is registered come from one parse.
  */
-export function redactCookie(value: string, setCookie: boolean, found?: (name: string, value: string) => void): string {
+export function redactCookie(value: string, setCookie: boolean, found?: (name: string, value: string, whole?: boolean) => void): string {
   return cookieFields(value, setCookie)
     .map((parts) => {
       const whole = redactedWhole(parts, setCookie);
@@ -124,9 +124,18 @@ export function redactCookie(value: string, setCookie: boolean, found?: (name: s
         const kept = !part.open && !whole && (part.text.trim() === "" || (attribute && isCookieAttribute(part.text)));
         if (found && !kept && part.text.trim() !== "") {
           const eq = part.text.indexOf("=");
-          reportPart(part.text, attribute ? owner : eq < 0 ? "" : part.text.slice(0, eq).trim(), part.open || whole || attribute, found);
+          const own = eq < 0 ? "" : part.text.slice(0, eq).trim();
+          // An attribute part that is not a known attribute (sid=V after theme=blue) may be a pair of its own: it is
+          // reported under its own name as well as its field's cookie.
+          const pair = attribute && !part.open && !whole && COOKIE_NAME.test(own);
+          for (const name of new Set(pair ? [own, owner] : [attribute ? owner : own])) reportPart(part.text, name, part.open || whole || attribute, found);
         }
         out.push(kept ? part.sep + part.text : redactedPair(part));
+      }
+      // A field redacted whole is not a cookie: its text after the first = is the masked span, reported whole (no name).
+      if (whole && found) {
+        const text = parts.map((part) => part.sep + part.text).join("");
+        found("", text.slice(text.indexOf("=") + 1), true);
       }
       return whole ? redactedPair(parts[0]) : out.join("");
     })

@@ -167,17 +167,21 @@ class Registry implements CredentialRegistry {
   }
 
   /** Records the value as written and its JSON-escaped, percent-encoded and form-encoded (+ for space) spellings. */
-  add(value: unknown): void {
+  add(value: unknown, floor = MIN_VALUE_LENGTH): void {
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") return;
     const text = String(value);
-    if (text.length < MIN_VALUE_LENGTH || text.length > MAX_VALUE_LENGTH || text.includes(REDACTED.slice(0, 9)) || MARKERS.some((marker) => marker.includes(text))) return;
+    // A marker's own words (deep, values) are values like any other: scrub() never matches inside a marker span.
+    if (text.length < floor || text.length > MAX_VALUE_LENGTH || text.includes(REDACTED.slice(0, 9))) return;
     // A bare scheme (https:) is URL syntax: scrubbing it would remove every URL's scheme, so it is never a value.
     if (BARE_SCHEME.test(text)) return;
     const encoded = safe(() => encodeURIComponent(text), text);
     for (const form of [text, JSON.stringify(text).slice(1, -1), encoded, encoded.replace(/%20/g, "+")]) {
-      if (!this.values.has(form)) {
-        this.values.set(form, form.length < 8 || /^\d+$/.test(form) || typeof value !== "string");
-        this.pending.set(form, this.values.get(form)!);
+      const bounded = form.length < 8 || /^\d+$/.test(form) || typeof value !== "string";
+      // A spelling first seen bounded (a number) and later as text that needs every match is upgraded; the pending
+      // level matches it unbounded, and the union over levels makes the older bounded entry moot.
+      if (!this.values.has(form) || (this.values.get(form) && !bounded)) {
+        this.values.set(form, bounded);
+        this.pending.set(form, bounded);
         this.longest = Math.max(this.longest, form.length);
       }
     }
@@ -237,11 +241,13 @@ class Registry implements CredentialRegistry {
         found: (key, values, kind = "param") => {
           const passed = this.passes(key, values[0], kind, exchange);
           if (!passed && kind !== "param") return;
+          // A whole masked value one short of the floor (?access_token=abc) is recorded too, matched only as a whole word.
+          if (passed && kind !== "text" && typeof values[0] === "string" && values[0].length === MIN_VALUE_LENGTH - 1) this.add(values[0], MIN_VALUE_LENGTH - 1);
           for (const value of values) {
             if (typeof value !== "string") {
               if (passed) this.add(value);
             } else if (value.length > MAX_VALUE_LENGTH) this.incompleteSeen = true;
-            else derivePieces(value, key, passed && kind !== "text" ? named : opaque).forEach((piece) => this.add(piece));
+            else derivePieces(blankMarkers(value), key, passed && kind !== "text" ? named : opaque).forEach((piece) => this.add(piece));
           }
         },
         unparsed: () => {
@@ -309,7 +315,7 @@ class Registry implements CredentialRegistry {
   }
 
   /**
-   * A URL as the emitter reads it (on its own: https:alice:V@host has userinfo) when it parses that way, and against a
+   * A URL as the emitter reads it (on its own, a special scheme with no slashes before userinfo still has userinfo) when it parses that way, and against a
    * stand-in too (the union: there it is a path); a relative one only against the stand-in.
    */
   private collectUrl(ref: string): void {
@@ -320,22 +326,29 @@ class Registry implements CredentialRegistry {
 
   /** A text body by redactBodyIn, a parsed one (an object a direct result carries) by walkJson; a function or symbol is unreadable. */
   private collectAnyBody(body: unknown, contentType: string | undefined, request: boolean): void {
+    // A code member is recorded whatever it looks like only from a code exchange: a request body (text or object) whose grant_type is a code grant.
+    const exchangeIn = (value: unknown): boolean =>
+      request && value !== null && typeof value === "object" && !Array.isArray(value) && Object.entries(value).some(([key, item]) => isCodeExchange(key, item));
     if (typeof body === "function" || typeof body === "symbol") this.incompleteSeen = true;
-    else if (body !== null && typeof body === "object") walkJson(body, this.collecting());
+    else if (body !== null && typeof body === "object") walkJson(body, this.collecting(exchangeIn(body)));
     if (typeof body !== "string") return;
     const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
     if (parsed) {
-      // A code member is recorded whatever it looks like only from a code exchange: a request body whose grant_type is a code grant.
-      const value = parsed.value;
-      const oauth = request && value !== null && typeof value === "object" && !Array.isArray(value) && Object.entries(value).some(([key, item]) => isCodeExchange(key, item));
-      walkJson(value, this.collecting(oauth));
-      // Members a JSON parser drops (earlier duplicates) are still on the wire.
+      const oauth = exchangeIn(parsed.value);
+      walkJson(parsed.value, this.collecting(oauth));
+      // Members a JSON parser drops (earlier duplicates) are still on the wire: a scalar is recorded; a credential
+      // member that repeats with a container value is not read here, so the body's provenance is incomplete.
+      const containers = new Map<string, { count: number; container: boolean }>();
       for (const match of body.matchAll(/"((?:[^"\\]|\\.){1,256})"\s*:\s*/g)) {
         const key = safe(() => JSON.parse(`"${match[1]}"`) as string, match[1]);
         if (!isParamName(key, this.names, true)) continue;
-        const scalar = safe(() => JSON.parse(jsonScalarAt(body, match.index! + match[0].length)) as unknown, undefined);
+        const at = match.index! + match[0].length;
+        const scalar = safe(() => JSON.parse(jsonScalarAt(body, at)) as unknown, undefined);
+        const seen = containers.get(key) ?? { count: 0, container: false };
+        containers.set(key, { count: seen.count + 1, container: seen.container || body[at] === "{" || body[at] === "[" });
         if (scalar !== undefined) mask(this.collecting(oauth), key, [scalar], "member");
       }
+      if ([...containers.values()].some(({ count, container }) => count > 1 && container)) this.incompleteSeen = true;
     } else {
       const exchange = request && isFormBody(body, contentType) && splitParams(body).some(([key, value]) => key !== undefined && isCodeExchange(key, value));
       redactBodyIn(body, this.collecting(exchange), contentType);
@@ -391,7 +404,11 @@ class Registry implements CredentialRegistry {
 
   /** The merged [start, end) ranges of known values in text. */
   spans(text: string): Array<[number, number]> {
-    if (this.values.size === 0 || text.length < MIN_VALUE_LENGTH) return [];
+    if (this.values.size === 0 || text.length < MIN_VALUE_LENGTH - 1) return [];
+    return withoutMarkers(text, this.matches(text));
+  }
+
+  private matches(text: string): Array<[number, number]> {
     const levels = this.automata();
     if (levels.length === 1) return spansOf(text, levels[0].automaton);
     const all = levels.flatMap(({ automaton }) => spansOf(text, automaton)).sort((a, b) => a[0] - b[0]);
@@ -404,6 +421,42 @@ class Registry implements CredentialRegistry {
     }
     return merged;
   }
+}
+
+/** Sorted ranges with every report marker in text cut out of them, so scrubbing a sanitized text changes nothing. */
+function withoutMarkers(text: string, ranges: Array<[number, number]>): Array<[number, number]> {
+  if (ranges.length === 0) return ranges;
+  const markers = markerRanges(text);
+  if (markers.length === 0) return ranges;
+  const out: Array<[number, number]> = [];
+  let m = 0;
+  for (const range of ranges) {
+    let [start] = range;
+    const end = range[1];
+    while (m < markers.length && markers[m][1] <= start) m += 1;
+    for (let k = m; k < markers.length && markers[k][0] < end; k += 1) {
+      if (markers[k][0] > start) out.push([start, markers[k][0]]);
+      start = Math.max(start, markers[k][1]);
+    }
+    if (start < end) out.push([start, end]);
+  }
+  return out;
+}
+
+/** The report markers in text ([REDACTED] or [REDACTED: ...], each under 90 characters, so each look-ahead is bounded). */
+function markerRanges(text: string): Array<[number, number]> {
+  const open = REDACTED.slice(0, 9);
+  const markers: Array<[number, number]> = [];
+  for (let at = text.indexOf(open); at >= 0; at = text.indexOf(open, at + 1)) {
+    const close = text.slice(at, at + 90).indexOf("]");
+    if (close === 9 || (close > 9 && text[at + 9] === ":")) markers.push([at, at + close + 1]);
+  }
+  return markers;
+}
+
+/** text with each report marker blanked to a space: what a masked span derives pieces from (a marker's words never are). */
+function blankMarkers(text: string): string {
+  return applyEdits(text, markerRanges(text).map(([start, end]): [number, number, string] => [start, end, " "]));
 }
 
 /** The empty registry the collecting passes run with, so they see every value as written. */
@@ -577,14 +630,17 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
  */
 function keyedCut(segments: string[], ctx: Context): [number, number, number] | undefined {
   const credential = (key: string): boolean => key !== "" && (isBaseBodyKey(key) || isParamName(key, ctx.names));
+  // A value that is only a scheme, with userinfo in a later segment, starts a URL spanning segments under any key
+  // (empty included): /a;next=https: then // and userinfo is cut like a credential value.
+  const spansUserinfo = (value: string, i: number): boolean => BARE_SCHEME.test(percentDecode(value)) && segments.slice(i + 1, i + 3).some((next) => next.includes("@"));
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i];
     const head = segment.split(";")[0];
     const eq = head.indexOf("=");
-    if (eq > 0 && head.slice(eq + 1) !== REDACTED && credential(percentDecode(head.slice(0, eq)))) return [i, 0, eq];
+    if (eq >= 0 && head.slice(eq + 1) !== REDACTED && ((eq > 0 && credential(percentDecode(head.slice(0, eq)))) || spansUserinfo(head.slice(eq + 1), i))) return [i, 0, eq];
     const start = segment.lastIndexOf(";") + 1;
     const last = segment.indexOf("=", start);
-    if (start > 0 && last > start && i + 1 < segments.length && BARE_SCHEME.test(percentDecode(segment.slice(last + 1))) && credential(percentDecode(segment.slice(start, last)))) return [i, start, last];
+    if (start > 0 && last >= start && i + 1 < segments.length && BARE_SCHEME.test(percentDecode(segment.slice(last + 1))) && (spansUserinfo(segment.slice(last + 1), i) || credential(percentDecode(segment.slice(start, last))))) return [i, start, last];
   }
   return undefined;
 }
@@ -645,7 +701,7 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
   }
   let changed = false;
   if (url.username || url.password) {
-    // A password with = (https:alice:t=V@host) also gives the pieces a list reading of it would take as values.
+    // A password holding = also gives the pieces a parameter-list reading of it would take as values.
     const pieces = percentDecode(url.password).split("=").slice(1);
     ctx.capture?.found(undefined, [percentDecode(url.password), url.password, percentDecode(url.username), url.username, ...pieces]);
     url.username = "";
@@ -751,6 +807,8 @@ function relativeIn(rest: string, ctx: Context, depth: number, special: boolean)
   // The parser reads a backslash as a slash in a special scheme's path.
   const path = special ? written.replace(/\\/g, "/") : written;
   let out = path === "" ? "" : redactSegments(path, ctx, depth);
+  // A cut a later .. removes (/token=V/../../safe) would change the target: the dot-resolved path is emitted instead.
+  if (out !== path && DOT_SEGMENT.test(path)) out = redactSegments(resolveDots(path), ctx, depth);
   // A first segment with a colon would read as a scheme: ./ keeps it a path.
   if (out !== path && /^[^/?#]*:/.test(out)) out = `./${out}`;
   let tail = end < 0 ? "" : rest.slice(end);
@@ -765,6 +823,27 @@ function relativeIn(rest: string, ctx: Context, depth: number, special: boolean)
   }
   const emitted = ctx.registry.scrub(out + redactedTail);
   return emitted === path + rest.slice(written.length) ? undefined : emitted;
+}
+
+/**
+ * A path's . and .. segments resolved as the parser resolves them, relative or not: a .. with nothing before it stays
+ * in a relative path (it climbs the base) and is dropped at an absolute root; the result resolves to the same target.
+ */
+function resolveDots(path: string): string {
+  const absolute = path.startsWith("/");
+  const parts = path.split("/");
+  const out: string[] = [];
+  parts.forEach((segment, i) => {
+    const dots = /^(?:\.|%2e){1,2}$/i.test(segment) ? percentDecode(segment) : undefined;
+    if (dots === undefined) return void out.push(segment);
+    if (dots === "..") {
+      if (out.length > (absolute ? 1 : 0) && out[out.length - 1] !== "..") out.pop();
+      else if (!absolute) out.push("..");
+    }
+    if (i === parts.length - 1) out.push("");
+  });
+  const resolved = out.join("/");
+  return resolved === "" ? "./" : resolved;
 }
 
 /**
@@ -805,7 +884,8 @@ export function redactHeaderMap(headers: unknown, ctx: Context, base: string | u
   const result: Record<string, string> = {};
   const parsed = baseOf(base);
   // Every cookie value redactCookie replaces, under its cookie's name (Set-Cookie attributes under their field's cookie).
-  const cookieCapture = ctx.capture && ((cookie: string, value: string): void => ctx.capture!.found(cookie, [value], "cookie"));
+  // A Set-Cookie field redacted whole is not a cookie: its masked text is registered with no gate (derived pieces only).
+  const cookieCapture = ctx.capture && ((cookie: string, value: string, whole?: boolean): void => (whole ? ctx.capture!.found(undefined, [value]) : ctx.capture!.found(cookie, [value], "cookie")));
   for (const [name, value] of asHeaders(headers)) {
     const lower = name.toLowerCase();
     const redacted = safe(() => {
@@ -869,6 +949,8 @@ export function walkJson(root: unknown, ctx: Context): unknown {
   if (root === null || typeof root !== "object") return leaf(root);
   const output: unknown = Array.isArray(root) ? [] : {};
   const seen = new Set<object>([root]);
+  /** Objects walked under a credential owner (capture only), apart from seen, which de-duplicates the output. */
+  const owned = new Set<object>();
   const pending: Array<{ source: object; target: unknown; depth: number; key?: string }> = [{ source: root, target: output, depth: 1 }];
   while (pending.length > 0) {
     const { source, target, depth, key: inherited } = pending.pop()!;
@@ -885,8 +967,17 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       if (credential && (!object || !ctx.capture)) {
         next = isCount(String(key), value) ? value : mask(ctx, owner, [value], "member");
       } else if (object) {
-        if (seen.has(value)) next = REPEATED;
-        else if (seen.size >= MAX_JSON_NODES) {
+        if (seen.has(value)) {
+          next = REPEATED;
+          // A shared object first reached outside a credential is walked again (once, under the same node cap) for capture under one.
+          if (ctx.capture && owner !== undefined && !owned.has(value)) {
+            if (owned.size >= MAX_JSON_NODES) ctx.capture.unparsed();
+            else {
+              owned.add(value);
+              pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth: depth + 1, key: owner });
+            }
+          }
+        } else if (seen.size >= MAX_JSON_NODES) {
           ctx.capture?.unparsed();
           next = TOO_LARGE;
         } else {
@@ -894,6 +985,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
           next = credential ? mask(ctx, undefined, []) : deep ? TOO_DEEP : Array.isArray(value) ? [] : {};
           if ((!credential && !deep) || ctx.capture) {
             seen.add(value);
+            if (ctx.capture && owner !== undefined) owned.add(value);
             pending.push({ source: value, target: credential || deep ? (Array.isArray(value) ? [] : {}) : next, depth: depth + 1, key: owner });
           }
         }

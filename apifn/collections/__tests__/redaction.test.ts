@@ -249,7 +249,9 @@ describe("report redaction", () => {
     expect(largeBody.startsWith('{\n  "access_token": "[REDACTED]",\n  "padding": "xxx')).toBe(true);
     expect(byName("cut-short")?.response?.body).toBe('{"token_type":[REDACTED]');
     expectNoFakes(all);
-  });
+    // Linear work (about 27 ms per MiB per sanitize pass locally) over several full passes of a 10 MiB body: the
+    // default 5 s budget is too tight on a loaded CI runner.
+  }, 30_000);
 
   it("LogFn and console output from a failed run carry no credentials", async () => {
     const asserted = request(
@@ -3872,4 +3874,116 @@ describe("architecture reset: capture follows masking (round 25)", () => {
       }
     }
   }, 60_000);
+});
+
+describe("PR round 1 capture families", () => {
+  const letters = (label: string) => ["test", label, "letters"].join("").replace(/[^a-z]/g, "");
+  const reply = (body: string, headers: Record<string, string> = {}): HttpClientResponse => ({ status: 200, headers, body, size: body.length, duration: 1 });
+  const absent = (outputs: Record<string, string>, values: string[]) => {
+    for (const [where, text] of Object.entries(outputs)) for (const value of values) expect(text.includes(value), `${where} ${value}`).toBe(false);
+  };
+  const captured = (collect: (registry: ReturnType<typeof createCredentialRegistry>) => void, value: string, names: string[] = []) => {
+    const registry = createCredentialRegistry(names);
+    let incomplete = false;
+    try {
+      collect(registry);
+    } catch {
+      incomplete = true;
+    }
+    return { scrubbed: registry.scrub(`echo ${value}`) !== `echo ${value}`, incomplete };
+  };
+
+  it("registers what every structured position masks, or makes provenance incomplete", () => {
+    const value = letters("nestedpassword");
+    for (const url of [`https://h.example.test/a;next=https://u:${value}@o.example.test/x`, `https://h.example.test/a;=https://u:${value}@o.example.test/x`, `https://h.example.test/next=https://u:${value}@o.example.test/x`]) {
+      expect(redactUrl(url), url).not.toContain(value);
+      expect(captured((registry) => registry.collectRequest({ url }), value), url).toEqual({ scrubbed: true, incomplete: false });
+    }
+    expect(redactUrl("https://h.example.test/a;next=https://o.example.test/x")).toBe("https://h.example.test/a;next=https://o.example.test/x");
+    // A short value is matched as a whole word; a marker's own words are values too, but a marker is never scrubbed.
+    const short = createCredentialRegistry();
+    short.collectRequest({ url: "https://h.example.test/?access_token=abc", headers: { authorization: "Bearer because" } });
+    expect(short.scrub("echo abc xabcx because")).toBe("echo [REDACTED] xabcx [REDACTED]");
+    expect(short.scrub(`${WITHHELD} [REDACTED: nesting too deep]`)).toBe(`${WITHHELD} [REDACTED: nesting too deep]`);
+    const upgraded = createCredentialRegistry();
+    upgraded.add(12345.678);
+    upgraded.add("12345.678");
+    expect(upgraded.scrub("x12345.678y")).toBe("x[REDACTED]y");
+    const cookie = letters("sessionvalue");
+    expect(captured((registry) => registry.collectResponse({ headers: { "set-cookie": `theme=blue; sid=${cookie}` } }), cookie)).toEqual({ scrubbed: true, incomplete: false });
+    expect(captured((registry) => registry.collectResponse({ headers: { "set-cookie": `bad name=x; theme=${cookie}` } }), cookie).scrubbed).toBe(true);
+    expect(captured((registry) => registry.collectResponse({ headers: { code: "482913" } }), "482913", ["Code"]).scrubbed).toBe(true);
+    const punctuation = ["!@#", "$^&"].join("");
+    for (const authorization of [`Custom {"client_secret":"${punctuation}"}`, `Digest username="u", realm="api.example.test", response="${punctuation}"`]) {
+      expect(captured((registry) => registry.collectRequest({ headers: { authorization } }), punctuation).scrubbed, authorization).toBe(true);
+    }
+    expect(captured((registry) => registry.collectRequest({ headers: { authorization: 'Digest realm="api.example.test"' } }), "api.example.test").scrubbed).toBe(false);
+    const leaf = fake("duplicate-container");
+    for (const body of [`{"access_token":["${leaf}"],"access_token":"x"}`, `{"access_token":{"v":"${leaf}"},"access_token":"x"}`]) {
+      expect(captured((registry) => registry.collectResponse({ body }), leaf), body).toEqual({ scrubbed: false, incomplete: true });
+    }
+    const shared = { k: ["tok" + "Ab9x".repeat(4)] };
+    expect(captured((registry) => registry.collectResponse({ body: { meta: shared, password: shared } }), shared.k[0]).scrubbed).toBe(true);
+    expect(captured((registry) => registry.collectRequest({ body: { grant_type: "authorization_code", code: "plainword" } }), "plainword").scrubbed).toBe(true);
+  });
+
+  it("emits a relative URL header at its dot-resolved target when the cut segment is climbed out of", () => {
+    const value = fake("dot-segment");
+    for (const [ref, out] of [[`/token=${value}/../../safe`, "/safe"], [`token=${value}/../../safe`, "../safe"], [`x/token=${value}/../y?q=1`, "x/y?q=1"]]) {
+      const headers = redactHeaders({ location: ref, "content-location": ref, referer: ref }, { base: "https://h.example.test/a/b/c" });
+      expect(headers, ref).toEqual({ location: out, "content-location": out, referer: out });
+      expect(new URL(out, "https://h.example.test/a/b/c").href, ref).toBe(new URL(ref, "https://h.example.test/a/b/c").href);
+    }
+    expect(captured((registry) => registry.collectResponse({ url: "https://h.example.test/a/b/c", headers: { location: `/token=${value}/../../safe` } }), value).scrubbed).toBe(true);
+  });
+
+  it("trims slash runs of a credential run in linear time", () => {
+    const time = (n: number) => {
+      const header = { authorization: `Bearer a${"/".repeat(n)}b` };
+      let best = Infinity;
+      for (let i = 0; i < 3; i += 1) {
+        const start = performance.now();
+        createCredentialRegistry().collectRequest({ headers: header });
+        best = Math.min(best, performance.now() - start);
+      }
+      return Math.max(best, 1);
+    };
+    expect(time(32_000) / time(4_000)).toBeLessThan(16);
+  });
+
+  it("covers every output: a configured Code header, a cookie pair, a nested URL, a later reveal and script state", async () => {
+    const code = "482913";
+    const cookie = letters("cookiesession");
+    const nested = letters("nestedsecret");
+    const later = fake("later-reveal");
+    const scripted = fake("script-defined");
+    const sent: string[] = [];
+    const httpClient: HttpClient = {
+      async send(req) {
+        sent.push(req.url);
+        if (req.url.includes("/first")) return reply(`echo ${later}`);
+        return reply(`echo ${code} ${cookie} ${nested}`, { code, "set-cookie": `theme=blue; sid=${cookie}` });
+      },
+    };
+    const echo = testScript(`test("echo", function() { expect(res.body).to.equal("x"); });`);
+    const items = [
+      request("first", { method: "GET", url: "{{baseUrl}}/first" }),
+      request("second", { method: "GET", url: `{{baseUrl}}/a;next=https://u:${nested}@o.example.test/x` }, echo),
+      request("third", { method: "GET", url: `{{baseUrl}}/third?access_token=${later}` }),
+      request("fourth", { method: "GET", url: "{{baseUrl}}/fourth" }, {
+        runtime: { scripts: [{ type: "pre-request", code: `Object.defineProperty(env, "api_token", { value: "x", writable: true, configurable: true, enumerable: true }); env.api_token = ${JSON.stringify(scripted)}; const echoed = env.api_token; delete env.api_token; throw new Error("bad " + echoed);` }] },
+      }),
+      request("fifth", { method: "GET", url: "{{baseUrl}}/fifth" }, {
+        runtime: { scripts: [{ type: "pre-request", code: `const h = { "x-a": "1" }; req.headers = h; if (req.headers !== h || Object.getOwnPropertyDescriptor(req, "headers").value !== h) throw new Error("identity");` }] },
+      }),
+    ];
+    const { report, outputs } = await runAndReportAll(items, { environment: "test", allowScripts: true, redactHeaders: ["Code"], httpClient });
+    absent(outputs, [code, cookie, nested, later, scripted]);
+    const byName = (name: string) => report.results.find((result) => result.name === name)!;
+    expect(byName("second").assertions[0]).toMatchObject({ passed: false, actual: "echo [REDACTED] [REDACTED] [REDACTED]" });
+    expect(byName("fourth").error).toBe("Pre-request script failed: Error: bad [REDACTED]");
+    // A headers object the script assigned keeps its identity on every route, and the request still reaches the client.
+    expect(byName("fifth").status).toBe("passed");
+    expect(sent.some((url) => url.endsWith("/fifth"))).toBe(true);
+  });
 });

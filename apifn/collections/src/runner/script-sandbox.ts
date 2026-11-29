@@ -127,8 +127,11 @@ function isFrozenMember(target: object, prop: string | symbol): boolean {
 function observeRequest(req: ScriptRequestContext, onAssign: Observer): ScriptRequestContext {
   if (!onAssign) return req;
   const headerViews = new WeakMap<object, object>();
+  /** Header objects the script assigned: returned as assigned (identity kept); their assignment was reported. */
+  const scriptOwned = new WeakSet<object>();
   const assigned = (prop: string | symbol, value: unknown): void => {
     if (prop !== "headers" || value === null || typeof value !== "object" || OWN_VIEWS.has(value)) return;
+    scriptOwned.add(value);
     // Object.isFrozen reads descriptors only (no getter runs); a script's Proxy is never asked (its traps are script code).
     if (types.isProxy(value) || !Object.isFrozen(value)) notify(onAssign, () => UNOBSERVED);
   };
@@ -137,7 +140,7 @@ function observeRequest(req: ScriptRequestContext, onAssign: Observer): ScriptRe
     return { kind: "request", request: { headers: text === undefined ? [] : [[prop, text]] } };
   };
   const viewOf = (headers: unknown): unknown => {
-    if (headers === null || typeof headers !== "object") return headers;
+    if (headers === null || typeof headers !== "object" || scriptOwned.has(headers)) return headers;
     let view = headerViews.get(headers);
     if (!view) {
       view = new Proxy(headers, {
@@ -281,6 +284,8 @@ function createEnvProxy(env: EnvStore, onAssign?: BaseScriptOptions["onAssign"])
     },
   };
 
+  /** Properties the script defined on the helper (defineProperty), apart from its built-in methods. */
+  const defined = new Set<string>();
   return new Proxy(helper as EnvStore & typeof helper, {
     get(target, prop, receiver) {
       if (typeof prop === "string" && prop in env) {
@@ -295,12 +300,20 @@ function createEnvProxy(env: EnvStore, onAssign?: BaseScriptOptions["onAssign"])
         env[prop] = text;
         return true;
       }
+      // A property the script defined on the helper is its data: each later assignment is reported too.
+      if (typeof prop === "string" && defined.has(prop)) {
+        notify(onAssign, () => {
+          const text = textOf(value);
+          return text === undefined ? undefined : { kind: "variable", name: prop, value: text };
+        });
+      }
       return Reflect.set(target, prop, value, receiver);
     },
     defineProperty(target, prop, descriptor) {
       // Forwarded as the base did (the property lands on the helper and scripts read it there); a data value is
       // reported as a variable and an accessor as unobserved (its getter is never called by the observer).
-      if (typeof prop === "string" && !(prop in target)) {
+      if (typeof prop === "string" && (!(prop in target) || defined.has(prop))) {
+        defined.add(prop);
         reportDefinition(descriptor, (value) => {
           const text = textOf(value);
           return text === undefined ? undefined : { kind: "variable", name: prop, value: text };

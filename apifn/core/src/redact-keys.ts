@@ -177,6 +177,8 @@ const lastForm = (key: string): string => {
  */
 export function collectable(key: string, value: unknown, names: ReadonlySet<string>, oauth: boolean): boolean {
   if (isCount(key, value)) return false;
+  // A configured name (redactHeaders: Code) is a credential whatever its value, before the generic code rule.
+  if (names.has(key.trim().toLowerCase())) return true;
   if (lastForm(key) === "code") return oauth;
   if (isStrongName(key, names)) return true;
   return typeof value === "string" && value.length >= 8 && isOpaqueValue(value);
@@ -200,10 +202,19 @@ export function collectableParam(key: string, value: string, names: ReadonlySet<
   return collectable(key, value, names, isOpaqueValue(value));
 }
 
+/** text without any of chars at either end, by two index scans (linear, no backtracking). */
+export function trimEnds(text: string, chars: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && chars.includes(text[start])) start += 1;
+  while (end > start && chars.includes(text[end - 1])) end -= 1;
+  return text.slice(start, end);
+}
+
 /** Layer 2: a word that, followed by a separator, starts a credential value (followed by =, a base body key too). */
 export function isTextKeyword(token: string, names: ReadonlySet<string>, equals = false): boolean {
   if (equals && BASE_TEXT_KEYS.test(token)) return true;
-  const trimmed = token.replace(/^[!#$*+^`|~.]+|[!#$*+^`|~.]+$/g, "");
+  const trimmed = trimEnds(token, "!#$*+^`|~.");
   return [token, trimmed].some((form) => {
     if (form === "") return false;
     if (isCredentialName(form, names)) return true;

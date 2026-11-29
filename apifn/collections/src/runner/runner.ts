@@ -497,7 +497,6 @@ async function executeRequest(
     collectState();
     const warnings = [...(result.warnings ?? []), ...[...provenanceWarnings].filter((item) => !result.warnings?.includes(item))];
     const sanitized = sanitizeResult({ ...result, warnings: warnings.length ? warnings : undefined }, options.redactHeaders, registry, incomplete);
-    options.reporter?.onRequestComplete?.(sanitized);
     return { incomplete, result: sanitized };
   };
 
@@ -842,9 +841,7 @@ export async function runCollection(
     return { incomplete: false, result: sanitizeResult(skippedResult(entry), redactList, registry) };
   };
   const skipAndReport = (index: number): void => {
-    const skipped = skip(entries[index]);
-    results[index] = skipped;
-    reporter?.onRequestComplete?.(skipped.result);
+    results[index] = skip(entries[index]);
   };
 
   const results: Array<Finished | undefined> = new Array(entries.length);
@@ -930,13 +927,15 @@ export async function runCollection(
   }
 
   // Each sanitized result is sanitized again with the registry as it stands at completion (idempotent), so a value
-  // a later (or parallel) request revealed is scrubbed from every earlier result too.
+  // a later (or parallel) request revealed is scrubbed from every earlier result too. Streaming sinks (LogFn,
+  // console) cannot retract a record, so onRequestComplete gets these final results, in item order, only now.
   const reported = results.map((finished, index) => {
     const { result, incomplete } = finished!;
     const sanitized = sanitizeResult(result, redactList, registry, incomplete, true);
     resultItems.set(sanitized, entries[index].item);
     return sanitized;
   });
+  for (const result of reported) reporter?.onRequestComplete?.(result);
   const completedAt = new Date();
   const report = buildRunReport({
     collectionName: metadata(collection.info.name),
