@@ -15,7 +15,8 @@ import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { loadConfig, snapshotMcpConfig, type ApifnMcpConfig } from "../config.js";
 import { buildSpecFromRouter } from "./generate.js";
-import { assertPlainData } from "./mcp-plain-data.js";
+import type { Router } from "@superfunctions/http";
+import { assertPlainData, assertSecurityRequirements } from "./mcp-plain-data.js";
 
 export interface McpLoadRequest {
   cwd: string;
@@ -64,8 +65,26 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
   if (request.routerPath === undefined && config.router === undefined) {
     throw new Error("Pass [routerPath] or --spec <path>, or set router or mcp.spec in the config.");
   }
-  const { doc } = await buildSpecFromRouter({ routerPath: request.routerPath, cwd, config });
+  // The generator drops or rewrites security it cannot copy; refuse it here so no operation is
+  // served as needing no credential when its route declared one.
+  assertSecurityRequirements(config.openapi && (config.openapi as { security?: unknown }).security, "Config field openapi.security");
+  const { doc } = await buildSpecFromRouter({ routerPath: request.routerPath, cwd, config, checkRouter: checkRouteSecurity });
   return { doc: plainDocument(doc, "The router's OpenAPI document"), mcp };
+}
+
+/** Fails unless every route's `security` metadata is absent or well-formed requirements. */
+function checkRouteSecurity(router: Router<unknown>): void {
+  for (const route of router.getRoutes()) {
+    const meta: unknown = route.meta;
+    if (meta === null || (typeof meta !== "object" && typeof meta !== "function") || !("security" in meta)) continue;
+    const operationId = (meta as { operationId?: unknown }).operationId;
+    const name = `${String(route.method).toUpperCase()} ${route.path}${typeof operationId === "string" ? ` (${operationId})` : ""}`;
+    try {
+      assertSecurityRequirements((meta as { security?: unknown }).security, "security");
+    } catch (error) {
+      throw new Error(`Route ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 }
 
 /**

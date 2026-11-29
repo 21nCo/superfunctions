@@ -323,8 +323,8 @@ export const MAX_STDIO_FRAME = 10 * 1024 * 1024;
  * MCP's stdio framing: one JSON-RPC message per line, read from `input` and written to `output`.
  * A line longer than `maxFrame` characters is reported through `onerror` and dropped up to its
  * newline, so a client cannot grow the buffer without bound; the lines after it still count.
- * An output that fails, closes, finishes or is already gone at start is reported through `onerror`
- * and closes the transport: every pending and later send rejects, and `closed` settles. After the
+ * An output that fails, closes, finishes or is already gone at start, or a stream failure seen
+ * before start (`earlierFailure`), is reported through `onerror` and closes the transport: every pending and later send rejects, and `closed` settles. After the
  * close the output keeps a no-op "error" listener, so a late write failure is never uncaught.
  */
 export class LineTransport implements McpTransport {
@@ -346,7 +346,7 @@ export class LineTransport implements McpTransport {
     private readonly input: Readable,
     private readonly output: Writable,
     private readonly maxFrame = MAX_STDIO_FRAME,
-    /** A failure of the output seen before the transport took it over (while the config loaded). */
+    /** A failure of the input or output seen before the transport took them over (while the config loaded). */
     private readonly earlierFailure?: () => Error | undefined
   ) {
     this.closed = new Promise((resolve) => (this.markClosed = resolve));
@@ -507,7 +507,7 @@ async function serveStdio(
   stdin: Readable,
   stdout: Writable,
   signal: AbortSignal | undefined,
-  watch: OutputWatch | undefined
+  watch: StdioWatch | undefined
 ): Promise<void> {
   const transport = new LineTransport(stdin, stdout, MAX_STDIO_FRAME, watch?.failure);
   // The server also stops when its output fails or closes (a client gone: EPIPE).
@@ -516,7 +516,7 @@ async function serveStdio(
   try {
     await server.connect(transport);
   } finally {
-    // The transport owns the output now (it took any earlier failure over in start()).
+    // The transport owns the streams now (it took any earlier failure over in start()).
     watch?.stop();
   }
   try {
@@ -650,10 +650,10 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
   let info: { name: string; version: string };
   let settings: McpSettings;
   let list: boolean;
-  // Unless the flags already choose --list or --http, the protocol output may be served on: watch
-  // it from now on, so a failure while the config loads is never an uncaught "error".
+  // Unless the flags already choose --list or --http, stdio may be served on: watch its streams
+  // from now on, so a failure while the config loads is never an uncaught "error".
   const protocolOutput = options.stdout ?? process.stdout;
-  const watch = args.list || args.http !== undefined ? undefined : watchOutput(protocolOutput);
+  const watch = args.list || args.http !== undefined ? undefined : watchStdio(options.stdin ?? process.stdin, protocolOutput);
   try {
     const loaded = await loadInChild(
       { cwd, configPath: args.configPath, routerPath: args.routerPath, specPath: args.specPath },
@@ -708,32 +708,36 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
   return 0;
 }
 
-interface OutputWatch {
+interface StdioWatch {
   readonly failure: () => Error | undefined;
   readonly stop: () => void;
 }
 
 /**
- * Records the first failure of the stdio output (an error, or its close or finish) until `stop()`,
- * so one that comes before the transport owns the output is neither uncaught nor lost.
+ * Records the first failure of the stdio streams until `stop()`: an input error, or an output
+ * error, close or finish. One that comes before the transport owns the streams (while the config
+ * loads) is then neither an uncaught "error" nor lost: the transport fails with it at start. An
+ * input that only ended or closed is not a failure; serving sees that state and returns at once.
  */
-function watchOutput(output: Writable): OutputWatch {
+function watchStdio(input: Readable, output: Writable): StdioWatch {
   let failure: Error | undefined;
   const onError = (error: Error) => {
     failure ??= error;
   };
-  const onEnd = () => {
+  const onOutputEnd = () => {
     failure ??= new Error("The stdio output closed before serving started");
   };
+  input.on("error", onError);
   output.on("error", onError);
-  output.on("close", onEnd);
-  output.on("finish", onEnd);
+  output.on("close", onOutputEnd);
+  output.on("finish", onOutputEnd);
   return {
     failure: () => failure,
     stop() {
+      input.off("error", onError);
       output.off("error", onError);
-      output.off("close", onEnd);
-      output.off("finish", onEnd);
+      output.off("close", onOutputEnd);
+      output.off("finish", onOutputEnd);
     },
   };
 }

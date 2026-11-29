@@ -3,6 +3,7 @@ import path from "node:path";
 import { stringify as toYaml } from "yaml";
 import { fromRouter } from "@apifn/core";
 import type { OpenAPIDocument } from "@apifn/core";
+import type { Router } from "@superfunctions/http";
 import type { ApifnConfig } from "../config.js";
 import { loadRouterModule } from "../utils/router-loader.js";
 import type { Output } from "../utils/output.js";
@@ -33,6 +34,8 @@ export async function buildSpecFromRouter(options: {
   config: ApifnConfig;
   /** Called with the router module's file right before it is imported. */
   beforeImport?: (file: string) => void;
+  /** Called with the loaded router before its document is built; throwing fails the build. */
+  checkRouter?: (router: Router<unknown>) => void;
 }): Promise<{ doc: OpenAPIDocument; routeCount: number; routerFile: string }> {
   const routerPath = options.routerPath ?? options.config.router;
 
@@ -41,6 +44,7 @@ export async function buildSpecFromRouter(options: {
   }
 
   const { router, file: routerFile } = await loadRouterModule(routerPath, options.cwd, options.beforeImport);
+  options.checkRouter?.(router);
   const routes = router.getRoutes();
 
   const configuredInfo = options.config.openapi?.info;

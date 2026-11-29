@@ -61,3 +61,27 @@ export function assertPlainData(value: unknown, path = "$"): void {
   };
   visit(value, path);
 }
+
+/**
+ * Throws unless `value` is absent or security requirements the server reads exactly as written: a
+ * plain array of plain records whose properties are each a plain array of strings. The generator
+ * keeps a route's `security` only when its `length` is truthy and turns a Map or class instance
+ * into `{}`, so anything else (`{ keyAuth: [] }`, a Map requirement) would be served as an
+ * operation that needs no credential.
+ */
+export function assertSecurityRequirements(value: unknown, path: string): void {
+  if (value === undefined) return;
+  assertPlainData(value, path);
+  if (!Array.isArray(value)) throw new Error(`${path} must be a list of security requirements`);
+  value.forEach((requirement: unknown, index) => {
+    const at = childPath(path, index);
+    if (requirement === null || typeof requirement !== "object" || Array.isArray(requirement)) {
+      throw new Error(`${at} must be a security requirement object`);
+    }
+    for (const [name, scopes] of Object.entries(requirement)) {
+      if (!Array.isArray(scopes) || !scopes.every((scope) => typeof scope === "string")) {
+        throw new Error(`${childPath(at, name)} must be a list of scope strings`);
+      }
+    }
+  });
+}
