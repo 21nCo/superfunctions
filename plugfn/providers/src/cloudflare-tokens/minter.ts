@@ -1,5 +1,6 @@
 import { CredentialMinterError, ScopeNotGrantable } from '@plugfn/core/credentials';
 import type { CredentialMinter, CredentialMinterErrorOptions, CredentialMintRequest, MintedCredential } from '@plugfn/core/credentials';
+import type { ScopeViolation } from '@plugfn/core/scopes';
 import {
   CLOUDFLARE_ID,
   CLOUDFLARE_TOKEN_MIN_LIFETIME_SECONDS,
@@ -112,8 +113,12 @@ export interface CloudflareTokenMinter
   extends CredentialMinter<CloudflareTokenInstallation, CloudflareTokenMintScope, CloudflareTokenRevokeHandle, CloudflareTokenScopeGrammar> {
   /**
    * Every token in the parent's account whose name starts with `namePrefix`
-   * (which must start with the minter's own prefix), for orphan
-   * reconciliation: pass each `revokeHandle` to `revoke`.
+   * (which must start with the minter's own prefix): candidates for orphan
+   * reconciliation. The match is a plain string prefix, so `omr:abc` also
+   * matches `omr:abcd`; compare `name` exactly to find one session's token.
+   * A listed token may belong to a live session: revoke only the ones the
+   * caller has determined are orphans. Reads every page Cloudflare advertises,
+   * or fails.
    */
   list(options: { readonly namePrefix: string }): Promise<CloudflareTokenListing[]>;
 }
@@ -122,10 +127,25 @@ function fail(code: ConstructorParameters<typeof CredentialMinterError>[1], mess
   return new CredentialMinterError(PROVIDER, code, message, options);
 }
 
-function redact(text: string, secrets: readonly string[]): string {
+/** `text` with each known secret replaced. */
+function redactKnown(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const secret of secrets) if (secret) out = out.split(secret).join('[redacted]');
-  return out.replace(TOKEN_SHAPE, '[redacted]');
+  return out;
+}
+
+/** `text` with each known secret, and anything shaped like an API token, replaced. */
+function redact(text: string, secrets: readonly string[]): string {
+  return redactKnown(text, secrets).replace(TOKEN_SHAPE, '[redacted]');
+}
+
+/** Grammar violations with any known secret replaced in their item and message: a caller's input may contain one. */
+function redactViolations(violations: readonly ScopeViolation[], secrets: readonly string[]): ScopeViolation[] {
+  return violations.map((v) => ({
+    ...v,
+    item: typeof v.item === 'string' ? redactKnown(v.item, secrets) : v.item,
+    message: redactKnown(v.message, secrets),
+  }));
 }
 
 /** A cause with the original error's redacted message and plain-identifier name only; every read is guarded. */
@@ -194,15 +214,21 @@ function parseJson(text: string | undefined): Record<string, unknown> | undefine
   }
 }
 
-/** Cloudflare's `errors` as `code: message; …`, redacted and truncated, or '' when the body has none. */
-function providerMessage(text: string | undefined, secrets: readonly string[]): string {
+/**
+ * Cloudflare's `errors` as `code: message; …` (or only the codes, with
+ * `codesOnly`), redacted and truncated, or '' when the body has none. Answers
+ * about an existing child token (delete, list) use `codesOnly`: the minter
+ * no longer knows the child's value there, so it cannot redact an echo of it.
+ */
+function providerMessage(text: string | undefined, secrets: readonly string[], codesOnly = false): string {
   const errors = parseJson(text)?.errors;
   if (!Array.isArray(errors)) return '';
   const parts: string[] = [];
   for (const entry of errors as unknown[]) {
     if (typeof entry !== 'object' || entry === null) continue;
     const { code, message } = entry as Record<string, unknown>;
-    parts.push(`${typeof code === 'number' ? code : '?'}: ${typeof message === 'string' ? message : ''}`);
+    const shownCode = typeof code === 'number' ? code : '?';
+    parts.push(codesOnly ? String(shownCode) : `${shownCode}: ${typeof message === 'string' ? message : ''}`);
   }
   const joined = redact(parts.join('; '), secrets).slice(0, MAX_MESSAGE_LENGTH);
   return joined ? ` — ${joined}` : '';
@@ -242,16 +268,35 @@ function optionalFunction<T>(value: unknown, name: string): T | undefined {
 
 interface KeyedMint {
   readonly fingerprint: string;
-  /** Hold-clock time after which no token from this key's POST can be live: `expires_on` plus skew. */
-  readonly holdUntil: number;
+  /**
+   * Hold-clock time after which no token from this key's POST can be live:
+   * `expires_on` plus skew. Raised to a rejected token's later `expires_on`,
+   * or to `Infinity` when Cloudflare reported none, until a revoke confirms
+   * that token deleted.
+   */
+  holdUntil: number;
   /** Hold-clock time after which the credential is no longer returned again. */
   readonly reuseUntil: number;
   /** Hold-clock time after which a same-key caller stops waiting for the first mint. */
   readonly joinUntil: number;
+  /** The hold-clock time for a token that expires at `expiresAtMs` on the wall clock, plus skew. */
+  readonly holdFor: (expiresAtMs: number) => number;
+  /** The requested `expires_on`, kept privately: the credential's `expiresAt` Date can be changed by a caller. */
+  readonly expiresOnMs: number;
   readonly settled: Promise<void>;
   done: boolean;
+  /** The token from this key's POST was confirmed deleted. */
+  revoked: boolean;
   credential: MintedCredential<CloudflareTokenRevokeHandle> | undefined;
   error: unknown;
+}
+
+/** One token the account's token list returned. */
+interface ListedToken {
+  readonly id: string;
+  readonly name: string;
+  readonly status: unknown;
+  readonly expiresAtMs: number | undefined;
 }
 
 /**
@@ -265,8 +310,9 @@ interface KeyedMint {
  * seconds from now (rounded down to the second). A `ttl` above the scope's
  * `lifetime` is `ScopeNotGrantable`. The answer must echo the name,
  * `expires_on` and policies exactly; otherwise the token is deleted and the
- * mint fails. `revoke` calls `DELETE /accounts/{id}/tokens/{token_id}`; a 404
- * (already deleted) resolves. `list({ namePrefix })` pages through
+ * mint fails. `revoke` calls `DELETE /accounts/{id}/tokens/{token_id}` and
+ * resolves only when Cloudflare confirms the delete, or answers 404 and a full
+ * token list no longer has the token. `list({ namePrefix })` pages through
  * `GET /accounts/{id}/tokens` and keeps the tokens with that name prefix.
  *
  * A POST that fails after it was sent (no answer within 30 seconds, a
@@ -279,8 +325,10 @@ interface KeyedMint {
  */
 export function createCloudflareTokenMinter(options: CloudflareTokenMinterOptions): CloudflareTokenMinter {
   if (typeof options !== 'object' || options === null) throw new TypeError('Cloudflare token minter: options are required');
-  const apiToken: unknown = options.apiToken;
-  if (typeof apiToken !== 'string' || !TOKEN_VALUE.test(apiToken)) throw new TypeError('Cloudflare token minter: apiToken must be the parent API token');
+  const apiTokenOption: unknown = options.apiToken;
+  if (typeof apiTokenOption !== 'string' || !TOKEN_VALUE.test(apiTokenOption)) throw new TypeError('Cloudflare token minter: apiToken must be the parent API token');
+  const apiToken: string = apiTokenOption;
+  const parentOnly: readonly string[] = [apiToken];
   const grammar = createCloudflareTokenScopeGrammar(options.permissionGroups);
   const parent = grammar.normalize(options.parentScope);
   if (!parent.ok) throw new TypeError('Cloudflare token minter: parentScope does not fit the Cloudflare token grammar');
@@ -300,7 +348,8 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   }
   const joinWaitMs = MINT_REQUEST_TIMEOUT_MS + BODY_READ_TIMEOUT_MS + CLEANUP_ATTEMPTS * (REQUEST_TIMEOUT_MS + BODY_READ_TIMEOUT_MS + 4 * retryDelay);
   const issued = new WeakSet<CloudflareTokenRevokeHandle>();
-  const revokedTokens = new Set<string>();
+  /** Handles whose token a revoke confirmed deleted; weak, so it never outgrows the handles callers keep. */
+  const revokedHandles = new WeakSet<CloudflareTokenRevokeHandle>();
   const keyedMints = new Map<string, KeyedMint>();
   /** Errors after which no token from the POST can be live, so a key is freed at once. */
   const notIssued = new WeakSet<object>();
@@ -311,12 +360,24 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     return created;
   }
 
-  function isRevoked(h: unknown): boolean {
-    return h instanceof CloudflareTokenRevokeHandle && revokedTokens.has(h.tokenId);
+  function tokenOf(entry: KeyedMint): string | undefined {
+    if (entry.credential) return entry.credential.revokeHandle.tokenId;
+    const h: unknown = entry.error instanceof CredentialMinterError ? entry.error.revokeHandle : undefined;
+    return h instanceof CloudflareTokenRevokeHandle ? h.tokenId : undefined;
+  }
+
+  /** A confirmed delete: frees every key whose POST issued that token. */
+  function confirmDeleted(tokenId: string): void {
+    for (const [key, entry] of keyedMints) {
+      if (entry.done && tokenOf(entry) === tokenId) {
+        entry.revoked = true;
+        keyedMints.delete(key);
+      }
+    }
   }
 
   /** Sends one request; a transport failure or timeout becomes a redacted, retryable `provider_unavailable`. */
-  async function send(method: string, path: string, body: string | undefined, timeoutMs: number): Promise<Response> {
+  async function send(method: string, path: string, body: string | undefined, timeoutMs: number, secrets: readonly string[]): Promise<Response> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -331,29 +392,83 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       const timedOut = controller.signal.aborted;
       throw fail('provider_unavailable', timedOut ? `Cloudflare did not answer ${method} ${path} in time` : `Cloudflare could not be reached (${method} ${path})`, {
         retryable: true,
-        cause: redactedCause(error, [apiToken as string]),
+        cause: redactedCause(error, secrets),
       });
     } finally {
       clearTimeout(timer);
     }
   }
 
-  /** Deletes a token: resolves on 2xx or 404 (already deleted) and records it revoked. */
-  async function deleteToken(tokenId: string): Promise<void> {
-    const response = await send('DELETE', `/accounts/${parentAccount}/tokens/${tokenId}`, undefined, REQUEST_TIMEOUT_MS);
-    const text = await readBody(response);
-    if ((response.status >= 200 && response.status < 300) || response.status === 404) {
-      revokedTokens.add(tokenId);
-      return;
+  /**
+   * Every token in the account, reading every page `total_pages` advertises.
+   * Fails rather than return a partial list, so a sweeper never misses an orphan.
+   */
+  async function listTokens(secrets: readonly string[]): Promise<ListedToken[]> {
+    const tokens = new Map<string, ListedToken>();
+    for (let page = 1; ; page++) {
+      const response = await send('GET', `/accounts/${parentAccount}/tokens?page=${page}&per_page=${LIST_PAGE_SIZE}`, undefined, REQUEST_TIMEOUT_MS, secrets);
+      const text = await readBody(response);
+      if (response.status !== 200) throw statusFailure(response.status, 'listing tokens', providerMessage(text, secrets, true));
+      const record = parseJson(text);
+      const result = record?.result;
+      const info = record?.result_info;
+      const fields = typeof info === 'object' && info !== null ? (info as Record<string, unknown>) : undefined;
+      const totalPages = fields?.total_pages;
+      // Without total_pages the minter cannot tell whether it saw every token, so a sweeper could miss an orphan.
+      if (record?.success !== true || !Array.isArray(result) || typeof totalPages !== 'number' || !Number.isSafeInteger(totalPages)) {
+        throw fail('provider_error', 'Cloudflare answered the token list with a body the minter cannot read', { status: 200 });
+      }
+      if (fields!.page !== undefined && fields!.page !== page) {
+        throw fail('provider_error', `Cloudflare answered page ${String(fields!.page)} of the token list when asked for page ${page}`, { status: 200, retryable: true });
+      }
+      for (const item of result as unknown[]) {
+        const { id, name, status, expires_on: expiresOn } = (typeof item === 'object' && item !== null ? item : {}) as Record<string, unknown>;
+        if (typeof id !== 'string' || !CLOUDFLARE_ID.test(id) || typeof name !== 'string') {
+          throw fail('provider_error', 'Cloudflare listed a token without a readable id and name', { status: 200 });
+        }
+        const expiresAtMs = parseCloudflareTime(expiresOn);
+        if (!tokens.has(id)) tokens.set(id, { id, name, status, expiresAtMs: Number.isNaN(expiresAtMs) ? undefined : expiresAtMs });
+      }
+      if (page >= totalPages) break;
+      if (page >= MAX_LIST_PAGES) throw fail('provider_error', `The account has more than ${MAX_LIST_PAGES * LIST_PAGE_SIZE} tokens; list stops there`, { status: 200 });
     }
-    throw statusFailure(response.status, 'deleting the token', providerMessage(text, [apiToken as string]));
+    return [...tokens.values()];
   }
 
-  async function deleteWithRetry(tokenId: string): Promise<boolean> {
+  /**
+   * Deletes a token, resolving only when the deletion is confirmed: a 2xx whose
+   * body reports success for this token ID, or a 404 after which a full token
+   * list no longer has it (a 404 alone may be a wrong route, not a deleted token).
+   */
+  async function deleteToken(tokenId: string, secrets: readonly string[]): Promise<void> {
+    const response = await send('DELETE', `/accounts/${parentAccount}/tokens/${tokenId}`, undefined, REQUEST_TIMEOUT_MS, secrets);
+    const text = await readBody(response);
+    const { status } = response;
+    if (status >= 200 && status < 300) {
+      const record = parseJson(text);
+      const result = record?.result;
+      const id = typeof result === 'object' && result !== null ? (result as Record<string, unknown>).id : undefined;
+      if (record?.success !== true || id !== tokenId) {
+        throw fail('provider_error', `Cloudflare answered ${status} to deleting the token without confirming the delete${providerMessage(text, secrets, true)}`, {
+          status,
+          retryable: true,
+        });
+      }
+    } else if (status === 404) {
+      if ((await listTokens(secrets)).some((token) => token.id === tokenId)) {
+        throw fail('provider_error', 'Cloudflare answered 404 to deleting a token it still lists', { status, retryable: true });
+      }
+    } else {
+      throw statusFailure(status, 'deleting the token', providerMessage(text, secrets, true));
+    }
+    confirmDeleted(tokenId);
+  }
+
+  async function deleteWithRetry(tokenId: string, secrets: readonly string[]): Promise<boolean> {
     for (let attempt = 0; attempt < CLEANUP_ATTEMPTS; attempt++) {
       if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, retryDelay * 2 ** (attempt - 1)));
       try {
-        await deleteToken(tokenId);
+        await deleteToken(tokenId, secrets);
         return true;
       } catch (error) {
         if (!(error instanceof CredentialMinterError) || !error.retryable) return false;
@@ -362,26 +477,43 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     return false;
   }
 
-  /** Deletes a token Cloudflare issued that the minter will not return, then fails. */
-  async function rejectToken(tokenId: string, name: string, expiresAtMs: number, problem: string, status: number): Promise<never> {
-    if (await deleteWithRetry(tokenId)) {
+  /**
+   * Deletes a token Cloudflare issued that the minter will not return, then
+   * fails. `expiresAtMs` is the `expires_on` Cloudflare reported, if readable:
+   * when the delete fails, the token may be live until then, so a keyed mint's
+   * key is held that long plus skew (with none, until a revoke confirms it).
+   */
+  async function rejectToken(
+    tokenId: string,
+    name: string,
+    expiresAtMs: number | undefined,
+    problem: string,
+    status: number,
+    secrets: readonly string[],
+    entry: KeyedMint | undefined,
+  ): Promise<never> {
+    if (await deleteWithRetry(tokenId, secrets)) {
       const error = fail('provider_error', `Cloudflare issued a token that ${problem}; it was deleted`, { status });
       notIssued.add(error);
       throw error;
     }
+    if (entry) entry.holdUntil = expiresAtMs === undefined ? Number.POSITIVE_INFINITY : Math.max(entry.holdUntil, entry.holdFor(expiresAtMs));
     throw fail('rejected_credential_not_revoked', `Cloudflare issued a token that ${problem}, and deleting it failed; revoke the revokeHandle`, {
       status,
       revokeHandle: handle(tokenId, name, expiresAtMs),
     });
   }
 
-  async function mintToken(body: ReturnType<typeof buildCreateTokenBody>, expiresOnMs: number, keyed: boolean): Promise<MintedCredential<CloudflareTokenRevokeHandle>> {
-    const secrets = [apiToken as string];
+  async function mintToken(
+    body: ReturnType<typeof buildCreateTokenBody>,
+    expiresOnMs: number,
+    entry: KeyedMint | undefined,
+  ): Promise<MintedCredential<CloudflareTokenRevokeHandle>> {
     let response: Response;
     try {
-      response = await send('POST', `/accounts/${parentAccount}/tokens`, JSON.stringify(body), MINT_REQUEST_TIMEOUT_MS);
+      response = await send('POST', `/accounts/${parentAccount}/tokens`, JSON.stringify(body), MINT_REQUEST_TIMEOUT_MS, parentOnly);
     } catch (error) {
-      if (!keyed) throw error;
+      if (!entry) throw error;
       throw fail('mint_outcome_unknown', 'The token request failed after it was sent; a token may exist until its expires_on, and list() finds it by name', {
         cause: (error as Error).cause,
       });
@@ -390,12 +522,12 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     if (status < 200 || status >= 300) {
       const text = await readBody(response);
       if (status >= 400 && status < 500) {
-        const error = statusFailure(status, 'creating the token', providerMessage(text, secrets), true);
+        const error = statusFailure(status, 'creating the token', providerMessage(text, parentOnly), true);
         notIssued.add(error);
         throw error;
       }
-      if (keyed) throw fail('mint_outcome_unknown', `Cloudflare answered ${status} to the token request; a token may exist until its expires_on`, { status });
-      throw statusFailure(status, 'creating the token', providerMessage(text, secrets));
+      if (entry) throw fail('mint_outcome_unknown', `Cloudflare answered ${status} to the token request; a token may exist until its expires_on`, { status });
+      throw statusFailure(status, 'creating the token', providerMessage(text, parentOnly));
     }
     const record = parseJson(await readBody(response));
     const result = record?.result;
@@ -404,25 +536,26 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     if (typeof tokenId !== 'string' || !CLOUDFLARE_ID.test(tokenId)) {
       throw fail('mint_outcome_unknown', `Cloudflare answered ${status} without a readable token; a token may exist until its expires_on, and list() finds it by name`, { status });
     }
+    const reported = parseCloudflareTime(fields!.expires_on);
+    const reportedExpiresAtMs = Number.isNaN(reported) ? undefined : reported;
     const value = fields!.value;
-    if (typeof value !== 'string' || !TOKEN_VALUE.test(value)) return rejectToken(tokenId, body.name, expiresOnMs, 'carries no usable value', status);
+    if (typeof value !== 'string' || !TOKEN_VALUE.test(value)) {
+      return rejectToken(tokenId, body.name, reportedExpiresAtMs, 'carries no usable value', status, parentOnly, entry);
+    }
     const problem =
       record!.success !== true ? 'was not reported as a success'
       : fields!.name !== body.name ? 'has a different name'
-      : parseCloudflareTime(fields!.expires_on) !== expiresOnMs ? 'has a different expires_on'
+      : reported !== expiresOnMs ? 'has a different expires_on'
       : fields!.status !== undefined && fields!.status !== 'active' ? 'is not active'
       : canonicalPolicies(fields!.policies) !== canonicalPolicies(body.policies) ? 'has different policies'
       : undefined;
-    if (problem) return rejectToken(tokenId, body.name, expiresOnMs, problem, status);
+    if (problem) return rejectToken(tokenId, body.name, reportedExpiresAtMs, problem, status, [apiToken, value], entry);
     return Object.freeze({ secret: value, expiresAt: new Date(expiresOnMs), revokeHandle: handle(tokenId, body.name, expiresOnMs) });
   }
 
   function pruneKeyedMints(): void {
     const at = holdClock();
-    for (const [key, entry] of keyedMints) {
-      const h = entry.credential?.revokeHandle ?? (entry.error instanceof CredentialMinterError ? entry.error.revokeHandle : undefined);
-      if (at >= entry.holdUntil || (entry.done && isRevoked(h))) keyedMints.delete(key);
-    }
+    for (const [key, entry] of keyedMints) if (at >= entry.holdUntil) keyedMints.delete(key);
   }
 
   async function joinKeyed(entry: KeyedMint): Promise<MintedCredential<CloudflareTokenRevokeHandle>> {
@@ -430,13 +563,12 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       throw fail('mint_outcome_unknown', 'An earlier mint with this idempotencyKey has not finished; a token may exist until its expires_on');
     }
     if (!entry.credential) throw entry.error;
-    const credential = entry.credential;
-    if (isRevoked(credential.revokeHandle) || now() >= credential.expiresAt.getTime() || holdClock() >= entry.reuseUntil) {
+    if (entry.revoked || now() >= entry.expiresOnMs || holdClock() >= entry.reuseUntil) {
       throw fail('provider_unavailable', 'The credential minted under this idempotencyKey was revoked or has expired; retry to mint a new one once the key is free', {
         retryable: true,
       });
     }
-    return credential;
+    return entry.credential;
   }
 
   function approvedScope(scope: unknown): CloudflareTokenNormalizedScope {
@@ -449,7 +581,9 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       }
     }
     const normalized = grammar.normalize(scope as CloudflareTokenScope);
-    if (!normalized.ok) throw new ScopeNotGrantable(PROVIDER, 'The scope is not a valid Cloudflare token scope', { violations: normalized.violations });
+    if (!normalized.ok) {
+      throw new ScopeNotGrantable(PROVIDER, 'The scope is not a valid Cloudflare token scope', { violations: redactViolations(normalized.violations, parentOnly) });
+    }
     return normalized.scope;
   }
 
@@ -476,13 +610,15 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       const approved = approvedScope(scope);
       if (approved.account[0] !== accountId) throw new ScopeNotGrantable(PROVIDER, 'The scope names a different account than the installation');
       const subset = grammar.isSubset(approved as unknown as CloudflareTokenScope, parentScope as unknown as CloudflareTokenScope);
-      if (!subset.ok) throw new ScopeNotGrantable(PROVIDER, 'The scope is not a subset of the parent token’s scope', { violations: subset.violations });
+      if (!subset.ok) {
+        throw new ScopeNotGrantable(PROVIDER, 'The scope is not a subset of the parent token’s scope', { violations: redactViolations(subset.violations, parentOnly) });
+      }
       if (ttl > approved.lifetime) throw new ScopeNotGrantable(PROVIDER, `ttl ${ttl} exceeds the scope's lifetime of ${approved.lifetime} seconds`);
       let policies;
       try {
         policies = toTokenPolicies(approved, grammar.permissionGroups);
       } catch (error) {
-        throw new ScopeNotGrantable(PROVIDER, (error as Error).message);
+        throw new ScopeNotGrantable(PROVIDER, redactKnown((error as Error).message, parentOnly));
       }
 
       const name = `${namePrefix}${sessionId}`;
@@ -504,25 +640,29 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
         throw fail('invalid_request', (error as Error).message);
       }
       const expiresOnMs = parseCloudflareTime(body.expires_on);
-      if (idempotencyKey === undefined) return mintToken(body, expiresOnMs, false);
+      if (idempotencyKey === undefined) return mintToken(body, expiresOnMs, undefined);
 
       // Held from the POST until no token from it can be live (its expires_on
       // plus skew), unless a definite non-issuance or a confirmed delete frees it.
       const start = holdClock();
+      const holdFor = (expiresAtMs: number): number => start + (expiresAtMs - nowMs) + MAX_CLOCK_SKEW_MS;
       let settle = (): void => undefined;
       const entry: KeyedMint = {
         fingerprint,
-        holdUntil: start + (expiresOnMs - nowMs) + MAX_CLOCK_SKEW_MS,
+        holdUntil: holdFor(expiresOnMs),
         reuseUntil: start + (expiresOnMs - nowMs),
         joinUntil: start + joinWaitMs,
+        holdFor,
+        expiresOnMs,
         settled: new Promise<void>((resolve) => (settle = resolve)),
         done: false,
+        revoked: false,
         credential: undefined,
         error: undefined,
       };
       keyedMints.set(idempotencyKey, entry);
       try {
-        entry.credential = await mintToken(body, expiresOnMs, true);
+        entry.credential = await mintToken(body, expiresOnMs, entry);
         return entry.credential;
       } catch (error) {
         entry.error = error;
@@ -536,8 +676,10 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
     async revoke(revokeHandle: CloudflareTokenRevokeHandle): Promise<void> {
       if (!issued.has(revokeHandle)) throw new TypeError('revoke needs a revokeHandle this Cloudflare token minter returned');
-      // Always ask Cloudflare: a 404 means the token is already gone.
-      await deleteToken(revokeHandle.tokenId);
+      // Revoking an already revoked credential resolves without asking again.
+      if (revokedHandles.has(revokeHandle)) return;
+      await deleteToken(revokeHandle.tokenId, parentOnly);
+      revokedHandles.add(revokeHandle);
     },
 
     async list(listOptions: { readonly namePrefix: string }): Promise<CloudflareTokenListing[]> {
@@ -545,39 +687,18 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       if (typeof prefix !== 'string' || !prefix.startsWith(namePrefix)) {
         throw fail('invalid_request', `list needs a namePrefix that starts with ${JSON.stringify(namePrefix)}`);
       }
-      const found = new Map<string, CloudflareTokenListing>();
-      for (let page = 1; ; page++) {
-        const response = await send('GET', `/accounts/${parentAccount}/tokens?page=${page}&per_page=${LIST_PAGE_SIZE}`, undefined, REQUEST_TIMEOUT_MS);
-        const text = await readBody(response);
-        if (response.status !== 200) throw statusFailure(response.status, 'listing tokens', providerMessage(text, [apiToken]));
-        const record = parseJson(text);
-        const result = record?.result;
-        const info = record?.result_info as Record<string, unknown> | undefined;
-        const totalPages = typeof info === 'object' && info !== null ? info.total_pages : undefined;
-        // Without total_pages the minter cannot tell whether it saw every token, so a sweeper could miss an orphan.
-        if (record?.success !== true || !Array.isArray(result) || typeof totalPages !== 'number' || !Number.isSafeInteger(totalPages)) {
-          throw fail('provider_error', 'Cloudflare answered the token list with a body the minter cannot read', { status: 200 });
-        }
-        for (const item of result as unknown[]) {
-          const { id, name, status, expires_on: expiresOn } = (typeof item === 'object' && item !== null ? item : {}) as Record<string, unknown>;
-          if (typeof id !== 'string' || !CLOUDFLARE_ID.test(id) || typeof name !== 'string') {
-            throw fail('provider_error', 'Cloudflare listed a token without a readable id and name', { status: 200 });
-          }
-          if (!name.startsWith(prefix) || found.has(id)) continue;
-          const expiresAtMs = parseCloudflareTime(expiresOn);
-          const expires = Number.isNaN(expiresAtMs) ? undefined : expiresAtMs;
-          found.set(id, Object.freeze({
-            id,
-            name,
-            status: typeof status === 'string' ? status : 'unknown',
-            expiresAt: expires === undefined ? undefined : new Date(expires),
-            revokeHandle: handle(id, name, expires),
-          }));
-        }
-        if (result.length === 0 || page >= totalPages) break;
-        if (page >= MAX_LIST_PAGES) throw fail('provider_error', `The account has more than ${MAX_LIST_PAGES * LIST_PAGE_SIZE} tokens; list stops there`, { status: 200 });
+      const found: CloudflareTokenListing[] = [];
+      for (const token of await listTokens(parentOnly)) {
+        if (!token.name.startsWith(prefix)) continue;
+        found.push(Object.freeze({
+          id: token.id,
+          name: token.name,
+          status: typeof token.status === 'string' ? token.status : 'unknown',
+          expiresAt: token.expiresAtMs === undefined ? undefined : new Date(token.expiresAtMs),
+          revokeHandle: handle(token.id, token.name, token.expiresAtMs),
+        }));
       }
-      return [...found.values()];
+      return found;
     },
   };
   return Object.freeze(minter);

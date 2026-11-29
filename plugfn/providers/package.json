@@ -69,7 +69,7 @@
   "scripts": {
     "build": "tsc",
     "test": "node scripts/test.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.cloudflare-tests.json",
     "clean": "rm -rf dist",
     "test:node": "vitest run",
     "test:workerd": "vitest run --config vitest.workerd.config.ts"

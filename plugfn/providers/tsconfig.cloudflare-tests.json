@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".",
+    "lib": ["ES2022", "DOM"],
+    "declaration": false,
+    "declarationMap": false
+  },
+  "include": ["tests/cloudflare-tokens/**/*.ts"],
+  "exclude": ["node_modules", "dist"]
+}
