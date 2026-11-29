@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import {
   BareReadmeError,
@@ -327,8 +328,9 @@ test('readmeProblems enforces the front-door README rules', () => {
   assert.match(readmeProblems(good.replace("import { a } from 'fixture';", "import { a } from 'fixture/operator';"), requireOnly).join(), /no import from "fixture\/<subpath>"/);
   assert.equal(targetResolves({ types: './o.d.ts', import: './o.js' }, IMPORT_CONDITIONS), true);
   assert.equal(targetResolves(['./o.js', null], IMPORT_CONDITIONS), true);
-  // Arrays follow Node: an empty array or a null entry blocks; unmatched entries are skipped.
-  assert.equal(targetResolves([null, './o.js'], IMPORT_CONDITIONS), false);
+  // Arrays follow Node: a later entry can resolve after a null one; an empty array, or one whose entries block or match
+  // nothing, blocks.
+  assert.equal(targetResolves([null, './o.js'], IMPORT_CONDITIONS), true);
   assert.equal(targetResolves({ node: [], default: './o.js' }, IMPORT_CONDITIONS), false);
   assert.equal(targetResolves({ node: [null, { browser: './b.js' }], default: './o.js' }, IMPORT_CONDITIONS), false);
   assert.equal(targetResolves([{ browser: './b.js' }, './o.js'], IMPORT_CONDITIONS), true);
@@ -492,4 +494,38 @@ test('blank lines collapse between parts but not inside code blocks', async t =>
 
 test('the repository\'s front-door READMEs are up to date', async () => {
   assert.deepEqual(await run({ check: true }), { problems: [], changed: [] });
+});
+
+test('targetResolves agrees with Node for the exports shapes it handles', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'bare-readme-exports-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const shapes = {
+    './string': './o.js',
+    './null': null,
+    './array-null-first': [null, './o.js'],
+    './array-null-last': ['./o.js', null],
+    './array-empty-nested': { node: [], default: './o.js' },
+    './array-null-unmatched': { node: [null, { browser: './o.js' }], default: './o.js' },
+    './array-unmatched-first': [{ browser: './o.js' }, './o.js'],
+    './nested-unmatched': { node: { browser: './o.js' }, default: './o.js' },
+    './nested-null': { node: { import: null }, default: './o.js' },
+    './import-null': { import: null, default: './o.js' },
+    './require-only': { require: './o.js' },
+    './addons': { 'node-addons': './o.js' },
+  };
+  mkdirSync(path.join(root, 'node_modules/pkg'), { recursive: true });
+  writeFileSync(path.join(root, 'node_modules/pkg/o.js'), 'export default 1;\n');
+  writeFileSync(path.join(root, 'node_modules/pkg/package.json'), JSON.stringify({ name: 'pkg', type: 'module', exports: shapes }));
+  writeFileSync(path.join(root, 'probe.mjs'), 'export const resolve = specifier => import.meta.resolve(specifier);\n');
+  const { resolve } = await import(pathToFileURL(path.join(root, 'probe.mjs')).href);
+  for (const [subpath, target] of Object.entries(shapes)) {
+    let node;
+    try {
+      resolve(`pkg${subpath.slice(1)}`);
+      node = true;
+    } catch {
+      node = false;
+    }
+    assert.equal(targetResolves(target, IMPORT_CONDITIONS), node, subpath);
+  }
 });

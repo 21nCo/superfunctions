@@ -454,7 +454,7 @@ export function exportsSubpath(exports, subpath, conditions = IMPORT_CONDITIONS)
 
 /**
  * Whether an exports target resolves under `conditions` the way Node does: a string resolves, `null` blocks, an array
- * takes its first entry that resolves or blocks (an empty one blocks), and a conditions object tries its keys in its own order, skipping keys that aren't
+ * resolves through its first entry that does (and blocks when empty or holding a blocked entry), and a conditions object tries its keys in its own order, skipping keys that aren't
  * in `conditions` and nested targets that match nothing, and stopping at the first that resolves or is `null`.
  */
 export function targetResolves(target, conditions) {
@@ -466,15 +466,16 @@ function resolveTarget(target, conditions) {
   if (typeof target === 'string') return 'resolved';
   if (target === null) return 'blocked';
   if (typeof target !== 'object') return 'unmatched';
-  // An array is tried in order: an empty one blocks, unmatched entries are skipped, and the first entry that resolves
-  // or blocks decides.
+  // An array is tried in order and the first entry that resolves wins; with none, an empty array or one holding a
+  // blocked entry blocks, and otherwise the array matches nothing (so an outer conditions object goes on).
   if (Array.isArray(target)) {
-    if (target.length === 0) return 'blocked';
+    let blocked = target.length === 0;
     for (const entry of target) {
       const result = resolveTarget(entry, conditions);
-      if (result !== 'unmatched') return result;
+      if (result === 'resolved') return 'resolved';
+      if (result === 'blocked') blocked = true;
     }
-    return 'unmatched';
+    return blocked ? 'blocked' : 'unmatched';
   }
   for (const [condition, value] of Object.entries(target)) {
     if (!conditions.includes(condition)) continue;
