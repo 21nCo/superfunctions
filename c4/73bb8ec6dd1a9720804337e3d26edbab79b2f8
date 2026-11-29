@@ -1,5 +1,6 @@
 plugfn/cli/README.md
   s_b62914e6e0f9ab::t_49c0900f877edd 32,39-40
+  s_b62914e6e0f9ab::t_bb9919f068864b 14-22,28-31,33-38
 plugfn/cli/tests/test-command.test.ts
   s_b62914e6e0f9ab::t_49c0900f877edd 1,33,35-38,62,64,68-74,76-81
 plugfn/cli/src/index.ts
@@ -14,6 +15,8 @@ plugfn/docs/content/docs/cli-and-admin.md
   s_b62914e6e0f9ab::t_49c0900f877edd 6
 plugfn/cli/src/commands/runtime.ts
   s_b62914e6e0f9ab::t_aea89efe186ebd 3,5,18,30,43,58,76,99
+plugfn/core/README.md
+  s_b62914e6e0f9ab::t_bb9919f068864b 43-44
 ---
 {
   "schema_version": "authorship/3.0.0",
