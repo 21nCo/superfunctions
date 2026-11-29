@@ -66,13 +66,20 @@ describe("config loading", () => {
     const write = (mcp: string) => writeFile(path.join(cwd, "apifn.config.ts"), `export default { mcp: ${mcp} };\n`, "utf8");
 
     await write(
-      "{ spec: './openapi.yml', baseUrl: 'https://api.example.test', include: ['tag:users'], exclude: ['deleteUser'], allowMutations: true, includeDeprecated: false, prefix: 'api_', headers: { Authorization: 'API_TOKEN' }, timeout: 5000, maxResponseBytes: 2048, http: 8080 }"
+      "{ spec: './openapi.yml', baseUrl: 'https://api.example.test', include: ['tag:users'], exclude: ['deleteUser'], allowMutations: true, includeDeprecated: false, prefix: 'api_', headers: { Authorization: 'API_TOKEN' }, timeout: 5000, maxResponseBytes: 2048, http: 8080, list: true }"
     );
     const { config } = await loadConfig({ cwd });
-    expect(config.mcp).toMatchObject({ headers: { Authorization: "API_TOKEN" }, http: 8080 });
+    expect(config.mcp).toMatchObject({ headers: { Authorization: "API_TOKEN" }, http: 8080, list: true });
+    // A null-prototype record is a plain object too.
+    await write("Object.assign(Object.create(null), { headers: Object.assign(Object.create(null), { Authorization: 'API_TOKEN' }) })");
+    expect((await loadConfig({ cwd })).config.mcp?.headers).toEqual({ Authorization: "API_TOKEN" });
 
     const rejected: Array<[string, string]> = [
-      ["{ list: true }", "Unknown config field: mcp.list"],
+      ["{ list: 'yes' }", "mcp.list must be a boolean"],
+      ["{ listen: true }", "Unknown config field: mcp.listen"],
+      // A Map (or Headers) has no own entries to read, so its credentials would vanish silently.
+      ["{ headers: new Map([['Authorization', 'API_TOKEN']]) }", "mcp.headers must be an object"],
+      ["{ headers: ['API_TOKEN'] }", "mcp.headers must be an object"],
       ["{ headers: { Authorization: 'Bearer x y' } }", "mcp.headers.Authorization must name an environment variable"],
       ["{ http: 70000 }", "mcp.http must be an integer from 0 to 65535"],
       ["{ timeout: 0 }", "mcp.timeout must be an integer"],

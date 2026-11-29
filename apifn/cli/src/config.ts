@@ -42,6 +42,8 @@ export interface ApifnMcpConfig {
   maxResponseBytes?: number;
   /** Serve Streamable HTTP on this port of 127.0.0.1 instead of stdio. */
   http?: number;
+  /** Print the tools and skipped operations, then exit, as `--list` does. */
+  list?: boolean;
 }
 
 const DEFAULT_CONFIG_FILE = "apifn.config.ts";
@@ -80,6 +82,7 @@ const MCP_FIELDS = new Set([
   "timeout",
   "maxResponseBytes",
   "http",
+  "list",
 ]);
 
 function ensureInteger(value: unknown, pathLabel: string, min: number, max: number): void {
@@ -103,15 +106,19 @@ function validateMcpConfig(value: unknown): void {
   ensureStringArray(mcp.exclude, "mcp.exclude");
   ensureBoolean(mcp.allowMutations, "mcp.allowMutations");
   ensureBoolean(mcp.includeDeprecated, "mcp.includeDeprecated");
+  ensureBoolean(mcp.list, "mcp.list");
   // The largest delay a Node timer accepts.
   ensureInteger(mcp.timeout, "mcp.timeout", 1, 2_147_483_647);
   ensureInteger(mcp.maxResponseBytes, "mcp.maxResponseBytes", 1, Number.MAX_SAFE_INTEGER);
   ensureInteger(mcp.http, "mcp.http", 0, 65535);
   if (mcp.headers !== undefined) {
-    if (!mcp.headers || typeof mcp.headers !== "object" || Array.isArray(mcp.headers)) {
+    // A plain object only: a Map or Headers has no own enumerable entries, so its credentials
+    // would be dropped without a word.
+    const prototype = mcp.headers && typeof mcp.headers === "object" ? Object.getPrototypeOf(mcp.headers) : undefined;
+    if (prototype !== Object.prototype && prototype !== null) {
       throw new Error("mcp.headers must be an object of header name to environment variable name");
     }
-    for (const [header, variable] of Object.entries(mcp.headers)) {
+    for (const [header, variable] of Object.entries(mcp.headers as Record<string, unknown>)) {
       if (typeof variable !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(variable)) {
         throw new Error(`mcp.headers.${header} must name an environment variable`);
       }

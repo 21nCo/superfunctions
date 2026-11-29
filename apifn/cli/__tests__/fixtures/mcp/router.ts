@@ -1,7 +1,17 @@
 // Fixture router for `apifn mcp`: two reads, one mutation and one deprecated read.
-// Writes to the console at import, which stdio mode must keep off stdout.
+// Writes to the console and to process.stdout at import, and (when the stdio test asks) while the
+// server runs, as a logger would; stdio mode must keep all of it off stdout.
 console.log("fixture router loaded");
 console.dir({ fixture: "router dir" });
+process.stdout.write("fixture router banner\n");
+if (process.env.APIFN_MCP_FIXTURE_TICKS === "1") {
+  let tick = 0;
+  setInterval(() => {
+    tick += 1;
+    process.stdout.write(`fixture router tick ${tick}\n`);
+    console.log(`fixture router console tick ${tick}`);
+  }, 25).unref();
+}
 
 const user = {
   type: "object",

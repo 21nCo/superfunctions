@@ -9,11 +9,11 @@ import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { build } from "tsup";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { PassThrough } from "node:stream";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMcpFnClient, streamableHttpTarget, type McpFnClient } from "@mcpfn/client";
 import { stdioTarget } from "@mcpfn/client/stdio";
-import { isMcpInvocation } from "../src/commands/mcp-args.js";
-import { ownHosts, redirectConsoleToStderr } from "../src/commands/mcp.js";
+import { guardStdout, isOwnHost, ownHosts, waitForShutdown } from "../src/commands/mcp.js";
 import { runCli } from "../src/index.js";
 import { tempDir } from "./temp-dirs.js";
 
@@ -159,11 +159,29 @@ describe("apifn mcp over stdio (built CLI)", () => {
   }, 30_000);
 
   it("writes nothing but protocol messages to stdout, reports skips on stderr and exits when stdin ends", async () => {
-    const child = spawn(process.execPath, [BIN, "mcp", "--base-url", apiUrl], { cwd: FIXTURE_DIR, env: childEnv(), stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [BIN, "mcp", "--base-url", apiUrl], {
+      cwd: FIXTURE_DIR,
+      env: childEnv({ APIFN_MCP_FIXTURE_TICKS: "1" }),
+      stdio: ["pipe", "pipe", "pipe"],
+    });
     children.push(child);
     let stdout = "";
     let stderr = "";
-    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    const stderrListeners = new Set<() => void>();
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+      for (const listener of stderrListeners) listener();
+    });
+    const stderrMatches = (pattern: RegExp) =>
+      new Promise<void>((resolve) => {
+        const check = () => {
+          if (!pattern.test(stderr)) return;
+          stderrListeners.delete(check);
+          resolve();
+        };
+        stderrListeners.add(check);
+        check();
+      });
     const listed = new Promise<void>((resolve) => {
       child.stdout.on("data", (chunk: Buffer) => {
         stdout += chunk.toString();
@@ -175,6 +193,11 @@ describe("apifn mcp over stdio (built CLI)", () => {
     send({ method: "notifications/initialized" });
     send({ id: 2, method: "tools/list" });
     await listed;
+    // The router keeps writing to process.stdout and the console while the server runs: wait for
+    // a tick written after the tools/list answer, which must reach stderr too.
+    const ticks = stderr.match(/fixture router tick \d+/g)?.length ?? 0;
+    await stderrMatches(new RegExp(`(?:fixture router tick \\d+[\\s\\S]*){${ticks + 1}}`));
+    await stderrMatches(/fixture router console tick \d+/);
     child.stdin.end();
     const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
 
@@ -182,8 +205,9 @@ describe("apifn mcp over stdio (built CLI)", () => {
     const messages = stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(messages.every((message) => message.jsonrpc === "2.0")).toBe(true);
     expect(messages[0]).toMatchObject({ id: 1, result: { serverInfo: { name: "Fixture API", version: "2.3.4" } } });
-    // The config module and the router log at import (console.log and console.dir): stderr only.
-    for (const line of ["fixture config loaded", "fixture router loaded", "router dir"]) {
+    // The config module and the router write at import (console.log, console.dir and
+    // process.stdout.write) and the router keeps writing while serving: stderr only.
+    for (const line of ["fixture config loaded", "fixture config banner", "fixture router loaded", "router dir", "fixture router banner", "fixture router tick", "fixture router console tick"]) {
       expect(stdout).not.toContain(line);
       expect(stderr).toContain(line);
     }
@@ -257,6 +281,12 @@ describe("apifn mcp --list and setup errors (built CLI)", () => {
     const result = await runBin(["mcp", "--base-url", "http://127.0.0.1:9", "--list"]);
     expect(result.code).toBe(0);
     expect(result.stdout).toMatchSnapshot();
+    // The config and router write to the console and process.stdout at import: stderr, not the table.
+    expect(result.stdout.startsWith("Tools (2):\n")).toBe(true);
+    for (const line of ["fixture config loaded", "fixture config banner", "fixture router loaded", "fixture router banner"]) {
+      expect(result.stdout).not.toContain(line);
+      expect(result.stderr).toContain(line);
+    }
   }, 30_000);
 
   it("exits 2 without --base-url when the spec lists no servers or several", async () => {
@@ -308,6 +338,19 @@ describe("apifn mcp options and config (in process)", () => {
     expect(flagged.stdout).not.toContain("cfg_");
   });
 
+  it("prints the list and exits 0 when the config's mcp block sets list", async () => {
+    const dir = await tempDir("apifn-mcp-config-list-");
+    await writeFile(
+      path.join(dir, "apifn.config.ts"),
+      `export default ${JSON.stringify({ router: path.join(FIXTURE_DIR, "router.ts"), mcp: { baseUrl: "http://127.0.0.1:9", list: true } })};\n`
+    );
+    const result = await list([], dir);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toMatch(/^Tools \(2\):\n {2}listUsers +GET \/users /);
+    expect(result.stdout).toMatch(/^ {2}getUser +GET \/users\/\{id\} /m);
+    expect(result.stdout).toContain("Skipped operations (2):");
+  });
+
   it("rejects malformed invocations with exit 2", async () => {
     const cases: Array<[string[], string]> = [
       [["router.ts", "--spec", "one-server.yml", "--list"], "Pass either [routerPath] or --spec, not both."],
@@ -326,41 +369,129 @@ describe("apifn mcp options and config (in process)", () => {
   });
 });
 
+/** Runs the CLI in process and returns what it printed, cac's console help included. */
+async function runCaptured(argv: string[], cwd = FIXTURE_DIR) {
+  let out = "";
+  const log = vi.spyOn(console, "log").mockImplementation((...values: unknown[]) => {
+    out += `${values.join(" ")}\n`;
+  });
+  try {
+    const code = await runCli(argv, { cwd, stdout: (text) => (out += text), stderr: (text) => (out += text) });
+    return { code, out };
+  } finally {
+    log.mockRestore();
+  }
+}
+
+/** The boolean flags `apifn <command> --help` lists for a command, its global flags included. */
+async function booleanFlags(command: string): Promise<string[]> {
+  const { out } = await runCaptured([command, "--help"]);
+  const options = out.slice(out.indexOf("Options:"));
+  return options
+    .split("\n")
+    .slice(1)
+    .map((line) => line.trim().split(/\s{2,}/)[0])
+    .filter((spec) => spec && !/[<[]/.test(spec))
+    .flatMap((spec) => spec.split(/,\s*/));
+}
+
 describe("apifn mcp dispatch and process state", () => {
-  it("is the command only when mcp is the first positional cac sees", () => {
-    for (const argv of [["mcp"], ["--config", "apifn.config.ts", "mcp"], ["--verbose", "mcp"], ["--no-color", "mcp"], ["--output=x", "mcp"]]) {
-      expect({ argv, mcp: isMcpInvocation(argv) }).toEqual({ argv, mcp: true });
+  it("leaves an invocation a sibling command claims to that command, for every boolean flag it registers", async () => {
+    for (const sibling of ["init", "test"]) {
+      const flags = await booleanFlags(sibling);
+      expect(flags).toEqual(expect.arrayContaining(["--verbose", "--no-color", "--help"]));
+      if (sibling === "init") expect(flags).toEqual(expect.arrayContaining(["--force", "--yes"]));
+      if (sibling === "test") expect(flags).toEqual(expect.arrayContaining(["--allow-scripts", "--bail"]));
+      for (const flag of flags) {
+        // cac runs the last command that claims argv; mcp, registered last, must not take it.
+        const result = await runCaptured([flag, sibling, "mcp", "--help"]);
+        expect({ flag, sibling, code: result.code, usage: /\$ apifn (\S+)/.exec(result.out)?.[1] }).toEqual({ flag, sibling, code: 0, usage: sibling });
+      }
     }
-    // Another command's option value spelled `mcp`: cac gives it to the option.
-    for (const argv of [["--output", "mcp", "generate"], ["--env", "mcp", "test", "./nope"], ["-o", "mcp", "generate"]]) {
-      expect({ argv, mcp: isMcpInvocation(argv) }).toEqual({ argv, mcp: false });
+  });
+
+  it("is the command when cac claims argv for mcp alone", async () => {
+    for (const argv of [["mcp"], ["--config", "apifn.config.ts", "mcp"], ["--verbose", "mcp"], ["--no-color", "mcp"], ["--list", "mcp"]]) {
+      const result = await runCaptured([...argv, "--help"]);
+      expect({ argv, usage: /\$ apifn (\S+)/.exec(result.out)?.[1] }).toEqual({ argv, usage: "mcp" });
     }
   });
 
   it("leaves sibling commands whose option value is mcp to those commands", async () => {
+    for (const [argv, usage] of [
+      [["--output", "mcp", "generate"], "generate"],
+      [["--env", "mcp", "test"], "test"],
+      [["-o", "mcp", "generate"], "generate"],
+    ] as const) {
+      const result = await runCaptured([...argv, "--help"]);
+      expect({ argv, usage: /\$ apifn (\S+)/.exec(result.out)?.[1] }).toEqual({ argv, usage });
+    }
     for (const argv of [["--output", "mcp", "generate", "./nope.ts"], ["--env", "mcp", "test", "./nope"]]) {
-      let stderr = "";
-      await runCli(argv, { cwd: FIXTURE_DIR, stdout: () => {}, stderr: (text) => (stderr += text) });
-      expect({ argv, stderr }).toEqual({ argv, stderr: expect.not.stringContaining("Unknown option") });
-      expect(stderr).not.toContain("apifn mcp");
+      const { out } = await runCaptured(argv);
+      expect({ argv, out }).toEqual({ argv, out: expect.not.stringContaining("Unknown option") });
+      expect(out).not.toContain("apifn mcp");
     }
   });
 
-  it("restores the console only when the last overlapping redirect ends", () => {
+  it("sends stdout writes and the console to stderr while held, restoring both when the last overlapping hold ends", () => {
+    const realWrite = vi.fn(() => true);
+    const stderrWrite = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const ownWrite = Object.getOwnPropertyDescriptor(process.stdout, "write");
+    process.stdout.write = realWrite as unknown as typeof process.stdout.write;
     const original = { log: console.log, dir: console.dir };
-    const first = redirectConsoleToStderr();
-    const second = redirectConsoleToStderr();
-    expect(console.dir).not.toBe(original.dir);
-    first();
-    first();
-    expect(console.log).not.toBe(original.log);
-    second();
-    expect(console.log).toBe(original.log);
-    expect(console.dir).toBe(original.dir);
+    try {
+      const first = guardStdout();
+      const second = guardStdout();
+      process.stdout.write("module banner\n");
+      console.dir({ banner: true });
+      expect(realWrite).not.toHaveBeenCalled();
+      expect(stderrWrite).toHaveBeenCalledWith("module banner\n");
+      // The guard alone still reaches the real stdout.
+      second.write('{"jsonrpc":"2.0"}\n');
+      expect(realWrite).toHaveBeenCalledWith('{"jsonrpc":"2.0"}\n');
+      first.release();
+      first.release();
+      expect(console.log).not.toBe(original.log);
+      expect(process.stdout.write).not.toBe(realWrite);
+      second.release();
+      expect(console.log).toBe(original.log);
+      expect(console.dir).toBe(original.dir);
+      expect(process.stdout.write).toBe(realWrite);
+    } finally {
+      stderrWrite.mockRestore();
+      if (ownWrite) Object.defineProperty(process.stdout, "write", ownWrite);
+      else delete (process.stdout as { write?: unknown }).write;
+    }
   });
 
-  it("accepts its own loopback Host, without a port only on port 80", () => {
+  it("stops waiting at once for a stdin that already ended or was destroyed, and removes its listeners", async () => {
+    const destroyed = new PassThrough();
+    destroyed.destroy();
+    await waitForShutdown(undefined, destroyed);
+    const ended = new PassThrough();
+    ended.end();
+    ended.resume();
+    await new Promise((resolve) => ended.once("end", resolve));
+    await waitForShutdown(undefined, ended);
+
+    const open = new PassThrough();
+    const controller = new AbortController();
+    const waiting = waitForShutdown(controller.signal, open);
+    expect(open.listenerCount("end")).toBe(1);
+    controller.abort();
+    await waiting;
+    expect({ end: open.listenerCount("end"), close: open.listenerCount("close") }).toEqual({ end: 0, close: 0 });
+  });
+
+  it("accepts its own loopback Host, without a port only on port 80, and with one trailing dot", () => {
     expect([...ownHosts(80)].sort()).toEqual(["127.0.0.1", "127.0.0.1:80", "localhost", "localhost:80"]);
     expect([...ownHosts(8080)].sort()).toEqual(["127.0.0.1:8080", "localhost:8080"]);
+    for (const host of ["localhost:8080", "LOCALHOST:8080", "localhost.:8080", "127.0.0.1:8080"]) {
+      expect({ host, own: isOwnHost(host, 8080) }).toEqual({ host, own: true });
+    }
+    expect(isOwnHost("localhost.", 80)).toBe(true);
+    for (const host of [undefined, "", "localhost..:8080", "localhost:8081", "localhost", "rebound.example.test:8080", "localhost.example.test:8080"]) {
+      expect({ host, own: isOwnHost(host, 8080) }).toEqual({ host, own: false });
+    }
   });
 });

@@ -310,11 +310,11 @@ apifn mcp --list
 - `--header-env <Header>=<ENV_VAR>` — repeatable; sends `Header` on every call with the value of the environment variable. Values never appear in tool results or errors; a variable that is not set exits `2` naming it
 - `--timeout <ms>` — per-call upstream timeout (default `30000`); `--max-response-bytes <n>` — largest upstream body (default 1 MiB)
 - `--http <port>` — serve Streamable HTTP at `http://127.0.0.1:<port>/mcp` instead of stdio. It binds the loopback address only, refuses other `Host` names and has no authentication; hosted serving is not supported
-- `--list` — print the tools and the skipped operations, then exit `0`
+- `--list` — print the tools and the skipped operations to stdout, then exit `0` (the config's `mcp.list: true` does the same)
 
-The server's name and version are the spec's `info.title` and `info.version`. On start, skipped operations (and why) are printed to stderr; over stdio, stdout carries only MCP messages, and console output from the router module goes to stderr. The server stops when stdin closes (stdio) or on Ctrl-C. Exit codes: `0` stdin closed or listed · `2` usage or setup errors (unreadable router or spec, base URL, missing variable, invalid options).
+The server's name and version are the spec's `info.title` and `info.version`. On start, skipped operations (and why) are printed to stderr; over stdio, stdout carries only MCP messages: from before the config loads until the server stops, `console` output and `process.stdout.write` calls from the config and router modules (at import or later) go to stderr. Code that writes to file descriptor 1 directly, such as pino's default destination, bypasses this; point such loggers at stderr (fd 2). With `--http`, stdout is released once the router or spec has loaded. The server stops when stdin closes (stdio) or on Ctrl-C. Exit codes: `0` stdin closed or listed · `2` usage or setup errors (unreadable router or spec, base URL, missing variable, invalid options).
 
-Defaults can live in the config's `mcp` block, with the same fields (`headers` maps a header to an environment variable name); flags win, and `--header-env` overrides the config's entry for the same header:
+Defaults can live in the config's `mcp` block, with the same fields (`spec`, `baseUrl`, `include`, `exclude`, `allowMutations`, `includeDeprecated`, `prefix`, `headers`, `timeout`, `maxResponseBytes`, `http`, `list`; `headers` is a plain object that maps a header to an environment variable name); flags win, and `--header-env` overrides the config's entry for the same header:
 
 ```typescript
 export default defineConfig({

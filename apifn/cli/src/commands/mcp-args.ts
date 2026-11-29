@@ -9,6 +9,8 @@
  *     [--max-response-bytes <n>] [--http <port>] [--list]
  */
 
+import type { CAC } from "cac";
+
 export class McpUsageError extends Error {}
 
 export interface McpArgs {
@@ -135,6 +137,7 @@ export function parseMcpArgv(argv: string[]): McpArgs {
     i += 1;
   }
   // The first positional is the command name cac matched.
+  if (positionals[0] !== "mcp") throw new McpUsageError("apifn mcp: the command name must be the first operand");
   const operands = positionals.slice(1);
   if (operands.length > 1) {
     throw new McpUsageError(`apifn mcp takes at most one [routerPath], got ${operands.length}: ${operands.join(" ")}`);
@@ -147,29 +150,32 @@ export function parseMcpArgv(argv: string[]): McpArgs {
 }
 
 /**
- * How many tokens after option `token` cac reads as its value before the command name, as
- * check-args.ts reads them: an `mcp` value option takes its separate value; a known flag,
- * `--no-<name>` or `--name=value` takes none; any other option takes the next token that is not
- * an option (cac's parser gives it that value), so `apifn --output mcp generate` runs generate.
+ * The names of every command whose own parse of `argv` names it, in registration order: cac's
+ * parser, its options and its matching rule, not a table kept here. cac runs the last of them, so
+ * `apifn mcp` (registered last) must run only when it alone claims `argv`: `apifn --force init mcp`
+ * still runs init with the operand `mcp`, as before mcp existed. The trial parse prints nothing
+ * (help and version output are held back) and leaves no command matched.
  */
-function valueTokensBeforeCommand(token: string, next: string | undefined): number {
-  // cac's parser reads `--no-<name>` as `<name>: false`, consuming nothing.
-  if (token.includes("=") || token.startsWith("--no-")) return 0;
-  const name = kebab(token.replace(/^--?/, ""));
-  if (takesValue(name)) return isSeparateValue(next) ? 1 : 0;
-  if (Object.hasOwn(FLAGS, name) || SHORT_FLAGS.has(token)) return 0;
-  return next !== undefined && !next.startsWith("-") ? 1 : 0;
-}
-
-/** True when the first positional of `argv` (options and the values cac gives them skipped) is `mcp`. */
-export function isMcpInvocation(argv: string[]): boolean {
-  for (let i = 0; i < argv.length; i += 1) {
-    const token = argv[i];
-    if (token === "--") return false;
-    if (!token.startsWith("-") || token === "-") return token === "mcp";
-    i += valueTokensBeforeCommand(token, argv[i + 1]);
+export function commandsClaiming(cli: CAC, argv: string[]): string[] {
+  const claimed: string[] = [];
+  const listeners = cli.commands.flatMap((command) =>
+    [command.name, ...command.aliasNames]
+      .filter(Boolean)
+      .map((name): [string, () => void] => [`command:${name}`, () => claimed.push(command.name)])
+  );
+  const { showHelpOnExit, showVersionOnExit } = cli;
+  for (const [event, listener] of listeners) cli.on(event, listener);
+  cli.showHelpOnExit = false;
+  cli.showVersionOnExit = false;
+  try {
+    cli.parse(["node", cli.name, ...argv], { run: false });
+  } finally {
+    cli.showHelpOnExit = showHelpOnExit;
+    cli.showVersionOnExit = showVersionOnExit;
+    for (const [event, listener] of listeners) cli.off(event, listener);
+    cli.unsetMatchedCommand();
   }
-  return false;
+  return claimed;
 }
 
 /**

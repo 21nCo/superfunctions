@@ -14,8 +14,8 @@ import { runServeCommand } from "./commands/serve.js";
 import { runMockCommand } from "./commands/mock.js";
 import { runSnippetCommand } from "./commands/snippet.js";
 import { runSdkGenerateCommand } from "./commands/sdk.js";
-import { redirectConsoleToStderr, runMcpCommand } from "./commands/mcp.js";
-import { attachMcpValues, isMcpInvocation, parseMcpArgv, type McpArgs } from "./commands/mcp-args.js";
+import { guardStdout, runMcpCommand } from "./commands/mcp.js";
+import { attachMcpValues, commandsClaiming, parseMcpArgv, type McpArgs } from "./commands/mcp-args.js";
 import { createOutput } from "./utils/output.js";
 
 export { defineConfig, loadConfig };
@@ -553,7 +553,7 @@ export async function runCli(
     });
 
   let mcpArgs: McpArgs | undefined;
-  cli
+  const mcpCommand = cli
     .command("mcp [routerPath]", "Serve the router's or a spec's operations as an MCP server")
     .option("--spec <path>", "OpenAPI document to serve instead of the router")
     .option("--base-url <url>", "API base URL (default: the spec's single servers entry)")
@@ -573,31 +573,30 @@ export async function runCli(
       const globals = getGlobals();
       const writeStderr = runOptions.stderr ?? ((text: string) => process.stderr.write(text));
       const args = mcpArgs ?? parseMcpArgv(argv);
-      // From before the config module loads until the server stops, console output goes to
-      // stderr: stdout carries only protocol messages (or the --list table).
-      const restoreConsole = redirectConsoleToStderr();
+      // From before the config module loads, stdout writes and console output go to stderr: on
+      // stdio, stdout carries only protocol messages (and --list only the table). The command
+      // releases the guard when the server stops, or once loaded in --http mode.
+      const guard = guardStdout();
+      let config;
       try {
-        let config;
-        try {
-          ({ config } = await loadConfig({ cwd: runOptions.cwd, configPath: args.configPath }));
-        } catch (error) {
-          writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
-          exitCode = 2;
-          return;
-        }
-        const result = await runMcpCommand({
-          args,
-          config,
-          cwd: runOptions.cwd,
-          quiet: globals.quiet,
-          writeStdout: runOptions.stdout ?? ((text: string) => process.stdout.write(text)),
-          writeStderr,
-          signal: runOptions.signal,
-        });
-        if (result !== 0) exitCode = result;
-      } finally {
-        restoreConsole();
+        ({ config } = await loadConfig({ cwd: runOptions.cwd, configPath: args.configPath }));
+      } catch (error) {
+        guard.release();
+        writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
+        exitCode = 2;
+        return;
       }
+      const result = await runMcpCommand({
+        args,
+        config,
+        cwd: runOptions.cwd,
+        quiet: globals.quiet,
+        writeStdout: runOptions.stdout,
+        writeStderr,
+        signal: runOptions.signal,
+        stdoutGuard: guard,
+      });
+      if (result !== 0) exitCode = result;
     });
 
   cli.help();
@@ -622,7 +621,13 @@ export async function runCli(
       ? "--allowScripts=true"
       : arg
   );
-  if (isMcpInvocation(argv)) {
+  // `apifn mcp` runs only when cac's own parse claims argv for mcp and for no other command: cac
+  // runs the last command that claims it, and mcp, registered last, must not take an invocation
+  // a sibling claimed before mcp existed (`apifn --force init mcp`).
+  const claimed = commandsClaiming(cli, cacArgv);
+  const runsMcp = claimed.length === 1 && claimed[0] === "mcp";
+  if (!runsMcp && claimed.includes("mcp")) cli.commands.splice(cli.commands.indexOf(mcpCommand), 1);
+  if (runsMcp) {
     try {
       mcpArgs = parseMcpArgv(argv);
       cacArgv = attachMcpValues(argv);

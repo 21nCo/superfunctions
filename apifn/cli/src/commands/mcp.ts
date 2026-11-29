@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { StringDecoder } from "node:string_decoder";
 import { parse as parseYaml } from "yaml";
 import { createMcpFnServer, type McpFnServer } from "@mcpfn/core";
 import { fromOpenAPI, httpExecutor, type FromOpenApiResult, type OpenApiDocumentFields, type OpenApiSkipCode } from "@mcpfn/core/openapi";
@@ -15,13 +16,19 @@ export interface McpCommandOptions {
   args: McpArgs;
   config: ApifnConfig;
   cwd?: string;
-  /** Receives `--list` output. In stdio mode stdout carries only protocol messages. */
-  writeStdout: (text: string) => void;
+  /** Receives `--list` output (default: the guard's real stdout). */
+  writeStdout?: (text: string) => void;
   writeStderr: (text: string) => void;
   quiet?: boolean;
   /** Stops a running server; the command then resolves with 0. */
   signal?: AbortSignal;
   env?: Readonly<Record<string, string | undefined>>;
+  /**
+   * A stdout guard the caller took before loading the config; the command takes its own otherwise.
+   * The command releases it: in stdio mode when the server stops, in HTTP mode once the router or
+   * spec has loaded, and on every early return.
+   */
+  stdoutGuard?: StdoutGuard;
 }
 
 /** The settings a run uses after `mcp` config and flags are merged (flags win). */
@@ -163,44 +170,141 @@ const CONSOLE_METHODS = [
   "group", "groupCollapsed", "groupEnd", "trace", "warn", "error", "assert",
 ] as const;
 
-let redirectDepth = 0;
-let savedConsole: Record<string, unknown> | undefined;
+/** Keeps the real stdout for protocol messages (or the `--list` table) while it is held. */
+export interface StdoutGuard {
+  /** Writes to the real stdout; false asks the caller to wait for `drain`, as `Writable.write` does. */
+  write(text: string): boolean;
+  /** Ends this hold; repeat calls do nothing. Overlapping holds restore stdout when the last ends. */
+  release(): void;
+}
+
+type StdoutWrite = typeof process.stdout.write;
+
+interface SavedStdout {
+  console: Record<string, unknown>;
+  /** process.stdout's own `write` property, if it had one, to put back as it was. */
+  ownWrite?: PropertyDescriptor;
+  realWrite: StdoutWrite;
+}
+
+let guardDepth = 0;
+let saved: SavedStdout | undefined;
 
 /**
- * Sends all console output to stderr until the returned function is called: in stdio mode stdout
- * is the protocol channel, and `--list` prints only the table there. Covers the config and router
- * modules' import-time output. Overlapping redirects share one swap, restored when the last ends.
+ * Sends `process.stdout.write` and every console method to stderr until the returned guard is
+ * released; the guard alone still writes to the real stdout. In stdio mode stdout is the protocol
+ * channel, so taking the guard before the config and router modules load keeps their import-time
+ * and later output (console, banners, stream loggers) off it. Code that writes to file descriptor
+ * 1 itself, bypassing process.stdout, is beyond its reach.
  */
-export function redirectConsoleToStderr(): () => void {
-  const target = console as unknown as Record<string, unknown>;
-  if (redirectDepth === 0) {
+export function guardStdout(): StdoutGuard {
+  if (guardDepth === 0) {
+    const target = console as unknown as Record<string, unknown>;
     const stderrConsole = new Console({ stdout: process.stderr, stderr: process.stderr }) as unknown as Record<
       string,
       (...values: unknown[]) => void
     >;
-    savedConsole = {};
+    saved = {
+      console: {},
+      ownWrite: Object.getOwnPropertyDescriptor(process.stdout, "write"),
+      realWrite: process.stdout.write,
+    };
     for (const method of CONSOLE_METHODS) {
-      savedConsole[method] = target[method];
+      saved.console[method] = target[method];
       target[method] = stderrConsole[method].bind(stderrConsole);
     }
+    const toStderr = (...args: unknown[]): boolean =>
+      (process.stderr.write as (...values: unknown[]) => boolean).apply(process.stderr, args);
+    process.stdout.write = toStderr as StdoutWrite;
   }
-  redirectDepth += 1;
+  guardDepth += 1;
+  const realWrite = saved!.realWrite;
   let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    redirectDepth -= 1;
-    if (redirectDepth === 0 && savedConsole) {
-      Object.assign(target, savedConsole);
-      savedConsole = undefined;
-    }
+  return {
+    write: (text) => realWrite.call(process.stdout, text),
+    release: () => {
+      if (released) return;
+      released = true;
+      guardDepth -= 1;
+      if (guardDepth === 0 && saved) {
+        Object.assign(console, saved.console);
+        if (saved.ownWrite) Object.defineProperty(process.stdout, "write", saved.ownWrite);
+        else delete (process.stdout as { write?: unknown }).write;
+        saved = undefined;
+      }
+    },
   };
 }
 
-/** Resolves on abort or when `stdin` ends or closes, removing every listener it added. */
-function waitForShutdown(signal: AbortSignal | undefined, stdin?: NodeJS.ReadableStream): Promise<void> {
+type McpTransport = Parameters<McpFnServer<undefined>["connect"]>[0];
+type JsonRpcMessage = Parameters<McpTransport["send"]>[0];
+
+/**
+ * MCP's stdio framing, one JSON-RPC message per line, read from `input` and written through
+ * `output` (the guard's real stdout) rather than `process.stdout.write`, which the guard redirects.
+ */
+export class LineTransport implements McpTransport {
+  onclose?: () => void;
+  onerror?: (error: Error) => void;
+  onmessage?: McpTransport["onmessage"];
+  private buffer = "";
+  private readonly decoder = new StringDecoder("utf8");
+
+  constructor(
+    private readonly input: Readable,
+    private readonly output: { write(text: string): boolean; drained(): Promise<void> }
+  ) {}
+
+  private readonly onData = (chunk: Buffer | string) => {
+    this.buffer += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
+    let newline = this.buffer.indexOf("\n");
+    while (newline !== -1) {
+      const line = this.buffer.slice(0, newline).replace(/\r$/, "");
+      this.buffer = this.buffer.slice(newline + 1);
+      newline = this.buffer.indexOf("\n");
+      if (!line.trim()) continue;
+      let message: unknown;
+      try {
+        message = JSON.parse(line);
+      } catch (error) {
+        this.onerror?.(error instanceof Error ? error : new Error(String(error)));
+        continue;
+      }
+      if (!message || typeof message !== "object" || Array.isArray(message)) {
+        this.onerror?.(new Error("A stdio line is not a JSON-RPC message object"));
+        continue;
+      }
+      this.onmessage?.(message as JsonRpcMessage);
+    }
+  };
+
+  private readonly onInputError = (error: Error) => this.onerror?.(error);
+
+  async start(): Promise<void> {
+    this.input.on("data", this.onData);
+    this.input.on("error", this.onInputError);
+  }
+
+  async send(message: JsonRpcMessage): Promise<void> {
+    if (!this.output.write(`${JSON.stringify(message)}\n`)) await this.output.drained();
+  }
+
+  async close(): Promise<void> {
+    this.input.off("data", this.onData);
+    this.input.off("error", this.onInputError);
+    if (this.input.listenerCount("data") === 0) this.input.pause();
+    this.buffer = "";
+    this.onclose?.();
+  }
+}
+
+/**
+ * Resolves on abort or when `stdin` ends or closes (at once if it already has), removing every
+ * listener it added on whichever path wins.
+ */
+export function waitForShutdown(signal: AbortSignal | undefined, stdin?: Readable): Promise<void> {
   return new Promise((resolve) => {
-    if (signal?.aborted) return resolve();
+    if (signal?.aborted || stdin?.readableEnded || stdin?.destroyed) return resolve();
     const done = () => {
       signal?.removeEventListener("abort", done);
       stdin?.removeListener("end", done);
@@ -213,10 +317,19 @@ function waitForShutdown(signal: AbortSignal | undefined, stdin?: NodeJS.Readabl
   });
 }
 
-async function serveStdio(server: McpFnServer<undefined>, signal: AbortSignal | undefined): Promise<void> {
-  await server.serveStdio();
-  await waitForShutdown(signal, process.stdin);
-  await server.close();
+async function serveStdio(server: McpFnServer<undefined>, guard: StdoutGuard, signal: AbortSignal | undefined): Promise<void> {
+  const stdin = process.stdin;
+  await server.connect(
+    new LineTransport(stdin, {
+      write: (text) => guard.write(text),
+      drained: () => new Promise((resolve) => process.stdout.once("drain", () => resolve())),
+    })
+  );
+  try {
+    await waitForShutdown(signal, stdin);
+  } finally {
+    await server.close();
+  }
 }
 
 /** The Host values that name this server: loopback with its port, or without it on port 80. */
@@ -229,19 +342,27 @@ export function ownHosts(port: number): Set<string> {
   return hosts;
 }
 
+/**
+ * True when a request's Host header names this server: case-insensitive, and with one trailing
+ * dot on the name (`localhost.:8080`, the fully qualified spelling) dropped.
+ */
+export function isOwnHost(host: string | undefined, port: number): boolean {
+  const normalized = (host ?? "").toLowerCase().replace(/\.(?=(?::\d+)?$)/, "");
+  return ownHosts(port).has(normalized);
+}
+
 async function forward(
   handler: (request: Request) => Promise<Response>,
   req: IncomingMessage,
   res: ServerResponse,
-  hosts: Set<string>
+  port: number
 ): Promise<void> {
   // Only this server's own loopback Host names, so a DNS-rebinding page cannot reach it.
-  const host = (req.headers.host ?? "").toLowerCase();
-  if (!hosts.has(host)) {
+  if (!isOwnHost(req.headers.host, port)) {
     res.writeHead(403).end();
     return;
   }
-  const url = new URL(req.url ?? "/", `http://${host}`);
+  const url = new URL(req.url ?? "/", `http://${HTTP_HOST}:${port}`);
   if (url.pathname !== HTTP_PATH) {
     res.writeHead(404).end();
     return;
@@ -279,28 +400,31 @@ async function serveHttp(
   log: (text: string) => void
 ): Promise<void> {
   const handler = await server.createWebStandardHandler();
-  let hosts = ownHosts(port);
+  let boundPort = port;
   const http = createServer((req, res) => {
-    forward(handler, req, res, hosts).catch(() => {
+    forward(handler, req, res, boundPort).catch(() => {
       if (!res.headersSent) res.writeHead(500);
       res.end();
     });
   });
-  await new Promise<void>((resolve, reject) => {
-    http.once("error", reject);
-    http.listen(port, HTTP_HOST, () => {
-      http.off("error", reject);
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      http.once("error", reject);
+      http.listen(port, HTTP_HOST, () => {
+        http.off("error", reject);
+        resolve();
+      });
     });
-  });
-  const address = http.address();
-  const boundPort = typeof address === "object" && address ? address.port : port;
-  hosts = ownHosts(boundPort);
-  log(`MCP server listening on http://${HTTP_HOST}:${boundPort}${HTTP_PATH}\n`);
-  await waitForShutdown(signal);
-  http.closeAllConnections();
-  await new Promise<void>((resolve) => http.close(() => resolve()));
-  await server.close();
+    const address = http.address();
+    if (typeof address === "object" && address) boundPort = address.port;
+    log(`MCP server listening on http://${HTTP_HOST}:${boundPort}${HTTP_PATH}\n`);
+    await waitForShutdown(signal);
+  } finally {
+    // Every exit path, a failed listen or a throwing log included, closes the listener and server.
+    http.closeAllConnections();
+    if (http.listening) await new Promise<void>((resolve) => http.close(() => resolve()));
+    await server.close();
+  }
 }
 
 /**
@@ -313,15 +437,15 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
   const log = (text: string) => {
     if (!options.quiet) options.writeStderr(text);
   };
-  let settings: McpSettings;
+  const guard = options.stdoutGuard ?? guardStdout();
   try {
-    settings = resolveSettings(args, config);
-  } catch (error) {
-    options.writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
-    return 2;
-  }
-  const restoreConsole = redirectConsoleToStderr();
-  try {
+    let settings: McpSettings;
+    try {
+      settings = resolveSettings(args, config);
+    } catch (error) {
+      options.writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
+      return 2;
+    }
     let result: FromOpenApiResult<undefined>;
     let info: { name: string; version: string };
     try {
@@ -350,16 +474,23 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
       return 2;
     }
 
-    if (args.list) {
-      options.writeStdout(formatTools(result) + formatSkipped(result));
+    if (args.list || config.mcp?.list === true) {
+      const table = formatTools(result) + formatSkipped(result);
+      if (options.writeStdout) options.writeStdout(table);
+      else guard.write(table);
       return 0;
     }
     log(formatSkipped(result));
     const server = createMcpFnServer({ info, registry: result.registry });
-    if (settings.httpPort !== undefined) await serveHttp(server, settings.httpPort, options.signal, log);
-    else await serveStdio(server, options.signal);
+    if (settings.httpPort !== undefined) {
+      // stdout is not a protocol channel over HTTP: the loaded modules' later output keeps its place.
+      guard.release();
+      await serveHttp(server, settings.httpPort, options.signal, log);
+    } else {
+      await serveStdio(server, guard, options.signal);
+    }
     return 0;
   } finally {
-    restoreConsole();
+    guard.release();
   }
 }
