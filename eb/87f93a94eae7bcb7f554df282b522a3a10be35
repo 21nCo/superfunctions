@@ -1,0 +1,23 @@
+langfn/docs/content/docs/getting-started.md
+  s_59469fa8305d98::t_d8321d26633d79 6
+langfn/docs/content/docs/index.md
+  s_59469fa8305d98::t_bbc6576d0ace30 8
+langfn/docs/static/llms-full.txt
+  s_59469fa8305d98::t_f19ad1b9c92471 16,169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "eb87f93a94eae7bcb7f554df282b522a3a10be35",
+  "prompts": {},
+  "sessions": {
+    "s_59469fa8305d98": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a8658564-8084-40fe-bb2d-001a0623c407",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

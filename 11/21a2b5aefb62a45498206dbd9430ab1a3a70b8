@@ -1,0 +1,21 @@
+.github/workflows/ci.yml
+  s_d9eb13673e2604::t_4d5fa4e2cbc4a1 88-90,300-302
+.github/workflows/javascript-test-results.yml
+  s_d9eb13673e2604::t_799ba3c7674477 1-52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1121a2b5aefb62a45498206dbd9430ab1a3a70b8",
+  "prompts": {},
+  "sessions": {
+    "s_d9eb13673e2604": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d25ef7ef-bd36-4c55-b523-d8b7274d479b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
