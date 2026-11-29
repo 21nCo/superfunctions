@@ -85,10 +85,16 @@ const KEY_HOLD_MS = GITHUB_INSTALLATION_TOKEN_LIFETIME_SECONDS * 1000 + MAX_CLOC
  * How long a keyed mint waits for the response to its POST before it rejects
  * with `mint_outcome_unknown` (GitHub ends a request after 10 seconds); the
  * POST itself is aborted {@link LATE_BODY_LIMIT_MS} later if still unanswered. Its key
- * is held from the POST for this plus {@link KEY_HOLD_MS}, so no 201 can
- * arrive after the key was freed.
+ * is held from the POST for {@link MINT_REQUEST_WINDOW_MS} plus
+ * {@link KEY_HOLD_MS}, so no 201 can arrive after the key was freed.
  */
 const MINT_REQUEST_TIMEOUT_MS = 60_000;
+/**
+ * How long a keyed POST may stay open: its caller's deadline, the late window
+ * after it, and the grace for an answer its abort delivers. GitHub may issue
+ * a token until then, so holds that cover a lost answer run from its end.
+ */
+const MINT_REQUEST_WINDOW_MS = MINT_REQUEST_TIMEOUT_MS + LATE_BODY_LIMIT_MS + ABORT_ANSWER_GRACE_MS;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
 
 /** A GitHub App installation: its numeric ID, as a number or a decimal string. */
@@ -140,7 +146,7 @@ interface RequestDeadline {
   readonly ms: number;
   /** Called when the caller's wait ends without an answer. */
   readonly expired?: () => void;
-  /** Handles an answer that arrives after `ms`; `limit` settles when the late window ends. */
+  /** Handles an answer that arrives after `ms`; `limit` settles when its body may no longer be read. */
   readonly late: (response: Response, limit: Promise<typeof TIMED_OUT>) => Promise<void>;
 }
 
@@ -653,7 +659,8 @@ function permissionsProblem(granted: unknown, requested: Readonly<Record<string,
  * rejects with a retryable `provider_unavailable`. A keyed POST with no
  * response within 60 seconds rejects with `mint_outcome_unknown`; the POST
  * stays open 20 seconds more, watched from its dispatch (inside `waitUntil`),
- * and is aborted only then. Workers keep `waitUntil` work for at most 30
+ * and is aborted only then (an answer that abort delivers is still taken for
+ * one second); the timeout's key hold runs from then. Workers keep `waitUntil` work for at most 30
  * seconds after the response, so there a 201 that late may go unseen and its
  * token is left to expire, with the key held as below. A same-key
  * mint that joins a pending one keeps its own deadline on `monotonicNow`, read
@@ -663,8 +670,8 @@ function permissionsProblem(granted: unknown, requested: Readonly<Record<string,
  * with `mint_outcome_unknown`; it sends no second POST and leaves the key held,
  * even when the first mint never settles. Every same-key mint that waited on
  * a pending one gets the answer it first settled to, as its first caller does. A mint that
- * never settles (on Workers, its request was cancelled) holds its key for those
- * 60 seconds plus the hour and tolerance from its POST, then frees it; if it
+ * never settles (on Workers, its request was cancelled) holds its key for the
+ * POST's 81 seconds (60 + 20 + 1) plus the hour and tolerance, then frees it; if it
  * settles later, its token is revoked, never returned, and the key is held
  * the hour and tolerance from that 201; a late 4xx, or a confirmed
  * revocation of a token read from the whole body, frees the key; from before that revocation,
@@ -802,12 +809,12 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
    * `waitUntil`, so an answer after the caller's deadline reaches
    * `deadline.late` even when the request that sent it has ended or was
    * cancelled. The request is aborted only when no headers have arrived
-   * {@link LATE_BODY_LIMIT_MS} after the caller's deadline; a late answer is
-   * handled within what is left of that window (its body read may run on to
-   * its own limit), and an answer the abort itself delivers within
-   * {@link ABORT_ANSWER_GRACE_MS} of it. Workers keep `waitUntil` work for at
-   * most 30 seconds after the response, which covers a `DELETE`'s 10 + 20
-   * seconds (not that last grace) but not a keyed POST's 60 + 20.
+   * {@link LATE_BODY_LIMIT_MS} after the caller's deadline, and an answer the
+   * abort itself delivers within {@link ABORT_ANSWER_GRACE_MS} is still taken.
+   * A late answer's body gets {@link LATE_BODY_LIMIT_MS} from its headers.
+   * Workers keep `waitUntil` work for at most 30 seconds after the response,
+   * which covers a `DELETE`'s 10 + 20 seconds (its body is not read; not the
+   * abort's grace) but not a keyed POST's window.
    */
   function observeLate(sent: Promise<Response>, controller: AbortController, deadline: RequestDeadline, expired: () => boolean): void {
     const timers: ReturnType<typeof setTimeout>[] = [];
@@ -815,19 +822,17 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     const windowEnd = after(deadline.ms + LATE_BODY_LIMIT_MS);
     const observe = async (): Promise<void> => {
       let response = await Promise.race([sent, windowEnd]);
-      let limit = windowEnd;
       if (response === TIMED_OUT) {
         controller.abort(new Error(`No response within ${deadline.ms + LATE_BODY_LIMIT_MS} ms`));
-        // A fetch may answer as it is aborted: that answer gets a short grace of its own.
-        limit = after(ABORT_ANSWER_GRACE_MS);
-        response = await Promise.race([sent, limit]);
+        // A fetch may answer as it is aborted: that answer is still taken.
+        response = await Promise.race([sent, after(ABORT_ANSWER_GRACE_MS)]);
         if (response === TIMED_OUT) {
           // A fetch that ignores the abort may still answer: handled where the runtime allows.
           void sent.then((late) => deadline.late(late, new Promise(() => undefined))).catch(() => undefined);
           return;
         }
       }
-      if (expired()) await deadline.late(response, limit);
+      if (expired()) await deadline.late(response, after(LATE_BODY_LIMIT_MS));
     };
     const lifetime = keepAlive();
     lifetime.extend(
@@ -958,14 +963,15 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
    * see. Measured on this clock after the response, `now + 1 h + skew` is
    * past the expiry of any token issued before it.
    */
-  function outcomeUnknown(reason: string, status: number | undefined, cause?: unknown): CredentialMinterError {
+  /** `openMs`: how much longer the request may still issue a token, added to the hold. */
+  function outcomeUnknown(reason: string, status: number | undefined, cause?: unknown, openMs = 0): CredentialMinterError {
     return holding(
       fail('mint_outcome_unknown', `${reason}: a token may have been issued, and it stays active until it expires within the hour`, {
         status,
         retryable: false,
         cause,
       }),
-      { handle: undefined, untilMs: elapsed() + KEY_HOLD_MS },
+      { handle: undefined, untilMs: elapsed() + openMs + KEY_HOLD_MS },
     );
   }
 
@@ -1029,10 +1035,9 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
   /**
    * Cleans up a keyed POST response that arrives after its deadline: a token
    * in a 201 is revoked, never returned, and any other body is released. The
-   * headers and body share one {@link LATE_BODY_LIMIT_MS} window from the
-   * deadline (`limit`), kept alive with `waitUntil` from the POST; when it
-   * ends, a token already in the body's first bytes is revoked and the rest
-   * is cancelled.
+   * body is read until `limit` ({@link LATE_BODY_LIMIT_MS} from the headers),
+   * kept alive with `waitUntil` from the POST; when it ends, a token already
+   * in the body's first bytes is revoked and the rest is cancelled.
    */
   async function cleanUpLateResponse(response: Response, limit: Promise<typeof TIMED_OUT>, installationId: string, emit: KeyEvents): Promise<void> {
     emit({ kind: 'status', status: response.status });
@@ -1136,7 +1141,8 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
         ms: MINT_REQUEST_TIMEOUT_MS,
         expired: () => {
           // The key settles on this failure before a late response can publish one, so this caller and its waiters agree.
-          abandoned = outcomeUnknown(unanswered, undefined, new Error(`No response within ${MINT_REQUEST_TIMEOUT_MS} ms`));
+          // The POST stays open until its window ends, so the hold runs from then.
+          abandoned = outcomeUnknown(unanswered, undefined, new Error(`No response within ${MINT_REQUEST_TIMEOUT_MS} ms`), MINT_REQUEST_WINDOW_MS - MINT_REQUEST_TIMEOUT_MS);
           emit({ kind: 'held', error: abandoned });
         },
         late: (late, limit) => cleanUpLateResponse(late, limit, installationId, emit),
@@ -1296,7 +1302,7 @@ export function createGitHubAppMinter(options: GitHubAppMinterOptions): GitHubAp
     switch (event.kind) {
       case 'dispatched':
         if (keyedMints.get(key) !== entry) return false;
-        entry.pendingUntilMs = at + MINT_REQUEST_TIMEOUT_MS + KEY_HOLD_MS;
+        entry.pendingUntilMs = at + MINT_REQUEST_WINDOW_MS + KEY_HOLD_MS;
         entry.joinDeadlineMs = at + MINT_REQUEST_TIMEOUT_MS;
         return true;
       case 'status':

@@ -40,6 +40,8 @@ const SKEW_MS = 5 * 60 * 1000;
 const POST_TIMEOUT_MS = 60 * 1000;
 /** How long a DELETE or keyed POST stays open, watched for a late answer, after its caller's deadline. */
 const LATE_WINDOW_MS = 20 * 1000;
+/** How long a keyed POST may stay open: its caller's deadline, the late window and the abort's one-second grace. */
+const POST_WINDOW_MS = POST_TIMEOUT_MS + LATE_WINDOW_MS + 1_000;
 
 function minter(responses: RecordedResponse[], options: Partial<GitHubAppMinterOptions> = {}) {
   const recorder = recordingFetch(responses);
@@ -885,7 +887,7 @@ describe('GitHub App minter: an idempotency key never issues a second live token
     const stuck = m.mint(request);
     await vi.waitFor(() => expect(posts(github.calls)).toBe(1));
     // A second invocation later, past the POST deadline: no second POST while the first token may be live, and no endless wait.
-    now = NOW_MS + POST_TIMEOUT_MS + 3600 * 1000 + SKEW_MS - 1;
+    now = NOW_MS + POST_WINDOW_MS + 3600 * 1000 + SKEW_MS - 1;
     expect([(await rejection(m.mint(request))).code, posts(github.calls)]).toEqual(['mint_outcome_unknown', 1]);
     // Past dispatch + POST timeout + token lifetime + skew, that token has expired and the key mints again.
     now += 1;
@@ -1076,7 +1078,7 @@ describe('GitHub App minter: an idempotency key never issues a second live token
     const first = rejection(m.mint(request));
     await vi.waitFor(() => expect(posts(github.calls)).toBe(1));
     // The hold clock passes the pending deadline, and a mint for another key prunes this one.
-    hold = POST_TIMEOUT_MS + 3600 * 1000 + SKEW_MS;
+    hold = POST_WINDOW_MS + 3600 * 1000 + SKEW_MS;
     await m.mint({ ...request, idempotencyKey: 'test-operation-other' });
     releasePost();
     const error = await first;
@@ -1117,8 +1119,8 @@ describe('GitHub App minter: an idempotency key never issues a second live token
       expect(signal?.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(signal?.aborted).toBe(true);
-      // Held from the abort for the token lifetime plus skew: the retry repeats the failure, with no second POST.
-      hold += 3600 * 1000 + SKEW_MS - 1;
+      // Held from the end of the POST's window for the token lifetime plus skew: the retry repeats the failure, with no second POST.
+      hold += LATE_WINDOW_MS + 1_000 + 3600 * 1000 + SKEW_MS - 1;
       expect((await rejection(m.mint(request))).code).toBe('mint_outcome_unknown');
       expect(posts(github.calls)).toBe(1);
       hold += 1;
@@ -1212,8 +1214,8 @@ describe('GitHub App minter: an idempotency key never issues a second live token
         await vi.advanceTimersByTimeAsync(LATE_WINDOW_MS);
         let drained = false;
         void Promise.all(tasks).then(() => (drained = true));
-        await vi.advanceTimersByTimeAsync(1);
-        // The answer is still being read inside the registered work when its body arrives.
+        await vi.advanceTimersByTimeAsync(2_000);
+        // The answer is still being read inside the registered work when its body arrives, 2 s after the abort.
         expect(drained).toBe(false);
         body.push(JSON.stringify(recordedAccessToken(issued)));
         await vi.advanceTimersByTimeAsync(0);
@@ -1300,7 +1302,7 @@ describe('GitHub App minter: an idempotency key never issues a second live token
     }
   });
 
-  it('revokes a leading token of a late 201 within one budget from the abort, cancelling the stalled body', async () => {
+  it('revokes a leading token of a late 201 when the late-body limit from its headers ends, cancelling the stalled body', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       let deliver!: () => void;
@@ -1325,12 +1327,12 @@ describe('GitHub App minter: an idempotency key never issues a second live token
       await posted;
       await vi.advanceTimersByTimeAsync(POST_TIMEOUT_MS);
       expect((await outcome).code).toBe('mint_outcome_unknown');
-      // The headers come 19 s after the abort, with only the token; the rest of the body stalls.
+      // The headers come 19 s after the deadline, with only the token; the rest of the body stalls.
       await vi.advanceTimersByTimeAsync(19_000);
       deliver();
       await vi.advanceTimersByTimeAsync(0);
       body.push(`{"token":"${issued}",`, false);
-      await vi.advanceTimersByTimeAsync(999);
+      await vi.advanceTimersByTimeAsync(LATE_WINDOW_MS - 1);
       expect(deletes(github.calls)).toBe(0);
       await vi.advanceTimersByTimeAsync(1);
       await Promise.all(tasks);
@@ -1366,7 +1368,7 @@ describe('GitHub App minter: an idempotency key never issues a second live token
           void m.mint(request as never).catch(() => undefined);
           await vi.waitFor(() => expect(posts(github.calls)).toBe(1));
         },
-        extraMs: POST_TIMEOUT_MS,
+        extraMs: POST_WINDOW_MS,
       };
     }],
   ];
@@ -1441,7 +1443,7 @@ describe('GitHub App minter: an idempotency key never issues a second live token
       await vi.advanceTimersByTimeAsync(1);
       expect([outcome?.code, posts(github.calls), firstSettled]).toEqual(['mint_outcome_unknown', 1, false]);
       // The key stays held from the POST: a later retry fails at once, still with no second POST.
-      hold = POST_TIMEOUT_MS + 3600 * 1000 + SKEW_MS - 1;
+      hold = POST_WINDOW_MS + 3600 * 1000 + SKEW_MS - 1;
       expect([(await rejection(m.mint(request))).code, posts(github.calls)]).toEqual(['mint_outcome_unknown', 1]);
       hold += 1;
       await m.mint(request);
@@ -1796,7 +1798,7 @@ describe('GitHub App minter: a superseded mint settling late', () => {
     const first = rejection(m.mint(request));
     await body.pulled;
     // Past the pending deadline another mint takes the key, then the first 201 body arrives.
-    hold = POST_TIMEOUT_MS + 3600 * 1000 + SKEW_MS;
+    hold = POST_WINDOW_MS + 3600 * 1000 + SKEW_MS;
     const second = await m.mint(request);
     body.push(JSON.stringify(recordedAccessToken(firstToken)));
     await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST', 'POST', 'DELETE']));
