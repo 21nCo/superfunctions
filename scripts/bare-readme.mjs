@@ -89,16 +89,82 @@ export function linkProblems(text) {
 function headingAnchors(text) {
   const anchors = new Set();
   const seen = new Map();
-  mapLines(text.replace(/<!--[\s\S]*?-->/g, comment => comment.replace(/[^\n]/g, '')).split('\n'), (line, inFence) => {
-    const heading = !inFence && /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
-    if (!heading) return line;
-    const slug = heading[1].replace(/`/g, '').toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+  for (const line of proseLines(text)) {
+    const heading = /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+    if (!heading) continue;
+    // The anchor comes from the displayed text: a link or image shows its label, code its contents, a tag nothing.
+    const shown = heading[1].replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<[^>]*>/g, '').replace(/`/g, '');
+    const slug = shown.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
     const count = seen.get(slug) ?? 0;
     seen.set(slug, count + 1);
     anchors.add(count === 0 ? slug : `${slug}-${count}`);
+  }
+  return anchors;
+}
+
+/** The README's prose lines: outside code blocks, with HTML comments (opened and closed in prose) removed. */
+function proseLines(text) {
+  const out = [];
+  let inComment = false;
+  mapLines(text.split('\n'), (line, inFence) => {
+    if (inFence) return line;
+    let rest = line;
+    let shown = '';
+    while (rest !== '') {
+      if (inComment) {
+        const close = rest.indexOf('-->');
+        if (close === -1) rest = '';
+        else {
+          rest = rest.slice(close + 3);
+          inComment = false;
+        }
+      } else {
+        const open = rest.indexOf('<!--');
+        if (open === -1) {
+          shown += rest;
+          rest = '';
+        } else {
+          shown += rest.slice(0, open);
+          rest = rest.slice(open + 4);
+          inComment = true;
+        }
+      }
+    }
+    out.push(shown);
     return line;
   });
-  return anchors;
+  if (inComment) out.unclosedComment = true;
+  return out;
+}
+
+/** Positions in JS/TS source that are code (not inside a comment, string or template literal). */
+function codePositions(source) {
+  const code = new Uint8Array(source.length);
+  let state = 'code';
+  for (let i = 0; i < source.length; i += 1) {
+    const c = source[i];
+    const next = source[i + 1];
+    if (state === 'code') {
+      if (c === '/' && next === '/') state = 'line';
+      else if (c === '/' && next === '*') {
+        state = 'block';
+        i += 1;
+      } else if (c === "'" || c === '"' || c === '`') state = c;
+      else code[i] = 1;
+    } else if (state === 'line') {
+      if (c === '\n') {
+        state = 'code';
+        code[i] = 1;
+      }
+    } else if (state === 'block') {
+      if (c === '*' && next === '/') {
+        state = 'code';
+        i += 1;
+      }
+    } else if (c === '\\') i += 1;
+    else if (c === state || (c === '\n' && state !== '`')) state = 'code';
+  }
+  return code;
 }
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -115,6 +181,10 @@ export function githubBase(repository) {
 /** The lines of a region of a Markdown file, without its markers. */
 export function extractRegion(text, region, file) {
   const lines = text.split('\n');
+  const marker = line => line.trim() === `<!-- region:${region} -->` || line.trim() === `<!-- endregion:${region} -->`;
+  // Markers start at column 0: an indented one may be inside an indented code block.
+  const indented = lines.find(line => marker(line) && line !== line.trimStart());
+  if (indented !== undefined) throw new BareReadmeError(`${file} has an indented region "${region}" marker; markers start at column 0`);
   const starts = lines.flatMap((line, index) => (line.trim() === `<!-- region:${region} -->` ? [index] : []));
   const ends = lines.flatMap((line, index) => (line.trim() === `<!-- endregion:${region} -->` ? [index] : []));
   // A marker shown in an example (a code block, say) would make the region ambiguous, so each must appear exactly once.
@@ -273,7 +343,7 @@ export function frontDoorSpecifiers(lines, { name, core, cli }) {
   }
   // An install or run that still names the core or CLI is a form the rewriter does not handle (quoted, say): refuse it.
   // Checked per logical command: a line ending in "\" continues on the next.
-  for (const line of out.join('\n').split(/(?<!\\)\n/).map(command => command.replace(/\\\n/g, ' '))) {
+  for (const line of out.join('\n').split(/(?<!\\)\n/).map(command => command.replace(/\\\n/g, ''))) {
     if ((INSTALL.test(line) || RUN.test(line)) && installed.some(pkg => new RegExp(`(?<![\\w@/.-])${escape(pkg)}(?![\\w/-]|\\.\\w)`).test(line.replace(/(?:^|\s)#.*$/, '')))) {
       throw new BareReadmeError(`an install or run of ${installed.join(' or ')} in a form the generator does not rewrite; write it unquoted, e.g. npx ${cli ?? name}: ${line.trim()}`);
     }
@@ -352,7 +422,8 @@ export function readmeProblems(text, manifest, { core = null, cli = null } = {})
   const script = [];
   mapLines(text.split('\n'), (line, inFence, info) => {
     (inFence ? code : prose).push(line);
-    if (inFence && SCRIPT_LANGUAGES.has(info)) script.push(line);
+    // The fence lines themselves are Markdown, not code (their backticks would open a template literal).
+    if (inFence && SCRIPT_LANGUAGES.has(info) && !/^\s*(?:`{3,}|~{3,})/.test(line)) script.push(line);
   });
   const codeText = code.join('\n');
   const install = new RegExp(`\\bnpm\\s+(?:install|i)\\s+(?:-\\S+\\s+)*${escape(name)}(?=$|[\\s@])`, 'm');
@@ -363,8 +434,11 @@ export function readmeProblems(text, manifest, { core = null, cli = null } = {})
   // An import statement, or a declaration assigned from import()/require(); line-anchored, so comments and strings don't count.
   const spec = `(['"])${escape(name)}\\1`;
   const imports = new RegExp(`^\\s*(?:(?:import|export)\\b[^;/]*?\\bfrom\\s+${spec}|\\}\\s*from\\s+${spec}|import\\s+${spec}|(?:const|let|var)\\s[^;/]*?=\\s*(?:await\\s+)?(?:import|require)\\s*\\(\\s*${spec})`, 'm');
-  const scriptText = script.join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
-  if (manifest.exports !== undefined && !imports.test(scriptText)) {
+  // Each fenced line is matched where it starts, and only where that is code (not inside a comment, string or template).
+  const scriptText = script.join('\n');
+  const isCode = codePositions(scriptText);
+  const importFound = [...scriptText.matchAll(new RegExp(imports.source, 'gm'))].some(match => isCode[match.index + match[0].search(/\S/)]);
+  if (manifest.exports !== undefined && !importFound) {
     problems.push(`shows no import from "${name}" in a JavaScript or TypeScript code block, though the package exports modules`);
   }
   const sections = prose.filter(line => /^##\s/.test(line)).map(line => line.replace(/^##\s+/, '').trim());
@@ -381,6 +455,8 @@ export function readmeProblems(text, manifest, { core = null, cli = null } = {})
     }
   }
   if (!prose.some(line => /^#\s/.test(line))) problems.push('has no top-level "# " title');
+  // An unclosed comment hides everything after it on npm.
+  if (proseLines(text).unclosedComment) problems.push('leaves an HTML comment open, which hides the rest of the README');
   return problems;
 }
 

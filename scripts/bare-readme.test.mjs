@@ -97,6 +97,8 @@ test('extractRegion returns the lines between the markers, and refuses a missing
   assert.deepEqual(extractRegion('a\n<!-- region:x -->\nb\nc\n<!-- endregion:x -->\nd', 'x', 'f.md'), ['b', 'c']);
   assert.throws(() => extractRegion('<!-- region:x -->\nb', 'x', 'f.md'), /f\.md has no region "x"/);
   assert.throws(() => extractRegion('nothing', 'y', 'f.md'), BareReadmeError);
+  // Markers start at column 0 (an indented pair is literal code in the source README).
+  assert.throws(() => extractRegion('    <!-- region:x -->\n    example\n    <!-- endregion:x -->', 'x', 'f.md'), /indented region "x" marker/);
   // A marker in a code block is an example, even when it is the only one.
   assert.throws(() => extractRegion('```md\n<!-- region:x -->\nexample\n<!-- endregion:x -->\n```', 'x', 'f.md'), /marker inside a code block/);
   // A marker shown in an example makes the region ambiguous.
@@ -220,6 +222,7 @@ test('frontDoorSpecifiers renames imports, installs and npx runs of the core and
   // A quoted or otherwise unrewritten run or install of the core or CLI is refused; prose about them is not.
   assert.throws(() => frontDoorSpecifiers(["npx '@fixture/cli' init"], names), /does not rewrite/);
   assert.throws(() => frontDoorSpecifiers(['npx \\', "  '@fixture/cli' init"], names), /does not rewrite/);
+  assert.throws(() => frontDoorSpecifiers(['npx @fixture/\\', 'cli init'], names), /does not rewrite/);
   // A longer package name that starts with the core's is a different package.
   assert.deepEqual(frontDoorSpecifiers(['npm install @fixture/core.extra'], names), ['npm install @fixture/core.extra']);
   assert.throws(() => frontDoorSpecifiers(['npm install "@fixture/core"'], names), /does not rewrite/);
@@ -234,7 +237,7 @@ test('linkProblems rejects every relative target, reference definition and HTML 
     "[guide](./guide.md 'Guide')", '[guide](./guide.md (Guide))',
     "<img src='./logo.png'>", '<a href=./guide.md>guide</a>', '<img src="https://example.com/a.png">', '[x]: https://example.com', '[setup]: <./Setup Guide.md>', '<a href="./x.md">x</a>', '<img alt=\'x\'src="./a.png">', '<img/src="./a.png">', '<IMG SRC = "./logo.png">', "<a href = './guide.md'>Guide</a>", '<img srcset="./a.png 1x, ./b.png 2x">', '<video poster="./p.png">',
     '> [guide]: ./guide.md', '- [guide]: ./guide.md', '- > [guide]: ./guide.md', '1. > - [guide]: ./guide.md', '[guide]:', '[a\\]b]: ./guide.md', '[multi\nline]: ./guide.md',
-    '<blockquote cite="./source.md">x</blockquote>', '<object data="./manual.pdf"></object>', '<form action="./submit">', '<a\nhref="./x.md">x</a>', '<div data-action="expand">x</div>', '<br/>', '<pre>\nraw\n</pre>', '<TEXTAREA>x</TEXTAREA>', '[gone](#not-a-heading)', '[gone](#missing "Tip")', '[gone](<#missing>)', '<!--\n## Hidden\n-->\n[h](#hidden)', '[See `[x]` ![Logo](https://example.com/l.png)](https://example.com)', '[See\n![Logo](https://example.com/l.png)](https://example.com)',
+    '<blockquote cite="./source.md">x</blockquote>', '<object data="./manual.pdf"></object>', '<form action="./submit">', '<a\nhref="./x.md">x</a>', '<div data-action="expand">x</div>', '<br/>', '<pre>\nraw\n</pre>', '<TEXTAREA>x</TEXTAREA>', '[gone](#not-a-heading)', '[gone](#missing "Tip")', '[gone](<#missing>)', '<!--\n## Hidden\n-->\n[h](#hidden)', '## [Setup](https://example.com/guide)\n\n[s](#setuphttpsexamplecomguide)', '[See `[x]` ![Logo](https://example.com/l.png)](https://example.com)', '[See\n![Logo](https://example.com/l.png)](https://example.com)',
     '<img alt="a > b" src="./logo.png">', '<a title="Open > Settings" href="./guide.md">Guide</a>',
     '> ```md\n> [x](./x.md)\n> ```',
   ]) {
@@ -242,7 +245,7 @@ test('linkProblems rejects every relative target, reference definition and HTML 
   }
   // The supported forms come out clean once rewritten.
   // (A code span closes only on a backtick run of the same length, so the link after ``a`b`` is a real link.)
-  for (const line of ['[Preview](https://example.com/view?src=logo.png)', '[Setup (CLI)](./guide.md)', '<https://example.com>', 'Line<br>break', '[x](./x.md)', '![x](./x.png "t")', '## Y\n\n[x](https://example.com) [y](#y) [z](mailto:a@b.c)', '``a`b`` [x](./x.md) `c`', 'Use `[` in a sentence.\n\n![x](./x.png)']) {
+  for (const line of ['[Preview](https://example.com/view?src=logo.png)', '[Setup (CLI)](./guide.md)', '<https://example.com>', 'Line<br>break', '[x](./x.md)', '![x](./x.png "t")', '## Y\n\n[x](https://example.com) [y](#y) [z](mailto:a@b.c)', '## [Setup](https://example.com/guide)\n\n[s](#setup)', '```html\n<!--\n```\n\n## Real\n\n```html\n-->\n```\n\n[r](#real)', '``a`b`` [x](./x.md) `c`', 'Use `[` in a sentence.\n\n![x](./x.png)']) {
     assert.deepEqual(linkProblems(rewrite(line)), [], line);
   }
   // With no reference definitions allowed, a reference-style image resolves to nothing and renders as plain text.
@@ -280,6 +283,11 @@ test('readmeProblems enforces the front-door README rules', () => {
   for (const line of ['/*\nimport { a } from "fixture";\n*/', '// import { a } from "fixture";', '/* import { a } from "fixture"; */', 'const s = \'import { a } from "fixture"\';']) {
     assert.match(readmeProblems(good.replace("import { a } from 'fixture';", line), manifest).join(), /no import from "fixture"/, line);
   }
+  // Imports inside a template literal don't count; a string holding a comment opener doesn't hide a real import.
+  assert.match(readmeProblems(good.replace("import { a } from 'fixture';", 'const s = `\nimport { a } from "fixture";\n`;'), manifest).join(), /no import from "fixture"/);
+  assert.deepEqual(readmeProblems(good.replace("import { a } from 'fixture';", "const open = '/*';\nimport { a } from 'fixture';\nconst close = '*/';"), manifest), []);
+  // An unclosed HTML comment hides the rest of the README.
+  assert.match(readmeProblems(good.replace('## Packages', '<!--\n## Packages'), manifest).join(), /leaves an HTML comment open/);
   for (const line of ['} from "fixture";', "const { a } = require('fixture');", "import 'fixture';"]) {
     assert.deepEqual(readmeProblems(good.replace("import { a } from 'fixture';", line), manifest), [], line);
   }

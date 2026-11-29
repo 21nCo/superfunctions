@@ -278,8 +278,8 @@ examples included, and fails on any relative target left there, on any `]:` (so 
 reference definitions), on an image after a `[` in its paragraph (it may sit
 inside a link), on in-page links to headings the
 README doesn't have, and on raw HTML tags with attributes or that change how Markdown
-renders (`<pre>` and the like). Each region marker appears once in its README,
-outside code blocks, and a
+renders (`<pre>` and the like), and on an HTML comment left open. Each region
+marker appears once in its README, at column 0 and outside code blocks, and a
 README that breaks a rule is reported, not written. The Packages section
 must name the scoped core and CLI. Edit the template or the source READMEs, then run
 `npm run readmes:bare`; CI runs `node --test scripts/bare-readme.test.mjs`, which
