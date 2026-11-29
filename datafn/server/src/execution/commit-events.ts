@@ -154,6 +154,17 @@ export function isCommitEventsUnavailable(error: unknown): boolean {
   return error instanceof DatafnCommitEventsError && error.code === "DATAFN_COMMIT_EVENTS_UNAVAILABLE";
 }
 
+/**
+ * Whether `error` is a commit-event configuration refusal (a commit-event
+ * table on a non-transactional MySQL engine, a namespace commit events cannot
+ * key, a hook misuse). Nothing was written, and the refusal holds only until
+ * the deployment or hook is fixed, so a write does not store it for
+ * idempotency: a replay after the fix applies the write.
+ */
+export function isCommitEventsInvalid(error: unknown): error is DatafnCommitEventsError {
+  return error instanceof DatafnCommitEventsError && error.code === "DATAFN_COMMIT_EVENTS_INVALID";
+}
+
 /** The message a delete gets when the adapter cannot commit its event with it. */
 export const COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE =
   "Deletes need database transactions while commit events are enabled, and this adapter does not support them";

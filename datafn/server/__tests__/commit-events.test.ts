@@ -1505,6 +1505,76 @@ describe("DATA-54 commit event contract", () => {
     expect(await events(base)).toMatchObject([{ id: "queued", state: "queued", generation: 0, attempts: 0 }]);
   });
 
+  const idempotencyRows = async (db: Adapter) => {
+    try {
+      return await db.internal.findMany("__datafn_idempotency", []);
+    } catch {
+      return [];
+    }
+  };
+
+  it.each([
+    ["unguarded", {}],
+    ["guarded", { if: { objectId: "obj-1" } }],
+  ])("does not store a /mutation engine refusal for idempotency (%s), so the same mutation applies after the fix", async (_path, guard) => {
+    const engines: Record<string, string> = { [COMMIT_EVENT_OUTBOX_TABLE]: "MyISAM" };
+    const { db, base } = asMysql(engines);
+    await base.create({ model: "attachment", data: { id: "att:1", objectId: "obj-1" }, namespace: "datafn" } as any);
+    const app = await serveCleanup(db);
+    const replay = () => app.send("mutation", {
+      version: 1,
+      clientId: "c",
+      mutationId: "m1",
+      resource: "attachment",
+      operation: "delete",
+      id: "att:1",
+      ...guard,
+    });
+
+    const refused = await replay();
+    expect(refused.body.result).toMatchObject({ ok: false, errors: [{ code: "INTERNAL", retryable: false }] });
+    expect(String(refused.body.result.errors[0].message)).toContain(`${COMMIT_EVENT_OUTBOX_TABLE} uses MyISAM`);
+    expect(await attachmentIds(base)).toEqual(["att:1"]);
+    expect(await events(base)).toEqual([]);
+    // Nothing is stored for the refusal, so no later reading of the store
+    // (or change to which results it replays) can return it.
+    expect(await idempotencyRows(base)).toEqual([]);
+
+    // ALTER TABLE ... ENGINE = InnoDB, then the client replays the same mutation.
+    engines[COMMIT_EVENT_OUTBOX_TABLE] = "InnoDB";
+    const applied = await replay();
+    expect(applied.body.result, JSON.stringify(applied.body)).toMatchObject({ ok: true });
+    expect(applied.body.result.deduped).not.toBe(true);
+    expect(await attachmentIds(base)).toEqual([]);
+    expect(await events(base)).toHaveLength(1);
+    // Now the success is what a further replay returns.
+    expect((await replay()).body.result).toMatchObject({ ok: true, deduped: true });
+    expect(await events(base)).toHaveLength(1);
+    expect(await idempotencyRows(base)).toHaveLength(1);
+  });
+
+  it("names the table and engine in a /transact engine refusal, and the same request applies after the fix", async () => {
+    const engines: Record<string, string> = { [COMMIT_EVENT_FENCE_TABLE]: "MyISAM" };
+    const { db, base } = asMysql(engines);
+    await base.create({ model: "attachment", data: { id: "att:1", objectId: "obj-1" }, namespace: "datafn" } as any);
+    const app = await serveCleanup(db);
+    const body = {
+      atomic: true,
+      steps: [{ mutation: { version: 1, clientId: "c", mutationId: "t1", resource: "attachment", operation: "delete", id: "att:1" } }],
+    };
+
+    const refused = await app.send("transact", body);
+    expect(refused.body).toMatchObject({ ok: false, error: { code: "INTERNAL", details: { retryable: false } } });
+    expect(String(refused.body.error.message)).toContain(`${COMMIT_EVENT_FENCE_TABLE} uses MyISAM`);
+    expect(await attachmentIds(base)).toEqual(["att:1"]);
+    expect(await events(base)).toEqual([]);
+
+    engines[COMMIT_EVENT_FENCE_TABLE] = "InnoDB";
+    expect((await app.send("transact", body)).body.result).toMatchObject({ ok: true });
+    expect(await attachmentIds(base)).toEqual([]);
+    expect(await events(base)).toHaveLength(1);
+  });
+
   it("accepts InnoDB in any letter case on MySQL, reading the catalog once per adapter", async () => {
     const { db, base, reads } = asMysql({ [COMMIT_EVENT_OUTBOX_TABLE]: "InnoDB", [COMMIT_EVENT_FENCE_TABLE]: "innodb" });
     const app = await serveCleanup(db);

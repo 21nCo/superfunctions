@@ -5,7 +5,7 @@
  */
 import type { DatabaseConnection, Dialect, Driver } from "kysely";
 import { describe, expect, it } from "vitest";
-import { deferred, liveWork, stillPending } from "./helpers/live-db-work.js";
+import { deferred, endEach, liveWork, stillPending } from "./helpers/live-db-work.js";
 
 function fakeDriver(overrides: Partial<Record<"acquireConnection" | "releaseConnection", (...args: never[]) => Promise<unknown>>>) {
   return {
@@ -239,6 +239,59 @@ describe("live database work bookkeeping", () => {
       .then(() => null, (error: unknown) => error);
     expect(log).toEqual(["close a"]);
     expect(messagesOf(failure)[1]).toBe("timed out waiting for cleanup: ending fixture sessions 7");
+  });
+
+  it("still attempts every session after one fails to end, and reports each failure", async () => {
+    const attempted: number[] = [];
+    const failure = await endEach(
+      [1, 2, 3],
+      async (id) => {
+        attempted.push(id);
+        if (id === 1) throw new Error("access denied");
+        if (id === 3) throw Object.assign(new Error("Unknown thread id"), { errno: 1094 });
+      },
+      { isGone: (error) => (error as { errno?: number }).errno === 1094 },
+    ).then(() => null, (error: unknown) => error);
+    expect(attempted).toEqual([1, 2, 3]);
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect((failure as AggregateError).errors.map(String)).toEqual(["Error: session 1: Error: access denied"]);
+    // Sessions already gone are not failures.
+    await expect(endEach([3], async () => Promise.reject(Object.assign(new Error("gone"), { errno: 1094 })), {
+      isGone: (error) => (error as { errno?: number }).errno === 1094,
+    })).resolves.toBeUndefined();
+  });
+
+  it("aborts the terminator's signal when its bound passes, so it drops its connection", async () => {
+    const work = liveWork();
+    const log: string[] = [];
+    work.track(new Promise(() => undefined));
+    work.session(7);
+    work.session(8);
+    work.addPool(pool(log, "a"));
+    let signal: AbortSignal | undefined;
+    const attempted: number[] = [];
+    await work
+      .teardown({
+        label: "cleanup",
+        steps: [],
+        terminate: (sessions, bound) => {
+          signal = bound;
+          bound.addEventListener("abort", () => log.push("drop admin connection"));
+          // The first KILL hangs past the bound; the second is then not attempted.
+          return endEach(sessions, (id) => {
+            attempted.push(id);
+            return new Promise(() => undefined);
+          }, { signal: bound });
+        },
+        budgetMs: 300,
+        settleMs: 50,
+        terminateMs: 50,
+        closeMs: 50,
+      })
+      .catch(() => undefined);
+    expect(signal?.aborted).toBe(true);
+    expect(attempted).toEqual([7]);
+    expect(log).toEqual(["drop admin connection", "close a"]);
   });
 
   it("does not return on one rejected pool close while a sibling close is still pending", async () => {

@@ -18,6 +18,7 @@ import {
   COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   ensureCommitEventTables,
   getDatafnCommitEventsConfig,
+  isCommitEventsInvalid,
   isCommitEventsUnavailable,
   takeCommitEventFence,
 } from "./commit-events.js";
@@ -361,6 +362,22 @@ export async function executeTransaction(
             code: "INTERNAL",
             message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
             details: { path: "$", retryable: true },
+          },
+        };
+      }
+      // DATA-54: a commit-event configuration refusal (a non-InnoDB
+      // commit-event table, say) wrote nothing either. It is not retryable
+      // as the deployment stands, so it reports its own message, naming
+      // the table and engine; after the fix the same request applies.
+      if (isCommitEventsInvalid(error)) {
+        await reconcilePermissionDirectoryAfterSettlement();
+        logger?.error("Transaction failed", { error: String(error), operation: "transact" });
+        return {
+          ok: false,
+          error: {
+            code: "INTERNAL",
+            message: error.message,
+            details: { path: "$", retryable: false },
           },
         };
       }

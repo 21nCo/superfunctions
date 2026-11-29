@@ -44,6 +44,7 @@ import {
 } from "./helpers/commit-events-fixture.js";
 import {
   deferred,
+  endEach,
   HOOK_MS,
   liveWork,
   SQL_LIMIT_SECONDS,
@@ -148,18 +149,20 @@ const ER_NO_SUCH_THREAD = 1094;
  * connection outside the pools (a teardown after a leak or a hung
  * statement). MySQL never reuses a session id while the server runs.
  */
-async function terminateSessions(ids: readonly number[]): Promise<void> {
+async function terminateSessions(ids: readonly number[], signal: AbortSignal): Promise<void> {
   const session = createConnection({ ...connection(), connectTimeout: 3_000 }).promise();
+  // Once the teardown's bound passes, the admin connection is dropped, not ended.
+  const drop = () => session.destroy();
+  signal.addEventListener("abort", drop, { once: true });
   try {
-    for (const id of ids) {
-      try {
-        await session.query("KILL ?", [id]);
-      } catch (error) {
-        if ((error as { errno?: number }).errno !== ER_NO_SUCH_THREAD) throw error;
-      }
-    }
+    await endEach(ids, (id) => session.query("KILL ?", [id]), {
+      isGone: (error) => (error as { errno?: number }).errno === ER_NO_SUCH_THREAD,
+      signal,
+    });
   } finally {
-    await session.end().catch(() => undefined);
+    signal.removeEventListener("abort", drop);
+    if (signal.aborted) drop();
+    else await session.end().catch(() => undefined);
   }
 }
 
@@ -730,6 +733,13 @@ describe.skipIf(!url)("DATA-54 commit events on a MySQL server", { timeout: 60_0
   });
 
   it.skipIf(!engineDatabase)("refuses a delete, keeping the record, while a commit-event table is MyISAM", async () => {
+    // The test converts and drops that database's commit-event tables, so it
+    // must be a disposable one, never the suite's shared database.
+    if (engineDatabase === connection().database) {
+      throw new Error(
+        `DATAFN_TEST_MYSQL_ENGINE_DATABASE (${engineDatabase}) must name a disposable database other than DATAFN_TEST_MYSQL_URL's`,
+      );
+    }
     engineAdmin = startProcess(1, engineDatabase);
     const exec = (statement: string) => engineAdmin!.rawSql!.execute(statement);
     for (const table of engineTables()) await exec(`DROP TABLE IF EXISTS \`${table}\``);

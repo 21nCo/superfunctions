@@ -59,6 +59,33 @@ export async function within<T>(promise: Promise<T>, label: string, ms = HANDOFF
   }
 }
 
+/**
+ * Ends each of `sessions` with `end`, one at a time: a failure for one id
+ * never stops the attempt for the next. `isGone` marks an error that means
+ * the session had already ended (not a failure). Once `signal` aborts (the
+ * caller's bound passed) no further id is attempted. Throws one
+ * AggregateError naming every id that failed.
+ */
+export async function endEach(
+  sessions: readonly number[],
+  end: (session: number) => Promise<unknown>,
+  options: { isGone?: (error: unknown) => boolean; signal?: AbortSignal } = {},
+): Promise<void> {
+  const failures: unknown[] = [];
+  for (const session of sessions) {
+    if (options.signal?.aborted) {
+      failures.push(new Error(`session ${session} not ended: the bound passed`));
+      continue;
+    }
+    try {
+      await end(session);
+    } catch (error) {
+      if (!options.isGone?.(error)) failures.push(new Error(`session ${session}: ${String(error)}`, { cause: error }));
+    }
+  }
+  if (failures.length > 0) throw new AggregateError(failures, `could not end fixture session(s): ${failures.map(String).join("; ")}`);
+}
+
 /** Whether `promise` is still pending after `ms`. */
 export async function stillPending(promise: Promise<unknown>, ms = 300): Promise<boolean> {
   const marker = Symbol("pending");
@@ -87,9 +114,11 @@ export interface TeardownOptions {
   steps: TeardownStep[];
   /**
    * Ends those of `sessions` (server session ids) still open, from a
-   * short-lived connection outside the suite's pools.
+   * short-lived connection outside the suite's pools. `signal` aborts when
+   * its bound passes: the terminator then destroys that connection rather
+   * than waiting for it to end.
    */
-  terminate: (sessions: readonly number[]) => Promise<unknown>;
+  terminate: (sessions: readonly number[], signal: AbortSignal) => Promise<unknown>;
   budgetMs?: number;
   settleMs?: number;
   stepMs?: number;
@@ -304,14 +333,18 @@ export function liveWork(): LiveWork {
       if (endSessions && sessions.size > 0) {
         // Ends the leaked work's sessions (it then fails) and any hung statement's.
         const ids = [...sessions];
+        const bound = new AbortController();
         try {
           await within(
-            Promise.resolve().then(() => terminate(ids)),
+            Promise.resolve().then(() => terminate(ids, bound.signal)),
             `${label}: ending fixture sessions ${ids.join(", ")}`,
             Math.max(1, Math.min(terminateMs, left() - closeMs)),
           );
         } catch (error) {
           failures.push(error);
+        } finally {
+          // Settled or not, the terminator's connection is no longer waited for.
+          bound.abort();
         }
       }
       // Every pool, each bounded; one failure never returns before a sibling settles.

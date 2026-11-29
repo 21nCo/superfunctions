@@ -48,6 +48,7 @@ import {
   COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   ensureCommitEventTables,
   getDatafnCommitEventsConfig,
+  isCommitEventsInvalid,
   isCommitEventsUnavailable,
   supportsCommitEventTransactions,
   takeCommitEventFence,
@@ -1463,17 +1464,25 @@ export async function executeMutation(
   // capabilities.transactions.supported === false means explicitly no support (e.g. memoryAdapter).
   // DATA-54: a write that could not prepare or take its commit-event fence
   // wrote nothing; it is retryable and not stored for idempotency, so a
-  // replay applies it.
-  let commitEventsUnavailable = false;
+  // replay applies it. A commit-event configuration refusal (a non-InnoDB
+  // commit-event table, say) also wrote nothing: it is not retryable as the
+  // deployment stands, so it reports its own message (naming the table and
+  // engine), and it is not stored either, so a replay after the fix applies
+  // the write instead of returning the cached refusal.
+  let commitEventsUncached = false;
   const transactionFailure = (err: unknown): MutationResult => {
-    commitEventsUnavailable = isCommitEventsUnavailable(err);
+    const unavailable = isCommitEventsUnavailable(err);
+    const invalid = isCommitEventsInvalid(err);
+    commitEventsUncached = unavailable || invalid;
     return {
       ok: false,
       mutationId: effectiveMutationId,
       affectedIds: [],
-      errors: [commitEventsUnavailable
+      errors: [unavailable
         ? { code: "INTERNAL", message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE, path: "$", retryable: true }
-        : { code: "INTERNAL", message: "Transaction failed", path: "$", retryable: false }],
+        : invalid
+          ? { code: "INTERNAL", message: err.message, path: "$", retryable: false }
+          : { code: "INTERNAL", message: "Transaction failed", path: "$", retryable: false }],
       deduped: false,
     };
   };
@@ -1581,7 +1590,7 @@ export async function executeMutation(
       if (searchProvider && (txMutationResult as MutationResult).ok) {
         await tryUpdateSearchIndex(searchProvider, mutation, db, namespace, logger, multiRegionRuntime);
       }
-      if (mutation.clientId && mutation.mutationId && !commitEventsUnavailable) {
+      if (mutation.clientId && mutation.mutationId && !commitEventsUncached) {
         await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
       }
       return txMutationResult as MutationResult;
@@ -1679,7 +1688,7 @@ export async function executeMutation(
       if (searchProvider && (txMutationResult as MutationResult).ok) {
         await tryUpdateSearchIndex(searchProvider, mutation, db, namespace, logger, multiRegionRuntime);
       }
-      if (mutation.clientId && mutation.mutationId && !commitEventsUnavailable) {
+      if (mutation.clientId && mutation.mutationId && !commitEventsUncached) {
         await idempotencyStore.set(mutation.clientId, mutation.mutationId, withRevisionTarget(txMutationResult as MutationResult, mutation));
       }
       return txMutationResult as MutationResult;
