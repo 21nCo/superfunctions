@@ -47,6 +47,8 @@ const HTTP_PATH = "/mcp";
 const HTTP_HOST = "127.0.0.1";
 /** The largest delay a Node timer accepts; a longer `setTimeout` fires at once. */
 const MAX_TIMEOUT_MS = 2_147_483_647;
+/** How long a stopped loader has to exit after SIGTERM before it gets SIGKILL. */
+export const LOADER_KILL_GRACE_MS = 1_000;
 
 function parseInteger(value: string, flag: string, min: number, max: number): number {
   const parsed = /^\d+$/.test(value) ? Number(value) : Number.NaN;
@@ -127,6 +129,20 @@ async function loadInChild(
     stdio: ["ignore", "pipe", "pipe", "ipc"],
     serialization: "json",
   });
+  // Stops the loader: its IPC channel closes (the loader exits on that), it gets SIGTERM, and
+  // SIGKILL after a short grace, so a user module that ignores SIGTERM or never yields cannot
+  // keep it (and so this command) running.
+  let killTimer: NodeJS.Timeout | undefined;
+  const terminate = () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    if (child.connected) child.disconnect();
+    child.kill("SIGTERM");
+    killTimer ??= setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }, LOADER_KILL_GRACE_MS);
+    killTimer.unref();
+  };
+  child.once("exit", () => clearTimeout(killTimer));
   // An embedder's writeStderr that throws must not escape a pipe listener as an uncaught
   // exception: the first failure stops the loader and fails the load.
   let forwardError: unknown;
@@ -139,15 +155,14 @@ async function loadInChild(
         writeStderr(text);
       } catch (error) {
         forwardError = error ?? new Error("writeStderr failed");
-        child.kill();
+        terminate();
       }
     });
   }
   // A process the user modules started may hold the output pipes after the loader exits: stop
   // waiting for them shortly after the exit, so they cannot keep this process alive.
   child.once("exit", () => setTimeout(() => output.forEach((stream) => stream.destroy()), 500).unref());
-  const stop = () => child.kill();
-  signal?.addEventListener("abort", stop, { once: true });
+  signal?.addEventListener("abort", terminate, { once: true });
   try {
     const { result, code, spawnError } = await new Promise<{ result?: McpLoadResult; code: number | null; spawnError?: Error }>(
       (resolve) => {
@@ -157,9 +172,20 @@ async function loadInChild(
           if (result === undefined && isLoadResult(message)) result = message;
         });
         child.on("error", (error) => resolve({ code: null, spawnError: error }));
-        child.once("close", (code) => resolve({ result, code }));
+        // Done once the loader has exited and its output pipes have closed (the timer above
+        // bounds that). Not "close": Node never emits it after this side disconnects the IPC
+        // channel, as stopping the loader does.
+        let exitCode: number | null | undefined;
+        const finish = () => {
+          if (exitCode !== undefined && output.every((stream) => stream.closed)) resolve({ result, code: exitCode });
+        };
+        child.once("exit", (code) => {
+          exitCode = code;
+          finish();
+        });
+        for (const stream of output) stream.once("close", finish);
         // A failed send means the loader already exited; "close" reports that.
-        child.send(request, () => {});
+        if (child.connected) child.send(request, () => {});
       }
     );
     if (signal?.aborted) return undefined;
@@ -174,9 +200,9 @@ async function loadInChild(
     if (result?.ok === false) throw new McpUsageError(String(result.error));
     throw new McpUsageError(`Loading the config and router stopped before it finished (exit code ${code ?? "none"})`);
   } finally {
-    signal?.removeEventListener("abort", stop);
+    signal?.removeEventListener("abort", terminate);
     // Every path, a throw included, leaves no loader behind waiting on its IPC channel.
-    if (child.exitCode === null && child.signalCode === null) child.kill();
+    terminate();
   }
 }
 
@@ -266,21 +292,31 @@ export const MAX_STDIO_FRAME = 10 * 1024 * 1024;
  * MCP's stdio framing: one JSON-RPC message per line, read from `input` and written to `output`.
  * A line longer than `maxFrame` characters is reported through `onerror` and dropped up to its
  * newline, so a client cannot grow the buffer without bound; the lines after it still count.
+ * An output that fails or closes is reported through `onerror` and closes the transport: every
+ * pending and later send rejects, and `closed` settles.
  */
 export class LineTransport implements McpTransport {
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onmessage?: McpTransport["onmessage"];
+  /** Settles once the transport has closed: by `close()`, or because its output failed or closed. */
+  readonly closed: Promise<void>;
   private buffer = "";
   /** True while the rest of an oversized line is being dropped. */
   private discarding = false;
+  private isClosed = false;
+  private markClosed!: () => void;
+  /** Rejects each send still waiting for the output to drain. */
+  private readonly pending = new Set<(error: Error) => void>();
   private readonly decoder = new StringDecoder("utf8");
 
   constructor(
     private readonly input: Readable,
     private readonly output: Writable,
     private readonly maxFrame = MAX_STDIO_FRAME
-  ) {}
+  ) {
+    this.closed = new Promise((resolve) => (this.markClosed = resolve));
+  }
 
   private oversized(): void {
     this.onerror?.(new Error(`A stdio message is longer than ${this.maxFrame} characters; it was dropped`));
@@ -318,7 +354,10 @@ export class LineTransport implements McpTransport {
       }
       this.onmessage?.(message as JsonRpcMessage);
     }
-    if (this.buffer.length > this.maxFrame) {
+    // A trailing CR may be the first half of a CRLF split across chunks: it is not counted, as the
+    // complete-line check above does not count it, so where a chunk ends cannot decide the limit.
+    const pendingLength = this.buffer.endsWith("\r") ? this.buffer.length - 1 : this.buffer.length;
+    if (pendingLength > this.maxFrame) {
       this.oversized();
       this.buffer = "";
       this.discarding = true;
@@ -327,21 +366,52 @@ export class LineTransport implements McpTransport {
 
   private readonly onInputError = (error: Error) => this.onerror?.(error);
 
+  private readonly onOutputError = (error: Error) => {
+    this.onerror?.(error);
+    void this.close();
+  };
+
+  private readonly onOutputClose = () => {
+    if (this.isClosed) return;
+    this.onerror?.(new Error("The stdio output closed"));
+    void this.close();
+  };
+
   async start(): Promise<void> {
     this.input.on("data", this.onData);
     this.input.on("error", this.onInputError);
+    this.output.on("error", this.onOutputError);
+    this.output.on("close", this.onOutputClose);
   }
 
   async send(message: JsonRpcMessage): Promise<void> {
-    if (!this.output.write(`${JSON.stringify(message)}\n`)) await new Promise((resolve) => this.output.once("drain", resolve));
+    if (this.isClosed || this.output.destroyed || this.output.writableEnded) throw new Error("The stdio transport is closed");
+    if (this.output.write(`${JSON.stringify(message)}\n`)) return;
+    await new Promise<void>((resolve, reject) => {
+      const settle = (error?: Error) => {
+        this.output.off("drain", onDrain);
+        this.pending.delete(settle);
+        if (error) reject(error);
+        else resolve();
+      };
+      const onDrain = () => settle();
+      this.output.on("drain", onDrain);
+      this.pending.add(settle);
+    });
   }
 
   async close(): Promise<void> {
+    if (this.isClosed) return;
+    this.isClosed = true;
     this.input.off("data", this.onData);
     this.input.off("error", this.onInputError);
+    this.output.off("error", this.onOutputError);
+    this.output.off("close", this.onOutputClose);
     if (this.input.listenerCount("data") === 0) this.input.pause();
     this.buffer = "";
     this.discarding = false;
+    for (const settle of [...this.pending]) settle(new Error("The stdio transport closed before the message was written"));
+    this.markClosed();
     this.onclose?.();
   }
 }
@@ -371,11 +441,16 @@ async function serveStdio(
   stdout: Writable,
   signal: AbortSignal | undefined
 ): Promise<void> {
-  await server.connect(new LineTransport(stdin, stdout));
+  const transport = new LineTransport(stdin, stdout);
+  // The server also stops when its output fails or closes (a client gone: EPIPE).
+  const stopped = new AbortController();
+  void transport.closed.then(() => stopped.abort());
+  await server.connect(transport);
   try {
-    await waitForShutdown(signal, stdin);
+    await waitForShutdown(signal ? AbortSignal.any([signal, stopped.signal]) : stopped.signal, stdin);
   } finally {
     await server.close();
+    await transport.close();
   }
 }
 

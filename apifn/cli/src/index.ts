@@ -1,3 +1,4 @@
+import { Writable, type Readable } from "node:stream";
 import { cac } from "cac";
 import { version } from "../package.json";
 import { DEFAULT_CONFIG_PATH, defineConfig, loadConfig } from "./config.js";
@@ -32,6 +33,29 @@ export interface CliRunOptions {
   signal?: AbortSignal;
   /** Called with true when `apifn check` starts writing files and with false once they are committed or rolled back. */
   onPublishing?: (publishing: boolean) => void;
+  /**
+   * The protocol channel `apifn mcp` serves MCP over stdio on: newline-delimited JSON-RPC read from
+   * `protocolInput` and written to `protocolOutput`. Without `protocolOutput`, frames go to the
+   * `stdout` callback when one is given, else to process.stdout; without `protocolInput`, requests
+   * are read from process.stdin. The `apifn` binary uses the process streams.
+   */
+  protocolInput?: Readable;
+  protocolOutput?: Writable;
+}
+
+/** A Writable over a `stdout` callback, for a protocol channel an embedder gave only as text. */
+function callbackWritable(write: (text: string) => void): Writable {
+  return new Writable({
+    decodeStrings: false,
+    write(chunk: string | Buffer, _encoding, callback) {
+      try {
+        write(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+        callback();
+      } catch (error) {
+        callback(error instanceof Error ? error : new Error(String(error)));
+      }
+    },
+  });
 }
 
 function toArray(value: string | string[] | undefined): string[] | undefined {
@@ -582,6 +606,8 @@ export async function runCli(
         writeStdout: runOptions.stdout,
         writeStderr,
         signal: runOptions.signal,
+        stdin: runOptions.protocolInput,
+        stdout: runOptions.protocolOutput ?? (runOptions.stdout ? callbackWritable(runOptions.stdout) : undefined),
       });
       if (result !== 0) exitCode = result;
     });
@@ -610,10 +636,12 @@ export async function runCli(
   );
   // `apifn mcp` runs only when cac's own parse claims argv for mcp and for no other command: cac
   // runs the last command that claims it, and mcp, registered last, must not take an invocation
-  // a sibling claimed before mcp existed (`apifn --force init mcp`).
-  const claimed = commandsClaiming(cli, cacArgv);
+  // a sibling claimed before mcp existed (`apifn --force init mcp`). An invocation the check
+  // pre-parser recognises stays check's, as before mcp existed (`apifn --config -x check mcp`).
+  const checkInvocation = isCheckInvocation(argv);
+  const claimed = checkInvocation ? ["check"] : commandsClaiming(cli, cacArgv);
   const runsMcp = claimed.length === 1 && claimed[0] === "mcp";
-  if (!runsMcp && claimed.includes("mcp")) cli.commands.splice(cli.commands.indexOf(mcpCommand), 1);
+  if (!runsMcp && (checkInvocation || claimed.includes("mcp"))) cli.commands.splice(cli.commands.indexOf(mcpCommand), 1);
   if (runsMcp) {
     try {
       mcpArgs = parseMcpArgv(argv);
@@ -624,7 +652,7 @@ export async function runCli(
       );
       return 2;
     }
-  } else if (isCheckInvocation(argv)) {
+  } else if (checkInvocation) {
     try {
       parseCheckArgv(argv);
       cacArgv = attachCheckValues(argv);

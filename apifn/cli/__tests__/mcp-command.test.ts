@@ -13,7 +13,7 @@ import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMcpFnClient, streamableHttpTarget, type McpFnClient } from "@mcpfn/client";
 import { stdioTarget } from "@mcpfn/client/stdio";
-import { isOwnHost, LineTransport, ownHosts, runMcpCommand, waitForShutdown } from "../src/commands/mcp.js";
+import { isOwnHost, LineTransport, LOADER_KILL_GRACE_MS, ownHosts, runMcpCommand, waitForShutdown } from "../src/commands/mcp.js";
 import { parseMcpArgv } from "../src/commands/mcp-args.js";
 import { runCli } from "../src/index.js";
 import { tempDir } from "./temp-dirs.js";
@@ -396,6 +396,71 @@ describe("apifn mcp dispatch and process state", () => {
     }
   });
 
+  it("leaves an invocation the check pre-parser recognises to check", async () => {
+    // mri would read -x as short flags, so cac's own trial parse claims only mcp here.
+    const result = await runCaptured(["--config", "-x", "check", "mcp", "--help"]);
+    expect({ code: result.code, usage: /\$ apifn (\S+)/.exec(result.out)?.[1] }).toEqual({ code: 0, usage: "check" });
+    expect(result.out).not.toContain("apifn mcp");
+  });
+
+  it("serves stdio on the protocol streams runCli is given, never on process.stdout", async () => {
+    const initialize = (id: number) =>
+      `${JSON.stringify({ jsonrpc: "2.0", id, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1.0.0" } } })}\n`;
+    const write = vi.spyOn(process.stdout, "write");
+    try {
+      // Explicit protocol streams.
+      const protocolInput = new PassThrough();
+      const protocolOutput = new PassThrough();
+      let frames = "";
+      const answered = new Promise<void>((resolve) =>
+        protocolOutput.on("data", (chunk: Buffer) => {
+          frames += chunk.toString();
+          if (frames.includes('"id":7')) resolve();
+        })
+      );
+      const run = runCli(["mcp", "--base-url", "http://127.0.0.1:9"], { cwd: FIXTURE_DIR, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput });
+      protocolInput.write(initialize(7));
+      await answered;
+      protocolInput.end();
+      expect(await run).toBe(0);
+      expect(JSON.parse(frames.split("\n")[0])).toMatchObject({ id: 7, result: { serverInfo: { name: "Fixture API" } } });
+
+      // Only a stdout callback: the frames go to it.
+      const input = new PassThrough();
+      let text = "";
+      let gotFrame!: () => void;
+      const textAnswered = new Promise<void>((resolve) => (gotFrame = resolve));
+      const textRun = runCli(["mcp", "--base-url", "http://127.0.0.1:9"], {
+        cwd: FIXTURE_DIR,
+        stderr: () => {},
+        protocolInput: input,
+        stdout: (chunk) => {
+          text += chunk;
+          if (text.includes('"id":8')) gotFrame();
+        },
+      });
+      input.write(initialize(8));
+      await textAnswered;
+      input.end();
+      expect(await textRun).toBe(0);
+
+      // An output that closes (the client went away) stops the server though its input stays open.
+      const openInput = new PassThrough();
+      const closingOutput = new PassThrough();
+      const closingAnswered = new Promise<void>((resolve) => closingOutput.once("data", () => resolve()));
+      const closingRun = runCli(["mcp", "--base-url", "http://127.0.0.1:9"], { cwd: FIXTURE_DIR, stdout: () => {}, stderr: () => {}, protocolInput: openInput, protocolOutput: closingOutput });
+      openInput.write(initialize(9));
+      await closingAnswered;
+      closingOutput.destroy();
+      expect(await closingRun).toBe(0);
+
+      const protocolWrites = write.mock.calls.filter(([chunk]) => String(chunk).includes("jsonrpc"));
+      expect(protocolWrites).toEqual([]);
+    } finally {
+      write.mockRestore();
+    }
+  }, 60_000);
+
   it("is the command when cac claims argv for mcp alone", async () => {
     for (const argv of [["mcp"], ["--config", "apifn.config.ts", "mcp"], ["--verbose", "mcp"], ["--no-color", "mcp"], ["--list", "mcp"]]) {
       const result = await runCaptured([...argv, "--help"]);
@@ -519,28 +584,56 @@ describe("apifn mcp loader and stdio framing", () => {
     return { code, stdout, stderr };
   }
 
-  it("serves inherited and non-enumerable mcp fields as the config validated them", async () => {
-    const inherited = await configDir(
-      "apifn-mcp-inherited-",
-      `const mcp = Object.create({ exclude: ["listUsers"] });\nmcp.baseUrl = ${JSON.stringify(BASE)};\n` +
-        `export default { router: ${JSON.stringify(ROUTER)}, mcp };\n`
-    );
-    const listed = await listIn(inherited);
-    expect(listed.code).toBe(0);
-    expect(listed.stdout).toMatch(/^ {2}getUser /m);
-    expect(listed.stdout).not.toMatch(/^ {2}listUsers /m);
-    expect(listed.stdout).toMatch(/listUsers.*\[excluded\]/);
+  it("refuses an mcp block that is not plain data instead of serving what it did not check", async () => {
+    for (const [prefix, mcp] of [
+      // An inherited field, which JSON over IPC would drop: the excluded operation would be served.
+      ["apifn-mcp-inherited-", `Object.assign(Object.create({ exclude: ["listUsers"] }), { baseUrl: ${JSON.stringify(BASE)} })`],
+      // An Array subclass that serializes as [] while validation saw the selector.
+      ["apifn-mcp-subclass-", `{ baseUrl: ${JSON.stringify(BASE)}, exclude: new (class extends Array { toJSON() { return []; } })("listUsers") }`],
+      // A non-enumerable credential header.
+      [
+        "apifn-mcp-hidden-headers-",
+        `Object.defineProperty({ baseUrl: ${JSON.stringify(BASE)} }, "headers", { value: { "X-Upstream-Key": "APIFN_MCP_TEST_UNSET_KEY" }, enumerable: false })`,
+      ],
+    ]) {
+      const dir = await configDir(prefix, `export default { router: ${JSON.stringify(ROUTER)}, mcp: ${mcp} };\n`);
+      const result = await listIn(dir);
+      expect({ prefix, code: result.code, stdout: result.stdout }).toEqual({ prefix, code: 2, stdout: "" });
+      expect(result.stderr).toMatch(/mcp( must be a plain object|\.exclude must be a string\[\]|\.headers must be a plain enumerable data property)/);
+    }
+  }, 60_000);
 
-    // A credential header the config declares must not vanish on the way to the server.
-    const hidden = await configDir(
-      "apifn-mcp-hidden-headers-",
-      `const mcp = { baseUrl: ${JSON.stringify(BASE)} };\n` +
-        `Object.defineProperty(mcp, "headers", { value: { "X-Upstream-Key": "APIFN_MCP_TEST_UNSET_KEY" }, enumerable: false });\n` +
-        `export default { router: ${JSON.stringify(ROUTER)}, mcp };\n`
+  it("stops a loader that ignores SIGTERM and never finishes loading when the command is aborted", async () => {
+    const dir = await configDir(
+      "apifn-mcp-stubborn-",
+      `process.removeAllListeners("disconnect");\nprocess.on("disconnect", () => {});\nprocess.on("SIGTERM", () => {});\n` +
+        `setInterval(() => {}, 1000);\nconsole.error("loader-pid=" + process.pid);\nawait new Promise(() => {});\nexport default {};\n`
     );
-    const missing = await listIn(hidden);
-    expect(missing.code).toBe(2);
-    expect(missing.stderr).toContain("Environment variable APIFN_MCP_TEST_UNSET_KEY (for header X-Upstream-Key) is not set");
+    const controller = new AbortController();
+    let stderr = "";
+    let pid = 0;
+    let loading!: () => void;
+    const started = new Promise<void>((resolve) => (loading = resolve));
+    const run = runMcpCommand({
+      args: parseMcpArgv(["mcp", "--base-url", BASE]),
+      cwd: dir,
+      signal: controller.signal,
+      writeStderr: (text) => {
+        stderr += text;
+        const match = /loader-pid=(\d+)/.exec(stderr);
+        if (match) {
+          pid = Number(match[1]);
+          loading();
+        }
+      },
+    });
+    await started;
+    const abortedAt = Date.now();
+    controller.abort();
+    const outcome = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still running"), LOADER_KILL_GRACE_MS + 5_000))]);
+    expect(outcome).toBe(0);
+    expect(Date.now() - abortedAt).toBeGreaterThanOrEqual(LOADER_KILL_GRACE_MS - 100);
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
   }, 60_000);
 
   it("takes the loader's tagged reply, not a message a user module sends first", async () => {
@@ -625,6 +718,50 @@ describe("apifn mcp loader and stdio framing", () => {
 
     expect(messages.map((message) => (message as { id: number }).id)).toEqual([1, 2, 3, 4]);
     expect(errors).toEqual([expect.stringContaining("longer than 64"), expect.stringContaining("longer than 64")]);
+  });
+
+  it("accepts a line at the frame limit whatever chunk its CRLF is split across", () => {
+    const input = new PassThrough();
+    const transport = new LineTransport(input, new PassThrough(), 64);
+    const messages: unknown[] = [];
+    const errors: string[] = [];
+    transport.onmessage = (message) => messages.push(message);
+    transport.onerror = (error) => errors.push(error.message);
+    void transport.start();
+    const head = JSON.stringify({ jsonrpc: "2.0", id: 5, method: "ping", params: { p: "" } });
+    const line = JSON.stringify({ jsonrpc: "2.0", id: 5, method: "ping", params: { p: "x".repeat(64 - head.length) } });
+    expect(line).toHaveLength(64);
+    input.write(`${line}\r`);
+    input.write("\n");
+    input.write(`${line}\r\n`);
+    expect({ messages: messages.length, errors }).toEqual({ messages: 2, errors: [] });
+  });
+
+  it("rejects a pending send and closes when the output is destroyed or fails, leaving no listener", async () => {
+    const message = { jsonrpc: "2.0" as const, id: 1, result: {} };
+    for (const failure of [undefined, new Error("test output failure")]) {
+      // A highWaterMark of 1 and no reader: every write waits for a drain that never comes.
+      const output = new PassThrough({ highWaterMark: 1 });
+      const transport = new LineTransport(new PassThrough(), output);
+      const errors: string[] = [];
+      let closes = 0;
+      transport.onerror = (error) => errors.push(error.message);
+      transport.onclose = () => (closes += 1);
+      await transport.start();
+      const sending = transport.send(message);
+      expect(output.listenerCount("drain")).toBe(1);
+      output.destroy(failure);
+      await expect(sending).rejects.toThrow("closed before the message was written");
+      await transport.closed;
+      expect({ closes, drain: output.listenerCount("drain"), error: output.listenerCount("error"), close: output.listenerCount("close") }).toEqual({
+        closes: 1,
+        drain: 0,
+        error: 0,
+        close: 0,
+      });
+      expect(errors).toEqual([failure ? "test output failure" : "The stdio output closed"]);
+      await expect(transport.send(message)).rejects.toThrow("is closed");
+    }
   });
 
   it("reports a trial parse cac throws on through the guarded parse, not a rejection", async () => {

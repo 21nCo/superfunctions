@@ -82,7 +82,7 @@ describe("config loading", () => {
       ["{ headers: ['API_TOKEN'] }", "mcp.headers must be an object"],
       ["{ headers: { Authorization: 'Bearer x y' } }", "mcp.headers.Authorization must name an environment variable"],
       // Entries Object.entries skips would also vanish: symbol keys, non-enumerable and accessor properties.
-      ["{ headers: { [Symbol('Authorization')]: 'API_TOKEN' } }", "mcp.headers keys must be header names, not symbols"],
+      ["{ headers: { [Symbol('Authorization')]: 'API_TOKEN' } }", "mcp.headers must not have symbol keys"],
       [
         "{ headers: Object.defineProperty({}, 'Authorization', { value: 'API_TOKEN', enumerable: false }) }",
         "mcp.headers.Authorization must be a plain enumerable data property",
@@ -96,7 +96,18 @@ describe("config loading", () => {
       // Node timers fire at once past 2^31-1 ms, so the field names its own limit.
       ["{ timeout: 2147483648 }", "mcp.timeout must be an integer from 1 to 2147483647"],
       ["{ include: 'getUser' }", "mcp.include must be a string[]"],
-      ["['spec.yml']", "mcp must be an object"],
+      ["['spec.yml']", "mcp must be a plain object"],
+      // The mcp block is plain data: what validation reads is exactly what reaches the server.
+      ["new (class McpOptions { baseUrl = 'https://api.example.test' })()", "mcp must be a plain object"],
+      ["Object.assign(Object.create({ exlcude: ['deleteUser'] }), { baseUrl: 'https://api.example.test' })", "mcp must be a plain object"],
+      ["Object.defineProperty({}, 'listen', { value: true, enumerable: false })", "mcp.listen must be a plain enumerable data property"],
+      ["Object.defineProperty({}, 'exclude', { value: ['deleteUser'], enumerable: false })", "mcp.exclude must be a plain enumerable data property"],
+      ["Object.defineProperty({}, 'exclude', { get: () => ['deleteUser'], enumerable: true })", "mcp.exclude must be a plain enumerable data property"],
+      ["{ [Symbol('exclude')]: ['deleteUser'] }", "mcp must not have symbol keys"],
+      // An Array subclass could serialize as something other than what was checked (toJSON, species).
+      ["{ exclude: new (class extends Array { toJSON() { return []; } })('deleteUser') }", "mcp.exclude must be a string[]"],
+      ["{ exclude: Object.assign(['deleteUser'], { toJSON: () => [] }) }", "mcp.exclude must be a string[]"],
+      ["{ include: [, 'getUser'] }", "mcp.include must be a string[]"],
     ];
     for (const [mcp, message] of rejected) {
       await write(mcp);

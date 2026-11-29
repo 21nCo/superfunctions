@@ -91,19 +91,59 @@ function ensureInteger(value: unknown, pathLabel: string, min: number, max: numb
   }
 }
 
-function validateMcpConfig(value: unknown): void {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("mcp must be an object");
+/** True for an object literal: Object.prototype or a null prototype. */
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object") return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/**
+ * The values of a plain container's own keys, each checked to be an enumerable data property with
+ * a string key: the only keys the IPC snapshot copies, so validation and the snapshot see the same
+ * data. A symbol key, a non-enumerable or accessor property is an error, never silently dropped.
+ */
+function ownDataEntries(value: object, pathLabel: string, skip?: (key: string) => boolean): Array<[string, unknown]> {
+  const entries: Array<[string, unknown]> = [];
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key === "symbol") throw new Error(`${pathLabel} must not have symbol keys`);
+    if (skip?.(key)) continue;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
+    if (!descriptor.enumerable || !("value" in descriptor)) {
+      throw new Error(`${pathLabel}.${key} must be a plain enumerable data property`);
+    }
+    entries.push([key, descriptor.value]);
   }
-  const mcp = value as Record<string, unknown>;
-  for (const key of Object.keys(mcp)) {
+  return entries;
+}
+
+/** A plain array (no subclass, no extra or accessor properties) of strings. */
+function ensurePlainStringArray(value: unknown, pathLabel: string): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) {
+    throw new Error(`${pathLabel} must be a string[]`);
+  }
+  const items = ownDataEntries(value, pathLabel, (key) => key === "length");
+  if (items.length !== value.length || items.some(([key, item], index) => key !== String(index) || typeof item !== "string")) {
+    throw new Error(`${pathLabel} must be a string[]`);
+  }
+}
+
+function validateMcpConfig(value: unknown): void {
+  // Plain data only: an object literal whose fields are its own enumerable data properties, so
+  // what is validated here is exactly what the snapshot sends to the server.
+  if (!isPlainRecord(value)) {
+    throw new Error("mcp must be a plain object");
+  }
+  for (const [key] of ownDataEntries(value, "mcp")) {
     if (!MCP_FIELDS.has(key)) throw new Error(`Unknown config field: mcp.${key}`);
   }
+  const mcp = value;
   ensureString(mcp.spec, "mcp.spec");
   ensureString(mcp.baseUrl, "mcp.baseUrl");
   ensureString(mcp.prefix, "mcp.prefix");
-  ensureStringArray(mcp.include, "mcp.include");
-  ensureStringArray(mcp.exclude, "mcp.exclude");
+  ensurePlainStringArray(mcp.include, "mcp.include");
+  ensurePlainStringArray(mcp.exclude, "mcp.exclude");
   ensureBoolean(mcp.allowMutations, "mcp.allowMutations");
   ensureBoolean(mcp.includeDeprecated, "mcp.includeDeprecated");
   ensureBoolean(mcp.list, "mcp.list");
@@ -114,19 +154,10 @@ function validateMcpConfig(value: unknown): void {
   if (mcp.headers !== undefined) {
     // A plain object only: a Map or Headers has no own enumerable entries, so its credentials
     // would be dropped without a word.
-    const prototype = mcp.headers && typeof mcp.headers === "object" ? Object.getPrototypeOf(mcp.headers) : undefined;
-    if (prototype !== Object.prototype && prototype !== null) {
+    if (!isPlainRecord(mcp.headers)) {
       throw new Error("mcp.headers must be an object of header name to environment variable name");
     }
-    // Every own key, so a symbol key or a non-enumerable or accessor entry, which the command
-    // would drop, is an error rather than a silently missing credential.
-    for (const key of Reflect.ownKeys(mcp.headers as object)) {
-      if (typeof key === "symbol") throw new Error("mcp.headers keys must be header names, not symbols");
-      const descriptor = Object.getOwnPropertyDescriptor(mcp.headers, key)!;
-      if (!descriptor.enumerable || !("value" in descriptor)) {
-        throw new Error(`mcp.headers.${key} must be a plain enumerable data property`);
-      }
-      const variable: unknown = descriptor.value;
+    for (const [key, variable] of ownDataEntries(mcp.headers, "mcp.headers")) {
       if (typeof variable !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(variable)) {
         throw new Error(`mcp.headers.${key} must name an environment variable`);
       }
@@ -135,23 +166,18 @@ function validateMcpConfig(value: unknown): void {
 }
 
 /**
- * A plain copy of a validated `mcp` block holding every field the command reads, inherited and
- * non-enumerable ones included, with `headers` copied into a plain record: the value the mcp
- * loader sends to the server over IPC, which keeps only own enumerable properties. The copy is
- * validated again, so what is sent is what was checked.
+ * A plain copy of a validated `mcp` block: the value the mcp loader sends to the server over IPC.
+ * Validation allows only own enumerable data properties, plain arrays and plain records, so the
+ * copy holds exactly the fields that were checked; it is validated again to keep that true.
  */
 export function snapshotMcpConfig(mcp: ApifnMcpConfig): ApifnMcpConfig {
-  const source = mcp as Record<string, unknown>;
+  validateMcpConfig(mcp);
   const snapshot: Record<string, unknown> = {};
-  for (const key of MCP_FIELDS) {
-    const value = source[key];
+  for (const [key, value] of Object.entries(mcp)) {
     if (value === undefined) continue;
-    if (key === "headers" && value && typeof value === "object") {
-      // Validation allows only string keys holding enumerable data properties.
-      snapshot.headers = Object.fromEntries(Object.entries(value));
-    } else {
-      snapshot[key] = Array.isArray(value) ? Array.prototype.slice.call(value) : value;
-    }
+    if (Array.isArray(value)) snapshot[key] = Array.from({ length: value.length }, (_, index) => value[index] as string);
+    else if (key === "headers") snapshot.headers = Object.fromEntries(Object.entries(value as Record<string, string>));
+    else snapshot[key] = value;
   }
   validateMcpConfig(snapshot);
   return snapshot as ApifnMcpConfig;

@@ -312,9 +312,9 @@ apifn mcp --list
 - `--http <port>` — serve Streamable HTTP at `http://127.0.0.1:<port>/mcp` instead of stdio. It binds the loopback address only, refuses other `Host` names and has no authentication; hosted serving is not supported
 - `--list` — print the tools and the skipped operations to stdout, then exit `0` (the config's `mcp.list: true` does the same)
 
-The server's name and version are the spec's `info.title` and `info.version`. On start, skipped operations (and why) are printed to stderr; over stdio, stdout carries only MCP messages. The config and router modules are loaded in a separate short-lived Node process whose stdout and stderr are forwarded to stderr, so anything they print at import (`console`, `process.stdout.write`, or a logger writing to file descriptor 1, such as pino's default destination) never reaches stdout. That process exits once the spec is built: route handlers are not run and timers the modules start do not keep running; tools call the API at the base URL. The server stops when stdin closes (stdio) or on Ctrl-C. Exit codes: `0` stdin closed or listed · `2` usage or setup errors (unreadable router or spec, base URL, missing variable, invalid options).
+The server's name and version are the spec's `info.title` and `info.version`. On start, skipped operations (and why) are printed to stderr; over stdio, stdout carries only MCP messages. The config and router modules are loaded in a separate short-lived Node process whose stdout and stderr are forwarded to stderr, so anything they print at import (`console`, `process.stdout.write`, or a logger writing to file descriptor 1, such as pino's default destination) never reaches stdout. That process exits once the spec is built: route handlers are not run and timers the modules start do not keep running; tools call the API at the base URL. The server stops when stdin closes or stdout fails or closes (stdio), or on Ctrl-C. Exit codes: `0` stdin closed or listed · `2` usage or setup errors (unreadable router or spec, base URL, missing variable, invalid options).
 
-Defaults can live in the config's `mcp` block, with the same fields (`spec`, `baseUrl`, `include`, `exclude`, `allowMutations`, `includeDeprecated`, `prefix`, `headers`, `timeout`, `maxResponseBytes`, `http`, `list`; `headers` is a plain object that maps a header to an environment variable name); flags win, and `--header-env` overrides the config's entry for the same header:
+Defaults can live in the config's `mcp` block, with the same fields (`spec`, `baseUrl`, `include`, `exclude`, `allowMutations`, `includeDeprecated`, `prefix`, `headers`, `timeout`, `maxResponseBytes`, `http`, `list`; the block, `headers` (which maps a header to an environment variable name) and `include`/`exclude` must be plain object literals and arrays, and an unknown, inherited, non-enumerable or accessor field is a config error); flags win, and `--header-env` overrides the config's entry for the same header:
 
 ```typescript
 export default defineConfig({
@@ -322,6 +322,8 @@ export default defineConfig({
   mcp: { baseUrl: "https://api.example.com", headers: { Authorization: "API_TOKEN" }, exclude: ["deleteUser"] },
 });
 ```
+
+Run in process with `runCli(["mcp", ...], options)`, stdio serving reads `options.protocolInput` and writes newline-delimited JSON-RPC to `options.protocolOutput`. Without them it reads `process.stdin` and writes to the `options.stdout` callback when one is given, else to `process.stdout`; `options.signal` stops the server. The `apifn` binary uses the process streams.
 
 ---
 
