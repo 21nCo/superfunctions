@@ -2002,16 +2002,25 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       // describes: while it is the key's sole holder. One that finds another
       // holder withdraws its own key and gets a retryable refusal (two that
       // see each other both give way), unless a recovering init admitted it
-      // meanwhile: then it is the key's session, and this init's.
+      // meanwhile: then it is the key's session, given back as a replay (a
+      // retry may have used it since), never as a fresh session.
       const admitOwnKey = async (key: string) => {
         const holders = await holdersOf(key);
         const own = { uploadSessionId };
         const ownAdmitted = (current: UploadSession | null) =>
           admittedUnder(key)(current) && current?.idempotencyPayloadHash === expectedHash;
-        if (holders.every((row) => row.uploadSessionId === uploadSessionId) && (await updateKeyIf(own, { admission: null }, ownAdmitted))) return;
+        const asReplay = async () => {
+          const recovered = await replayOfKey(key);
+          if (typeof recovered === 'object' && recovered.uploadSessionId === uploadSessionId) return recovered;
+          throw keyInFlight();
+        };
+        if (holders.every((row) => row.uploadSessionId === uploadSessionId) && (await updateKeyIf(own, { admission: null }, ownAdmitted))) {
+          // Untouched: this init's fresh session. Touched: a recovering init admitted it and a retry used it.
+          const row = await db.findOne<UploadSession>({ model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }], namespace });
+          return row && touched(row) ? asReplay() : undefined;
+        }
         if (await withdrawKey(own)) throw keyInFlight();
-        if (ownAdmitted(await db.findOne<UploadSession>({ model: 'uploadSessions', where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }], namespace }))) return;
-        throw keyInFlight();
+        return asReplay();
       };
       if (!scopedIdempotencyKey) {
         await allocateStorage();
@@ -2054,15 +2063,15 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 return 'inserted' as const;
               }
               // An insert that reported an error but committed is this call's
-              // own session, pending or already admitted by a recovering init.
-              if (after !== 'own' && after.uploadSessionId === uploadSessionId) return 'inserted' as const;
+              // own session: pending, or already admitted by a recovering init
+              // (given back as its replay, its upload kept).
+              if (after !== 'own' && after.uploadSessionId === uploadSessionId) return after;
               if (after !== 'own') {
                 await releaseUnusedStorage();
                 return after;
               }
             }
-            await admitOwnKey(key);
-            return 'inserted' as const;
+            return (await admitOwnKey(key)) ?? ('inserted' as const);
           }, { evictableAt: uniqueConstraints ? 0 : undefined });
         } catch (error) {
           if (error instanceof errors.FileFnError && error.code === errors.ErrorCodes.UPLOAD_COMPLETION_IN_PROGRESS) {

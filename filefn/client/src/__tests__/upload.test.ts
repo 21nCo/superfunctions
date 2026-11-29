@@ -482,14 +482,6 @@ describe('replayed session end', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('reads recorded parts of a pending session as proving nothing', async () => {
-    const { uploadSchemas } = await import('../client.js');
-    expect(uploadSchemas.status({ status: 'pending', recordedParts: [1], uploadedParts: [1] })).toBe(false);
-    expect(uploadSchemas.status({ status: 'pending', recordedParts: [], uploadedParts: [] })).toBe(true);
-    expect(uploadSchemas.status({ status: 'in_progress', recordedParts: [1], uploadedParts: [1] })).toBe(true);
-    expect(uploadSchemas.status({ status: 'completed', recordedParts: [1, 2] })).toBe(true);
-  });
-
   it('confirms the end of a well-formed expired session', async () => {
     const { UPLOAD_SESSION_ENDED_ERROR } = await import('../upload-manager.js');
     const client = createFileFnClient({ baseUrl: 'https://api.test/files' });

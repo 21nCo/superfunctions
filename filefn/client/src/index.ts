@@ -548,10 +548,12 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
         // generation or request ever exists.
         let staged: { entryId: string; generation: number } | undefined;
         const clientDisposed = () => offlineError('FILEFN_CLIENT_DISPOSED', 'FileFn client was disposed');
+        let onClientDisposed: () => void = () => {};
         const abortedDuringPreparation = new Promise<never>((_, reject) => {
           abortController.signal.addEventListener('abort', () => reject(createAbortError()), { once: true });
-          if (clientLifetime.signal.aborted) reject(clientDisposed());
-          clientLifetime.signal.addEventListener('abort', () => reject(clientDisposed()), { once: true });
+          onClientDisposed = () => reject(clientDisposed());
+          if (clientLifetime.signal.aborted) onClientDisposed();
+          clientLifetime.signal.addEventListener('abort', onClientDisposed, { once: true });
         });
         void abortedDuringPreparation.catch(() => {});
         const stagePromise = (async () => {
@@ -560,7 +562,13 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
             ...(normalizedInput.preprocessors || []),
           ]);
           void preparing.catch(() => {});
-          const prepared = await Promise.race([preparing, abortedDuringPreparation]);
+          let prepared: Awaited<typeof preparing>;
+          try {
+            prepared = await Promise.race([preparing, abortedDuringPreparation]);
+          } finally {
+            // The long-lived client signal keeps no listener of a settled preparation.
+            clientLifetime.signal.removeEventListener('abort', onClientDisposed);
+          }
           if (abortController.signal.aborted) {
             throw createAbortError();
           }

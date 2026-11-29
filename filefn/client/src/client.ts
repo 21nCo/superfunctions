@@ -196,17 +196,13 @@ export const uploadSchemas = {
       (data.fileId === undefined && data.versionId === undefined)) &&
     // Parts can be sent only with a usable chunk size.
     (data.totalParts === undefined || data.totalParts === 0 || (isCount(data.chunkSizeBytes) && data.chunkSizeBytes >= 1)),
-  /** A pending session has no recorded part (recording one moves it to in progress). */
   status: (data: unknown): data is UploadStatusResponse =>
     isObject(data) &&
     typeof data.status === "string" &&
     SESSION_STATUSES.has(data.status) &&
     optional(data.recordedParts, isPartList) &&
     optional(data.uploadedParts, isPartList) &&
-    optional(data.completionStarted, isBoolean) &&
-    (data.status !== "pending" ||
-      ((data.recordedParts === undefined || (data.recordedParts as number[]).length === 0) &&
-        (data.uploadedParts === undefined || (data.uploadedParts as number[]).length === 0))),
+    optional(data.completionStarted, isBoolean),
   sign: (data: unknown): data is SignPartResponse =>
     isObject(data) && typeof data.url === "string" && data.url.length > 0 && optional(data.headers, isObject),
   /** A body-less success (204) or any object. */

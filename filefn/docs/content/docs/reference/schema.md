@@ -39,7 +39,7 @@ Indexes:
 - Unique `<namespace>_sessions_idem_idx` on `idempotencyKey` (many null keys allowed); the column is also declared unique, which Prisma emits as `@unique`.
 - `(expiresAt)` for sweepers.
 
-Before migrating an existing table to schema version 2, make sure no two sessions share an `idempotencyKey`. A store whose schema lacked the unique index (for example, a Prisma schema generated before 0.8.0) may have duplicates, and then creating the index fails. Keep one session per key (the oldest) and clear the key on the others. They stay usable by session ID, and a replay of the key gets the kept session. For PostgreSQL with the default namespace:
+Before migrating an existing table to schema version 2, make sure no two sessions share an `idempotencyKey`. A store whose schema lacked the unique index (for example, a Prisma schema generated before 0.8.0) may have duplicates, and then creating the index fails. Keep one session per key and clear the key on the others: a completed one if there is one (so a retry never publishes again), otherwise the oldest. The others stay usable by session ID, and a replay of the key gets the kept session. For PostgreSQL with the default namespace:
 
 ```sql
 UPDATE filefn_upload_sessions AS s
@@ -47,7 +47,11 @@ SET "idempotencyKey" = NULL, "idempotencyPayloadHash" = NULL
 WHERE s."idempotencyKey" IS NOT NULL AND EXISTS (
   SELECT 1 FROM filefn_upload_sessions AS o
   WHERE o."idempotencyKey" = s."idempotencyKey"
-    AND (o."createdAt" < s."createdAt" OR (o."createdAt" = s."createdAt" AND o."uploadSessionId" < s."uploadSessionId"))
+    AND (
+      (o.status = 'completed' AND s.status <> 'completed')
+      OR ((o.status = 'completed') = (s.status = 'completed')
+        AND (o."createdAt" < s."createdAt" OR (o."createdAt" = s."createdAt" AND o."uploadSessionId" < s."uploadSessionId")))
+    )
 );
 ```
 

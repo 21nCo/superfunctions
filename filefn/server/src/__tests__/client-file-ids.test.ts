@@ -4066,6 +4066,8 @@ describe('idempotency key admission of overlapping inits', () => {
       expect(resumed[oldest].status).toBe(200);
       expect(resumed[oldest === 'a' ? 'b' : 'a'].status).toBe(409);
       expect(resumed[oldest].json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
+      // A recovered session is given back as a replay (with its state), not as a fresh session.
+      if (oldest === 'a') expect(resumed.a.json.data).toMatchObject({ status: 'pending' });
       expect((await keyedSessions(base)).map((row) => row.uploadSessionId)).toEqual([admitted.json.data.uploadSessionId]);
       expect((await three.init('alice', CLIENT_ID, bytes, KEY)).json.data.uploadSessionId).toBe(admitted.json.data.uploadSessionId);
     } finally {
