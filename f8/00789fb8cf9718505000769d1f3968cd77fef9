@@ -1,0 +1,19 @@
+filefn/processing/container/Dockerfile
+  s_d9eb13673e2604::t_f8bedd758d8148 23-37,40-41,44-49,52-54,70-71,75-77
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f800789fb8cf9718505000769d1f3968cd77fef9",
+  "prompts": {},
+  "sessions": {
+    "s_d9eb13673e2604": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d25ef7ef-bd36-4c55-b523-d8b7274d479b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
