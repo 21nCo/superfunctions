@@ -935,7 +935,18 @@ export async function runCollection(
     resultItems.set(sanitized, entries[index].item);
     return sanitized;
   });
-  for (const result of reported) reporter?.onRequestComplete?.(result);
+  // Each callback gets its own copy (sanitized data only), so a reporter that writes to it cannot change the report.
+  reported.forEach((result, index) => {
+    if (!reporter?.onRequestComplete) return;
+    let copy: RequestResult;
+    try {
+      copy = structuredClone(result);
+    } catch {
+      copy = withheldResult(result);
+    }
+    resultItems.set(copy, entries[index].item);
+    reporter.onRequestComplete(copy);
+  });
   const completedAt = new Date();
   const report = buildRunReport({
     collectionName: metadata(collection.info.name),

@@ -54,6 +54,7 @@ import {
   isRootedUrl,
   suffixOf,
   isFormBody,
+  AUTH_HEADERS,
 } from "./redact-syntax.js";
 import { applyEdits, applySpans, keywordSpans, mergeSpans, type UrlRange } from "./redact-text.js";
 import {
@@ -241,8 +242,11 @@ class Registry implements CredentialRegistry {
         found: (key, values, kind = "param") => {
           const passed = this.passes(key, values[0], kind, exchange);
           if (!passed && kind !== "param") return;
-          // A whole masked value one short of the floor (?access_token=abc) is recorded too, matched only as a whole word.
-          if (passed && kind !== "text" && typeof values[0] === "string" && values[0].length === MIN_VALUE_LENGTH - 1) this.add(values[0], MIN_VALUE_LENGTH - 1);
+          // A masked value (or Authorization token: Bearer abc x) one short of the floor is recorded too, as a whole word.
+          if (passed && kind !== "text" && typeof values[0] === "string" && values[0].length <= MAX_VALUE_LENGTH) {
+            const tokens = key !== undefined && AUTH_HEADERS.has(key.trim().toLowerCase()) ? blankMarkers(values[0]).split(/\s+/) : [values[0]];
+            for (const token of tokens) if (token.length === MIN_VALUE_LENGTH - 1) this.add(token, MIN_VALUE_LENGTH - 1);
+          }
           for (const value of values) {
             if (typeof value !== "string") {
               if (passed) this.add(value);
@@ -336,19 +340,24 @@ class Registry implements CredentialRegistry {
     if (parsed) {
       const oauth = exchangeIn(parsed.value);
       walkJson(parsed.value, this.collecting(oauth));
-      // Members a JSON parser drops (earlier duplicates) are still on the wire: a scalar is recorded; a credential
-      // member that repeats with a container value is not read here, so the body's provenance is incomplete.
-      const containers = new Map<string, { count: number; container: boolean }>();
-      for (const match of body.matchAll(/"((?:[^"\\]|\\.){1,256})"\s*:\s*/g)) {
+      // Members a parser drops (earlier duplicates in one object) are on the wire. A linear scan (an unrolled string
+      // pattern, no backtracking stack) tracks each object's keys: credential-named scalars are recorded; a dropped
+      // container, or a scalar under another name (a name/value pair's value), makes provenance incomplete.
+      const objects: Array<Map<string, boolean> | undefined> = [];
+      for (const match of body.matchAll(/"([^"\\]*(?:\\.[^"\\]*)*)"(\s*:\s*)?|[{}[\]]/g)) {
+        if (match[0] === "{" || match[0] === "[") objects.push(match[0] === "{" ? new Map() : undefined);
+        else if (match[0] === "}" || match[0] === "]") objects.pop();
+        if (match[2] === undefined) continue;
         const key = safe(() => JSON.parse(`"${match[1]}"`) as string, match[1]);
-        if (!isParamName(key, this.names, true)) continue;
+        const credential = key.length <= 256 && isParamName(key, this.names, true);
         const at = match.index! + match[0].length;
-        const scalar = safe(() => JSON.parse(jsonScalarAt(body, at)) as unknown, undefined);
-        const seen = containers.get(key) ?? { count: 0, container: false };
-        containers.set(key, { count: seen.count + 1, container: seen.container || body[at] === "{" || body[at] === "[" });
+        const container = body[at] === "{" || body[at] === "[";
+        const keys = objects[objects.length - 1];
+        if (keys?.has(key) && (keys.get(key) || !credential)) this.incompleteSeen = true;
+        keys?.set(key, container);
+        const scalar = credential && !container ? safe(() => JSON.parse(jsonScalarAt(body, at)) as unknown, undefined) : undefined;
         if (scalar !== undefined) mask(this.collecting(oauth), key, [scalar], "member");
       }
-      if ([...containers.values()].some(({ count, container }) => count > 1 && container)) this.incompleteSeen = true;
     } else {
       const exchange = request && isFormBody(body, contentType) && splitParams(body).some(([key, value]) => key !== undefined && isCodeExchange(key, value));
       redactBodyIn(body, this.collecting(exchange), contentType);
@@ -443,13 +452,12 @@ function withoutMarkers(text: string, ranges: Array<[number, number]>): Array<[n
   return out;
 }
 
-/** The report markers in text ([REDACTED] or [REDACTED: ...], each under 90 characters, so each look-ahead is bounded). */
+/** The fixed MARKERS in text, spelled exactly; other marker-shaped text ([REDACTED: V]) is input, scrubbed as any. */
 function markerRanges(text: string): Array<[number, number]> {
-  const open = REDACTED.slice(0, 9);
   const markers: Array<[number, number]> = [];
-  for (let at = text.indexOf(open); at >= 0; at = text.indexOf(open, at + 1)) {
-    const close = text.slice(at, at + 90).indexOf("]");
-    if (close === 9 || (close > 9 && text[at + 9] === ":")) markers.push([at, at + close + 1]);
+  for (let at = text.indexOf(REDACTED.slice(0, 9)); at >= 0; at = text.indexOf(REDACTED.slice(0, 9), at + 1)) {
+    const marker = MARKERS.find((item) => text.startsWith(item, at));
+    if (marker !== undefined) markers.push([at, at + marker.length]);
   }
   return markers;
 }
@@ -630,9 +638,15 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
  */
 function keyedCut(segments: string[], ctx: Context): [number, number, number] | undefined {
   const credential = (key: string): boolean => key !== "" && (isBaseBodyKey(key) || isParamName(key, ctx.names));
-  // A value that is only a scheme, with userinfo in a later segment, starts a URL spanning segments under any key
-  // (empty included): /a;next=https: then // and userinfo is cut like a credential value.
-  const spansUserinfo = (value: string, i: number): boolean => BARE_SCHEME.test(percentDecode(value)) && segments.slice(i + 1, i + 3).some((next) => next.includes("@"));
+  // A value that is only a scheme (then any empty segments: special schemes ignore extra slashes) or empty (then //),
+  // with userinfo in the next non-empty segment, starts a URL spanning segments under any key: it is cut.
+  const spansUserinfo = (value: string, i: number): boolean => {
+    const decoded = percentDecode(value);
+    if (decoded !== "" && !BARE_SCHEME.test(decoded)) return false;
+    let next = i + 1;
+    while (next < segments.length && segments[next] === "") next += 1;
+    return next < segments.length && (decoded !== "" || next > i + 1) && segments[next].includes("@");
+  };
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i];
     const head = segment.split(";")[0];
@@ -640,7 +654,8 @@ function keyedCut(segments: string[], ctx: Context): [number, number, number] | 
     if (eq >= 0 && head.slice(eq + 1) !== REDACTED && ((eq > 0 && credential(percentDecode(head.slice(0, eq)))) || spansUserinfo(head.slice(eq + 1), i))) return [i, 0, eq];
     const start = segment.lastIndexOf(";") + 1;
     const last = segment.indexOf("=", start);
-    if (start > 0 && last >= start && i + 1 < segments.length && BARE_SCHEME.test(percentDecode(segment.slice(last + 1))) && (spansUserinfo(segment.slice(last + 1), i) || credential(percentDecode(segment.slice(start, last))))) return [i, start, last];
+    const value = segment.slice(last + 1);
+    if (start > 0 && last >= start && i + 1 < segments.length && (spansUserinfo(value, i) || (BARE_SCHEME.test(percentDecode(value)) && credential(percentDecode(segment.slice(start, last)))))) return [i, start, last];
   }
   return undefined;
 }
@@ -843,6 +858,9 @@ function resolveDots(path: string): string {
     if (i === parts.length - 1) out.push("");
   });
   const resolved = out.join("/");
+  // A leading empty segment stays a segment (not root-relative, not an authority): ./ or /. keeps the parser's target.
+  if (absolute && resolved.startsWith("//")) return `/.${resolved}`;
+  if (!absolute && resolved.startsWith("/")) return `./${resolved}`;
   return resolved === "" ? "./" : resolved;
 }
 

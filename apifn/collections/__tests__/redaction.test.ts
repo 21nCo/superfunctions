@@ -3987,3 +3987,83 @@ describe("PR round 1 capture families", () => {
     expect(sent.some((url) => url.endsWith("/fifth"))).toBe(true);
   });
 });
+
+describe("PR round 1 delta-review families", () => {
+  const captured = (collect: (registry: ReturnType<typeof createCredentialRegistry>) => void, value: string) => {
+    const registry = createCredentialRegistry();
+    let incomplete = false;
+    try {
+      collect(registry);
+    } catch {
+      incomplete = true;
+    }
+    return { scrubbed: registry.scrub(`echo ${value}`) !== `echo ${value}`, incomplete };
+  };
+
+  it("scrubs a known value inside marker-shaped input, keeping only the fixed markers", () => {
+    const value = fake("marker-shaped");
+    const registry = createCredentialRegistry();
+    registry.collectRequest({ headers: { authorization: `Bearer ${value}` } });
+    expect(registry.scrub(`echo [REDACTED: ${value}] [REDACTED:${value}]`)).not.toContain(value);
+    expect(registry.scrub(`${WITHHELD} [REDACTED]`)).toBe(`${WITHHELD} [REDACTED]`);
+  });
+
+  it("keeps a dot-resolved relative URL header on its parser target, never a new authority", () => {
+    const value = fake("dot-authority");
+    const base = "https://h.example.test/a/b/c";
+    for (const ref of [`/token=${value}/..//other.example.test/x`, `token=${value}/..//other.example.test/x`, `/x/..//evil.example.test/token=${value}`, `x/..//y/token=${value}`]) {
+      const out = redactHeaders({ location: ref }, { base }).location;
+      expect(out, ref).not.toContain(value);
+      expect(new URL(out, base).href, ref).toBe(new URL(ref.replace(value, "[REDACTED]"), base).href);
+    }
+  });
+
+  it("cuts a nested scheme-relative or extra-slash URL with userinfo under any key", () => {
+    const value = fake("nested-userinfo");
+    for (const url of [`https://h.example.test/a;next=//u:${value}@o.example.test/x`, `https://h.example.test/a;next=https:///u:${value}@o.example.test/x`, `https://h.example.test/next=//u:${value}@o.example.test/x`]) {
+      expect(redactUrl(url), url).not.toContain(value);
+      expect(captured((registry) => registry.collectRequest({ url }), value), url).toEqual({ scrubbed: true, incomplete: false });
+    }
+  });
+
+  it("finds dropped JSON duplicates per object", () => {
+    const value = fake("dropped-member");
+    expect(captured((registry) => registry.collectResponse({ body: '[{"id":1,"token":{"kind":"pat"}},{"id":2,"token":{"kind":"pat"}}]' }), "pat").incomplete).toBe(false);
+    expect(captured((registry) => registry.collectResponse({ body: '{"a":{"access_token":{"k":1}},"b":{"access_token":{"k":2}},"ok":true}' }), "true").incomplete).toBe(false);
+    for (const body of [`{"data":{"access_token":{"v":"${value}"}},"data":{}}`, `{"name":"access_token","value":"${value}","value":"x"}`]) {
+      expect(captured((registry) => registry.collectResponse({ body }), value), body).toEqual({ scrubbed: false, incomplete: true });
+    }
+  });
+
+  it("registers the masked name text of a cookie pair that does not parse", () => {
+    const value = fake("cookie-prefix");
+    expect(captured((registry) => registry.collectResponse({ headers: { "set-cookie": `bad ${value}=x; theme=blue` } }), value).scrubbed).toBe(true);
+    expect(captured((registry) => registry.collectRequest({ headers: { cookie: `a=1; bad ${value}=x` } }), value).scrubbed).toBe(true);
+  });
+
+  it("registers a short whitespace token of a credential header as a whole word", () => {
+    const registry = createCredentialRegistry();
+    registry.collectRequest({ headers: { authorization: "Bearer abc trailing" } });
+    expect(registry.scrub("echo abc xabcx")).toBe("echo [REDACTED] xabcx");
+  });
+
+  it("gives each reporter callback a copy, so a reporter cannot change the returned report", async () => {
+    const value = fake("reporter-write");
+    const httpClient: HttpClient = { send: async () => ({ status: 200, headers: {}, body: "ok", size: 2, duration: 1 }) };
+    let completed: RunReport | undefined;
+    const report = await runCollection(collection([request("one", { method: "GET", url: "{{baseUrl}}/one" })]), {
+      environment: "test",
+      httpClient,
+      reporter: {
+        onRequestComplete(result) {
+          if (result.response) result.response.body = `echo ${value}`;
+          result.error = value;
+        },
+        onComplete: (done) => (completed = done),
+      },
+    });
+    expect(JSON.stringify(report)).not.toContain(value);
+    expect(JSON.stringify(completed)).not.toContain(value);
+    expect(resultItemOf(report.results[0])?.name).toBe("one");
+  });
+});
