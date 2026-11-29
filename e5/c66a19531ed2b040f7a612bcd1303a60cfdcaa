@@ -1,0 +1,29 @@
+datafn/docs/content/docs/documentation/server/commit-events.mdx
+  s_39a868e1585a27::t_a94e6c87dc97f2 42,99,158
+datafn/docs/public/llms-full.txt
+  s_39a868e1585a27::t_2b206246148d07 15659,15716,15775
+datafn/server/__tests__/commit-events-mysql.test.ts
+  s_39a868e1585a27::t_5ce8252c476b51 19,87-96,123-124,135-139,158-162,165-172,288-293,313
+datafn/server/__tests__/commit-events-postgres.test.ts
+  s_39a868e1585a27::t_faa618c6f2443c 46-56,59-62,64,91-92,103-107,126-130,133-140,171-176,190
+datafn/server/__tests__/commit-events.test.ts
+  s_39a868e1585a27::t_13765c6b19baf4 1207-1236,1383-1384,1390-1392,1484-1513
+datafn/server/src/execution/commit-events.ts
+  s_39a868e1585a27::t_070960575a4364 88-93,165-178,387-388,390,397,413,999,1001,1004-1009
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e5c66a19531ed2b040f7a612bcd1303a60cfdcaa",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
