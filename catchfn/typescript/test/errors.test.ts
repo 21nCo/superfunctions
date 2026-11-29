@@ -280,6 +280,24 @@ describe("ErrorCollector", () => {
     expect(schemeChecks).toBe(1);
   });
 
+  it("does bounded work on a single URL crossing the source cutoff", () => {
+    const stack = "    at load (https://example.com/" + "x".repeat(2_000_000) + ")";
+    let urlChecks = 0;
+    const test = RegExp.prototype.test;
+    const check = vi.spyOn(RegExp.prototype, "test").mockImplementation(function (this: RegExp, value) {
+      if (this.source === "\\S") urlChecks += 1;
+      return test.call(this, value);
+    });
+    let output: string;
+    try {
+      output = redactStack(stack, 128, 128);
+    } finally {
+      check.mockRestore();
+    }
+    expect(output).toBe("    at load ([REDACTED_URL]");
+    expect(urlChecks).toBeLessThanOrEqual(128);
+  });
+
   it("does not read the stack after the earlier diagnostics use the entry budget", () => {
     collector.start();
     const error = new Error("test-message");

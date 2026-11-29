@@ -3,9 +3,14 @@ const schemeStart = /[a-z]/i;
 const nonWhitespace = /\S/;
 const maskedUrl = "[REDACTED_URL]";
 
+function continuesUrl(character: string, inline: boolean): boolean {
+  return inline ? character !== "\r" && character !== "\n" : nonWhitespace.test(character);
+}
+
 /** Redact whole URLs before retaining a prefix of the result. */
 export function redactStack(stack: string, maxLength = Infinity, maxSourceLength = Infinity): string {
   const parts: string[] = [];
+  const sourceLimit = Math.min(stack.length, maxSourceLength);
   let retained = 0;
   let copied = 0;
   let cursor = 0;
@@ -17,7 +22,7 @@ export function redactStack(stack: string, maxLength = Infinity, maxSourceLength
     retained += length;
   };
 
-  while (cursor < stack.length && cursor < maxSourceLength && retained + cursor - copied < maxLength) {
+  while (cursor < sourceLimit && retained + cursor - copied < maxLength) {
     if (!schemeStart.test(stack[cursor]!)) {
       cursor += 1;
       continue;
@@ -34,22 +39,22 @@ export function redactStack(stack: string, maxLength = Infinity, maxSourceLength
     let parentheses = 0;
     // Literal whitespace can be part of inline data. Mask the remainder of
     // that frame from the scheme, including any inline module source.
-    while (cursor < stack.length && (dataUrl
-      ? stack[cursor] !== "\r" && stack[cursor] !== "\n"
-      : nonWhitespace.test(stack[cursor]!))) {
+    while (cursor < sourceLimit && continuesUrl(stack[cursor]!, dataUrl)) {
       if (stack[cursor] === "(") parentheses += 1;
       if (stack[cursor] === ")") parentheses -= 1;
       cursor += 1;
     }
     // Keep a single delimiter from a parenthesized frame within the original
     // prefix. Digits within a URL token can be URL content or coordinates.
-    const hasFrameClose = stack[start - 1] === "(" && parentheses < 0 && stack[cursor - 1] === ")" && cursor <= maxSourceLength;
+    const tokenEnded = cursor === stack.length ||
+      (cursor <= sourceLimit && !continuesUrl(stack[cursor]!, dataUrl));
+    const hasFrameClose = tokenEnded && stack[start - 1] === "(" && parentheses < 0 && stack[cursor - 1] === ")";
     retain(stack, copied, start);
     retain(maskedUrl, 0, maskedUrl.length);
     if (hasFrameClose) retain(stack, cursor - 1, cursor);
     copied = cursor;
   }
 
-  retain(stack, copied, Math.min(stack.length, maxSourceLength));
+  retain(stack, copied, sourceLimit);
   return parts.join("");
 }
