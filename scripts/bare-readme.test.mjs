@@ -97,6 +97,8 @@ test('extractRegion returns the lines between the markers, and refuses a missing
   assert.deepEqual(extractRegion('a\n<!-- region:x -->\nb\nc\n<!-- endregion:x -->\nd', 'x', 'f.md'), ['b', 'c']);
   assert.throws(() => extractRegion('<!-- region:x -->\nb', 'x', 'f.md'), /f\.md has no region "x"/);
   assert.throws(() => extractRegion('nothing', 'y', 'f.md'), BareReadmeError);
+  // A marker in a code block is an example, even when it is the only one.
+  assert.throws(() => extractRegion('```md\n<!-- region:x -->\nexample\n<!-- endregion:x -->\n```', 'x', 'f.md'), /marker inside a code block/);
   // A marker shown in an example makes the region ambiguous.
   assert.throws(() => extractRegion('```md\n<!-- region:x -->\nexample\n<!-- endregion:x -->\n```\n<!-- region:x -->\nreal\n<!-- endregion:x -->', 'x', 'f.md'), /more than once/);
 });
@@ -217,6 +219,9 @@ test('frontDoorSpecifiers renames imports, installs and npx runs of the core and
   assert.throws(() => frontDoorSpecifiers(['npm install @fixture/core # example: import { thing } from "@fixture/core"'], names), /comment names/);
   // A quoted or otherwise unrewritten run or install of the core or CLI is refused; prose about them is not.
   assert.throws(() => frontDoorSpecifiers(["npx '@fixture/cli' init"], names), /does not rewrite/);
+  assert.throws(() => frontDoorSpecifiers(['npx \\', "  '@fixture/cli' init"], names), /does not rewrite/);
+  // A longer package name that starts with the core's is a different package.
+  assert.deepEqual(frontDoorSpecifiers(['npm install @fixture/core.extra'], names), ['npm install @fixture/core.extra']);
   assert.throws(() => frontDoorSpecifiers(['npm install "@fixture/core"'], names), /does not rewrite/);
   assert.deepEqual(frontDoorSpecifiers(['`npx fixture` runs `@fixture/cli`.'], names), ['`npx fixture` runs `@fixture/cli`.']);
 });
@@ -229,7 +234,7 @@ test('linkProblems rejects every relative target, reference definition and HTML 
     "[guide](./guide.md 'Guide')", '[guide](./guide.md (Guide))',
     "<img src='./logo.png'>", '<a href=./guide.md>guide</a>', '<img src="https://example.com/a.png">', '[x]: https://example.com', '[setup]: <./Setup Guide.md>', '<a href="./x.md">x</a>', '<img alt=\'x\'src="./a.png">', '<img/src="./a.png">', '<IMG SRC = "./logo.png">', "<a href = './guide.md'>Guide</a>", '<img srcset="./a.png 1x, ./b.png 2x">', '<video poster="./p.png">',
     '> [guide]: ./guide.md', '- [guide]: ./guide.md', '- > [guide]: ./guide.md', '1. > - [guide]: ./guide.md', '[guide]:', '[a\\]b]: ./guide.md', '[multi\nline]: ./guide.md',
-    '<blockquote cite="./source.md">x</blockquote>', '<object data="./manual.pdf"></object>', '<form action="./submit">', '<a\nhref="./x.md">x</a>', '<div data-action="expand">x</div>', '<br/>', '<pre>\nraw\n</pre>', '<TEXTAREA>x</TEXTAREA>', '[gone](#not-a-heading)',
+    '<blockquote cite="./source.md">x</blockquote>', '<object data="./manual.pdf"></object>', '<form action="./submit">', '<a\nhref="./x.md">x</a>', '<div data-action="expand">x</div>', '<br/>', '<pre>\nraw\n</pre>', '<TEXTAREA>x</TEXTAREA>', '[gone](#not-a-heading)', '[gone](#missing "Tip")', '[gone](<#missing>)', '<!--\n## Hidden\n-->\n[h](#hidden)', '[See `[x]` ![Logo](https://example.com/l.png)](https://example.com)', '[See\n![Logo](https://example.com/l.png)](https://example.com)',
     '<img alt="a > b" src="./logo.png">', '<a title="Open > Settings" href="./guide.md">Guide</a>',
     '> ```md\n> [x](./x.md)\n> ```',
   ]) {
@@ -272,7 +277,7 @@ test('readmeProblems enforces the front-door README rules', () => {
   const shellOnly = ['# fixture', '```bash', 'npm install fixture # the library: import { a } from "fixture"', 'npx fixture init', '```', '## Packages'].join('\n');
   assert.match(readmeProblems(shellOnly, manifest).join(), /no import from "fixture" in a JavaScript or TypeScript code block/);
   // Commented-out imports and strings don't count; a multi-line import's closing line and a require declaration do.
-  for (const line of ['// import { a } from "fixture";', '/* import { a } from "fixture"; */', 'const s = \'import { a } from "fixture"\';']) {
+  for (const line of ['/*\nimport { a } from "fixture";\n*/', '// import { a } from "fixture";', '/* import { a } from "fixture"; */', 'const s = \'import { a } from "fixture"\';']) {
     assert.match(readmeProblems(good.replace("import { a } from 'fixture';", line), manifest).join(), /no import from "fixture"/, line);
   }
   for (const line of ['} from "fixture";', "const { a } = require('fixture');", "import 'fixture';"]) {
@@ -367,7 +372,8 @@ test('--check reports an out-of-date README, a broken rule, a missing region and
   assert.match((await run({ facades: {}, root: commented })).problems.join('\n'), /include inside a comment/);
   const openFence = checkout(t);
   write(path.join(openFence, 'fixture/cli/README.md'), '# @fixture/cli\n<!-- region:commands -->\n```bash\nnpx @fixture/cli init\n<!-- endregion:commands -->\n');
-  assert.match((await run({ facades: {}, root: openFence })).problems.join('\n'), /leaves a code block open/);
+  // An unclosed fence puts the end marker inside the code block.
+  assert.match((await run({ facades: {}, root: openFence })).problems.join('\n'), /marker inside a code block/);
   const openComment = checkout(t);
   write(path.join(openComment, 'fixture/cli/README.md'), '# @fixture/cli\n<!-- region:commands -->\nnpx @fixture/cli init\n<!--\n<!-- endregion:commands -->\n');
   assert.match((await run({ facades: {}, root: openComment })).problems.join('\n'), /leaves an HTML comment open/);

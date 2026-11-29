@@ -66,17 +66,21 @@ export function linkProblems(text) {
   const lineOf = index => text.slice(0, index).split('\n').length;
   const report = (index, message) => problems.push(`line ${lineOf(index)}: ${message}`);
   const unwrap = target => (target.startsWith('<') && target.endsWith('>') ? target.slice(1, -1) : target);
+  const anchors = headingAnchors(text);
   for (const match of text.matchAll(/\]\(\s*(<[^>\n]*>|[^\s)]*)/g)) {
-    if (!isAbsolute(unwrap(match[1]))) report(match.index, `a link target that is not absolute after rewriting (${match[1] || 'empty'}); use [text](path) or ![alt](path) with a plain relative path (letters, digits, ".", "_", "-", "/" and an optional #fragment), or an absolute URL`);
+    const target = unwrap(match[1]);
+    // An in-page anchor must name a heading of this README: one copied from a product README may not.
+    if (target.startsWith('#') && !anchors.has(target.slice(1))) report(match.index, `an in-page link to ${target}, which is not a heading of this README; link the source README on GitHub instead`);
+    if (!isAbsolute(target)) report(match.index, `a link target that is not absolute after rewriting (${match[1] || 'empty'}); use [text](path) or ![alt](path) with a plain relative path (letters, digits, ".", "_", "-", "/" and an optional #fragment), or an absolute URL`);
   }
   for (const match of text.matchAll(/\]:/g)) report(match.index, 'a "]:" (a reference definition, or text that reads as one); write links inline, [text](url)');
   for (const match of text.matchAll(/<[A-Za-z][\w-]*[\s/]/g)) report(match.index, 'a raw HTML tag with attributes; use Markdown instead');
   for (const match of text.matchAll(/<\/?(?:pre|textarea|script|style|xmp|plaintext|listing|noscript|template|iframe|noembed|noframes|title)>/gi)) report(match.index, `a raw HTML ${match[0]} tag, which changes how the Markdown inside it renders; use a code block instead`);
-  for (const match of text.matchAll(/\[[^\]\n]*!\[/g)) report(match.index, 'an image inside a link (a badge); link the page in text instead');
-  // An in-page anchor must name a heading of this README: one copied from a product README may not.
-  const anchors = headingAnchors(text);
-  for (const match of text.matchAll(/\]\(\s*#([^\s)]*)\)/g)) {
-    if (!anchors.has(match[1])) report(match.index, `an in-page link to #${match[1]}, which is not a heading of this README; link the source README on GitHub instead`);
+  // An image may follow other images in its paragraph, but no other "[" (which could open a link around it, whatever
+  // code spans or brackets sit between them).
+  for (const match of text.matchAll(/!\[/g)) {
+    const paragraph = text.slice(0, match.index).split(/\n[ \t]*\n/).at(-1);
+    if (paragraph.replace(/!\[/g, '').includes('[')) report(match.index, 'an image after a "[" in the same paragraph (it may sit inside a link, as a badge); put the image in its own paragraph or link the page in text instead');
   }
   return problems;
 }
@@ -85,7 +89,7 @@ export function linkProblems(text) {
 function headingAnchors(text) {
   const anchors = new Set();
   const seen = new Map();
-  mapLines(text.split('\n'), (line, inFence) => {
+  mapLines(text.replace(/<!--[\s\S]*?-->/g, comment => comment.replace(/[^\n]/g, '')).split('\n'), (line, inFence) => {
     const heading = !inFence && /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
     if (!heading) return line;
     const slug = heading[1].replace(/`/g, '').toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
@@ -117,6 +121,9 @@ export function extractRegion(text, region, file) {
   if (starts.length > 1 || ends.length > 1) throw new BareReadmeError(`${file} marks region "${region}" more than once; each marker must appear exactly once`);
   const [start = -1] = starts;
   const [end = -1] = ends;
+  // A marker inside a code block is an example, not the region.
+  const fenced = mapLines(lines, (line, inFence) => inFence);
+  if ((start !== -1 && fenced[start]) || (end !== -1 && fenced[end])) throw new BareReadmeError(`${file} has a region "${region}" marker inside a code block; markers must be outside code`);
   if (start === -1 || end === -1 || end < start) throw new BareReadmeError(`${file} has no region "${region}" (<!-- region:${region} --> ... <!-- endregion:${region} -->)`);
   return lines.slice(start + 1, end);
 }
@@ -265,8 +272,9 @@ export function frontDoorSpecifiers(lines, { name, core, cli }) {
     out = out.map(line => line.replace(run, (_, lead, selector = '') => `${lead}${name}${selector}`));
   }
   // An install or run that still names the core or CLI is a form the rewriter does not handle (quoted, say): refuse it.
-  for (const line of out) {
-    if ((INSTALL.test(line) || RUN.test(line)) && installed.some(pkg => new RegExp(`(?<![\\w@/.-])${escape(pkg)}(?![\\w/-])`).test(line.replace(/(?:^|\s)#.*$/, '')))) {
+  // Checked per logical command: a line ending in "\" continues on the next.
+  for (const line of out.join('\n').split(/(?<!\\)\n/).map(command => command.replace(/\\\n/g, ' '))) {
+    if ((INSTALL.test(line) || RUN.test(line)) && installed.some(pkg => new RegExp(`(?<![\\w@/.-])${escape(pkg)}(?![\\w/-]|\\.\\w)`).test(line.replace(/(?:^|\s)#.*$/, '')))) {
       throw new BareReadmeError(`an install or run of ${installed.join(' or ')} in a form the generator does not rewrite; write it unquoted, e.g. npx ${cli ?? name}: ${line.trim()}`);
     }
   }
@@ -355,7 +363,8 @@ export function readmeProblems(text, manifest, { core = null, cli = null } = {})
   // An import statement, or a declaration assigned from import()/require(); line-anchored, so comments and strings don't count.
   const spec = `(['"])${escape(name)}\\1`;
   const imports = new RegExp(`^\\s*(?:(?:import|export)\\b[^;/]*?\\bfrom\\s+${spec}|\\}\\s*from\\s+${spec}|import\\s+${spec}|(?:const|let|var)\\s[^;/]*?=\\s*(?:await\\s+)?(?:import|require)\\s*\\(\\s*${spec})`, 'm');
-  if (manifest.exports !== undefined && !imports.test(script.join('\n'))) {
+  const scriptText = script.join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
+  if (manifest.exports !== undefined && !imports.test(scriptText)) {
     problems.push(`shows no import from "${name}" in a JavaScript or TypeScript code block, though the package exports modules`);
   }
   const sections = prose.filter(line => /^##\s/.test(line)).map(line => line.replace(/^##\s+/, '').trim());
