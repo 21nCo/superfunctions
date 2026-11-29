@@ -1,0 +1,25 @@
+authfn/client/src/__tests__/restorable-session.test.ts
+  s_0c1e6c33eede6a::t_59d2f86ae52562 206-207,2335-2562
+authfn/client/src/restorable-session.ts
+  s_0c1e6c33eede6a::t_cc039354d83899 53-58,250-256,261,302-307,309,317-327,331-334,336,487,490,493,495,527-534,673-675,685,723,764-765,769-773,797,827,868-870,920,973,1035-1057,1061,1080-1083,1403-1406,1563-1565,1568-1585
+authfn/docs/content/docs/sdk/client.md
+  s_0c1e6c33eede6a::t_2abaf06fede56b 250-251,253
+authfn/docs/static/llms-full.txt
+  s_0c1e6c33eede6a::t_da17a11b3d81fc 11110-11111,11113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f7268a9c32ec9f17c46bfc36fcd3f3d930d71d7c",
+  "prompts": {},
+  "sessions": {
+    "s_0c1e6c33eede6a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f538d463-433b-4e70-981e-fa603b7e0d06",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

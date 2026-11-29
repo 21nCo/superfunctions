@@ -1,0 +1,29 @@
+authfn/client/src/__tests__/browser/entry.ts
+  s_39a868e1585a27::t_278bf705cad401 57-66,74
+authfn/client/src/__tests__/browser/session.browser.test.ts
+  s_39a868e1585a27::t_94daa9eee8ad08 33,204-233
+authfn/client/src/__tests__/restorable-session.test.ts
+  s_39a868e1585a27::t_344a03ccdba3a9 307-326,328-338,457,463,471,534,559,588-589,598-600,760-762,797-799,893-1110,1142-1155
+authfn/client/src/restorable-session.ts
+  s_39a868e1585a27::t_84783316807e18 4,21-24,27-32,35-44,231-233,284-289,292-293,296-302,327-332,336,345-356,358,363-364,413,418,420,423,426-430,438-444,446,450,455-457,463-465,468-470,472-474,479,482,498,506-507,510,544-559,563-570,575,589,601-602,611-612,615,623-629,637-638,643-644,648-655,657,665-666,678,681,688-698,701-719,722-727,733-734,746-752,767,779,805,809,821,830,838,843,845,847-848,850,997-1000,1170-1174,1178-1183,1190-1194
+authfn/docs/content/docs/sdk/client.md
+  s_39a868e1585a27::t_1c07d4bf140a4c 247,250-255
+authfn/docs/static/llms-full.txt
+  s_39a868e1585a27::t_da6b75fc61ee44 11107,11110-11115
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "94bceffc554bd977dede92746170b814ef09c3d1",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
