@@ -9,7 +9,7 @@ import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { build } from "tsup";
-import { PassThrough, Writable } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMcpFnClient, streamableHttpTarget, type McpFnClient } from "@mcpfn/client";
 import { stdioTarget } from "@mcpfn/client/stdio";
@@ -250,16 +250,24 @@ describe("apifn mcp --http (built CLI)", () => {
       .map((entry) => entry!.address);
     for (const host of [...others, "::1"]) expect({ host, connected: await canConnect(host, port) }).toEqual({ host, connected: false });
 
-    // A request naming another Host (DNS rebinding) is refused.
-    const status = await new Promise<number | undefined>((resolve, reject) => {
-      const req = httpRequest({ host: "127.0.0.1", port, path: "/mcp", method: "GET", headers: { host: "rebound.example.test" } }, (res) => {
-        res.resume();
-        resolve(res.statusCode);
+    // A request naming another Host (DNS rebinding) is refused, and so is the dotted spelling of
+    // its own name: Host and mcpFn's Origin check agree on it.
+    const statusFor = (headers: Record<string, string>) =>
+      new Promise<number | undefined>((resolve, reject) => {
+        const req = httpRequest({ host: "127.0.0.1", port, path: "/mcp", method: "GET", headers }, (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        });
+        req.once("error", reject);
+        req.end();
       });
-      req.once("error", reject);
-      req.end();
-    });
-    expect(status).toBe(403);
+    for (const headers of [
+      { host: "rebound.example.test" },
+      { host: `localhost.:${port}`, origin: `http://localhost.:${port}` },
+      { host: `localhost.:${port}` },
+    ]) {
+      expect({ headers, status: await statusFor(headers) }).toEqual({ headers, status: 403 });
+    }
   }, 30_000);
 });
 
@@ -556,14 +564,15 @@ describe("apifn mcp dispatch and process state", () => {
     expect({ end: open.listenerCount("end"), close: open.listenerCount("close") }).toEqual({ end: 0, close: 0 });
   });
 
-  it("accepts its own loopback Host, without a port only on port 80, and with one trailing dot", () => {
+  it("accepts its own loopback Host, without a port only on port 80, and not the dotted spelling", () => {
     expect([...ownHosts(80)].sort()).toEqual(["127.0.0.1", "127.0.0.1:80", "localhost", "localhost:80"]);
     expect([...ownHosts(8080)].sort()).toEqual(["127.0.0.1:8080", "localhost:8080"]);
-    for (const host of ["localhost:8080", "LOCALHOST:8080", "localhost.:8080", "127.0.0.1:8080"]) {
+    for (const host of ["localhost:8080", "LOCALHOST:8080", "127.0.0.1:8080"]) {
       expect({ host, own: isOwnHost(host, 8080) }).toEqual({ host, own: true });
     }
-    expect(isOwnHost("localhost.", 80)).toBe(true);
-    for (const host of [undefined, "", "localhost..:8080", "localhost:8081", "localhost", "rebound.example.test:8080", "localhost.example.test:8080"]) {
+    expect(isOwnHost("localhost", 80)).toBe(true);
+    expect(isOwnHost("localhost.", 80)).toBe(false);
+    for (const host of [undefined, "", "localhost.:8080", "localhost..:8080", "localhost:8081", "localhost", "rebound.example.test:8080", "localhost.example.test:8080"]) {
       expect({ host, own: isOwnHost(host, 8080) }).toEqual({ host, own: false });
     }
   });
@@ -993,6 +1002,93 @@ describe("apifn mcp loader and stdio framing", () => {
     }
   }, 30_000);
 
+  it("closes once and releases the input when an input without autoDestroy emits an error after start", async () => {
+    const input = new Readable({ read() {}, autoDestroy: false });
+    const output = new PassThrough();
+    const transport = new LineTransport(input, output);
+    const errors: string[] = [];
+    let closes = 0;
+    transport.onerror = (error) => errors.push(error.message);
+    transport.onclose = () => (closes += 1);
+    await transport.start();
+    input.emit("error", new Error("test input failed"));
+    await transport.closed;
+    expect({ closes, errors }).toEqual({ closes: 1, errors: ["test input failed"] });
+    expect(["data", "error", "end", "close"].map((event) => input.listenerCount(event))).toEqual([0, 0, 0, 0]);
+    expect(["close", "finish"].map((event) => output.listenerCount(event))).toEqual([0, 0]);
+  });
+
+  it("returns from stdio serving when its protocol input emits an error after the first response", async () => {
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const protocolInput = new Readable({ read() {}, autoDestroy: false });
+      const protocolOutput = new PassThrough();
+      let frames = "";
+      let answered!: () => void;
+      const firstResponse = new Promise<void>((resolve) => (answered = resolve));
+      protocolOutput.on("data", (chunk: Buffer) => {
+        frames += chunk.toString();
+        if (frames.includes('"id":1')) answered();
+      });
+      const run = runCli(["mcp", "--base-url", BASE], { cwd: FIXTURE_DIR, stdout: () => {}, stderr: () => {}, protocolInput, protocolOutput });
+      protocolInput.push(
+        `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0.0.0" } } })}\n`
+      );
+      await firstResponse;
+      protocolInput.emit("error", new Error("test protocol input failed"));
+      const outcome = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 20_000))]);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect({ outcome, uncaught }).toEqual({ outcome: 0, uncaught: [] });
+      expect(["error", "end", "close"].map((event) => protocolInput.listenerCount(event))).toEqual([0, 0, 0]);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  }, 30_000);
+
+  it("removes its stdio watcher when aborted before or while the config loads, leaving shared streams as they were", async () => {
+    const dir = await configDir(
+      "apifn-mcp-abort-watch-",
+      `console.error("config loading");\nawait new Promise((resolve) => setTimeout(resolve, 1_000));\n` +
+        `export default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)} } };\n`
+    );
+    const protocolInput = new PassThrough();
+    const protocolOutput = new PassThrough();
+    const counts = () => [
+      protocolInput.listenerCount("error"),
+      ...["error", "close", "finish"].map((event) => protocolOutput.listenerCount(event)),
+    ];
+    const baseline = counts();
+    const warnings: string[] = [];
+    const onWarning = (warning: Error) => warnings.push(warning.name);
+    process.on("warning", onWarning);
+    try {
+      for (let round = 0; round < 12; round += 1) {
+        const controller = new AbortController();
+        const during = round % 2 === 1;
+        if (!during) controller.abort();
+        let stderr = "";
+        const code = await runCli(["mcp"], {
+          cwd: dir,
+          signal: controller.signal,
+          stdout: () => {},
+          stderr: (text) => {
+            stderr += text;
+            if (during && stderr.includes("config loading")) controller.abort();
+          },
+          protocolInput,
+          protocolOutput,
+        });
+        expect({ round, code, counts: counts() }).toEqual({ round, code: 0, counts: baseline });
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(warnings.filter((name) => name === "MaxListenersExceededWarning")).toEqual([]);
+    } finally {
+      process.off("warning", onWarning);
+    }
+  }, 90_000);
+
   it("accepts only plain data in the loaded document, naming the path of anything else", () => {
     const shared = { type: "string" };
     // undefined values (the generator's own optional fields) and shared values cross unchanged.
@@ -1053,7 +1149,15 @@ describe("apifn mcp loader and stdio framing", () => {
     await writeFile(path.join(dir, "object.ts"), router(`{ keyAuth: [] }`));
     await writeFile(path.join(dir, "map.ts"), router(`[new Map([["keyAuth", []]])]`));
     await writeFile(path.join(dir, "undefined-scopes.ts"), router(`[{ keyAuth: undefined }]`));
-    const configured = await configDir("apifn-mcp-config-security-", `export default { openapi: { security: { keyAuth: [] } } };\n`);
+    // The introspector reads a descriptor only from a non-array object, so an array or function
+    // meta would lose its security.
+    const otherMeta = (meta: string) =>
+      `export default { getRoutes: () => [{ method: "GET", path: "/secret", handler: async () => Response.json({}), meta: ${meta} }] };\n`;
+    await writeFile(path.join(dir, "array-meta.ts"), otherMeta(`Object.assign([], { operationId: "getSecret", security: [{ keyAuth: [] }] })`));
+    await writeFile(path.join(dir, "function-meta.ts"), otherMeta(`Object.assign(() => {}, { operationId: "getSecret", security: [{ keyAuth: [] }] })`));
+    // The router generator never applies config openapi.security: even the valid shape would vanish.
+    const configured = await configDir("apifn-mcp-config-security-", `export default { openapi: { security: [{ keyAuth: [] }] } };\n`);
+    const configuredObject = await configDir("apifn-mcp-config-security-object-", `export default { openapi: { security: { keyAuth: [] } } };\n`);
 
     // A well-formed requirement reaches mcpFn as written: it names a scheme the router's document
     // does not define, so mcpFn skips the operation rather than serving it as anonymous.
@@ -1066,7 +1170,10 @@ describe("apifn mcp loader and stdio framing", () => {
       [["mcp", "object.ts"], dir, "Route GET /secret (getSecret): security must be a list of security requirements"],
       [["mcp", "map.ts"], dir, "Route GET /secret (getSecret): security[0] is a Map, not a plain object"],
       [["mcp", "undefined-scopes.ts"], dir, "Route GET /secret (getSecret): security[0].keyAuth must be a list of scope strings"],
-      [["mcp", path.join(dir, "valid.ts")], configured, "Config field openapi.security must be a list of security requirements"],
+      [["mcp", "array-meta.ts"], dir, "Route GET /secret (getSecret): meta is an array, so its security is not read"],
+      [["mcp", "function-meta.ts"], dir, "Route GET /secret (getSecret): meta is a function, so its security is not read"],
+      [["mcp", path.join(dir, "valid.ts")], configured, "Config field openapi.security is not applied to router documents"],
+      [["mcp", path.join(dir, "valid.ts")], configuredObject, "Config field openapi.security is not applied to router documents"],
     ] as const) {
       const listed = await runSplit([...argv, "--base-url", BASE, "--list"], cwd);
       expect({ argv, code: listed.code, stdout: listed.stdout }).toEqual({ argv, code: 2, stdout: "" });

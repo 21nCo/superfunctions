@@ -398,11 +398,13 @@ export class LineTransport implements McpTransport {
     }
   };
 
-  private readonly onInputError = (error: Error) => this.onerror?.(error);
+  /** An input error is terminal like an output failure: an errored input delivers nothing more. */
+  private readonly onInputError = (error: Error) => this.fail(error);
 
   /**
-   * The output's terminal state, whenever it is seen (before start, on an event, or by a send):
-   * report it once through `onerror` and close the transport.
+   * The streams' terminal state, whenever it is seen (before start, on an event, or by a send):
+   * an input error, or the output erroring, closing or finishing. Report it once through
+   * `onerror` and close the transport.
    */
   private fail(error: Error): void {
     if (this.isClosed) return;
@@ -538,12 +540,12 @@ export function ownHosts(port: number): Set<string> {
 }
 
 /**
- * True when a request's Host header names this server: case-insensitive, and with one trailing
- * dot on the name (`localhost.:8080`, the fully qualified spelling) dropped.
+ * True when a request's Host header names this server (case-insensitive). The fully qualified
+ * spelling with a trailing dot (`localhost.:8080`) is refused, as mcpFn's Origin check refuses it,
+ * so Host and Origin agree on which names reach the server.
  */
 export function isOwnHost(host: string | undefined, port: number): boolean {
-  const normalized = (host ?? "").toLowerCase().replace(/\.(?=(?::\d+)?$)/, "");
-  return ownHosts(port).has(normalized);
+  return ownHosts(port).has((host ?? "").toLowerCase());
 }
 
 async function forward(
@@ -646,14 +648,33 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
   } catch (error) {
     return fail(error);
   }
-  let result: FromOpenApiResult<undefined>;
-  let info: { name: string; version: string };
-  let settings: McpSettings;
-  let list: boolean;
   // Unless the flags already choose --list or --http, stdio may be served on: watch its streams
   // from now on, so a failure while the config loads is never an uncaught "error".
   const protocolOutput = options.stdout ?? process.stdout;
   const watch = args.list || args.http !== undefined ? undefined : watchStdio(options.stdin ?? process.stdin, protocolOutput);
+  try {
+    return await loadAndServe(cwd, args, flags, options, protocolOutput, watch, log, fail);
+  } finally {
+    // The one owner of the watcher: every path, an abort or a load failure included, removes it
+    // (serveStdio may already have stopped it once its transport took the streams over).
+    watch?.stop();
+  }
+}
+
+async function loadAndServe(
+  cwd: string,
+  args: McpArgs,
+  flags: FlagNumbers,
+  options: McpCommandOptions,
+  protocolOutput: Writable,
+  watch: StdioWatch | undefined,
+  log: (text: string) => void,
+  fail: (error: unknown) => number
+): Promise<number> {
+  let result: FromOpenApiResult<undefined>;
+  let info: { name: string; version: string };
+  let settings: McpSettings;
+  let list: boolean;
   try {
     const loaded = await loadInChild(
       { cwd, configPath: args.configPath, routerPath: args.routerPath, specPath: args.specPath },
@@ -684,7 +705,6 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
       version: typeof docInfo.version === "string" && docInfo.version ? docInfo.version : "0.0.0",
     };
   } catch (error) {
-    watch?.stop();
     return fail(error);
   }
 
@@ -696,15 +716,10 @@ export async function runMcpCommand(options: McpCommandOptions): Promise<number>
     return 0;
   }
   if (settings.httpPort !== undefined) watch?.stop();
-  try {
-    log(formatSkipped(result));
-    const server = createMcpFnServer({ info, registry: result.registry });
-    if (settings.httpPort !== undefined) await serveHttp(server, settings.httpPort, options.signal, log);
-    else await serveStdio(server, options.stdin ?? process.stdin, protocolOutput, options.signal, watch);
-  } finally {
-    // Every path leaves no watcher behind (serveStdio stops it once its transport has started).
-    watch?.stop();
-  }
+  log(formatSkipped(result));
+  const server = createMcpFnServer({ info, registry: result.registry });
+  if (settings.httpPort !== undefined) await serveHttp(server, settings.httpPort, options.signal, log);
+  else await serveStdio(server, options.stdin ?? process.stdin, protocolOutput, options.signal, watch);
   return 0;
 }
 

@@ -66,8 +66,14 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
     throw new Error("Pass [routerPath] or --spec <path>, or set router or mcp.spec in the config.");
   }
   // The generator drops or rewrites security it cannot copy; refuse it here so no operation is
-  // served as needing no credential when its route declared one.
-  assertSecurityRequirements(config.openapi && (config.openapi as { security?: unknown }).security, "Config field openapi.security");
+  // served as needing no credential when its route declared one. The router generator never
+  // applies config openapi.security, so any value there would be silently lost.
+  const configSecurity = config.openapi && (config.openapi as { security?: unknown }).security;
+  if (configSecurity !== undefined) {
+    throw new Error(
+      "Config field openapi.security is not applied to router documents; declare security on each route's meta instead."
+    );
+  }
   const { doc } = await buildSpecFromRouter({ routerPath: request.routerPath, cwd, config, checkRouter: checkRouteSecurity });
   return { doc: plainDocument(doc, "The router's OpenAPI document"), mcp };
 }
@@ -79,6 +85,13 @@ function checkRouteSecurity(router: Router<unknown>): void {
     if (meta === null || (typeof meta !== "object" && typeof meta !== "function") || !("security" in meta)) continue;
     const operationId = (meta as { operationId?: unknown }).operationId;
     const name = `${String(route.method).toUpperCase()} ${route.path}${typeof operationId === "string" ? ` (${operationId})` : ""}`;
+    // The introspector reads a descriptor only from a non-array object; any other container
+    // would have its security ignored.
+    if (typeof meta === "function" || Array.isArray(meta)) {
+      throw new Error(
+        `Route ${name}: meta is ${typeof meta === "function" ? "a function" : "an array"}, so its security is not read; use a plain object`
+      );
+    }
     try {
       assertSecurityRequirements((meta as { security?: unknown }).security, "security");
     } catch (error) {
