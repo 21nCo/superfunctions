@@ -60,4 +60,28 @@ describe("config loading", () => {
     const cfg = defineConfig({ output: ".apifn" });
     expect(cfg.output).toBe(".apifn");
   });
+
+  it("accepts an mcp block and rejects unknown or malformed mcp fields", async () => {
+    const cwd = await tempDir("apifn-cli-config-");
+    const write = (mcp: string) => writeFile(path.join(cwd, "apifn.config.ts"), `export default { mcp: ${mcp} };\n`, "utf8");
+
+    await write(
+      "{ spec: './openapi.yml', baseUrl: 'https://api.example.test', include: ['tag:users'], exclude: ['deleteUser'], allowMutations: true, includeDeprecated: false, prefix: 'api_', headers: { Authorization: 'API_TOKEN' }, timeout: 5000, maxResponseBytes: 2048, http: 8080 }"
+    );
+    const { config } = await loadConfig({ cwd });
+    expect(config.mcp).toMatchObject({ headers: { Authorization: "API_TOKEN" }, http: 8080 });
+
+    const rejected: Array<[string, string]> = [
+      ["{ list: true }", "Unknown config field: mcp.list"],
+      ["{ headers: { Authorization: 'Bearer x y' } }", "mcp.headers.Authorization must name an environment variable"],
+      ["{ http: 70000 }", "mcp.http must be an integer from 0 to 65535"],
+      ["{ timeout: 0 }", "mcp.timeout must be an integer"],
+      ["{ include: 'getUser' }", "mcp.include must be a string[]"],
+      ["['spec.yml']", "mcp must be an object"],
+    ];
+    for (const [mcp, message] of rejected) {
+      await write(mcp);
+      await expect(loadConfig({ cwd }), mcp).rejects.toThrow(message);
+    }
+  });
 });

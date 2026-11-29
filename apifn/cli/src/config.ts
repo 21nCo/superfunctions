@@ -21,6 +21,27 @@ export interface ApifnConfig {
   watchfn?: { url?: string };
   diff?: { failOnBreaking?: boolean; ignoreExtensions?: boolean };
   snippets?: string[];
+  /** Defaults for `apifn mcp`; its flags win. */
+  mcp?: ApifnMcpConfig;
+}
+
+/** The `mcp` block: the same fields as the `apifn mcp` flags. */
+export interface ApifnMcpConfig {
+  /** OpenAPI document to serve instead of the router. */
+  spec?: string;
+  baseUrl?: string;
+  include?: string[];
+  exclude?: string[];
+  allowMutations?: boolean;
+  includeDeprecated?: boolean;
+  prefix?: string;
+  /** Upstream headers, each read from the named environment variable: `{ Authorization: "API_TOKEN" }`. */
+  headers?: Record<string, string>;
+  /** Per-call timeout in milliseconds. */
+  timeout?: number;
+  maxResponseBytes?: number;
+  /** Serve Streamable HTTP on this port of 127.0.0.1 instead of stdio. */
+  http?: number;
 }
 
 const DEFAULT_CONFIG_FILE = "apifn.config.ts";
@@ -47,6 +68,56 @@ function ensureStringArray(value: unknown, pathLabel: string): void {
   }
 }
 
+const MCP_FIELDS = new Set([
+  "spec",
+  "baseUrl",
+  "include",
+  "exclude",
+  "allowMutations",
+  "includeDeprecated",
+  "prefix",
+  "headers",
+  "timeout",
+  "maxResponseBytes",
+  "http",
+]);
+
+function ensureInteger(value: unknown, pathLabel: string, min: number, max: number): void {
+  if (value !== undefined && (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max)) {
+    throw new Error(`${pathLabel} must be an integer from ${min} to ${max}`);
+  }
+}
+
+function validateMcpConfig(value: unknown): void {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("mcp must be an object");
+  }
+  const mcp = value as Record<string, unknown>;
+  for (const key of Object.keys(mcp)) {
+    if (!MCP_FIELDS.has(key)) throw new Error(`Unknown config field: mcp.${key}`);
+  }
+  ensureString(mcp.spec, "mcp.spec");
+  ensureString(mcp.baseUrl, "mcp.baseUrl");
+  ensureString(mcp.prefix, "mcp.prefix");
+  ensureStringArray(mcp.include, "mcp.include");
+  ensureStringArray(mcp.exclude, "mcp.exclude");
+  ensureBoolean(mcp.allowMutations, "mcp.allowMutations");
+  ensureBoolean(mcp.includeDeprecated, "mcp.includeDeprecated");
+  ensureInteger(mcp.timeout, "mcp.timeout", 1, Number.MAX_SAFE_INTEGER);
+  ensureInteger(mcp.maxResponseBytes, "mcp.maxResponseBytes", 1, Number.MAX_SAFE_INTEGER);
+  ensureInteger(mcp.http, "mcp.http", 0, 65535);
+  if (mcp.headers !== undefined) {
+    if (!mcp.headers || typeof mcp.headers !== "object" || Array.isArray(mcp.headers)) {
+      throw new Error("mcp.headers must be an object of header name to environment variable name");
+    }
+    for (const [header, variable] of Object.entries(mcp.headers)) {
+      if (typeof variable !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(variable)) {
+        throw new Error(`mcp.headers.${header} must name an environment variable`);
+      }
+    }
+  }
+}
+
 function validateConfig(raw: unknown): ApifnConfig {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("Config must export an object");
@@ -62,6 +133,7 @@ function validateConfig(raw: unknown): ApifnConfig {
     "watchfn",
     "diff",
     "snippets",
+    "mcp",
   ]);
 
   for (const key of Object.keys(config)) {
@@ -124,6 +196,7 @@ function validateConfig(raw: unknown): ApifnConfig {
   }
 
   ensureStringArray(config.snippets, "snippets");
+  if (config.mcp !== undefined) validateMcpConfig(config.mcp);
 
   return config as ApifnConfig;
 }

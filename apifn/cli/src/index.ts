@@ -14,6 +14,8 @@ import { runServeCommand } from "./commands/serve.js";
 import { runMockCommand } from "./commands/mock.js";
 import { runSnippetCommand } from "./commands/snippet.js";
 import { runSdkGenerateCommand } from "./commands/sdk.js";
+import { runMcpCommand } from "./commands/mcp.js";
+import { attachMcpValues, isMcpInvocation, parseMcpArgv, type McpArgs } from "./commands/mcp-args.js";
 import { createOutput } from "./utils/output.js";
 
 export { defineConfig, loadConfig };
@@ -550,6 +552,47 @@ export async function runCli(
       }
     });
 
+  let mcpArgs: McpArgs | undefined;
+  cli
+    .command("mcp [routerPath]", "Serve the router's or a spec's operations as an MCP server")
+    .option("--spec <path>", "OpenAPI document to serve instead of the router")
+    .option("--base-url <url>", "API base URL (default: the spec's single servers entry)")
+    .option("--include <selector>", "Expose only matching operations: operationId, tag:<name> or 'METHOD /path' (repeatable)")
+    .option("--exclude <selector>", "Never expose matching operations (repeatable)")
+    .option("--allow-mutations", "Expose methods other than GET and HEAD")
+    .option("--include-deprecated", "Expose deprecated operations")
+    .option("--prefix <prefix>", "Prefix for generated tool names")
+    .option("--header-env <headerEnv>", "Send header <Header> with the value of environment variable <ENV_VAR>: <Header>=<ENV_VAR> (repeatable)")
+    .option("--timeout <ms>", "Per-call upstream timeout in milliseconds (default: 30000)")
+    .option("--max-response-bytes <n>", "Largest upstream response body (default: 1048576)")
+    .option("--http <port>", "Serve Streamable HTTP on 127.0.0.1:<port>/mcp instead of stdio")
+    .option("--list", "Print the tools and skipped operations, then exit")
+    // The options above are declared for help and for cac's own parse errors; the action reads
+    // the arguments itself (see mcp-args.ts), so cac's number coercion never reaches the command.
+    .action(async () => {
+      const globals = getGlobals();
+      const writeStderr = runOptions.stderr ?? ((text: string) => process.stderr.write(text));
+      const args = mcpArgs ?? parseMcpArgv(argv);
+      let config;
+      try {
+        ({ config } = await loadConfig({ cwd: runOptions.cwd, configPath: args.configPath }));
+      } catch (error) {
+        writeStderr(`${error instanceof Error ? error.message : String(error)}\n`);
+        exitCode = 2;
+        return;
+      }
+      const result = await runMcpCommand({
+        args,
+        config,
+        cwd: runOptions.cwd,
+        quiet: globals.quiet,
+        writeStdout: runOptions.stdout ?? ((text: string) => process.stdout.write(text)),
+        writeStderr,
+        signal: runOptions.signal,
+      });
+      if (result !== 0) exitCode = result;
+    });
+
   cli.help();
   cli.version(version);
 
@@ -572,7 +615,17 @@ export async function runCli(
       ? "--allowScripts=true"
       : arg
   );
-  if (isCheckInvocation(argv)) {
+  if (isMcpInvocation(argv)) {
+    try {
+      mcpArgs = parseMcpArgv(argv);
+      cacArgv = attachMcpValues(argv);
+    } catch (error) {
+      createOutput({ writeStdout: runOptions.stdout, writeStderr: runOptions.stderr, color: false }).error(
+        error instanceof Error ? error.message : String(error)
+      );
+      return 2;
+    }
+  } else if (isCheckInvocation(argv)) {
     try {
       parseCheckArgv(argv);
       cacArgv = attachCheckValues(argv);
@@ -588,7 +641,7 @@ export async function runCli(
     cli.parse(["node", "apifn", ...cacArgv], { run: false });
     await cli.runMatchedCommand();
   } catch (error) {
-    const usageExit = cli.matchedCommandName === "check" || cli.matchedCommandName === "test" ? 2 : 1;
+    const usageExit = ["check", "test", "mcp"].includes(cli.matchedCommandName ?? "") ? 2 : 1;
     const message = error instanceof Error ? error.message : String(error);
     const output = createOutput({
       writeStdout: runOptions.stdout,

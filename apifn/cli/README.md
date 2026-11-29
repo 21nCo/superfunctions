@@ -26,6 +26,7 @@ npx @apifn/cli --help
 | `mock <specPath>` | Start a mock server from a spec |
 | `snippet <specPath> [apiPath]` | Generate a code snippet for an endpoint |
 | `sdk generate` | Generate an SDK package from an operation catalog |
+| `mcp [router]` | Serve the router's (or a spec's) operations as an MCP server |
 
 ### Global options
 
@@ -290,6 +291,38 @@ apifn sdk generate --sdk-config sdk.config.json --catalog catalog.json --out pac
 
 Writes the package and `apifn.sdk-manifest.json` (catalog, config, generator and target provenance, generated and excluded operations, owned file digests, warnings). Exit codes: `0` written or up to date · `1` generation errors, output conflicts (including another run holding the output directory's `.apifn-sdk.lock`), filesystem errors reading or writing it (`SDK_OUTPUT_FAILED`) or `--check` drift (nothing written; with `--format json`, each of these prints one JSON result) · `2` missing or unreadable inputs (a usage message on stderr, with no JSON result in either format).
 
+## mcp
+
+Serve the router's operations, or a spec's, as an MCP server (via [`@mcpfn/core`](../../mcpfn/core)) whose tools call your deployed API. Claude, Codex or any MCP client can then use the API.
+
+```bash
+API_TOKEN=... apifn mcp --base-url https://api.example.com --header-env Authorization=API_TOKEN
+apifn mcp --spec openapi.yml --include tag:users --allow-mutations --http 8787
+apifn mcp --list
+```
+
+- `[router]` or `--spec <path>` — the router (default `config.router`) or an OpenAPI document (YAML or JSON); pass one, not both
+- `--base-url <url>` — where calls go; default: the spec's single `servers` entry (its variables' defaults filled in). Without `--base-url`, a spec with no servers or several exits `2`
+- `--include <selector>`, `--exclude <selector>` — repeatable; an operationId, `tag:<name>` or `"METHOD /path"`. `--exclude` wins
+- `--allow-mutations` — also expose methods other than `GET` and `HEAD` (by default only those are tools, unless `--include` names a mutation's operationId)
+- `--include-deprecated` — also expose deprecated operations
+- `--prefix <prefix>` — prepended to tool names
+- `--header-env <Header>=<ENV_VAR>` — repeatable; sends `Header` on every call with the value of the environment variable. Values never appear in tool results or errors; a variable that is not set exits `2` naming it
+- `--timeout <ms>` — per-call upstream timeout (default `30000`); `--max-response-bytes <n>` — largest upstream body (default 1 MiB)
+- `--http <port>` — serve Streamable HTTP at `http://127.0.0.1:<port>/mcp` instead of stdio. It binds the loopback address only, refuses other `Host` names and has no authentication; hosted serving is not supported
+- `--list` — print the tools and the skipped operations, then exit `0`
+
+The server's name and version are the spec's `info.title` and `info.version`. On start, skipped operations (and why) are printed to stderr; over stdio, stdout carries only MCP messages, and console output from the router module goes to stderr. The server stops when stdin closes (stdio) or on Ctrl-C. Exit codes: `0` stdin closed or listed · `2` usage or setup errors (unreadable router or spec, base URL, missing variable, invalid options).
+
+Defaults can live in the config's `mcp` block, with the same fields (`headers` maps a header to an environment variable name); flags win, and `--header-env` overrides the config's entry for the same header:
+
+```typescript
+export default defineConfig({
+  router: "./src/router.ts",
+  mcp: { baseUrl: "https://api.example.com", headers: { Authorization: "API_TOKEN" }, exclude: ["deleteUser"] },
+});
+```
+
 ---
 
 ## Configuration
@@ -310,6 +343,7 @@ export default defineConfig({
   },
   diff: { failOnBreaking: true },
   snippets: ["curl", "python-requests"],
+  mcp: { headers: { Authorization: "API_TOKEN" } }, // see `apifn mcp`
 });
 ```
 
