@@ -129,8 +129,20 @@ describe("@mdfn/dom", () => {
     expect(editor.view.state.doc.textContent).toBe("Text");
 
     editor.setReadOnly(false);
+    // Document transactions and keymaps work again once editable: Mod-z (Ctrl
+    // outside macOS, as in jsdom) undoes through the controller.
+    editor.view.dispatch(editor.view.state.tr.insertText("X", 3));
+    expect(controller.getState().markdown).toBe("TeXxt\n");
+    const undo = editor.view.someProp("handleKeyDown", (handler) => (
+      handler(editor.view, new KeyboardEvent("keydown", { key: "z", ctrlKey: true }))
+    ));
+    expect(undo).toBe(true);
+    expect(controller.getState().markdown).toBe("Text\n");
+    // Enter splits the block into two paragraphs at the caret (next records
+    // this as the SFN-56 known failure; dev's adapter splits the source exactly).
+    editor.view.dispatch(editor.view.state.tr.setSelection(TextSelection.create(editor.view.state.doc, 3)));
     expect(pressEnter()).toBe(true);
-    expect(controller.getState().markdown).not.toBe("Text\n");
+    expect(controller.getState().markdown).toBe("Te\n\nxt\n");
     expect(editor.view.state.doc.childCount).toBe(2);
     editor.destroy();
   });
