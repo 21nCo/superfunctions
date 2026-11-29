@@ -7,10 +7,18 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { COMMANDER_VERSION, main } from "../src/create.js";
 
 /**
- * Generates a project under `clifn/create/.tmp/` (gitignored), so Node resolves the workspace `@clifn/core` and this
- * package's own `commander` devDependency from it, then builds, tests and runs it as a user would after `npm install`.
+ * Generates a project under `clifn/create/.tmp/` (gitignored), so Node resolves `@clifn/core` and this package's own
+ * `commander` devDependency from it, then builds, tests and runs it as a user would after `npm install`. In the
+ * workspace `@clifn/core` is the workspace source; in the release job (`npm install --workspaces=false` in this
+ * package) it is the registry copy of the version this package pins.
+ *
+ * The package is named `my.cli`, so its command is the derived `my-cli`: the update check asks for the package name
+ * and everything else uses the command.
  */
 const packageDir = fileURLToPath(new URL("..", import.meta.url));
+const corePin = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8")).dependencies[
+  "@clifn/core"
+] as string;
 
 let parent: string;
 let project: string;
@@ -94,7 +102,7 @@ beforeAll(async () => {
   project = path.join(parent, "my-cli");
   home = path.join(parent, "home");
   let stdout = "";
-  const code = await main(["my-cli", "--yes", "--json", "--description", "End-to-end starter"], {
+  const code = await main(["my-cli", "--yes", "--json", "--name", "my.cli", "--description", "End-to-end starter"], {
     cwd: parent,
     env: { NO_UPDATE_NOTIFIER: "1" },
     streams: { stdin: {}, stdout: {}, stderr: {} },
@@ -102,7 +110,7 @@ beforeAll(async () => {
     stderr: () => undefined,
   });
   expect(code, stdout).toBe(0);
-  expect(JSON.parse(stdout).ok).toBe(true);
+  expect(JSON.parse(stdout)).toMatchObject({ ok: true, data: { name: "my.cli", bin: "my-cli" } });
   compiled = await spawnRun(process.execPath, [binOf("typescript", "tsc"), "-p", "tsconfig.json"], {
     cwd: project,
     env: quietEnv(),
@@ -114,7 +122,7 @@ afterAll(async () => {
 });
 
 describe("a generated project", () => {
-  it("resolves the pinned commander major and the workspace @clifn/core", () => {
+  it("resolves the pinned commander major, and @clifn/core from the workspace or at the pinned version", () => {
     const commander = manifestOf(project, "commander");
     const version = String(commander.manifest.version);
     const pinnedMajor = /^\^(\d+)\./.exec(COMMANDER_VERSION)?.[1];
@@ -122,8 +130,13 @@ describe("a generated project", () => {
     expect(pinnedMajor).toBeDefined();
     expect(version.split(".")[0], commander.path).toBe(pinnedMajor);
 
-    const core = realpathSync(path.dirname(manifestOf(project, "@clifn/core").path));
-    expect(core).toBe(realpathSync(path.join(packageDir, "..", "core")));
+    // Fails closed too: any other @clifn/core would test a project against a core it does not get.
+    const core = manifestOf(project, "@clifn/core");
+    const coreDir = realpathSync(path.dirname(core.path));
+    const workspaceCore = path.join(packageDir, "..", "core");
+    const fromWorkspace = existsSync(workspaceCore) && coreDir === realpathSync(workspaceCore);
+    const atPin = coreDir.split(path.sep).includes("node_modules") && core.manifest.version === corePin;
+    expect(fromWorkspace || atPin, `${core.path} (${String(core.manifest.version)}, pin ${corePin})`).toBe(true);
   });
 
   it("compiles with tsc", () => {
@@ -137,7 +150,7 @@ describe("a generated project", () => {
       env: quietEnv(),
     });
     expect(result.code, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).toMatch(/Tests\s+12 passed/);
+    expect(result.stdout).toMatch(/Tests\s+15 passed/);
   });
 
   it("prints one JSON document for hello --json", async () => {
@@ -189,7 +202,7 @@ describe("a generated project", () => {
       expect(result.code, result.stderr).toBe(0);
       expect(result.stderr).toContain("Update available: 0.1.0 → 9.9.9");
       const requests = (await readFile(log, "utf8")).trimEnd().split("\n");
-      expect(requests).toEqual(["https://registry.npmjs.org/-/package/my-cli/dist-tags"]);
+      expect(requests).toEqual(["https://registry.npmjs.org/-/package/my.cli/dist-tags"]);
     });
 
     it("makes no request with CI=true", async () => {

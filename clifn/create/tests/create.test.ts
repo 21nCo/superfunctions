@@ -106,6 +106,18 @@ describe("create-clifn", () => {
     expect(existsSync(path.join(root, "deploy", "package.json"))).toBe(true);
   });
 
+  it("keeps a dotted package name verbatim and derives the command from it", async () => {
+    const result = await run(["--name", "@acme/my.tool", "--json"]);
+
+    expect(result.code).toBe(0);
+    const { data } = parseDocument(result.stdout);
+    expect(data).toMatchObject({ name: "@acme/my.tool", bin: "my-tool", directory: path.join(root, "my-tool") });
+    expect(data.nextSteps).toContain("npm link   # puts the my-tool command on your PATH");
+    const manifest = JSON.parse(await readFile(path.join(root, "my-tool", "package.json"), "utf8"));
+    expect(manifest).toMatchObject({ name: "@acme/my.tool", bin: { "my-tool": "dist/cli.js" } });
+    expect(await readFile(path.join(root, "my-tool", "src/cli.ts"), "utf8")).toContain('const BIN = "my-tool";');
+  });
+
   it("asks for the name and description in an interactive terminal", async () => {
     const answers = new Map([
       ["Package name (my-dir)", "@acme/greeter"],
@@ -304,7 +316,14 @@ describe("create-clifn", () => {
         bin: "my-cli",
         description: DEFAULT_DESCRIPTION,
         files: templatePaths,
-        nextSteps: ["cd my-cli", "npm install", "npm run build", "node dist/cli.js hello", "npm test"],
+        nextSteps: [
+          "cd my-cli",
+          "npm install",
+          "npm run build",
+          "node dist/cli.js hello",
+          "npm test",
+          "npm link   # puts the my-cli command on your PATH",
+        ],
       },
     });
     const messages = result.stderr

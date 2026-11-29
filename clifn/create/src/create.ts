@@ -221,7 +221,7 @@ function cdPath(directory: string): string {
   return directory.startsWith("-") ? `./${directory}` : directory;
 }
 
-function nextSteps(cwd: string, directory: string): string[] {
+function nextSteps(cwd: string, directory: string, bin: string): string[] {
   const relative = path.relative(cwd, directory);
   return [
     ...(relative === "" ? [] : [`cd ${shellQuote(cdPath(relative.startsWith("..") ? directory : relative))}`]),
@@ -229,6 +229,7 @@ function nextSteps(cwd: string, directory: string): string[] {
     "npm run build",
     "node dist/cli.js hello",
     "npm test",
+    `npm link   # puts the ${bin} command on your PATH`,
   ];
 }
 
@@ -283,8 +284,8 @@ async function create(flags: ParsedFlags, options: CreateOptions, ctx: RunnerCon
   await scaffold.apply(operations, { cwd: directory, dryRun: true });
   const { written } = await scaffold.apply(operations, { cwd: directory });
 
-  const steps = nextSteps(ctx.cwd, directory);
-  ctx.output.success(`Created ${name} in ${directory}`);
+  const steps = nextSteps(ctx.cwd, directory, bin);
+  ctx.output.success(`Created ${name} (command ${bin}) in ${directory}`);
   ctx.output.info(`Next steps:\n${steps.map((step) => `  ${step}`).join("\n")}`);
   return {
     directory,

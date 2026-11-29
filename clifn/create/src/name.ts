@@ -4,27 +4,23 @@ import { CreateError } from "./errors.js";
 /** npm's limit on a whole package name, scope included. */
 export const MAX_NAME_LENGTH = 214;
 
-/**
- * npm's package name rules for a new package, as a closed set: lowercase letters, digits and the URL-safe `-`, `.`,
- * `_` and `~`, with an optional `@scope/`; neither the scope nor the name starts with `.` or `_`, and the name (the
- * part after the scope) holds none of npm's retired special characters, `~` among them. Uppercase, spaces, `!*'()`
- * and every other character are refused, as npm refuses them for new packages.
- */
-const SCOPE = "[a-z0-9~-][a-z0-9._~-]*";
-const PART = "[a-z0-9-][a-z0-9._-]*";
-const NAME_PATTERN = new RegExp(`^(?:@(${SCOPE})/)?(${PART})$`);
+/** The longest command name the starter derives; `@clifn/core` allows 64 characters in an app name. */
+export const MAX_BIN_LENGTH = 64;
 
 /**
- * What the starter needs of the command name (the name without its scope), beyond npm's rules. It names the CLI's
- * config and cache directories, which `@clifn/core` allows to start with a letter or digit and hold at most 64
- * lowercase letters, digits, `.`, `-` and `_`, and its shell completion, which core's completion scripts allow only
- * letters, digits, `-`, `_` and `:` in. Together: a letter or digit, then at most 63 lowercase letters, digits, `-` and
- * `_`; a `.` would make `completion` fail in every generated project.
+ * npm's rules for a new package name (those of `validate-npm-package-name` with `validForNewPackages`), as a closed
+ * set. The whole name is lowercase, at most 214 characters and does not start with `.` or `_`; an unscoped name is
+ * not `node_modules`, `favicon.ico` or a Node.js core module. The name after the optional `@scope/` holds only
+ * lowercase letters, digits, `-`, `.` and `_` and does not start with `.`; the scope may also hold the other
+ * characters `encodeURIComponent` leaves alone (`~`, `!`, `*`, `'`, `(` and `)`), which npm no longer allows in the name.
  */
-const BIN_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const SCOPED_PATTERN = /^@([^/]+)\/([^/]+)$/;
+const SCOPE_PATTERN = /^[a-z0-9._~!*'()-]+$/;
+const PART_PATTERN = /^[a-z0-9._-]+$/;
 
 const RESERVED_NAMES = new Set(["node_modules", "favicon.ico"]);
-const CORE_MODULES = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
+// npm compares the whole name with Node's list as it stands, `node:` prefixes included.
+const CORE_MODULES = new Set(builtinModules);
 
 function invalid(name: string, reason: string): CreateError {
   return new CreateError("CLIFN_CREATE_INVALID_NAME", `Invalid package name ${JSON.stringify(name)}: ${reason}`, {
@@ -33,12 +29,26 @@ function invalid(name: string, reason: string): CreateError {
 }
 
 export interface PackageName {
+  /** The package name, exactly as given. */
   name: string;
-  /** The unscoped part, used as the command name. */
+  /** The command name derived from the part after the scope; see {@link commandName}. */
   bin: string;
 }
 
-/** Checks `name` against npm's rules and returns it with its command name; throws `CLIFN_CREATE_INVALID_NAME`. */
+/**
+ * The command name for the unscoped part of a package name: every character other than a lowercase letter, digit,
+ * `-` or `_` becomes `-`, leading characters are dropped up to the first letter or digit, and the result is cut to 64
+ * characters. That is what core's shell completion (letters, digits, `-`, `_`) and its config and cache directories (a
+ * leading letter or digit, at most 64 characters) can use. Returns `""` when no letter or digit remains.
+ */
+export function commandName(part: string): string {
+  return part
+    .replace(/[^a-z0-9_-]/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .slice(0, MAX_BIN_LENGTH);
+}
+
+/** Checks `name` against npm's rules for new packages and derives its command name; throws `CLIFN_CREATE_INVALID_NAME`. */
 export function parsePackageName(name: string): PackageName {
   if (name.length === 0) {
     throw invalid(name, "it is empty");
@@ -52,32 +62,33 @@ export function parsePackageName(name: string): PackageName {
   if (name.startsWith(".") || name.startsWith("_")) {
     throw invalid(name, "it starts with . or _");
   }
-  const match = NAME_PATTERN.exec(name);
-  if (match === null) {
-    if (name.startsWith("@")) {
-      const slash = name.indexOf("/");
-      if (slash <= 1 || slash === name.length - 1) {
-        throw invalid(name, "a scoped name is @scope/name");
-      }
-      if (/^[._]/.test(name.slice(1)) || /^[._]/.test(name.slice(slash + 1))) {
-        throw invalid(name, "its scope or name starts with . or _");
-      }
+  let part = name;
+  const scoped = SCOPED_PATTERN.exec(name);
+  if (scoped !== null) {
+    const [, scope, unscoped] = scoped;
+    if (!SCOPE_PATTERN.test(scope)) {
+      throw invalid(name, "its scope may hold only lowercase letters, digits and - . _ ~ ! * ' ( )");
     }
-    throw invalid(name, "it may hold only lowercase letters, digits, -, . and _ (and @scope/, which may also hold ~)");
+    part = unscoped;
+  } else if (name.startsWith("@")) {
+    throw invalid(name, "a scoped name is @scope/name");
+  } else {
+    if (RESERVED_NAMES.has(name)) {
+      throw invalid(name, `${name} is reserved`);
+    }
+    if (CORE_MODULES.has(name)) {
+      throw invalid(name, `${name} is a Node.js core module`);
+    }
   }
-  const bin = match[2];
-  // npm compares the whole name, so a scoped `@acme/node_modules` or `@acme/http` is allowed.
-  if (match[1] === undefined && RESERVED_NAMES.has(bin)) {
-    throw invalid(name, `${bin} is reserved`);
+  if (!PART_PATTERN.test(part)) {
+    throw invalid(name, "the name after any @scope/ may hold only lowercase letters, digits, -, . and _");
   }
-  if (match[1] === undefined && CORE_MODULES.has(bin)) {
-    throw invalid(name, `${bin} is a Node.js core module`);
+  if (part.startsWith(".")) {
+    throw invalid(name, "the name after the scope starts with .");
   }
-  if (!BIN_PATTERN.test(bin)) {
-    throw invalid(
-      name,
-      `npm allows it, but its command name ${JSON.stringify(bin)} must start with a letter or digit and hold at most 64 lowercase letters, digits, - and _, so that shell completion and the config directory can use it`,
-    );
+  const bin = commandName(part);
+  if (bin === "") {
+    throw invalid(name, `${JSON.stringify(part)} has no letter or digit to name the command`);
   }
   return { name, bin };
 }

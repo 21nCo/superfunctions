@@ -16,17 +16,36 @@ function reasonFor(name: string): string {
 }
 
 describe("parsePackageName", () => {
-  it.each([
+  // Each name npm's validator accepts for a new package, with the command the starter derives from it.
+  const accepted: [string, string][] = [
     ["my-cli", "my-cli"],
     ["a", "a"],
     ["tool_2", "tool_2"],
     ["@acme/my-cli", "my-cli"],
     ["@my.org~x/deploy", "deploy"],
-    // npm checks reserved and core module names against the whole name, so they are fine under a scope.
+    // The scope may hold the characters npm no longer allows after it.
+    ["@a!b*c'(d)/deploy", "deploy"],
+    // npm checks reserved and core module names, and a leading . or _, against the whole name.
     ["@acme/http", "http"],
     ["@acme/node_modules", "node_modules"],
-  ])("accepts %s with the command %s", (name, bin) => {
+    ["@acme/_cli", "cli"],
+    ["@.acme/cli", "cli"],
+    // The command name maps . to -, drops leading characters up to a letter or digit and keeps 64 characters.
+    ["my.cli", "my-cli"],
+    ["@acme/my.tool", "my-tool"],
+    ["foo.js", "foo-js"],
+    ["-cli", "cli"],
+    ["--_.1.0", "1-0"],
+    ["c".repeat(65), "c".repeat(64)],
+  ];
+
+  it.each(accepted)("accepts %s verbatim with the command %s", (name, bin) => {
     expect(parsePackageName(name)).toEqual({ name, bin });
+  });
+
+  it.each(accepted)("derives from %s a command that shell completion renders", (name, bin) => {
+    expect(renderCompletion(fromCommander(new Command(bin)), "bash").script).toContain(bin);
+    expect(parsePackageName(name).bin).toMatch(/^[a-z0-9][a-z0-9_-]{0,63}$/);
   });
 
   it("accepts a name of exactly 214 characters", () => {
@@ -42,29 +61,21 @@ describe("parsePackageName", () => {
     ["uppercase", "My-CLI", /uppercase/],
     ["a leading dot", ".cli", /starts with \. or _/],
     ["a leading underscore", "_cli", /starts with \. or _/],
-    ["a scope with a leading dot", "@.acme/cli", /scope or name starts with/],
-    ["a scoped name with a leading underscore", "@acme/_cli", /scope or name starts with/],
+    ["a scoped name starting with a dot", "@acme/.cli", /after the scope starts with \./],
     ["a scope without a name", "@acme", /@scope\/name/],
     ["an empty scope", "@/cli", /@scope\/name/],
+    ["a scope with a space", "@ac me/cli", /scope may hold only/],
     ["a space", "my cli", /may hold only/],
     ["a character npm no longer allows in new names", "my!cli", /may hold only/],
     ["a tilde in the name, which npm no longer allows", "my~cli", /may hold only/],
+    ["a tilde after a scope", "@acme/my~cli", /may hold only/],
     ["a path separator", "my/cli", /may hold only/],
     ["a non-ASCII letter", "café", /may hold only/],
     ["a reserved name", "node_modules", /reserved/],
+    ["the other reserved name", "favicon.ico", /reserved/],
     ["a core module name", "http", /core module/],
-    // npm allows these; the starter's completion and config directory cannot use them.
-    ["a command name with a dot", "my.cli", /command name/],
-    ["a command name starting with a dash", "-cli", /command name/],
-    ["a command name longer than 64 characters", "c".repeat(65), /command name/],
+    ["no letter or digit for the command", "@acme/_-_", /no letter or digit/],
   ])("rejects %s", (_rule, name, reason) => {
     expect(reasonFor(name)).toMatch(reason);
-  });
-
-  it("refuses a dot because core's shell completion refuses it in a program name", () => {
-    expect(() => renderCompletion(fromCommander(new Command("my.cli")), "bash")).toThrow(
-      expect.objectContaining({ code: "CLIFN_COMPLETION_INVALID_SPEC" }),
-    );
-    expect(renderCompletion(fromCommander(new Command("my_cli-2")), "bash").script).toContain("my_cli-2");
   });
 });

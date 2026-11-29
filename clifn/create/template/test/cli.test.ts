@@ -107,6 +107,7 @@ describe("{{bin}}", () => {
     ["a missing argument", ["config", "set", "greeting", "--json"], "commander.missingArgument"],
     ["an unknown option", ["hello", "--bogus", "--json"], "commander.unknownOption"],
     ["an unknown command", ["nope", "--json"], "commander.unknownCommand"],
+    ["an excess argument", ["hello", "Ada", "Lovelace", "--json"], "commander.excessArguments"],
   ])("reports %s as one error document with --json", async (_case, args, reason) => {
     const result = await run(...args);
     expect(result.code).toBe(1);
@@ -122,6 +123,27 @@ describe("{{bin}}", () => {
     expect(result.code).toBe(1);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("unknown option '--bogus'");
+  });
+
+  it("refuses an excess argument to config set and keeps the saved value", async () => {
+    expect((await run("config", "set", "colour", "blue")).code).toBe(0);
+
+    const result = await run("config", "set", "colour", "light", "green", "--json");
+    expect(result.code).toBe(1);
+    expect(parseDocument(result.stdout)).toMatchObject({
+      ok: false,
+      error: { code: "USAGE_ERROR", details: { reason: "commander.excessArguments" } },
+    });
+
+    const read = await run("config", "get", "colour", "--json");
+    expect(parseDocument(read.stdout).data).toMatchObject({ key: "colour", value: "blue" });
+  });
+
+  it("reports an excess argument on stderr without --json", async () => {
+    const result = await run("hello", "Ada", "Lovelace");
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("too many arguments");
   });
 
   it("prints the help on stdout with --help, also with --json", async () => {

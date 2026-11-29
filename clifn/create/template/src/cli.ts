@@ -63,7 +63,7 @@ const args = process.argv.slice(2);
 const jsonRequested = (args.includes("--") ? args.slice(0, args.indexOf("--")) : args).includes("--json");
 
 /**
- * Reports a parse error (unknown command or option, missing argument) with commander's exit code: commander has
+ * Reports a parse error (unknown command or option, missing or excess argument) with commander's exit code: commander has
  * already written it to stderr in text mode; with `--json` it prints one `{"ok":false,"error":{...}}` document instead,
  * with the code `USAGE_ERROR`. `--help` and `--version` exit 0 after printing on stdout.
  */
@@ -95,9 +95,11 @@ const program = new Command()
   .name(BIN)
   .description(pkg.description ?? "")
   .version(pkg.version)
-  // Set before the commands are added, so they inherit both: commander throws instead of exiting, and keeps its error
-  // text off stderr when `--json` asks for a document.
+  // Set before the commands are added, so they inherit all three: commander throws instead of exiting, refuses
+  // arguments a command does not take (rather than dropping them, as in `config set key two words`), and keeps its
+  // error text off stderr when `--json` asks for a document.
   .exitOverride()
+  .allowExcessArguments(false)
   .configureOutput({
     writeErr: (text) => {
       if (!jsonRequested) {

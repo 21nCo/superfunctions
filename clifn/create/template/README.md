@@ -26,7 +26,7 @@ npm test
 
 Every command takes these flags:
 
-- `--json`: print exactly one JSON document on stdout, `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message"}}`, also for a mistyped command, option or argument (code `USAGE_ERROR`); messages go to stderr as JSON lines.
+- `--json`: print exactly one JSON document on stdout, `{"ok":true,"data":...}` or `{"ok":false,"error":{"code","message"}}`, also for a mistyped command or option and a missing or extra argument (code `USAGE_ERROR`); messages go to stderr as JSON lines. `--help` and `--version` are the exceptions: they print text and exit 0.
 - `-q, --quiet`: print errors only.
 - `--verbose`: print debug messages.
 - `--no-color`: turn off colour (`NO_COLOR` and `FORCE_COLOR` work too).
