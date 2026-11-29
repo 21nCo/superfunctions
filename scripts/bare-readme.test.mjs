@@ -177,6 +177,8 @@ test('frontDoorSpecifiers renames imports, installs and npx runs of the core and
     'npm i -D @fixture/cli',
     '$ pnpm add @fixture/core',
     'npx @fixture/cli init',
+    'npx @fixture/cli@latest init',
+    'npm install -D @fixture/cli@1.2.3',
     'npx -y @fixture/cli init',
     'npm exec --package=@fixture/cli -- fixture init',
     'The package "@fixture/core" is described in prose.',
@@ -193,6 +195,8 @@ test('frontDoorSpecifiers renames imports, installs and npx runs of the core and
     'npm i -D fixture',
     '$ pnpm add fixture',
     'npx fixture init',
+    'npx fixture@latest init',
+    'npm install -D fixture@1.2.3',
     'npx -y fixture init',
     'npm exec --package=fixture -- fixture init',
     'The package "@fixture/core" is described in prose.',
@@ -207,13 +211,16 @@ test('linkProblems rejects every relative target and broken image form the rewri
     '[![Logo](./logo.png)](./guide.md)', '[![Logo](./logo.png)](https://example.com/guide)', '[Docs ![badge](./badge.svg)](https://example.com)',
     "[guide](./guide.md 'Guide')", '[guide](./guide.md (Guide))',
     "<img src='./logo.png'>", '<a href=./guide.md>guide</a>', '<IMG SRC = "./logo.png">', "<a href = './guide.md'>Guide</a>", '<img srcset="./a.png 1x, ./b.png 2x">', '<video poster="./p.png">',
-    '> [guide]: ./guide.md', '- [guide]: ./guide.md', '[guide]:',
+    '> [guide]: ./guide.md', '- [guide]: ./guide.md', '[guide]:', '[a\\]b]: ./guide.md',
+    '<img alt="a > b" src="./logo.png">', '<a title="Open > Settings" href="./guide.md">Guide</a>',
+    '![Build\nstatus][badge]',
+    '> ```md\n> [x](./x.md)\n> ```',
   ]) {
     assert.notDeepEqual(linkProblems(rewrite(line)), [], line);
   }
   // The supported forms come out clean once rewritten.
   // (A code span closes only on a backtick run of the same length, so the link after ``a`b`` is a real link.)
-  for (const line of ['[x](./x.md)', '![x](./x.png "t")', '[x]: ./x.md', '<a href="./x.md">x</a>', '<img src="./x.png">', '[x](https://example.com) [y](#y) [z](mailto:a@b.c)', '``a`b`` [x](./x.md) `c`']) {
+  for (const line of ['[setup]: <./Setup Guide.md>', '<div data-action="expand">x</div>', '[x](./x.md)', '![x](./x.png "t")', '[x]: ./x.md', '<a href="./x.md">x</a>', '<img src="./x.png">', '[x](https://example.com) [y](#y) [z](mailto:a@b.c)', '``a`b`` [x](./x.md) `c`']) {
     assert.deepEqual(linkProblems(rewrite(line)), [], line);
   }
   // Code shows link syntax only with absolute URLs.
@@ -232,6 +239,9 @@ test('readmeProblems enforces the front-door README rules', () => {
   // The Packages section names the scoped core and CLI.
   assert.deepEqual(readmeProblems(good, manifest, { core: '@fixture/core', cli: '@fixture/cli' }), ['its "## Packages" section does not name @fixture/core', 'its "## Packages" section does not name @fixture/cli']);
   assert.deepEqual(readmeProblems(good.replace('## Packages', '## Packages\n\n`@fixture/core` and `@fixture/cli`'), manifest, { core: '@fixture/core', cli: '@fixture/cli' }), []);
+  // Exact names, in visible text.
+  assert.equal(readmeProblems(good.replace('## Packages', '## Packages\n\n`@fixture/core-old` and `@fixture/cli-old`'), manifest, { core: '@fixture/core', cli: '@fixture/cli' }).length, 2);
+  assert.equal(readmeProblems(good.replace('## Packages', '## Packages\n\n<!-- @fixture/core @fixture/cli -->'), manifest, { core: '@fixture/core', cli: '@fixture/cli' }).length, 2);
   assert.match(readmeProblems(good.replace('npx fixture init', ''), manifest).join(), /no `npx fixture`/);
   assert.deepEqual(readmeProblems(good.replace('npx fixture init', ''), { name: 'fixture', exports: {} }), []);
   assert.match(readmeProblems(good.replace("from 'fixture'", "from '@fixture/core'"), manifest).join(), /no import from "fixture"/);
@@ -327,6 +337,9 @@ test('--check reports an out-of-date README, a broken rule, a missing region and
   const openFence = checkout(t);
   write(path.join(openFence, 'fixture/cli/README.md'), '# @fixture/cli\n<!-- region:commands -->\n```bash\nnpx @fixture/cli init\n<!-- endregion:commands -->\n');
   assert.match((await run({ root: openFence })).problems.join('\n'), /leaves a code block open/);
+  const openComment = checkout(t);
+  write(path.join(openComment, 'fixture/cli/README.md'), '# @fixture/cli\n<!-- region:commands -->\nnpx @fixture/cli init\n<!--\n<!-- endregion:commands -->\n');
+  assert.match((await run({ root: openComment })).problems.join('\n'), /leaves an HTML comment open/);
 
   const noTemplate = checkout(t);
   rmSync(path.join(noTemplate, 'fixture/bare/README.template.md'));

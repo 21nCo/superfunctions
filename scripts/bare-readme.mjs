@@ -42,7 +42,9 @@ export class BareReadmeError extends Error {}
 /** A CommonMark code span: a backtick run closed by a run of exactly the same length. */
 const CODE_SPAN = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
 const isAbsolute = target => /^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(target);
-const URL_ATTRIBUTES = /\b(href|src|srcset|poster|data|action|formaction|cite|background|xlink:href)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi;
+const URL_ATTRIBUTES = /(?:^|\s)(href|src|srcset|poster|data|action|formaction|cite|background|xlink:href)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi;
+/** An HTML start tag, with `>` allowed inside quoted attribute values. */
+const HTML_TAG = /<[a-z][\w-]*(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
 
 /**
  * Link problems in a generated README. The rewriter handles a small set of forms (inline links and images with no title
@@ -60,13 +62,14 @@ export function linkProblems(text) {
   for (const match of text.matchAll(/\]\(\s*(<[^>\n]*>|[^\s)]*)/g)) {
     if (!isAbsolute(unwrap(match[1]))) report(match.index, `a relative link target the generator did not rewrite (${match[1] || 'empty'}); use [text](path) or ![alt](path), with no title or a double-quoted one`);
   }
-  for (const match of text.matchAll(/^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d+[.)])[ \t]+)?\[[^\]\n]+\]:[ \t]*(\S*)/gm)) {
+  for (const match of text.matchAll(/^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d+[.)])[ \t]+)?\[(?:\\.|[^\]\\\n])+\]:[ \t]*(<[^>\n]*>|\S*)/gm)) {
     if (match[1] === '') report(match.index, 'a reference definition with its destination on the next line; keep it on the same line');
     else if (!isAbsolute(unwrap(match[1]))) report(match.index, `a reference definition the generator did not rewrite (${match[1]}); start it at the beginning of a line`);
   }
-  for (const match of text.matchAll(/\[[^\]\n]*!\[/g)) report(match.index, 'an image inside a link; link the page in text instead');
-  for (const match of text.matchAll(/!\[[^\]\n]*\](?!\()/g)) report(match.index, `a reference-style image (${match[0]}); write it as an inline image ![alt](path)`);
-  for (const tag of text.matchAll(/<[a-z][\w-]*\b[^>]*>/gi)) {
+  // Alt text and link labels may span lines.
+  for (const match of text.matchAll(/\[[^\]]*!\[/g)) report(match.index, 'an image inside a link; link the page in text instead');
+  for (const match of text.matchAll(/!\[[^\]]*\](?!\()/g)) report(match.index, `a reference-style image (${match[0].replace(/\s+/g, ' ')}); write it as an inline image ![alt](path)`);
+  for (const tag of text.matchAll(HTML_TAG)) {
     for (const attribute of tag[0].matchAll(URL_ATTRIBUTES)) {
       const value = attribute[2].replace(/^["']|["']$/g, '');
       const urls = attribute[1].toLowerCase() === 'srcset' ? value.split(',').map(part => part.trim().split(/\s+/)[0]) : [value];
@@ -100,13 +103,15 @@ export function extractRegion(text, region, file) {
 function mapLines(lines, fn) {
   let fence = null;
   return lines.map(line => {
-    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    // A fence may sit inside a blockquote (`> ```).
+    const quoted = /^\s*(?:>\s?)*/.exec(line)[0];
+    const marker = /^\s*(`{3,}|~{3,})/.exec(line.slice(quoted.length))?.[1];
     if (fence === null && marker) {
       fence = marker;
       return fn(line, true);
     }
     if (fence !== null) {
-      if (marker && marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) fence = null;
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && line.slice(quoted.length).trim() === marker) fence = null;
       return fn(line, true);
     }
     return fn(line, false);
@@ -115,13 +120,12 @@ function mapLines(lines, fn) {
 
 /** Whether a code block opened in these lines is still open after the last one. */
 function fenceOpenAtEnd(lines) {
-  let fence = null;
-  for (const line of lines) {
-    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-    if (fence === null && marker) fence = marker;
-    else if (fence !== null && marker && marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) fence = null;
-  }
-  return fence !== null;
+  let open = false;
+  mapLines([...lines, ''], (line, inFence) => {
+    open = inFence;
+    return line;
+  });
+  return open;
 }
 
 export function shiftHeadings(lines, shift) {
@@ -204,23 +208,24 @@ export function frontDoorSpecifiers(lines, { name, core, cli }) {
   const installed = [core, cli].filter(Boolean);
   if (installed.length > 0) {
     const install = /^(\s*(?:\$\s+)?(?:npm\s+(?:install|i|add)|pnpm\s+(?:add|install|i)|yarn\s+add|bun\s+(?:add|install|i))\b)(.*)$/;
-    const token = new RegExp(`(^|\\s)(?:${installed.map(escape).join('|')})(?=$|\\s)`, 'g');
+    const token = new RegExp(`(^|\\s)(?:${installed.map(escape).join('|')})(@[^\\s@]+)?(?=$|\\s)`, 'g');
     out = out.map(line => {
       const match = install.exec(line);
       if (!match) return line;
       // A package named twice (core and CLI) becomes the front-door package once.
       let seen = false;
-      const rest = match[2].replace(token, (_, space) => {
+      const rest = match[2].replace(token, (_, space, selector = '') => {
         if (seen) return '';
         seen = true;
-        return `${space}${name}`;
+        return `${space}${name}${selector}`;
       });
       return match[1] + rest;
     });
   }
   if (cli) {
-    const run = new RegExp(`(\\bnpx\\s+(?:(?:-y|--yes)\\s+)?|\\bnpm\\s+exec\\s+(?:(?:-y|--yes)\\s+)?--package[= ])${escape(cli)}(?=$|[\\s\`'"])`, 'g');
-    out = out.map(line => line.replace(run, (_, lead) => `${lead}${name}`));
+    // A version or tag selector (`@latest`, `@1.2.3`) carries over to the bare name.
+    const run = new RegExp(`(\\bnpx\\s+(?:(?:-y|--yes)\\s+)?|\\bnpm\\s+exec\\s+(?:(?:-y|--yes)\\s+)?--package[= ])${escape(cli)}(@[^\\s\`'"@]+)?(?=$|[\\s\`'"])`, 'g');
+    out = out.map(line => line.replace(run, (_, lead, selector = '') => `${lead}${name}${selector}`));
   }
   return out;
 }
@@ -261,6 +266,8 @@ export function renderReadme({ root, dir, name, core, cli, base, included = new 
     if (!existsSync(sourcePath)) throw new BareReadmeError(`${dir}/${TEMPLATE_FILE} includes ${include[1]}, which does not exist`);
     const region = extractRegion(readFileSync(sourcePath, 'utf8').replace(/\r\n/g, '\n'), include[2], source);
     if (fenceOpenAtEnd(region)) throw new BareReadmeError(`${source} region "${include[2]}" leaves a code block open`);
+    const joined = region.join('\n');
+    if (joined.lastIndexOf('<!--') > joined.lastIndexOf('-->')) throw new BareReadmeError(`${source} region "${include[2]}" leaves an HTML comment open`);
     // An empty region (blank or only comments) includes nothing, so it does not count towards the regions a template must include.
     if (region.join('\n').replace(/<!--[\s\S]*?-->/g, '').trim() !== '') included.add(`${source}#${include[2]}`);
     out.push(...frontDoorSpecifiers(absolutizeLinks(shiftHeadings(region, Number(include[3] ?? 0)), source, base, root), { name, core, cli }));
@@ -300,9 +307,9 @@ export function readmeProblems(text, manifest, { core = null, cli = null } = {})
     // The section names the scoped packages this front door stands for.
     const start = prose.findIndex(line => /^##\s+Packages\s*$/.test(line));
     const end = prose.findIndex((line, index) => index > start && /^##\s/.test(line));
-    const section = prose.slice(start, end === -1 ? undefined : end).join('\n');
+    const section = prose.slice(start, end === -1 ? undefined : end).join('\n').replace(/<!--[\s\S]*?-->/g, '');
     for (const scoped of [core, cli].filter(Boolean)) {
-      if (!section.includes(scoped)) problems.push(`its "## Packages" section does not name ${scoped}`);
+      if (!new RegExp(`(?<![\\w@/.-])${escape(scoped)}(?![\\w/.-])`).test(section)) problems.push(`its "## Packages" section does not name ${scoped}`);
     }
   }
   if (!prose.some(line => /^#\s/.test(line))) problems.push('has no top-level "# " title');
