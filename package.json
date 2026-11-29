@@ -63,6 +63,7 @@
     "dev": "turbo run dev",
     "dev:filefn-demo-server": "npm --prefix filefn/examples/full-demo/server run dev",
     "lint": "turbo run lint",
+    "readmes:bare": "node scripts/bare-readme.mjs",
     "test": "node scripts/run-tests.mjs",
     "test:filefn-server-contract": "npm exec --yes --package=vitest@3.2.4 vitest --run filefn/server/tests/client-contract.test.ts",
     "test:filefn-swift": "swift test --package-path filefn/swift",
