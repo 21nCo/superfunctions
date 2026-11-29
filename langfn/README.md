@@ -72,7 +72,7 @@ This gate builds `langfn` and the workspace packages it depends on, type-checks 
 
 ## More docs
 
-- [Release contract](./SPEC.md): `next`'s dual-language `0.1.0` contract. Where it differs from this repository's TypeScript `0.2.3` release (Python surfaces and tests, pooled transports, the duplication check and the HTTP, MCP and observability smoke checks), the gate above and [RELEASE_GATE.md](./RELEASE_GATE.md) describe what this release ships and checks.
+- [Release contract](./SPEC.md): `next`'s dual-language `0.1.0` contract. Where it differs from this repository's TypeScript `0.2.4` release (Python surfaces and tests, pooled transports, the duplication check and the HTTP, MCP and observability smoke checks), the gate above and [RELEASE_GATE.md](./RELEASE_GATE.md) describe what this release ships and checks.
 - [Provider compatibility matrix](./COMPATIBILITY.md)
 - [Release-gate checklist](./RELEASE_GATE.md)
 - [TypeScript README](./typescript/README.md)
