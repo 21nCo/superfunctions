@@ -44,7 +44,17 @@ export interface ApifnMcpConfig {
   http?: number;
   /** Print the tools and skipped operations, then exit, as `--list` does. */
   list?: boolean;
+  /**
+   * The security schemes a router's routes name in their `security` (router documents only), each
+   * sent as a header the operator supplies: `{ keyAuth: { type: "apiKey", in: "header", name: "X-Api-Key" } }`.
+   */
+  securitySchemes?: Record<string, ApifnMcpSecurityScheme>;
 }
+
+/** A header-based security scheme the `mcp` block can declare for a router's document. */
+export type ApifnMcpSecurityScheme =
+  | { type: "apiKey"; in: "header"; name: string; description?: string }
+  | { type: "http"; scheme: string; bearerFormat?: string; description?: string };
 
 const DEFAULT_CONFIG_FILE = "apifn.config.ts";
 
@@ -83,7 +93,44 @@ const MCP_FIELDS = new Set([
   "maxResponseBytes",
   "http",
   "list",
+  "securitySchemes",
 ]);
+
+/** The fields of each scheme type `mcp.securitySchemes` accepts. */
+const SCHEME_FIELDS: Record<string, Record<string, (value: unknown) => boolean>> = {
+  apiKey: {
+    type: () => true,
+    in: (value) => value === "header",
+    name: (value) => typeof value === "string" && value.length > 0,
+    description: (value) => typeof value === "string",
+  },
+  http: {
+    type: () => true,
+    scheme: (value) => typeof value === "string" && value.length > 0,
+    bearerFormat: (value) => typeof value === "string",
+    description: (value) => typeof value === "string",
+  },
+};
+const REQUIRED_SCHEME_FIELDS: Record<string, string[]> = { apiKey: ["in", "name"], http: ["scheme"] };
+
+function validateMcpSecuritySchemes(value: unknown): void {
+  if (value === undefined) return;
+  if (!isPlainRecord(value)) throw new Error("mcp.securitySchemes must be an object of scheme name to scheme");
+  for (const [name, scheme] of ownDataEntries(value, "mcp.securitySchemes")) {
+    const at = `mcp.securitySchemes.${name}`;
+    if (!isPlainRecord(scheme)) throw new Error(`${at} must be a plain object`);
+    const fields = new Map(ownDataEntries(scheme, at));
+    const type = fields.get("type");
+    const checks = typeof type === "string" && Object.hasOwn(SCHEME_FIELDS, type) ? SCHEME_FIELDS[type] : undefined;
+    if (!checks) throw new Error(`${at}.type must be "apiKey" or "http"`);
+    for (const [key, field] of fields) {
+      if (!Object.hasOwn(checks, key)) throw new Error(`Unknown config field: ${at}.${key}`);
+      if (!checks[key](field)) throw new Error(`${at}.${key} is not valid for an ${type} scheme${key === "in" ? ' (only "header")' : ""}`);
+    }
+    const missing = REQUIRED_SCHEME_FIELDS[type as string].find((key) => !fields.has(key));
+    if (missing) throw new Error(`${at}.${missing} is required for an ${type} scheme`);
+  }
+}
 
 function ensureInteger(value: unknown, pathLabel: string, min: number, max: number): void {
   if (value !== undefined && (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max)) {
@@ -163,6 +210,7 @@ function validateMcpConfig(value: unknown): void {
       }
     }
   }
+  validateMcpSecuritySchemes(mcp.securitySchemes);
 }
 
 /**
@@ -177,6 +225,9 @@ export function snapshotMcpConfig(mcp: ApifnMcpConfig): ApifnMcpConfig {
     if (value === undefined) continue;
     if (Array.isArray(value)) snapshot[key] = Array.from({ length: value.length }, (_, index) => value[index] as string);
     else if (key === "headers") snapshot.headers = Object.fromEntries(Object.entries(value as Record<string, string>));
+    else if (key === "securitySchemes") {
+      snapshot.securitySchemes = Object.fromEntries(Object.entries(value as object).map(([name, scheme]) => [name, { ...scheme }]));
+    }
     else snapshot[key] = value;
   }
   validateMcpConfig(snapshot);

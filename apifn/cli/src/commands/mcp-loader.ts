@@ -14,6 +14,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { loadConfig, snapshotMcpConfig, type ApifnMcpConfig } from "../config.js";
+import { types } from "node:util";
 import { buildSpecFromRouter } from "./generate.js";
 import type { Router } from "@superfunctions/http";
 import { assertPlainData, assertSecurityRequirements } from "./mcp-plain-data.js";
@@ -60,6 +61,9 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error(`${specPath} is not an OpenAPI document object`);
     }
+    if (mcp.securitySchemes !== undefined) {
+      throw new Error(`mcp.securitySchemes applies only to router documents; declare components.securitySchemes in ${specPath}.`);
+    }
     return { doc: plainDocument(parsed, specPath), mcp };
   }
   if (request.routerPath === undefined && config.router === undefined) {
@@ -74,30 +78,51 @@ async function load(request: McpLoadRequest): Promise<{ doc: Record<string, unkn
       "Config field openapi.security is not applied to router documents; declare security on each route's meta instead."
     );
   }
-  const { doc } = await buildSpecFromRouter({ routerPath: request.routerPath, cwd, config, checkRouter: checkRouteSecurity });
+  const { doc } = await buildSpecFromRouter({
+    routerPath: request.routerPath,
+    cwd,
+    config,
+    prepareRouter: snapshotRouter,
+    securitySchemes: mcp.securitySchemes,
+  });
   return { doc: plainDocument(doc, "The router's OpenAPI document"), mcp };
 }
 
-/** Fails unless every route's `security` metadata is absent or well-formed requirements. */
-function checkRouteSecurity(router: Router<unknown>): void {
-  for (const route of router.getRoutes()) {
-    const meta: unknown = route.meta;
-    if (meta === null || (typeof meta !== "object" && typeof meta !== "function") || !("security" in meta)) continue;
-    const operationId = (meta as { operationId?: unknown }).operationId;
-    const name = `${String(route.method).toUpperCase()} ${route.path}${typeof operationId === "string" ? ` (${operationId})` : ""}`;
-    // The introspector reads a descriptor only from a non-array object; any other container
-    // would have its security ignored.
-    if (typeof meta === "function" || Array.isArray(meta)) {
-      throw new Error(
-        `Route ${name}: meta is ${typeof meta === "function" ? "a function" : "an array"}, so its security is not read; use a plain object`
-      );
-    }
-    try {
-      assertSecurityRequirements((meta as { security?: unknown }).security, "security");
-    } catch (error) {
-      throw new Error(`Route ${name}: ${error instanceof Error ? error.message : String(error)}`);
-    }
+/**
+ * The routes as read once, each declared `security` checked and copied: the document is built from
+ * this snapshot, so a router that answers differently on a later read (its getRoutes or a security
+ * getter) cannot change what was checked. Fails unless every `security` is absent or well-formed.
+ */
+function snapshotRouter(router: Router<unknown>): Router<unknown> {
+  const routes = Array.from(router.getRoutes(), (route) => {
+    const { method, path: routePath, meta } = route;
+    return { method, path: routePath, meta: snapshotMeta(meta, `${String(method).toUpperCase()} ${routePath}`) };
+  });
+  return { getRoutes: () => routes } as unknown as Router<unknown>;
+}
+
+function snapshotMeta(meta: unknown, route: string): unknown {
+  if (meta === null || (typeof meta !== "object" && typeof meta !== "function")) return meta;
+  // A Proxy could answer the checks below differently from the generator's later reads.
+  if (types.isProxy(meta)) throw new Error(`Route ${route}: meta is a Proxy; use a plain object`);
+  if (!("security" in meta)) return meta;
+  const operationId = (meta as { operationId?: unknown }).operationId;
+  const name = `${route}${typeof operationId === "string" ? ` (${operationId})` : ""}`;
+  // The introspector reads a descriptor only from a non-array object; any other container
+  // would have its security ignored.
+  if (typeof meta === "function" || Array.isArray(meta)) {
+    throw new Error(
+      `Route ${name}: meta is ${typeof meta === "function" ? "a function" : "an array"}, so its security is not read; use a plain object`
+    );
   }
+  const security = (meta as { security?: unknown }).security;
+  try {
+    assertSecurityRequirements(security, "security");
+  } catch (error) {
+    throw new Error(`Route ${name}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  // The checked value, copied, shadows the original: every other field still reads through.
+  return Object.create(meta, { security: { value: structuredClone(security), enumerable: true } });
 }
 
 /**

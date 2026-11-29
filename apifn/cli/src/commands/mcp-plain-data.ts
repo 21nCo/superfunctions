@@ -4,6 +4,7 @@
  * class instance would arrive as something else (a Map security requirement as `{}`, read as no
  * credential), so the load fails instead, naming where.
  */
+import { types } from "node:util";
 
 /** `$.paths["/users"].get.security[0]`: the location of `key` under `parent`. */
 function childPath(parent: string, key: string | number): string {
@@ -16,6 +17,20 @@ function describe(value: unknown): string {
   if (typeof value !== "object") return typeof value === "number" ? String(value) : typeof value;
   const name = (Object.getPrototypeOf(value) as { constructor?: { name?: unknown } } | null)?.constructor?.name;
   return typeof name === "string" && name ? `a ${name}` : "an object with a custom prototype";
+}
+
+/**
+ * What an object that keeps its contents outside its own properties is (a Map's entries, a
+ * Proxy's traps), whatever its prototype says: a null-prototype Map would otherwise pass as `{}`.
+ */
+function exoticKind(value: object): string | undefined {
+  if (types.isProxy(value)) return "a Proxy";
+  if (types.isMap(value) || types.isWeakMap(value)) return "a Map";
+  if (types.isSet(value) || types.isWeakSet(value)) return "a Set";
+  const builtIn =
+    types.isDate(value) || types.isRegExp(value) || types.isBoxedPrimitive(value) || types.isNativeError(value) ||
+    types.isPromise(value) || types.isArrayBufferView(value) || types.isAnyArrayBuffer(value);
+  return builtIn ? "a built-in object" : undefined;
 }
 
 /**
@@ -40,6 +55,9 @@ export function assertPlainData(value: unknown, path = "$"): void {
     if (isArray ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) {
       throw new Error(`${at} is ${describe(current)}, not a plain ${isArray ? "array" : "object"}`);
     }
+    // A plain prototype can hide a Map's entries or a Proxy's traps (Object.setPrototypeOf(map, null)).
+    const kind = exoticKind(current);
+    if (kind) throw new Error(`${at} is ${kind}, not plain data`);
     ancestors.add(current);
     const keys = Reflect.ownKeys(current);
     if (isArray) {

@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
-import { Readable, type Writable } from "node:stream";
+import { finished, Readable, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -467,7 +467,7 @@ export class LineTransport implements McpTransport {
     if (this.isClosed) return;
     this.isClosed = true;
     this.input.off("data", this.onData);
-    this.input.off("error", this.onInputError);
+    releaseInputErrors(this.input, this.onInputError);
     this.output.off("error", this.onOutputError);
     this.output.off("close", this.onOutputEnd);
     this.output.off("finish", this.onOutputEnd);
@@ -486,12 +486,28 @@ export class LineTransport implements McpTransport {
 function ignoreOutputError(): void {}
 
 /**
+ * Removes `listener` from the input's "error" listeners. A destroyed input may still be about to
+ * emit "error" (destroy emits it on a later tick): it keeps a no-op sink until it has finished, so
+ * that is never uncaught, and a healthy input is left with its listener count as it was.
+ */
+function releaseInputErrors(input: Readable, listener: (error: Error) => void): void {
+  input.off("error", listener);
+  if (!input.destroyed) return;
+  const sink = () => {};
+  input.on("error", sink);
+  const cleanup = finished(input, () => {
+    cleanup();
+    input.off("error", sink);
+  });
+}
+
+/**
  * Resolves on abort or when `stdin` ends or closes (at once if it already has), removing every
  * listener it added on whichever path wins.
  */
 export function waitForShutdown(signal: AbortSignal | undefined, stdin?: Readable): Promise<void> {
   return new Promise((resolve) => {
-    if (signal?.aborted || stdin?.readableEnded || stdin?.destroyed) return resolve();
+    if (signal?.aborted || stdin?.readableEnded || stdin?.destroyed || stdin?.closed) return resolve();
     const done = () => {
       signal?.removeEventListener("abort", done);
       stdin?.removeListener("end", done);
@@ -522,7 +538,9 @@ async function serveStdio(
     watch?.stop();
   }
   try {
-    await waitForShutdown(signal ? AbortSignal.any([signal, stopped.signal]) : stopped.signal, stdin);
+    // An input that ended or closed while the config loaded (recorded by the watch) ends serving too.
+    const signals = [signal, stopped.signal, watch?.signal].filter((each) => each !== undefined);
+    await waitForShutdown(AbortSignal.any(signals), stdin);
   } finally {
     await server.close();
     await transport.close();
@@ -679,7 +697,8 @@ async function loadAndServe(
     const loaded = await loadInChild(
       { cwd, configPath: args.configPath, routerPath: args.routerPath, specPath: args.specPath },
       options.writeStderr,
-      options.signal
+      // In stdio mode a stream failure, or an input that ended, stops loading too: the client is gone.
+      watch && options.signal ? AbortSignal.any([options.signal, watch.signal]) : (watch?.signal ?? options.signal)
     );
     if (!loaded) return 0;
     const { doc, mcp } = loaded;
@@ -725,31 +744,44 @@ async function loadAndServe(
 
 interface StdioWatch {
   readonly failure: () => Error | undefined;
+  /** Aborts at the first failure, or once the input ends or closes. */
+  readonly signal: AbortSignal;
   readonly stop: () => void;
 }
 
 /**
- * Records the first failure of the stdio streams until `stop()`: an input error, or an output
- * error, close or finish. One that comes before the transport owns the streams (while the config
- * loads) is then neither an uncaught "error" nor lost: the transport fails with it at start. An
- * input that only ended or closed is not a failure; serving sees that state and returns at once.
+ * The stdio streams' one owner from command start until the transport takes them over: records
+ * the first failure (an input error, or an output error, close or finish) and whether the input
+ * ended or closed, and aborts `signal` at either, so loading stops (its loader killed) and serving
+ * never starts on a gone client. A failure before start is then neither uncaught nor lost: the
+ * transport fails with it at start. `stop()` is idempotent and leaves the streams' listeners as
+ * they were (an input mid-destroy keeps an error sink until it closes).
  */
 function watchStdio(input: Readable, output: Writable): StdioWatch {
   let failure: Error | undefined;
+  const controller = new AbortController();
   const onError = (error: Error) => {
     failure ??= error;
+    controller.abort();
   };
-  const onOutputEnd = () => {
-    failure ??= new Error("The stdio output closed before serving started");
-  };
+  const onOutputEnd = () => onError(new Error("The stdio output closed before serving started"));
+  const onInputEnd = () => controller.abort();
   input.on("error", onError);
+  input.on("end", onInputEnd);
+  input.on("close", onInputEnd);
   output.on("error", onError);
   output.on("close", onOutputEnd);
   output.on("finish", onOutputEnd);
+  let stopped = false;
   return {
     failure: () => failure,
+    signal: controller.signal,
     stop() {
-      input.off("error", onError);
+      if (stopped) return;
+      stopped = true;
+      releaseInputErrors(input, onError);
+      input.off("end", onInputEnd);
+      input.off("close", onInputEnd);
       output.off("error", onError);
       output.off("close", onOutputEnd);
       output.off("finish", onOutputEnd);

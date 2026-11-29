@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { stringify as toYaml } from "yaml";
 import { fromRouter } from "@apifn/core";
-import type { OpenAPIDocument } from "@apifn/core";
+import type { OpenAPIDocument, SecuritySchemeObject } from "@apifn/core";
 import type { Router } from "@superfunctions/http";
 import type { ApifnConfig } from "../config.js";
 import { loadRouterModule } from "../utils/router-loader.js";
@@ -34,8 +34,13 @@ export async function buildSpecFromRouter(options: {
   config: ApifnConfig;
   /** Called with the router module's file right before it is imported. */
   beforeImport?: (file: string) => void;
-  /** Called with the loaded router before its document is built; throwing fails the build. */
-  checkRouter?: (router: Router<unknown>) => void;
+  /**
+   * Called with the loaded router before its document is built; the document is built from the
+   * router it returns (a checked snapshot, say). Throwing fails the build.
+   */
+  prepareRouter?: (router: Router<unknown>) => Router<unknown>;
+  /** Added as the document's components.securitySchemes (`apifn mcp` only; generate and check pass none). */
+  securitySchemes?: Record<string, SecuritySchemeObject>;
 }): Promise<{ doc: OpenAPIDocument; routeCount: number; routerFile: string }> {
   const routerPath = options.routerPath ?? options.config.router;
 
@@ -43,8 +48,8 @@ export async function buildSpecFromRouter(options: {
     throw new Error("Router path is required. Pass [router-path] or set config.router.");
   }
 
-  const { router, file: routerFile } = await loadRouterModule(routerPath, options.cwd, options.beforeImport);
-  options.checkRouter?.(router);
+  const { router: loadedRouter, file: routerFile } = await loadRouterModule(routerPath, options.cwd, options.beforeImport);
+  const router = options.prepareRouter ? options.prepareRouter(loadedRouter) : loadedRouter;
   const routes = router.getRoutes();
 
   const configuredInfo = options.config.openapi?.info;
@@ -55,6 +60,7 @@ export async function buildSpecFromRouter(options: {
       ...configuredInfo,
     },
     servers: options.config.openapi?.servers,
+    ...(options.securitySchemes ? { securitySchemes: options.securitySchemes } : {}),
   });
 
   return { doc, routeCount: routes.length, routerFile };

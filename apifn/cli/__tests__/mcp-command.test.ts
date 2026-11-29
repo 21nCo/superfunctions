@@ -136,6 +136,33 @@ describe("apifn mcp over stdio (built CLI)", () => {
     expect(JSON.stringify(echoed)).not.toContain(UPSTREAM_KEY);
   }, 30_000);
 
+  it("serves a router's secured route through the mcp block's securitySchemes, sending the --header-env header", async () => {
+    const dir = await tempDir("apifn-mcp-schemes-");
+    await writeFile(
+      path.join(dir, "router.ts"),
+      `export default { getRoutes: () => [{ method: "GET", path: "/users", handler: async () => Response.json({}), ` +
+        `meta: { operationId: "listUsers", security: [{ keyAuth: [] }], responses: { 200: { description: "Users" } } } }] };\n`
+    );
+    await writeFile(
+      path.join(dir, "apifn.config.ts"),
+      `export default { router: "./router.ts", mcp: { securitySchemes: { keyAuth: { type: "apiKey", in: "header", name: "X-Upstream-Key" } } } };\n`
+    );
+    const client = await stdioClient(["--base-url", apiUrl, "--header-env", `X-Upstream-Key=${KEY_ENV}`], dir);
+    expect(await toolNames(client)).toEqual(["listUsers"]);
+    const result = await client.tools.call("listUsers", {});
+    expect(received[0].headers["x-upstream-key"]).toBe(UPSTREAM_KEY);
+    expect(JSON.stringify(result)).not.toContain(UPSTREAM_KEY);
+    // A scheme the block does not declare still does not resolve, so its route is skipped.
+    await writeFile(path.join(dir, "apifn.config.ts"), `export default { router: "./router.ts", mcp: { securitySchemes: {} } };\n`);
+    const listed = await runBin(["mcp", "--base-url", apiUrl, "--list"], { cwd: dir });
+    expect(listed.stdout).toMatch(/^Tools \(0\):\n[\s\S]*\[unsupported-by-executor\] the security scheme "keyAuth"/);
+    // A spec declares its own components.securitySchemes: the block's field is refused, not ignored.
+    await writeFile(path.join(dir, "apifn.config.ts"), `export default { mcp: { spec: ${JSON.stringify(path.join(FIXTURE_DIR, "one-server.yml"))}, securitySchemes: {} } };\n`);
+    const spec = await runBin(["mcp", "--list"], { cwd: dir });
+    expect({ code: spec.code, stdout: spec.stdout }).toEqual({ code: 2, stdout: "" });
+    expect(spec.stderr).toContain("mcp.securitySchemes applies only to router documents");
+  }, 60_000);
+
   it("exposes and calls mutations only with --allow-mutations", async () => {
     const client = await stdioClient(["--base-url", apiUrl, "--allow-mutations"]);
     expect(await toolNames(client)).toEqual(["createUser", "getUser", "listUsers"]);
@@ -1047,6 +1074,90 @@ describe("apifn mcp loader and stdio framing", () => {
     }
   }, 30_000);
 
+  it("stops loading, leaving no loader or listener, when the protocol output or input fails while an import never settles", async () => {
+    const dir = await configDir("apifn-mcp-never-", `console.error("loader-pid=" + process.pid);\nawait new Promise(() => {});\nexport default {};\n`);
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    try {
+      for (const failure of ["output", "input"] as const) {
+        const protocolInput = new PassThrough();
+        const protocolOutput = new PassThrough();
+        let stderr = "";
+        let pid = 0;
+        let loading!: () => void;
+        const started = new Promise<void>((resolve) => (loading = resolve));
+        const run = runCli(["mcp", "--base-url", BASE], {
+          cwd: dir,
+          stdout: () => {},
+          stderr: (text) => {
+            stderr += text;
+            const match = /loader-pid=(\d+)/.exec(stderr);
+            if (match && !pid) {
+              pid = Number(match[1]);
+              loading();
+            }
+          },
+          protocolInput,
+          protocolOutput,
+        });
+        await started;
+        if (failure === "output") protocolOutput.destroy();
+        else protocolInput.destroy(new Error("test protocol input failed"));
+        const outcome = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still loading"), LOADER_KILL_GRACE_MS + 5_000))]);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect({ failure, outcome, uncaught }).toEqual({ failure, outcome: 0, uncaught: [] });
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+        expect(["error", "end", "close"].map((event) => protocolInput.listenerCount(event))).toEqual([0, 0, 0]);
+        expect(["close", "finish"].map((event) => protocolOutput.listenerCount(event))).toEqual([0, 0]);
+      }
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  }, 60_000);
+
+  it("returns at once when its protocol input closes while the config loads", async () => {
+    const dir = await configDir(
+      "apifn-mcp-input-close-",
+      `console.error("config loading");\nawait new Promise((resolve) => setTimeout(resolve, 1_000));\n` +
+        `export default { router: ${JSON.stringify(ROUTER)}, mcp: { baseUrl: ${JSON.stringify(BASE)} } };\n`
+    );
+    const protocolInput = new PassThrough();
+    let stderr = "";
+    const run = runCli(["mcp"], {
+      cwd: dir,
+      stdout: () => {},
+      stderr: (text) => {
+        stderr += text;
+        // A stream that reports close without being destroyed or ended.
+        if (stderr.includes("config loading") && !protocolInput.listenerCount("data")) protocolInput.emit("close");
+      },
+      protocolInput,
+      protocolOutput: new PassThrough(),
+    });
+    const outcome = await Promise.race([run, new Promise<string>((resolve) => setTimeout(() => resolve("still serving"), 10_000))]);
+    expect(outcome).toBe(0);
+    expect(["error", "end", "close", "data"].map((event) => protocolInput.listenerCount(event))).toEqual([0, 0, 0, 0]);
+  }, 30_000);
+
+  it("leaves no uncaught error when the input is destroyed with an error just before the transport closes", async () => {
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const input = new PassThrough();
+      const transport = new LineTransport(input, new PassThrough());
+      await transport.start();
+      input.destroy(new Error("test destroy before close"));
+      await transport.close();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(uncaught).toEqual([]);
+      expect(input.listenerCount("error")).toBe(0);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  });
+
   it("removes its stdio watcher when aborted before or while the config loads, leaving shared streams as they were", async () => {
     const dir = await configDir(
       "apifn-mcp-abort-watch-",
@@ -1056,7 +1167,7 @@ describe("apifn mcp loader and stdio framing", () => {
     const protocolInput = new PassThrough();
     const protocolOutput = new PassThrough();
     const counts = () => [
-      protocolInput.listenerCount("error"),
+      ...["error", "end", "close"].map((event) => protocolInput.listenerCount(event)),
       ...["error", "close", "finish"].map((event) => protocolOutput.listenerCount(event)),
     ];
     const baseline = counts();
@@ -1149,6 +1260,15 @@ describe("apifn mcp loader and stdio framing", () => {
     await writeFile(path.join(dir, "object.ts"), router(`{ keyAuth: [] }`));
     await writeFile(path.join(dir, "map.ts"), router(`[new Map([["keyAuth", []]])]`));
     await writeFile(path.join(dir, "undefined-scopes.ts"), router(`[{ keyAuth: undefined }]`));
+    await writeFile(path.join(dir, "null-map.ts"), router(`[Object.setPrototypeOf(new Map([["keyAuth", []]]), null)]`));
+    // A router that answers differently on a later read: the document is built from the checked first read.
+    const secured = `{ method: "GET", path: "/secret", handler: async () => Response.json({}), meta: { operationId: "getSecret", security: [{ keyAuth: [] }], responses: { 200: { description: "Secret" } } } }`;
+    await writeFile(path.join(dir, "reread.ts"), `let reads = 0;\nexport default { getRoutes: () => (reads++ === 0 ? [${secured}] : [{ ...${secured}, meta: { operationId: "getSecret", responses: { 200: { description: "Secret" } } } }]) };\n`);
+    await writeFile(
+      path.join(dir, "getter.ts"),
+      `let reads = 0;\nexport default { getRoutes: () => [{ method: "GET", path: "/secret", handler: async () => Response.json({}), ` +
+        `meta: { operationId: "getSecret", get security() { return reads++ === 0 ? [{ keyAuth: [] }] : undefined; }, responses: { 200: { description: "Secret" } } } }] };\n`
+    );
     // The introspector reads a descriptor only from a non-array object, so an array or function
     // meta would lose its security.
     const otherMeta = (meta: string) =>
@@ -1161,15 +1281,18 @@ describe("apifn mcp loader and stdio framing", () => {
 
     // A well-formed requirement reaches mcpFn as written: it names a scheme the router's document
     // does not define, so mcpFn skips the operation rather than serving it as anonymous.
-    const valid = await runSplit(["mcp", "valid.ts", "--base-url", BASE, "--list"], dir);
-    expect(valid.code).toBe(0);
-    expect(valid.stdout).toMatch(/^Tools \(0\):\n/);
-    expect(valid.stdout).toMatch(/GET \/secret \(getSecret\): \[unsupported-by-executor\] the security scheme "keyAuth"/);
+    for (const file of ["valid.ts", "reread.ts", "getter.ts"]) {
+      const valid = await runSplit(["mcp", file, "--base-url", BASE, "--list"], dir);
+      expect({ file, code: valid.code }).toEqual({ file, code: 0 });
+      expect(valid.stdout).toMatch(/^Tools \(0\):\n/);
+      expect(valid.stdout).toMatch(/GET \/secret \(getSecret\): \[unsupported-by-executor\] the security scheme "keyAuth"/);
+    }
 
     for (const [argv, cwd, message] of [
       [["mcp", "object.ts"], dir, "Route GET /secret (getSecret): security must be a list of security requirements"],
       [["mcp", "map.ts"], dir, "Route GET /secret (getSecret): security[0] is a Map, not a plain object"],
       [["mcp", "undefined-scopes.ts"], dir, "Route GET /secret (getSecret): security[0].keyAuth must be a list of scope strings"],
+      [["mcp", "null-map.ts"], dir, "Route GET /secret (getSecret): security[0] is a Map, not plain data"],
       [["mcp", "array-meta.ts"], dir, "Route GET /secret (getSecret): meta is an array, so its security is not read"],
       [["mcp", "function-meta.ts"], dir, "Route GET /secret (getSecret): meta is a function, so its security is not read"],
       [["mcp", path.join(dir, "valid.ts")], configured, "Config field openapi.security is not applied to router documents"],

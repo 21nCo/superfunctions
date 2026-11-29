@@ -70,6 +70,9 @@ describe("config loading", () => {
     );
     const { config } = await loadConfig({ cwd });
     expect(config.mcp).toMatchObject({ headers: { Authorization: "API_TOKEN" }, http: 8080, list: true });
+    const schemes = "{ keyAuth: { type: 'apiKey', in: 'header', name: 'X-Api-Key' }, bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'opaque' } }";
+    await write(`{ securitySchemes: ${schemes} }`);
+    expect((await loadConfig({ cwd })).config.mcp?.securitySchemes?.keyAuth).toEqual({ type: "apiKey", in: "header", name: "X-Api-Key" });
     // A null-prototype record is a plain object too.
     await write("Object.assign(Object.create(null), { headers: Object.assign(Object.create(null), { Authorization: 'API_TOKEN' }) })");
     expect((await loadConfig({ cwd })).config.mcp?.headers).toEqual({ Authorization: "API_TOKEN" });
@@ -108,6 +111,11 @@ describe("config loading", () => {
       ["{ exclude: new (class extends Array { toJSON() { return []; } })('deleteUser') }", "mcp.exclude must be a string[]"],
       ["{ exclude: Object.assign(['deleteUser'], { toJSON: () => [] }) }", "mcp.exclude must be a string[]"],
       ["{ include: [, 'getUser'] }", "mcp.include must be a string[]"],
+      ["{ securitySchemes: { keyAuth: { type: 'apiKey', in: 'query', name: 'key' } } }", "mcp.securitySchemes.keyAuth.in is not valid for an apiKey scheme"],
+      ["{ securitySchemes: { keyAuth: { type: 'apiKey', in: 'header' } } }", "mcp.securitySchemes.keyAuth.name is required"],
+      ["{ securitySchemes: { keyAuth: { type: 'http', scheme: 'bearer', flows: {} } } }", "Unknown config field: mcp.securitySchemes.keyAuth.flows"],
+      ["{ securitySchemes: { keyAuth: { type: 'oauth2' } } }", 'mcp.securitySchemes.keyAuth.type must be "apiKey" or "http"'],
+      ["{ securitySchemes: new Map() }", "mcp.securitySchemes must be an object"],
     ];
     for (const [mcp, message] of rejected) {
       await write(mcp);
