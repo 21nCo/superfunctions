@@ -10,9 +10,9 @@ name: JavaScript test results
 # Depot files a report under the reporting job's own commit and branch (its OIDC token), and this job runs on the
 # default branch. So it reports only CI runs of pushes to the default branch whose tested commit is still the branch's
 # tip: those are the runs whose commit and branch the token names. Pull request results stay in the CI run and its
-# javascript-test-results artifact. The job also runs only when the repository variable DEPOT_TEST_RESULTS is "true"
-# (Depot's runners must first be allowed to take this public repository's jobs) and never for a fork's run. It reads the
-# reports as data: nothing from the artifact is executed.
+# javascript-test-results-<attempt> artifact. The job also runs only when the repository variable DEPOT_TEST_RESULTS
+# is "true" (Depot's runners must first be allowed to take this public repository's jobs) and never for a fork's run.
+# It reads the reports as data: nothing from the artifact is executed.
 
 on:
   workflow_run:
