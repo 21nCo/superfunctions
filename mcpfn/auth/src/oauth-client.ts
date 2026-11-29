@@ -231,9 +231,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       typeof store.takePendingAuthorization === "function" &&
       typeof store.deletePendingAuthorization === "function" &&
       typeof store.getPendingAuthorizationGeneration === "function";
-    this.versioned = store.consistency === "compare-and-set";
+    // A store the provider created for itself has no other writer: its own
+    // refreshes stay last-writer-wins, as before 0.2.0, with or without
+    // coordinateFetch().
+    this.versioned = options.store !== undefined && store.consistency === "compare-and-set";
     if (
-      this.versioned &&
+      store.consistency === "compare-and-set" &&
       (
         typeof store.getTokenRecord !== "function" ||
         typeof store.compareAndSetTokens !== "function" ||
@@ -498,7 +501,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
 
   async invalidateCredentials(scope: McpFnOAuthCredentialScope): Promise<void> {
     if (scope === "tokens") return this.invalidateTokens();
-    if (scope === "all") this.rejections.length = 0;
+    // Recorded rejections are kept: each removes only the token version it
+    // was rejected at, so one older than this clear removes nothing newer.
     if (scope === "all" || scope === "verifier" || scope === "state") {
       // The store retires every pending authorization of the session. An
       // exchange this instance started keeps its context, so its late
@@ -627,9 +631,17 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       };
       if (await this.store.claimTokenRefresh!(claim, this.now())) {
         if (rejectedHere) {
-          // No refresh of this version is under way: the removal stands.
-          await this.store.releaseTokenRefresh!(claim.holder).catch(() => undefined);
-          return this.answerWithCurrent(base, current);
+          // No refresh of this version is under way now. The holder that was
+          // may have restored its rotation over the removal and released the
+          // claim since the read above, so answer from a read made under the
+          // claim.
+          let settled: McpFnVersionedTokens;
+          try {
+            settled = await this.store.getTokenRecord!();
+          } finally {
+            await this.store.releaseTokenRefresh!(claim.holder).catch(() => undefined);
+          }
+          return this.answerWithCurrent(base, settled);
         }
         const result = await this.refreshUnderClaim(refreshToken, base, claim, send);
         if (result) return result;
@@ -853,7 +865,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private async saveExchange(value: OAuthTokens, context: ExchangeContext): Promise<void> {
     await this.emit("token-exchange", "started", undefined, { storage: this.store.security });
     try {
-      await this.writeTokensWhile(value, () => this.isExchangeCurrent(context));
+      await this.writeExchangeTokens(value, context);
       await this.finishAuthorization(context);
       await this.emit("token-exchange", "succeeded", undefined, {
         tokenType: value.token_type,
@@ -871,12 +883,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   /**
-   * Stores a refresh response the SDK received without `coordinateFetch()`.
-   * Its start cannot be told, so on a compare-and-set store it is
-   * last-writer-wins among this instance's refreshes, with two limits: it
-   * never recreates removed tokens, and it never replaces tokens whose
-   * refresh token this instance did not hand out (another worker stored
-   * them after every refresh this instance could have sent).
+   * A refresh response the SDK received without `coordinateFetch()`. Nothing
+   * tells which token version its request started from, so on a
+   * compare-and-set store it is not stored: the stored tokens are kept and
+   * the save fails, rather than overwriting tokens another refresh stored or
+   * reporting tokens that were never stored as authorized. Without
+   * compare-and-set it is last-writer-wins.
    */
   private async saveRefresh(value: OAuthTokens): Promise<void> {
     if (!this.versioned || this.handedOut.size === 0) {
@@ -886,38 +898,14 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       return;
     }
     await this.emit("token-refresh", "started", undefined, { storage: this.store.security });
-    try {
-      for (let attempt = 0; attempt < TOKEN_WRITE_ATTEMPTS; attempt += 1) {
-        const current = await this.store.getTokenRecord!();
-        if (!current.tokens) {
-          // The session was signed out or its tokens were rejected meanwhile:
-          // the SDK must not report these tokens as authorized.
-          throw Object.assign(
-            new Error("The OAuth session no longer holds tokens; this refresh response was not stored"),
-            { code: "MCPFN_OAUTH_REFRESH_SUPERSEDED" },
-          );
-        }
-        const stored = current.tokens.refresh_token;
-        if (stored === undefined || !this.handedOut.has(stored)) {
-          await this.emit("token-refresh", "succeeded", "MCPFN_OAUTH_REFRESH_SUPERSEDED", {
-            superseded: true,
-            storage: this.store.security,
-          });
-          return;
-        }
-        if (await this.store.compareAndSetTokens!(value, current.version)) {
-          await this.emitRefreshStored(value);
-          return;
-        }
-      }
-      throw storageConflict();
-    } catch (error) {
-      await this.emit("token-refresh", "failed", readCode(error) ?? "MCPFN_OAUTH_STORAGE_FAILED", {
-        message: error instanceof Error ? error.message : String(error),
-        storage: this.store.security,
-      });
-      throw error;
-    }
+    const error = uncoordinatedRefresh("this refresh response was not stored");
+    await this.emit("token-refresh", "failed", error.code, {
+      message: error.message,
+      superseded: true,
+      uncoordinated: true,
+      storage: this.store.security,
+    });
+    throw error;
   }
 
   private async saveDirectly(value: OAuthTokens): Promise<void> {
@@ -949,42 +937,38 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   /**
-   * Writes the tokens of an exchange over whatever is stored while `current`
-   * holds. `current` is checked before the write and again after it: a clear
-   * that commits in between retires the exchange, and its write is undone.
+   * Writes the tokens of an exchange over whatever is stored while its
+   * authorization is current. On a compare-and-set store the write is
+   * conditioned on the authorization's pending generation, atomically with
+   * the version check, so once a clear has retired the authorization its
+   * tokens can no longer land on any worker.
    */
-  private async writeTokensWhile(
-    tokens: OAuthTokens,
-    current: () => Promise<boolean>,
-  ): Promise<void> {
+  private async writeExchangeTokens(tokens: OAuthTokens, context: ExchangeContext): Promise<void> {
+    const current = () => this.isExchangeCurrent(context);
     if (!this.versioned) {
-      const previous = await this.store.getTokens();
       if (!await current()) throw invalidatedAuthorization("before its tokens were stored");
       await this.store.setTokens(tokens);
       if (await current()) return;
-      if (sameTokens(await this.store.getTokens(), tokens)) {
-        if (previous) await this.store.setTokens(previous);
-        else await this.store.clear("tokens");
-      }
+      // A clear committed while the tokens were written. It may have removed
+      // tokens before this write landed, so nothing is put back in their
+      // place: only this exchange's own tokens are removed, if still stored.
+      if (sameTokens(await this.store.getTokens(), tokens)) await this.store.clear("tokens");
       throw invalidatedAuthorization("while its tokens were stored");
     }
+    const generation = this.perFlow ? context.authorization?.generation : undefined;
     for (let attempt = 0; attempt < TOKEN_WRITE_ATTEMPTS; attempt += 1) {
-      // The version is read before the check, so a clear('all') that passes
-      // the check still changes the version and fails the write.
       const before = await this.store.getTokenRecord!();
       if (!await current()) throw invalidatedAuthorization("before its tokens were stored");
-      if (!await this.store.compareAndSetTokens!(tokens, before.version)) continue;
-      if (await current()) return;
-      // A clear('state') or clear('verifier') changes no token version, so it
-      // can land between the check and the write: put back what was there.
-      const after = await this.store.getTokenRecord!();
-      if (sameTokens(after.tokens, tokens)) {
-        await this.store.compareAndSetTokens!(before.tokens, after.version, before.rejectedVersion === undefined
-          ? undefined
-          : { rejectedVersion: before.rejectedVersion });
+      if (await this.store.compareAndSetTokens!(
+        tokens,
+        before.version,
+        generation === undefined ? undefined : { pendingGeneration: generation },
+      )) {
+        return;
       }
-      throw invalidatedAuthorization("while its tokens were stored");
     }
+    // A write refused only because of a clear is reported as the invalidation it is.
+    if (!await current()) throw invalidatedAuthorization("before its tokens were stored");
     throw storageConflict();
   }
 
@@ -1030,11 +1014,15 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
    * `invalid_grant`. After a coordinated refresh, the tokens are removed only
    * when they are still the version whose refresh was rejected; tokens
    * another refresh stored meanwhile are kept, and the SDK's retry uses them.
-   * After a rejected code exchange nothing is removed. Otherwise (called
-   * directly, or after a refresh sent without `coordinateFetch()`) the stored
-   * tokens are removed. The removal records the version it removed, so a
-   * coordinated refresh of that version the server accepted can still store
-   * its tokens; `invalidateCredentials("all")` and `revoke()` always win.
+   * After a rejected code exchange nothing is removed. Without
+   * compare-and-set the stored tokens are removed. On a compare-and-set store
+   * a call that no coordinated rejection accounts for (a refresh sent without
+   * `coordinateFetch()`, or a direct call) removes nothing: which version it
+   * is about cannot be told, and removing the current one could discard a
+   * rotation another worker stored. The removal records the version it
+   * removed, so a coordinated refresh of that version the server accepted
+   * can still store its tokens; `invalidateCredentials("all")`, `revoke()`
+   * and the store's `clear("tokens")` always win.
    */
   private async invalidateTokens(): Promise<void> {
     // The SDK invalidates right after the rejected request: the latest
@@ -1053,29 +1041,21 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       }
     }
     if (!this.versioned) return this.store.clear("tokens");
-    if (rejection) {
-      const current = await this.store.getTokenRecord!();
-      if (!current.tokens || rejection.version === undefined) return;
-      if (
-        current.version === rejection.version &&
-        await this.store.compareAndSetTokens!(undefined, rejection.version, { rejectedVersion: rejection.version })
-      ) {
-        return;
-      }
-      await this.emit("token-refresh", "failed", "MCPFN_OAUTH_REFRESH_SUPERSEDED", {
-        superseded: true,
-        storage: this.store.security,
-      });
+    if (rejection?.kind === "refresh" && rejection.version === undefined) return;
+    const current = await this.store.getTokenRecord!();
+    if (!current.tokens) return;
+    if (
+      rejection &&
+      current.version === rejection.version &&
+      await this.store.compareAndSetTokens!(undefined, rejection.version, { rejectedVersion: rejection.version })
+    ) {
       return;
     }
-    for (let attempt = 0; attempt < TOKEN_WRITE_ATTEMPTS; attempt += 1) {
-      const current = await this.store.getTokenRecord!();
-      if (!current.tokens) return;
-      if (await this.store.compareAndSetTokens!(undefined, current.version, { rejectedVersion: current.version! })) {
-        return;
-      }
-    }
-    throw storageConflict();
+    await this.emit("token-refresh", "failed", "MCPFN_OAUTH_REFRESH_SUPERSEDED", {
+      superseded: true,
+      ...(rejection ? {} : { uncoordinated: true }),
+      storage: this.store.security,
+    });
   }
 
   /** Binds the PKCE verifier whose challenge this request carries to its state, once. */
@@ -1264,6 +1244,15 @@ function notHeldResult(description: string): CoordinatedResult {
 
 function invalidatedAuthorization(when: string): McpFnOAuthStateError {
   return new McpFnOAuthStateError("MCPFN_STATE_UNKNOWN", `MCP authorization was invalidated ${when}`);
+}
+
+function uncoordinatedRefresh(what: string): Error & { code: string } {
+  return Object.assign(
+    new Error(
+      `A token refresh sent without coordinateFetch() cannot be bound to a token version on a compare-and-set session store; ${what}. Send token requests through provider.coordinateFetch().`,
+    ),
+    { code: "MCPFN_OAUTH_REFRESH_SUPERSEDED" },
+  );
 }
 
 function storageConflict(): Error {

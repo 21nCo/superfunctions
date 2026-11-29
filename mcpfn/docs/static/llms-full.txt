@@ -526,8 +526,13 @@ that is reported as unknown. One provider instance completes one callback at
 a time: `@mcpfn/client` targets run the callbacks of every target sharing a
 provider one after another; when calling the SDK's `finishAuth()` directly,
 do the same. A clear made through a provider also refuses the exchange that
-provider has under way, and a clear committed between an exchange's check and
-its token write puts the previous tokens back.
+provider has under way. With a versioned store an exchange writes its tokens
+with one compare-and-set conditioned on both the token version and its
+authorization's pending generation, so once a clear has retired the
+authorization its tokens never land, even if the worker stops right after.
+Without versioning, a clear that commits while an exchange writes its tokens
+removes them again; it does not put back the tokens they replaced, since the
+clear may have removed those.
 
 An authorization still pending in the single state and verifier slots of a
 version before 0.2.0 when the upgrade is deployed is completed once, by the
@@ -535,7 +540,9 @@ callback presenting its state; both slots are then emptied. Those slots record
 no start time, so the legacy authorization stays acceptable only until the
 session starts its next authorization (or clears its pending
 authorizations), which empties the state slot, as starting another
-authorization did before 0.2.0.
+authorization did before 0.2.0. Starting an authorization fails when the
+slot cannot be emptied, and a clear empties the slots before it retires
+pending authorizations, so a legacy callback never completes after either.
 
 Token refresh is single-flight per session. Token requests the MCP SDK sends
 through `provider.coordinateFetch()` are coordinated: concurrent refreshes
@@ -574,34 +581,41 @@ worker is taken over once it expires.
 
 `invalidateCredentials("tokens")` is how the SDK reports a rejected grant. A
 rejection that came through `coordinateFetch()` removes the version it was
-rejected at, and a rejected code exchange removes nothing. Otherwise it
-removes the stored tokens, recording their version so that a coordinated
-refresh of that version the server accepted can still store its rotation. To
-remove tokens so that nothing restores them, use `invalidateCredentials("all")`,
-`revoke()` or the store's `clear("tokens")`.
+rejected at, recording it so that a coordinated refresh of that version the
+server accepted can still store its rotation, and a rejected code exchange
+removes nothing. A rejection recorded before `invalidateCredentials("all")`
+never removes the tokens of a later authorization. With a versioned store, a
+call that no coordinated rejection accounts for (a refresh sent without
+`coordinateFetch()`, or a direct call) removes nothing, since it cannot tell
+which token version it is about (diagnostic `MCPFN_OAUTH_REFRESH_SUPERSEDED`);
+without versioning it removes the stored tokens. To remove tokens so that
+nothing restores them, use `invalidateCredentials("all")`, `revoke()` or the
+store's `clear("tokens")`.
 
 Make the record store versioned: set `versioned: true`, return each record's
 `version` from `get()`, and make `put(key, record, { expectedVersion })` write
 only while the stored version matches (`null`: no record) and resolve `false`
 otherwise. Versions must change on every write and never repeat for a key,
 even after a delete. `MemoryMcpFnOAuthSessionStore` is versioned within its
-process.
+process. A versioned encrypted session keeps its pending-authorization
+generation in the token record, so a token write can be conditioned on it.
 
 > **Warning:** a record store without `versioned: true` is last-writer-wins.
 > Refreshes on different workers can each present the refresh token and
 > overwrite each other's rotation, and two workers can both accept one
 > callback. Use it for a single worker only.
 
-> **Warning:** the compare-and-set guarantees for refreshes and code
-> exchanges hold only for token requests sent through `coordinateFetch()`.
-> Without it a provider cannot tell which request a response belongs to, so
-> its refreshes are last-writer-wins among themselves, as on a store without
-> versioning, with two limits: a response is never stored after the tokens
-> were removed (the SDK then authorizes again), and never over tokens whose
-> refresh token this provider did not hand out, that is, tokens another worker
-> stored after every refresh this provider could have sent (diagnostic
-> `MCPFN_OAUTH_REFRESH_SUPERSEDED`). A response saved while a code exchange
-> that bypassed `coordinateFetch()` is under way is taken as that exchange.
+> **Warning:** with a store you pass in that is versioned, token refreshes
+> must be sent through `coordinateFetch()`. Without it a provider cannot tell
+> which token version a refresh response or rejection belongs to, so it never
+> applies one: saving such a response fails with
+> `MCPFN_OAUTH_REFRESH_SUPERSEDED` and keeps the stored tokens, and the SDK's
+> invalidation that follows removes nothing. A provider created without a
+> `store` keeps its session in a private memory store that no other worker
+> can write; its refreshes are last-writer-wins among themselves, as before
+> 0.2.0, with or without `coordinateFetch()`. A response saved while a code
+> exchange that bypassed `coordinateFetch()` is under way is taken as that
+> exchange.
 
 A custom `McpFnOAuthSessionStore` gets these guarantees by implementing the
 optional `savePendingAuthorization`, `getPendingAuthorization`,
@@ -611,8 +625,11 @@ operations (and `takeLegacyPendingAuthorization` to complete authorizations
 left by an earlier version), and by declaring `consistency:
 "compare-and-set"` with `getTokenRecord()`, `compareAndSetTokens()`,
 `claimTokenRefresh()`, `renewTokenRefresh()` and `releaseTokenRefresh()`.
-`clear("all" | "state" | "verifier")` must retire the pending authorizations
-before it removes anything else. Removing tokens must write
+`clear("all" | "state" | "verifier")` must empty the single state/verifier
+slots it covers before it retires the pending authorizations, and with
+`"all"` retire them and remove the tokens in one write.
+`compareAndSetTokens()` must honour `pendingGeneration` atomically with its
+version check. Removing tokens must write
 a new version, and a removal written with `rejectedVersion` reports it from
 `getTokenRecord()`. Without the pending-authorization operations it keeps one
 pending authorization per session in `setState()`/`setCodeVerifier()`,
