@@ -1,0 +1,27 @@
+authfn/core/README.md
+  s_d5a293352a5ea5::t_609cbbddcb6fb7 170
+authfn/core/front-door.template.md
+  s_d5a293352a5ea5::t_88ea3bdcc4bdb1 168
+langfn/typescript/README.md
+  s_d5a293352a5ea5::t_67153cc89ef324 17-18,21
+langfn/typescript/front-door.template.md
+  s_d5a293352a5ea5::t_7cc2f87d2d4db0 15-16,19
+langfn/typescript/tests/package-contract.test.ts
+  s_d5a293352a5ea5::t_50254ea3bb67c9 65-67
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c72c57dc9f3e707afcd5325218688f93724abc9c",
+  "prompts": {},
+  "sessions": {
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
