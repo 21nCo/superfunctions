@@ -799,6 +799,17 @@ describe('replay settlement boundaries', () => {
     c.dispose();
   });
 
+  it('never advances past a verified part route answer without a FileFn body', async () => {
+    const s = server((path) => (path === '/upload/sess_1/parts/1' ? new Response('', { status: 200 }) : undefined));
+    const c = client(s.fetch);
+    const queue = c.getOfflineQueue();
+    await stageOne(queue);
+    expect(await queue.process(FILE)).toMatchObject({ status: 'provisional' });
+    expect(await queue.get(FILE)).toMatchObject({ generation: 1, phase: 'uploading', state: 'provisional' });
+    expect(s.paths.some((entry) => entry.endsWith('/complete'))).toBe(false);
+    c.dispose();
+  });
+
   // Architecture reset (B): the scope is part of the journaled replay identity.
   it('replays a lost first init only under the scope journaled before it, whatever replayAccount names later', async () => {
     let tenant = 'tenant-a';

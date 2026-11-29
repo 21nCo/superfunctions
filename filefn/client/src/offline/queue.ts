@@ -706,7 +706,12 @@ async function sha256Hex(value: string): Promise<string> {
   if (!subtle) {
     throw new OfflineQueueError('FILEFN_QUEUE_STORAGE_UNAVAILABLE', 'crypto.subtle is required for the offline queue');
   }
-  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(value));
+  let digest: ArrayBuffer;
+  try {
+    digest = await subtle.digest('SHA-256', new TextEncoder().encode(value));
+  } catch (error) {
+    throw new OfflineQueueError('FILEFN_QUEUE_STORAGE_UNAVAILABLE', 'crypto.subtle could not hash a queue name', { reason: error instanceof Error ? error.name : 'unknown' });
+  }
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
@@ -1409,7 +1414,8 @@ export class OfflineQueue {
     }
     this.identity = partitionIdentity(this.partition);
     this.rootDirName = options.rootDir ?? 'filefn-offline-queue';
-    this.legacyRootDirName = options.legacyRootDir ?? 'filefn-pending-uploads';
+    // As OPFSStore resolves it, so the store, its claims and its lock name one directory.
+    this.legacyRootDirName = options.legacyRootDir || 'filefn-pending-uploads';
     const webLocks = webLocksCoordinator();
     this.coordinator = webLocks ?? options.coordinator;
     this.lockSource = webLocks ? 'web-locks' : options.coordinator ? 'coordinator' : 'unavailable';
@@ -1957,7 +1963,12 @@ export class OfflineQueue {
         field: 'publication',
       });
     }
-    const confirmedResult = publication?.published ? strictJson(publication.result) : undefined;
+    // The outcome as validated, read once before any wait: a caller reusing
+    // its object meanwhile cannot pair one attempt with another's result.
+    const confirmed = publication === undefined
+      ? undefined
+      : { published: publication.published === true, attemptId: publication.attemptId as string };
+    const confirmedResult = confirmed?.published && publication?.published ? strictJson(publication.result) : undefined;
     if (confirmedResult === NOT_JSON) {
       throw new OfflineQueueError('FILEFN_QUEUE_INVALID_INPUT', 'publication.result must be JSON', { field: 'publication.result' });
     }
@@ -1971,23 +1982,23 @@ export class OfflineQueue {
           currentGeneration: cur.generation,
         });
       }
-      if (publication) {
+      if (confirmed) {
         if (cur.phase !== 'publishing') {
-          if (cur.phase === 'published' && publication.published && publication.attemptId === cur.publicationAttempt) {
+          if (cur.phase === 'published' && confirmed.published && confirmed.attemptId === cur.publicationAttempt) {
             // Already confirmed: the first result stands and nothing is reported again.
             return { record, changed: false };
           }
           throw new OfflineQueueError('FILEFN_QUEUE_INVALID_INPUT', 'Generation has no unconfirmed publication', { entryId, phase: cur.phase });
         }
-        if (publication.attemptId !== cur.publicationAttempt) {
+        if (confirmed.attemptId !== cur.publicationAttempt) {
           throw new OfflineQueueError('FILEFN_QUEUE_STALE_ATTEMPT', 'The outcome is for another publication attempt', {
             entryId,
             generation,
-            attemptId: publication.attemptId,
+            attemptId: confirmed.attemptId,
             currentAttemptId: cur.publicationAttempt,
           });
         }
-        if (publication.published) {
+        if (confirmed.published) {
           cur.phase = 'published';
           cur.publication = confirmedResult === undefined ? {} : { result: confirmedResult };
         } else {
@@ -2211,7 +2222,8 @@ export class OfflineQueue {
     return this.disclosing(() => this.transact(async () => {
       const summaries: LegacyPendingUploadSummary[] = [];
       for (const uploadSessionId of await store.listPendingUploads()) {
-        const upload = await store.getPendingUpload(uploadSessionId);
+        // Metadata only: listing never reads a staged file's bytes.
+        const upload = await store.getPendingUploadMetadata(uploadSessionId);
         if (!upload) continue;
         summaries.push({
           uploadSessionId,
@@ -2675,6 +2687,10 @@ export class OfflineQueue {
       return 'ok';
     }, { signal });
     if (state === 'gone') throw generationGone(entryId, planned.generation);
+    // A coordinator may return after an account switch: the principal is
+    // checked again before the request goes out (a dispatch already marked
+    // stays marked, as for any admitted request that is not sent).
+    if (state === 'ok') await this.guardPrincipal(signal);
     if (state === 'held') {
       throw new OfflineQueueError('FILEFN_QUEUE_HELD', 'The generation is held: no further upload request is sent until released', {
         entryId,
@@ -2728,7 +2744,11 @@ export class OfflineQueue {
   }
 
   private partitionId(): Promise<string> {
-    this.partitionIdPromise ??= sha256Hex(this.identity).then((hex) => `p_${hex}`);
+    // A failed hash is not kept: the next call tries again.
+    this.partitionIdPromise ??= sha256Hex(this.identity).then((hex) => `p_${hex}`, (error) => {
+      this.partitionIdPromise = undefined;
+      throw error;
+    });
     return this.partitionIdPromise;
   }
 
@@ -3604,12 +3624,12 @@ export class OfflineQueue {
       if (plan.kind === 'done') return this.disclosePass(plan.result, signal);
       if (plan.kind === 'continue') continue;
       const outcome = await this.finishStep(entryId, plan, signal);
+      // A finished step's resolution is not reused: a fresh key after a
+      // failure, or a mapping changed during the step, is resolved again.
+      bound = undefined;
       // Replaced or removed by another tab or call: entry-local, so the entry
       // is planned again (its new generation, or not-found) and the pass goes on.
-      if (outcome === REPLAN) {
-        bound = undefined;
-        continue;
-      }
+      if (outcome === REPLAN) continue;
       if (outcome) return this.disclosePass(outcome, signal);
     }
   }

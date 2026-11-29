@@ -459,6 +459,37 @@ describe('replayed session end', () => {
     expect((error as { code?: string }).code).not.toBe(UPLOAD_SESSION_ENDED_ERROR);
   });
 
+  it.each([
+    ['a success envelope with an error member (null)', { ok: true, error: null, data: { uploadSessionId: 'ups_1', status: 'expired', totalParts: 1, chunkSizeBytes: 100 } }],
+    ['a payload with an error member (null)', { ok: true, data: { uploadSessionId: 'ups_1', status: 'expired', error: null, totalParts: 1, chunkSizeBytes: 100 } }],
+  ])('keeps the key on %s: no confirmed end and no second request', async (_label, body) => {
+    const { UPLOAD_SESSION_ENDED_ERROR } = await import('../upload-manager.js');
+    const client = createFileFnClient({ baseUrl: 'https://api.test/files' });
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValueOnce(createMockResponse(body));
+    const error = await client.uploadFile({ policy: 'p', file: createMockBlob(10), fileId: generateFileId() }).done().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as { code?: string }).code).not.toBe(UPLOAD_SESSION_ENDED_ERROR);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an init that would send parts without a usable chunk size, and sends no part', async () => {
+    const client = createFileFnClient({ baseUrl: 'https://api.test/files' });
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValueOnce(createMockResponse({ ok: true, data: { uploadSessionId: 'ups_1', totalParts: 2, chunkSizeBytes: 0 } }));
+    const error = await client.uploadFile({ policy: 'p', file: createMockBlob(10), fileId: generateFileId() }).done().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads recorded parts of a pending session as proving nothing', async () => {
+    const { uploadSchemas } = await import('../client.js');
+    expect(uploadSchemas.status({ status: 'pending', recordedParts: [1], uploadedParts: [1] })).toBe(false);
+    expect(uploadSchemas.status({ status: 'pending', recordedParts: [], uploadedParts: [] })).toBe(true);
+    expect(uploadSchemas.status({ status: 'in_progress', recordedParts: [1], uploadedParts: [1] })).toBe(true);
+    expect(uploadSchemas.status({ status: 'completed', recordedParts: [1, 2] })).toBe(true);
+  });
+
   it('confirms the end of a well-formed expired session', async () => {
     const { UPLOAD_SESSION_ENDED_ERROR } = await import('../upload-manager.js');
     const client = createFileFnClient({ baseUrl: 'https://api.test/files' });

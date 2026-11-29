@@ -409,6 +409,8 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
   /** Every sync `createOfflineSync` made: disposed with the client. */
   const createdSyncs = new Set<OfflineSync>();
   let disposed = false;
+  /** Aborted by `dispose()`: work still preparing settles at once. */
+  const clientLifetime = new AbortController();
 
   function offlineError(code: string, message: string): Error & { code: string } {
     return Object.assign(new Error(message), { code });
@@ -540,12 +542,16 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
         // (FILEFN_QUEUE_UPLOAD_STARTED).
         //
         // Preparation (the preprocessors) runs before any staging and is
-        // raced with the abort: an abort while it runs rejects at once with
-        // an AbortError, and a late preparation result stages nothing (the
-        // aborted check below), so no generation or request ever exists.
+        // raced with the abort and the client's disposal: either rejects at
+        // once (an AbortError, or FILEFN_CLIENT_DISPOSED), and a late
+        // preparation result stages nothing (the checks below), so no
+        // generation or request ever exists.
         let staged: { entryId: string; generation: number } | undefined;
+        const clientDisposed = () => offlineError('FILEFN_CLIENT_DISPOSED', 'FileFn client was disposed');
         const abortedDuringPreparation = new Promise<never>((_, reject) => {
           abortController.signal.addEventListener('abort', () => reject(createAbortError()), { once: true });
+          if (clientLifetime.signal.aborted) reject(clientDisposed());
+          clientLifetime.signal.addEventListener('abort', () => reject(clientDisposed()), { once: true });
         });
         void abortedDuringPreparation.catch(() => {});
         const stagePromise = (async () => {
@@ -558,6 +564,7 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
           if (abortController.signal.aborted) {
             throw createAbortError();
           }
+          if (clientLifetime.signal.aborted) throw clientDisposed();
           const result = await queue.stageAdmitted(
             {
               entryId: prepared.fileId,
@@ -733,6 +740,12 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
     createOfflineSync(options = {}): OfflineSync {
       const sync = new OfflineSync({ ...options, queue: getOfflineQueue() });
       createdSyncs.add(sync);
+      // A sync disposed on its own is released by the client.
+      const disposeSync = sync.dispose.bind(sync);
+      sync.dispose = () => {
+        createdSyncs.delete(sync);
+        disposeSync();
+      };
       return sync;
     },
 
@@ -741,6 +754,7 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
         return;
       }
       disposed = true;
+      clientLifetime.abort();
       implicitSync?.dispose();
       for (const sync of createdSyncs) sync.dispose();
       createdSyncs.clear();

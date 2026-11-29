@@ -123,15 +123,16 @@ function resultInvalid(message: string): Error & { code: string } {
 /**
  * The payload of a successful body, through the route's schema: the data of
  * `{ ok: true, data }` with no `error`, of a legacy `{ data }` envelope that
- * names no `ok` or `error`, or a bare legacy body. Any other body (an `ok` that is not `true`, an `error`,
- * a payload of another shape, a payload that itself carries an `ok` other
- * than `true` or a non-null `error`) proves nothing. Also used for a custom
+ * names no `ok` or `error`, or a bare legacy body. Any other body (an `ok` that is not `true`, any `error`
+ * member, null included, a payload of another shape, a payload that itself
+ * carries an `ok` other than `true` or any `error`) proves nothing. Also used for a custom
  * offline uploader's result.
  */
 export function decodeFileFnBody<T>(body: unknown, schema: FileFnSchema<T>): FileFnResult<T> {
   let payload: unknown = body;
   if (isObject(body) && ("ok" in body || "error" in body)) {
-    if (body.ok !== true || (body.error !== undefined && body.error !== null)) {
+    // A success envelope names no `error` at all (FileFn never sends one, even null).
+    if (body.ok !== true || "error" in body) {
       return { kind: "unknown", error: resultInvalid("The answer is not a FileFn success envelope") };
     }
     payload = body.data;
@@ -139,7 +140,7 @@ export function decodeFileFnBody<T>(body: unknown, schema: FileFnSchema<T>): Fil
     // A legacy `{ data: {...} }` envelope without `ok` (accepted since 0.x).
     payload = body.data;
   }
-  if (isObject(payload) && (("ok" in payload && payload.ok !== true) || (payload.error !== undefined && payload.error !== null))) {
+  if (isObject(payload) && (("ok" in payload && payload.ok !== true) || "error" in payload)) {
     return { kind: "unknown", error: resultInvalid("The answer's payload carries a failure marker") };
   }
   if (!schema(payload)) {
@@ -192,14 +193,20 @@ export const uploadSchemas = {
     (data.versionConfirmed === undefined || data.status === "completed") &&
     (data.completionStarted === undefined || data.status === "in_progress") &&
     ((data.status !== "aborted" && data.status !== "expired") ||
-      (data.fileId === undefined && data.versionId === undefined)),
+      (data.fileId === undefined && data.versionId === undefined)) &&
+    // Parts can be sent only with a usable chunk size.
+    (data.totalParts === undefined || data.totalParts === 0 || (isCount(data.chunkSizeBytes) && data.chunkSizeBytes >= 1)),
+  /** A pending session has no recorded part (recording one moves it to in progress). */
   status: (data: unknown): data is UploadStatusResponse =>
     isObject(data) &&
     typeof data.status === "string" &&
     SESSION_STATUSES.has(data.status) &&
     optional(data.recordedParts, isPartList) &&
     optional(data.uploadedParts, isPartList) &&
-    optional(data.completionStarted, isBoolean),
+    optional(data.completionStarted, isBoolean) &&
+    (data.status !== "pending" ||
+      ((data.recordedParts === undefined || (data.recordedParts as number[]).length === 0) &&
+        (data.uploadedParts === undefined || (data.uploadedParts as number[]).length === 0))),
   sign: (data: unknown): data is SignPartResponse =>
     isObject(data) && typeof data.url === "string" && data.url.length > 0 && optional(data.headers, isObject),
   /** A body-less success (204) or any object. */
@@ -884,7 +891,8 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
           // answer stay an uncoded HTTP error: never a FileFn code.
           const contentType =
             typeof response.headers?.get === "function" ? response.headers.get("content-type") : null;
-          if (!response.ok || (contentType && contentType.includes("application/json"))) {
+          // FileFn's verified part route always answers with a body to decode.
+          if (!response.ok || partRequest || (contentType && contentType.includes("application/json"))) {
             const decoded = await decodeFileFnResult(response, uploadSchemas.part, partRequest);
             if (decoded.kind !== "ok") throw decoded.error;
             return { etag: decoded.data.etag || "", recorded: decoded.data.recorded };

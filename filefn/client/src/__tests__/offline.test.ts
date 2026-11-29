@@ -838,3 +838,42 @@ describe('round 23: an offline uploadFile abort during preparation settles at on
     expect(dataFiles()).toEqual([]);
   });
 });
+
+describe('PR round 4: an offline uploadFile settles at once when the client is disposed during preparation', () => {
+  it('a dispose while a preprocessor stalls rejects done() promptly, and the late result stages and sends nothing', async () => {
+    let started!: () => void;
+    const preprocessing = new Promise<void>((resolve) => (started = resolve));
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => (finish = resolve));
+    const client = offlineClient({ implicitReplay: false });
+    const handle = client.uploadFile({
+      policy: 'p',
+      file: new File(['content'], 'test.txt'),
+      preprocessors: [{
+        name: 'stall',
+        matches: () => true,
+        process: async (ctx) => {
+          started();
+          await gate;
+          return { file: ctx.file };
+        },
+      }],
+    });
+    const done = handle.done();
+    void done.catch(() => {});
+    await preprocessing;
+    client.dispose();
+    const outcome = await Promise.race([
+      done.then(() => 'resolved', (error: unknown) => error),
+      new Promise((resolve) => setTimeout(() => resolve('still pending'), 200)),
+    ]);
+    expect(outcome).toMatchObject({ code: 'FILEFN_CLIENT_DISPOSED' });
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const fresh = offlineClient({ implicitReplay: false });
+    expect(await fresh.getOfflineQueue().list()).toEqual([]);
+    expect(server.calls).not.toHaveBeenCalled();
+    expect(dataFiles()).toEqual([]);
+    fresh.dispose();
+  });
+});

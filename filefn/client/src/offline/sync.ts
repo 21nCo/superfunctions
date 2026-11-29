@@ -188,8 +188,12 @@ export class OfflineSync {
       if (this.isOnline()) this.scheduleQueueRetry();
       return;
     }
-    this.config.onSyncError(error instanceof Error ? error : new Error('Unknown error'), '*queue*');
-    if (this.isOnline()) this.scheduleQueueRetry();
+    try {
+      this.config.onSyncError(error instanceof Error ? error : new Error('Unknown error'), '*queue*');
+    } finally {
+      // A throwing callback still leaves the pass to be tried again.
+      if (this.isOnline() && !this.stopped()) this.scheduleQueueRetry();
+    }
   }
 
   /**
@@ -268,6 +272,7 @@ export class OfflineSync {
       // hold a disposed sync (the check settles false and nothing is reported).
       const current = await queue.principalIsCurrent(this.lifetime.signal);
       if (this.stopped()) return false;
+      // The caller checks stopped() again once it resumes, right before its callback.
       if (current) return true;
       if (this.isOnline()) this.scheduleQueueRetry();
       return false;
@@ -313,18 +318,18 @@ export class OfflineSync {
       if (failure) {
         result.failed.push(entryId);
         progress.failed += 1;
-        if (!(await mayReport())) return withheld();
+        if (!(await mayReport()) || this.stopped()) return withheld();
         this.config.onSyncError(failure, entryId);
       }
       result.totalProcessed += 1;
       progress.current = entryId;
-      if (!(await mayReport())) return withheld();
+      if (!(await mayReport()) || this.stopped()) return withheld();
       this.config.onSyncProgress({ ...progress });
     }
     progress.current = null;
-    if (!(await mayReport())) return withheld();
+    if (!(await mayReport()) || this.stopped()) return withheld();
     this.config.onSyncComplete({ succeeded: [...result.succeeded], failed: [...result.failed], totalProcessed: result.totalProcessed });
-    if (!(await mayReport())) return withheld();
+    if (!(await mayReport()) || this.stopped()) return withheld();
     if (!retry) {
       this.queueRetries = 0;
       this.scheduleIdlePoll();

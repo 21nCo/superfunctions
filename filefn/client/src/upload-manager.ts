@@ -110,7 +110,7 @@ export function isReplayScope(value: unknown): value is string {
 /**
  * The replay scope of `account`, as `@filefn/server` computes it for an
  * authenticated caller: `rs_` and the hex SHA-256 of
- * `["filefn-replay-scope", principalId, tenantId ?? null]` as JSON. An
+ * `["filefn-replay-scope", principalId, tenantId || null]` as JSON. An
  * unusable account (no principal ID, or the shared `anonymous` one) or no Web
  * Crypto refuses with `FILEFN_REPLAY_SCOPE_UNCONFIRMED`: nothing is sent.
  */
@@ -128,7 +128,7 @@ export async function replayScopeOf(account: ReplayAccount): Promise<string> {
   if (!subtle) {
     throw createClientError(REPLAY_SCOPE_UNCONFIRMED_ERROR, 'An offline replay needs Web Crypto (crypto.subtle) to bind its account');
   }
-  const data = new TextEncoder().encode(JSON.stringify(['filefn-replay-scope', principalId, tenantId ?? null]));
+  const data = new TextEncoder().encode(JSON.stringify(['filefn-replay-scope', principalId, tenantId || null]));
   const digest = new Uint8Array(await subtle.digest('SHA-256', data));
   return `rs_${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }

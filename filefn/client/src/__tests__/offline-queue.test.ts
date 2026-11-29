@@ -3830,3 +3830,149 @@ describe("round 22: an AbortError a step raises by itself is that generation's f
     }
   });
 });
+
+describe('PR round 4: principal re-checks, outcome snapshots, legacy store names and sync callbacks', () => {
+  async function writeLegacy(id: string, key: string) {
+    const legacy = await (await storage.root.getDirectoryHandle('filefn-pending-uploads', { create: true })).getDirectoryHandle(id, { create: true });
+    await writeCommitted(legacy, 'data.bin', 'old bytes');
+    await writeCommitted(legacy, 'metadata.json', JSON.stringify({ uploadSessionId: id, fileId: FILE_ID, policy: 'p', fileName: 'old.txt', size: 9, mimeType: 'text/plain', createdAt: '2026-11-01T00:00:00.000Z', retryCount: 0, metadataVersion: 2, idempotencyKey: key }));
+  }
+
+  it('sends nothing when the account switches while the lock coordinator admits a request', async () => {
+    let principal = ALICE.principal;
+    let switchOnReturn = false;
+    const inner = locks.forTab('a');
+    const coordinator: OfflineQueueOptions['coordinator'] = {
+      async request(name, options, callback) {
+        // Only a request the upload's own guard starts (after the uploader began).
+        const armed = switchOnReturn;
+        const result = await inner.request(name, options, callback);
+        if (armed && switchOnReturn) {
+          switchOnReturn = false;
+          principal = BOB.principal;
+        }
+        return result;
+      },
+    };
+    const sent: string[] = [];
+    const uploader: OfflineQueueUploader = {
+      async upload(input) {
+        switchOnReturn = true;
+        await input.assertPrincipal();
+        sent.push(input.fileId);
+        return { fileId: input.fileId, versionId: 'ver_1' };
+      },
+    };
+    const a = tab('a', { uploader, coordinator, currentPrincipal: () => principal });
+    await stage(a);
+    expect(await a.process(FILE_ID)).toMatchObject({ status: 'stopped', reason: 'principal-mismatch' });
+    expect(switchOnReturn).toBe(false);
+    expect(sent).toEqual([]);
+    principal = ALICE.principal;
+    expect(await a.get(FILE_ID)).toMatchObject({ generation: 1, state: 'provisional' });
+    a.dispose();
+  });
+
+  it('resolves the replay scope again after an upload step, so a fresh key never reuses a stale mapping', async () => {
+    let scope = 'rs_test-scope-a';
+    const resolver = vi.fn(async () => scope);
+    const scopes: Array<string | undefined> = [];
+    const uploader: OfflineQueueUploader = {
+      replayScope: resolver,
+      async upload(input) {
+        scopes.push(input.replayScope);
+        if (scopes.length === 1) {
+          // The mapping changes while the first request runs; the session is confirmed ended.
+          scope = 'rs_test-scope-b';
+          throw createUploadSessionEndedError('ups_1', 'expired');
+        }
+        return { fileId: input.fileId, versionId: 'ver_1' };
+      },
+    };
+    const a = tab('a', { uploader });
+    await stage(a);
+    await a.process(FILE_ID);
+    await a.process(FILE_ID);
+    expect(resolver.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(scopes.slice(1)).not.toContain('rs_test-scope-a');
+    a.dispose();
+  });
+
+  it('stores the publication outcome it validated, whatever the caller does with its object while the lock is awaited', async () => {
+    const run = vi.fn(async () => {
+      throw new TypeError('fetch failed');
+    });
+    const a = tab('a', { hooks: { publish: { run } } });
+    await stage(a);
+    expect(await a.process(FILE_ID)).toMatchObject({ reason: 'ambiguous' });
+    const [unconfirmed] = await a.list();
+    const outcome: Record<string, unknown> = { published: true, result: { recordId: 'rec-1' }, attemptId: unconfirmed.publicationAttemptId! };
+    const reconciled = a.reconcile(FILE_ID, 1, outcome as never);
+    // Reused at once, before the transaction runs.
+    outcome.attemptId = 'pub_test-other-attempt';
+    outcome.result = { recordId: 'rec-2' };
+    outcome.published = false;
+    await expect(reconciled).resolves.toMatchObject({ state: 'published', publication: { result: { recordId: 'rec-1' } } });
+    a.dispose();
+  });
+
+  it('treats an empty legacy root as the default store: one claim and one lock across partitions', async () => {
+    const id = 'offline_1731000000000_legacy041';
+    await writeLegacy(id, 'test-legacy-key-0041');
+    const a = tab('a', { legacyRootDir: '' });
+    expect(await a.migrateLegacyUpload(id, { ownershipVerified: true })).toMatchObject({ status: 'staged' });
+    a.dispose();
+    // The legacy bytes are back (a migration that stopped before removing them).
+    await writeLegacy(id, 'test-legacy-key-0041');
+    const b = tab('b', { partition: BOB });
+    expect(await b.migrateLegacyUpload(id, { ownershipVerified: true })).toEqual({ status: 'refused', reason: 'already-migrated' });
+    b.dispose();
+  });
+
+  it('lists legacy uploads from their metadata, never reading their bytes', async () => {
+    const id = 'offline_1731000000000_legacy042';
+    await writeLegacy(id, 'test-legacy-key-0042');
+    storage.storage.fault = (path, step) => {
+      if (step === 'read' && path.endsWith('data.bin')) throw new Error('test-data-read');
+    };
+    try {
+      const a = tab('a');
+      expect(await a.listLegacyUploads()).toEqual([expect.objectContaining({ uploadSessionId: id, fileName: 'old.txt' })]);
+      a.dispose();
+    } finally {
+      storage.storage.fault = undefined;
+    }
+  });
+
+  it('reports a failed partition hash as unavailable storage, and tries again on the next call', async () => {
+    const digest = vi.spyOn(globalThis.crypto.subtle, 'digest').mockRejectedValueOnce(new Error('test-digest-failure'));
+    try {
+      const a = tab('a');
+      await expect(a.list()).rejects.toMatchObject({ code: 'FILEFN_QUEUE_STORAGE_UNAVAILABLE' });
+      await expect(a.list()).resolves.toEqual([]);
+      a.dispose();
+    } finally {
+      digest.mockRestore();
+    }
+  });
+
+  it('schedules the retry of a failed pass even when onSyncError throws', async () => {
+    const a = tab('a');
+    let passes = 0;
+    vi.spyOn(a, 'processAll').mockImplementation(async () => {
+      passes += 1;
+      throw new Error('test-pass-failure');
+    });
+    const sync = onlineSync(a, {
+      retryDelayMs: 5,
+      onSyncError: () => {
+        throw new Error('test-callback-failure');
+      },
+    });
+    sync.start();
+    await vi.waitFor(() => expect(passes).toBeGreaterThanOrEqual(2));
+    sync.dispose();
+    a.dispose();
+  });
+
+});
