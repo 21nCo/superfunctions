@@ -237,7 +237,9 @@ test('linkProblems rejects every relative target, reference definition and HTML 
     "[guide](./guide.md 'Guide')", '[guide](./guide.md (Guide))',
     "<img src='./logo.png'>", '<a href=./guide.md>guide</a>', '<img src="https://example.com/a.png">', '[x]: https://example.com', '[setup]: <./Setup Guide.md>', '<a href="./x.md">x</a>', '<img alt=\'x\'src="./a.png">', '<img/src="./a.png">', '<IMG SRC = "./logo.png">', "<a href = './guide.md'>Guide</a>", '<img srcset="./a.png 1x, ./b.png 2x">', '<video poster="./p.png">',
     '> [guide]: ./guide.md', '- [guide]: ./guide.md', '- > [guide]: ./guide.md', '1. > - [guide]: ./guide.md', '[guide]:', '[a\\]b]: ./guide.md', '[multi\nline]: ./guide.md',
-    '<blockquote cite="./source.md">x</blockquote>', '<object data="./manual.pdf"></object>', '<form action="./submit">', '<a\nhref="./x.md">x</a>', '<div data-action="expand">x</div>', '<br/>', '<pre>\nraw\n</pre>', '<TEXTAREA>x</TEXTAREA>', '[gone](#not-a-heading)', '[gone](#missing "Tip")', '[gone](<#missing>)', '<!--\n## Hidden\n-->\n[h](#hidden)', '## [Setup](https://example.com/guide)\n\n[s](#setuphttpsexamplecomguide)', '## Setup <small>v2</small>\n\n[s](#setup-v2)', '## Setup <small>v2</small>\n\n[s](#setup-smallv2small)', '[See `[x]` ![Logo](https://example.com/l.png)](https://example.com)', '[See\n![Logo](https://example.com/l.png)](https://example.com)',
+    '<blockquote cite="./source.md">x</blockquote>', '<object data="./manual.pdf"></object>', '<form action="./submit">', '<a\nhref="./x.md">x</a>', '<div data-action="expand">x</div>', '<br/>', '<pre>\nraw\n</pre>', '<TEXTAREA>x</TEXTAREA>', '[gone](#not-a-heading)', '[gone](#missing "Tip")', '[gone](<#missing>)',
+    // Every in-page link is refused, even one to a heading this README has.
+    '## Y\n\n[y](#y)', '## Setup>\n\n## Setup\n\n[s](#setup-1)', '## Setup>\n\n## Setup\n\n[s](#setup)', '[See `[x]` ![Logo](https://example.com/l.png)](https://example.com)', '[See\n![Logo](https://example.com/l.png)](https://example.com)',
     '<img alt="a > b" src="./logo.png">', '<a title="Open > Settings" href="./guide.md">Guide</a>',
     '> ```md\n> [x](./x.md)\n> ```',
   ]) {
@@ -245,7 +247,7 @@ test('linkProblems rejects every relative target, reference definition and HTML 
   }
   // The supported forms come out clean once rewritten.
   // (A code span closes only on a backtick run of the same length, so the link after ``a`b`` is a real link.)
-  for (const line of ['[Preview](https://example.com/view?src=logo.png)', '[Setup (CLI)](./guide.md)', '<https://example.com>', 'Line<br>break', '[x](./x.md)', '![x](./x.png "t")', '## Y\n\n[x](https://example.com) [y](#y) [z](mailto:a@b.c)', '## [Setup](https://example.com/guide)\n\n[s](#setup)', '```html\n<!--\n```\n\n## Real\n\n```html\n-->\n```\n\n[r](#real)', '``a`b`` [x](./x.md) `c`', 'Use `[` in a sentence.\n\n![x](./x.png)']) {
+  for (const line of ['[Preview](https://example.com/view?src=logo.png)', '[Setup (CLI)](./guide.md)', '<https://example.com>', 'Line<br>break', '[x](./x.md)', '![x](./x.png "t")', '[x](https://example.com) [z](mailto:a@b.c) [h](https://example.com/page#heading)', '``a`b`` [x](./x.md) `c`', 'Use `[` in a sentence.\n\n![x](./x.png)']) {
     assert.deepEqual(linkProblems(rewrite(line)), [], line);
   }
   // With no reference definitions allowed, a reference-style image resolves to nothing and renders as plain text.

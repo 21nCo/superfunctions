@@ -276,8 +276,8 @@ plain relative path (letters, digits, `.`, `_`, `-`, `/` and an optional `#fragm
 or an absolute URL. The check scans the whole generated README as text, code
 examples included, and fails on any relative target left there, on any `]:` (so no
 reference definitions), on an image after a `[` in its paragraph (it may sit
-inside a link), on in-page links to headings the
-README doesn't have, and on raw HTML tags with attributes or that change how Markdown
+inside a link), on in-page `#anchor` links
+(link the heading on GitHub instead), and on raw HTML tags with attributes or that change how Markdown
 renders (`<pre>` and the like), and on an HTML comment left open. Each region
 marker appears once in its README, at column 0 and outside code blocks, and a
 README that breaks a rule is reported, not written. The Packages section

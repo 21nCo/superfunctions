@@ -66,11 +66,11 @@ export function linkProblems(text) {
   const lineOf = index => text.slice(0, index).split('\n').length;
   const report = (index, message) => problems.push(`line ${lineOf(index)}: ${message}`);
   const unwrap = target => (target.startsWith('<') && target.endsWith('>') ? target.slice(1, -1) : target);
-  const anchors = headingAnchors(text);
   for (const match of text.matchAll(/\]\(\s*(<[^>\n]*>|[^\s)]*)/g)) {
     const target = unwrap(match[1]);
-    // An in-page anchor must name a heading of this README: one copied from a product README may not.
-    if (target.startsWith('#') && !anchors.has(target.slice(1))) report(match.index, `an in-page link to ${target}, which is not a heading of this README; link the source README on GitHub instead`);
+    // In-page anchors aren't supported (a region's anchors point at headings of its own README, and working out
+    // GitHub's heading anchors needs more Markdown than the generator reads): link the README on GitHub instead.
+    if (target.startsWith('#')) report(match.index, `an in-page link (${target}); link the heading on GitHub instead, https://github.com/<owner>/<repo>/blob/dev/<path>${target}`);
     if (!isAbsolute(target)) report(match.index, `a link target that is not absolute after rewriting (${match[1] || 'empty'}); use [text](path) or ![alt](path) with a plain relative path (letters, digits, ".", "_", "-", "/" and an optional #fragment), or an absolute URL`);
   }
   for (const match of text.matchAll(/\]:/g)) report(match.index, 'a "]:" (a reference definition, or text that reads as one); write links inline, [text](url)');
@@ -83,25 +83,6 @@ export function linkProblems(text) {
     if (paragraph.replace(/!\[/g, '').includes('[')) report(match.index, 'an image after a "[" in the same paragraph (it may sit inside a link, as a badge); put the image in its own paragraph or link the page in text instead');
   }
   return problems;
-}
-
-/** GitHub-style anchors of the README's headings (outside code blocks), with -1, -2 for repeats. */
-function headingAnchors(text) {
-  const anchors = new Set();
-  const seen = new Map();
-  for (const line of proseLines(text)) {
-    const heading = /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
-    if (!heading) continue;
-    // A heading holding raw HTML gets no anchor: its displayed text isn't worked out here, so a link to it is refused.
-    if (/[<>]/.test(heading[1])) continue;
-    // The anchor comes from the displayed text: a link or image shows its label, code its contents.
-    const shown = heading[1].replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/`/g, '');
-    const slug = shown.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
-    const count = seen.get(slug) ?? 0;
-    seen.set(slug, count + 1);
-    anchors.add(count === 0 ? slug : `${slug}-${count}`);
-  }
-  return anchors;
 }
 
 /** The README's prose lines: outside code blocks, with HTML comments (opened and closed in prose) removed. */
