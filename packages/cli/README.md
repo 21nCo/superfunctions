@@ -500,7 +500,7 @@ export default defineConfig({
 Generated migrations are Kysely migration modules with `up` and `down`, which also write to
 `_superfunctions_schema_versions` (create it first, as in quick start step 4). Apply them with your Kysely migrator, such
 as `kysely-ctl` with its own `kysely.config.ts` pointing at the same database and with `migrations.migrationFolder` set
-to `migrationsDir`, then `npx kysely-ctl migrate up`.
+to `migrationsDir`, then `npx kysely-ctl migrate latest` (which applies every pending migration).
 
 ---
 
