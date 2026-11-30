@@ -115,8 +115,11 @@ export const DEFAULT_MCPFN_TOKEN_REFRESH_CLAIM_TTL_MS = 30_000;
 const TokenResponseSchema = OAuthTokensSchema.omit({ issuer: true });
 
 const RECENT_VERIFIER_LIMIT = 8;
-/** Registration reads kept for the saves of overlapping starts: the pending-authorization bound. */
-const REGISTRATION_READ_LIMIT = 64;
+/**
+ * Registrations an instance remembers for the authorization requests that
+ * name them: twice the bound on a session's live pending authorizations.
+ */
+const REGISTRATION_MEMORY_LIMIT = 128;
 const TOKEN_MEMORY_LIMIT = 32;
 const REFRESH_WAIT_FIRST_DELAY_MS = 10;
 const REFRESH_WAIT_MAX_DELAY_MS = 250;
@@ -206,28 +209,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   /** Most recent state this instance issued whose authorization is not complete. */
   private lastIssuedState?: string;
   /**
-   * Registrations this instance saved that lost to one a concurrent start
-   * stored first, by the `client_id` registered: the authorization request
-   * naming one names the stored one instead while the session holds it.
-   * Each is kept until its request is made or a pending authorization would
-   * have expired.
+   * Registrations this instance read or saved, by `client_id`, latest last.
+   * The authorization request naming one binds it to its pending
+   * authorization, so the callback exchanges the code under the client the
+   * request named, however the session's registration changed meanwhile.
    */
-  private readonly lostRegistrations = new Map<string, { stored: string; until: number }>();
-  /**
-   * The `client_id` each `clientInformation()` read found (undefined for
-   * none), oldest first. Each save takes the latest one left, so starts that
-   * overlap on this instance each share against a read of their own; a save
-   * with none left replaces the stored registration.
-   */
-  private readonly registrationReads: Array<string | undefined> = [];
-  /**
-   * Registrations this instance stored for a start, or named in an
-   * authorization request, by `client_id`: until when a save after a read of
-   * one, while an earlier read is outstanding, keeps it rather than replacing
-   * it, so a read by another start or callback never lets an overlapping
-   * registration displace the client of a sign-in still in progress.
-   */
-  private readonly heldRegistrations = new Map<string, number>();
+  private readonly registrations = new Map<string, OAuthClientInformationMixed>();
   /** Verifiers saved by this instance; each request binds the one its challenge names. */
   private readonly recentVerifiers: string[] = [];
   /** The authorization whose callback this instance validated and has not exchanged yet. */
@@ -349,15 +336,20 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       if (!grant) return send(url, init);
       let result: CoordinatedResult;
       let presented: string | undefined;
+      // The request and its response body end when its signal aborts, even
+      // when the fetch or the body ignores the abort: a response read after
+      // that is never recorded or saved.
+      const signal = init?.signal ?? undefined;
+      const request = async () => snapshotOf(await untilAborted(send(url, init), signal), signal);
       if (grant.type === "authorization_code") {
-        result = await this.coordinatedExchange(grant.codeVerifier, () => send(url, init));
+        result = await this.coordinatedExchange(grant.codeVerifier, request);
       } else {
         presented = grant.refreshToken;
         const handed = this.handedOut.get(grant.refreshToken);
         const key = handed?.version === undefined ? `token:${grant.refreshToken}` : `version:${handed.version}`;
         let flight = this.refreshFlights.get(key);
         if (!flight) {
-          const started = this.coordinatedRefresh(grant.refreshToken, handed, () => send(url, init));
+          const started = this.coordinatedRefresh(grant.refreshToken, handed, request);
           this.refreshFlights.set(key, started);
           started.then(
             (settled) => this.settleFlight(key, started, settled, grant.refreshToken),
@@ -373,12 +365,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
-    const information = await this.store.getClientInformation();
-    // Every read counts: the SDK also registers again after a usable one,
-    // for example one stamped for another issuer.
-    this.registrationReads.push(information?.client_id);
-    if (this.registrationReads.length > REGISTRATION_READ_LIMIT) this.registrationReads.shift();
-    return usableClientInformation(information);
+    // A validated callback exchanges its code under the registration its
+    // authorization request named.
+    const bound = this.activeAuthorization?.authorization?.clientInformation;
+    if (bound) return structuredClone(bound);
+    const information = usableClientInformation(await this.store.getClientInformation());
+    if (information) this.rememberRegistration(information);
+    return information;
   }
 
   async saveClientInformation(value: OAuthClientInformationMixed): Promise<void> {
@@ -386,32 +379,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       storage: this.store.security,
     });
     try {
-      // A registration saved after a read keeps one a concurrent start stored
-      // since that read (it is shared) and replaces the one read. While an
-      // earlier read is outstanding (another start may be registering), one
-      // this instance holds for a sign-in is kept too. A save with no read
-      // left replaces whatever is stored.
-      const reads = this.registrationReads.length;
-      const read = this.registrationReads.pop();
-      const overlapping = this.registrationReads.length > 0 && this.isHeld(read);
-      let stored = value;
-      if (reads > 0 && this.store.shareClientInformation) {
-        stored = await this.store.shareClientInformation(value, overlapping ? undefined : read);
-        if (stored.client_id === value.client_id) this.hold(value.client_id);
-      } else {
-        await this.store.setClientInformation(value);
-      }
-      const shared = stored.client_id !== value.client_id;
-      const until = this.now() + this.pendingTtlMs;
-      for (const [registered, lost] of this.lostRegistrations) {
-        if (lost.until <= this.now()) this.lostRegistrations.delete(registered);
-      }
-      if (shared) this.lostRegistrations.set(value.client_id, { stored: stored.client_id, until });
-      else this.lostRegistrations.delete(value.client_id);
+      // A save replaces the session's registration. A sign-in in progress
+      // does not depend on it: its request bound the registration it named.
+      await this.store.setClientInformation(value);
+      this.rememberRegistration(value);
       await this.emit("client-registration", "succeeded", undefined, {
-        clientId: stored.client_id,
+        clientId: value.client_id,
         storage: this.store.security,
-        ...(shared ? { shared: true } : {}),
       });
     } catch (error) {
       await this.emit("client-registration", "failed", readCode(error) ?? "MCPFN_OAUTH_STORAGE_FAILED", {
@@ -422,18 +396,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     }
   }
 
-  /** Holds `clientId` for a sign-in this instance is starting, until it would have expired. */
-  private hold(clientId: string | undefined): void {
-    if (clientId === undefined) return;
-    const now = this.now();
-    for (const [held, until] of this.heldRegistrations) {
-      if (until <= now) this.heldRegistrations.delete(held);
+  private rememberRegistration(value: OAuthClientInformationMixed): void {
+    this.registrations.delete(value.client_id);
+    this.registrations.set(value.client_id, structuredClone(value));
+    for (const oldest of this.registrations.keys()) {
+      if (this.registrations.size <= REGISTRATION_MEMORY_LIMIT) break;
+      this.registrations.delete(oldest);
     }
-    this.heldRegistrations.set(clientId, now + this.pendingTtlMs);
-  }
-
-  private isHeld(clientId: string | undefined): boolean {
-    return clientId !== undefined && (this.heldRegistrations.get(clientId) ?? 0) > this.now();
   }
 
   async tokens(): Promise<OAuthTokens | undefined> {
@@ -488,22 +457,16 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       throw new Error("MCP authorization request is missing redirect_uri");
     }
     try {
-      const client = await this.store.getClientInformation();
-      const named = authorizationUrl.searchParams.get("client_id") ?? "";
-      const lost = this.lostRegistrations.get(named);
-      this.lostRegistrations.delete(named);
-      if (lost && lost.until > this.now() && client?.client_id === lost.stored) {
-        // The request of a start whose registration lost names the one the
-        // session holds, which its callback exchanges the code with.
-        authorizationUrl.searchParams.set("client_id", lost.stored);
-      }
-      this.hold(authorizationUrl.searchParams.get("client_id") ?? undefined);
-      const registered = "redirect_uris" in (client ?? {}) &&
-          Array.isArray((client as { redirect_uris?: unknown }).redirect_uris)
-        ? (client as { redirect_uris: string[] }).redirect_uris
-        : this.clientMetadata.redirect_uris;
+      const stored = await this.store.getClientInformation();
+      const named = authorizationUrl.searchParams.get("client_id");
+      // The registration this request names: its callback exchanges the code with it.
+      const namedClient = named === null
+        ? undefined
+        : this.registrations.get(named) ?? (stored?.client_id === named ? usableClientInformation(stored) : undefined);
+      const uris = ((namedClient ?? stored) as { redirect_uris?: unknown } | undefined)?.redirect_uris;
+      const registered = Array.isArray(uris) ? uris as string[] : this.clientMetadata.redirect_uris;
       const match = matchMcpRedirectUri(requested, registered, this.options.redirectPolicy);
-      await this.bindRequestedAuthorization(authorizationUrl);
+      await this.bindRequestedAuthorization(authorizationUrl, namedClient);
       await this.options.openAuthorization(authorizationUrl);
       await this.emit("authorization-request", "succeeded", undefined, {
         redirect: match,
@@ -680,7 +643,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
    */
   private async coordinatedExchange(
     codeVerifier: string | undefined,
-    send: () => Promise<Response>,
+    send: () => Promise<TokenResponseSnapshot>,
   ): Promise<CoordinatedResult> {
     const context = (codeVerifier === undefined ? undefined : this.verifierExchanges.get(codeVerifier)) ??
       this.exchange ??
@@ -692,7 +655,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     }
     let snapshot: TokenResponseSnapshot;
     try {
-      snapshot = await snapshotOf(await send());
+      snapshot = await send();
     } catch (error) {
       this.abandon(context);
       throw error;
@@ -715,11 +678,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private async coordinatedRefresh(
     refreshToken: string,
     handed: HandedOutRefreshToken | undefined,
-    send: () => Promise<Response>,
+    send: () => Promise<TokenResponseSnapshot>,
   ): Promise<CoordinatedResult> {
     // Without compare-and-set only this instance's refreshes are shared; the
     // SDK saves the response last-writer-wins.
-    if (!this.versioned) return { snapshot: await snapshotOf(await send()) };
+    if (!this.versioned) return { snapshot: await send() };
     let base = handed;
     if (base?.version === undefined) {
       const current = await this.store.getTokenRecord!();
@@ -821,7 +784,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     refreshToken: string,
     base: HandedOutRefreshToken,
     claim: McpFnTokenRefreshClaim,
-    send: () => Promise<Response>,
+    send: () => Promise<TokenResponseSnapshot>,
   ): Promise<CoordinatedResult | undefined> {
     const version = base.version!;
     const lease = this.holdClaim(claim);
@@ -834,7 +797,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       // Recorded in the claim before the request leaves, so a worker that
       // finds this claim expired never presents the refresh token again.
       if (!await lease.dispatch()) return undefined;
-      const snapshot = await snapshotOf(await send());
+      const snapshot = await send();
       const parsed = parseTokenResponse(snapshot);
       if (parsed) {
         const next = {
@@ -1150,6 +1113,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     await this.emit("token-exchange", "started", undefined, { storage: this.store.security });
     try {
       await this.writeExchangeTokens(value, context);
+      await this.adoptExchangeRegistration(context);
       await this.finishAuthorization(context);
       await this.emit("token-exchange", "succeeded", undefined, {
         tokenType: value.token_type,
@@ -1164,6 +1128,18 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       });
       throw error;
     }
+  }
+
+  /**
+   * Makes the registration the exchange used the session's, once its tokens
+   * are stored, so their refreshes present the client that was issued them.
+   * A registration a clear removed meanwhile is not brought back.
+   */
+  private async adoptExchangeRegistration(context: ExchangeContext): Promise<void> {
+    const bound = context.authorization?.clientInformation;
+    if (!bound) return;
+    const stored = await this.store.getClientInformation();
+    if (stored && stored.client_id !== bound.client_id) await this.store.setClientInformation(bound);
   }
 
   /**
@@ -1347,8 +1323,14 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     });
   }
 
-  /** Binds the PKCE verifier whose challenge this request carries to its state, once. */
-  private async bindRequestedAuthorization(authorizationUrl: URL): Promise<void> {
+  /**
+   * Binds the PKCE verifier whose challenge this request carries, and the
+   * client registration it names (when known), to its state, once.
+   */
+  private async bindRequestedAuthorization(
+    authorizationUrl: URL,
+    client: OAuthClientInformationMixed | undefined,
+  ): Promise<void> {
     const state = authorizationUrl.searchParams.get("state");
     if (!this.perFlow || !state) return;
     const challenge = authorizationUrl.searchParams.get("code_challenge");
@@ -1366,7 +1348,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         { code: "MCPFN_PKCE_VERIFIER_MISSING" },
       );
     }
-    const binding = await this.store.bindPendingAuthorization!(state, verifier);
+    const binding = await this.store.bindPendingAuthorization!(state, verifier, client);
     if (binding === "missing") throw unknownRequestState();
     if (binding === "conflict" && pkce) {
       throw Object.assign(
@@ -1499,13 +1481,36 @@ function tokenGrantOf(init: RequestInit | undefined): TokenGrant | undefined {
   return undefined;
 }
 
-async function snapshotOf(response: Response): Promise<TokenResponseSnapshot> {
+async function snapshotOf(response: Response, signal: AbortSignal | undefined): Promise<TokenResponseSnapshot> {
   return {
     status: response.status,
     statusText: response.statusText,
     headers: [...response.headers],
-    body: await response.text(),
+    body: await untilAborted(response.text(), signal),
   };
+}
+
+/** Settles as `promise` does, or rejects with `signal`'s reason once it aborts (already aborted included). */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 function responseOf(snapshot: TokenResponseSnapshot): Response {

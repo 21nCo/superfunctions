@@ -14,10 +14,11 @@
   `invalidatePendingAuthorization()`: only a callback that took its
   authorization abandons it (by its state) when the code exchange fails, so a
   retried callback cannot clear the one in progress.
-  Closing a target ends the requests of its callback in progress
-  (`MCPFN_TARGET_CLOSED`, and a later answer is not applied) and fails its
-  queued callbacks without taking their state, so a stalled token exchange
-  holds the provider's other targets only until its target closes.
+  Closing a target settles its callbacks at once (`MCPFN_TARGET_CLOSED`): one
+  queued never takes its state, and one in progress ends every request, body
+  and body cancel it waits for, so a later answer is never applied and the
+  provider's next callback runs. A caller's abort likewise ends a request made
+  while a callback runs, whatever its body does.
 
 ## 0.1.3
 

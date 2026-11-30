@@ -1206,6 +1206,37 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       expect(endpoint.sent).toBe(0);
       await expect(worker(session()).tokens()).resolves.toBeUndefined();
     });
+
+    it("ends an exchange whose response body ignores the abort when its request aborts, and never stores that body", async () => {
+      const session = sharedSession(kind);
+      const { provider } = await startedFlow(session, "test-code-verifier-a");
+      await expect(provider.codeVerifier()).resolves.toBe("test-code-verifier-a");
+      let deliver!: () => void;
+      let answered!: () => void;
+      const headers = new Promise<void>((resolve) => { answered = resolve; });
+      const fetchFn: FetchLike = async () => {
+        answered();
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            deliver = () => {
+              controller.enqueue(new TextEncoder().encode(JSON.stringify(exchanged)));
+              controller.close();
+            };
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      };
+      const request = new AbortController();
+      const exchange = provider.coordinateFetch(fetchFn)(TOKEN_URL, {
+        ...exchangeRequest("test-code-verifier-a"),
+        signal: request.signal,
+      });
+      await headers;
+      request.abort(Object.assign(new Error("test request abort"), { code: "TEST_REQUEST_ABORT" }));
+      await expect(exchange).rejects.toMatchObject({ code: "TEST_REQUEST_ABORT" });
+      deliver();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await expect(worker(session()).tokens()).resolves.toBeUndefined();
+    });
   },
 );
 
@@ -3031,7 +3062,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])(
 );
 
 describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversioned"])(
-  "pending authorization state reuse and shared registration (%s store)",
+  "pending authorization state reuse and flow-bound registration (%s store)",
   (kind) => {
     const REUSED = "test-reused-state";
     const fixed = { state: () => REUSED };
@@ -3142,188 +3173,108 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       },
     );
 
-    it("shares one client registration between workers that register concurrently", async () => {
+    const client = (clientId: string) =>
+      ({ client_id: clientId, redirect_uris: [REDIRECT], issuer: ISSUER }) as OAuthClientInformationFull;
+    /** As the SDK's auth() start does after its registration: the state, the verifier, then the request. */
+    const request = async (provider: ReturnType<typeof worker>, clientId: string, verifier: string) => {
+      const state = await provider.state();
+      await provider.saveCodeVerifier(verifier);
+      const url = authorizationUrl(state, verifier);
+      url.searchParams.set("client_id", clientId);
+      await provider.redirectToAuthorization(url);
+      return state;
+    };
+    /** The registration a callback on another worker exchanges the code under. */
+    const callbackClient = async (session: () => McpFnOAuthSessionStore, state: string) => {
+      const callback = worker(session());
+      await callback.validateAuthorizationState(state);
+      return (await callback.clientInformation())?.client_id;
+    };
+
+    it("exchanges each authorization under the registration its request named, across workers", async () => {
       const session = sharedSession(kind);
-      const opened: URL[] = [];
-      const open = { openAuthorization: (url: URL) => { opened.push(url); } };
-      const workers = [worker(session(), open), worker(session(), open)];
-      // As the SDK's auth() does: each finds no registration and registers.
-      for (const provider of workers) await expect(provider.clientInformation()).resolves.toBeUndefined();
-      for (const [index, provider] of workers.entries()) {
-        await provider.saveClientInformation({
-          client_id: `test-client-${index}`,
-          redirect_uris: [REDIRECT],
-          issuer: ISSUER,
-        } as OAuthClientInformationFull);
+      const provider = worker(session());
+      // Start 1 finds no registration; another worker stores one, which start 2
+      // reads; start 1 then saves its own.
+      await expect(provider.clientInformation()).resolves.toBeUndefined();
+      await worker(session()).saveClientInformation(client("test-client-a"));
+      await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: "test-client-a" });
+      await provider.saveClientInformation(client("test-client-b"));
+      const second = await request(provider, "test-client-a", "test-code-verifier-2");
+      const first = await request(provider, "test-client-b", "test-code-verifier-1");
+      await expect(session().getClientInformation()).resolves.toMatchObject({ client_id: "test-client-b" });
+      await expect(callbackClient(session, second)).resolves.toBe("test-client-a");
+      await expect(callbackClient(session, first)).resolves.toBe("test-client-b");
+    });
+
+    it("replaces the registration on a deliberate save after a callback's reads", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      await provider.clientInformation();
+      await provider.saveClientInformation(client("test-client-a"));
+      const state = await request(provider, "test-client-a", "test-code-verifier-0");
+      // The SDK's callback reads the registration; no save follows those reads.
+      await provider.validateAuthorizationState(state);
+      await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: "test-client-a" });
+      await provider.codeVerifier();
+      await provider.saveTokens(tokenSet("a"));
+      await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: "test-client-a" });
+      await provider.saveClientInformation(client("test-client-c"));
+      await expect(session().getClientInformation()).resolves.toMatchObject({ client_id: "test-client-c" });
+    });
+
+    it("binds a registration saved longer ago than a pending authorization lives", async () => {
+      const session = sharedSession(kind);
+      let now = START;
+      const provider = worker(session(), { clock: () => new Date(now) });
+      await provider.clientInformation();
+      await provider.saveClientInformation(client("test-client-a"));
+      now += DEFAULT_MCPFN_PENDING_AUTHORIZATION_TTL_MS + 1;
+      // Meanwhile another worker replaced the session's registration.
+      await worker(session()).saveClientInformation(client("test-client-b"));
+      const state = await request(provider, "test-client-a", "test-code-verifier-0");
+      const callback = worker(session(), { clock: () => new Date(now) });
+      await callback.validateAuthorizationState(state);
+      await expect(callback.clientInformation()).resolves.toMatchObject({ client_id: "test-client-a" });
+    });
+
+    it("keeps every live sign-in's registration when a start refused at the bound registers another", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      await provider.saveClientInformation(client("test-client-a"));
+      const states: string[] = [];
+      for (let index = 0; index < 64; index += 1) {
+        states.push(await request(provider, "test-client-a", `test-code-verifier-${index}`));
       }
-      for (const [index, provider] of workers.entries()) {
-        const state = await provider.state();
-        await provider.saveCodeVerifier(`test-code-verifier-${index}`);
-        const url = authorizationUrl(state, `test-code-verifier-${index}`);
-        url.searchParams.set("client_id", `test-client-${index}`);
-        await provider.redirectToAuthorization(url);
+      // The SDK registers before it asks for the state the bound refuses.
+      await provider.saveClientInformation(client("test-client-b"));
+      await expect(provider.state()).rejects.toMatchObject({ code: "MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT" });
+      for (const state of [states[0]!, states[63]!]) {
+        await expect(callbackClient(session, state)).resolves.toBe("test-client-a");
       }
-      expect(opened.map((url) => url.searchParams.get("client_id"))).toEqual(["test-client-0", "test-client-0"]);
-      // Each callback, on any worker, exchanges its code under the client its request named.
-      for (const url of opened) {
+    });
+
+    it("makes the registration of each completed exchange the session's, for its refreshes", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      // Two overlapping starts on one provider both find no registration and register.
+      await provider.clientInformation();
+      await provider.clientInformation();
+      await provider.saveClientInformation(client("test-client-0"));
+      await provider.saveClientInformation(client("test-client-1"));
+      const states = [
+        await request(provider, "test-client-0", "test-code-verifier-0"),
+        await request(provider, "test-client-1", "test-code-verifier-1"),
+      ];
+      for (const index of [1, 0]) {
         const callback = worker(session());
-        await callback.validateAuthorizationState(url.searchParams.get("state")!);
-        await expect(callback.clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
+        await callback.validateAuthorizationState(states[index]!);
+        await expect(callback.clientInformation()).resolves.toMatchObject({ client_id: `test-client-${index}` });
+        await callback.codeVerifier();
+        await callback.saveTokens(tokenSet(`exchange-${index}`));
+        await expect(session().getClientInformation()).resolves.toMatchObject({ client_id: `test-client-${index}` });
       }
-      // The choice ends with that start: after a deliberate replacement by the
-      // client the loser had registered, its next request names that client.
-      await workers[0].clientInformation();
-      await workers[0].saveClientInformation({
-        client_id: "test-client-1",
-        redirect_uris: [REDIRECT],
-        issuer: ISSUER,
-      } as OAuthClientInformationFull);
-      await expect(workers[1].clientInformation()).resolves.toMatchObject({ client_id: "test-client-1" });
-      const state = await workers[1].state();
-      await workers[1].saveCodeVerifier("test-code-verifier-later");
-      const later = authorizationUrl(state, "test-code-verifier-later");
-      later.searchParams.set("client_id", "test-client-1");
-      await workers[1].redirectToAuthorization(later);
-      expect(opened.at(-1)?.searchParams.get("client_id")).toBe("test-client-1");
-    });
-
-    it("replaces the registration when a save follows a read of the one it replaces", async () => {
-      const session = sharedSession(kind);
-      const client = (clientId: string) =>
-        ({ client_id: clientId, redirect_uris: [REDIRECT], issuer: ISSUER }) as OAuthClientInformationFull;
-      const provider = worker(session());
-      await provider.saveClientInformation(client("test-client-0"));
-      await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
-      await provider.saveClientInformation(client("test-client-1"));
-      await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-1" });
-    });
-
-    it("replaces the registration just read even after an earlier read that found none", async () => {
-      const session = sharedSession(kind);
-      const client = (clientId: string) =>
-        ({ client_id: clientId, redirect_uris: [REDIRECT], issuer: ISSUER }) as OAuthClientInformationFull;
-      const provider = worker(session());
-      // A start that found no registration never finishes; another worker registers meanwhile.
-      await expect(provider.clientInformation()).resolves.toBeUndefined();
-      await worker(session()).saveClientInformation(client("test-client-0"));
-      await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
-      await provider.saveClientInformation(client("test-client-1"));
-      await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-1" });
-    });
-
-    it("shares one new registration between starts that both register again for another issuer", async () => {
-      const session = sharedSession(kind);
-      const other = "https://login.other.example.com/";
-      await session().setClientInformation({
-        client_id: "test-client-old",
-        redirect_uris: [REDIRECT],
-        issuer: ISSUER,
-      } as OAuthClientInformationFull);
-      const opened: URL[] = [];
-      const provider = worker(session(), { openAuthorization: (url: URL) => { opened.push(url); } });
-      // Both starts read the registration, but the SDK discards it for the other issuer.
-      await provider.clientInformation();
-      await provider.clientInformation();
-      for (const index of [0, 1]) {
-        await provider.saveClientInformation({
-          client_id: `test-client-${index}`,
-          redirect_uris: [REDIRECT],
-          issuer: other,
-        } as OAuthClientInformationFull);
-      }
-      const state = await provider.state();
-      await provider.saveCodeVerifier("test-code-verifier-1");
-      const url = authorizationUrl(state, "test-code-verifier-1");
-      url.searchParams.set("client_id", "test-client-1");
-      await provider.redirectToAuthorization(url);
-      expect(opened[0]?.searchParams.get("client_id")).toBe("test-client-0");
-      await expect(session().getClientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
-    });
-
-    it("keeps an overlapping start's registration when another read lands between the saves", async () => {
-      const session = sharedSession(kind);
-      const client = (clientId: string) =>
-        ({ client_id: clientId, redirect_uris: [REDIRECT], issuer: ISSUER }) as OAuthClientInformationFull;
-      const opened: URL[] = [];
-      const provider = worker(session(), { openAuthorization: (url: URL) => { opened.push(url); } });
-      await provider.clientInformation();
-      await provider.clientInformation();
-      await provider.saveClientInformation(client("test-client-0"));
-      // A third start (or a callback) reads the first start's registration before the second saves.
-      await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
-      await provider.saveClientInformation(client("test-client-1"));
-      await expect(session().getClientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
-      const state = await provider.state();
-      await provider.saveCodeVerifier("test-code-verifier-1");
-      const url = authorizationUrl(state, "test-code-verifier-1");
-      url.searchParams.set("client_id", "test-client-1");
-      await provider.redirectToAuthorization(url);
-      expect(opened[0]?.searchParams.get("client_id")).toBe("test-client-0");
-    });
-
-    it("replaces the registration on a save that follows no read of its own", async () => {
-      const session = sharedSession(kind);
-      const client = (clientId: string) =>
-        ({ client_id: clientId, redirect_uris: [REDIRECT], issuer: ISSUER }) as OAuthClientInformationFull;
-      const provider = worker(session());
-      await provider.clientInformation();
-      await provider.saveClientInformation(client("test-client-0"));
-      await provider.saveClientInformation(client("test-client-1"));
-      await expect(session().getClientInformation()).resolves.toMatchObject({ client_id: "test-client-1" });
-    });
-
-    it("keeps every losing start's handoff up to the bound of pending authorizations", async () => {
-      const session = sharedSession(kind);
-      const opened: URL[] = [];
-      const provider = worker(session(), { openAuthorization: (url: URL) => { opened.push(url); } });
-      const starts = 40;
-      for (let index = 0; index < starts; index += 1) await provider.clientInformation();
-      for (let index = 0; index < starts; index += 1) {
-        await provider.saveClientInformation({
-          client_id: `test-client-${index}`,
-          redirect_uris: [REDIRECT],
-          issuer: ISSUER,
-        } as OAuthClientInformationFull);
-      }
-      const winner = (await session().getClientInformation())!.client_id;
-      const loser = ["test-client-0", "test-client-1"].find((id) => id !== winner)!;
-      const state = await provider.state();
-      await provider.saveCodeVerifier("test-code-verifier-0");
-      const url = authorizationUrl(state, "test-code-verifier-0");
-      url.searchParams.set("client_id", loser);
-      await provider.redirectToAuthorization(url);
-      expect(opened[0]?.searchParams.get("client_id")).toBe(winner);
-    });
-
-    it("shares one client registration between overlapping starts on one provider", async () => {
-      const session = sharedSession(kind);
-      const opened: URL[] = [];
-      const provider = worker(session(), { openAuthorization: (url: URL) => { opened.push(url); } });
-      // Two SDK auth() starts overlap: both find no registration, then both register.
-      await expect(provider.clientInformation()).resolves.toBeUndefined();
-      await expect(provider.clientInformation()).resolves.toBeUndefined();
-      for (const index of [0, 1]) {
-        await provider.saveClientInformation({
-          client_id: `test-client-${index}`,
-          redirect_uris: [REDIRECT],
-          issuer: ISSUER,
-        } as OAuthClientInformationFull);
-      }
-      for (const index of [0, 1]) {
-        const state = await provider.state();
-        await provider.saveCodeVerifier(`test-code-verifier-${index}`);
-        // An unrelated read between the save and the request changes nothing.
-        await provider.clientInformation();
-        const url = authorizationUrl(state, `test-code-verifier-${index}`);
-        url.searchParams.set("client_id", `test-client-${index}`);
-        await provider.redirectToAuthorization(url);
-      }
-      expect(opened.map((url) => url.searchParams.get("client_id"))).toEqual(["test-client-0", "test-client-0"]);
-      for (const url of opened) {
-        const callback = worker(session());
-        await callback.validateAuthorizationState(url.searchParams.get("state")!);
-        await expect(callback.clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
-      }
+      await expect(worker(session()).tokens()).resolves.toMatchObject({ access_token: "test-access-exchange-0" });
     });
   },
 );

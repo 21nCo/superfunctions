@@ -403,4 +403,67 @@ describe("OAuth sessions across workers and restarts", () => {
       clientId: fixture.server.oauth.clientId,
     });
   });
+
+  it("ends a callback whose token body stalls in the provider's coordinated fetch when its target closes, then completes the next", async () => {
+    const fixture = await setup();
+    const records = sharedRecords(true);
+    const callbacks: URL[] = [];
+    const provider = worker(fixture, records, {
+      openAuthorization: async (url) => { callbacks.push(await approve(url)); },
+    });
+    await provider.saveClientInformation({ client_id: fixture.server.oauth.clientId });
+    for (let index = 0; index < 2; index += 1) {
+      const client = createMcpFnClient({ target: streamableHttpTarget(fixture.resource, { authProvider: provider }) });
+      await expect(client.connect()).rejects.toMatchObject({ code: "MCPFN_AUTHORIZATION_REQUIRED" });
+      await client.close();
+    }
+    expect(callbacks).toHaveLength(2);
+    const context = { requestId: "test", signal: new AbortController().signal, diagnostic: async () => undefined };
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let tokenRequested!: () => void;
+    const requested = new Promise<void>((resolve) => { tokenRequested = resolve; });
+    const stalled = await streamableHttpTarget(fixture.resource, {
+      authProvider: provider,
+      // The token endpoint answers at once; its body arrives only later, whatever the abort.
+      fetch: async (input, init) => {
+        const response = await fetch(input, { ...init, signal: undefined });
+        if (!String(input).endsWith("/token")) return response;
+        tokenRequested();
+        const text = await response.text();
+        return new Response(new ReadableStream<Uint8Array>({
+          async start(controller) {
+            await released;
+            controller.enqueue(new TextEncoder().encode(text));
+            controller.close();
+          },
+        }), { status: response.status, headers: response.headers });
+      },
+    }).open(context);
+    const first = stalled.finishAuthorization!(
+      callbacks[0].searchParams.get("code")!,
+      callbacks[0].searchParams.get("state")!,
+    );
+    first.catch(() => undefined);
+    await requested;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await stalled.close?.();
+    await expect(first).rejects.toMatchObject({ code: "MCPFN_TARGET_CLOSED" });
+    // The provider's next callback runs and stores its tokens.
+    const next = await streamableHttpTarget(fixture.resource, { authProvider: provider }).open(context);
+    try {
+      await expect(next.finishAuthorization!(
+        callbacks[1].searchParams.get("code")!,
+        callbacks[1].searchParams.get("state")!,
+      )).resolves.toBeUndefined();
+      const stored = await worker(fixture, records).tokens();
+      expect(stored?.access_token).toEqual(expect.any(String));
+      // The closed callback's late body never replaces them.
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await expect(worker(fixture, records).tokens()).resolves.toEqual(stored);
+    } finally {
+      await next.close?.();
+    }
+  });
 });

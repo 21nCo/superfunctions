@@ -321,13 +321,14 @@ fails with the same error and no live sign-in is dropped. A start whose state
 encrypted session also refuses a state whose earlier record is still listed
 (within its retention grace after it was completed, cleared or expired), so
 cleanup of the earlier flow can never remove the new one. Use a new state for
-each authorization. When workers sharing a session register a client
-concurrently (each after reading no registration, or the same one), the first
-registration stored for an authorization server is kept (atomically on a
-versioned store) and every worker's authorization request names it, so each
-callback exchanges its code under the client its request used. A registration
-saved after reading the one it replaces, or without a read, replaces it.
-Without versioning, concurrent registrations are last-writer-wins. A clear that retires
+each authorization. A saved client registration replaces the session's (last
+writer wins). Each authorization request binds the registration it names to its
+pending authorization, so its callback, on any worker, exchanges the code under
+that client however the session's registration changed meanwhile; once the
+exchange's tokens are stored, that registration becomes the session's, so their
+refreshes present the client that was issued them. A request naming a client the
+provider never read or saved binds none, and its callback uses the session's
+registration, as one started before 0.2.0 does. A clear that retires
 pending authorizations (`"all"`, `"state"` or `"verifier"`) deletes every
 listed record of the retired generations, and a callback, or an exchange
 finished without one, reclaims its own entry. A start lists its record

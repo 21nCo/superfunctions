@@ -71,10 +71,15 @@ export function stdioTarget(options: StdioTargetOptions): McpFnTarget {
   });
 }
 
-// The import's own outcome stays observed after an abort wins the race, so a
-// late loader rejection is never reported as unhandled.
+// The promise's own outcome stays observed after an abort wins the race, so a
+// late rejection is never reported as unhandled. An already-aborted signal
+// rejects at once.
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(abortReason(signal));
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(abortReason(signal));
     signal.addEventListener("abort", onAbort, { once: true });
@@ -95,8 +100,8 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
  * Callbacks in progress per OAuth provider. A provider exchanges the code of
  * the authorization its last validated callback took, so callbacks sharing a
  * provider run one at a time, across every target opened with it. Closing a
- * target ends its callback's requests (see `streamableHttpTarget()`), so a
- * stalled token exchange holds the others only until its target closes.
+ * target settles its callback at once (see `streamableHttpTarget()`), so a
+ * stalled callback holds the others only until its target closes.
  */
 const providerCallbacks = new WeakMap<object, Promise<unknown>>();
 
@@ -110,37 +115,43 @@ function serialiseCallback<T>(provider: object | undefined, run: () => Promise<T
 }
 
 /**
- * `response` with a body that errors with `MCPFN_TARGET_CLOSED` once `signal`
- * aborts (already aborted included), cancelling the original body; reads
- * after that never see its data. `release` runs once the body ends, fails
- * or is cancelled.
+ * `response` with a body that errors with `signal`'s reason once it aborts
+ * (already aborted included), cancelling the original body; reads after that
+ * never see its data. A cancel of the body waits for the original body's
+ * cancel only until `signal` aborts. `release` runs once the body ends,
+ * fails, is cancelled or `signal` aborts.
  */
-function bodyUntilClosed(response: Response, signal: AbortSignal, release: () => void): Response {
+function bodyUntilAborted(response: Response, signal: AbortSignal, release: () => void): Response {
   if (!response.body) {
     release();
     return response;
   }
   const reader = response.body.getReader();
+  let cancelled = false;
+  let released = false;
   const ended = () => {
-    signal.removeEventListener("abort", onClose);
+    if (released) return;
+    released = true;
+    signal.removeEventListener("abort", onAbort);
     release();
   };
   let controller!: ReadableStreamDefaultController<Uint8Array>;
-  const onClose = () => {
-    release();
-    controller.error(targetClosedError());
-    reader.cancel(targetClosedError()).catch(() => undefined);
+  const onAbort = () => {
+    ended();
+    controller.error(abortReason(signal));
+    reader.cancel(abortReason(signal)).catch(() => undefined);
   };
   const body = new ReadableStream<Uint8Array>({
     start(started) {
       controller = started;
-      if (signal.aborted) onClose();
-      else signal.addEventListener("abort", onClose, { once: true });
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
     },
     async pull() {
       try {
         const { done, value } = await reader.read();
-        if (signal.aborted) return;
+        // A cancel ends the read in progress: the cancel itself releases.
+        if (signal.aborted || cancelled) return;
         if (done) {
           ended();
           controller.close();
@@ -148,14 +159,16 @@ function bodyUntilClosed(response: Response, signal: AbortSignal, release: () =>
           controller.enqueue(value);
         }
       } catch (error) {
-        if (signal.aborted) return;
+        if (signal.aborted || cancelled) return;
         ended();
         controller.error(error);
       }
     },
     cancel(reason) {
-      ended();
-      return reader.cancel(reason);
+      // The request stays abortable until the original cancel settles: a
+      // source whose cancel waits for the abort still ends on close.
+      cancelled = true;
+      return untilAborted(reader.cancel(reason).finally(ended), signal);
     },
   });
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
@@ -191,21 +204,19 @@ export function streamableHttpTarget(
       const send: FetchLike = provider?.coordinateFetch
         ? provider.coordinateFetch(options.fetch)
         : options.fetch ?? ((input, init) => fetch(input, init));
-      // A request a callback sends fails once its target closes: the close
-      // aborts it (one not yet sent is never sent), and its body is read
-      // through a stream the close errors, so a response or body that
-      // arrives later is never applied. The callback settles without storing
-      // tokens, and the next one can run. Headers arrive unchanged, so a body
-      // the SDK cancels is never waited for.
+      // While a callback runs, each request ends when the target closes or
+      // its caller aborts: the abort reaches the fetch (and the provider's
+      // coordinator, which stops reading its token response), and the
+      // headers, the body and a body cancel are waited for only until then,
+      // so an answer that arrives later is never applied. A closed target's
+      // callback sends nothing more.
       const fetchUntilClosed: FetchLike = async (input, init) => {
         if (callbacksRunning === 0) return send(input, init);
         if (closing.signal.aborted) throw targetClosedError();
-        // The close and the caller's abort reach the request until its body
-        // ends, fails or is cancelled.
         const request = new AbortController();
         const caller = init?.signal;
         const onCallerAbort = () => request.abort(caller!.reason);
-        const onClose = () => request.abort(targetClosedError());
+        const onClose = () => request.abort(closing.signal.reason);
         const release = () => {
           caller?.removeEventListener("abort", onCallerAbort);
           closing.signal.removeEventListener("abort", onClose);
@@ -214,14 +225,10 @@ export function streamableHttpTarget(
         caller?.addEventListener("abort", onCallerAbort, { once: true });
         closing.signal.addEventListener("abort", onClose, { once: true });
         try {
-          const sent = send(input, { ...init, signal: request.signal });
-          // A fetch can close its own target while it is dispatched.
-          if (closing.signal.aborted) {
-            sent.catch(() => undefined);
-            throw targetClosedError();
-          }
-          const response = await untilAborted(sent, closing.signal);
-          return bodyUntilClosed(response, closing.signal, release);
+          // A fetch can close its own target while it is dispatched: the
+          // already-aborted request rejects at once.
+          const response = await untilAborted(send(input, { ...init, signal: request.signal }), request.signal);
+          return bodyUntilAborted(response, request.signal, release);
         } catch (error) {
           release();
           throw error;
@@ -249,8 +256,14 @@ export function streamableHttpTarget(
       };
       return {
         transport,
-        finishAuthorization: (authorizationCode, state) =>
+        // Closing the target settles its callback at once, queued or running.
+        // A running one frees the provider for the next callback as soon as
+        // its code has failed: every request, body and body cancel it waits
+        // for ends at the close, and it sends nothing more.
+        finishAuthorization: (authorizationCode, state) => untilAborted(
           serialiseCallback(provider, () => finish(authorizationCode, state), callbacks),
+          closing.signal,
+        ),
         terminateSession: () => transport.terminateSession(),
         close: () => {
           closing.abort(targetClosedError());

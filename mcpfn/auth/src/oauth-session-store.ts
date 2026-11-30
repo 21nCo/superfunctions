@@ -22,6 +22,12 @@ export type McpFnOAuthCredentialScope =
 export interface McpFnPendingAuthorization {
   state: string;
   codeVerifier?: string;
+  /**
+   * The client registration its authorization request named, bound with
+   * the verifier: its callback exchanges the code with this registration,
+   * whatever the session's registration is by then.
+   */
+  clientInformation?: OAuthClientInformationMixed;
   /** Epoch milliseconds. */
   createdAt: number;
   /** Epoch milliseconds; the callback is rejected at or after this time. */
@@ -112,19 +118,6 @@ export interface McpFnOAuthSessionStore {
   readonly consistency?: "compare-and-set" | "last-writer-wins";
   getClientInformation(): Promise<OAuthClientInformationMixed | undefined>;
   setClientInformation(value: OAuthClientInformationMixed): Promise<void>;
-  /**
-   * Stores a registration made after the caller read the session's
-   * registration (`readClientId`: the `client_id` it read, `undefined` for
-   * none), unless another registration for the same `issuer` was stored
-   * since that read (a concurrent start registered first): that one is
-   * kept. Resolves the registration the session holds, so concurrent starts
-   * share it. Atomic on versioned stores. Without it, concurrent
-   * registrations are last-writer-wins.
-   */
-  shareClientInformation?(
-    value: OAuthClientInformationMixed,
-    readClientId: string | undefined,
-  ): Promise<OAuthClientInformationMixed>;
   getTokens(): Promise<OAuthTokens | undefined>;
   setTokens(value: OAuthTokens): Promise<void>;
   /** Single-slot verifier, used only by stores without pending-authorization records. */
@@ -159,13 +152,15 @@ export interface McpFnOAuthSessionStore {
   /** The record, unless it was taken or belongs to a retired generation. */
   getPendingAuthorization?(state: string): Promise<McpFnPendingAuthorization | undefined>;
   /**
-   * Binds `codeVerifier` to the live record. The first binding is final:
-   * the write is conditional on the record read, so it never recreates a
-   * taken record or replaces a bound verifier.
+   * Binds `codeVerifier`, and `clientInformation` when given, to the live
+   * record in one write. The first binding is final: the write is
+   * conditional on the record read, so it never recreates a taken record or
+   * replaces a bound verifier or registration.
    */
   bindPendingAuthorization?(
     state: string,
     codeVerifier: string,
+    clientInformation?: OAuthClientInformationMixed,
   ): Promise<McpFnPendingAuthorizationBinding>;
   /** Removes and returns the record; of concurrent callers, only one receives it. */
   takePendingAuthorization?(state: string): Promise<McpFnPendingAuthorization | undefined>;
@@ -299,14 +294,6 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
     this.client = structuredClone(value);
   }
 
-  async shareClientInformation(
-    value: OAuthClientInformationMixed,
-    readClientId: string | undefined,
-  ): Promise<OAuthClientInformationMixed> {
-    if (!registeredConcurrently(this.client, value, readClientId)) this.client = structuredClone(value);
-    return structuredClone(this.client!);
-  }
-
   async getTokens(): Promise<OAuthTokens | undefined> {
     return this.tokenSet ? structuredClone(this.tokenSet) : undefined;
   }
@@ -422,11 +409,13 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
   async bindPendingAuthorization(
     state: string,
     codeVerifier: string,
+    clientInformation?: OAuthClientInformationMixed,
   ): Promise<McpFnPendingAuthorizationBinding> {
     const value = this.currentPending(state);
     if (!value) return "missing";
     if (value.codeVerifier) return value.codeVerifier === codeVerifier ? "bound" : "conflict";
     value.codeVerifier = codeVerifier;
+    if (clientInformation) value.clientInformation = structuredClone(clientInformation);
     return "bound";
   }
 
@@ -879,19 +868,6 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     consistency: versioned ? "compare-and-set" : "last-writer-wins",
     getClientInformation: () => get("client"),
     setClientInformation: async (value) => { await write("client", value); },
-    async shareClientInformation(value, readClientId) {
-      for (let attempt = 0; attempt < TOKEN_RECORD_WRITE_ATTEMPTS; attempt += 1) {
-        const stored = await read<OAuthClientInformationMixed>("client");
-        if (registeredConcurrently(stored.value, value, readClientId)) return stored.value!;
-        if (await write("client", value, versioned ? { expectedVersion: conditionOf(stored) } : undefined)) {
-          return value;
-        }
-      }
-      throw Object.assign(
-        new Error("McpFn OAuth client registration kept changing while it was being written"),
-        { code: "MCPFN_OAUTH_STORAGE_CONFLICT" },
-      );
-    },
     getTokens: () => get("tokens"),
     async setTokens(value) {
       if (!versioned) {
@@ -1044,13 +1020,13 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     async getPendingAuthorization(state) {
       return (await readPending(state)).value;
     },
-    async bindPendingAuthorization(state, codeVerifier) {
+    async bindPendingAuthorization(state, codeVerifier, clientInformation) {
       // Retried only when another writer changed the record in between.
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const { part, stored, generation, value } = await readPending(state);
         if (!value) return "missing";
         if (value.codeVerifier) return value.codeVerifier === codeVerifier ? "bound" : "conflict";
-        const bound = await write(part, { ...value, codeVerifier }, {
+        const bound = await write(part, { ...value, codeVerifier, ...(clientInformation ? { clientInformation } : {}) }, {
           ...(versioned ? { expectedVersion: stored.version! } : {}),
           ...retention(value),
         });
@@ -1172,21 +1148,6 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       }
     },
   };
-}
-
-/**
- * `stored` is another registration for `value`'s issuer, stored after the
- * caller read `readClientId`: a concurrent start made it first.
- */
-function registeredConcurrently(
-  stored: OAuthClientInformationMixed | undefined,
-  value: OAuthClientInformationMixed,
-  readClientId: string | undefined,
-): boolean {
-  const issuer = (value as { issuer?: unknown }).issuer;
-  return typeof issuer === "string" && stored !== undefined &&
-    (stored as { issuer?: unknown }).issuer === issuer &&
-    stored.client_id !== value.client_id && stored.client_id !== readClientId;
 }
 
 function tokenRecordMeta(parsed: unknown): TokenRecordMeta {
@@ -1335,6 +1296,12 @@ function asPendingAuthorization(
     createdAt: record.createdAt,
     expiresAt: record.expiresAt,
     ...(record.codeVerifier ? { codeVerifier: record.codeVerifier } : {}),
+    ...(isClientInformation(record.clientInformation) ? { clientInformation: record.clientInformation } : {}),
     generation: record.generation ?? INITIAL_PENDING_GENERATION,
   };
+}
+
+function isClientInformation(value: unknown): value is OAuthClientInformationMixed {
+  return Boolean(value) && typeof value === "object" &&
+    typeof (value as { client_id?: unknown }).client_id === "string";
 }
