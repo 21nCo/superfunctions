@@ -341,6 +341,17 @@ describe("local review round 3: capture invariants", () => {
       expect(shown(report(build(url)).results[0])).toBe(url);
     });
 
+    it("keeps a non-special scheme's path with an @ as written, and cuts a spanning userinfo URL whole", () => {
+      expect(redactUrl("https://h.example.test/a;next=custom:/users@example.test/profile")).toBe("https://h.example.test/a;next=custom:/users@example.test/profile");
+      for (const url of [`https://h.example.test/a;next=//u:${V}@o.example.test/x`, `https://h.example.test/a;next=https://u%2F${V}%40o.example.test/x`]) {
+        expect(redactUrl(url)).toBe(`https://h.example.test/a;next=${REDACTED}`);
+      }
+      // The password of a userinfo the parser reads is captured, and the source is complete.
+      const registry = createCredentialRegistry();
+      registry.collectRequest({ url: `https://h.example.test/a;next=//u:${V}@o.example.test/x` });
+      expect(registry.scrub(`echo ${V}`)).toBe(`echo ${REDACTED}`);
+    });
+
     it.each([["a;x=https:"], ["next=https%3A"]])("reads a run of %s segments in linear work (path-nested-url-reading-cost)", (segment) => {
       const time = (n: number) => {
         const url = `https://api.example.test/${Array.from({ length: n }, () => segment).join("/")}`;

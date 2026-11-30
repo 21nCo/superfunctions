@@ -289,8 +289,7 @@ export const isCodeExchange = (key: unknown, value: unknown): boolean =>
 
 /** Whether a body names a code grant at any depth in a pair form the JSON walker reads (member, {name, value}, [name, value]); data properties only. */
 export function isExchangeBody(root: unknown): boolean {
-  const pending = [root];
-  const seen = new Set<unknown>();
+  const [pending, seen] = [[root], new Set<unknown>()];
   while (pending.length > 0 && seen.size < 100_000) {
     const node = pending.pop();
     if (node === null || typeof node !== "object" || seen.has(node)) continue;

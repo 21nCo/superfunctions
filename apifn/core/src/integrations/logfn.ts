@@ -90,7 +90,6 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
             }
         },
         onComplete(unsanitized: LogfnRunReport) {
-            // The buffer is released before anything that may throw, so a later run never replays it.
             const results = streamed;
             streamed = [];
             const report = boundary.report(withResults(unsanitized, results));

@@ -254,7 +254,6 @@ const COUNT_KEYS = new Set(["total", "passed", "failed", "skipped", "errors", "d
  */
 function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = false, wasCut = false, collect = false): Loose {
   const { source, request, response, requestHeaders, responseHeaders, requestFields, responseFields, redirects, lists, requestUrl } = prepared;
-  // Collect mode registers each plain value (URLs, headers and bodies were collected structurally).
   const broken = prepared.broken && !collect;
   const lost = (): void => void (prepared.broken = true);
   const value = (item: unknown): unknown => (collect ? register(item, ctx, lost) : field(() => sanitizeValue(item, ctx)));

@@ -581,7 +581,7 @@ function redactOpaquePath(path: string, ctx: Context, depth: number): string {
 function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   const segments = pathname.split("/");
   let cut = keyedCut(segments, ctx);
-  const [keyed, start, eq] = cut ?? [0, 0, 0];
+  const [keyed, start, eq, userinfo] = cut ?? [0, 0, 0, false];
   const rest = cut ? [segments[keyed].slice(eq + 1), ...segments.slice(keyed + 1)] : [];
   const tail = rest.join("/");
   const key = percentDecode(segments[keyed].slice(start, eq));
@@ -595,9 +595,9 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   const plain = cut !== undefined && depth < MAX_NESTING && !(isBaseBodyKey(key) || isParamName(key, ctx.names));
   const nested = plain ? safe(() => new URL(tail), undefined) : undefined;
   let kept = nested && (nested.username !== "" || nested.password !== "") ? withoutUserinfo(tail, nested, ctx, depth) : undefined;
-  if (plain) {
+  if (plain && (kept !== undefined || !userinfo)) {
     // The one nested-URL reading of a spanning value, decoded and by structure (known values are masked in place below):
-    // its encoded output replaces the tail when it masks anything, and is final; otherwise the path stays as written.
+    // its encoded output replaces the tail when it masks anything, and is final; else the path stays as written.
     const decoded = percentDecode(kept ?? tail);
     const read = urlIn(decoded, { ...ctx, registry: (EMPTY ??= new Registry()) }, undefined, depth + 1);
     if (read !== decoded) kept = encodePiece(read, ctx);
@@ -671,10 +671,11 @@ function withoutUserinfo(tail: string, nested: URL, ctx: Context, depth: number)
 }
 
 /**
- * Where a path is cut, as [segment, key start, =]: a credential-keyed segment (/x/token=V), or a keyed head or matrix
+ * Where a path is cut, as [segment, key start, =, cut by userinfo whole]: a credential-keyed segment (/x/token=V), or a keyed head or matrix
  * value that starts a URL spanning segments (/a;access_token=https: then // and a URL's userinfo, host and path).
  */
-function keyedCut(segments: string[], ctx: Context): [number, number, number] | undefined {
+function keyedCut(segments: string[], ctx: Context): [number, number, number, boolean] | undefined {
+  let userinfo = false;
   const credential = (key: string): boolean => key !== "" && (isBaseBodyKey(key) || isParamName(key, ctx.names));
   // A value that is only a scheme, with a segment after it, starts a URL spanning segments under any key (/cb/next=https:).
   const spans = (value: string, i: number): boolean => i + 1 < segments.length && BARE_SCHEME.test(percentDecode(value));
@@ -696,10 +697,10 @@ function keyedCut(segments: string[], ctx: Context): [number, number, number] | 
     const segment = segments[i];
     const head = segment.split(";")[0];
     const eq = head.indexOf("=");
-    if (eq >= 0 && head.slice(eq + 1) !== REDACTED && ((eq > 0 && credential(percentDecode(head.slice(0, eq)))) || spansUserinfo(head.slice(eq + 1), i) || spans(head.slice(eq + 1), i))) return [i, 0, eq];
+    if (eq >= 0 && head.slice(eq + 1) !== REDACTED && ((eq > 0 && credential(percentDecode(head.slice(0, eq)))) || (userinfo = spansUserinfo(head.slice(eq + 1), i)) || spans(head.slice(eq + 1), i))) return [i, 0, eq, userinfo];
     const start = segment.lastIndexOf(";") + 1;
     const last = segment.indexOf("=", start);
-    if (start > 0 && last >= start && (spansUserinfo(segment.slice(last + 1), i) || spans(segment.slice(last + 1), i))) return [i, start, last];
+    if (start > 0 && last >= start && ((userinfo = spansUserinfo(segment.slice(last + 1), i)) || spans(segment.slice(last + 1), i))) return [i, start, last, userinfo];
   }
   return undefined;
 }
