@@ -688,3 +688,217 @@ describe("local review round 5: capture invariants", () => {
     });
   });
 });
+
+describe("local review round 6: architecture reset and shared invariants", () => {
+  const V = fake("round", "six", "0006");
+  const sibling = (echo = V) => ({ name: "b", status: "error", error: `echo ${echo}`, request: { method: "GET", url: "https://h.example.test/", headers: {} } });
+  const report = (result: unknown, extra: Record<string, unknown> = {}, echo = V) =>
+    sanitizeRunReport({ ...extra, results: [result, sibling(echo)] } as never) as unknown as Record<string, any> & { results: Array<Record<string, any>> };
+  const base = () => ({ name: "a", status: "passed", request: { method: "GET", url: "https://h.example.test/", headers: {} as Record<string, string> } });
+  const throwing = (target: object, key: PropertyKey) =>
+    Object.defineProperty(target, key, { enumerable: true, get: () => { throw new Error("unreadable"); } });
+
+  describe("structured-json-credential-capture: the capturing traversal decides the exchange by value", () => {
+    const C = fake("exchange", "code");
+    const G = "authorization_code";
+    const withNote = (items: unknown[]) => Object.assign([...items], { note: "x" });
+    // Each grant carrier as a parsed value (undefined: only text can carry it) and as JSON text.
+    const grants: Array<[string, unknown, string]> = [
+      ["a member", { grant_type: G }, JSON.stringify({ grant_type: G })],
+      ...["name", "key", "header", "field", "param", "parameter"].flatMap((name) =>
+        ["value", "values", "val", "content"].map((value): [string, unknown, string] => [`{${name}, ${value}}`, { [name]: "grant_type", [value]: G }, JSON.stringify({ [name]: "grant_type", [value]: G })]),
+      ),
+      ["a [name, value] tuple", ["grant_type", G], JSON.stringify(["grant_type", G])],
+      ["a tuple with an extra property", withNote(["grant_type", G]), JSON.stringify(["grant_type", G])],
+      ["a 3-item tuple", ["grant_type", G, "x"], JSON.stringify(["grant_type", G, "x"])],
+      ["a values list", { name: "grant_type", values: [G] }, JSON.stringify({ name: "grant_type", values: [G] })],
+      ["an array value", { grant_type: [G] }, JSON.stringify({ grant_type: [G] })],
+      ["a nested object", { grant_type: { value: G } }, JSON.stringify({ grant_type: { value: G } })],
+      ["a dropped duplicate member", undefined, `{"grant_type":"${G}","grant_type":"client_credentials"}`],
+      ["a dropped duplicate pair value", undefined, `{"name":"grant_type","value":"${G}","value":"client_credentials"}`],
+    ];
+    const codes: Array<[string, unknown]> = [["member", { code: C }], ["pair", { name: "code", value: C }], ["tuple", ["code", C]]];
+    const cases = grants.flatMap(([grant, parsed, text]) =>
+      codes.flatMap(([code, carrier]) => [
+        ...(parsed === undefined ? [] : [[grant, code, "parsed", [parsed, carrier]] as const]),
+        [grant, code, "text", `[${text},${JSON.stringify(carrier)}]`] as const,
+      ]),
+    );
+
+    it.each(cases)("grant as %s, code as %s (%s body): the code is masked and captured", (_grant, _code, _form, body) => {
+      const out = report({ ...base(), request: { method: "POST", url: "https://idp.example.test/token", headers: {}, body } }, {}, C);
+      expect(JSON.stringify(out)).not.toContain(C);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+
+    it("decides a form body by any value, as the JSON walker does", () => {
+      const body = `scope=x&type=${G}&code=${C}`;
+      const out = report({ ...base(), request: { method: "POST", url: "https://idp.example.test/token", headers: { "content-type": "application/x-www-form-urlencoded" }, body } }, {}, C);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+
+    const generic = fake("generic");
+    it.each([
+      ["a code with no code grant", { method: "POST", url: "https://idp.example.test/token", headers: {}, body: { code: generic } }, undefined],
+      ["a client_credentials grant", { method: "POST", url: "https://idp.example.test/token", headers: {}, body: { grant_type: "client_credentials", code: generic } }, undefined],
+      ["a code grant in a response body", base().request, { status: 200, headers: {}, body: JSON.stringify({ grant_type: G, code: generic }) }],
+    ])("never registers %s (the API-58 boundary)", (_label, request, response) => {
+      const out = report({ ...base(), request, ...(response ? { response } : {}) }, {}, generic);
+      expect(out.results[1].error).toBe(`echo ${generic}`);
+    });
+
+    it("has one exchange reader: no second traversal decides it", async () => {
+      const { readFile } = await import("node:fs/promises");
+      const sources = await Promise.all(["redact.ts", "redact-keys.ts"].map((file) => readFile(new URL(`../src/${file}`, import.meta.url), "utf8")));
+      for (const source of sources) expect(source).not.toMatch(/isExchangeBody|exchangeIn|OAUTH_EXCHANGE_KEYS/);
+    });
+  });
+
+  describe("structured-url-credential-provenance: a nested URL as the parser reads the value with its segments", () => {
+    const shapes = [
+      `/cb/next=/%2Fsafe.example.test%2Fx%3Faccess_token%3D${V}`,
+      `/cb/next=%2F/safe.example.test/x%3Faccess_token%3D${V}`,
+      `/cb;next=/%2Fsafe.example.test%2Fx%3Faccess_token%3D${V}`,
+      `/cb/next=%5C/safe.example.test/x%3Faccess_token%3D${V}`,
+      `/cb/next=/%5Csafe.example.test/x%3Faccess_token%3D${V}`,
+      `/cb;next=https:;session=x//safe.example.test/x%3Faccess_token%3D${V}`,
+      `/cb;next=htt%09ps:;y=1//safe.example.test/x%3Faccess_token%3D${V}`,
+    ];
+    const positions: Array<[string, (url: string) => Record<string, unknown>]> = [
+      ["request.url", (url) => ({ ...base(), request: { method: "GET", url, headers: {} } })],
+      ["the result url", (url) => ({ ...base(), url })],
+      ["response Location", (url) => ({ ...base(), response: { status: 302, headers: { location: url }, body: "" } })],
+      ["a hop location", (url) => ({ ...base(), response: { status: 200, headers: {}, body: "", redirects: [{ status: 302, url: "https://h.example.test/a", location: url }] } })],
+    ];
+    const cases = shapes.flatMap((path) => positions.map(([position, build]) => [path, position, build] as const));
+
+    it.each(cases)("%s in %s: masked and captured for the sibling", (path, _position, build) => {
+      const out = report(build(`https://api.example.test${path}`));
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+
+    it.each(["/cb/next=/%2Fsafe.example.test/x", "/cb/next=%5C/safe.example.test/x", "/cb;next=https:;y=1/safe.example.test/x"])("keeps %s, which has nothing to mask, as written", (path) => {
+      expect(redactUrl(`https://api.example.test${path}`)).toBe(`https://api.example.test${path}`);
+    });
+
+    it.each([["a;x=https:;y=1"], ["next=/%2Fh"], ["a;x=;x=;x="]])("reads a run of %s segments in linear work", (segment) => {
+      const time = (n: number) => {
+        const url = `https://api.example.test/${Array.from({ length: n }, () => segment).join("/")}`;
+        let best = Number.POSITIVE_INFINITY;
+        for (let run = 0; run < 3; run += 1) {
+          const started = performance.now();
+          sanitizeRequestResult({ name: "r", status: "error", url, error: `failed ${url}`, request: { method: "GET", url, headers: {} } } as never);
+          best = Math.min(best, performance.now() - started);
+        }
+        return best;
+      };
+      time(100);
+      // Eight times the input: linear work gives about 8.
+      expect(time(2000) / time(250)).toBeLessThan(24);
+    }, 60_000);
+  });
+
+  describe("report-diagnostic-credential-capture: slot by slot, own data, and loss withholds its level and above", () => {
+    const withAuth = () => ({ ...base(), request: { method: "GET", url: "https://h.example.test/", headers: { authorization: `Bearer ${V}` } } });
+
+    it("an unreadable results slot never hides a readable one, and withholds report-level text", () => {
+      const results = [withAuth(), sibling()];
+      throwing(results, 2);
+      const out = sanitizeRunReport({ collection: `echo ${V}`, summary: { total: 3 }, results } as never) as unknown as Record<string, any>;
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results).toHaveLength(3);
+      expect(out.collection).toBeUndefined();
+      expect(out.summary).toEqual({ total: 3 });
+    });
+
+    it("an unreadable report member never hides the results or the counts", () => {
+      const source: Record<string, unknown> = { collection: `echo ${V}`, summary: { total: 2, duration: 51 }, results: [withAuth(), sibling()] };
+      throwing(source, "metadata");
+      const out = sanitizeRunReport(source as never) as unknown as Record<string, any>;
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[0].name).toBe("a");
+      expect(out.summary).toEqual({ total: 2, duration: 51 });
+    });
+
+    it.each([
+      ["a result", (json: string) => JSON.parse(`{"name":"a","status":"passed","__proto__":${json},"request":{"method":"GET","url":"https://h.example.test/","headers":{}}}`)],
+      ["a request", (json: string) => JSON.parse(`{"name":"a","status":"passed","request":{"method":"GET","url":"https://h.example.test/","headers":{},"__proto__":${json}}}`)],
+      ["an attempt", (json: string) => JSON.parse(`{"name":"a","status":"passed","attempts":[{"attempt":1,"__proto__":${json}}]}`)],
+    ])("collects an own __proto__ member of %s as any other member", (_label, build) => {
+      const out = report(build(JSON.stringify({ access_token: V })));
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+
+    it("applies the caller's provenanceIncomplete to report-level text", () => {
+      const out = sanitizeRunReport({ collection: `echo ${V}`, environment: `env ${V}`, summary: { total: 1, note: V }, results: [base()] } as never, { provenanceIncomplete: true }) as unknown as Record<string, any>;
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.summary).toEqual({ total: 1 });
+    });
+  });
+
+  describe("report-diagnostic-snapshot-cap-throws: no reader throws, and traversal stops at the cap", () => {
+    const revoked = () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+    it.each([
+      ["the summary", () => ({ summary: revoked(), results: [base()] })],
+      ["a results slot", () => ({ results: [revoked(), base()] })],
+      ["the results list", () => ({ results: revoked() })],
+      ["a report member", () => ({ metadata: revoked(), results: [base()] })],
+      ["a result member", () => ({ results: [{ ...base(), details: revoked() }] })],
+      ["a warnings list", () => ({ results: [{ ...base(), warnings: revoked() }] })],
+      ["a request body", () => ({ results: [{ ...base(), request: { ...base().request, body: revoked() } }] })],
+    ])("a revoked proxy as %s returns a report", (_label, build) => {
+      expect(() => sanitizeRunReport(build() as never)).not.toThrow();
+    });
+
+    it("runs no getter of an object past the cap and keeps counts read before it", () => {
+      let reads = 0;
+      const items = Array.from({ length: 200_010 }, () => ({}));
+      items.push(Object.defineProperty({}, "x", { enumerable: true, get: () => ((reads += 1), "y") }));
+      const out = sanitizeRunReport({ duration: 51, summary: { total: 1, items }, results: [base()] } as never) as unknown as Record<string, any>;
+      expect(reads).toBe(0);
+      expect(out.duration).toBe(51);
+      expect(out.summary).toMatchObject({ total: 1 });
+    });
+  });
+
+  describe("cookie-capture-argument-limit: no capture pass spreads an input-sized list", () => {
+    it.each(["cookie", "set-cookie"])("a %s with a 140k-piece quoted value still captures the pair after it", (header) => {
+      const cookie = `a="${Array(140_000).fill("a").join("\\\\")}"; sid=${V}`;
+      const out = report({ ...base(), request: { method: "GET", url: "https://h.example.test/", headers: { [header]: cookie } } });
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+  });
+
+  describe("api41-xml-start-tag-quoted-attribute: a start tag past the window fails closed", () => {
+    const P = fake("xml", "password");
+    it.each([
+      ["a 300-character attribute", `<password a="${"x".repeat(300)}">${V}</password> tail`, true],
+      ["a 300-character single-quoted attribute", `<password a='${"x".repeat(300)}'>${V}</password> tail`, true],
+      ["a 700-character attribute (past the element window)", `<password a="${"x".repeat(700)}">${V}</password> tail`, false],
+      ["content that reads as a keyword after a quoted close-like attribute", `<password hint="</password>">${P}</password> safe tail`, true],
+      ["content that reads as a keyword", `<password>${P}</password> safe tail`, true],
+    ])("%s: the value is masked and the output is stable", (_label, text, tailKept) => {
+      const out = redactText(text);
+      expect(out).not.toContain(V);
+      expect(out).not.toContain(P);
+      expect(redactText(out)).toBe(out);
+      if (tailKept) expect(out).toMatch(/<\/password> (safe )?tail$/);
+    });
+  });
+
+  describe("free-text-base-marker-boundary: a marked base value ends where the base pattern ends", () => {
+    it.each([
+      [`token=${REDACTED}${V}&page=2 tail`, `token=${REDACTED}&page=2 tail`],
+      [`x;token=${REDACTED}/${V}#top&page=1 tail`, `x;token=${REDACTED}&page=1 tail`],
+      [`token=${REDACTED}${V} tail`, `token=${REDACTED} tail`],
+    ])("%s", (text, expected) => {
+      expect(redactText(text)).toBe(expected);
+    });
+  });
+});
