@@ -28,6 +28,8 @@ import { emitAuthEvent, eventRequestId } from './observability.js';
 
 const ASSERTION_HEADER = 'x-authfn-routing-assertion';
 const MISMATCH_HEADER = 'x-authfn-routing-mismatch';
+/** Marks a cell's pre-execution "placement not active" rejection; stripped by the gateway. */
+const INACTIVE_HEADER = 'x-authfn-routing-inactive';
 const INTERNAL_HEADER_PREFIX = 'x-authfn-routing-';
 const PLACEMENT_KEY_PREFIX = 'authfn:placement:';
 /** The gateway buffers routed bodies to sign their digest, so resource limits stay bounded. */
@@ -520,6 +522,18 @@ export function createAuthFnCanonicalGateway<TTarget>(
       attempt
     });
 
+    if (response.headers.has(INACTIVE_HEADER)) {
+      // The cell refused before execution because the identity has no active placement.
+      cache.delete(identity.identityKey);
+      if (classification.family === 'resource') {
+        await emit(options, request, 'authfn.routing.placement_lookup', {
+          errorType: 'AUTHFN_REGION_NOT_FOUND',
+          outcome: 'rejected'
+        });
+        cancelBody(response.body);
+        return resourceChallenge(request);
+      }
+    }
     const mismatchToken = response.headers.get(MISMATCH_HEADER);
     if (attempt === 0 && mismatchToken) {
       let mismatch: RoutingMismatchAssertion | null = null;
@@ -569,6 +583,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
       try {
         resource = classifyResource(request, url.pathname);
       } catch (error) {
+        cancelBody(request.body);
         return jsonError(request, error);
       }
       const classification = resource ?? classifyAuthFnRoute(request, basePath);
@@ -585,7 +600,10 @@ export function createAuthFnCanonicalGateway<TTarget>(
             resource
           );
           const identityKey = typeof identity?.identityKey === 'string' ? identity.identityKey.trim() : '';
-          if (!identity || !identityKey) return await resourceChallenge(request);
+          if (!identity || !identityKey) {
+            cancelBody(request.body);
+            return await resourceChallenge(request);
+          }
           // A resource request never creates identity placement, whatever the resolver returns.
           resourceIdentity = { ...identity, identityKey, allowInitialPlacement: false };
           // Resource limits never apply to AuthFn routes; the reader keeps its abort and timeout bounds.
@@ -634,6 +652,8 @@ export function createAuthFnCanonicalGateway<TTarget>(
             outcome: 'rejected'
           });
         }
+        // A rejected request's unread body is released; the bounded reader cancels its own.
+        if (resource) cancelBody(request.body);
         // An identity without an active placement looks like an unknown credential.
         if (resource && code === 'AUTHFN_REGION_NOT_FOUND') return resourceChallenge(request);
         return fail(request, error);
@@ -776,7 +796,11 @@ export function createAuthFnCellPlacementMiddleware(
         outcome: 'rejected',
         metadata: { errorType: code }
       });
-      return jsonError(request, error);
+      const response = jsonError(request, error);
+      if (code !== 'AUTHFN_REGION_NOT_FOUND') return response;
+      const headers = new Headers(response.headers);
+      headers.set(INACTIVE_HEADER, '1');
+      return new Response(response.body, { status: response.status, headers });
     }
   };
 }
@@ -1109,6 +1133,12 @@ function strippedRoutingHeaders(input: Headers): Headers {
     if (key.toLowerCase().startsWith(INTERNAL_HEADER_PREFIX)) headers.delete(key);
   }
   return headers;
+}
+
+/** Releases a body nobody will read, without waiting on the stream's cancel handler. */
+function cancelBody(body: ReadableStream<Uint8Array> | null): void {
+  if (!body || body.locked) return;
+  void body.cancel().catch(() => undefined);
 }
 
 function stripInternalResponseHeaders(response: Response): Response {

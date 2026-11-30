@@ -149,6 +149,24 @@ describe.each(fixtures)('AuthFn credential placement index (%s)', (_name, create
     await expect(index.resolve(ADA_HASH)).resolves.toBeNull();
   });
 
+  it('confirms an identical retry after expiry without making the entry routable again', async () => {
+    const { index, clock } = create();
+    const write = { credentialHash: ADA_HASH, identityKey: 'person:ada', expiresAt: LATER };
+    await index.put(write);
+    clock.now = Date.parse('2027-06-01T00:00:00.000Z');
+    await expect(index.put(write)).resolves.toEqual({ status: 'unchanged', entry: write });
+    await expect(index.resolve(ADA_HASH)).resolves.toBeNull();
+    // Only the identical accepted write is confirmed: conflicts and retired entries are still refused.
+    await expect(index.put({ ...write, identityKey: 'person:mallory' })).rejects.toBeInstanceOf(AuthFnConflictError);
+    await index.retire({ credentialHash: ADA_HASH, identityKey: 'person:ada' });
+    await expect(index.put(write)).rejects.toBeInstanceOf(AuthFnConflictError);
+    // A first write with an elapsed expiry never inserts.
+    const graceHash = hashAuthFnCredential('test-bearer-grace');
+    await expect(index.put({ credentialHash: graceHash, identityKey: 'person:grace', expiresAt: LATER }))
+      .rejects.toMatchObject({ code: 'AUTHFN_VALIDATION_ERROR' });
+    await expect(index.retire({ credentialHash: graceHash, identityKey: 'person:grace' })).resolves.toEqual({ status: 'absent' });
+  });
+
   it.each([
     ['a raw credential instead of its hash', { credentialHash: 'test-bearer-ada', identityKey: 'person:ada', expiresAt: LATER }],
     ['an untrimmed identity key', { credentialHash: ADA_HASH, identityKey: ' person:ada', expiresAt: LATER }],

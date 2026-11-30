@@ -185,7 +185,8 @@ function createResourceCell(
     routes: [
       { method: 'POST', path: '/mcp/demo', handler },
       { method: 'GET', path: '/v1/demo/items', handler },
-      { method: 'POST', path: '/v1/demo/items', handler }
+      { method: 'POST', path: '/v1/demo/items', handler },
+      { method: 'GET', path: '/auth/account/demo', handler: () => Response.json({ executedIn: regionId }) }
     ]
   });
 }
@@ -265,6 +266,41 @@ describe('AuthFn gateway bearer resource routing', () => {
     expect(harness.placementWrites).toEqual([]);
     await expect(harness.directory.get('person:nobody')).resolves.toBeNull();
     expect(harness.kv).toEqual(kvBefore);
+  });
+
+  it('answers a warm-cache request for a tombstoned identity with the host challenge, not the cell envelope', async () => {
+    const harness = await createHarness({}, {
+      placementCacheTtlMs: 60_000,
+      resolveIdentity: () => ({ identityKey: 'person:ada' })
+    });
+    const send = () => harness.gateway.handle(resourceRequest('/mcp/demo', { authorization: 'Bearer test-bearer-ada', body: '{}' }));
+    expect((await send()).status).toBe(200);
+    // Warm the AuthFn-route cache too, then tombstone the identity behind both caches.
+    expect((await harness.gateway.handle(resourceRequest('/auth/account/demo'))).status).toBe(200);
+    const tombstoned = await harness.directory.compareAndSet({
+      identityKey: 'person:ada',
+      expectedEpoch: 1,
+      expectedState: 'active',
+      placement: { ...placement('person:ada', 'us-east-1', 2), state: 'tombstoned' }
+    });
+    expect(tombstoned.updated).toBe(true);
+
+    const cold = await harness.gateway.handle(resourceRequest('/mcp/demo', { authorization: 'Bearer test-bearer-unknown', body: '{}' }));
+    for (const response of [await send(), await send()]) {
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe(cold.headers.get('www-authenticate'));
+      expect(response.headers.get('x-authfn-routing-inactive')).toBeNull();
+      await expect(response.text()).resolves.toBe(await challenge().text());
+    }
+    // The cell refused the first one before execution; the second never left the gateway.
+    expect(harness.dispatched).toEqual(['us-east-1', 'us-east-1', 'us-east-1']);
+    expect(harness.executed).toEqual(['us-east-1']);
+
+    // AuthFn routes keep the cell's error envelope, without the internal marker.
+    const authfn = await harness.gateway.handle(resourceRequest('/auth/account/demo'));
+    expect(authfn.status).toBe(404);
+    expect(authfn.headers.get('x-authfn-routing-inactive')).toBeNull();
+    await expect(authfn.json()).resolves.toMatchObject({ error: { code: 'AUTHFN_REGION_NOT_FOUND' } });
   });
 
   it('never claims placement for a resource identity, even when the resolver asks to', async () => {
@@ -425,18 +461,39 @@ describe('AuthFn gateway resource body limits', () => {
       resolveIdentity: (request, classification) => { seenBodies.push(request.body); return resolver(request, classification); }
     });
     let pulls = 0;
+    let canceled = 0;
     const body = new ReadableStream<Uint8Array>({
       pull(controller) {
         pulls += 1;
         controller.enqueue(new Uint8Array(256 * 1024));
-      }
+      },
+      // The gateway must not wait for this handler.
+      cancel() { canceled += 1; return new Promise<void>(() => undefined); }
     });
     const response = await harness.gateway.handle(resourceRequest('/mcp/demo', { authorization: 'Bearer test-bearer-unknown', body }));
     expect(response.status).toBe(401);
     await expect(response.text()).resolves.toBe(await challenge().text());
     expect(seenBodies).toEqual([null]);
-    // At most the stream's eager first pull; the gateway never read the body.
+    // At most the stream's eager first pull; the gateway never read the body, and released it.
     expect(pulls).toBeLessThanOrEqual(1);
+    expect(canceled).toBe(1);
+    expect(harness.dispatched).toEqual([]);
+  });
+
+  it('releases the unread body when the resource resolver fails, and keeps the host error response', async () => {
+    const harness = await createHarness({
+      resolveIdentity: () => { throw new Error('index offline'); },
+      formatError: (_request, error) => Response.json({ error: 'unavailable', code: error.code }, { status: error.status })
+    });
+    let canceled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new Uint8Array(1024)); },
+      cancel() { canceled += 1; return new Promise<void>(() => undefined); }
+    });
+    const response = await harness.gateway.handle(resourceRequest('/mcp/demo', { authorization: 'Bearer test-bearer-ada', body }));
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({ error: 'unavailable' });
+    expect(canceled).toBe(1);
     expect(harness.dispatched).toEqual([]);
   });
 
