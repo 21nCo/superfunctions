@@ -3,6 +3,7 @@
   "extends": ["//"],
   "tasks": {
     "test": {
+      "dependsOn": ["^build", "build"],
       "env": ["CI"]
     }
   }
