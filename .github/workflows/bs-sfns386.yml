@@ -5,7 +5,8 @@ name: SFNS-386 own-dist race repro
 # (rewriting mcpfn/auth/dist) while @mcpfn/auth#test reads dist. Each copy builds once, then runs the test graph
 # `iterations` times with the test results uncached, timestamping Turbo's output and every file event under mcpfn/auth.
 # Variants: replay (auth + testing), replay under CPU stress, and control (auth alone under stress: auth#build is not in
-# its graph). Runs only on a push to this branch that changes the trigger file; no pull request runs it.
+# its graph), and forced (the same graph with --force, so @mcpfn/auth#build really rebuilds while its tests run). The
+# full-graph job runs CI's own Build and Test steps once per copy on CI's runner size, with the same file-event log. Runs only on a push to this branch that changes the trigger file; no pull request runs it.
 on:
   push:
     branches: [blacksmith-quota-runs]
@@ -23,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [replay, replay-stress, control-stress]
+        variant: [forced]
         copy: [1, 2, 3, 4, 5]
     env:
       ITERATIONS: "10"
@@ -63,6 +64,7 @@ jobs:
             replay) filters="--filter=@mcpfn/auth --filter=@mcpfn/testing" ;;
             replay-stress) filters="--filter=@mcpfn/auth --filter=@mcpfn/testing"; stress-ng --cpu 4 --timeout 1800s -q & ;;
             control-stress) filters="--filter=@mcpfn/auth"; stress-ng --cpu 4 --timeout 1800s -q & ;;
+            forced) filters="--filter=@mcpfn/auth --filter=@mcpfn/testing --force" ;;
           esac
           for it in $(seq 1 "$ITERATIONS"); do
             echo "=== iteration $it" | stamp | tee -a test-results/turbo.log
@@ -75,6 +77,60 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sfns386-${{ matrix.variant }}-copy-${{ matrix.copy }}
+          path: test-results/
+          if-no-files-found: warn
+          retention-days: 7
+
+  full-graph:
+    name: full graph copy ${{ matrix.copy }}
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    env:
+      TURBO_CACHE: local:rw
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci --ignore-scripts
+      - run: npm rebuild esbuild
+      - run: npm rebuild better-sqlite3
+      - run: node scripts/ci-install-rollup-native.mjs
+      - run: rustup target add wasm32-unknown-unknown
+      - run: sudo apt-get update -q > /dev/null && sudo apt-get install -y -q inotify-tools > /dev/null
+      - name: CI plan
+        env:
+          CI_PLAN_MODE: full
+        run: |
+          mkdir -p test-results
+          GITHUB_OUTPUT=test-results/plan-output.txt node scripts/ci-plan.mjs
+          node -e 'const s=require("fs").readFileSync("test-results/plan-output.txt","utf8"); const m=s.match(/^js_test_filters<<(\S+)\n([\s\S]*?)\n\1$/m) || s.match(/^js_test_filters=(.*)$/m); require("fs").writeFileSync("test-results/js-test-filters.txt", (m[2] ?? m[1]).trim())'
+          cat test-results/js-test-filters.txt
+      - name: Build
+        run: ./node_modules/.bin/turbo run build
+      - name: Test
+        continue-on-error: true
+        env:
+          NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
+        run: |
+          stamp() { perl -MTime::HiRes=time -MPOSIX=strftime -ne 'BEGIN{$|=1} my $t=time; printf "%s.%03d %s", strftime("%H:%M:%S",gmtime $t), ($t-int $t)*1000, $_'; }
+          inotifywait -m -r -q -e create,delete,close_write,moved_to,moved_from --exclude '/(node_modules|coverage|\.turbo)/' --format '%e %w%f' mcpfn/auth 2>/dev/null | stamp > test-results/auth-file-events.log &
+          echo "=== iteration 1" | stamp | tee -a test-results/turbo.log
+          ./node_modules/.bin/turbo run test --concurrency=4 --continue $(cat test-results/js-test-filters.txt) 2>&1 | stamp | tee -a test-results/turbo.log
+          printf '1\t%s\n' "${PIPESTATUS[0]}" >> test-results/iterations.tsv
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sfns386-full-graph-copy-${{ matrix.copy }}
           path: test-results/
           if-no-files-found: warn
           retention-days: 7
