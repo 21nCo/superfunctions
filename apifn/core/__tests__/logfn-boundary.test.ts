@@ -129,9 +129,12 @@ describe("LogFn run state (logfn-run-state-retention)", () => {
     const reporter = logfnReporter(logfn as unknown as LogFnClient);
     reporter.onStart({ info: { name: "A" } } as never, { environment: { name: "a", variables: {} } } as never);
     reporter.onRequestComplete({ name: "one", method: "GET", url: "https://h.example.test/a", status: "error", error: `echo ${V}`, duration: 1 } as never);
-    const unreadable = { duration: 1, summary: { get total(): number { throw new Error("unreadable report"); } } };
-    expect(() => reporter.onComplete(unreadable as never)).toThrow("unreadable report");
+    // The LogFn client throws while the run's diagnostics are logged: a later report without results must not replay them.
+    logfn.error.mockImplementationOnce(() => {
+      throw new Error("logfn unavailable");
+    });
+    expect(() => reporter.onComplete({ duration: 1, summary: {} } as never)).toThrow("logfn unavailable");
     reporter.onComplete({ duration: 1, summary: {} } as never);
-    expect(logfn.error).not.toHaveBeenCalled();
+    expect(logfn.error).toHaveBeenCalledTimes(1);
   });
 });

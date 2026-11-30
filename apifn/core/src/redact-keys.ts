@@ -298,7 +298,7 @@ export function isExchangeBody(root: unknown): boolean {
     const slot = (keys: ReadonlySet<string>): unknown => members.find(([key]) => keys.has(key.toLowerCase()))?.[1];
     const pairs = Array.isArray(node) ? (members.length === 2 ? [[members[0][1], members[1][1]]] : []) : [[slot(NAME_KEYS), slot(VALUE_KEYS)]];
     if ([...members, ...pairs].some(([key, value]) => isCodeExchange(key, value))) return true;
-    pending.push(...members.map(([, value]) => value));
+    for (const [, value] of members) pending.push(value);
   }
   return false;
 }

@@ -116,6 +116,7 @@ interface Prepared {
   lists: Record<"warnings" | "attempts" | "assertions", unknown[] | undefined>;
   requestUrl?: string;
   broken: boolean;
+  copies: Map<object, unknown>;
 }
 
 /**
@@ -147,9 +148,11 @@ function prepare(result: unknown, ctx: Context): Prepared {
     if (!map.complete) broken = true;
     return map.headers;
   };
+  const copies = new Map<object, unknown>(); // One snapshot of every node below the copied fields (a parsed body too), shared by collect and emit.
   const source = read(result) ?? {};
   const request = read(source.request);
   const response = read(source.response);
+  for (const exchange of [request, response]) if (isRecord(exchange) && typeof exchange.body === "object") exchange.body = snapshot(exchange.body, () => (broken = true), copies);
   // A response that is there but is not an object (a primitive) cannot be read: its credentials are unknown.
   if (source.response !== undefined && (source.response === null || typeof source.response !== "object")) broken = true;
   // A client that could not read its response says so (HttpClientResponse.incomplete), whoever passes the response on.
@@ -173,6 +176,7 @@ function prepare(result: unknown, ctx: Context): Prepared {
     lists: { warnings: list(source.warnings), attempts: list(source.attempts), assertions: list(source.assertions) },
     requestUrl: typeof request?.url === "string" ? request.url : typeof source.url === "string" ? source.url : undefined,
     broken: false,
+    copies,
   };
   // Collected field by field (two Set-Cookie fields never merge into one value); a URL that does not parse throws here.
   // Every collector runs whatever an earlier one did, so one unreadable source never hides another's credentials.
@@ -187,20 +191,20 @@ function prepare(result: unknown, ctx: Context): Prepared {
   return prepared;
 }
 
-/** Registers what the emitter masks in a plain value ([value]: never under a list's name), from a snapshot; unreadable nodes call lost. */
-function register(item: unknown, ctx: Context, lost: () => void): undefined {
-  if (item !== undefined) safe(() => ctx.registry.collectResponse({ body: [snapshot(item, lost)] }), undefined);
+/** Registers what the emitter masks in a plain value ([value]: never under a list's name), from its snapshot; an unreadable node or a collector throw calls lost. */
+function register(item: unknown, ctx: Context, lost: () => void, copies: Map<object, unknown>): undefined {
+  if (item !== undefined && !safe(() => (ctx.registry.collectResponse({ body: [snapshot(item, lost, copies)] }), true), false)) lost();
   return undefined;
 }
 
-/** A plain copy of value (own enumerable members, shared references and cycles kept), without recursion; an unreadable member calls lost. */
-function snapshot(value: unknown, lost: () => void): unknown {
-  const copies = new Map<object, Loose>();
+/** A plain copy of value (own enumerable members, shared references and cycles kept), without recursion; a node already in copies (a copy maps to itself) is never read again; an unreadable member calls lost. */
+function snapshot(value: unknown, lost: () => void, copies = new Map<object, unknown>()): unknown {
   const pending: Array<[object, Loose]> = [];
+  const own = (node: object, copy: Loose): Loose => (copies.set(node, copy).set(copy, copy), copy);
   const copyOf = (node: unknown): unknown => {
     if (node === null || typeof node !== "object") return node;
-    if (!copies.has(node)) pending.push([node, copies.set(node, Array.isArray(node) ? ([] as unknown as Loose) : {}).get(node)!]);
-    return copies.size > 100_000 ? lost() : copies.get(node);
+    if (!copies.has(node)) pending.push([node, own(node, Array.isArray(node) ? ([] as unknown as Loose) : {})]);
+    return copies.size > 200_000 ? lost() : copies.get(node);
   };
   const root = copyOf(value);
   for (let next = pending.pop(); next; next = pending.pop()) {
@@ -256,7 +260,7 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
   const { source, request, response, requestHeaders, responseHeaders, requestFields, responseFields, redirects, lists, requestUrl } = prepared;
   const broken = prepared.broken && !collect;
   const lost = (): void => void (prepared.broken = true);
-  const value = (item: unknown): unknown => (collect ? register(item, ctx, lost) : field(() => sanitizeValue(item, ctx)));
+  const value = (item: unknown): unknown => (collect ? register(item, ctx, lost, prepared.copies) : field(() => sanitizeValue(snapshot(item, lost, prepared.copies), ctx)));
   const derived = (item: unknown): unknown => (broken && item !== undefined ? WITHHELD : value(item));
   /** A member of an allow-listed type stays; any other value is sanitized, or withheld under incomplete provenance. */
   const kept = (item: unknown, type: string): unknown => (typeof item === type ? item : derived(item));
@@ -402,9 +406,12 @@ export function sanitizeRunReport<T extends object>(report: T, options: Sanitize
     const sanitized = field(() => walkJson(extra, ctx));
     return { ...(isRecord(sanitized) ? sanitized : {}), ...keep };
   };
-  const summary = source.summary;
-  const members = Object.fromEntries(Object.entries(source).filter(([key]) => key !== "results" && key !== "summary"));
-  for (const entry of [members, summary]) register(entry, ctx, () => prepared?.forEach(({ item }) => (item.broken = true)));
+  // Report members are read once, into the snapshot collected and emitted; any loss there withholds every result once.
+  let unread = false;
+  const [lost, copies] = [() => void (unread = true), new Map<object, unknown>()];
+  const [summary, members] = [source.summary, Object.fromEntries(Object.entries(source).filter(([key]) => key !== "results" && key !== "summary"))].map((entry) => snapshot(entry, lost, copies)) as [unknown, Loose];
+  for (const entry of [members, summary]) register(entry, ctx, lost, copies);
+  if (unread) for (const { item } of prepared ?? []) item.broken = true;
   const out: Loose = plain(members, counts(members));
   if (isRecord(summary)) out.summary = plain(summary, counts(summary));
   else if (summary !== undefined) out.summary = field(() => sanitizeValue(summary, ctx));

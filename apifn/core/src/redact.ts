@@ -46,36 +46,18 @@ import {
   isRootedUrl,
   suffixOf,
   isFormBody,
-  resolveDots,
-  schemeStart,
-  respelledNumbers,
-  writtenHost,
+  resolveDots, schemeStart, respelledNumbers, writtenHost,
 } from "./redact-syntax.js";
-import {
-  MARKERS,
-  REPEATED,
-  TOO_DEEP,
-  TOO_LARGE,
-  WITHHELD,
-  applyEdits,
-  applySpans,
-  blankMarkers,
-  keywordSpans,
-  mergeSpans,
-  withoutMarkers,
-  type UrlRange,
-} from "./redact-text.js";
+import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, applyEdits, applySpans, blankMarkers, keywordSpans, mergeSpans, withoutMarkers, type UrlRange } from "./redact-text.js";
 import {
   REDACTED,
   NAME_KEYS,
-  isCodeExchange,
-  isExchangeBody,
+  isCodeExchange, isExchangeBody, capturePolicy, collectableBy, isLeafShaped,
+  OAUTH_EXCHANGE_KEYS,
   URL_HEADERS,
   isBaseBodyKey,
   VALUE_KEYS,
-  capturePolicy,
   collectable,
-  collectableBy,
   collectableParam,
   formDecode,
   isCount,
@@ -83,7 +65,6 @@ import {
   isCredentialCookie,
   isParamName,
   isStrongName,
-  isLeafShaped,
   percentDecode,
 } from "./redact-keys.js";
 
@@ -328,7 +309,7 @@ class Registry implements CredentialRegistry {
         const url = this.textOf(record?.url);
         const location = this.textOf(record?.location);
         if (url !== undefined) this.collectUrl(url);
-        if (location !== undefined) urlIn(location, this.collecting(), url);
+        if (location !== undefined) (url === undefined ? refIn : urlIn)(location, this.collecting(), url); // no hop URL: an unknown base, both scheme readings
       }
       // A response's own URL (a hop a custom client reports through onReceived) holds values of its own, not only a base.
       const url = this.textOf(response.url);
@@ -358,8 +339,8 @@ class Registry implements CredentialRegistry {
     const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
     if (parsed) {
       const pair = (key: string) => (NAME_KEYS.has(key.toLowerCase()) ? "name" : VALUE_KEYS.has(key.toLowerCase()) ? "value" : undefined);
-      const scan = droppedMembers(body, (key) => key.length <= 256 && isParamName(key, this.names, true), pair, (name) => name.length <= 256 && isParamName(name, this.names));
-      // A code grant in any reading (a dropped duplicate grant_type included) makes the body an exchange.
+      // A dropped pair member pairs with a grant_type name too: a code grant in any reading makes the body an exchange.
+      const scan = droppedMembers(body, (key) => key.length <= 256 && isParamName(key, this.names, true), pair, (name) => name.length <= 256 && (isParamName(name, this.names) || OAUTH_EXCHANGE_KEYS.has(name)));
       const oauth = exchangeIn(parsed.value) || scan.dropped.some(exchangeIn);
       walkJson(parsed.value, this.collecting(oauth));
       // Members a parser drops (earlier duplicates in one object) are on the wire: each is walked as a kept member is,
@@ -677,8 +658,8 @@ function withoutUserinfo(tail: string, nested: URL, ctx: Context, depth: number)
 function keyedCut(segments: string[], ctx: Context): [number, number, number, boolean] | undefined {
   let userinfo = false;
   const credential = (key: string): boolean => key !== "" && (isBaseBodyKey(key) || isParamName(key, ctx.names));
-  // A value that is only a scheme, with a segment after it, starts a URL spanning segments under any key (/cb/next=https:).
-  const spans = (value: string, i: number): boolean => i + 1 < segments.length && BARE_SCHEME.test(percentDecode(value));
+  // A value that is only a scheme (as the parser reads it: htt%09ps:), with a segment after it, starts a URL spanning segments under any key.
+  const spans = (value: string, i: number): boolean => i + 1 < segments.length && BARE_SCHEME.test(urlText(percentDecode(value)));
   // A value that is only a scheme (then any empty segments) or empty (then //), which the parser reads (a
   // scheme-relative one against a stand-in) as having userinfo, starts a URL spanning segments under any key: cut.
   const spansUserinfo = (value: string, i: number): boolean => {

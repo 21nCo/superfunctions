@@ -458,3 +458,110 @@ describe("local review round 3: capture invariants", () => {
     });
   });
 });
+
+describe("local review round 4: capture invariants", () => {
+  const V = fake("round", "four", "0004");
+  const sibling = (echo = V) => ({ name: "b", status: "error", error: `echo ${echo}`, request: { method: "GET", url: "https://h.example.test/", headers: {} } });
+  const report = (result: Record<string, unknown>, extra: Record<string, unknown> = {}, echo = V) =>
+    sanitizeRunReport({ ...extra, results: [result, sibling(echo)] } as never) as unknown as { results: Array<Record<string, any>> };
+  const base = () => ({ name: "a", status: "passed", request: { method: "GET", url: "https://h.example.test/", headers: {} as Record<string, string> } });
+
+  describe("structured-url-credential-provenance: a path's scheme test reads the value as the URL parser does", () => {
+    // The parser removes tab, LF and CR anywhere in its input and trims leading and trailing C0 controls and spaces.
+    const schemes = ["htt%09ps:", "https%09:", "%09https:", "ht%0Atps:", "https%0D:", "%20https:"];
+    const shapes: Array<[string, (scheme: string) => string]> = [
+      ["keyed head, one slash", (scheme) => `/cb/next=${scheme}/safe.example.test/x%3Faccess_token%3D${V}`],
+      ["matrix value, one slash", (scheme) => `/cb;next=${scheme}/safe.example.test/x%3Faccess_token%3D${V}`],
+      ["keyed head, //", (scheme) => `/cb/next=${scheme}//safe.example.test/x%3Faccess_token%3D${V}`],
+      ["matrix value, //", (scheme) => `/cb;next=${scheme}//safe.example.test/x%3Faccess_token%3D${V}`],
+    ];
+    const positions: Array<[string, (url: string) => Record<string, unknown>]> = [
+      ["request.url", (url) => ({ ...base(), request: { method: "GET", url, headers: {} } })],
+      ["response Location", (url) => ({ ...base(), response: { status: 302, headers: { location: url }, body: "" } })],
+    ];
+    const cases = schemes.flatMap((scheme) => shapes.flatMap(([shape, path]) => positions.map(([position, build]) => [scheme, shape, position, path(scheme), build] as const)));
+
+    it.each(cases)("%s as a %s in %s: masked, captured for the sibling, safe host kept", (_scheme, _shape, _position, path, build) => {
+      const out = report(build(`https://api.example.test${path}`));
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(JSON.stringify(out)).toContain("safe.example.test");
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+  });
+
+  describe("structured-json-credential-capture: every reading of a pair object, with no width limit", () => {
+    const C = fake("plain", "code");
+    const grant = "authorization_code";
+    it.each([
+      ["a duplicate value member in the grant pair", `[{"name":"grant_type","value":"${grant}","value":"client_credentials"},{"name":"code","value":"${C}"}]`],
+      ["a duplicate value member, code grant last", `[{"name":"grant_type","value":"client_credentials","value":"${grant}"},{"name":"code","value":"${C}"}]`],
+      ["a duplicate name member in the grant pair", `[{"name":"grant_type","name":"kind","value":"${grant}"},{"name":"code","value":"${C}"}]`],
+      ["a duplicate value member in a nested pair list", `{"params":[{"name":"grant_type","value":"${grant}","value":"x"},{"name":"code","value":"${C}"}]}`],
+    ])("%s makes the body an exchange: the code is captured", (_label, body) => {
+      const request = { method: "POST", url: "https://idp.example.test/token", headers: { "content-type": "application/json" }, body };
+      const out = report({ ...base(), request }, {}, C);
+      expect(JSON.stringify(out)).not.toContain(C);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+
+    const wide = (): unknown[] => [{ access_token: V }, ...Array.from({ length: 200_000 }, () => 0)];
+    it.each([
+      ["as text", () => JSON.stringify(wide())],
+      ["as a parsed array", wide],
+      ["as a parsed object", () => ({ items: wide() })],
+    ])("captures a credential in a container wider than any argument list, %s", (_label, make) => {
+      const request = { method: "POST", url: "https://h.example.test/", headers: { "content-type": "application/json" }, body: make() };
+      const out = report({ ...base(), request });
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+      expect(JSON.stringify(out)).not.toContain(V);
+    });
+  });
+
+  describe("report-diagnostic-credential-capture: one read per node, and a failed registration is lost provenance", () => {
+    const positions: Array<[string, (node: unknown) => [Record<string, any>, Record<string, unknown>?]]> = [
+      ["a result member", (node) => [{ ...base(), status: "failed", error: "check failed", details: node }]],
+      ["request.details", (node) => [{ ...base(), status: "failed", error: "check failed", request: { ...base().request, details: node } }]],
+      ["an attempt member", (node) => [{ ...base(), status: "failed", error: "check failed", attempts: [{ attempt: 1, details: node }] }]],
+      ["an assertion's expected", (node) => [{ ...base(), status: "failed", error: "check failed", assertions: [{ passed: false, expected: node }] }]],
+      ["report metadata", (node) => [{ ...base(), status: "failed", error: "check failed" }, { metadata: node }]],
+      ["summary details", (node) => [{ ...base(), status: "failed", error: "check failed" }, { summary: { total: 2, details: node } }]],
+    ];
+
+    // Past the registry's value length (as in a header), a value cannot be registered: the result that holds it is withheld.
+    it.each(positions)("a value the collector cannot register in %s withholds the result's own echo of it", (_position, build) => {
+      const long = fake("long", "x".repeat(70_000));
+      const [result, extra] = build({ access_token: long });
+      const out = report({ ...result, error: `got ${long}` }, extra);
+      expect(JSON.stringify(out.results[0])).not.toContain(long);
+      expect(out.results[0].error).not.toContain("got");
+    });
+
+    it.each(positions)("a getter in %s is read once: the emitted value is the registered one", (_position, build) => {
+      const [first, second] = [fake("first", "read"), fake("second", "read")];
+      let reads = 0;
+      const node = { name: "access_token" };
+      Object.defineProperty(node, "value", { enumerable: true, get: () => ((reads += 1), reads === 1 ? first : second) });
+      const [result, extra] = build(node);
+      const out = report(result, extra, first);
+      expect(reads).toBe(1);
+      expect(JSON.stringify(out)).not.toContain(first);
+      expect(JSON.stringify(out)).not.toContain(second);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+  });
+
+  describe("redirect-resolution-repeated-base-work: a hop Location with an unknown base is collected", () => {
+    const locations = [`/cb?access_token=${V}`, `cb;access_token=${V}`, `/cb/access_token=${V}`, `?access_token=${V}`, `http:/access_token=${V}`];
+    const hops: Array<[string, (location: string) => unknown[]]> = [
+      ["a hop without its URL", (location) => [{ status: 302, location }]],
+      ["a second hop without its URL", (location) => [{ status: 302, url: "https://h.example.test/a", location: "/x" }, { status: 302, location }]],
+    ];
+    const cases = locations.flatMap((location) => hops.map(([hop, build]) => [location, hop, build(location)] as const));
+
+    it.each(cases)("%s on %s: captured for the sibling, the result withheld", (_location, _hop, redirects) => {
+      const out = report({ ...base(), response: { status: 200, headers: {}, body: "", redirects } });
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+  });
+});
