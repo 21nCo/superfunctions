@@ -1715,6 +1715,82 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
     }
   });
 
+  /** Runs `body` with WeakRef stubbed so the test drops every weakly held state at an exact point (`collect`). */
+  async function withDroppableRefs(body: (collect: () => void) => Promise<void>): Promise<void> {
+    let collected = false;
+    class DroppableRef<T extends object> {
+      constructor(private readonly target: T) {}
+      deref(): T | undefined {
+        return collected ? undefined : this.target;
+      }
+    }
+    vi.stubGlobal('WeakRef', DroppableRef);
+    try {
+      await body(() => {
+        collected = true;
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+
+  it('keeps an expiry judged while a POST is pending visible to it after a later listing reopens it and it is pruned and collected', async () => {
+    await withDroppableRefs(async (collect) => {
+      const answer = gate();
+      const { minter, calls, advance } = minterWith([
+        { after: answer.opened, then: { echo: {} } }, // reports the requested 12:10
+        { status: 200, body: listingOf('2026-11-28T12:01:00Z') },
+        { status: 200, body: listingOf('2026-11-28T12:03:00Z') },
+        { status: 200, body: listPage([], 1, 1) },
+        { status: 200, body: envelope({ id: TOKEN_ID }) },
+      ]);
+      const pending = rejection(minter.mint(request));
+      await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST']));
+      advance(7 * 60_000); // 12:07: past 12:01 plus the tolerance
+      await minter.revoke((await minter.list({ namePrefix: 'plugfn:' }))[0]!.revokeHandle); // judged expired: no request
+      await minter.list({ namePrefix: 'plugfn:' }); // 12:03 reopens the judgement
+      advance(90_000); // 12:08:30: past 12:03 plus the tolerance, before 12:10
+      await minter.list({ namePrefix: 'plugfn:' }); // stops keeping the reopened state
+      collect();
+      answer.open();
+      const error = await pending;
+      expect(error.revokeHandle).toBeUndefined();
+      expect([error.code, error.message]).toEqual(['provider_error', expect.stringContaining('was already judged past its expires_on')]);
+      for (const text of [error.message, String(error.stack), JSON.stringify(error)]) expect(text).not.toContain(childToken());
+      expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'GET', 'GET', 'DELETE']); // the answer reports it live until 12:10
+    });
+  });
+
+  it('keeps an expiry judged while a list scan is paused visible to its rows after a later listing reopens it and it is pruned and collected', async () => {
+    await withDroppableRefs(async (collect) => {
+      const page2 = gate();
+      const { minter, calls, advance } = minterWith([
+        {
+          status: 200,
+          body: envelope([{ id: TOKEN_ID, name, status: 'active', expires_on: '2026-11-28T12:01:00Z', policies: [] }], {
+            result_info: { page: 1, per_page: 50, count: 1, total_count: 2, total_pages: 2 },
+          }),
+        },
+        { after: page2.opened, then: { status: 200, body: listPage([{ id: cfId(0x900000), name: 'plugfn:other' }], 2, 2, 2) } },
+        { status: 200, body: listingOf('2026-11-28T12:01:00Z') },
+        { status: 200, body: listingOf('2026-11-28T12:03:00Z') },
+        { status: 200, body: listPage([], 1, 1) },
+      ]);
+      const scan = minter.list({ namePrefix: 'plugfn:' });
+      await vi.waitFor(() => expect(calls).toHaveLength(2)); // page 1 read, page 2 pending
+      advance(7 * 60_000);
+      await minter.revoke((await minter.list({ namePrefix: 'plugfn:' }))[0]!.revokeHandle); // judged expired: no request
+      await minter.list({ namePrefix: 'plugfn:' }); // 12:03 reopens the judgement
+      advance(90_000);
+      await minter.list({ namePrefix: 'plugfn:' }); // stops keeping the reopened state
+      collect();
+      page2.open();
+      const [row] = await scan;
+      await minter.revoke(row!.revokeHandle); // past 12:03 plus the tolerance: no request
+      expect(calls.map((c) => c.method)).toEqual(['GET', 'GET', 'GET', 'GET', 'GET']);
+    });
+  });
+
   it('counts only unpinned confirmed deletes toward the cap, so a delete held pinned never evicts a newer one', async () => {
     const ids = Array.from({ length: CAP }, (_, i) => cfId(0x800000 + i));
     const first = gate();
