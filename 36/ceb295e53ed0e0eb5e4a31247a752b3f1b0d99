@@ -1,0 +1,14 @@
+.github/datafn-mysql-test-driver/package-lock.json
+  h_bdc5b81c173ee9 1-144
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "36ceb295e53ed0e0eb5e4a31247a752b3f1b0d99",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+scripts/bare-readme.mjs
+  s_d5a293352a5ea5::t_09884ecbf2ff84 457,469-470,472-477
+scripts/bare-readme.test.mjs
+  s_d5a293352a5ea5::t_cf3ba46316631e 329-334
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bbb2ed044f851349b9929bbe859b0fc9c0c2ff36",
+  "prompts": {},
+  "sessions": {
+    "s_d5a293352a5ea5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "632fed9c-4457-4537-b50c-3e90573b259e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

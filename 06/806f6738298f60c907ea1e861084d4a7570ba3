@@ -1,0 +1,19 @@
+.github/blacksmith-trials/flake-hunt.json
+  s_ce49ca565758ef::t_07a6edc24e0cdf 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "06806f6738298f60c907ea1e861084d4a7570ba3",
+  "prompts": {},
+  "sessions": {
+    "s_ce49ca565758ef": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_ce49ca565758ef",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

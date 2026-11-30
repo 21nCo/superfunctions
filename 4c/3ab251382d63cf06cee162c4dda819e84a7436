@@ -1,0 +1,33 @@
+apifn/collections/README.md
+  s_7cbedab9230976::t_9aa770e1a41f94 140,142
+apifn/collections/__tests__/redaction.test.ts
+  s_7cbedab9230976::t_a41afa92de7aa6 252-254,3878-3989
+apifn/collections/src/runner/runner.ts
+  s_7cbedab9230976::t_4d8993e8bdcd15 844,930-931,938
+apifn/collections/src/runner/script-sandbox.ts
+  s_7cbedab9230976::t_38a6eb618e88c1 130-131,134,143,287-288,303-309,315-316
+apifn/core/src/redact-cookie.ts
+  s_7cbedab9230976::t_ff5e706bc36e8f 115,127-131,135-139
+apifn/core/src/redact-keys.ts
+  s_7cbedab9230976::t_6e9bebcbafd8b3 180-181,205-213,217
+apifn/core/src/redact-syntax.ts
+  s_7cbedab9230976::t_d47d618ca448ea 5,122,125,131,253,298-304
+apifn/core/src/redact.ts
+  s_7cbedab9230976::t_bed546863a00cf 170,173-174,179-184,244-245,250,318,329-331,333,337-341,345-348,351,407-411,426-461,633-635,640,643,704,810-811,828-848,887-888,952-953,970-980,988
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4c3ab251382d63cf06cee162c4dda819e84a7436",
+  "prompts": {},
+  "sessions": {
+    "s_7cbedab9230976": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5ff4e303-dc34-4d43-8e93-2c90d4425270",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

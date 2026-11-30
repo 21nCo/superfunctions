@@ -1,0 +1,41 @@
+filefn/docs/content/docs/reference/changelog.md
+  s_c7ca799a672c53::t_603a6a1af30e00 12-14
+filefn/docs/static/llms-full.txt
+  s_c7ca799a672c53::t_b495df3258416d 8395-8397,9088,9100-9113
+filefn/client/src/__tests__/offline-queue.test.ts
+  s_c7ca799a672c53::t_af484718e011f5 3833-3978
+filefn/client/src/__tests__/offline.test.ts
+  s_c7ca799a672c53::t_2583fa16ad430e 841-879
+filefn/client/src/__tests__/transport-offline.test.ts
+  s_c7ca799a672c53::t_120685fe499045 800-810
+filefn/client/src/__tests__/transport.test.ts
+  s_c7ca799a672c53::t_b8dd883d0b6d6e 102-106
+filefn/client/src/__tests__/upload.test.ts
+  s_c7ca799a672c53::t_d8b1d3f8d761ac 462-492
+filefn/client/src/client.ts
+  s_c7ca799a672c53::t_72bd8cbfbb537d 126-128,134-135,143,196-199,206-209,894-895
+filefn/client/src/index.ts
+  s_c7ca799a672c53::t_ea15dd9b4aea7b 412-413,545-548,550,553-554,567,743-748,757
+filefn/client/src/offline/queue.ts
+  s_c7ca799a672c53::t_fdcf35dfa0a8b6 709-714,1417-1418,1966-1971,1985,1987,1993,1997,2001,2225-2226,2690-2693,2747-2751,3627-3629,3632
+filefn/client/src/offline/sync.ts
+  s_c7ca799a672c53::t_176bc71aef3826 191-196,275,321,326,330,332
+filefn/client/src/upload-manager.ts
+  s_c7ca799a672c53::t_b203a766cf3556 113,131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cb6ac9bef167df2eaef63755d755d8831ec18000",
+  "prompts": {},
+  "sessions": {
+    "s_c7ca799a672c53": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e8111c8a-cc63-4e3a-9c3e-196de1f050b4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
