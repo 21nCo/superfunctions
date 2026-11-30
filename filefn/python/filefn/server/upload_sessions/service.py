@@ -1116,6 +1116,10 @@ class UploadSessionService:
                 if self.file_write_checker and not await self.file_write_checker.can_write_file(file_id, ctx):
                     refuse_replace()
 
+            # The generation of the files row this completion publishes into. Its
+            # version is stamped with it, so artifact reads bind the version to
+            # that row and never to a row that later reuses the file id.
+            generation_id: Optional[str] = None
             if existing_file:
                 # Conditional on the row that was authorized: a row deleted or
                 # replaced since is not overwritten.
@@ -1127,13 +1131,17 @@ class UploadSessionService:
                 # A concurrent authorized replacement may advance the row between the
                 # read and the update: reload, re-authorize and try again (bounded).
                 for _ in range(3):
+                    generation_id = current.get("generationId")
+                    fence = [
+                        {"field": "fileId", "operator": "eq", "value": file_id},
+                        {"field": "currentVersionId", "operator": "eq", "value": current.get("currentVersionId")},
+                    ]
+                    if generation_id is not None:
+                        fence.append({"field": "generationId", "operator": "eq", "value": generation_id})
                     try:
                         updated = await conditional_update(
                             model="files",
-                            where=[
-                                {"field": "fileId", "operator": "eq", "value": file_id},
-                                {"field": "currentVersionId", "operator": "eq", "value": current.get("currentVersionId")},
-                            ],
+                            where=fence,
                             data={
                                 "currentVersionId": version_id,
                                 "size": session.size,
@@ -1160,11 +1168,13 @@ class UploadSessionService:
                 if not updated:
                     refuse_replace()
             else:
+                generation_id = f"gen_{secrets.token_urlsafe(12)}"
                 try:
                     await self.db.create(
                     model="files",
                     data={
                         "fileId": file_id,
+                        "generationId": generation_id,
                         "currentVersionId": version_id,
                         "ownerId": session.ownerId,
                         "tenantId": session.tenantId,
@@ -1184,18 +1194,22 @@ class UploadSessionService:
                     # this one may not publish over it. Other errors propagate.
                     refuse_replace()
 
+            version_data: Dict[str, Any] = {
+                "versionId": version_id,
+                "fileId": file_id,
+                "storageKey": final_storage_key,
+                "mimeType": session.mimeType,
+                "size": session.size,
+                "checksumSha256Base64": checksum_sha256_base64,
+                "tenantId": session.tenantId,
+                "createdAt": now_str,
+            }
+            if generation_id is not None:
+                # A row from before generation stamps leaves the version unstamped.
+                version_data["generationId"] = generation_id
             await self.db.create(
                 model="fileVersions",
-                data={
-                    "versionId": version_id,
-                    "fileId": file_id,
-                    "storageKey": final_storage_key,
-                    "mimeType": session.mimeType,
-                    "size": session.size,
-                    "checksumSha256Base64": checksum_sha256_base64,
-                    "tenantId": session.tenantId,
-                    "createdAt": now_str,
-                },
+                data=version_data,
                 namespace=self.namespace,
             )
 

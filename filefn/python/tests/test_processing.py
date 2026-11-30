@@ -1185,6 +1185,41 @@ async def test_artifacts_of_the_current_version_published_with_an_earlier_timest
     assert storage.sign_calls == ["org_123/user_123/file_001/ver_001-a.png.thumb.png"] * 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("parent_generation", "version_generation", "listed"),
+    [
+        ("gen_parent", "gen_parent", True),
+        ("gen_parent", "gen_deleted", False),
+        ("gen_parent", None, False),
+        (None, "gen_deleted", False),
+    ],
+)
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_artifacts_bind_to_the_parent_generation_stamped_on_their_version(
+    parent_generation: Optional[str], version_generation: Optional[str], listed: bool, standalone: bool
+) -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    # The version is current and as new as the parent: only the stamp decides.
+    db.tables["files"][0]["generationId"] = parent_generation
+    db.tables["fileVersions"][0]["generationId"] = version_generation
+    storage = RecordingSigningStorage()
+    service = _artifact_read_service(db, storage, standalone)
+    owner = _ctx("user_123")
+
+    expected = ["art_001"] if listed else []
+    assert [row["artifactId"] for row in await service.list_artifacts("file_001", owner)] == expected
+    for file_id in ("file_001", None):
+        if listed:
+            await service.get_artifact_download_url("art_001", owner, file_id=file_id)
+            continue
+        with pytest.raises(Exception) as unbound:
+            await service.get_artifact_download_url("art_001", owner, file_id=file_id)
+        assert getattr(unbound.value, "code", "") == "FILEFN_NOT_FOUND"
+    assert len(storage.sign_calls) == (2 if listed else 0)
+
+
 class _RecreateOnArtifactLookupDB(FakeDB):
     """Deletes and recreates the parent for another owner right after the
     first artifact lookup, leaving the old generation's artifact row behind."""

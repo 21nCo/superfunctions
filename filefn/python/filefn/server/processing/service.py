@@ -116,14 +116,20 @@ def _parse_timestamp(value: Any) -> Optional[datetime]:
 
 def _is_generation_version(version: Optional[Dict[str, Any]], file: FileRecord) -> bool:
     # A version belongs to the authorized generation of a file only if it is a
-    # live version of that file id that the authorized parent row names as its
-    # current version, or that was created no earlier than that parent row.
-    # Artifacts of a deleted file that shared the id never match: delete_file
-    # removes its versions, and a recreated file starts later. The current
-    # version is accepted by reference because an upload may publish it with a
-    # timestamp taken before a concurrent completion created the parent.
+    # live version of that file id published into that exact files row. Upload
+    # completion stamps each version with the generationId of the row it
+    # created or conditionally updated, so a version keeps its generation when
+    # it becomes historical, and one published late for a deleted row never
+    # joins a row recreated under the same id, whatever its timestamp.
     if not version or version.get("fileId") != file.fileId:
         return False
+    stamp = version.get("generationId")
+    if file.generationId is not None:
+        return stamp == file.generationId
+    if stamp is not None:
+        return False
+    # A legacy row from before generation stamps: its current version, or a
+    # version created no earlier than the row; anything else is refused.
     if version.get("versionId") == file.currentVersionId:
         return True
     created = _parse_timestamp(version.get("createdAt"))

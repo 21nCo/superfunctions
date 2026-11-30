@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 from datetime import datetime, timedelta, timezone
@@ -1552,3 +1553,172 @@ async def test_storage_path_without_the_version_id_is_refused() -> None:
             CreateSessionInput(policy="flat", fileName="a.png", size=3, mimeType="image/png"), _ctx()
         )
     assert getattr(exc_info.value, "code", "") == "FILEFN_STORAGE_PATH_NOT_PER_VERSION"
+
+
+class _PausingDB(FakeDB):
+    """Holds the first call that matches a predicate until it is released."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pauses: List[Any] = []
+
+    def pause_when(self, predicate: Any) -> Any:
+        reached, release = asyncio.Event(), asyncio.Event()
+        self.pauses.append((predicate, reached, release))
+        return reached, release
+
+    async def _maybe_pause(self, op: str, model: str, payload: Any) -> None:
+        for entry in list(self.pauses):
+            predicate, reached, release = entry
+            if predicate(op, model, payload):
+                self.pauses.remove(entry)
+                reached.set()
+                await release.wait()
+                return
+
+    async def find_one(self, model: str, where: Optional[List[Dict[str, Any]]] = None, namespace: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        await self._maybe_pause("find_one", model, where)
+        return await super().find_one(model, where, namespace)
+
+    async def create(self, model: str, data: Dict[str, Any], namespace: Optional[str] = None) -> Dict[str, Any]:
+        await self._maybe_pause("create", model, data)
+        return await super().create(model, data, namespace)
+
+
+class _SignRecordingStorage(FakeStorage):
+    def __init__(self) -> None:
+        super().__init__({"proxyStreamingUpload": True, "signedDownloadUrls": True})
+        self.sign_calls: List[str] = []
+
+    async def sign_download_url(self, key: str, expires_in_seconds: int, target: Optional[str] = None) -> Dict[str, Any]:
+        self.sign_calls.append(key)
+        return await super().sign_download_url(key, expires_in_seconds, target)
+
+
+class _GenerationRig:
+    """Real upload completions and both artifact read entry points on one store."""
+
+    def __init__(self) -> None:
+        from filefn.server import FileFnConfig, create_file_fn
+        from filefn.server.processing.service import (
+            ProcessingServiceConfig,
+            create_processing_service,
+        )
+
+        self.db = _PausingDB()
+        self.storage = _SignRecordingStorage()
+        self.uploads = _make_service(db=self.db, storage=self.storage)
+        policy = Policy(name="user-avatar", contentTypes=["image/png"], maxSizeBytes=20_000_000, visibility="private")
+        self.fn = create_file_fn(FileFnConfig(db=self.db, storage=self.storage, policies=[policy]))
+
+        async def owner_only(file: Any, ctx: Any) -> bool:
+            return file.ownerId == ctx.principalId
+
+        self.standalone = create_processing_service(
+            ProcessingServiceConfig(db=self.db, storage=self.storage, events=create_event_emitter(), can_read_file=owner_only)
+        )
+
+    async def session(self, file_id: Optional[str] = None) -> Dict[str, Any]:
+        session = await self.uploads.create_session(
+            CreateSessionInput(policy="user-avatar", fileName="a.png", size=3, mimeType="image/png", fileId=file_id), _ctx()
+        )
+        await self.uploads.record_proxy_part(session["uploadSessionId"], 1, b"abc", _ctx())
+        row = await FakeDB.find_one(self.db, "uploadSessions", [{"field": "uploadSessionId", "operator": "eq", "value": session["uploadSessionId"]}])
+        assert row is not None
+        return {**session, "versionId": row["completionVersionId"]}
+
+    def complete(self, session: Dict[str, Any]) -> "asyncio.Task[Dict[str, str]]":
+        return asyncio.ensure_future(self.uploads.complete_session(session["uploadSessionId"], _ctx()))
+
+    async def add_artifact(self, file_id: str, version_id: str) -> str:
+        artifact_id = f"art_{version_id}"
+        await FakeDB.create(self.db, "fileArtifacts", {
+            "artifactId": artifact_id, "fileId": file_id, "versionId": version_id, "kind": "thumbnail-small",
+            "storageKey": f"thumbs/{version_id}.png", "mimeType": "image/png", "size": 3, "metadata": {},
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+        })
+        return artifact_id
+
+    def readers(self) -> List[Any]:
+        return [self.fn.processing_service, self.standalone]
+
+
+def _first_files_lookup(op: str, model: str, payload: Any) -> bool:
+    return op == "find_one" and model == "files"
+
+
+@pytest.mark.asyncio
+async def test_a_version_stamped_before_its_parent_keeps_its_artifacts_after_it_becomes_historical() -> None:
+    rig = _GenerationRig()
+    first = await rig.session()
+    file_id = (await rig.complete(first))["fileId"]
+    a = await rig.session(file_id)
+
+    # A takes its timestamp and waits before looking up the parent. The file is
+    # deleted, B recreates it, then A replaces B's row: A's version is older
+    # than the parent it was published into.
+    reached, release = rig.db.pause_when(_first_files_lookup)
+    completing_a = rig.complete(a)
+    await reached.wait()
+    await rig.fn.file_service.delete_file(file_id, _ctx())
+    await rig.complete(await rig.session(file_id))
+    release.set()
+    await completing_a
+    parent = await FakeDB.find_one(rig.db, "files", [{"field": "fileId", "operator": "eq", "value": file_id}])
+    version_a = await FakeDB.find_one(rig.db, "fileVersions", [{"field": "versionId", "operator": "eq", "value": a["versionId"]}])
+    assert parent is not None and version_a is not None
+    assert version_a["createdAt"] < parent["createdAt"]
+
+    # A third upload makes A historical; A's artifacts still list and sign.
+    await rig.complete(await rig.session(file_id))
+    artifact_a = await rig.add_artifact(file_id, a["versionId"])
+    for reader in rig.readers():
+        assert artifact_a in [row["artifactId"] for row in await reader.list_artifacts(file_id, _ctx())]
+        for bound in (file_id, None):
+            descriptor = await reader.get_artifact_download_url(artifact_a, _ctx(), file_id=bound)
+            assert descriptor["url"] == f"https://download.local/thumbs/{a['versionId']}.png"
+    assert len(rig.storage.sign_calls) == 4
+
+
+@pytest.mark.asyncio
+async def test_a_version_published_late_for_a_deleted_file_never_joins_its_recreation() -> None:
+    rig = _GenerationRig()
+    first = await rig.session()
+    file_id = (await rig.complete(first))["fileId"]
+    a, b = await rig.session(file_id), await rig.session(file_id)
+
+    # B takes its timestamp and waits; A then replaces the original row and
+    # waits before publishing its version. The file is deleted and B recreates
+    # it with the earlier timestamp, so A's late version is newer than B's row.
+    b_reached, b_release = rig.db.pause_when(_first_files_lookup)
+    completing_b = rig.complete(b)
+    await b_reached.wait()
+    a_reached, a_release = rig.db.pause_when(
+        lambda op, model, data: op == "create" and model == "fileVersions" and data.get("versionId") == a["versionId"]
+    )
+    completing_a = rig.complete(a)
+    await a_reached.wait()
+    await rig.fn.file_service.delete_file(file_id, _ctx())
+    b_release.set()
+    await completing_b
+    a_release.set()
+    await completing_a
+    parent = await FakeDB.find_one(rig.db, "files", [{"field": "fileId", "operator": "eq", "value": file_id}])
+    version_a = await FakeDB.find_one(rig.db, "fileVersions", [{"field": "versionId", "operator": "eq", "value": a["versionId"]}])
+    assert parent is not None and version_a is not None
+    assert version_a["createdAt"] >= parent["createdAt"]
+
+    late = await rig.add_artifact(file_id, a["versionId"])
+    current = await rig.add_artifact(file_id, b["versionId"])
+    for reader in rig.readers():
+        assert [row["artifactId"] for row in await reader.list_artifacts(file_id, _ctx())] == [current]
+        for bound in (file_id, None):
+            with pytest.raises(Exception) as stale:
+                await reader.get_artifact_download_url(late, _ctx(), file_id=bound)
+            assert getattr(stale.value, "code", "") == "FILEFN_NOT_FOUND"
+    assert rig.storage.sign_calls == []
+
+    # The recreated file's own artifacts still sign.
+    for reader in rig.readers():
+        await reader.get_artifact_download_url(current, _ctx())
+    assert rig.storage.sign_calls == [f"thumbs/{b['versionId']}.png"] * 2
