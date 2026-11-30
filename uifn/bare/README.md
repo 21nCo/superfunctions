@@ -64,7 +64,7 @@ uifn init --preset <code> --dry-run --json
 uifn apply --preset <code> --only theme,font --dry-run --json
 ```
 
-Versioned presets are documented in `docs/PRESET.md`. `init` and `apply` reuse the same transaction, dirty-conflict, and rollback machinery as `add`. The first approved mutation matrix is `react-vite` with `package` or `source` install.
+Versioned presets are documented in [docs/PRESET.md](https://github.com/21nCo/superfunctions/blob/dev/uifn/registry/docs/PRESET.md). `init` and `apply` reuse the same transaction, dirty-conflict, and rollback machinery as `add`. The first approved mutation matrix is `react-vite` with `package` or `source` install.
 
 `add` validates the complete plan before writing. It rejects unsupported frameworks, dependency conflicts, dirty tracked files, traversal, symlink escapes, checksum failures, invalid signatures, dependency cycles, and license/provenance failures. Successful writes are staged on the consumer filesystem and committed atomically; an interruption restores the original bytes.
 
