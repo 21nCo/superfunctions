@@ -182,6 +182,7 @@
     "reviewfn-harness-cli": "public",
     "reviewfn-harness-codex": "public",
     "reviewfn-testing": "public",
+    "searchfn": "public",
     "searchfn-adapter-contracts": "public",
     "searchfn-adapter-elasticsearch": "public",
     "searchfn-adapter-indexeddb": "public",

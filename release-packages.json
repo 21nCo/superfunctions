@@ -49,6 +49,7 @@
   { "slug": "searchfn-core", "path": "searchfn/core", "name": "@searchfn/core" },
   { "slug": "searchfn-client", "path": "searchfn/client", "name": "@searchfn/client" },
   { "slug": "searchfn-datafn-provider", "path": "searchfn/datafn-provider", "name": "@searchfn/datafn-provider" },
+  { "slug": "searchfn", "path": "searchfn/bare", "name": "searchfn", "kind": "bare", "core": "searchfn-client" },
   { "slug": "superfunctions-auth", "path": "packages/auth", "name": "@superfunctions/auth" },
   { "slug": "superfunctions-admin", "path": "packages/admin", "name": "@superfunctions/admin" },
   { "slug": "superfunctions-cli", "path": "packages/cli", "name": "@superfunctions/cli" },
