@@ -1,0 +1,31 @@
+reviewfn/cli/src/execution.ts
+  s_1eb217f2cbe12c::t_bb10083a1b4893 10-11,67-72
+reviewfn/cli/test/cli.test.ts
+  s_1eb217f2cbe12c::t_0aac3f685a2418 9,78-81,83-85
+reviewfn/core/src/panel/gates.ts
+  s_1eb217f2cbe12c::t_2f68026ae70e43 54-56,413-414,420-423,426,428-430,432-441,447-456
+reviewfn/core/test/gates.test.ts
+  s_1eb217f2cbe12c::t_247be694aa0f47 786-854
+reviewfn/docs/content/docs/reference/gates.md
+  s_1eb217f2cbe12c::t_42748f1c3b1f02 43
+reviewfn/docs/gates.md
+  s_1eb217f2cbe12c::t_338659310b82b8 40
+reviewfn/docs/static/llms-full.txt
+  s_1eb217f2cbe12c::t_fe6a00cb542769 210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "88ee1a5feafee19238d4f07524bdd8f8786e0d12",
+  "prompts": {},
+  "sessions": {
+    "s_1eb217f2cbe12c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b2155d1-b0bb-4e5e-bb89-8414e78e1489",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
