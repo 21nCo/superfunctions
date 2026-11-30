@@ -13,10 +13,6 @@
  * Layer 1 URL function. Only Layer 2 may over-redact.
  */
 
-export const WITHHELD = "[REDACTED: withheld because it could not be sanitized]";
-const TOO_DEEP = "[REDACTED: nesting too deep]";
-const REPEATED = "[REDACTED: repeated reference]";
-const TOO_LARGE = "[REDACTED: too many values]";
 const MAX_JSON_DEPTH = 200;
 /** Most objects and arrays walkJson copies; each object is visited once, so shared references and cycles stay linear. */
 const MAX_JSON_NODES = 100_000;
@@ -27,8 +23,6 @@ const MIN_VALUE_LENGTH = 4;
 const MAX_VALUE_LENGTH = 65_536;
 const STAND_IN_HOST = "redaction.invalid";
 const DUMMY_BASE = `https://${STAND_IN_HOST}/`;
-/** Report markers: a value inside one is never registered, so scrubbing a sanitized text again changes nothing. */
-const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
 
 import { redactCookie } from "./redact-cookie.js";
 import { buildAutomaton, spansOf, type Automaton } from "./redact-automaton.js";
@@ -54,8 +48,23 @@ import {
   isFormBody,
   resolveDots,
   schemeStart,
+  respelledNumbers,
+  writtenHost,
 } from "./redact-syntax.js";
-import { applyEdits, applySpans, keywordSpans, mergeSpans, type UrlRange } from "./redact-text.js";
+import {
+  MARKERS,
+  REPEATED,
+  TOO_DEEP,
+  TOO_LARGE,
+  WITHHELD,
+  applyEdits,
+  applySpans,
+  blankMarkers,
+  keywordSpans,
+  mergeSpans,
+  withoutMarkers,
+  type UrlRange,
+} from "./redact-text.js";
 import {
   REDACTED,
   NAME_KEYS,
@@ -65,6 +74,7 @@ import {
   VALUE_KEYS,
   capturePolicy,
   collectable,
+  collectableBy,
   collectableParam,
   formDecode,
   isCount,
@@ -72,7 +82,7 @@ import {
   isCredentialCookie,
   isParamName,
   isStrongName,
-  isTokenShaped,
+  isLeafShaped,
   percentDecode,
 } from "./redact-keys.js";
 
@@ -80,6 +90,7 @@ import {
 export { safe };
 
 export { DEFAULT_REDACT_HEADERS, REDACTED, isSensitiveKey } from "./redact-keys.js";
+export { WITHHELD } from "./redact-text.js";
 export { readHeaderMap } from "./header-map.js";
 
 export interface RedactionOptions {
@@ -218,12 +229,28 @@ class Registry implements CredentialRegistry {
       }
       return credential || (typeof value === "string" && isOpaqueValue(value));
     }
-    if (kind === "nested") return typeof value === "string" && isTokenShaped(value) && collectable(key, value, this.names, exchange);
-    if (kind === "member") return collectable(key, value, this.names, exchange);
+    if (kind === "nested") return typeof value === "string" && isLeafShaped(value) && collectableBy(this.policyOf(key), value, exchange);
+    if (kind === "member") return collectableBy(this.policyOf(key), value, exchange);
     return (typeof value === "string" && collectableParam(key, value, this.names)) || (exchange && collectable(key, value, this.names, true));
   }
 
   private readonly cookieNames = new Map<string, boolean>();
+
+  /**
+   * A member name's capture policy, classified once: every leaf of a masked container is reported under its owner's
+   * name (one string, however long), so collection work stays linear in the body.
+   */
+  private policyOf(key: string): string {
+    let policy = this.policies.get(key);
+    if (policy === undefined) {
+      policy = capturePolicy(key, this.names);
+      if (this.policies.size >= 10_000) this.policies.clear();
+      this.policies.set(key, policy);
+    }
+    return policy;
+  }
+
+  private readonly policies = new Map<string, string>();
 
   /**
    * A context whose emitter passes record what they mask (an empty registry scrubs nothing): every value mask()
@@ -348,6 +375,8 @@ class Registry implements CredentialRegistry {
       if (scan.incomplete) this.incompleteSeen = true;
       for (const member of scan.dropped) walkJson(member, this.collecting(oauth));
       for (const [key, written] of scan.numbers) mask(this.collecting(oauth), key, [JSON.parse(written) as unknown, written], "member");
+      // A number recorded by value (a pair's {"name":"access_token","value":123456e1}, a leaf) is recorded as written too.
+      for (const [written, decoded] of respelledNumbers(body)) if (this.values.has(decoded)) this.add(written);
     } else {
       const exchange = request && isFormBody(body, contentType) && splitParams(body).some(([key, value]) => key !== undefined && isCodeExchange(key, value));
       redactBodyIn(body, this.collecting(exchange), contentType);
@@ -420,41 +449,6 @@ class Registry implements CredentialRegistry {
     }
     return merged;
   }
-}
-
-/** Sorted ranges with every report marker in text cut out of them, so scrubbing a sanitized text changes nothing. */
-function withoutMarkers(text: string, ranges: Array<[number, number]>): Array<[number, number]> {
-  if (ranges.length === 0) return ranges;
-  const markers = markerRanges(text);
-  if (markers.length === 0) return ranges;
-  const out: Array<[number, number]> = [];
-  let m = 0;
-  for (const range of ranges) {
-    let [start] = range;
-    const end = range[1];
-    while (m < markers.length && markers[m][1] <= start) m += 1;
-    for (let k = m; k < markers.length && markers[k][0] < end; k += 1) {
-      if (markers[k][0] > start) out.push([start, markers[k][0]]);
-      start = Math.max(start, markers[k][1]);
-    }
-    if (start < end) out.push([start, end]);
-  }
-  return out;
-}
-
-/** The fixed MARKERS in text, spelled exactly; other marker-shaped text ([REDACTED: V]) is input, scrubbed as any. */
-function markerRanges(text: string): Array<[number, number]> {
-  const markers: Array<[number, number]> = [];
-  for (let at = text.indexOf(REDACTED.slice(0, 9)); at >= 0; at = text.indexOf(REDACTED.slice(0, 9), at + 1)) {
-    const marker = MARKERS.find((item) => text.startsWith(item, at));
-    if (marker !== undefined) markers.push([at, at + marker.length]);
-  }
-  return markers;
-}
-
-/** text with each report marker blanked to a space: what a masked span derives pieces from (a marker's words never are). */
-function blankMarkers(text: string): string {
-  return applyEdits(text, markerRanges(text).map(([start, end]): [number, number, string] => [start, end, " "]));
 }
 
 /** The empty registry the collecting passes run with, so they see every value as written. */
@@ -667,7 +661,8 @@ function withoutUserinfo(tail: string, nested: URL, ctx: Context, depth: number)
   ctx.capture?.found(undefined, [percentDecode(password), password, percentDecode(user), user, ...percentDecode(password).split("=").slice(1), ...parsed]);
   // A known value in the parsed host (compared without case, as urlIn does) replaces the host; the written port stays.
   const host = tail.slice(at + 1, end);
-  const known = nested.hostname.length >= MIN_VALUE_LENGTH - 1 && [nested.hostname, percentDecode(nested.hostname)].some((name) => hostHasKnown(ctx.registry, name));
+  const own = host.replace(/:\d*$/, "");
+  const known = nested.hostname.length >= MIN_VALUE_LENGTH - 1 && [nested.hostname, percentDecode(nested.hostname), own, percentDecode(own).normalize("NFKC")].some((name) => hostHasKnown(ctx.registry, name));
   const kept = known ? `${mask(ctx, undefined, [nested.hostname])}${/:\d*$/.exec(host)?.[0] ?? ""}` : host;
   return `${tail.slice(0, authority)}${kept}${redactSegments(tail.slice(end), ctx, depth + 1)}`;
 }
@@ -799,7 +794,11 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
   const href = opaque === undefined ? url.href : `${url.protocol}${opaque}${suffixOf(url)}`;
   // The host as the parser decodes it (https://%74oken.example.test is token.example.test): a known value in it
   // replaces the whole host, which has no syntax for a marker.
-  if (url.hostname.length >= MIN_VALUE_LENGTH - 1 && [url.hostname, percentDecode(url.hostname)].some((host) => hostHasKnown(ctx.registry, host))) {
+  // The host as written too, decoded and width-folded: the parser's Punycode (xn--) form of a registered label is
+  // not that label's spelling, so serializing it would expose a reversible form of the value.
+  const written = url.hostname === "" ? "" : writtenHost(ref);
+  const hosts = [url.hostname, percentDecode(url.hostname), written, percentDecode(written), percentDecode(written).normalize("NFKC")];
+  if (url.hostname.length >= MIN_VALUE_LENGTH - 1 && hosts.some((host) => host.length >= MIN_VALUE_LENGTH - 1 && hostHasKnown(ctx.registry, host))) {
     return ctx.registry.scrub(`${url.protocol}//${mask(ctx, undefined, [url.hostname])}${url.port ? `:${url.port}` : ""}${url.pathname}${suffixOf(url)}`);
   }
   return ctx.registry.scrub(changed ? href : ref);

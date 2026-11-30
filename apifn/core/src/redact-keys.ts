@@ -125,8 +125,10 @@ const isCountKey = (key: string): boolean => {
 };
 
 /** A number, or a decimal string (a header value), under a count's name: never a credential. */
-export const isCount = (key: string, value: unknown): boolean =>
-  (typeof value === "number" || typeof value === "bigint" || (typeof value === "string" && /^\d{1,32}$/.test(value.trim()))) && isCountKey(key);
+export const isCount = (key: string, value: unknown): boolean => isCountValue(value) && isCountKey(key);
+
+const isCountValue = (value: unknown): boolean =>
+  typeof value === "number" || typeof value === "bigint" || (typeof value === "string" && /^\d{1,32}$/.test(value.trim()));
 
 function headerWordMatch(name: string): boolean {
   const n = normalize(name);
@@ -176,9 +178,13 @@ const lastForm = (key: string): string => {
  * OAuth exchange or a URL, a weak or header-word-only name's only when token-shaped; any other one whatever its length.
  */
 export function collectable(key: string, value: unknown, names: ReadonlySet<string>, oauth: boolean): boolean {
-  const policy = capturePolicy(key, names);
+  return collectableBy(capturePolicy(key, names), value, oauth);
+}
+
+/** collectable for a name already classified (capturePolicy), so a long name shared by many values is read once. */
+export function collectableBy(policy: string, value: unknown, oauth: boolean): boolean {
   if (policy === "configured") return true;
-  if (isCount(key, value)) return false;
+  if (policy.endsWith("+count") && isCountValue(value)) return false;
   if (policy.startsWith("code")) return oauth;
   if (policy.startsWith("strong")) return true;
   return typeof value === "string" && value.length >= 8 && isOpaqueValue(value);
@@ -272,6 +278,13 @@ const cookieWords = (name: string): string[] => name.split(/[^A-Za-z0-9]+|(?<=[a
 const COOKIE_WORD_END = /(?:sid|sessid|session|sessionid|auth|token|csrf|xsrf|jwt|login|secret|pass|passwd|password|remember|rememberme)$/;
 /** A credential word starting a cookie word (sessionstate, tokenv2, authn), never another word around it (sidebar, author). */
 const COOKIE_WORD_START = /^(?:sess|token|csrf|xsrf|jwt|secret|passw|remember|auth(?!or(?!iz)))/;
+
+/**
+ * A text leaf inside a masked credential container that is recorded: token-shaped, or 8+ characters with no space
+ * that are not a plain word (test!auth!value, a+b:c), so a container's words (Bearer, never) are not.
+ */
+export const isLeafShaped = (value: string): boolean =>
+  isTokenShaped(value) || (value.length >= 8 && !/\s/.test(value) && /[^A-Za-z]/.test(value) && /[A-Za-z0-9]/.test(value));
 
 /** A value shaped like a token: 8+ token68 characters, not a plain word. */
 export const isTokenShaped = (value: string): boolean =>

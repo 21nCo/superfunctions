@@ -299,24 +299,54 @@ export function trimUrlToken(token: string): string {
 
 const isNameChar = (c: string): boolean => /[\w.:-]/.test(c);
 
+/** Content an element's close is never read inside: a comment, a CDATA section, a processing instruction. */
+const LITERALS: ReadonlyArray<readonly [string, string]> = [
+  ["<!--", "-->"],
+  ["<![CDATA[", "]]>"],
+  ["<?", "?>"],
+];
+
+/** The end of the tag whose name ends at j: the index of its > outside quoted values, or -1 at a < outside quotes; undefined while a quote is open. */
+function tagEnd(window: string, j: number): number | undefined {
+  let quote = "";
+  for (let k = j; k < window.length; k += 1) {
+    const c = window[k];
+    if (quote !== "") quote = c === quote ? "" : quote;
+    else if (c === '"' || c === "'") quote = c;
+    else if (c === ">") return k;
+    else if (c === "<") return -1;
+  }
+  return undefined;
+}
+
 /**
- * Where an element's own closing tag starts in the text after its start tag, read by one tokenizer so starts and
- * closes come from the same reading: a comment or CDATA section is content, a quoted attribute value is read whole
- * (it may hold > or a close-like sequence), a self-closing tag (<name/>, <name />) does not nest, and only a tag of
- * the exact name (own) nests or closes it. Undefined (fail closed) when no close is found, a comment, CDATA section
- * or quote is left open, or an own-name tag is not read whole (an attributed close, a broken start). Linear.
+ * Where an element's content ends, in a window that starts at the element's own start tag (<password ...>), read by
+ * one tokenizer so the start tag, starts and closes come from the same reading: the start tag's quoted attribute
+ * values are read whole (hint="a> </password>"), a comment, CDATA section or processing instruction is content, a
+ * self-closing tag (<name/>, <name />) does not nest, and only a tag of the exact name (own) nests or closes it.
+ * Returns the start tag's > and the index of the real close (or of the / of a start tag that closes itself). Undefined (fail
+ * closed) when no close is found in the window, a quote, comment, CDATA section or instruction is left open, a
+ * declaration (<!x) appears, or an own-name tag is not read whole (an attributed close, a broken start). Linear.
  */
-export function elementClose(window: string, own: string): number | undefined {
+export function elementClose(window: string, own: string): { tagEnd: number; close: number } | undefined {
+  if (!window.startsWith(`<${own}`)) return undefined;
+  const startEnd = tagEnd(window, own.length + 1);
+  if (startEnd === undefined || startEnd < 0) return undefined;
+  const attributes = window.slice(own.length + 1, startEnd);
+  if (attributes !== "" && !/^[\s/]/.test(attributes)) return undefined;
+  if (attributes.endsWith("/")) return { tagEnd: startEnd, close: startEnd - 1 };
   let depth = 0;
-  let i = window.indexOf("<");
+  let i = window.indexOf("<", startEnd + 1);
   while (i >= 0) {
-    const literal = window.startsWith("<!--", i) ? "-->" : window.startsWith("<![CDATA[", i) ? "]]>" : "";
+    const [opener, literal] = LITERALS.find(([start]) => window.startsWith(start, i)) ?? ["", ""];
     if (literal !== "") {
-      const end = window.indexOf(literal, i + 4);
+      const end = window.indexOf(literal, i + opener.length);
       if (end < 0) return undefined;
       i = window.indexOf("<", end + literal.length);
       continue;
     }
+    // Any other markup declaration (<!DOCTYPE, <!x) is not element content: the close cannot be established.
+    if (window[i + 1] === "!") return undefined;
     const closing = window[i + 1] === "/";
     const nameStart = i + (closing ? 2 : 1);
     let j = nameStart;
@@ -326,24 +356,18 @@ export function elementClose(window: string, own: string): number | undefined {
       continue;
     }
     // The tag's attributes up to its > (a quoted value whole), stopping at a < outside quotes.
-    let quote = "";
-    let k = j;
-    for (; k < window.length; k += 1) {
-      const c = window[k];
-      if (quote !== "") quote = c === quote ? "" : quote;
-      else if (c === '"' || c === "'") quote = c;
-      else if (c === ">" || c === "<") break;
-    }
-    if (quote !== "") return undefined;
+    const k = tagEnd(window, j);
+    if (k === undefined) return undefined;
+    const end = k < 0 ? window.indexOf("<", j) : k;
     const mine = window.slice(nameStart, j) === own;
-    const rest = window.slice(j, k);
-    const whole = window[k] === ">" && (closing ? /^\s*$/.test(rest) : rest === "" || /^[\s/]/.test(rest));
+    const rest = window.slice(j, end);
+    const whole = k >= 0 && (closing ? /^\s*$/.test(rest) : rest === "" || /^[\s/]/.test(rest));
     if (mine && !whole) return undefined;
     if (mine && closing) {
-      if (depth === 0) return i;
+      if (depth === 0) return { tagEnd: startEnd, close: i };
       depth -= 1;
     } else if (mine && !rest.endsWith("/")) depth += 1;
-    i = window.indexOf("<", k);
+    i = window.indexOf("<", end);
   }
   return undefined;
 }

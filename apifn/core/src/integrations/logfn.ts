@@ -54,6 +54,8 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
     // Every callback sanitizes at its own boundary, with one registry seeded from the run's own arguments
     // (environment variables, overrides, redactHeaders, each item's request), so a direct call logs no credential.
     const boundary = createReportBoundary();
+    // The results as they streamed in: a report without its own results list still gets each request's diagnostics.
+    const streamed: unknown[] = [];
     return {
         onStart(collection: LogfnCollection, options: LogfnRunOptions) {
             const names = boundary.start(collection, options);
@@ -70,34 +72,26 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
             });
         },
         onRequestComplete(unsanitized: LogfnRequestResult) {
+            streamed.push(unsanitized);
             const result = boundary.result(unsanitized);
-            // Use child() for per-request context
+            // The streamed record carries only the outcome: a request's name, URL, error and assertions may echo a
+            // value a later request reveals as a credential, so they are logged once, in onComplete, against the
+            // run's complete registry. A failed or errored request is a warning here; its one error-level event is
+            // the diagnostics record.
             const ctx = logfn.child({
-                request_name: result.name,
                 method: result.method,
-                url: result.url,
                 duration_ms: result.duration,
             });
-
-            if (result.status === "passed") {
-                ctx.info("collection_request_complete", { status: "passed" });
-            } else if (result.status === "failed") {
-                ctx.error("collection_request_complete", "Request failed assertions", {
-                    status: "failed",
-                    failed_assertions: Array.isArray(result.assertions) ? result.assertions.filter((a: any) => !a?.passed) : result.assertions,
-                });
-            } else if (result.status === "error") {
-                ctx.error("collection_request_complete", result.error ?? "Unknown error", {
-                    status: "error",
-                });
+            if (result.status === "failed" || result.status === "error") {
+                ctx.warn("collection_request_complete", { status: result.status });
             } else {
                 ctx.info("collection_request_complete", { status: result.status });
             }
         },
         onComplete(unsanitized: LogfnRunReport) {
-            const report = boundary.report(unsanitized);
-            // A streamed record withholds the name, URL and diagnostics a later request may reveal; the final report's
-            // are logged here for every request (passed and skipped too), sanitized with the complete registry.
+            const report = boundary.report(withResults(unsanitized, streamed));
+            // Each request's name, URL and diagnostics, sanitized with the complete registry: one info record for a
+            // passed or skipped request, one error-level record for a failed or errored one.
             for (const result of Array.isArray(report.results) ? report.results : []) {
                 if (result?.status !== "failed" && result?.status !== "error") {
                     logfn.info("collection_request_result", {
@@ -123,6 +117,15 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
             });
         },
     };
+}
+
+/** The report, or a copy of it holding the streamed results when it carries no results list of its own. */
+function withResults(report: LogfnRunReport, streamed: unknown[]): LogfnRunReport {
+    try {
+        return Array.isArray(report?.results) ? report : { ...report, results: streamed };
+    } catch {
+        return { results: streamed } as unknown as LogfnRunReport;
+    }
 }
 
 export interface CliLoggerOptions {

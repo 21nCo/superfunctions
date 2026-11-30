@@ -137,10 +137,9 @@ describe("PHASE_22 Integrations", () => {
                 status: "passed",
             } as any);
 
+            // The streamed record carries the outcome only; the name and URL are logged at onComplete.
             expect(logfn.child).toHaveBeenCalledWith({
-                request_name: "Get User",
                 method: "GET",
-                url: "http://test",
                 duration_ms: 150,
             });
             // The child logger is essentially `logfn` configured to `mockReturnThis`

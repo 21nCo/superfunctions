@@ -6,6 +6,8 @@ import { REDACTED, formDecode, isOpaqueValue, percentDecode, trimEnds } from "./
 
 /** Headers whose value starts with an auth scheme (RFC 9110 credentials). */
 export const AUTH_HEADERS = new Set(["authorization", "proxy-authorization"]);
+/** An Authorization header's name; read in constant time, as a key a long member name's leaves all share is never one. */
+const isAuthHeader = (key: string | undefined): boolean => key !== undefined && key.length <= 256 && AUTH_HEADERS.has(key.trim().toLowerCase());
 /** Auth schemes (the IANA registry and common vendor ones) an Authorization header's first token is read as, not a credential. */
 export const KNOWN_AUTH_SCHEMES = new Set(["basic", "bearer", "digest", "dpop", "gnap", "hoba", "mutual", "negotiate", "ntlm", "oauth", "privatetoken", "scram-sha-1", "scram-sha-256", "vapid", "concealed", "aws4-hmac-sha256", "ssws", "apikey", "token", "mac", "hawk"]);
 /** Digest auth-params that describe the request rather than carry the credential (RFC 7616): never registered by name alone. */
@@ -323,7 +325,7 @@ function unescapeOnce(text: string): string | undefined {
 function excludedIn(text: string, key: string | undefined): Uint8Array {
   const excluded = new Uint8Array(text.length);
   const mark = (from: number, to: number): void => void excluded.fill(1, from, to);
-  if (key !== undefined && AUTH_HEADERS.has(key.trim().toLowerCase())) {
+  if (isAuthHeader(key)) {
     const scheme = /^\s*([A-Za-z][A-Za-z0-9-]{0,31})\s+\S/.exec(text);
     if (scheme && KNOWN_AUTH_SCHEMES.has(scheme[1].toLowerCase())) mark(scheme.index + scheme[0].indexOf(scheme[1]), scheme.index + scheme[0].indexOf(scheme[1]) + scheme[1].length);
   }
@@ -419,7 +421,7 @@ export function derivePieces(span: string, key?: string, keep: KeepPiece = () =>
   const forms = new Set([span, percent, escaped, unescapeOnce(percent), escaped === undefined ? undefined : percentDecode(escaped)].filter((form): form is string => form !== undefined));
   for (const form of forms) {
     if (keep(form)) pieces.add(form);
-    const scheme = key !== undefined && AUTH_HEADERS.has(key.trim().toLowerCase()) ? /^\s*(\S+)\s+\S/.exec(form)?.[1] : undefined;
+    const scheme = isAuthHeader(key) ? /^\s*(\S+)\s+\S/.exec(form)?.[1] : undefined;
     for (const token of form.split(/\s+/)) if (token !== "" && !(token === scheme && KNOWN_AUTH_SCHEMES.has(token.toLowerCase())) && keep(token)) pieces.add(token);
     runsOf(form, key, keep, pieces);
     // A quoted member's content, as written and with its escapes decoded, is a piece whole (proof="a!^&*b" holds
@@ -482,7 +484,7 @@ function descriptiveAt(form: string, index: number): boolean {
  */
 export function shortPieces(value: string, key?: string): string[] {
   const tokens = value.split(/\s+/).filter((token) => token !== "");
-  const scheme = key !== undefined && AUTH_HEADERS.has(key.trim().toLowerCase()) && tokens.length > 1 && KNOWN_AUTH_SCHEMES.has(tokens[0].toLowerCase()) ? 1 : 0;
+  const scheme = isAuthHeader(key) && tokens.length > 1 && KNOWN_AUTH_SCHEMES.has(tokens[0].toLowerCase()) ? 1 : 0;
   const quoted = quotedMembers(value).filter(([index, content]) => isOpaqueValue(content) || !descriptiveAt(value, index));
   const contents = quoted.flatMap(([, content]) => [content, content.replace(/\\([\s\S])/g, "$1")]);
   return [value, ...tokens.slice(scheme), ...contents].filter((piece) => piece.length === 3);
@@ -521,3 +523,46 @@ export function schemeStart(text: string): number {
   return k < text.length - 1 ? k : -1;
 }
 
+
+/**
+ * The numbers of a JSON text written in a spelling other than their decoded one (123456e1, 1.50, -0), as [written,
+ * decoded], read outside strings in one linear scan; the registry records a written spelling of a value it knows.
+ */
+export function respelledNumbers(json: string): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  const number = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+  let i = 0;
+  while (i < json.length) {
+    const c = json[i];
+    if (c === '"') {
+      i += 1;
+      while (i < json.length && json[i] !== '"') i += json[i] === "\\" ? 2 : 1;
+      i += 1;
+    } else if (c === "-" || (c >= "0" && c <= "9")) {
+      number.lastIndex = i;
+      const written = number.exec(json)?.[0];
+      if (written === undefined) i += 1;
+      else {
+        const decoded = String(Number(written));
+        if (decoded !== written) out.push([written, decoded]);
+        i += written.length;
+      }
+    } else i += 1;
+  }
+  return out;
+}
+
+/**
+ * The host of an absolute URL as written (before the parser's IDNA, case and width mapping), its userinfo and port
+ * removed, or "" when the text names none: what a registered spelling is compared with before serialization turns
+ * a host label into Punycode (test-crédential-value is xn--test-crdential-value-h2b to the parser).
+ */
+export function writtenHost(ref: string): string {
+  const text = urlText(ref);
+  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]*/.exec(text)?.[0].length ?? (/^[\\/]{2}/.test(text) ? 2 : 0);
+  if (authority === 0) return "";
+  let end = authority;
+  while (end < text.length && !"/\\?#".includes(text[end])) end += 1;
+  const host = text.slice(text.lastIndexOf("@", end - 1) + 1 || authority, end);
+  return host.replace(/:\d*$/, "");
+}

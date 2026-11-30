@@ -25,10 +25,54 @@ import {
   REDACTED,
   NAME_KEYS,
   decodeEscapes,
+  isBaseBodyKey,
   isTextKeyword,
   isTokenShaped,
   normalize,
 } from "./redact-keys.js";
+import { KNOWN_AUTH_SCHEMES } from "./redact-syntax.js";
+
+export const WITHHELD = "[REDACTED: withheld because it could not be sanitized]";
+export const TOO_DEEP = "[REDACTED: nesting too deep]";
+export const REPEATED = "[REDACTED: repeated reference]";
+export const TOO_LARGE = "[REDACTED: too many values]";
+/** Report markers: a value inside one is never registered, so scrubbing a sanitized text again changes nothing. */
+export const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
+
+/** Sorted ranges with every report marker in text cut out of them, so scrubbing a sanitized text changes nothing. */
+export function withoutMarkers(text: string, ranges: Array<[number, number]>): Array<[number, number]> {
+  if (ranges.length === 0) return ranges;
+  const markers = markerRanges(text);
+  if (markers.length === 0) return ranges;
+  const out: Array<[number, number]> = [];
+  let m = 0;
+  for (const range of ranges) {
+    let [start] = range;
+    const end = range[1];
+    while (m < markers.length && markers[m][1] <= start) m += 1;
+    for (let k = m; k < markers.length && markers[k][0] < end; k += 1) {
+      if (markers[k][0] > start) out.push([start, markers[k][0]]);
+      start = Math.max(start, markers[k][1]);
+    }
+    if (start < end) out.push([start, end]);
+  }
+  return out;
+}
+
+/** The fixed MARKERS in text, spelled exactly; other marker-shaped text ([REDACTED: V]) is input, scrubbed as any. */
+export function markerRanges(text: string): Array<[number, number]> {
+  const markers: Array<[number, number]> = [];
+  for (let at = text.indexOf(REDACTED.slice(0, 9)); at >= 0; at = text.indexOf(REDACTED.slice(0, 9), at + 1)) {
+    const marker = MARKERS.find((item) => text.startsWith(item, at));
+    if (marker !== undefined) markers.push([at, at + marker.length]);
+  }
+  return markers;
+}
+
+/** text with each report marker blanked to a space: what a masked span derives pieces from (a marker's words never are). */
+export function blankMarkers(text: string): string {
+  return applyEdits(text, markerRanges(text).map(([start, end]): [number, number, string] => [start, end, " "]));
+}
 
 export function mergeSpans(spans: Array<[number, number]>): Array<[number, number]> {
   const out: Array<[number, number]> = [];
@@ -152,6 +196,15 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
         keyCovered = valueStart + marked[0].length;
         continue;
       }
+      // A value the base rule masked (key=V for its body keys) is masked exactly as far as the base masked it: to the
+      // first & or whitespace, URL and prose delimiters included (x;token=AbC/dEf9==), so &page=2 or a word after it
+      // stays. A value that opens a quote or bracket, or is an auth scheme before its credential, keeps the fail-closed extent.
+      const baseEnd = text[end] === "=" && valueStart === end + 1 && isBaseBodyKey(token) ? baseValueEnd(text, valueStart) : -1;
+      if (baseEnd > valueStart && !/["'{[(<\\]/.test(text.slice(valueStart, baseEnd)) && !(KNOWN_AUTH_SCHEMES.has(text.slice(valueStart, baseEnd).toLowerCase()) && /^[ \t]+\S/.test(text.slice(baseEnd, baseEnd + 2)))) {
+        spans.push([valueStart, baseEnd]);
+        keyCovered = baseEnd;
+        continue;
+      }
       let valueEnd = lineEnd(valueStart);
       if (/^[\s"'{[(<\\]*$/.test(text.slice(valueStart, valueEnd))) {
         let next = valueEnd;
@@ -159,15 +212,27 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
         if (next < text.length) valueEnd = lineEndOf(text, next);
       }
       valueEnd = balancedEnd(text, valueStart, valueEnd, getMask());
-      // A start tag (an ambiguous one included): through the element's own closing tag (</password>, </ns:Password>),
-      // nested elements of its name counted, found within 256 characters; else through the rest of the text (the
-      // element's content has no known end: fail closed). Bounded work per tag, and the scan skips what it masked.
+      // A start tag (an ambiguous one included): from its first > through the element's own closing tag (</password>,
+      // </ns:Password>) as one tokenizer reads the start tag and content, nested elements of its name counted, found
+      // within 640 characters of the tag; else through the rest of the text (the element's content has no known end:
+      // fail closed). Bounded work per tag, and the scan skips what it masked.
       if (tag.element) {
         // The opening element's qualified name as written (<ns:Password>): only a tag of that exact name nests or closes it.
         let open = start - 1;
         while (open > 0 && text[open] !== "<" && start - open < 320) open -= 1;
-        const close = elementClose(text.slice(valueStart, valueStart + 256), text.slice(open + 1, end));
-        valueEnd = close === undefined ? text.length : valueStart + close;
+        // The window starts at the own start tag, so its quoted attributes are read with the content (hint="a> </password>").
+        const element = text[open] === "<" ? elementClose(text.slice(open, open + 640), text.slice(open + 1, end)) : undefined;
+        valueEnd = element === undefined ? text.length : Math.max(valueStart, open + element.close);
+        if (element !== undefined && open + element.tagEnd >= valueStart) {
+          // An ambiguous start tag (a quoted > in it): the attribute text after its first > is masked up to the last
+          // quote, and the content after the tag's real >, so the output's start tag still reads whole (idempotent).
+          const tagEnd = open + element.tagEnd;
+          const quote = Math.max(text.lastIndexOf('"', tagEnd), text.lastIndexOf("'", tagEnd));
+          if (quote > valueStart) spans.push([valueStart, quote]);
+          if (valueEnd > tagEnd + 1) spans.push([tagEnd + 1, valueEnd]);
+          keyCovered = Math.max(valueEnd, tagEnd);
+          continue;
+        }
       }
       if (valueEnd > valueStart) spans.push([valueStart, valueEnd]);
       // Keep scanning inside the value for credential names in value position, but not for more keys.
@@ -215,6 +280,13 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
     if (isTokenShaped(match[1])) spans.push([match.index! + match[0].length - match[1].length, match.index! + match[0].length]);
   }
   return spans;
+}
+
+/** Where the base rule's value ([^&\s]+) starting at start ends: the first & or whitespace, or the end of the text. */
+function baseValueEnd(text: string, start: number): number {
+  let i = start;
+  while (i < text.length && text[i] !== "&" && !/\s/.test(text[i])) i += 1;
+  return i;
 }
 
 export function applySpans(text: string, spans: Array<[number, number]>): string {

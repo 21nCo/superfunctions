@@ -49,8 +49,8 @@ export function truncateUtf8(text: string, maxBytes: number): string {
 }
 
 /**
- * A redacted body capped at limit bytes. A body cut in this pass, or in an earlier one (wasCut, recorded when it was
- * cut, before a later-known value could shrink it), also loses an end that begins a known value: what a cut through a
+ * A redacted body capped at limit bytes. A body cut in this pass, or before it (wasCut: in an earlier pass, recorded
+ * when it was cut, before a later-known value could shrink it, or upstream by the runner), also loses an end that begins a known value: what a cut through a
  * value left behind. The cap holds after that trim.
  */
 function capBody(text: string, limit: number, registry: CredentialRegistry, wasCut: boolean): { text: string; cut: boolean } {
@@ -245,12 +245,14 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
   };
   const record = (item: unknown, build: (entry: Loose) => Loose): unknown => (isRecord(item) ? build(item) : derived(item));
   let cut = false;
-  const body = (item: unknown, headers: Record<string, string> | undefined, limit = Number.POSITIVE_INFINITY): unknown => {
+  const body = (item: unknown, headers: Record<string, string> | undefined, limit = Number.POSITIVE_INFINITY, size?: unknown): unknown => {
     if (item === undefined || broken) return item === undefined ? item : WITHHELD;
     if (typeof item !== "string") return value(item);
     const contentType = headerValue(Object.entries(headers ?? {}), "content-type");
+    // A body the runner clipped before this boundary (its original size, in bytes, exceeds the text) is a cut body too.
+    const clipped = typeof size === "number" && size > utf8Prefix(item, Number.POSITIVE_INFINITY).bytes;
     return field(() => {
-      const capped = capBody(resanitize ? rescrub(item, ctx) : redactBodyIn(item, ctx, contentType), limit, ctx.registry, wasCut);
+      const capped = capBody(resanitize ? rescrub(item, ctx) : redactBodyIn(item, ctx, contentType), limit, ctx.registry, wasCut || clipped);
       cut = capped.cut;
       return capped.text;
     });
@@ -312,7 +314,7 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
           ? Object.fromEntries(Object.keys(responseHeaders ?? {}).map((name) => [ctx.registry.scrub(name), WITHHELD]))
           : redactHeaderMap(responseFields ?? [], ctx, finalUrl(requestUrl, redirects ?? [])),
       ),
-      body: body(response.body, responseHeaders, bodyLimit),
+      body: body(response.body, responseHeaders, bodyLimit, response.size),
       ...(redirects
         ? {
             redirects: redirects.map((hop) => ({
