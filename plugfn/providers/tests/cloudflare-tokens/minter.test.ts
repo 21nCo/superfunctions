@@ -1550,6 +1550,7 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
     const { minter, calls } = minterWith([
       ...ids.map((id): RecordedResponse => ({ echo: { id } })),
       ...ids.map((id): RecordedResponse => ({ after: deleted.opened, then: { status: 200, body: envelope({ id }) } })),
+      { status: 200, body: listPage([ids[0]!, ids[1]!].map((id) => ({ id, name: `plugfn:${SESSION}` })), 1, 1) },
     ]);
     const handles = [];
     for (const _id of ids) handles.push((await minter.mint(request)).revokeHandle);
@@ -1560,6 +1561,10 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
     expect(keptTokenStates(minter)).toBe(CAP);
     await minter.revoke(handles[0]!);
     expect(calls).toHaveLength(2 * (CAP + 1));
+    const listed = await minter.list({ namePrefix: 'plugfn:' }); // names the two oldest deletes, whose handles are still held
+    for (const row of listed) await minter.revoke(row.revokeHandle);
+    expect(calls).toHaveLength(2 * (CAP + 1) + 1);
+    expect(keptTokenStates(minter)).toBe(CAP);
   }, 30_000);
 
   it('keeps a delete confirmed while a POST is pending past the cap, so the POST never returns the revoked token', async () => {

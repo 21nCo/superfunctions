@@ -592,7 +592,8 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     const known = find(id);
     if (known) {
       observe(known, liveUntilMs, false);
-      if (!tokens.has(id)) tokens.set(id, known);
+      // A confirmed delete a handle still holds stays reachable without the index, so it never pushes the index past its cap.
+      if (!known.deleted && !tokens.has(id)) tokens.set(id, known);
       return known;
     }
     const created: TokenState = { id, liveUntilMs, deleted: false, expired: false };
