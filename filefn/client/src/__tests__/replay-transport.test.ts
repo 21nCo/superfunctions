@@ -909,7 +909,8 @@ describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the
 
   it('keeps the stored key exactly for the store and a custom UploadClient', async () => {
     const { root } = memoryRoot(' k ');
-    const store = new OPFSStore({ getRoot: async () => root });
+    vi.stubGlobal('navigator', { onLine: true, storage: { getDirectory: async () => root } });
+    const store = new OPFSStore();
     const uploadFile = vi.fn().mockResolvedValue({ fileId: FILE_ID, versionId: 'ver_1' });
 
     expect((await store.getPendingUpload('offline_1'))?.idempotencyKey).toBe(' k ');
