@@ -715,6 +715,17 @@ describe('client-replay-response-validation-lax: a response that does not identi
     expect(requestUrls()).toEqual(['https://api.test/files/upload/init']);
   });
 
+  it('leaves the handle without the refused session or its token', async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', uploadSessionToken: 'upls_test-token', status: 'in_progress', completionStarted: true, totalParts: 1, chunkSizeBytes: 100 } }));
+    const handle = createFileFnClient({ baseUrl: 'https://api.test/files' }).uploadFile(unkeyedInput);
+
+    await expect(handle.done()).rejects.toMatchObject({ code: UPLOAD_RESULT_INVALID_ERROR });
+    expect(handle.uploadSessionId).toBeFalsy();
+    expect((handle as { uploadSessionToken?: string }).uploadSessionToken).toBeUndefined();
+    expect(handle.fileId).toBe(FILE_ID);
+    expect(requestUrls()).toEqual(['https://api.test/files/upload/init']);
+  });
+
   const singlePartUpload = () =>
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', totalParts: 1, chunkSizeBytes: 100 } }))
@@ -794,10 +805,10 @@ describe('client-legacy-expiry-wire-contract: a timed-out session on server 0.7.
 });
 
 describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the header cannot carry', () => {
-  // A minimal in-memory OPFS root holding one record staged by 0.4.0.
-  function memoryRoot(metadata: Record<string, unknown>) {
+  // An in-memory OPFS root holding one record staged by 0.4.0.
+  function memoryRoot(idempotencyKey: string) {
     const files = new Map<string, string | ArrayBuffer>([
-      ['metadata.json', JSON.stringify(metadata)],
+      ['metadata.json', JSON.stringify({ uploadSessionId: 'offline_1', fileId: FILE_ID, policy: 'p', idempotencyKey, fileName: 'a.bin', size: 10, mimeType: 'application/octet-stream', createdAt: '2026-01-01T00:00:00.000Z', retryCount: 0, metadataVersion: 2 })],
       ['data.bin', new Uint8Array(10).fill(1).buffer],
     ]);
     const file = (name: string) => ({
@@ -811,59 +822,42 @@ describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the
         };
       },
     });
-    const uploadDir = { getFileHandle: async (name: string) => file(name), removeEntry: async (name: string) => void files.delete(name) };
-    const recordsDir = { getDirectoryHandle: async () => uploadDir, removeEntry: async () => void files.clear() };
+    const uploadDir = { getFileHandle: async (name: string) => file(name) };
+    const recordsDir = {
+      getDirectoryHandle: async () => uploadDir,
+      removeEntry: async () => void files.clear(),
+      async *values() {
+        if (files.size > 0) yield { name: 'offline_1', kind: 'directory' };
+      },
+    };
     return { root: { getDirectoryHandle: async () => recordsDir }, files };
   }
-  const staged = (idempotencyKey: string) => ({
-    uploadSessionId: 'offline_1',
-    fileId: FILE_ID,
-    policy: 'p',
-    idempotencyKey,
-    fileName: 'a.bin',
-    size: 10,
-    mimeType: 'application/octet-stream',
-    createdAt: '2026-01-01T00:00:00.000Z',
-    retryCount: 0,
-    metadataVersion: 2,
-  });
 
-  it.each([' k ', 'schlüssel'])('replays the record %j without the key, as 0.4.0 did (the server ignored a body key)', async (key) => {
-    const { root } = memoryRoot(staged(key));
-    const store = new OPFSStore({ getRoot: async () => root });
-    const pending = await store.getPendingUpload('offline_1');
-    expect(pending?.idempotencyKey).toBeUndefined();
-
+  it.each([' k ', 'schl\u00fcssel'])('the built-in replay of %j sends no key, as 0.4.0 did (the server ignored its body key)', async (key) => {
+    const { root, files } = memoryRoot(key);
+    vi.stubGlobal('navigator', { onLine: true, storage: { getDirectory: async () => root } });
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', totalParts: 1, chunkSizeBytes: 100 } }))
       .mockResolvedValueOnce(jsonResponse({ url: 'https://storage.test/part1' }))
       .mockResolvedValueOnce(jsonResponse({}, 200, { ETag: '"etag-1"' }))
       .mockResolvedValueOnce(jsonResponse({ recorded: true }))
       .mockResolvedValueOnce(jsonResponse({ fileId: FILE_ID, versionId: 'ver_1' }));
-    const sync = new OfflineSync({ store, client: { uploadFile: (input) => manager().startUpload(input) } });
+    const client = createFileFnClient({ baseUrl: 'https://api.test/files', offline: { enabled: true } });
 
-    await expect(sync.syncOne('offline_1')).resolves.toEqual({ fileId: FILE_ID, versionId: 'ver_1' });
+    await client.getPendingLocalDescriptor(FILE_ID);
+
+    await vi.waitFor(() => expect(files.size).toBe(0));
+    expect(requestUrls()[0]).toBe('https://api.test/files/upload/init');
     expect(requestHeaders(0).has('x-idempotency-key')).toBe(false);
   });
 
-  it('keeps the stored key through a failed replay and its retry count', async () => {
-    const { root, files } = memoryRoot(staged(' k '));
+  it('keeps the stored key exactly for the store and a custom UploadClient', async () => {
+    const { root } = memoryRoot(' k ');
     const store = new OPFSStore({ getRoot: async () => root });
-    mockFetch.mockResolvedValueOnce(jsonResponse({ ok: false, error: { code: 'FILEFN_UNAVAILABLE' } }, 400));
-    const sync = new OfflineSync({ store, client: { uploadFile: (input) => manager().startUpload(input) } });
+    const uploadFile = vi.fn().mockResolvedValue({ fileId: FILE_ID, versionId: 'ver_1' });
 
-    await expect(sync.syncOne('offline_1')).rejects.toThrow();
-
-    expect(JSON.parse(files.get('metadata.json') as string)).toMatchObject({ idempotencyKey: ' k ', retryCount: 1 });
-    const reread = await store.getPendingUpload('offline_1');
-    expect(reread?.retryCount).toBe(1);
-    expect(reread?.idempotencyKey).toBeUndefined();
-  });
-
-  it('keeps a stored key the header carries exactly', async () => {
-    const { root } = memoryRoot(staged(KEY));
-    const store = new OPFSStore({ getRoot: async () => root });
-
-    expect((await store.getPendingUpload('offline_1'))?.idempotencyKey).toBe(KEY);
+    expect((await store.getPendingUpload('offline_1'))?.idempotencyKey).toBe(' k ');
+    await new OfflineSync({ store, client: { uploadFile } }).syncOne('offline_1');
+    expect(uploadFile.mock.calls[0][0].idempotencyKey).toBe(' k ');
   });
 });

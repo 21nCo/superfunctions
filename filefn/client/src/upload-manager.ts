@@ -430,6 +430,11 @@ export class UploadManager {
     const initResponse = await init();
     const uploadSessionId = initResponse.uploadSessionId;
     if (replay) this.checkReplayScope(initResponse, replay);
+    // Only a keyed init can name a session it did not just create: an unkeyed
+    // one that reports any state but a fresh one does not identify this upload.
+    if (prepared.idempotencyKey === undefined && initResponse.status !== undefined && initResponse.status !== "pending") {
+      throw createClientError(UPLOAD_RESULT_INVALID_ERROR, `An upload/init without a key reported a ${initResponse.status} session`, { uploadSessionId });
+    }
 
     this.session = {
       uploadSessionId,
@@ -444,11 +449,6 @@ export class UploadManager {
       handle.fileId = prepared.fileId;
     }
 
-    // Only a keyed init can name a session it did not just create: an unkeyed
-    // one that reports any state but a fresh one does not identify this upload.
-    if (prepared.idempotencyKey === undefined && initResponse.status !== undefined && initResponse.status !== "pending") {
-      throw createClientError(UPLOAD_RESULT_INVALID_ERROR, `An upload/init without a key reported a ${initResponse.status} session`, { uploadSessionId });
-    }
     // An idempotent replay reports the session it found.
     if (initResponse.status === "completed") {
       return this.reconcileCompletedSession(initResponse, prepared.fileId, signal);

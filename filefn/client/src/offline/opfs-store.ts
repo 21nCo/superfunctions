@@ -1,6 +1,6 @@
 import type { PendingLocalDescriptor } from '../types.js';
 import type { PendingLocalSourceMetadata } from '../preprocessing/types.js';
-import { createInvalidFileIdError, generateFileId, isValidFileId, isValidIdempotencyKey } from '../upload-manager.js';
+import { createInvalidFileIdError, generateFileId, isValidFileId } from '../upload-manager.js';
 
 /**
  * `metadata.json` layout version. Version 2 records always hold the file ID that
@@ -228,11 +228,10 @@ export class OPFSStore {
       const dataFile = await dataFileHandle.getFile();
       const fileData = await dataFile.arrayBuffer();
 
-      // Only 0.4.0 staged a key that cannot travel in x-idempotency-key; its
-      // replay sent it in the body, which the server ignores, so the replay
-      // record omits it (the stored metadata keeps it).
-      const { idempotencyKey, ...rest } = metadata;
-      return { ...rest, ...(isValidIdempotencyKey(idempotencyKey) ? { idempotencyKey } : {}), fileData };
+      return {
+        ...metadata,
+        fileData,
+      };
     } catch (error) {
       // Directory doesn't exist
       return null;
