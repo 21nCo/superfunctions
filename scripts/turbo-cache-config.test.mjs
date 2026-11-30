@@ -91,10 +91,12 @@ function grepNames(names, pathspecs, options = [], cwd = repoRoot) {
 const standaloneNames = [...new Set(standaloneFiles.map((file) => path.posix.basename(file)))];
 
 // A package that uses a standalone script would read a file Turbo does not hash, and its cached results would go stale.
-test("standalone list: no tracked file outside scripts/ and .github/workflows/, Markdown aside, references a standalone script", () => {
+// CI workflows (GitHub's and Depot CI's) run scripts as CI steps, never as a package task.
+test("standalone list: no tracked file outside scripts/ and the CI workflows, Markdown aside, references a standalone script", () => {
   const matches = grepNames(standaloneNames, [
     // turbo.json names them only to exclude them from its global inputs.
-    ".", ":(exclude)scripts/", ":(exclude).github/workflows/", ":(exclude)*.md", ":(exclude,top)turbo.json",
+    ".", ":(exclude)scripts/", ":(exclude).github/workflows/", ":(exclude).depot/workflows/", ":(exclude)*.md",
+    ":(exclude,top)turbo.json",
   ], ["-n"]);
   assert.equal(matches, "", `these files reference a standalone script (${standaloneNames.join(", ")}):\n${matches}`);
 });
@@ -125,11 +127,12 @@ function scriptsReachingStandalone(standalone, cwd = repoRoot) {
   return reaching;
 }
 
-// The lines of files outside scripts/, workflows, Markdown and the allowed root references that name a reaching script.
+// The lines of files outside scripts/, the CI workflows, Markdown and the allowed root references that name a reaching
+// script.
 function packageReferencesTo(reaching, cwd = repoRoot) {
   const reachingNames = [...new Set([...reaching].map((file) => path.posix.basename(file)))];
   return grepNames(reachingNames, [
-    ".", ":(exclude)scripts/", ":(exclude).github/workflows/", ":(exclude)*.md",
+    ".", ":(exclude)scripts/", ":(exclude).github/workflows/", ":(exclude).depot/workflows/", ":(exclude)*.md",
     ...ROOT_SCRIPT_REFERENCES.map((file) => `:(exclude,top)${file}`),
   ], ["-n"], cwd);
 }

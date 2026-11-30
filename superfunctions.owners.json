@@ -2,6 +2,7 @@
   "version": 1,
   "paths": {
     ".conduct": "public",
+    ".depot": "public",
     ".entire": "public",
     ".factory": "public",
     ".github": "public",
