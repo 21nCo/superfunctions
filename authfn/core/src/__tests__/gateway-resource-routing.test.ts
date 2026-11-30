@@ -50,6 +50,8 @@ interface Harness {
     cell: 'up' | 'unresolvable' | 'dispatch-throws';
     /** The cells' own directory reads fail (an outage the gateway does not see). */
     cellDirectoryDown: boolean;
+    /** Identities the gateway's directory no longer has a record for. */
+    absentIdentities: Set<string>;
   };
   directoryReads: string[];
   /** Answers each held gateway directory read with the record it read when it started. */
@@ -105,12 +107,17 @@ async function createHarness(overrides: Partial<AuthFnGatewayResourceRoutes> = {
   ]);
   const placementWrites: string[] = [];
   const directoryReads: string[] = [];
-  const faults: Harness['faults'] = { hangDirectoryReads: false, cell: 'up', cellDirectoryDown: false };
+  const faults: Harness['faults'] = {
+    hangDirectoryReads: false,
+    cell: 'up',
+    cellDirectoryDown: false,
+    absentIdentities: new Set()
+  };
   const heldReads: Array<() => void> = [];
   const directory: AuthFnIdentityPlacementDirectoryAdapter = {
     get: (identityKey) => {
       directoryReads.push(identityKey);
-      const read = inner.get(identityKey);
+      const read = faults.absentIdentities.has(identityKey) ? Promise.resolve(null) : inner.get(identityKey);
       if (!faults.hangDirectoryReads) return read;
       return new Promise((resolve) => heldReads.push(() => resolve(read)));
     },
@@ -705,10 +712,12 @@ describe('AuthFn gateway resource failure settling', () => {
   const formatError: AuthFnGatewayResourceRoutes['formatError'] = (_request, error) =>
     Response.json({ error: 'resource_error', code: error.code }, { status: error.status });
 
-  it.each(caches.flatMap((cache) => [
-    [cache, 'unresolvable'] as const,
-    [cache, 'dispatch-throws'] as const
-  ]))('challenges a tombstoned identity like an unknown credential when the former cell is %s-cache %s', async (cache, fault) => {
+  it.each([
+    ['cold', 'unresolvable'],
+    ['warm', 'unresolvable'],
+    // A cold cache reads the tombstone before dispatch, so nothing reaches the cell.
+    ['cold', 'dispatch-throws']
+  ] as const)('challenges a tombstoned identity like an unknown credential when the former cell is %s-cache %s', async (cache, fault) => {
     const harness = await harnessWithCache(cache, { formatError });
     await setAdaState(harness, 'tombstoned');
     harness.faults.cell = fault;
@@ -718,9 +727,25 @@ describe('AuthFn gateway resource failure settling', () => {
     expect(response.status).toBe(401);
     expect(response.headers.get('www-authenticate')).toBe(unknown.headers.get('www-authenticate'));
     await expect(response.text()).resolves.toBe(await unknown.text());
-    // Only a warm cache reaches dispatch, once; the settle step only reads the directory.
-    expect(harness.dispatched.length - before).toBe(cache === 'warm' && fault === 'dispatch-throws' ? 1 : 0);
+    expect(harness.dispatched.length - before).toBe(0);
   });
+
+  it.each(['tombstoned', 'absent'] as const)(
+    'keeps the unavailable-cell error after a dispatch with an unknown outcome when the identity is now %s',
+    async (state) => {
+      const harness = await harnessWithCache('warm', { formatError });
+      if (state === 'tombstoned') await setAdaState(harness, 'tombstoned');
+      else harness.faults.absentIdentities.add('person:ada');
+      harness.faults.cell = 'dispatch-throws';
+      const before = harness.dispatched.length;
+      const response = await send(harness, 'test-bearer-ada');
+      // The cell may have executed the request, so it is not reported as unauthenticated.
+      expect(response.status).toBe(503);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+      await expect(response.json()).resolves.toEqual({ error: 'resource_error', code: 'AUTHFN_ROUTING_CELL_UNAVAILABLE' });
+      expect(harness.dispatched.length - before).toBe(1);
+    }
+  );
 
   it.each(caches.flatMap((cache) => [
     [cache, 'unresolvable'] as const,
@@ -974,4 +999,174 @@ describe('AuthFn gateway resource failure settling', () => {
     // Had the late read been cached, the request would have been dispatched on stale placement.
     expect(harness.dispatched).toEqual([]);
   });
+  /** A gateway in front of one cell whose directory may disagree with the gateway's. */
+  function singleCellGateway(input: {
+    handler?: (request: Request) => Response | Promise<Response>;
+    gatewayDirectory?: AuthFnIdentityPlacementDirectoryAdapter;
+    cellDirectory?: AuthFnIdentityPlacementDirectoryAdapter;
+  } = {}) {
+    const cellDirectory = input.cellDirectory
+      ?? createInMemoryAuthFnPlacementDirectory([placement('person:ada', 'us-east-1', 1)]);
+    const handler = input.handler ?? (() => Response.json({ executed: true }));
+    const cell = createRouter({
+      middleware: [createCellMiddleware('us-east-1', cellDirectory)],
+      routes: [
+        { method: 'GET', path: '/v1/demo/items', handler },
+        { method: 'GET', path: '/auth/account/demo', handler }
+      ]
+    });
+    const dispatched: Array<{ request: Request; response: Response }> = [];
+    const gateway = createAuthFnCanonicalGateway<Router>({
+      publicAuthority: AUTHORITY,
+      placementDirectory: input.gatewayDirectory ?? cellDirectory,
+      keyring,
+      resolveIdentity: () => ({ identityKey: 'person:ada' }),
+      selectInitialRegion: () => 'us-east-1',
+      resolveCell: (regionId) => ({ regionId, audience: `cell:${regionId}`, target: cell }),
+      async dispatch(target, request) {
+        const routed = request.clone();
+        const response = await target.handle(request);
+        dispatched.push({ request: routed, response: response.clone() });
+        return response;
+      },
+      resourceRoutes: {
+        classify: (request) => new URL(request.url).pathname.startsWith('/v1/') ? 'api' : null,
+        resolveIdentity: () => ({ identityKey: 'person:ada' }),
+        challenge,
+        formatError
+      }
+    });
+    return { gateway, cellDirectory, dispatched };
+  }
+
+  it('never marks a cell response once its handler was called, even when the handler throws at once', async () => {
+    const { gateway, cellDirectory, dispatched } = singleCellGateway();
+    expect((await gateway.handle(resourceRequest('/v1/demo/items'))).status).toBe(200);
+    // A fresh cell middleware has not seen this nonce, so the request passes its routing checks.
+    const middleware = createCellMiddleware('us-east-1', cellDirectory);
+    const response = await middleware(dispatched[0]!.request, {} as never, () => {
+      throw new Error('handler exploded');
+    });
+    expect(response.headers.get('x-authfn-routing-inactive')).toBeNull();
+  });
+
+  it('passes a handler response that carries the refusal marker through unchanged, without the marker', async () => {
+    const { gateway, dispatched } = singleCellGateway({
+      handler: () => Response.json({ upstream: 'ok' }, { headers: { 'x-authfn-routing-inactive': 'absent' } })
+    });
+    const response = await gateway.handle(resourceRequest('/v1/demo/items', { authorization: 'Bearer test-bearer-ada' }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('www-authenticate')).toBeNull();
+    expect(response.headers.get('x-authfn-routing-inactive')).toBeNull();
+    await expect(response.json()).resolves.toEqual({ upstream: 'ok' });
+    // The cell itself strips the marker, so no upstream can claim a routing refusal.
+    expect(dispatched[0]!.response.headers.get('x-authfn-routing-inactive')).toBeNull();
+  });
+
+  it('answers a second pre-execution mismatch on a resource route in the host format', async () => {
+    // The gateway's directory keeps a stale epoch that the cell refuses on both attempts.
+    const gatewayDirectory = createInMemoryAuthFnPlacementDirectory([placement('person:ada', 'us-east-1', 1)]);
+    const cellDirectory = createInMemoryAuthFnPlacementDirectory([placement('person:ada', 'us-east-1', 2)]);
+    let ran = 0;
+    const { gateway, dispatched } = singleCellGateway({
+      gatewayDirectory,
+      cellDirectory,
+      handler: () => { ran += 1; return Response.json({ executed: true }); }
+    });
+    const resource = await gateway.handle(resourceRequest('/v1/demo/items'));
+    expect(resource.status).toBe(409);
+    expect(resource.headers.get('x-authfn-routing-mismatch')).toBeNull();
+    await expect(resource.json()).resolves.toEqual({ error: 'resource_error', code: 'AUTHFN_REGION_MISMATCH' });
+    expect(dispatched).toHaveLength(2);
+
+    // AuthFn routes keep the cell's envelope.
+    const authfn = await gateway.handle(resourceRequest('/auth/account/demo'));
+    expect(authfn.status).toBe(409);
+    await expect(authfn.json()).resolves.toMatchObject({ error: { code: 'AUTHFN_REGION_MISMATCH' } });
+    expect(ran).toBe(0);
+  });
+
+  it.each(['aborted', 'deadline'] as const)(
+    'bounds the credential-index lookup of a resource request when the index store hangs (%s)',
+    async (kind) => {
+      let indexReads = 0;
+      const hanging = <T>() => new Promise<T>(() => undefined);
+      const store: ConditionalKVStoreAdapter = {
+        get: () => { indexReads += 1; return hanging(); },
+        set: () => hanging(),
+        setIfAbsent: () => hanging(),
+        compareAndSet: () => hanging(),
+        delete: () => hanging()
+      };
+      const index = createStoreBackedAuthFnCredentialPlacementIndex(store);
+      const harness = await harnessWithCache('cold', { formatError, resolveIdentity: createAuthFnBearerIdentityResolver({ index }) });
+      const cancel = vi.fn(() => new Promise<void>(() => undefined));
+      const body = new ReadableStream<Uint8Array>({ pull() { return new Promise<void>(() => undefined); }, cancel });
+      const controller = new AbortController();
+      if (kind === 'deadline') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      let settled: Response | undefined;
+      void send(harness, 'test-bearer-ada', { body, signal: controller.signal }).then((response) => { settled = response; });
+      for (let turn = 0; turn < 50 && indexReads < 1; turn += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(indexReads).toBe(1);
+      if (kind === 'aborted') {
+        controller.abort();
+      } else {
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(settled).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      for (let turn = 0; turn < 10 && !settled; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+      expect(settled?.status).toBe(kind === 'aborted' ? 408 : 503);
+      if (kind === 'deadline') {
+        await expect(settled!.json()).resolves.toEqual({ error: 'resource_error', code: 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE' });
+      }
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(harness.directoryReads).toEqual([]);
+      expect(harness.dispatched).toEqual([]);
+    }
+  );
+
+  it.each(['aborted', 'deadline'] as const)(
+    'bounds the pre-execution retry directory read of a resource request when the directory hangs (%s)',
+    async (kind) => {
+      const harness = await harnessWithCache('warm', { formatError });
+      // Ada moves behind the warm cache, so her home cell refuses the cached placement.
+      const moved = await harness.directory.compareAndSet({
+        identityKey: 'person:ada',
+        expectedEpoch: 1,
+        expectedState: 'active',
+        placement: placement('person:ada', 'eu-west-1', 2)
+      });
+      expect(moved.updated).toBe(true);
+      harness.faults.hangDirectoryReads = true;
+      const reads = harness.directoryReads.length;
+      const controller = new AbortController();
+      if (kind === 'deadline') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      let settled: Response | undefined;
+      void send(harness, 'test-bearer-ada', { signal: controller.signal }).then((response) => { settled = response; });
+      for (let turn = 0; turn < 50 && harness.directoryReads.length <= reads; turn += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      // The retry's read started after the cell's pre-execution mismatch.
+      expect(harness.directoryReads.length).toBe(reads + 1);
+      expect(harness.dispatched).toEqual(['us-east-1', 'us-east-1']);
+      if (kind === 'aborted') {
+        controller.abort();
+      } else {
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(settled).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      for (let turn = 0; turn < 10 && !settled; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+      expect(settled?.status).toBe(kind === 'aborted' ? 408 : 503);
+      if (kind === 'deadline') {
+        await expect(settled!.json()).resolves.toEqual({ error: 'resource_error', code: 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE' });
+      }
+      // No second dispatch, and the request never executed anywhere after the move.
+      expect(harness.dispatched).toEqual(['us-east-1', 'us-east-1']);
+      expect(harness.executed).toEqual(['us-east-1']);
+    }
+  );
 });
