@@ -147,9 +147,10 @@ changed:
 
 - `SearchFn` is now an alias of `InMemorySearchFn`, an in-process engine that keeps nothing in IndexedDB. Its `add`,
   `search`, `searchDetailed` and `remove` are synchronous, and `destroy()`, `flush()`, `addBulk()`,
-  `exportWorkerSnapshot()` and `importWorkerSnapshot()` are gone. `exportSnapshot()` and `importSnapshot()` replace
-  them with a new snapshot format: `importSnapshot()` rejects a 0.2 snapshot, so rebuild snapshots from your source
-  documents.
+  `exportWorkerSnapshot()` and `importWorkerSnapshot()` are gone.
+- Snapshots exported by 0.2's `InMemorySearchFn` use the same format and import unchanged. Snapshots of 0.2's
+  `SearchFn` and its worker snapshots cannot be imported: `importSnapshot()` clears the instance and then throws on
+  them, so rebuild those from your source documents.
 - For an index persisted in IndexedDB, use `createIndexedDbSearchClient()` and the client API (`index`, `search`,
   `remove`, `clear`, `dispose`); the client already depends on the IndexedDB adapter.
 - 0.3 does not migrate an index that 0.2 stored, so index your documents again through the new client.
