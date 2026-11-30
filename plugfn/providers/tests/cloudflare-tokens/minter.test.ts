@@ -1761,10 +1761,11 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
     });
   });
 
-  it('keeps an expiry judged while a list scan is paused visible to its rows after a later listing reopens it and it is pruned and collected', async () => {
+  it('keeps a later listed expiry forgotten while a list scan is paused, so its older row never undercuts it after a clock correction', async () => {
     await withDroppableRefs(async (collect) => {
       const page2 = gate();
       const { minter, calls, advance } = minterWith([
+        { status: 200, body: listingOf('2026-11-28T12:01:00Z') },
         {
           status: 200,
           body: envelope([{ id: TOKEN_ID, name, status: 'active', expires_on: '2026-11-28T12:01:00Z', policies: [] }], {
@@ -1772,24 +1773,49 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
           }),
         },
         { after: page2.opened, then: { status: 200, body: listPage([{ id: cfId(0x900000), name: 'plugfn:other' }], 2, 2, 2) } },
-        { status: 200, body: listingOf('2026-11-28T12:01:00Z') },
         { status: 200, body: listingOf('2026-11-28T12:03:00Z') },
         { status: 200, body: listPage([], 1, 1) },
+        { status: 200, body: envelope({ id: TOKEN_ID }) },
       ]);
-      const scan = minter.list({ namePrefix: 'plugfn:' });
-      await vi.waitFor(() => expect(calls).toHaveLength(2)); // page 1 read, page 2 pending
-      advance(7 * 60_000);
+      advance(7 * 60_000); // 12:07: past 12:01 plus the tolerance
       await minter.revoke((await minter.list({ namePrefix: 'plugfn:' }))[0]!.revokeHandle); // judged expired: no request
+      const scan = minter.list({ namePrefix: 'plugfn:' });
+      await vi.waitFor(() => expect(calls).toHaveLength(3)); // page 1 (12:01) read, page 2 pending
       await minter.list({ namePrefix: 'plugfn:' }); // 12:03 reopens the judgement
-      advance(90_000);
+      advance(90_000); // 12:08:30: past 12:03 plus the tolerance
       await minter.list({ namePrefix: 'plugfn:' }); // stops keeping the reopened state
       collect();
+      advance(-90_000); // the clock is corrected to 12:07, within 12:03 plus the tolerance
       page2.open();
       const [row] = await scan;
-      await minter.revoke(row!.revokeHandle); // past 12:03 plus the tolerance: no request
-      expect(calls.map((c) => c.method)).toEqual(['GET', 'GET', 'GET', 'GET', 'GET']);
+      await minter.revoke(row!.revokeHandle); // the 12:03 listing may still be live: it is deleted
+      expect(calls.map((c) => c.method)).toEqual(['GET', 'GET', 'GET', 'GET', 'GET', 'DELETE']);
     });
   });
+
+  it('counts each ID once toward a pending scan\'s bound, so forgetting an ID it already holds never overflows it', async () => {
+    const pages = (from: number): RecordedResponse[] =>
+      Array.from({ length: 100 }, (_, page) => ({
+        status: 200,
+        body: listPage(Array.from({ length: 50 }, (_, i) => ({ id: cfId(from + page * 50 + i), name })), page + 1, 100, 5000),
+      }));
+    const page2 = gate();
+    const { minter, calls, advance } = minterWith([
+      { status: 200, body: listPage([{ id: cfId(0xa00000), name: 'plugfn:other' }], 1, 2, 2) },
+      { after: page2.opened, then: { status: 200, body: listPage([{ id: cfId(0xa00001), name: 'plugfn:other' }], 2, 2, 2) } },
+      ...pages(0xb00000),
+      ...pages(0xc00000),
+      { status: 200, body: listPage([{ id: cfId(0xb00000), name }], 1, 1) },
+    ]);
+    const scan = minter.list({ namePrefix: 'plugfn:' });
+    await vi.waitFor(() => expect(calls).toHaveLength(2)); // page 1 read, page 2 pending
+    advance(pastRequested); // every listed 12:10 expiry has passed: each listed state is forgotten by the next prune
+    const held = [await minter.list({ namePrefix: name }), await minter.list({ namePrefix: name })];
+    expect(held.map((rows) => rows.length)).toEqual([5000, 5000]);
+    await minter.list({ namePrefix: name }); // reaches an ID the scan's watch already holds, then forgets it again
+    page2.open();
+    expect(await scan).toHaveLength(2);
+  }, 30_000);
 
   it('counts only unpinned confirmed deletes toward the cap, so a delete held pinned never evicts a newer one', async () => {
     const ids = Array.from({ length: CAP }, (_, i) => cfId(0x800000 + i));

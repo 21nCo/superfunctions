@@ -395,13 +395,8 @@ interface TokenState {
   judgedAt: number;
 }
 
-/**
- * A pending POST or scan, holding by ID the states the index stopped keeping while it ran that were ended, or judged
- * expired after `since` (even if a later report reopened them); `overflow` once there were too many.
- */
+/** A pending POST or scan, holding the states the index stopped keeping while it ran, by ID; `overflow` once there were too many. */
 interface Watch {
-  /** The count of expiry judgements when it started. */
-  readonly since: number;
   readonly forgotten: Map<string, TokenState>;
   overflow: boolean;
 }
@@ -664,7 +659,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
    * Stops keeping the states that nothing pending uses of tokens past their
    * latest reported expiry plus skew (judged expired or not), and of
    * confirmed deletes past the cap (`capDeleted`); a pending POST or scan
-   * still gets an ended or newly judged one through its watch (`forget`). A state with no
+   * still gets each one through its watch (`forget`). A state with no
    * readable expiry is kept until its delete is confirmed. A state an issued
    * handle still holds stays reachable through `find`, so a later `list`
    * reaches it whatever its prefix, and the handle never gets a second state.
@@ -697,19 +692,18 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   }
 
   /**
-   * Stops keeping `token`. An ended one (a confirmed delete, or a judged
-   * expiry) is recorded for every pending POST and scan, which may already
-   * hold an answer naming its ID, and so is one judged expired after a POST
-   * or scan started, even if a later report reopened it: that judgement stays
-   * visible to the answer until it settles. Past `MAX_LISTED_DURING_POSTS`
-   * such IDs a watch overflows, and its POST is rejected or its scan fails,
-   * never trusted.
+   * Stops keeping `token`, and records it for every pending POST and scan,
+   * which may already hold an answer naming its ID read before what the
+   * state knows (a confirmed delete, a judged expiry even if since reopened,
+   * a later reported expiry): that answer is judged by the state, never by a
+   * fresh one. Past `MAX_LISTED_DURING_POSTS` distinct IDs a watch overflows,
+   * and its POST is rejected or its scan fails, never trusted.
    */
   function forget(id: string, token: TokenState): void {
     tokens.delete(id);
     for (const watch of watches) {
-      if (watch.overflow || !(ended(token) || token.judgedAt > watch.since)) continue;
-      if (watch.forgotten.size < MAX_LISTED_DURING_POSTS) watch.forgotten.set(id, token);
+      if (watch.overflow) continue;
+      if (watch.forgotten.has(id) || watch.forgotten.size < MAX_LISTED_DURING_POSTS) watch.forgotten.set(id, token);
       else {
         watch.overflow = true;
         watch.forgotten.clear();
@@ -719,11 +713,11 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
   /**
    * Runs one POST or scan with a watch, holding each state forgotten
-   * meanwhile that `forget` records for `recall`, and judges its answer with `settle` before the
+   * meanwhile for `recall`, and judges its answer with `settle` before the
    * watch is released, so nothing forgotten in between escapes it.
    */
   async function watched<T, R>(run: () => Promise<T>, settle: (result: T, watch: Watch) => R): Promise<R> {
-    const watch: Watch = { since: judgements, forgotten: new Map(), overflow: false };
+    const watch: Watch = { forgotten: new Map(), overflow: false };
     watches.add(watch);
     try {
       return settle(await run(), watch);
@@ -734,8 +728,8 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
   /**
    * Keeps again the state `watch` held for `id` when nothing else reaches it,
-   * so the POST or scan answer naming `id` is judged by it: a deleted or
-   * judged-expired ID is never revived by an answer read before it ended.
+   * so the POST or scan answer naming `id` is judged by it: an answer read
+   * before a delete, judgement or later expiry never revives or undercuts it.
    */
   function recall(watch: Watch, id: string): void {
     const forgotten = watch.forgotten.get(id);
@@ -1154,8 +1148,8 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       }
       // The rows are judged before the watch is released, so a state forgotten in between still reaches them.
       return watched(() => listTokens(parentOnly), (scanned, watch) => {
-        // A delete confirmed (or an expiry judged) while the scan ran, and then forgotten, still reaches its rows; past the bound, fail.
-        if (watch.overflow) throw fail('provider_error', 'The token list changed while it was read (too many tokens ended meanwhile)', parentOnly, { status: 200, retryable: true });
+        // A state forgotten while the scan ran (a confirmed delete, a judged or a later expiry) still reaches its rows; past the bound, fail.
+        if (watch.overflow) throw fail('provider_error', 'The token list changed while it was read (too many tokens changed meanwhile)', parentOnly, { status: 200, retryable: true });
         for (const token of scanned) recall(watch, token.id);
         // The validated scan's expiry reaches every token the minter already tracks, whatever its name, before anything is
         // pruned: it extends that token's handles and pending operations. The prefix only chooses the listings returned.
