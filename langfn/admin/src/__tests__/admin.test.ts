@@ -384,6 +384,10 @@ describe("@langfn/admin", () => {
     const accepted = await reused.listTraces({ limit: 1 }, context("same-project"));
     buffer.push(trace("b"));
     expect(accepted.items.map((value) => value.id)).toEqual(["a"]);
+    // An array whose iterator yields more than its length is read by index.
+    const tricky = Object.assign([trace("a")], { [Symbol.iterator]: function* () { yield trace("a"); yield trace("b"); } });
+    const iterated = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: { list: async () => ({ items: tricky, next: null }), get: async () => null }, client: () => ({ complete: vi.fn() }) });
+    expect((await iterated.listTraces({ limit: 1 }, context("same-project"))).items.map((value) => value.id)).toEqual(["a"]);
   });
 
   it("trusts the store's collation for keys that share a createdAt", async () => {

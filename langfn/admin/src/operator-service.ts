@@ -511,16 +511,18 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       if (input.cursor !== undefined && !after) throw new AdminError("invalid_argument", "LangFn cursor is invalid.");
       const { next } = result;
       // An oversized page would skip the rows past `limit`: the next cursor starts after them.
-      if (result.items.length > limit) {
+      // Check and return one detached snapshot by index, so neither a custom iterator nor later buffer reuse changes it.
+      const size = result.items.length;
+      if (size > limit) {
         throw new AdminError("internal", "LangFn trace reader returned more items than the requested limit.");
       }
+      const items = Array.from({ length: size }, (_, index) => result.items[index]);
       // Emit only cursors the next request accepts.
       const createdAt = next ? langFnTraceEpoch(next.createdAt) : null;
       if (next && (createdAt === null || typeof next.id !== "string")) {
         throw new AdminError("internal", "LangFn trace reader returned a page position without a safe epoch createdAt and string id.");
       }
-      // A copy, so a reader reusing its buffer cannot change the checked page.
-      return { items: [...result.items], nextCursor: next ? encodeTraceCursor({ createdAt: createdAt!, id: next.id }) : null };
+      return { items, nextCursor: next ? encodeTraceCursor({ createdAt: createdAt!, id: next.id }) : null };
     },
     async getTrace(input: { id: string }, context: AdminOperationContext) {
       const value = await options.traces.get(requireScope(context), input.id);
