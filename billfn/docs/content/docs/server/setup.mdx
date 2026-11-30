@@ -225,6 +225,9 @@ with a partial refund). A full refund first takes the charge's claim, one
 charge exactly one takes it and is sent. The claim passes to a later full
 refund once its refund failed or was left to the customer (an Apple refund
 request), or a minute after it was taken when its refund was never written. A
+full refund confirms the claim after writing its row and before it is sent; one
+whose claim was taken over meanwhile is marked `failed` and answers a retryable
+`409 BILLFN_CONFLICT` (`full_refund_claim_lost`) without reaching the provider. A
 `pending` full refund whose outcome is unknown holds the charge until its
 provider event settles it. Partial refunds stay allowed
 while the provider reports a refundable balance.
@@ -241,12 +244,18 @@ reported (Dodo may call that refund partial). Apple's `REFUND` names no refund
 and no amount: it refunds the whole transaction, and settles every full refund
 of it still awaiting its outcome, including Advanced Commerce revokes (whose
 provider refund id is Apple's request reference) and repeated requests left to
-the customer. An event that matches no single refund while a refund of its
-charge is still waiting for its provider answer fails with a retryable
-`409 BILLFN_CONFLICT` (`refund_settlement_uncorrelated`), so the provider
-delivers it again once the answer has named its refund; after that it changes
-nothing and is recorded as the `refund.settlement.unmatched` or
-`refund.settlement.ambiguous` metric. The
+the customer; an event without a refund id or amount that says it is partial
+settles none of them. An event that names a refund id no row holds, or matches
+no single refund, while a refund of its charge is still waiting for its provider
+answer (up to two minutes after the refund was written) is deferred with a
+retryable `409 BILLFN_CONFLICT` (`refund_settlement_uncorrelated`): the
+rest of the event, such as its billing state, is applied, its receipt stays
+unprocessed, and the event is applied again once the answer has named its
+refund. Inline, the provider delivers it again; with a queue, the worker
+delivers its job again every 15 seconds; a notification history backfill skips
+it and goes on. After that window an event matching one refund settles it, and
+one matching none or several changes nothing and is recorded as the
+`refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. The
 event's outcome replaces the status the provider's first answer gave (Dodo
 accepts a refund as `pending` and BillFn records an accepted refund as
 `succeeded` until the event arrives), and `metadata.billfnSettlement` names

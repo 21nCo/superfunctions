@@ -2038,6 +2038,9 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
               reason,
               ...fence
             });
+          } else if (isRefundSettlementDeferred(error) && claimed.attempt < REFUND_SETTLEMENT_MAX_QUEUE_ATTEMPTS) {
+            // The event's refund settlement waits for a dispatch answer; it is deferred for at most the answer window.
+            await queue.fail(claimed.id, { retryAt: now().getTime() + REFUND_SETTLEMENT_RETRY_MS, reason, ...fence });
           } else {
             // Failed runs, including domain conflicts, are not redelivered; the
             // reconciliation job record keeps its own status.
@@ -2106,13 +2109,18 @@ async function processReconciliationJob(
         return;
       }
       const parsed = deserializeParsedWebhookEvent(asRecord(receipt.rawPayload)?.parsed);
+      let deferred: unknown = null;
       if (parsed?.refund) {
         await assertLease();
-        await settleRefundFromEvent(deps, job.provider, parsed);
+        deferred = await settleRefundOrDefer(deps, job.provider, parsed);
       }
       if (parsed?.billingState) {
         await assertLease();
         await processParsedWebhookEvent(deps, job.provider, parsed);
+      }
+      if (deferred) {
+        // The receipt stays unprocessed and the job is retried for its refund settlement.
+        throw deferred;
       }
       await assertLease();
       const finalized = await deps.db.updateMany({
@@ -2288,9 +2296,10 @@ async function processReconciliationJob(
             },
             namespace: deps.namespace
           });
+          let deferred: unknown = null;
           try {
             await assertLease();
-            await settleRefundFromEvent(deps, job.provider, event);
+            deferred = await settleRefundOrDefer(deps, job.provider, event);
             await processParsedWebhookEvent(deps, job.provider, event);
           } catch (error) {
             if (!isBillFnNotFoundError(error)) {
@@ -2301,6 +2310,15 @@ async function processReconciliationJob(
               providerEventId: event.providerEventId,
               reason: 'billing_account_not_found'
             });
+          }
+          if (deferred) {
+            // Its refund settlement waits for an answer: the receipt stays unprocessed, and the backfill goes on.
+            deps.metrics.track('reconciliation.event.skipped', {
+              provider: job.provider,
+              providerEventId: event.providerEventId,
+              reason: 'refund_settlement_uncorrelated'
+            });
+            continue;
           }
           await assertLease();
           const finalized = await deps.db.updateMany({
@@ -4400,7 +4418,8 @@ function buildRefundClaimId(refund: BillFnRefund) {
  * that no longer holds the charge (a failed refund, one left to the customer, or one never written). The claim's
  * derived id and a conditional move make this atomic on every adapter, so of concurrent full refunds of one charge
  * exactly one is written and sent; the others answer 409. A call with the same idempotency key shares the claim, and
- * whichever writes the row first answers both.
+ * whichever writes the row first answers both. The refund is sent only once `confirmFullRefundClaim` finds the claim
+ * still its own after the row is written.
  */
 async function claimFullRefund(deps: ServiceDeps, refund: BillFnRefund) {
   const id = buildRefundClaimId(refund);
@@ -4438,27 +4457,67 @@ async function claimFullRefund(deps: ServiceDeps, refund: BillFnRefund) {
       continue;
     }
     const holder = await getRefundById(deps, claim.refundId);
-    if (holder?.mode === 'full' && (holder.status === 'pending' || holder.status === 'succeeded')) {
+    if (isLiveFullRefund(holder)) {
       throw repeatedFullRefundError('charge_fully_refunded');
     }
     if (!holder && now.getTime() - (Date.parse(claim.updatedAt) || 0) < REFUND_CLAIM_STALE_MS) {
       throw repeatedFullRefundError('full_refund_in_progress');
     }
-    const moved = await deps.db.updateMany({
-      model: TABLES.refundClaims,
-      where: [
-        { field: 'id', operator: 'eq', value: id },
-        { field: 'refundId', operator: 'eq', value: claim.refundId },
-        { field: 'updatedAt', operator: 'eq', value: claim.updatedAt }
-      ],
-      data: { refundId: refund.id, updatedAt: nextRefundRevision(claim.updatedAt, now) },
-      namespace: deps.namespace
-    });
-    if (moved === 1) {
-      return;
+    const revision = nextRefundRevision(claim.updatedAt, now);
+    if (!(await moveRefundClaim(deps, id, claim, refund.id, revision))) {
+      continue;
     }
+    // The holder may have written its row, or settled as a full refund, between the read and the move: it keeps the
+    // charge, and its confirmation (`confirmFullRefundClaim`) finds the claim back.
+    if (isLiveFullRefund(await getRefundById(deps, claim.refundId))) {
+      await moveRefundClaim(deps, id, { refundId: refund.id, updatedAt: revision }, claim.refundId, nextRefundRevision(revision, deps.now()));
+      throw repeatedFullRefundError('charge_fully_refunded');
+    }
+    return;
   }
   throw repeatedFullRefundError('full_refund_in_progress');
+}
+
+function isLiveFullRefund(row: BillFnRefund | null) {
+  return row?.mode === 'full' && (row.status === 'pending' || row.status === 'succeeded');
+}
+
+/** Moves the claim to `refundId` if it is still as read; true when it moved. */
+async function moveRefundClaim(deps: ServiceDeps, id: string, from: Omit<RefundClaim, 'id'>, refundId: string, updatedAt: string) {
+  const moved = await deps.db.updateMany({
+    model: TABLES.refundClaims,
+    where: [
+      { field: 'id', operator: 'eq', value: id },
+      { field: 'refundId', operator: 'eq', value: from.refundId },
+      { field: 'updatedAt', operator: 'eq', value: from.updatedAt }
+    ],
+    data: { refundId, updatedAt },
+    namespace: deps.namespace
+  });
+  return moved === 1;
+}
+
+/**
+ * Confirms, once the full refund's row is written, that the charge's claim is still the refund's, and advances the
+ * claim so a takeover that read it earlier cannot move it. False when another full refund took the claim over while
+ * the row was being written: the refund must not be sent.
+ */
+async function confirmFullRefundClaim(deps: ServiceDeps, refund: BillFnRefund) {
+  const id = buildRefundClaimId(refund);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const claim = await deps.db.findOne<RefundClaim>({
+      model: TABLES.refundClaims,
+      where: [{ field: 'id', operator: 'eq', value: id }],
+      namespace: deps.namespace
+    });
+    if (claim?.refundId !== refund.id) {
+      return false;
+    }
+    if (await moveRefundClaim(deps, id, claim, refund.id, nextRefundRevision(claim.updatedAt, deps.now()))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -4493,6 +4552,16 @@ async function reserveRefundRecord(
       throw error;
     }
     return { stored };
+  }
+  if (refund.mode === 'full' && !(await confirmFullRefundClaim(deps, refund))) {
+    const lost = createBillFnError({
+      code: 'BILLFN_CONFLICT',
+      message: 'Another full refund of the charge took it over before this one was sent; retry the refund',
+      details: { reason: 'full_refund_claim_lost', refundDispatch: 'not_sent' },
+      retryable: true
+    });
+    await recordRefundDispatchFailure(deps, refund, lost);
+    throw lost;
   }
   return { refund };
 }
@@ -4731,6 +4800,41 @@ async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProvide
 
 /** How long after its row was written a refund dispatch may still be waiting for the provider's answer. */
 const REFUND_ANSWER_WINDOW_MS = 120_000;
+/** When a queued event whose refund settlement was deferred is delivered again, and how often at most. */
+const REFUND_SETTLEMENT_RETRY_MS = 15_000;
+const REFUND_SETTLEMENT_MAX_QUEUE_ATTEMPTS = 12;
+const refundSettlementDeferrals = new WeakSet<object>();
+
+function refundSettlementDeferred() {
+  const error = createBillFnError({
+    code: 'BILLFN_CONFLICT',
+    message: 'The refund event names no single refund while a refund of its charge awaits its answer; the event is retried',
+    details: { reason: 'refund_settlement_uncorrelated' },
+    retryable: true
+  });
+  refundSettlementDeferrals.add(error);
+  return error;
+}
+
+function isRefundSettlementDeferred(error: unknown) {
+  return typeof error === 'object' && error !== null && refundSettlementDeferrals.has(error);
+}
+
+/**
+ * Settles the event's refunds; the error when their settlement is deferred until an answer can name the refund, so
+ * the caller still applies the rest of the event and then has it retried. Other errors are thrown.
+ */
+async function settleRefundOrDefer(deps: ServiceDeps, provider: BillingProviderName, event: ParsedProviderEvent) {
+  try {
+    await settleRefundFromEvent(deps, provider, event);
+    return null;
+  } catch (error) {
+    if (!isRefundSettlementDeferred(error)) {
+      throw error;
+    }
+    return error;
+  }
+}
 
 /**
  * The refunds a verified refund event settles: the one with the event's provider refund id; otherwise the charge's
@@ -4769,32 +4873,27 @@ async function findSettledRefunds(
       })
     : [];
   const candidates = rows.filter((row) => awaitsRefundSettlement(row, settlement) && agreesWithRefundSettlement(row, settlement, rows));
-  if (!settlement.providerRefundId && settlement.amount === undefined && candidates.length > 0) {
+  if (!settlement.providerRefundId && settlement.amount === undefined && settlement.partial !== true && candidates.length > 0) {
     return candidates;
   }
-  if (candidates.length === 1) {
+  const now = deps.now().getTime();
+  const awaitingAnswer = rows.some(
+    (row) =>
+      row.status === 'pending' &&
+      !row.providerRefundId &&
+      !asRecord(row.metadata)?.dispatchError &&
+      now - (Date.parse(row.createdAt) || 0) < REFUND_ANSWER_WINDOW_MS
+  );
+  // An event naming a refund no row holds may be the refund an answer still on its way will name.
+  if (candidates.length === 1 && !(settlement.providerRefundId && awaitingAnswer)) {
     return candidates;
   }
   if (rows.some((row) => readRefundSettlementRecord(row)?.providerEventId === event.providerEventId)) {
     return [];
   }
-  const now = deps.now().getTime();
-  if (
-    rows.some(
-      (row) =>
-        row.status === 'pending' &&
-        !row.providerRefundId &&
-        !asRecord(row.metadata)?.dispatchError &&
-        now - (Date.parse(row.createdAt) || 0) < REFUND_ANSWER_WINDOW_MS
-    )
-  ) {
+  if (awaitingAnswer) {
     deps.metrics.track('refund.settlement.deferred', { provider, providerEventId: event.providerEventId });
-    throw createBillFnError({
-      code: 'BILLFN_CONFLICT',
-      message: 'The refund event names no single refund while a refund of its charge awaits its answer; the event is retried',
-      details: { reason: 'refund_settlement_uncorrelated' },
-      retryable: true
-    });
+    throw refundSettlementDeferred();
   }
   deps.metrics.track(candidates.length === 0 ? 'refund.settlement.unmatched' : 'refund.settlement.ambiguous', {
     provider,
@@ -4823,7 +4922,7 @@ function awaitsRefundSettlement(row: BillFnRefund, settlement: BillFnParsedRefun
 function agreesWithRefundSettlement(row: BillFnRefund, settlement: BillFnParsedRefundSettlement, rows: BillFnRefund[]) {
   const full = row.mode === 'full';
   if (settlement.amount === undefined) {
-    return full || Boolean(settlement.providerRefundId);
+    return (full && settlement.partial !== true) || Boolean(settlement.providerRefundId);
   }
   if (!full) {
     return row.amount === settlement.amount;
