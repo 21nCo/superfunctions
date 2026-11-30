@@ -3254,7 +3254,19 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       }
     });
 
-    it("makes the registration of each completed exchange the session's, for its refreshes", async () => {
+    it("never binds a confidential registration without an issuer to a flow", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      const secret = ["test", "client", "secret"].join("-");
+      await provider.saveClientInformation({ client_id: "test-client-legacy", client_secret: secret });
+      const state = await request(provider, "test-client-legacy", "test-code-verifier-0");
+      await expect(session().getPendingAuthorization!(state)).resolves.not.toHaveProperty("clientInformation");
+      const callback = worker(session());
+      await callback.validateAuthorizationState(state);
+      await expect(callback.clientInformation()).resolves.toBeUndefined();
+    });
+
+    it("completes overlapping starts on one provider each under its own registration", async () => {
       const session = sharedSession(kind);
       const provider = worker(session());
       // Two overlapping starts on one provider both find no registration and register.
@@ -3272,7 +3284,6 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         await expect(callback.clientInformation()).resolves.toMatchObject({ client_id: `test-client-${index}` });
         await callback.codeVerifier();
         await callback.saveTokens(tokenSet(`exchange-${index}`));
-        await expect(session().getClientInformation()).resolves.toMatchObject({ client_id: `test-client-${index}` });
       }
       await expect(worker(session()).tokens()).resolves.toMatchObject({ access_token: "test-access-exchange-0" });
     });

@@ -324,11 +324,10 @@ cleanup of the earlier flow can never remove the new one. Use a new state for
 each authorization. A saved client registration replaces the session's (last
 writer wins). Each authorization request binds the registration it names to its
 pending authorization, so its callback, on any worker, exchanges the code under
-that client however the session's registration changed meanwhile; once the
-exchange's tokens are stored, that registration becomes the session's, so their
-refreshes present the client that was issued them. A request naming a client the
-provider never read or saved binds none, and its callback uses the session's
-registration, as one started before 0.2.0 does. A clear that retires
+that client however the session's registration changed meanwhile. Refreshes use
+the session's registration. A request naming a client the provider never read
+or saved binds none, and its callback uses the session's registration, as one
+started before 0.2.0 does. A clear that retires
 pending authorizations (`"all"`, `"state"` or `"verifier"`) deletes every
 listed record of the retired generations, and a callback, or an exchange
 finished without one, reclaims its own entry. A start lists its record

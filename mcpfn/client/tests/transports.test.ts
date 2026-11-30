@@ -224,11 +224,8 @@ describe("McpFn first-class transports", () => {
     const first = stalled.finishAuthorization!("code-a", "test-state-a");
     const second = queued.finishAuthorization!("code-b", "test-state-b");
     const third = other.finishAuthorization!("code-c", "test-state-c");
-    // A queued callback settles as soon as its target closes.
-    second.catch(() => undefined);
     await new Promise((resolve) => setTimeout(resolve, 20));
     await queued.close?.();
-    await expect(second).rejects.toMatchObject({ code: "MCPFN_TARGET_CLOSED" });
     await new Promise((resolve) => setTimeout(resolve, 20));
     // The next callbacks still wait for the one in progress.
     expect(events).toEqual(["validate:test-state-a"]);

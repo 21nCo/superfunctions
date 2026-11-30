@@ -336,20 +336,27 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       if (!grant) return send(url, init);
       let result: CoordinatedResult;
       let presented: string | undefined;
-      // The request and its response body end when its signal aborts, even
-      // when the fetch or the body ignores the abort: a response read after
-      // that is never recorded or saved.
-      const signal = init?.signal ?? undefined;
-      const request = async () => snapshotOf(await untilAborted(send(url, init), signal), signal);
       if (grant.type === "authorization_code") {
-        result = await this.coordinatedExchange(grant.codeVerifier, request);
+        // A code exchange and its response body end when its signal aborts,
+        // even when the fetch or the body ignores the abort: a response read
+        // after that is never recorded or saved. (A refresh keeps reading: a
+        // rotation the server accepted is committed, whoever stopped waiting.)
+        const signal = init?.signal ?? undefined;
+        result = await this.coordinatedExchange(
+          grant.codeVerifier,
+          async () => snapshotOf(await untilAborted(send(url, init), signal), signal),
+        );
       } else {
         presented = grant.refreshToken;
         const handed = this.handedOut.get(grant.refreshToken);
         const key = handed?.version === undefined ? `token:${grant.refreshToken}` : `version:${handed.version}`;
         let flight = this.refreshFlights.get(key);
         if (!flight) {
-          const started = this.coordinatedRefresh(grant.refreshToken, handed, request);
+          const started = this.coordinatedRefresh(
+            grant.refreshToken,
+            handed,
+            async () => snapshotOf(await send(url, init), undefined),
+          );
           this.refreshFlights.set(key, started);
           started.then(
             (settled) => this.settleFlight(key, started, settled, grant.refreshToken),
@@ -367,7 +374,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
     // A validated callback exchanges its code under the registration its
     // authorization request named.
-    const bound = this.activeAuthorization?.authorization?.clientInformation;
+    const bound = usableClientInformation(this.activeAuthorization?.authorization?.clientInformation);
     if (bound) return structuredClone(bound);
     const information = usableClientInformation(await this.store.getClientInformation());
     if (information) this.rememberRegistration(information);
@@ -382,7 +389,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       // A save replaces the session's registration. A sign-in in progress
       // does not depend on it: its request bound the registration it named.
       await this.store.setClientInformation(value);
-      this.rememberRegistration(value);
+      const usable = usableClientInformation(value);
+      if (usable) this.rememberRegistration(usable);
       await this.emit("client-registration", "succeeded", undefined, {
         clientId: value.client_id,
         storage: this.store.security,
@@ -1113,7 +1121,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     await this.emit("token-exchange", "started", undefined, { storage: this.store.security });
     try {
       await this.writeExchangeTokens(value, context);
-      await this.adoptExchangeRegistration(context);
       await this.finishAuthorization(context);
       await this.emit("token-exchange", "succeeded", undefined, {
         tokenType: value.token_type,
@@ -1128,18 +1135,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       });
       throw error;
     }
-  }
-
-  /**
-   * Makes the registration the exchange used the session's, once its tokens
-   * are stored, so their refreshes present the client that was issued them.
-   * A registration a clear removed meanwhile is not brought back.
-   */
-  private async adoptExchangeRegistration(context: ExchangeContext): Promise<void> {
-    const bound = context.authorization?.clientInformation;
-    if (!bound) return;
-    const stored = await this.store.getClientInformation();
-    if (stored && stored.client_id !== bound.client_id) await this.store.setClientInformation(bound);
   }
 
   /**

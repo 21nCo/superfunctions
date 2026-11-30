@@ -100,8 +100,8 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
  * Callbacks in progress per OAuth provider. A provider exchanges the code of
  * the authorization its last validated callback took, so callbacks sharing a
  * provider run one at a time, across every target opened with it. Closing a
- * target settles its callback at once (see `streamableHttpTarget()`), so a
- * stalled callback holds the others only until its target closes.
+ * target ends its callback's requests (see `streamableHttpTarget()`), so a
+ * stalled token exchange holds the others only until its target closes.
  */
 const providerCallbacks = new WeakMap<object, Promise<unknown>>();
 
@@ -256,14 +256,12 @@ export function streamableHttpTarget(
       };
       return {
         transport,
-        // Closing the target settles its callback at once, queued or running.
-        // A running one frees the provider for the next callback as soon as
-        // its code has failed: every request, body and body cancel it waits
-        // for ends at the close, and it sends nothing more.
-        finishAuthorization: (authorizationCode, state) => untilAborted(
+        // Closing the target ends every request, body and body cancel its
+        // running callback waits for, so the callback fails at once (it
+        // reports the close only when no tokens were saved) and frees the
+        // provider for the next one.
+        finishAuthorization: (authorizationCode, state) =>
           serialiseCallback(provider, () => finish(authorizationCode, state), callbacks),
-          closing.signal,
-        ),
         terminateSession: () => transport.terminateSession(),
         close: () => {
           closing.abort(targetClosedError());
