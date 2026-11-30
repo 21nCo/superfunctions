@@ -1187,22 +1187,27 @@ async def test_artifacts_of_the_current_version_published_with_an_earlier_timest
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("parent_generation", "version_generation", "listed"),
+    ("parent_generation", "version_generation", "current", "listed"),
     [
-        ("gen_parent", "gen_parent", True),
-        ("gen_parent", "gen_deleted", False),
-        ("gen_parent", None, False),
-        (None, "gen_deleted", False),
+        ("gen_parent", "gen_parent", False, True),
+        ("gen_parent", "gen_deleted", False, False),
+        ("gen_parent", "gen_deleted", True, False),
+        # An unstamped version binds only as the version the parent names.
+        ("gen_parent", None, True, True),
+        ("gen_parent", None, False, False),
+        (None, "gen_deleted", True, False),
     ],
 )
 @pytest.mark.parametrize("standalone", [False, True])
 async def test_artifacts_bind_to_the_parent_generation_stamped_on_their_version(
-    parent_generation: Optional[str], version_generation: Optional[str], listed: bool, standalone: bool
+    parent_generation: Optional[str], version_generation: Optional[str], current: bool, listed: bool, standalone: bool
 ) -> None:
     db = FakeDB()
     await _seed_file_and_artifact(db)
-    # The version is current and as new as the parent: only the stamp decides.
+    # The version is as new as the parent, so timestamps never decide.
     db.tables["files"][0]["generationId"] = parent_generation
+    if not current:
+        db.tables["files"][0]["currentVersionId"] = "ver_newer"
     db.tables["fileVersions"][0]["generationId"] = version_generation
     storage = RecordingSigningStorage()
     service = _artifact_read_service(db, storage, standalone)

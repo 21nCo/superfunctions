@@ -139,6 +139,12 @@ The `FileFnConfig` model accepts the following parameters:
 | `signed_url_ttl_seconds` | `int` | TTL for generated signed URLs (default: `900`). |
 | `upload_session_ttl_seconds` | `int` | TTL for pending upload sessions (default: `86400`). |
 
+## Schema upgrades
+
+`get_schema()` reports the table layout FileFn expects; its `version` rises whenever that layout changes. Apply each upgrade to the database before any upgraded worker accepts uploads.
+
+- **Version 2** adds a nullable string column `generationId` to both `files` and `fileVersions` (named with your `namespace` prefix). Add both columns before deploying: upload completion writes the field to both tables, and an adapter whose table lacks the column fails the insert. Rows written earlier keep a null `generationId` and stay readable; see the artifact rules under ProcessingService below.
+
 ## Processors
 
 ### Thumbnail Processor
@@ -165,7 +171,7 @@ FileFn is built on a modular architecture:
 - **Core Service (`FileFn`):** Orchestrates all operations.
 - **UploadSessionService:** Manages the lifecycle of multipart uploads.
 - **FileService:** Handles file metadata (indexing, searching) and deletion.
-- **ProcessingService:** Runs background jobs (processors) on new files and serves their artifacts. Artifact reads need a read check: `create_file_fn` passes the file service's `can_read_file`; a standalone `ProcessingServiceConfig` must set `can_read_file` (an async `(file, ctx) -> bool` that decides on the parent `FileRecord` whose artifacts are read), or every artifact read is refused. The parent is authorized before its artifact is read, and only artifacts of that parent's generation are listed or signed. Each files row gets a `generationId` when it is created, and upload completion stamps that id on the version it publishes; an artifact whose `versionId` is not a live version of the same file carrying the parent's `generationId` is treated as not found, even after newer uploads make that version historical. Rows written before generation stamps (no `generationId`) accept only the parent's current version or a version created no earlier than the parent. A download is checked again after signing, and a parent or artifact that changed meanwhile fails the request instead of returning a URL. A signed artifact URL stays valid for 900 seconds; access revoked after it is issued does not shorten that.
+- **ProcessingService:** Runs background jobs (processors) on new files and serves their artifacts. Artifact reads need a read check: `create_file_fn` passes the file service's `can_read_file`; a standalone `ProcessingServiceConfig` must set `can_read_file` (an async `(file, ctx) -> bool` that decides on the parent `FileRecord` whose artifacts are read), or every artifact read is refused. The parent is authorized before its artifact is read, and only artifacts of that parent's generation are listed or signed. Each files row gets a `generationId` when it is created, and upload completion stamps that id on the version it publishes; an artifact whose `versionId` is not a live version of the same file carrying the parent's `generationId` is treated as not found, even after newer uploads make that version historical. A version without a stamp (written before schema version 2, or by a writer that does not stamp) is accepted only as the version the parent names as current, or, when the parent itself has no `generationId`, as a version created no earlier than the parent. A download is checked again after signing, and a parent or artifact that changed meanwhile fails the request instead of returning a URL. A signed artifact URL stays valid for 900 seconds; access revoked after it is issued does not shorten that.
 - **Adapters:** Decouples the logic from specific infrastructure (DB/Storage).
 
 This design allows FileFn to run on your local machine, in a serverless function, or a dedicated container with equal ease.

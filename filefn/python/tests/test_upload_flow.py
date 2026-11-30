@@ -1666,7 +1666,8 @@ async def test_a_version_stamped_before_its_parent_keeps_its_artifacts_after_it_
     await completing_a
     parent = await FakeDB.find_one(rig.db, "files", [{"field": "fileId", "operator": "eq", "value": file_id}])
     version_a = await FakeDB.find_one(rig.db, "fileVersions", [{"field": "versionId", "operator": "eq", "value": a["versionId"]}])
-    assert parent is not None and version_a is not None
+    assert parent is not None
+    assert version_a is not None
     assert version_a["createdAt"] < parent["createdAt"]
 
     # A third upload makes A historical; A's artifacts still list and sign.
@@ -1705,7 +1706,8 @@ async def test_a_version_published_late_for_a_deleted_file_never_joins_its_recre
     await completing_a
     parent = await FakeDB.find_one(rig.db, "files", [{"field": "fileId", "operator": "eq", "value": file_id}])
     version_a = await FakeDB.find_one(rig.db, "fileVersions", [{"field": "versionId", "operator": "eq", "value": a["versionId"]}])
-    assert parent is not None and version_a is not None
+    assert parent is not None
+    assert version_a is not None
     assert version_a["createdAt"] >= parent["createdAt"]
 
     late = await rig.add_artifact(file_id, a["versionId"])

@@ -185,7 +185,8 @@ def get_schema(options: Optional[FileFnSchemaOptions] = None) -> SchemaResult:
     )
 
     return SchemaResult(
-        version=1,
+        # 2: nullable generationId on files and fileVersions (see README, Schema upgrades).
+        version=2,
         schemas=[files, file_versions, upload_sessions, upload_parts, file_permissions, file_shares, file_artifacts]
     )
 

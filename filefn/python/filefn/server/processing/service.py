@@ -124,14 +124,15 @@ def _is_generation_version(version: Optional[Dict[str, Any]], file: FileRecord) 
     if not version or version.get("fileId") != file.fileId:
         return False
     stamp = version.get("generationId")
-    if file.generationId is not None:
-        return stamp == file.generationId
     if stamp is not None:
-        return False
-    # A legacy row from before generation stamps: its current version, or a
-    # version created no earlier than the row; anything else is refused.
+        return bool(stamp == file.generationId)
+    # An unstamped version (from before generation stamps, or a writer that does
+    # not stamp) is bound only by reference: the parent row names it as current.
     if version.get("versionId") == file.currentVersionId:
         return True
+    if file.generationId is not None:
+        return False
+    # A legacy parent row also keeps versions created no earlier than itself.
     created = _parse_timestamp(version.get("createdAt"))
     parent_created = _parse_timestamp(file.createdAt)
     return created is not None and parent_created is not None and created >= parent_created
