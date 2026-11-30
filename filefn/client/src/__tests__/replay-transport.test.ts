@@ -635,11 +635,12 @@ describe('client-keyed-replay-legacy-statusless-init: a keyed init without a sta
   it.each([
     ['another file', { uploadSessionId: 'ups_1', fileId: 'file_00000000000000000000000000000002', versionId: 'ver_1' }],
     ['another session', { uploadSessionId: 'ups_2', fileId: FILE_ID, versionId: 'ver_1' }],
-  ])('refuses the recorded result of a completed session that names %s with a typed outcome and no further request', async (_label, completion) => {
+    ['no version (the 0.7.3 409 for an old row whose file is gone)', { ok: false, error: { code: 'FILEFN_UPLOAD_ALREADY_COMPLETED', message: 'Upload session already completed' } }, 409],
+  ])('refuses the recorded result of a completed session that names %s with a typed outcome and no further request', async (_label, completion, status = 200) => {
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: legacyReplay }))
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, status: 'completed', totalParts: 2, chunkSizeBytes: 5, fileSize: 10, recordedParts: [1, 2] } }))
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: completion }));
+      .mockResolvedValueOnce(jsonResponse('ok' in completion ? completion : { ok: true, data: completion }, status));
 
     const error = await manager().startUpload(replayInput).catch((e: unknown) => e);
 

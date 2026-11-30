@@ -476,7 +476,9 @@ export class UploadManager {
         if (status.status !== "completed") throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads ${status.status}, and the server's replay cannot confirm it`, { uploadSessionId, status: status.status });
         const unconfirmed = () => createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads completed, and its completion does not bind a version of this file to it`, { uploadSessionId, status: "completed" });
         const recorded = await this.httpClient.completeUpload(uploadSessionId, this.uploadSessionToken, signal).catch((error: unknown) => {
-          throw (error as { code?: unknown })?.code === UPLOAD_RESULT_INVALID_ERROR ? Object.assign(unconfirmed(), { cause: error }) : error;
+          // A malformed or foreign result, or 0.7.x's 409 for a completed row with no version left, binds nothing.
+          const code = (error as { code?: unknown })?.code;
+          throw code === UPLOAD_RESULT_INVALID_ERROR || (error instanceof FileFnHttpError && error.status === 409 && code === "FILEFN_UPLOAD_ALREADY_COMPLETED") ? Object.assign(unconfirmed(), { cause: error }) : error;
         });
         // 0.7.x may answer with the file's current version: only a completion naming this session and file binds its version to it.
         if ((recorded as { uploadSessionId?: string }).uploadSessionId !== uploadSessionId || recorded.fileId !== prepared.fileId) throw unconfirmed();
