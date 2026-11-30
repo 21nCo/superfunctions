@@ -114,12 +114,13 @@ describe("@langfn/admin", () => {
     const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
     const owner = langFnTraceOwner(scope);
     const rows = [
-      { traceId: "own", tenantId: owner.tenantId, createdAt: 1e20, usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
+      { traceId: "own", tenantId: owner.tenantId, createdAt: 8_640_000_000_000_001, usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
       { traceId: "odd-usage", tenantId: owner.tenantId, createdAt: 2, usage: { prompt_tokens: 1.5, completion_tokens: -1, total_tokens: 3 }, cost: { total: -1 } },
       { traceId: "foreign", tenantId: langFnTraceOwner({ ...scope, workspaceId: "other-workspace" }).tenantId, createdAt: 1 },
       { traceId: "unowned", createdAt: 1 },
       { traceId: "unpositioned", tenantId: owner.tenantId },
-      { traceId: "lossy", tenantId: owner.tenantId, createdAt: "9007199254740993" },
+      { traceId: "lossy", tenantId: owner.tenantId, createdAt: "1000000000000000100" },
+      { traceId: "lossy-number", tenantId: owner.tenantId, createdAt: 1e20 },
       { traceId: "padded", tenantId: owner.tenantId, createdAt: "01" },
       { traceId: "numeric-id", id: 7, tenantId: owner.tenantId, createdAt: 1 },
     ];
@@ -218,6 +219,9 @@ describe("@langfn/admin", () => {
     const neighbour = await service.listTraces({ limit: 3, cursor: first.nextCursor! }, context("same-project", "neighbour"));
     expect(neighbour).toEqual({ items: [expect.objectContaining({ id: "n1" })], nextCursor: null });
     expect(await service.listTraces({ limit: 3, cursor: first.nextCursor! }, context("same-project", "workspace", "staging"))).toEqual({ items: [], nextCursor: null });
+    // An older row of another scope may reuse the cursor's storage id.
+    await storage.saveTrace({ ...langFnTraceOwner({ ...scope, projectId: "other-project" }), traceId: "t3b", kind: "completion", provider: "mock", model: "mock-1", createdAt: 2 });
+    expect((await service.listTraces({ limit: 3, cursor: first.nextCursor! }, context("other-project"))).items.map((trace) => trace.id)).toEqual(["t3b"]);
   });
 
   it("round-trips cursors for long trace IDs", async () => {
@@ -254,8 +258,8 @@ describe("@langfn/admin", () => {
   });
 
   it("normalizes stored epochs and storage keys the way TraceStorage stores them", () => {
-    expect([5, BigInt(5), "5", "-5", "1700000000000", 1.5, "1.5", 1e20].map(langFnTraceEpoch)).toEqual([5, 5, 5, -5, 1_700_000_000_000, 1.5, 1.5, 1e20]);
-    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, BigInt(2) ** BigInt(60), "01", "-0", "1e3", " 5", "", "Infinity", "9007199254740993", null, undefined, new Date(5)]) {
+    expect([5, BigInt(5), "5", "-5", "1700000000000", 1.5, "1.5", Number.MAX_SAFE_INTEGER].map(langFnTraceEpoch)).toEqual([5, 5, 5, -5, 1_700_000_000_000, 1.5, 1.5, Number.MAX_SAFE_INTEGER]);
+    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, 1e20, "1000000000000000100", BigInt(2) ** BigInt(60), "01", "-0", "1e3", " 5", "", "Infinity", "9007199254740993", null, undefined, new Date(5)]) {
       expect(langFnTraceEpoch(value)).toBeNull();
     }
     expect([{ id: "row", traceId: "trace" }, { id: "", traceId: "trace" }, { traceId: "trace" }, { id: null, traceId: "trace" }, { id: 7, traceId: "trace" }].map(langFnTraceStorageId))

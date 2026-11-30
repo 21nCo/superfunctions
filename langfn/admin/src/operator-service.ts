@@ -125,16 +125,17 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 /**
- * Epoch milliseconds of a stored trace `createdAt`, or null. Accepts a finite
- * number (as `TraceStorage.saveTrace` stores it), a safe bigint (SQLite safe
- * integers) or a decimal string in canonical number form (the default
- * PostgreSQL bigint decoding); rejects lossy and malformed values. Used for
- * trace views, sort positions and cursors alike, so every cursor round-trips.
+ * Epoch milliseconds of a stored trace `createdAt`, or null. Accepts a number
+ * (as `TraceStorage.saveTrace` stores it), a bigint (SQLite safe integers) or a
+ * decimal string in canonical number form (the default PostgreSQL bigint
+ * decoding), each within ±(2^53 - 1) so no integer epoch is rounded; rejects
+ * lossy and malformed values. Used for trace views, sort positions and cursors
+ * alike, so every cursor round-trips exactly.
  */
 export function langFnTraceEpoch(value: unknown): number | null {
   if (typeof value === "bigint") return value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
   const epoch = typeof value === "string" ? Number(value) : value;
-  if (typeof epoch !== "number" || !Number.isFinite(epoch)) return null;
+  if (typeof epoch !== "number" || !(Math.abs(epoch) <= Number.MAX_SAFE_INTEGER)) return null;
   return typeof value === "string" && String(epoch) !== value ? null : epoch;
 }
 /** Storage key of a trace row as `TraceStorage` stores, orders and filters it: `id ?? traceId`. */
@@ -215,7 +216,8 @@ export function createLangFnTraceReader(
       const items: LangFnTraceRecord[] = [];
       let last: LangFnTraceBoundary | null = null;
       let previous = after;
-      const read = new Set(after ? [after.id] : []);
+      const key = (position: LangFnTraceBoundary) => `${position.createdAt}:${position.id}`;
+      const read = new Set(after ? [key(after)] : []);
       // Fail closed on rows the source contract excludes instead of skipping them,
       // so pages never stall or repeat and a cursor only ever carries an owned row.
       for (const row of rows) {
@@ -224,11 +226,11 @@ export function createLangFnTraceReader(
         const position = rowPosition(row);
         if (!position) throw new AdminError("internal", "LangFn trace store returned a row without an epoch createdAt and storage id.");
         // Each row, the first one included, must continue from the one before it and never repeat.
-        if ((previous && !continues(position, previous)) || read.has(position.id)) {
+        if ((previous && !continues(position, previous)) || read.has(key(position))) {
           throw new AdminError("internal", "LangFn trace store ignored the page boundary or order; findMany must honour `before`.");
         }
         previous = position;
-        read.add(position.id);
+        read.add(key(position));
         if (items.length < window.limit) {
           items.push(view);
           last = position;
@@ -497,7 +499,7 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       const { next } = result;
       // Emit only cursors the next request accepts.
       if (next && (langFnTraceEpoch(next.createdAt) === null || typeof next.id !== "string")) {
-        throw new AdminError("internal", "LangFn trace reader returned a page position without a finite createdAt and string id.");
+        throw new AdminError("internal", "LangFn trace reader returned a page position without a safe createdAt and string id.");
       }
       return { items: result.items.slice(0, limit), nextCursor: next ? encodeTraceCursor(next) : null };
     },
