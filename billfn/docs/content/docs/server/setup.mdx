@@ -232,10 +232,13 @@ with their answers and settlements, and the charge total the provider
 reported. A refund is sent only after the write that admits it to the ledger,
 which decides against everything an answer, a settlement or another admission
 wrote before it, so it does not depend on database transactions. Refund rows
-follow the ledger and are never read to decide. A charge's ledger starts with
-the refunds stored for it before ledgers existed (rows without
-`dispatchReference`, written by `@billfn/core` before 0.9.0), as answered
-refunds in their stored status.
+follow the ledger and are never read to decide. Every read and write of a
+charge's ledger also takes in the refunds stored for it without a ledger entry
+(rows without `dispatchReference`, written by `@billfn/core` before 0.9.0), as
+answered refunds in their stored status, whether or not the ledger existed
+before them: one an earlier release writes while 0.9.0 also runs (a rolling
+deploy, or after a rollback) is seen by the next decision, and follows its row
+until a provider event settles it.
 
 A full refund answers `409 BILLFN_CONFLICT` without calling the provider when
 the charge's ledger holds a `pending` or `succeeded` full refund
@@ -247,12 +250,15 @@ exactly one is sent; a full refund refused after its row was written is marked
 `total_amount` before every refund (for a full refund, when the payment is in
 the catalog price's currency) and BillFn stores it in the ledger before the
 refund is posted (`recordChargeTotal` on the adapter input), so the total
-survives a lost answer; if it cannot be stored the refund is not sent. A full
+survives a lost answer; if it cannot be stored, or the refund was recorded as
+not sent meanwhile, the refund is not sent. A full
 refund whose charge's other partial refunds cover that total, including ones
 stored before ledgers existed, is refused there with `409`
 (`partial_refunds_cover_charge`), marked `failed` with `refundDispatch`
 `not_sent`, and not posted. A refund whose row or admission could not be
-written is marked `failed` and not sent; an admission the database wrote
+written is marked `failed` and not sent (a keyed refund only when the stored
+row is the one this call wrote, so a failed write never touches the refund
+another call with the key wrote and sent); an admission the database wrote
 without acknowledging it is found by the call's next write and stands. A
 `pending` refund whose outcome is unknown, including one admitted whose call
 stopped before the provider answered, holds the charge until its provider event
@@ -282,8 +288,9 @@ the event (Dodo's signed `timestamp`, else the payload's `created_at`, never
 the time BillFn read it), allowing 60 seconds of clock skew. The rule is the
 same for `succeeded` and `failed` events, so a refund whose answer was lost is
 released by its own `refund.failed`. A partial refund agrees by its amount and
-a full refund by what the charge's other refunds left of the total the
-provider reported (Dodo may call that refund partial); a `failed` event agrees
+a full refund by what the charge's other live refunds left of the total the
+provider reported when it was sent (recorded on it then, so a partial refund
+that settles later does not change it; Dodo may call that refund partial); a `failed` event agrees
 only by an amount it reports, and a `succeeded` event without one only with a
 full refund it does not call partial. A Dodo event without a refund id settles
 nothing. Apple's `REFUND` names no refund and no amount: the adapter marks it
@@ -313,7 +320,9 @@ the event. If the refund's own answer later names another provider refund id
 than the event did, the event was another refund's: the answer replaces its
 settlement. Settlements are ordered by the provider's time only (Dodo's
 `timestamp`, else `created_at`; Apple's signed date), never by when BillFn read
-the event, and one the provider did not date never replaces a dated one. A
+the event, and one the provider did not date never replaces a dated one. At
+the same provider time a `failed` settlement never replaces a `succeeded` one,
+so a tie cannot release the charge for another refund. A
 redelivery, or an event the provider issued before the one that settled the
 refund, changes nothing in the
 ledger, also when the two arrive at once; a redelivery still writes the

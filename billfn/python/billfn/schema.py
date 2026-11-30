@@ -179,6 +179,7 @@ def get_schema() -> Dict[str, Any]:
             "providerRefundId": {"type": "string", "required": False},
             "idempotencyKey": {"type": "string", "required": False},
             "dispatchReference": {"type": "string", "required": False},
+            "reservationId": {"type": "string", "required": False},
             "mode": {"type": "string", "required": True},
             "amount": {"type": "number", "required": False},
             "currency": {"type": "string", "required": False},

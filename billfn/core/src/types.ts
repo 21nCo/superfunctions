@@ -355,6 +355,8 @@ export interface BillFnRefund {
    * `providerSubscriptionId` when the charge has none. A provider refund event is matched to the refund by it.
    */
   dispatchReference?: string;
+  /** A token unique to the call that wrote the refund, so that call can tell the row it wrote from another call's. */
+  reservationId?: string;
   mode: BillFnRefundMode;
   amount?: number;
   currency?: string;

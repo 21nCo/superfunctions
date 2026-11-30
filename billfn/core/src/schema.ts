@@ -265,6 +265,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       providerRefundId: { type: 'string', required: false },
       idempotencyKey: { type: 'string', required: false },
       dispatchReference: { type: 'string', required: false },
+      reservationId: { type: 'string', required: false },
       mode: { type: 'string', required: true },
       amount: { type: 'number', required: false },
       currency: { type: 'string', required: false },

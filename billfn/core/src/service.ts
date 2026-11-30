@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DuplicateKeyError, type Adapter, type WhereClause } from '@superfunctions/db';
 import { ok } from '@superfunctions/envelope';
 import { createNamespacedEmitter, createMetricsEmitter, type MetricsEmitter } from '@superfunctions/metrics';
@@ -4434,6 +4434,13 @@ interface RefundLedgerEntry {
   clientAction?: BillFnRefund['clientAction'];
   dispatchError?: Record<string, unknown>;
   settlement?: { providerEventId: string; outcome: 'succeeded' | 'failed'; occurredAt?: string };
+  /** A refund stored before ledgers existed (a row without `dispatchReference`), copied from its row. */
+  legacy?: boolean;
+  /**
+   * For a full refund: what the charge's other live partial refunds added up to at the last ledger write before it
+   * was sent, so the amount the provider refunded for it is known when its event names no refund BillFn knows.
+   */
+  othersAtDispatch?: number;
 }
 
 interface RefundLedgerKey {
@@ -4537,20 +4544,37 @@ async function readLegacyRefundEntries(deps: ServiceDeps, key: RefundLedgerKey):
       sentAt: row.createdAt,
       answered: true,
       ...(row.providerRefundId ? { providerRefundId: row.providerRefundId } : {}),
-      ...(row.clientAction ? { clientAction: row.clientAction } : {})
+      ...(row.clientAction ? { clientAction: row.clientAction } : {}),
+      legacy: true
     };
   }
   return entries;
 }
 
-/** The reference's ledger, or the one its first write would create (holding its legacy refunds) when none exists. */
-async function readRefundLedgerOrLegacy(deps: ServiceDeps, key: RefundLedgerKey): Promise<RefundLedger> {
-  const stored = await readRefundLedger(deps, key.id);
-  if (stored) {
-    return stored;
+/**
+ * Folds a reference's legacy refunds into its ledger, whether or not the ledger existed before them: a refund an
+ * instance of an earlier release writes while this one runs (during a rolling deploy, or after a rollback) is added,
+ * and a legacy entry no settlement has touched follows its row. Returns whether the ledger changed.
+ */
+function foldLegacyRefundEntries(ledger: RefundLedger, legacy: Record<string, RefundLedgerEntry>) {
+  let changed = false;
+  for (const [refundId, fromRow] of Object.entries(legacy)) {
+    const entry = ledger.entries[refundId];
+    if (entry && (!entry.legacy || entry.settlement || stableJson(entry) === stableJson(fromRow))) {
+      continue;
+    }
+    ledger.entries[refundId] = fromRow;
+    changed = true;
   }
+  return changed;
+}
+
+/** The reference's ledger as its next write would see it: with its legacy refunds folded in, created when none exists. */
+async function readRefundLedgerOrLegacy(deps: ServiceDeps, key: RefundLedgerKey): Promise<RefundLedger> {
   const now = toIsoString(deps.now());
-  return { ...key, entries: await readLegacyRefundEntries(deps, key), revision: 0, createdAt: now, updatedAt: now };
+  const ledger = (await readRefundLedger(deps, key.id)) ?? { ...key, entries: {}, revision: 0, createdAt: now, updatedAt: now };
+  foldLegacyRefundEntries(ledger, await readLegacyRefundEntries(deps, key));
+  return ledger;
 }
 
 /**
@@ -4565,13 +4589,13 @@ async function updateRefundLedger(
 ): Promise<RefundLedger> {
   for (let attempt = 0; attempt < REFUND_LEDGER_WRITE_ATTEMPTS; attempt += 1) {
     const current = await readRefundLedger(deps, key.id);
+    const legacy = await readLegacyRefundEntries(deps, key);
     const now = toIsoString(deps.now());
-    // The write that creates a ledger carries the charge's refunds stored before ledgers existed, so concurrent
-    // creators converge on one record that includes them.
-    const next: RefundLedger = current
-      ? structuredClone(current)
-      : { ...key, entries: await readLegacyRefundEntries(deps, key), revision: 0, createdAt: now, updatedAt: now };
-    if (!change(next)) {
+    // Every write carries the charge's refunds stored without a ledger entry (`foldLegacyRefundEntries`), so each
+    // decision sees them, and concurrent writers converge on one record that includes them.
+    const next: RefundLedger = current ? structuredClone(current) : { ...key, entries: {}, revision: 0, createdAt: now, updatedAt: now };
+    const folded = foldLegacyRefundEntries(next, legacy);
+    if (!change(next) && !folded) {
       return current ?? next;
     }
     next.revision = (current?.revision ?? 0) + 1;
@@ -4649,8 +4673,9 @@ function repeatedFullRefundError(reason: string, refundDispatch?: 'not_sent') {
   });
 }
 
-/** The ledger entry of a refund that was never sent: failed, with why. */
+/** The ledger entry of a refund that was never sent: failed, with why (and the refusal's reason, when it has one). */
 function unsentLedgerEntry(refund: BillFnRefund, now: Date, error: unknown): RefundLedgerEntry {
+  const reason = readString(asRecord(asRecord(error)?.details) ?? {}, 'reason');
   return {
     mode: refund.mode,
     ...(refund.amount !== undefined ? { amount: refund.amount } : {}),
@@ -4658,7 +4683,7 @@ function unsentLedgerEntry(refund: BillFnRefund, now: Date, error: unknown): Ref
     operationStatus: 'unknown',
     sentAt: toIsoString(now),
     answered: true,
-    dispatchError: { ...describeDispatchError(error), refundDispatch: 'not_sent' }
+    dispatchError: { ...describeDispatchError(error), ...(reason ? { reason } : {}), refundDispatch: 'not_sent' }
   };
 }
 
@@ -4666,7 +4691,9 @@ function unsentLedgerEntry(refund: BillFnRefund, now: Date, error: unknown): Ref
  * Writes the refund as `pending` before anything is decided, so a retry with its key finds it: a keyed refund's id is
  * derived from its billing account and key, so its unique id holds one refund per key on every adapter. A key another
  * call holds answers that call's refund. A write that fails other than as a duplicate may still have landed, so the
- * refund is recorded as never sent in the charge's ledger (`abandonRefundEntry`) before the error is thrown.
+ * refund is recorded as never sent in the charge's ledger (`abandonRefundEntry`) before the error is thrown, but only
+ * when the row is this call's: an unkeyed id is, and a keyed row must carry this call's `reservationId` and have no
+ * ledger entry, since another call with the key may hold the row and have sent its refund.
  */
 async function reserveRefundRecord(
   deps: ServiceDeps,
@@ -4676,13 +4703,16 @@ async function reserveRefundRecord(
   const refund: BillFnRefund = {
     id: input.idempotencyKey ? buildKeyedRefundId(input.billingAccountId, input.idempotencyKey) : deps.generateId('rfd'),
     ...input,
+    reservationId: randomUUID(),
     status: 'pending'
   };
   try {
     await deps.db.create({ model: TABLES.refunds, data: refund, namespace: deps.namespace });
   } catch (error) {
     if (!isDuplicateRecordError(error)) {
-      await abandonRefundEntry(deps, key, refund, error);
+      if (!input.idempotencyKey || (await holdsRefundReservation(deps, key, refund))) {
+        await abandonRefundEntry(deps, key, refund, error, { onlyIfAbsent: true });
+      }
       throw error;
     }
     const stored =
@@ -4695,6 +4725,16 @@ async function reserveRefundRecord(
     return { stored };
   }
   return { refund };
+}
+
+/** Whether the stored row is the one this call wrote (its `reservationId`) and its ledger has no entry for it yet. */
+async function holdsRefundReservation(deps: ServiceDeps, key: RefundLedgerKey, refund: BillFnRefund) {
+  try {
+    const row = await getRefundById(deps, refund.id);
+    return row?.reservationId === refund.reservationId && !(await readRefundLedger(deps, key.id))?.entries[refund.id];
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -4735,7 +4775,8 @@ async function admitRefund(deps: ServiceDeps, key: RefundLedgerKey, refund: Bill
         ...(refund.amount !== undefined ? { amount: refund.amount } : {}),
         status: 'pending',
         operationStatus: 'unknown',
-        sentAt: toIsoString(deps.now())
+        sentAt: toIsoString(deps.now()),
+        ...(refund.mode === 'full' ? { othersAtDispatch: sumRefundAmounts(liveLedgerEntries(ledger, refund.id)) } : {})
       };
       return true;
     });
@@ -4764,13 +4805,19 @@ function isOwnRefundAdmission(entry: RefundLedgerEntry) {
 /**
  * Records in the ledger that the refund was never sent, and fails its row, for a call that stops before it invokes the
  * provider: an entry its admission wrote (pending, unanswered, unsettled) becomes failed and not sent, and without an
- * entry a not-sent one is written so a stalled admission can no longer send it. Best effort.
+ * entry a not-sent one is written so a stalled admission can no longer send it (`onlyIfAbsent`: only that). Best effort.
  */
-async function abandonRefundEntry(deps: ServiceDeps, key: RefundLedgerKey, refund: BillFnRefund, error: unknown) {
+async function abandonRefundEntry(
+  deps: ServiceDeps,
+  key: RefundLedgerKey,
+  refund: BillFnRefund,
+  error: unknown,
+  options: { onlyIfAbsent?: boolean } = {}
+) {
   try {
     await updateRefundLedger(deps, key, (ledger) => {
       const entry = ledger.entries[refund.id];
-      if (entry && (entry.answered || entry.settlement || entry.status !== 'pending')) {
+      if (entry && (options.onlyIfAbsent || entry.answered || entry.settlement || entry.status !== 'pending')) {
         return false;
       }
       ledger.entries[refund.id] = { ...unsentLedgerEntry(refund, deps.now(), error), ...(entry ? { sentAt: entry.sentAt } : {}) };
@@ -4810,43 +4857,71 @@ async function reconcileStoredRefund(deps: ServiceDeps, stored: BillFnRefund): P
 }
 
 /**
- * Records the charge total an adapter read before sending the refund; the largest reported total is kept. For a full
- * refund the same ledger write decides again whether the charge's other live partial refunds cover that total (which
- * refunds stored before ledgers existed could not say at admission): if they do, the refund is recorded as never sent
- * and the call answers 409 before the adapter sends anything.
+ * Records the charge total an adapter read before sending the refund; the largest reported total is kept. It resolves,
+ * letting the adapter send, only while the refund's ledger entry is still its own admission; otherwise (recorded as
+ * never sent meanwhile) it throws a not-sent 409. For a full refund the same ledger write decides again whether the
+ * charge's other live partial refunds cover that total (which refunds stored before ledgers existed could not say at
+ * admission): if they do, the refund is recorded as never sent and the call answers 409 before the adapter sends
+ * anything; if not, what they add up to is recorded as the full refund's `othersAtDispatch`.
  */
 async function recordRefundChargeTotal(deps: ServiceDeps, key: RefundLedgerKey, refund: BillFnRefund, amount: unknown) {
   const total = readPositiveAmount(amount);
-  if (total === undefined) {
-    return;
-  }
   const covered = repeatedFullRefundError('partial_refunds_cover_charge', 'not_sent');
-  let refused = false;
-  await updateRefundLedger(deps, key, (ledger) => {
-    refused = false;
-    let changed = false;
-    if (ledger.chargeTotal === undefined || ledger.chargeTotal < total) {
-      ledger.chargeTotal = total;
-      changed = true;
+  let refusal: unknown = null;
+  try {
+    await updateRefundLedger(deps, key, (ledger) => {
+      refusal = null;
+      const entry = ledger.entries[refund.id];
+      if (!entry || !isOwnRefundAdmission(entry)) {
+        // Decided from the entry on every attempt: a refusal this call wrote but whose write was reported lost reads
+        // back as this entry, already not sent.
+        refusal =
+          entry?.dispatchError?.reason === 'partial_refunds_cover_charge'
+            ? covered
+            : createBillFnError({
+                code: 'BILLFN_CONFLICT',
+                message: 'The refund was recorded as not sent before it was sent; retry the refund',
+                details: { reason: 'refund_not_sent', refundDispatch: 'not_sent' },
+                retryable: true
+              });
+        throw refusal;
+      }
+      if (total === undefined) {
+        return false;
+      }
+      let changed = false;
+      if (ledger.chargeTotal === undefined || ledger.chargeTotal < total) {
+        ledger.chargeTotal = total;
+        changed = true;
+      }
+      if (refund.mode !== 'full') {
+        return changed;
+      }
+      const others = sumRefundAmounts(liveLedgerEntries(ledger, refund.id));
+      if (others >= ledger.chargeTotal!) {
+        ledger.entries[refund.id] = { ...unsentLedgerEntry(refund, deps.now(), covered), sentAt: entry.sentAt };
+        refusal = covered;
+        return true;
+      }
+      if (entry.othersAtDispatch !== others) {
+        entry.othersAtDispatch = others;
+        changed = true;
+      }
+      return changed;
+    });
+  } catch (error) {
+    if (error === refusal) {
+      await syncRefundRow(deps, key, refund.id).catch(() =>
+        deps.metrics.track('refund.failure_not_recorded', { provider: refund.provider })
+      );
     }
-    const entry = ledger.entries[refund.id];
-    if (
-      refund.mode === 'full' &&
-      entry &&
-      isOwnRefundAdmission(entry) &&
-      sumRefundAmounts(liveLedgerEntries(ledger, refund.id)) >= ledger.chargeTotal!
-    ) {
-      ledger.entries[refund.id] = { ...unsentLedgerEntry(refund, deps.now(), covered), sentAt: entry.sentAt };
-      refused = true;
-      changed = true;
-    }
-    return changed;
-  });
-  if (refused) {
+    throw error;
+  }
+  if (refusal) {
     await syncRefundRow(deps, key, refund.id).catch(() =>
       deps.metrics.track('refund.failure_not_recorded', { provider: refund.provider })
     );
-    throw covered;
+    throw refusal;
   }
 }
 
@@ -5129,7 +5204,7 @@ async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProvide
     for (const refundId of settled) {
       const entry = ledger.entries[refundId]!;
       const previous = entry.settlement;
-      if (previous?.providerEventId === event.providerEventId || !settlementSupersedes(previous, occurredAt)) {
+      if (previous?.providerEventId === event.providerEventId || !settlementSupersedes(previous, occurredAt, settlement.outcome)) {
         continue;
       }
       entry.settlement = { providerEventId: event.providerEventId, outcome: settlement.outcome, ...(occurredAt ? { occurredAt } : {}) };
@@ -5193,11 +5268,16 @@ async function findSettlementLedgers(
 }
 
 /**
- * Whether a settlement the provider dated `occurredAt` (undefined when it gave no time) replaces the one an entry
- * holds: any settlement replaces none, a dated one replaces an undated or older one, and an undated one replaces only
- * an undated one.
+ * Whether a settlement with `outcome` the provider dated `occurredAt` (undefined when it gave no time) replaces the one
+ * an entry holds: any settlement replaces none, a dated one replaces an undated or older one, and an undated one
+ * replaces only an undated one. At the same provider time a failed settlement never replaces a succeeded one, since
+ * that would release the charge for another refund on a tie the provider did not order.
  */
-function settlementSupersedes(previous: RefundLedgerEntry['settlement'], occurredAt: string | undefined) {
+function settlementSupersedes(
+  previous: RefundLedgerEntry['settlement'],
+  occurredAt: string | undefined,
+  outcome: 'succeeded' | 'failed'
+) {
   if (!previous) {
     return true;
   }
@@ -5206,7 +5286,10 @@ function settlementSupersedes(previous: RefundLedgerEntry['settlement'], occurre
   if (previousTime === null) {
     return true;
   }
-  return time !== null && time >= previousTime;
+  if (time === null) {
+    return false;
+  }
+  return time > previousTime || (time === previousTime && !(previous.outcome === 'succeeded' && outcome === 'failed'));
 }
 
 function findLedgerRefundById(ledger: RefundLedger, providerRefundId: string) {
@@ -5320,8 +5403,9 @@ function awaitsRefundSettlement(entry: RefundLedgerEntry) {
 /**
  * Whether a refund could be the one a refund event naming an unknown refund id reports. A failed event, or one for a
  * partial refund, agrees only by its amount; a succeeded event without one agrees only with a full refund it does not
- * call partial. A full refund returns what the charge's other live refunds left, which the provider may report as
- * partial; without a reported charge total, an event the provider calls partial is not a full refund's.
+ * call partial. A full refund returns what the charge's other live refunds left when it was sent (`othersAtDispatch`;
+ * the live ones now for a refund that did not record it), which the provider may report as partial; without a
+ * reported charge total, an event the provider calls partial is not a full refund's.
  */
 function agreesWithRefundSettlement(
   ledger: RefundLedger,
@@ -5337,9 +5421,11 @@ function agreesWithRefundSettlement(
     return entry.amount === settlement.amount;
   }
   const total = ledger.chargeTotal;
-  return total === undefined
-    ? settlement.partial !== true
-    : settlement.amount === total - sumRefundAmounts(liveLedgerEntries(ledger, refundId));
+  if (total === undefined) {
+    return settlement.partial !== true;
+  }
+  const others = entry.othersAtDispatch ?? sumRefundAmounts(liveLedgerEntries(ledger, refundId));
+  return settlement.amount === total - others;
 }
 
 async function createSubscriptionChangeRequestRecord(
