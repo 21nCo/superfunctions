@@ -457,13 +457,23 @@ export function createAuthFnCanonicalGateway<TTarget>(
     return requireActivePlacement(placement);
   }
 
+  /** Throws AUTHFN_REGION_NOT_FOUND when the directory no longer has an active placement. */
+  async function recheckResourcePlacement(identity: AuthFnGatewayIdentity, request: Request): Promise<void> {
+    try {
+      await resolveOrClaimPlacement(identity, request, true);
+    } catch (error) {
+      if (readErrorCode(error) === 'AUTHFN_REGION_NOT_FOUND') throw error;
+    }
+  }
+
   async function forward(
     request: Request,
     identity: AuthFnGatewayIdentity,
     placement: AuthFnIdentityPlacement,
     attempt: 0 | 1,
     classification: AuthFnRouteClassification,
-    fail: (request: Request, error: unknown) => Promise<Response> | Response
+    fail: (request: Request, error: unknown) => Promise<Response> | Response,
+    ingress: Request
   ): Promise<Response> {
     let cell: AuthFnGatewayCell<TTarget> | null;
     try {
@@ -477,7 +487,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
         regionId: placement.regionId,
         epoch: placement.epoch
       });
-      return fail(request, new AuthFnRoutingCellUnavailableError());
+      return fail(ingress, new AuthFnRoutingCellUnavailableError());
     }
     const issuedAt = Math.floor(now().getTime() / 1000);
     const requestId = resolveRequestId(request);
@@ -511,7 +521,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
         regionId: placement.regionId,
         epoch: placement.epoch
       });
-      return fail(request, new AuthFnRoutingCellUnavailableError());
+      return fail(ingress, new AuthFnRoutingCellUnavailableError());
     }
     await emit(options, request, 'authfn.routing.forwarded', {
       outcome: 'success',
@@ -531,7 +541,8 @@ export function createAuthFnCanonicalGateway<TTarget>(
           outcome: 'rejected'
         });
         cancelBody(response.body);
-        return resourceChallenge(request);
+        // The host challenge sees the client's request, as on every other challenge path.
+        return resourceChallenge(ingress);
       }
     }
     const mismatchToken = response.headers.get(MISMATCH_HEADER);
@@ -567,7 +578,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
           epoch: refreshed.epoch,
           attempt: 1
         });
-        return forward(request, identity, refreshed, 1, classification, fail);
+        return forward(request, identity, refreshed, 1, classification, fail, ingress);
       }
     }
     return stripInternalResponseHeaders(response);
@@ -590,6 +601,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
       const fail = resource ? resourceError : jsonError;
       try {
         let resourceIdentity: AuthFnGatewayIdentity | null = null;
+        let resourcePlacement: AuthFnIdentityPlacement | null = null;
         if (resource) {
           // The resolver sees only the request line and headers, so a request without a
           // recognized credential is challenged before its body is read.
@@ -606,8 +618,17 @@ export function createAuthFnCanonicalGateway<TTarget>(
           }
           // A resource request never creates identity placement, whatever the resolver returns.
           resourceIdentity = { ...identity, identityKey, allowInitialPlacement: false };
-          // Resource limits never apply to AuthFn routes; the reader keeps its abort and timeout bounds.
-          await assertAuthRequestBodyLimit(request, { maxBytes: resourceMaxBodyBytes });
+          // Placement is resolved before the body is read, so an identity without an active
+          // placement gets the unknown-credential challenge whatever the body size.
+          resourcePlacement = await resolveOrClaimPlacement(resourceIdentity, request, false);
+          try {
+            // Resource limits never apply to AuthFn routes; the reader keeps its abort and timeout bounds.
+            await assertAuthRequestBodyLimit(request, { maxBytes: resourceMaxBodyBytes });
+          } catch (bodyError) {
+            // A cached placement may be stale: recheck it so the size error never stands in for the challenge.
+            await recheckResourcePlacement(resourceIdentity, request);
+            throw bodyError;
+          }
         } else {
           const bodyError = await checkGatewayBody(request, url.pathname, basePath, oauthBodyErrorOperations);
           if (bodyError) return bodyError;
@@ -631,12 +652,12 @@ export function createAuthFnCanonicalGateway<TTarget>(
           }
           normalizedIdentity = { ...identity, identityKey: identity.identityKey.trim() };
         }
-        const placement = await resolveOrClaimPlacement(
+        const placement = resourcePlacement ?? await resolveOrClaimPlacement(
           normalizedIdentity,
           sanitizedRequest,
           false
         );
-        return await forward(sanitizedRequest, normalizedIdentity, placement, 0, classification, fail);
+        return await forward(sanitizedRequest, normalizedIdentity, placement, 0, classification, fail, request);
       } catch (error) {
         const code = readErrorCode(error);
         const eventType = code === 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE'
@@ -713,7 +734,7 @@ export function createAuthFnCellPlacementMiddleware(
   }
   const cell = routing.cell;
   if (!cell) {
-    return async (request, _context, next) => classifyAuthFnRoute(request, config.basePath).scope === 'global'
+    return async (request, _context, next) => isUnroutedGlobalRequest(request, config.basePath)
       ? next()
       : jsonError(request, new AuthFnRoutingCellUnavailableError());
   }
@@ -726,7 +747,7 @@ export function createAuthFnCellPlacementMiddleware(
     throw new AuthFnConfigError('AuthFn cell clockSkewSeconds must be between 0 and 60');
   }
   return async (request, _context, next) => {
-    if (classifyAuthFnRoute(request, config.basePath).scope === 'global') return next();
+    if (isUnroutedGlobalRequest(request, config.basePath)) return next();
     try {
       const token = request.headers.get(ASSERTION_HEADER);
       if (!token) throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion is required');
@@ -803,6 +824,15 @@ export function createAuthFnCellPlacementMiddleware(
       return new Response(response.body, { status: response.status, headers });
     }
   };
+}
+
+/**
+ * A global route skips the cell's routing checks only without a routing
+ * assertion. A request that carries one was routed by a gateway (whose base
+ * path may differ from the cell's) and is always fully verified.
+ */
+function isUnroutedGlobalRequest(request: Request, basePath: string | undefined): boolean {
+  return !request.headers.has(ASSERTION_HEADER) && classifyAuthFnRoute(request, basePath).scope === 'global';
 }
 
 /** Returns the identity key cryptographically bound to this routed request. */

@@ -141,8 +141,8 @@ async function createHarness(overrides: Partial<AuthFnGatewayResourceRoutes> = {
   return { gateway, directory: inner, cells, dispatched, executed, placementWrites, cellCredentials, kv };
 }
 
-function createCellMiddleware(regionId: string, directory: AuthFnIdentityPlacementDirectoryAdapter): Middleware {
-  const middleware = createAuthFnCellPlacementMiddleware({ basePath: '/auth' }, {
+function createCellMiddleware(regionId: string, directory: AuthFnIdentityPlacementDirectoryAdapter, basePath = '/auth'): Middleware {
+  const middleware = createAuthFnCellPlacementMiddleware({ basePath }, {
     routing: {
       mode: 'gateway',
       publicAuthority: AUTHORITY,
@@ -303,6 +303,40 @@ describe('AuthFn gateway bearer resource routing', () => {
     await expect(authfn.json()).resolves.toMatchObject({ error: { code: 'AUTHFN_REGION_NOT_FOUND' } });
   });
 
+  it('gives the host challenge the client request on cold-cache, warm-cache and unknown-credential paths', async () => {
+    // A request-sensitive challenge: it echoes the request ID it was given, if any.
+    const echoChallenge = (request: Request) => new Response(null, {
+      status: 401,
+      headers: { 'www-authenticate': 'Bearer', 'x-echo-request-id': request.headers.get('x-request-id') ?? 'none' }
+    });
+    const warm = await createHarness({ challenge: echoChallenge }, { placementCacheTtlMs: 60_000 });
+    const send = (harness: Harness, credential: string) => harness.gateway.handle(
+      resourceRequest('/mcp/demo', { authorization: `Bearer ${credential}`, body: '{}' })
+    );
+    expect((await send(warm, 'test-bearer-ada')).status).toBe(200);
+    const cold = await createHarness({ challenge: echoChallenge }, { placementCacheTtlMs: 0 });
+    for (const harness of [warm, cold]) {
+      await harness.directory.compareAndSet({
+        identityKey: 'person:ada',
+        expectedEpoch: 1,
+        expectedState: 'active',
+        placement: { ...placement('person:ada', 'us-east-1', 2), state: 'tombstoned' }
+      });
+    }
+    const responses = [
+      await send(warm, 'test-bearer-ada'),
+      await send(cold, 'test-bearer-ada'),
+      await send(cold, 'test-bearer-unknown')
+    ];
+    // The warm-cache request reached the cell, which refused it before execution.
+    expect(warm.dispatched).toEqual(['us-east-1', 'us-east-1']);
+    expect(cold.dispatched).toEqual([]);
+    for (const response of responses) {
+      expect(response.status).toBe(401);
+      expect(response.headers.get('x-echo-request-id')).toBe('none');
+    }
+  });
+
   it('never claims placement for a resource identity, even when the resolver asks to', async () => {
     const harness = await createHarness({
       resolveIdentity: () => ({ identityKey: 'person:new', allowInitialPlacement: true })
@@ -404,6 +438,42 @@ describe('AuthFn gateway bearer resource routing', () => {
     expect(harness.placementWrites).toEqual([]);
   });
 
+  it('verifies a routed request at the cell even when the cell base path makes it look global', async () => {
+    // The gateway's AuthFn base path is /auth; this cell serves AuthFn under /v1.
+    const routed: Request[] = [];
+    const verified: Array<string | null> = [];
+    let middleware: Middleware | undefined;
+    const runCell = (request: Request) => middleware!(request, {}, async () => {
+      verified.push(authFnVerifiedRoutingIdentityKey(request) ?? null);
+      return Response.json({ ok: true });
+    });
+    const harness: Harness = await createHarness({}, {
+      async dispatch(target, request) {
+        const regionId = [...harness.cells].find(([, router]) => router === target)![0];
+        harness.dispatched.push(regionId);
+        middleware ??= createCellMiddleware(regionId, harness.directory, '/v1');
+        routed.push(request.clone());
+        return runCell(request);
+      }
+    });
+    const response = await harness.gateway.handle(resourceRequest('/v1/environment', { authorization: 'Bearer test-bearer-ada' }));
+    expect(response.status).toBe(200);
+    expect(harness.dispatched).toEqual(['us-east-1']);
+    expect(verified).toEqual(['person:ada']);
+
+    // Replaying the routed request straight to the cell is refused, not served as a global route.
+    const replay = await runCell(routed[0]!);
+    expect(replay.status).toBe(401);
+    await expect(replay.json()).resolves.toMatchObject({ error: { code: 'AUTHFN_ROUTING_ASSERTION_INVALID' } });
+    const forged = await runCell(resourceRequest('/v1/environment', { headers: { 'x-authfn-routing-assertion': 'forged' } }));
+    expect(forged.status).toBe(401);
+
+    // Plain global traffic, without a routing assertion, keeps its behavior.
+    const plain = await runCell(resourceRequest('/v1/environment'));
+    expect(plain.status).toBe(200);
+    expect(verified).toEqual(['person:ada', null]);
+  });
+
   it('formats resource routing failures with the host formatter', async () => {
     const harness = await createHarness({
       formatError: (_request, error) => Response.json({ error: 'resource_unavailable', code: error.code }, { status: error.status })
@@ -427,6 +497,33 @@ describe('AuthFn gateway resource body limits', () => {
     const refused = await defaults.gateway.handle(resourceRequest('/mcp/demo', { authorization: 'Bearer test-bearer-ada', body: fourMiB() }));
     expect(refused.status).toBe(413);
     expect(defaults.dispatched).toEqual([]);
+  });
+
+  it.each([
+    ['without a placement', 'test-bearer-unplaced', 'none'],
+    ['with a tombstoned placement and a cold cache', 'test-bearer-ada', 'cold'],
+    ['with a tombstoned placement and a warm cache', 'test-bearer-ada', 'warm']
+  ])('challenges an oversize body for an indexed identity %s like an unknown credential', async (_label, credential, cacheState) => {
+    const harness = await createHarness({}, { placementCacheTtlMs: cacheState === 'cold' ? 0 : 60_000 });
+    if (cacheState !== 'none') {
+      if (cacheState === 'warm') {
+        expect((await harness.gateway.handle(resourceRequest('/mcp/demo', { authorization: `Bearer ${credential}`, body: '{}' }))).status).toBe(200);
+      }
+      await harness.directory.compareAndSet({
+        identityKey: 'person:ada',
+        expectedEpoch: 1,
+        expectedState: 'active',
+        placement: { ...placement('person:ada', 'us-east-1', 2), state: 'tombstoned' }
+      });
+    }
+    const dispatchedBefore = harness.dispatched.length;
+    const unknown = await harness.gateway.handle(resourceRequest('/mcp/demo', { authorization: 'Bearer test-bearer-unknown', body: fourMiB() }));
+    const response = await harness.gateway.handle(resourceRequest('/mcp/demo', { authorization: `Bearer ${credential}`, body: fourMiB() }));
+    expect(unknown.status).toBe(401);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(unknown.headers.get('www-authenticate'));
+    await expect(response.text()).resolves.toBe(await unknown.text());
+    expect(harness.dispatched).toHaveLength(dispatchedBefore);
   });
 
   it('rejects an oversize streamed body without Content-Length before dispatching', async () => {

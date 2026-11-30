@@ -119,6 +119,13 @@ export function createInMemoryAuthFnCredentialPlacementIndex(
  * an adapter that evicted it at expiry would let a conflicting identity claim
  * the hash or re-index a retired credential. Purging expired records is a
  * deliberate retention decision for the issuance slice, not adapter cleanup.
+ *
+ * The adapter's reads must be strongly consistent (read-after-write): an
+ * eventually consistent read can miss a just-written retirement or
+ * ownership record, routing a retired credential or reporting a conflicting
+ * write as new. With the DynamoDB lookup-store adapter, set
+ * `consistentRead: true`. The regional cell still verifies every credential,
+ * so a stale entry is refused there.
  */
 export function createStoreBackedAuthFnCredentialPlacementIndex(
   store: ConditionalKVStoreAdapter,
