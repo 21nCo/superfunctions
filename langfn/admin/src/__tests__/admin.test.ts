@@ -114,13 +114,12 @@ describe("@langfn/admin", () => {
     const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
     const owner = langFnTraceOwner(scope);
     const rows = [
-      { traceId: "own", tenantId: owner.tenantId, createdAt: 8_640_000_000_000_001, usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
+      { traceId: "own", tenantId: owner.tenantId, createdAt: 1e20, usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
       { traceId: "odd-usage", tenantId: owner.tenantId, createdAt: 2, usage: { prompt_tokens: 1.5, completion_tokens: -1, total_tokens: 3 }, cost: { total: -1 } },
       { traceId: "foreign", tenantId: langFnTraceOwner({ ...scope, workspaceId: "other-workspace" }).tenantId, createdAt: 1 },
       { traceId: "unowned", createdAt: 1 },
       { traceId: "unpositioned", tenantId: owner.tenantId },
-      { traceId: "fractional", tenantId: owner.tenantId, createdAt: 1.5 },
-      { traceId: "lossy", tenantId: owner.tenantId, createdAt: 1e20 },
+      { traceId: "lossy", tenantId: owner.tenantId, createdAt: "9007199254740993" },
       { traceId: "padded", tenantId: owner.tenantId, createdAt: "01" },
       { traceId: "numeric-id", id: 7, tenantId: owner.tenantId, createdAt: 1 },
     ];
@@ -168,7 +167,7 @@ describe("@langfn/admin", () => {
     const fractional = await service.listTraces({ limit: 1.5 }, own);
     expect(fractional).toMatchObject({ items: [{ id: "trace-999" }], nextCursor: first.nextCursor });
     await expect(service.listTraces({ limit: Number.NaN }, own)).rejects.toMatchObject({ code: "invalid_argument" });
-    for (const cursor of ["1", "t:", "t::trace-1", "t:abc:trace-1", "t:0x10:trace-1", "t:1.5:trace-1", "t:01:trace-1", "t:1e3:trace-1", "t:9007199254740993:trace-1", "t:1"]) {
+    for (const cursor of ["1", "t:", "t::trace-1", "t:abc:trace-1", "t:0x10:trace-1", "t:Infinity:trace-1", "t:01:trace-1", "t:1e3:trace-1", "t:9007199254740993:trace-1", "t:1"]) {
       await expect(service.listTraces({ limit: 1, cursor }, own)).rejects.toMatchObject({ code: "invalid_argument" });
     }
 
@@ -255,8 +254,8 @@ describe("@langfn/admin", () => {
   });
 
   it("normalizes stored epochs and storage keys the way TraceStorage stores them", () => {
-    expect([5, BigInt(5), "5", "-5", "1700000000000"].map(langFnTraceEpoch)).toEqual([5, 5, 5, -5, 1_700_000_000_000]);
-    for (const value of [1.5, Number.NaN, 1e20, BigInt(2) ** BigInt(60), "1.5", "01", "-0", "1e3", " 5", "", "9007199254740993", null, undefined, new Date(5)]) {
+    expect([5, BigInt(5), "5", "-5", "1700000000000", 1.5, "1.5", 1e20].map(langFnTraceEpoch)).toEqual([5, 5, 5, -5, 1_700_000_000_000, 1.5, 1.5, 1e20]);
+    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, BigInt(2) ** BigInt(60), "01", "-0", "1e3", " 5", "", "Infinity", "9007199254740993", null, undefined, new Date(5)]) {
       expect(langFnTraceEpoch(value)).toBeNull();
     }
     expect([{ id: "row", traceId: "trace" }, { id: "", traceId: "trace" }, { traceId: "trace" }, { id: null, traceId: "trace" }, { id: 7, traceId: "trace" }].map(langFnTraceStorageId))
@@ -301,10 +300,47 @@ describe("@langfn/admin", () => {
     const ignoresBefore = { findMany: async ({ limit }: { limit: number }) => rows.slice(0, limit), findOne: async () => null };
     const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader(ignoresBefore), client: () => ({ complete: vi.fn() }) });
     await expect(service.listTraces({ limit: 2, cursor: "t:5:b" }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
-    // Rows out of source order within a page are rejected too.
-    const unordered = createLangFnTraceReader({ findMany: async () => [rows[3], rows[0]], findOne: async () => null });
-    await expect(unordered.list(scope, { limit: 2, after: null })).rejects.toMatchObject({ code: "internal" });
+    // A rising createdAt or a repeated row within a page is rejected too.
+    const rising = createLangFnTraceReader({ findMany: async () => [{ ...rows[0], createdAt: 4 }, rows[1]], findOne: async () => null });
+    await expect(rising.list(scope, { limit: 2, after: null })).rejects.toMatchObject({ code: "internal" });
+    const repeated = createLangFnTraceReader({ findMany: async () => [rows[0], rows[1], rows[0]], findOne: async () => null });
+    await expect(repeated.list(scope, { limit: 3, after: null })).rejects.toMatchObject({ code: "internal" });
     expect((await createLangFnTraceReader(ignoresBefore).list(scope, { limit: 2, after: null })).items.map((trace) => trace.id)).toEqual(["d", "c"]);
+    // Every cursor the service emits is one it accepts.
+    const badPosition = { list: async () => ({ items: [], next: { createdAt: Number.NaN, id: "x" } }), get: async () => null };
+    const bad = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: badPosition, client: () => ({ complete: vi.fn() }) });
+    await expect(bad.listTraces({ limit: 1 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
+  });
+
+  it("trusts the store's collation for keys that share a createdAt", async () => {
+    const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
+    // Like PostgreSQL under en_US: case is ignored first, so "Trace-b" sorts above "trace-a" newest first, against code-unit order.
+    const collator = new Intl.Collator("en", { sensitivity: "base" });
+    const rows = ["trace-a", "Trace-b", "trace-c", "\u{10000}", "\uE000"].map((id) => ({ id, traceId: id, tenantId: langFnTraceOwner(scope).tenantId, createdAt: 5 }))
+      .sort((left, right) => collator.compare(right.id, left.id));
+    const findMany = async ({ limit, before }: { limit: number; before?: { createdAt: number; id: string } }) =>
+      rows.filter((row) => !before || collator.compare(row.id, before.id) < 0).slice(0, limit);
+    const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader({ findMany, findOne: async () => null }), client: () => ({ complete: vi.fn() }) });
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const result = await service.listTraces({ limit: 1, cursor }, context("same-project"));
+      seen.push(...result.items.map((trace) => trace.id));
+      cursor = result.nextCursor ?? undefined;
+    } while (cursor && seen.length < 10);
+    expect(seen).toEqual(rows.map((row) => row.id));
+  });
+
+  it("lists and continues after fractional timestamps TraceStorage stored", async () => {
+    const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
+    const storage = new observability.TraceStorage(traceTable() as never);
+    for (const [traceId, createdAt] of [["fraction", 1.5], ["whole", 1]] as const) {
+      await storage.saveTrace({ ...langFnTraceOwner(scope), traceId, kind: "completion", provider: "mock", model: "mock-1", createdAt });
+    }
+    const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader(storage), client: () => ({ complete: vi.fn() }) });
+    const first = await service.listTraces({ limit: 1 }, context("same-project"));
+    expect(first).toEqual({ items: [expect.objectContaining({ id: "fraction", startedAt: new Date(1).toISOString() })], nextCursor: "t:1.5:fraction" });
+    expect(await service.listTraces({ limit: 1, cursor: first.nextCursor! }, context("same-project"))).toEqual({ items: [expect.objectContaining({ id: "whole" })], nextCursor: null });
   });
 
   it("rejects trace stores and readers that cannot continue a page", async () => {

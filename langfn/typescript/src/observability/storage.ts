@@ -158,8 +158,8 @@ export class TraceStorage {
       return this.db.findMany<TraceRecord>({ model: this.traceTableName, where, limit, offset: options.offset, orderBy });
     }
     if (options.offset) throw new TypeError("TraceStorage.findMany: before cannot be combined with offset.");
-    if (!Number.isSafeInteger(before.createdAt) || typeof before.id !== "string") {
-      throw new TypeError("TraceStorage.findMany: before needs a safe integer createdAt and a string id.");
+    if (!Number.isFinite(before.createdAt) || typeof before.id !== "string") {
+      throw new TypeError("TraceStorage.findMany: before needs a finite createdAt and a string id.");
     }
     // WhereClause has no grouping, so (createdAt = c AND id < i) OR (createdAt < c) is read as two bounded queries.
     const ties = await this.db.findMany<TraceRecord>({

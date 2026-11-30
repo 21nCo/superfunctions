@@ -99,9 +99,10 @@ export interface LangFnTracePage { items: LangFnTraceRecord[]; next: LangFnTrace
  * it, newest first) and `findOne(traceId, { tenantId })`. `findMany` must return
  * only rows of that `tenantId`, each with an epoch `createdAt` (see
  * `langFnTraceEpoch`) and a unique storage key (see `langFnTraceStorageId`),
- * strictly after `before` in that order: `createdAt` desc, then storage key desc
- * in code-unit order, which a database collation agrees with for LangFn's UUID
- * trace IDs. Listing fails closed on any other row, so pages never repeat.
+ * after `before`, ordered by `createdAt` desc, then storage key desc. The order
+ * of storage keys that share a `createdAt` is the store's own (its database
+ * collation) and is trusted. Listing fails closed on a row newer than the
+ * boundary, the boundary row itself, a repeated row or a rising `createdAt`.
  */
 export interface LangFnTraceSource {
   findMany(query: { tenantId: string; limit: number; before?: LangFnTraceBoundary }): Promise<readonly object[]>;
@@ -124,15 +125,16 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 /**
- * Epoch milliseconds of a stored trace `createdAt`, or null. Accepts a safe
- * integer number, a safe bigint (SQLite safe integers) or its canonical decimal
- * string (the default PostgreSQL bigint decoding); rejects fractional, lossy and
- * malformed values. Used for trace views, sort positions and cursors alike.
+ * Epoch milliseconds of a stored trace `createdAt`, or null. Accepts a finite
+ * number (as `TraceStorage.saveTrace` stores it), a safe bigint (SQLite safe
+ * integers) or a decimal string in canonical number form (the default
+ * PostgreSQL bigint decoding); rejects lossy and malformed values. Used for
+ * trace views, sort positions and cursors alike, so every cursor round-trips.
  */
 export function langFnTraceEpoch(value: unknown): number | null {
   if (typeof value === "bigint") return value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
-  const epoch = typeof value === "string" && /^-?\d{1,16}$/.test(value) ? Number(value) : value;
-  if (typeof epoch !== "number" || !Number.isSafeInteger(epoch)) return null;
+  const epoch = typeof value === "string" ? Number(value) : value;
+  if (typeof epoch !== "number" || !Number.isFinite(epoch)) return null;
   return typeof value === "string" && String(epoch) !== value ? null : epoch;
 }
 /** Storage key of a trace row as `TraceStorage` stores, orders and filters it: `id ?? traceId`. */
@@ -188,9 +190,12 @@ function rowPosition(row: object): LangFnTraceBoundary | null {
   const id = langFnTraceStorageId(row);
   return createdAt !== null && id !== null ? { createdAt, id } : null;
 }
-/** Strictly after `boundary` in the source order; an equal or newer row would repeat a page. */
-function sortsAfter(position: LangFnTraceBoundary, boundary: LangFnTraceBoundary): boolean {
-  return position.createdAt < boundary.createdAt || (position.createdAt === boundary.createdAt && position.id < boundary.id);
+/**
+ * Collation-free continuation check: never newer than the previous position nor
+ * that row again. The order of equal-`createdAt` keys is the store's collation.
+ */
+function continues(position: LangFnTraceBoundary, previous: LangFnTraceBoundary): boolean {
+  return position.createdAt < previous.createdAt || (position.createdAt === previous.createdAt && position.id !== previous.id);
 }
 
 /**
@@ -210,6 +215,7 @@ export function createLangFnTraceReader(
       const items: LangFnTraceRecord[] = [];
       let last: LangFnTraceBoundary | null = null;
       let previous = after;
+      const read = new Set(after ? [after.id] : []);
       // Fail closed on rows the source contract excludes instead of skipping them,
       // so pages never stall or repeat and a cursor only ever carries an owned row.
       for (const row of rows) {
@@ -217,11 +223,12 @@ export function createLangFnTraceReader(
         if (!view) throw new AdminError("internal", "LangFn trace store returned a row outside the requested owner; findMany must filter by tenantId.");
         const position = rowPosition(row);
         if (!position) throw new AdminError("internal", "LangFn trace store returned a row without an epoch createdAt and storage id.");
-        // Each row, the first one included, must sort strictly after the one before it.
-        if (previous && !sortsAfter(position, previous)) {
+        // Each row, the first one included, must continue from the one before it and never repeat.
+        if ((previous && !continues(position, previous)) || read.has(position.id)) {
           throw new AdminError("internal", "LangFn trace store ignored the page boundary or order; findMany must honour `before`.");
         }
         previous = position;
+        read.add(position.id);
         if (items.length < window.limit) {
           items.push(view);
           last = position;
@@ -487,7 +494,12 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       if (Array.isArray(result)) return page(result, input);
       if (!("next" in result)) throw new AdminError("internal", "LangFn trace reader must return { items, next } or an array.");
       if (input.cursor !== undefined && !after) throw new AdminError("invalid_argument", "LangFn cursor is invalid.");
-      return { items: result.items.slice(0, limit), nextCursor: result.next ? encodeTraceCursor(result.next) : null };
+      const { next } = result;
+      // Emit only cursors the next request accepts.
+      if (next && (langFnTraceEpoch(next.createdAt) === null || typeof next.id !== "string")) {
+        throw new AdminError("internal", "LangFn trace reader returned a page position without a finite createdAt and string id.");
+      }
+      return { items: result.items.slice(0, limit), nextCursor: next ? encodeTraceCursor(next) : null };
     },
     async getTrace(input: { id: string }, context: AdminOperationContext) {
       const value = await options.traces.get(requireScope(context), input.id);
