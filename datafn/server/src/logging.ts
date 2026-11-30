@@ -3,7 +3,7 @@
  */
 
 import type { DatafnSchema } from "./core-types.js";
-import type { DatafnLogger } from "./logger.js";
+import { logWithoutFailing, type DatafnLogger } from "./logger.js";
 
 export function redactSensitiveFields(
   record: Record<string, unknown>,
@@ -53,9 +53,14 @@ export interface RequestLogMetadata {
  * FIX-LOG-002: Always routes through DatafnLogger — no console path.
  * Server initialization guarantees a logger instance for all routes.
  * LOW-009: Context is passed as structured data instead of being serialized eagerly.
+ * A failing logger can't change the request's response: its failure is
+ * reported on the console with the endpoint and operation only.
  */
 export function logRequest(metadata: RequestLogMetadata, logger?: DatafnLogger) {
   if (logger) {
-    logger.info("request", metadata as Record<string, unknown>);
+    logWithoutFailing(logger, "info", "request", metadata as Record<string, unknown>, {
+      message: "DataFn logger failed to record a request",
+      context: { endpoint: metadata.endpoint, operation: metadata.operation },
+    });
   }
 }

@@ -84,6 +84,8 @@ async function serve(
     logger?: {
       error(message: string, context?: Record<string, unknown>): void;
       info?(message: string, context?: Record<string, unknown>): void;
+      warn?(message: string, context?: Record<string, unknown>): void;
+      debug?(message: string, context?: Record<string, unknown>): void;
     };
   } = {},
 ) {
@@ -402,6 +404,107 @@ describe.each<[string, () => Promise<Adapter>]>([
         expect(entry).toContain("test-logger");
         expect(entry).not.toContain("private-descendant");
       }
+    },
+  );
+});
+
+// Host loggers that fail at every level, on every entry the refusal's
+// request writes (the refusal's own entry, the route's warning or error
+// entry and request logging).
+const failingEverywhere: Array<[string, () => unknown]> = [
+  ["a logger that throws at every level", () => {
+    throw new Error("test-logger-failure");
+  }],
+  ["a logger whose transport rejects at every level", async () => {
+    throw new Error("test-logger-transport-failure");
+  }],
+];
+
+describe.each<[string, () => Promise<Adapter>]>([
+  ["memory", async () => memoryAdapter() as Adapter],
+  ["PostgreSQL (PGlite)", pgliteRestricted],
+])("Relation refusals with a logger that fails at every level (%s)", { timeout: 60_000 }, (_name, makeDb) => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(failingEverywhere)(
+    "returns and stores the same refusal with %s on /mutation, REST, /transact and /push, fresh and replayed",
+    async (_logger, fail) => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      const db = await makeDb();
+      let failing = false;
+      const level = () => (failing ? fail() : undefined);
+      const app = await serve(db, { rest: true, logger: { error: level, info: level, warn: level, debug: level } });
+      for (const fields of [
+        { resource: "owner", operation: "insert", id: "o1", record: {} },
+        { resource: "folder", operation: "insert", id: "private-descendant-f", record: { ownerId: "o1" } },
+        { resource: "pin", operation: "insert", id: "private-descendant-p", record: { folderId: "private-descendant-f" } },
+      ]) {
+        const res = await app.send("mutation", app.mutation(fields));
+        expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
+      }
+      failing = true;
+
+      const refusal = { code: "RELATION_RESTRICTED", message: 'Cannot delete the record; relation "pins" still references it', path: "id" };
+      const remove = (clientId: string, mutationId: string) => ({ version: 1, clientId, mutationId, resource: "owner", operation: "delete", id: "o1" });
+      const restDelete = async () => {
+        const res = await app.server.router.handle(
+          new Request("http://localhost/datafn/resources/owner/o1?clientId=c&mutationId=failing-rest", { method: "DELETE" }),
+        );
+        return { status: res.status, body: (await res.json()) as Json };
+      };
+      // Each route, the receipt key it stores its refusal under (null for an
+      // atomic /transact step, whose receipt rolls back with the refusal).
+      const routes: Array<[string, [string, string] | null, () => Promise<{ status: number; body: Json }>, (body: Json) => Json, number]> = [
+        ["/mutation", ["c", "failing-mutation"], () => app.send("mutation", remove("c", "failing-mutation")), (body) => body.error, 409],
+        ["REST DELETE", ["c", "failing-rest"], restDelete, (body) => body.error, 400],
+        ["/transact", null, () => app.send("transact", { atomic: true, steps: [{ mutation: remove("c", "failing-transact") }] }),
+          (body) => body.result.results[0].errors[0], 200],
+        ["/push", ["client:push", "failing-push"], () => app.send("push", { clientId: "client:push", mutations: [remove("client:push", "failing-push")] }),
+          (body) => body.result.errors[0], 400],
+      ];
+      const store = scopeIdempotencyStore(new DbIdempotencyStore(db, "datafn"), { namespace: "datafn" });
+      for (const [route, key, send, errorOf, status] of routes) {
+        let stored: unknown;
+        // Fresh, then replayed from the stored receipt.
+        for (const attempt of ["fresh", "replayed"]) {
+          const res = await send();
+          const text = JSON.stringify(res.body);
+          expect(res.status, `${route} ${attempt}: ${text}`).toBe(status);
+          const error = errorOf(res.body);
+          expect({ code: error?.code, message: error?.message, path: error?.path ?? error?.details?.path }, `${route} ${attempt}: ${text}`).toEqual(refusal);
+          if (error?.retryable !== undefined) expect(error.retryable, `${route} ${attempt}`).toBe(false);
+          expect(text, route).not.toContain("private-descendant");
+          expect(text, route).not.toContain("test-logger");
+          // Let a failed asynchronous transport settle.
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          if (!key) {
+            expect(await store.get("c", "failing-transact"), `${route} ${attempt}`).toBeNull();
+            continue;
+          }
+          const receipt = await store.get(...key);
+          expect(receipt, `${route} ${attempt}`).toMatchObject({ ok: false, errors: [{ ...refusal, retryable: false }] });
+          expect(JSON.stringify(receipt), route).not.toContain("private-descendant");
+          if (attempt === "fresh") stored = receipt;
+          else expect(receipt, `${route}: the replay leaves the stored receipt unchanged`).toEqual(stored);
+        }
+      }
+
+      // The refusals kept every row.
+      expect((await db.findMany({ model: "owner", where: [], namespace: "datafn" } as any)).map((row: any) => row.id)).toEqual(["o1"]);
+      expect((await db.findMany({ model: "folder", where: [], namespace: "datafn" } as any)).map((row: any) => row.id)).toEqual(["private-descendant-f"]);
+      // The logger failures are reported for operators without the row's identity.
+      const reports = consoleError.mock.calls.map(([entry]) => String(entry)).filter((entry) => entry.includes("DataFn logger failed"));
+      for (const entry of [
+        "DataFn logger failed to record a relation refusal",
+        "DataFn logger failed to record a REST DELETE failure",
+        "DataFn logger failed to record a push rejection",
+        "DataFn logger failed to record a request",
+      ]) {
+        expect(reports.some((report) => report.includes(entry)), entry).toBe(true);
+      }
+      for (const entry of reports) expect(entry).not.toContain("private-descendant");
     },
   );
 });

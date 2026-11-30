@@ -207,32 +207,43 @@ For thumbnails and previews, `files.resolveRenderable({ fileId, intent: "thumbna
 // detach.ts
 import { client, files } from "./clients";
 
-/** True for a delete result with `ok: true` and no errors. */
+/**
+ * True only for the server's confirmed success: `ok: true` with an empty
+ * `errors` array. Anything else, including a delete an offline client queued
+ * (`ok: true` with no `errors`), is not a confirmed delete.
+ */
 function deleteSucceeded(result: unknown): boolean {
   if (typeof result !== "object" || result === null) return false;
   const { ok, errors } = result as { ok?: unknown; errors?: unknown };
-  return ok === true && (!Array.isArray(errors) || errors.length === 0);
+  return ok === true && Array.isArray(errors) && errors.length === 0;
 }
 
-/** Every attachment row matching `filters`, trashed and archived rows included. */
+/**
+ * The attachment rows matching `filters` that this client can read, trashed,
+ * archived and ancestor-inactive rows included. Throws on a result without a
+ * `data` array, so `detachFile` keeps the file.
+ */
 async function attachmentRows(filters: Record<string, unknown>): Promise<unknown[]> {
-  const result = await client.table("attachments").query({
+  const result: unknown = await client.table("attachments").query({
     filters,
-    metadata: { includeTrashed: true, includeArchived: true },
+    metadata: { includeTrashed: true, includeArchived: true, includeAncestorInactive: true },
   });
-  return result.data;
+  const data = typeof result === "object" && result !== null ? (result as { data?: unknown }).data : undefined;
+  if (!Array.isArray(data)) throw new Error("unrecognized attachments query result");
+  return data;
 }
 
 /** Returns true when the file was deleted, false when it was left in FileFn. */
 export async function detachFile(attachmentId: string, fileId: string): Promise<boolean> {
   try {
     const result = await client.table("attachments").delete(attachmentId);
-    // A refused or rolled-back delete resolves with `ok: false`; it doesn't throw.
+    // A refused or rolled-back delete can resolve with `ok: false` instead of throwing.
     if (!deleteSucceeded(result)) return false;
     // `ok: true` doesn't prove this call deleted the attachment: DataFn also
     // returns it when the row was already gone. Before deleting the file,
     // confirm that (a) the attachment row is gone and (b) no other
-    // attachment references the file.
+    // attachment references the file. Both checks see only the rows this
+    // client can read; see "What the checks can't see" below.
     if ((await attachmentRows({ id: { $eq: attachmentId } })).length > 0) return false;
     if ((await attachmentRows({ fileId: { $eq: fileId } })).length > 0) return false;
   } catch {
@@ -244,9 +255,18 @@ export async function detachFile(attachmentId: string, fileId: string): Promise<
 }
 ```
 
-Why do them sequentially, and why check before deleting the file? The DataFn delete might fail (authz, conflict, a `restrict` relation). `delete()` reports most of those failures as a resolved result with `ok: false` rather than by throwing, so awaiting it isn't enough. A successful result isn't enough either: `ok: true` is not proof that this call deleted the attachment, because DataFn also returns `ok: true` when the row was already gone (deleted earlier, or by another request). So before calling `files.deleteFile`, confirm that (a) the attachment row is gone and (b) no other attachment references the file. Leave the file alone on a failed, thrown or unrecognized result, or when either check fails or can't be completed. Otherwise you could delete a file that an attachment row still references. The checks narrow the window but don't close it: an attachment created for the same file between the checks and `files.deleteFile` can still lose its file.
+Why do them sequentially, and why check before deleting the file? The DataFn delete might fail (authz, conflict, a `restrict` relation). `delete()` reports most of those failures as a resolved result with `ok: false` rather than by throwing, so awaiting it isn't enough. A successful result isn't enough either: `ok: true` is not proof that this call deleted the attachment, because DataFn also returns `ok: true` when the row was already gone (deleted earlier, or by another request). So before calling `files.deleteFile`, confirm that (a) the attachment row is gone and (b) no other attachment references the file. Leave the file alone on a failed, thrown, queued or unrecognized delete result (only `ok: true` with an empty `errors` array counts), or when either check fails, can't be completed or returns no `data` array. Otherwise you could delete a file that an attachment row still references. The checks narrow the window but don't close it: an attachment created for the same file between the checks and `files.deleteFile` can still lose its file.
 
-Run `detachFile` with a DataFn client that has no `storage` adapter, so the delete and both checks go to the server. A client with offline support applies a delete it couldn't send to the server locally, queues it, and also returns `ok: true`, and its queries can answer from local data. That delete isn't confirmed yet, and the server may still refuse it when it syncs.
+Run `detachFile` with a DataFn client that has no `storage` adapter, so the delete and both checks go to the server. A client with offline support applies a delete it couldn't send to the server locally, queues it, and also returns `ok: true`, and its queries can answer from local data. That delete isn't confirmed yet, and the server may still refuse it when it syncs. `deleteSucceeded` rejects that queued result, because it has no `errors` array.
+
+### What the checks can't see
+
+Both checks are ordinary client queries, so they cover only `attachments` rows the calling client can read. An empty result is not proof that no row references the file when:
+
+- a row is outside the caller's namespace, or hidden from the caller by row visibility or private sharing;
+- another resource holds the file id in its own field (such as `avatarFileId` on `users`).
+
+If either can happen in your app, don't delete the file from the client. Keep it, or run both checks and `files.deleteFile` in server code that reads every namespace, every row and every field that can hold a `fileId`, regardless of the caller's visibility.
 
 ## Cascade delete
 
@@ -264,7 +284,7 @@ DataFn does not record a deletion as a durable event for a cleanup job, and it d
 - Nothing is stored in the delete's transaction to say which rows were removed. A cascade (application or database) removes attachment rows without telling you, and DataFn does not report which version of a row a delete removed or the join rows an `unrelate` removes.
 - Nothing retries a FileFn call that fails after the DataFn delete committed, and nothing re-checks that no other record references the file before it is deleted.
 
-So `detachFile` deletes the file at most once, and only after confirming that the attachment row is gone and that no other attachment references the `fileId` the caller passes. `ok: true` from the delete alone is not that proof: DataFn also returns it when the row was already gone. DataFn doesn't check that `fileId` is that attachment's file. If the delete failed, threw or returned an unrecognized result, if either check fails or can't be completed, or if a cascade removed the attachment, the file stays in FileFn. If `files.deleteFile` throws, times out or the process stops during the call, the outcome is unknown: the delete may or may not have taken effect in FileFn, so don't treat the error as proof that the file is still there. Re-check the file's state in FileFn before you retry, report or reuse it. Leaving a file behind is the safe failure here: an orphaned file is better than deleting a file that an attachment row still references.
+So `detachFile` deletes the file at most once, and only after confirming that the attachment row is gone and that no other attachment the caller can read references the `fileId` the caller passes. `ok: true` from the delete alone is not that proof: DataFn also returns it when the row was already gone. DataFn doesn't check that `fileId` is that attachment's file. If the delete failed, threw or returned an unrecognized result, if either check fails or can't be completed, or if a cascade removed the attachment, the file stays in FileFn. If `files.deleteFile` throws, times out or the process stops during the call, the outcome is unknown: the delete may or may not have taken effect in FileFn, so don't treat the error as proof that the file is still there. Re-check the file's state in FileFn before you retry, report or reuse it. Leaving a file behind is the safe failure here: an orphaned file is better than deleting a file that an attachment row still references.
 
 ## Quota and limits
 

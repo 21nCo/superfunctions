@@ -20,7 +20,7 @@ import {
   type DatafnRelationMatch,
 } from "@datafn/core";
 import type { Adapter, TransactionAdapter } from "@superfunctions/db";
-import type { DatafnLogger } from "../../logger.js";
+import { logWithoutFailing, type DatafnLogger } from "../../logger.js";
 import type { DFQLMutation } from "./dfql.js";
 import { fkResourceFieldForRelation, htreeFkField } from "../relations/foreign-key.js";
 
@@ -700,29 +700,10 @@ export function logRelationRefusal(
   context: { operation: string; resource: string; code: string },
   result: unknown,
 ): void {
-  const reportLoggerFailure = (error: unknown) => {
-    try {
-      let reason: string;
-      try {
-        reason = String(error);
-      } catch {
-        reason = "unprintable error";
-      }
-      console.error(
-        JSON.stringify({ level: "error", msg: "DataFn logger failed to record a relation refusal", ...context, error: reason }),
-      );
-    } catch {
-      // Nothing else can report it; the refusal stands regardless.
-    }
-  };
-  try {
-    const pending = logger?.info(message, { ...context, ...relationRefusalLogDiagnostics(result) }) as unknown;
-    if (pending && typeof (pending as { then?: unknown }).then === "function") {
-      (pending as PromiseLike<unknown>).then(undefined, reportLoggerFailure);
-    }
-  } catch (error) {
-    reportLoggerFailure(error);
-  }
+  logWithoutFailing(logger, "info", message, { ...context, ...relationRefusalLogDiagnostics(result) }, {
+    message: "DataFn logger failed to record a relation refusal",
+    context,
+  });
 }
 
 async function applyFkDeletePolicy(options: {
