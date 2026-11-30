@@ -94,8 +94,12 @@ const traceKinds: readonly LangFnTraceRecord["kind"][] = ["completion", "chat", 
 function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
+/** Token counts must be non-negative integers to satisfy the trace output schema. */
 function count(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+function amount(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
 function traceView(scope: LangFnOperatorScope, trace: Record<string, unknown>): LangFnTraceRecord | null {
@@ -116,7 +120,7 @@ function traceView(scope: LangFnOperatorScope, trace: Record<string, unknown>): 
     promptTokens: count(usage.prompt_tokens),
     completionTokens: count(usage.completion_tokens),
     totalTokens: count(usage.total_tokens),
-    costTotal: count(cost.total),
+    costTotal: amount(cost.total),
     currency: text(cost.currency) || "USD",
     startedAt: createdAt ?? new Date(0).toISOString(),
     endedAt: createdAt,

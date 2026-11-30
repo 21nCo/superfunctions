@@ -102,10 +102,12 @@ describe("@langfn/admin", () => {
       { traceId: "own", tenantId: owner.tenantId, createdAt: 1e20, usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
       { traceId: "foreign", tenantId: langFnTraceOwner({ ...scope, workspaceId: "other-workspace" }).tenantId },
       { traceId: "unowned" },
+      { traceId: "odd-usage", tenantId: owner.tenantId, usage: { prompt_tokens: 1.5, completion_tokens: -1, total_tokens: 3 }, cost: { total: -1 } },
     ];
     const reader = createLangFnTraceReader({ getTraces: async () => structuredClone(rows) });
     const listed = await reader.list(scope);
-    expect(listed.map((trace) => trace.id)).toEqual(["own"]);
+    expect(listed.map((trace) => trace.id)).toEqual(["own", "odd-usage"]);
+    expect(listed[1]).toMatchObject({ promptTokens: 0, completionTokens: 0, totalTokens: 3, costTotal: 0 });
     expect(listed[0]).toMatchObject({ startedAt: new Date(0).toISOString(), endedAt: null, totalTokens: 2 });
     expect(await reader.get(scope, "foreign")).toBeNull();
     expect(await reader.get(scope, "unowned")).toBeNull();
