@@ -1,8 +1,0 @@
-{
-  "name": "datafn-mysql-test-driver",
-  "private": true,
-  "description": "Locked install of the mysql2 driver for the opt-in DataFn commit-events MySQL suite (datafn/server/__tests__/commit-events-mysql.test.ts). Install with npm ci --ignore-scripts.",
-  "dependencies": {
-    "mysql2": "3.24.6"
-  }
-}

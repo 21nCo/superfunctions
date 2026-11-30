@@ -101,7 +101,6 @@ venv
 **/package-lock.json
 !/package-lock.json
 !.github/apifn-cli-install/package-lock.json
-!.github/datafn-mysql-test-driver/package-lock.json
 .vercel
 
 .next/

@@ -22,9 +22,6 @@ Logical roles:
 - `permissions_global`, `permissions_legacy`, `principal_memberships`, `principal_hierarchy`
 - `sync_meta`, `sync_changes`, `idempotency`, `seed`, `revisions`
 - `permission_directory_outbox`
-- `commit_events`, `commit_event_fences` (commit events; present only on servers that enable them, which the commit-events delivery release adds; not drained by namespace tooling)
-
-  Like every namespace table, both are selected by their `namespace` text. DataFn itself compares only their exact `namespace_key`, but namespace tooling's copy, verify, cleanup, fence and backup need an exact comparison on the `namespace` column (on MySQL a binary `NO PAD` collation such as `utf8mb4_0900_bin`; PostgreSQL's default deterministic collations and SQLite's `BINARY` are exact), or namespace values that no collation folds together (case, accents, width, trailing spaces). Otherwise an operation on one namespace also selects another namespace's pending events and fence, and a cleanup loses its cleanups. Raw SQL that cleans up these rows should select them by `namespace_key`, the lowercase hex SHA-256 of the namespace's UTF-8 bytes.
 
 Operations: `copy`, `verify`, `cleanup`, `fence`, `drain`, `backup`.
 

@@ -15,15 +15,6 @@ import { ChangeTrackingService } from "./sync/change-tracking.js";
 import type { DatafnLogger } from "../logger.js";
 import { getDatafnMultiRegionRuntimeConfig } from "../plugins/multi-region.js";
 import {
-  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
-  ensureCommitEventTables,
-  getDatafnCommitEventsConfig,
-  commitEventsLogDiagnostics,
-  isCommitEventsInvalid,
-  isCommitEventsUnavailable,
-  takeCommitEventFence,
-} from "./commit-events.js";
-import {
   drainPermissionDirectorySync,
   enqueuePermissionDirectorySync,
   ensurePermissionDirectoryOutbox,
@@ -90,7 +81,6 @@ export async function executeTransaction(
     };
   }
   const multiRegionRuntime = getDatafnMultiRegionRuntimeConfig(plugins);
-  const commitEvents = getDatafnCommitEventsConfig(plugins);
   const needsPermissionDirectoryOutbox = Boolean(
     hasMutations &&
     multiRegionRuntime &&
@@ -294,13 +284,9 @@ export async function executeTransaction(
         await changeTracking.ensureReady();
         // DATA-41: every write inside raises a revision, so its table too.
         await changeTracking.ensureRevisionsReady();
-        if (commitEvents) await ensureCommitEventTables(db, namespace);
       }
       await (db as any).transaction(async (tx: Adapter) => {
         deferredPermissionDirectorySyncs.length = 0;
-        // DATA-54: the fence first, so commit-event decisions never interleave
-        // with the steps (each step's mutation runs in this transaction).
-        if (commitEvents && hasMutations) await takeCommitEventFence(tx, namespace);
         for (let i = 0; i < steps.length; i++) {
           const step = steps[i];
           const result = await executeStep(
@@ -348,37 +334,6 @@ export async function executeTransaction(
               code: "TRANSACTION_ROLLED_BACK",
               message: `Step ${error.stepIndex} failed; all steps rolled back`,
             },
-          },
-        };
-      }
-      // DATA-54: a commit-event fence that could not be taken wrote
-      // nothing (the steps' idempotency records rolled back with it), so
-      // the request is retryable as it stands.
-      if (isCommitEventsUnavailable(error)) {
-        await reconcilePermissionDirectoryAfterSettlement();
-        logger?.error("Transaction failed", { error: String(error), operation: "transact" });
-        return {
-          ok: false,
-          error: {
-            code: "INTERNAL",
-            message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
-            details: { path: "$", retryable: true },
-          },
-        };
-      }
-      // DATA-54: a commit-event configuration refusal (a non-InnoDB
-      // commit-event table, say) wrote nothing either. It is not retryable
-      // as the deployment stands, so it reports its own message, naming
-      // the table and engine; after the fix the same request applies.
-      if (isCommitEventsInvalid(error)) {
-        await reconcilePermissionDirectoryAfterSettlement();
-        logger?.error("Transaction failed", { error: String(error), operation: "transact", ...commitEventsLogDiagnostics(error) });
-        return {
-          ok: false,
-          error: {
-            code: "INTERNAL",
-            message: error.message,
-            details: { path: "$", retryable: false },
           },
         };
       }

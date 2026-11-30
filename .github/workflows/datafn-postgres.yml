@@ -2,9 +2,8 @@ name: DataFn Postgres Integration
 
 # DATA-41: per-record revisions under truly concurrent PostgreSQL sessions
 # (overlapping writers and deletes at READ COMMITTED, clone and
-# versioned-query snapshots). DATA-54: commit-event capture under the
-# namespace fence, concurrent deletes and restarts, on PostgreSQL and MySQL.
-# PGlite has one session, so these suites need a database server.
+# versioned-query snapshots).
+# PGlite has one session, so these suites need a PostgreSQL server.
 
 on:
   push:
@@ -13,7 +12,6 @@ on:
       - "datafn/server/**"
       - "datafn/core/**"
       - "packages/db/**"
-      - ".github/datafn-mysql-test-driver/**"
       - "package-lock.json"
       - ".github/workflows/datafn-postgres.yml"
   pull_request:
@@ -22,7 +20,6 @@ on:
       - "datafn/server/**"
       - "datafn/core/**"
       - "packages/db/**"
-      - ".github/datafn-mysql-test-driver/**"
       - "package-lock.json"
       - ".github/workflows/datafn-postgres.yml"
 
@@ -93,84 +90,3 @@ jobs:
           __tests__/revisions-postgres-writes.test.ts
           __tests__/revisions-postgres-server.test.ts
           __tests__/revisions-postgres.test.ts
-          __tests__/commit-events-postgres.test.ts
-
-  mysql:
-    name: DataFn commit events with a MySQL server
-    if: github.repository == '21nCo/superfunctions'
-    runs-on: ubuntu-24.04
-    services:
-      mysql:
-        image: mysql:8.4
-        env:
-          # Generated per run; never a committed literal.
-          MYSQL_ROOT_PASSWORD: ${{ format('datafn-ci-{0}-{1}', github.run_id, github.run_attempt) }}
-          MYSQL_DATABASE: datafn_test
-        ports:
-          - 3307:3306
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
-
-      - name: Build trusted native bindings
-        run: npm rebuild esbuild better-sqlite3
-
-      - name: Ensure Rollup native package
-        run: node scripts/ci-install-rollup-native.mjs
-
-      - name: Build the DataFn server's workspace dependencies
-        run: ./node_modules/.bin/turbo run build --filter=@datafn/server^... --concurrency=2
-
-      # mysql2 is not a dependency of the workspace. Its own lockfile pins the
-      # whole tree (integrity included), and no install script runs; the
-      # suite loads the driver from there.
-      - name: Install the locked mysql2 driver without install scripts
-        run: |
-          npm ci --prefix .github/datafn-mysql-test-driver --ignore-scripts --no-audit --no-fund
-          git diff --exit-code -- package-lock.json .github/datafn-mysql-test-driver/package-lock.json
-
-      # datafn_test_engine holds only the engine test's MyISAM tables.
-      - name: Create databases for loose-collation tables and the engine test
-        env:
-          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
-          MYSQL_PWD: ${{ format('datafn-ci-{0}-{1}', github.run_id, github.run_attempt) }}
-        run: docker exec -e MYSQL_PWD "$MYSQL_CONTAINER" mysql -uroot -e "CREATE DATABASE datafn_test_ci; CREATE DATABASE datafn_test_engine"
-
-      # DATAFN_TEST_MYSQL_REQUIRED makes a missing server URL fail the suite
-      # instead of skipping it. The first run creates the commit-event tables
-      # from the suite's MySQL DDL; the second creates them under
-      # utf8mb4_general_ci (case, accent and trailing-space folding).
-      - name: Run the commit-events suite against MySQL 8.4 (exact-collation DDL)
-        working-directory: datafn/server
-        env:
-          DATAFN_TEST_MYSQL_URL: mysql://root@127.0.0.1:3307/datafn_test
-          DATAFN_TEST_MYSQL_PASSWORD: ${{ format('datafn-ci-{0}-{1}', github.run_id, github.run_attempt) }}
-          DATAFN_TEST_MYSQL_REQUIRED: "1"
-        run: npx vitest run --maxWorkers=1 --minWorkers=1 __tests__/commit-events-mysql.test.ts
-
-      - name: Run the commit-events suite against MySQL 8.4 (utf8mb4_general_ci tables)
-        working-directory: datafn/server
-        env:
-          DATAFN_TEST_MYSQL_URL: mysql://root@127.0.0.1:3307/datafn_test_ci
-          DATAFN_TEST_MYSQL_PASSWORD: ${{ format('datafn-ci-{0}-{1}', github.run_id, github.run_attempt) }}
-          DATAFN_TEST_MYSQL_COLLATION: utf8mb4_general_ci
-          DATAFN_TEST_MYSQL_ENGINE_DATABASE: datafn_test_engine
-          DATAFN_TEST_MYSQL_REQUIRED: "1"
-        run: npx vitest run --maxWorkers=1 --minWorkers=1 __tests__/commit-events-mysql.test.ts

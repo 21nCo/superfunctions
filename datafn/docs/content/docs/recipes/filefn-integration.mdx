@@ -225,6 +225,15 @@ When the parent (document, comment) is trashed or hard-deleted, you want the att
 
 For soft-deletes via the `trash` capability, neither cascades automatically — by design. You either bake the cascade into your UI ("trash this document and its 3 attachments") or accept that re-restoring the parent should also restore its attachments.
 
+### What DataFn does not do for file cleanup
+
+DataFn does not record a deletion as a durable event for a cleanup job, and it does not deliver, retry or authorize such cleanup. No release provides this yet, so no deployment can rely on it:
+
+- Nothing is stored in the delete's transaction to say which rows were removed. A cascade (application or database) removes attachment rows without telling you, and DataFn does not report which version of a row a delete removed or the join rows an `unrelate` removes.
+- Nothing retries a FileFn call that fails after the DataFn delete committed, and nothing re-checks that no other record references the file before it is deleted.
+
+So `detachFile` deletes the file only for the attachment the caller deleted itself, once. If `files.deleteFile` fails, or a cascade removed the attachment, the file stays in FileFn. That is the safe failure described above: keep such files rather than deleting files that no attachment row references.
+
 ## Quota and limits
 
 DataFn doesn't enforce file size limits — that's FileFn's job. FileFn enforces them per upload policy on its server, when the upload starts:

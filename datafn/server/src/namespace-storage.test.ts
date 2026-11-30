@@ -119,8 +119,6 @@ describe("resolveNamespaceStoragePlan", () => {
       "__datafn_idempotency",
       "__datafn_seed",
       "__datafn_revisions",
-      "__datafn_commit_event_fences",
-      "__datafn_commit_events",
       "__datafn_permission_directory_outbox",
     ]);
     expect(plan.entries.every((entry) => entry.ownership === "datafn")).toBe(true);

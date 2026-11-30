@@ -7,13 +7,11 @@ import { fileURLToPath } from "node:url";
 
 // Root lock is the workspace install source of truth (.gitignore:
 // `**/package-lock.json` + `!/package-lock.json`). The ApiFn reusable workflow
-// owns a separate CLI install lock, and the DataFn MySQL CI job a locked
-// install of its test-only mysql2 driver. Nested leftovers remain on `dev` until
+// owns a separate CLI install lock. Nested leftovers remain on `dev` until
 // #180 (botfn) and #183 (searchfn client) land.
 export const ALLOWED_PACKAGE_LOCKFILES = [
   "package-lock.json",
   ".github/apifn-cli-install/package-lock.json",
-  ".github/datafn-mysql-test-driver/package-lock.json",
   "botfn/bot-discord/package-lock.json",
   "searchfn/client/package-lock.json",
 ];

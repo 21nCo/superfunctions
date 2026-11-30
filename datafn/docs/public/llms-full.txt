@@ -22565,6 +22565,15 @@ When the parent (document, comment) is trashed or hard-deleted, you want the att
 
 For soft-deletes via the `trash` capability, neither cascades automatically — by design. You either bake the cascade into your UI ("trash this document and its 3 attachments") or accept that re-restoring the parent should also restore its attachments.
 
+### What DataFn does not do for file cleanup
+
+DataFn does not record a deletion as a durable event for a cleanup job, and it does not deliver, retry or authorize such cleanup. No release provides this yet, so no deployment can rely on it:
+
+- Nothing is stored in the delete's transaction to say which rows were removed. A cascade (application or database) removes attachment rows without telling you, and DataFn does not report which version of a row a delete removed or the join rows an `unrelate` removes.
+- Nothing retries a FileFn call that fails after the DataFn delete committed, and nothing re-checks that no other record references the file before it is deleted.
+
+So `detachFile` deletes the file only for the attachment the caller deleted itself, once. If `files.deleteFile` fails, or a cascade removed the attachment, the file stays in FileFn. That is the safe failure described above: keep such files rather than deleting files that no attachment row references.
+
 ## Quota and limits
 
 DataFn doesn't enforce file size limits — that's FileFn's job. FileFn enforces them per upload policy on its server, when the upload starts:
@@ -24056,7 +24065,6 @@ DataFn follows [semver](https://semver.org/): until 1.0 minor versions may inclu
 
 - Canonical structural resource-selector extraction: `parseDatafnRequest`, `collectStructuralResourceSelectors`, and `extractStructuralResourceSelectors` in `@datafn/core` (re-exported from `@datafn/server`). Gateways and `authorize` plugins should use this API instead of traversing request JSON. Unsupported `protocolVersion` values return `DATAFN_UNSUPPORTED_PROTOCOL_VERSION`.
 - Record revisions (`@datafn/server` 0.5.0, `@datafn/core` 0.1.5, `@datafn/client` 0.1.12): every record has a server-managed revision, returned on clone, pull, push and versioned queries when the server is created with `revisions: { enabled: true }`. See [Record revisions](/docs/documentation/sync/revisions). **Upgrade step before deploying:** this release adds the internal table `__datafn_revisions` and the `rev` and `rev_certified` columns of `__datafn_changes`. Every write path creates `__datafn_revisions`, with revisions on or off, so a worker that cannot create it fails its writes. Create them before the first upgraded worker writes on every MySQL deployment, with revisions on or off (DataFn cannot create `__datafn_revisions` there), and on any database when you apply migrations in a separate step or (with revisions on) when the worker role may not alter `__datafn_changes`, with the statements in [Upgrading an existing deployment](/docs/documentation/sync/revisions#upgrading-an-existing-deployment). `@datafn/server` 0.5.0 is a minor release because of this step, so a `^0.4` range does not pick it up: upgrade to it deliberately, after provisioning.
-- Commit events groundwork (`@datafn/server` 0.5.1, `@datafn/core` 0.1.6): the namespace storage manifest adds the `commit_events` and `commit_event_fences` roles for the internal tables `__datafn_commit_events` and `__datafn_commit_event_fences`, which DataFn will create only on servers that enable commit events. Commit events themselves (capturing an application event in the same transaction as a permanent delete, and draining it into an idempotent cleanup) are not available to hosts yet: they ship with the delivery release. Namespace storage tooling selects both tables by their `namespace` text, so give that column an exact collation (on MySQL, `utf8mb4_0900_bin`).
 - Versioned namespace storage contract: `DATAFN_NAMESPACE_STORAGE_MANIFEST` in `@datafn/core` and `resolveNamespaceStoragePlan` / `inspectPostgresNamespaceStorage` / `drainNamespaceStorage` in `@datafn/server`. This is the supported integration point for tenant copy, checksum, cleanup, write fencing, outbox drain, backup, and physical-ownership checks.
 
 **Bug fixes**
@@ -26152,9 +26160,6 @@ Logical roles:
 - `permissions_global`, `permissions_legacy`, `principal_memberships`, `principal_hierarchy`
 - `sync_meta`, `sync_changes`, `idempotency`, `seed`, `revisions`
 - `permission_directory_outbox`
-- `commit_events`, `commit_event_fences` (commit events; present only on servers that enable them, which the commit-events delivery release adds; not drained by namespace tooling)
-
-  Like every namespace table, both are selected by their `namespace` text. DataFn itself compares only their exact `namespace_key`, but namespace tooling's copy, verify, cleanup, fence and backup need an exact comparison on the `namespace` column (on MySQL a binary `NO PAD` collation such as `utf8mb4_0900_bin`; PostgreSQL's default deterministic collations and SQLite's `BINARY` are exact), or namespace values that no collation folds together (case, accents, width, trailing spaces). Otherwise an operation on one namespace also selects another namespace's pending events and fence, and a cleanup loses its cleanups. Raw SQL that cleans up these rows should select them by `namespace_key`, the lowercase hex SHA-256 of the namespace's UTF-8 bytes.
 
 Operations: `copy`, `verify`, `cleanup`, `fence`, `drain`, `backup`.
 

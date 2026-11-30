@@ -52,11 +52,10 @@ test("gitBinary is an absolute existing path", () => {
   assert.equal(existsSync(binary), true);
 });
 
-test("allowlist is root, ApiFn workflow lock, DataFn MySQL test driver lock, and documented leftovers", () => {
+test("allowlist is root, ApiFn workflow lock, and documented leftovers", () => {
   assert.deepEqual(ALLOWED_PACKAGE_LOCKFILES, [
     "package-lock.json",
     ".github/apifn-cli-install/package-lock.json",
-    ".github/datafn-mysql-test-driver/package-lock.json",
     "botfn/bot-discord/package-lock.json",
     "searchfn/client/package-lock.json",
   ]);

@@ -33,8 +33,6 @@ export const NAMESPACE_STORAGE_LOGICAL_ROLES = [
   "seed",
   "permission_directory_outbox",
   "revisions",
-  "commit_events",
-  "commit_event_fences",
 ] as const;
 
 export type NamespaceStorageLogicalRole =
@@ -178,22 +176,6 @@ export const DATAFN_NAMESPACE_STORAGE_MANIFEST = {
       operations: TENANT_ROW_OPERATIONS,
       copyOrder: 440,
       description: "Per-record revisions, kept as tombstones after deletes and never pruned.",
-    },
-    {
-      logicalRole: "commit_event_fences",
-      selectorKind: "internal_namespace",
-      presence: "on-demand",
-      operations: TENANT_ROW_OPERATIONS,
-      copyOrder: 450,
-      description: "Per-namespace fence rows that order writes with commit-event decisions.",
-    },
-    {
-      logicalRole: "commit_events",
-      selectorKind: "internal_namespace",
-      presence: "on-demand",
-      operations: TENANT_ROW_OPERATIONS,
-      copyOrder: 490,
-      description: "Durable commit events awaiting the application's resolver and sink. Copied with the namespace; stop their drainers during a move.",
     },
     {
       logicalRole: "permission_directory_outbox",
