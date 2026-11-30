@@ -100,7 +100,9 @@ jobs:
           FROM_FILE: ${{ steps.filters.outputs.from_file }}
           FILE_FILTERS: ${{ steps.filters.outputs.filters }}
           RUN_JS: ${{ steps.plan.outputs.run_js }}
+          HAS_BUILD: ${{ steps.plan.outputs.has_js_build }}
           HAS_TYPECHECK: ${{ steps.plan.outputs.has_js_typecheck }}
+          BUILD_FILTERS: ${{ steps.plan.outputs.js_build_filters }}
           HAS_TEST: ${{ steps.plan.outputs.has_js_test }}
           TYPECHECK_FILTERS: ${{ steps.plan.outputs.js_typecheck_filters }}
           TEST_FILTERS: ${{ steps.plan.outputs.js_test_filters }}
@@ -109,6 +111,7 @@ jobs:
         run: |
           if [ "$FROM_FILE" = "true" ]; then
             {
+              echo "build=true"; echo "build_filters=$FILE_FILTERS"
               echo "typecheck=true"; echo "typecheck_filters=$FILE_FILTERS"
               echo "test=true"; echo "test_filters=$FILE_FILTERS"
               echo "devfn=false"
@@ -116,16 +119,18 @@ jobs:
             exit 0
           fi
           # A plan output that is neither true nor false would skip checks silently: fail instead.
-          for flag in "$RUN_JS" "$HAS_TYPECHECK" "$HAS_TEST" "$RUN_DEVFN"; do
+          for flag in "$RUN_JS" "$HAS_BUILD" "$HAS_TYPECHECK" "$HAS_TEST" "$RUN_DEVFN"; do
             case "$flag" in true|false) ;; *) echo "::error::unexpected plan output '$flag'"; exit 1 ;; esac
           done
-          typecheck=false; test=false
-          if [ "$RUN_JS" = "true" ]; then typecheck="$HAS_TYPECHECK"; test="$HAS_TEST"; fi
+          build=false; typecheck=false; test=false
+          if [ "$RUN_JS" = "true" ]; then build="$HAS_BUILD"; typecheck="$HAS_TYPECHECK"; test="$HAS_TEST"; fi
           {
+            echo "build=$build"; echo "build_filters=$BUILD_FILTERS"
             echo "typecheck=$typecheck"; echo "typecheck_filters=$TYPECHECK_FILTERS"
             echo "test=$test"; echo "test_filters=$TEST_FILTERS"
             echo "devfn=$RUN_DEVFN"; echo "devfn_filters=$DEVFN_FILTERS"
           } >> "$GITHUB_OUTPUT"
+          echo "build=$build ($BUILD_FILTERS)"
           echo "typecheck=$typecheck ($TYPECHECK_FILTERS)"
           echo "test=$test ($TEST_FILTERS)"
           echo "devfn tests=$RUN_DEVFN ($DEVFN_FILTERS)"
@@ -142,11 +147,11 @@ jobs:
       - name: Install Rust WASM target
         run: rustup target add wasm32-unknown-unknown
 
-      # The selected packages and their dependencies, as ci.yml's Build step: some tests read their own package's build.
+      # The planner's build selection, as ci.yml's Build step: some tests read their own package's build.
       - name: Build
-        if: steps.select.outputs.typecheck == 'true' || steps.select.outputs.test == 'true'
+        if: steps.select.outputs.build == 'true'
         env:
-          FILTERS: ${{ steps.select.outputs.typecheck_filters }}
+          FILTERS: ${{ steps.select.outputs.build_filters }}
         run: |
           set -f
           # shellcheck disable=SC2086 # one word per filter
