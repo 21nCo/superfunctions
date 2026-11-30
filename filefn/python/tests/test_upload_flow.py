@@ -31,9 +31,14 @@ class FakeDB:
         if not where:
             return True
         for clause in where:
+            # SQL null semantics: is_null tests for null, and eq never matches it.
+            if clause.get("operator") == "is_null":
+                if row.get(clause["field"]) is not None:
+                    return False
+                continue
             if clause.get("operator") != "eq":
-                raise ValueError("FakeDB supports only eq operator")
-            if row.get(clause["field"]) != clause.get("value"):
+                raise ValueError("FakeDB supports only eq and is_null operators")
+            if clause.get("value") is None or row.get(clause["field"]) != clause.get("value"):
                 return False
         return True
 
@@ -1663,7 +1668,7 @@ async def test_a_version_stamped_before_its_parent_keeps_its_artifacts_after_it_
     # than the parent it was published into.
     reached, release = rig.db.pause_when(_first_files_lookup)
     completing_a = rig.complete(a)
-    await reached.wait()
+    await asyncio.wait_for(reached.wait(), 5)
     await rig.fn.file_service.delete_file(file_id, _ctx())
     await rig.complete(await rig.session(file_id))
     release.set()
@@ -1703,12 +1708,12 @@ async def test_a_version_published_late_for_a_deleted_file_never_joins_its_recre
     # it with the earlier timestamp, so A's late version is newer than B's row.
     b_reached, b_release = rig.db.pause_when(_first_files_lookup)
     completing_b = rig.complete(b)
-    await b_reached.wait()
+    await asyncio.wait_for(b_reached.wait(), 5)
     a_reached, a_release = rig.db.pause_when(
         lambda op, model, data: op == "create" and model == "fileVersions" and data.get("versionId") == a["versionId"]
     )
     completing_a = rig.complete(a)
-    await a_reached.wait()
+    await asyncio.wait_for(a_reached.wait(), 5)
     await rig.fn.file_service.delete_file(file_id, _ctx())
     b_release.set()
     await completing_b
@@ -1756,7 +1761,7 @@ async def test_concurrent_retries_into_a_pre_upgrade_row_agree_on_its_generation
     rig.storage.delete_object = keep_object  # type: ignore[method-assign]
     reached, release = rig.db.pause_when(lambda op, model, data: op == "update" and model == "files")
     first = rig.complete(a)
-    await reached.wait()
+    await asyncio.wait_for(reached.wait(), 5)
     await rig.complete(a)
     release.set()
     await first
@@ -1784,7 +1789,7 @@ async def test_a_stale_replacement_never_restamps_a_row_recreated_meanwhile() ->
     # recreated with a stamp and the same current version.
     reached, release = rig.db.pause_when(lambda op, model, data: op == "update" and model == "files")
     completing_a = rig.complete(a)
-    await reached.wait()
+    await asyncio.wait_for(reached.wait(), 5)
     rig.db.tables["files"][0]["generationId"] = "gen_recreated"
     release.set()
     await completing_a

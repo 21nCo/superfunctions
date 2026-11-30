@@ -1153,7 +1153,7 @@ class UploadSessionService:
                         # A row from before generation stamps gets one in the same
                         # update, fenced on it still having none, so this version
                         # binds to it and no stale writer overwrites a newer stamp.
-                        fence.append({"field": "generationId", "operator": "eq", "value": None})
+                        fence.append({"field": "generationId", "operator": "is_null"})
                         generation_id = f"{LEGACY_GENERATION_PREFIX}{secrets.token_urlsafe(12)}"
                         changes["generationId"] = generation_id
                     try:

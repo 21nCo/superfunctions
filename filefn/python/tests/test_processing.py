@@ -69,9 +69,14 @@ class FakeDB:
         if not where:
             return True
         for clause in where:
+            # SQL null semantics: is_null tests for null, and eq never matches it.
+            if clause.get("operator") == "is_null":
+                if row.get(clause["field"]) is not None:
+                    return False
+                continue
             if clause.get("operator") != "eq":
-                raise ValueError("FakeDB supports only eq operator")
-            if row.get(clause["field"]) != clause.get("value"):
+                raise ValueError("FakeDB supports only eq and is_null operators")
+            if clause.get("value") is None or row.get(clause["field"]) != clause.get("value"):
                 return False
         return True
 
