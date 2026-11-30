@@ -7,6 +7,7 @@ import {
   createLangFnOperatorService,
   createLangFnTraceReader,
   langFnAdminCapability,
+  langFnTraceOwner,
   MemoryLangFnOperatorStore,
   type LangFnOperatorScope,
   type LangFnTraceReader,
@@ -92,6 +93,22 @@ describe("@langfn/admin", () => {
       expect((await adapter.execute<any>("langfn.traces.list", {}, neighbour)).data.items).toEqual([]);
       await expect(adapter.execute("langfn.traces.get", { id: traceId }, neighbour)).rejects.toMatchObject({ code: "not_found" });
     }
+  });
+
+  it("reads only rows owned by the exact scope and skips malformed timestamps", async () => {
+    const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
+    const owner = langFnTraceOwner(scope);
+    const rows = [
+      { traceId: "own", tenantId: owner.tenantId, createdAt: 1e20, usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
+      { traceId: "foreign", tenantId: langFnTraceOwner({ ...scope, workspaceId: "other-workspace" }).tenantId },
+      { traceId: "unowned" },
+    ];
+    const reader = createLangFnTraceReader({ getTraces: async () => structuredClone(rows) });
+    const listed = await reader.list(scope);
+    expect(listed.map((trace) => trace.id)).toEqual(["own"]);
+    expect(listed[0]).toMatchObject({ startedAt: new Date(0).toISOString(), endedAt: null, totalTokens: 2 });
+    expect(await reader.get(scope, "foreign")).toBeNull();
+    expect(await reader.get(scope, "unowned")).toBeNull();
   });
 
   it("lists missing prompt variables in sorted order", async () => {

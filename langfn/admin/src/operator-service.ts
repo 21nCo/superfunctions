@@ -104,7 +104,8 @@ function traceView(scope: LangFnOperatorScope, trace: Record<string, unknown>): 
   const usage = (trace.usage ?? {}) as Record<string, unknown>;
   const cost = (trace.cost ?? {}) as Record<string, unknown>;
   const kind = traceKinds.find((value) => value === trace.kind) ?? "completion";
-  const createdAt = typeof trace.createdAt === "number" ? new Date(trace.createdAt).toISOString() : null;
+  const created = typeof trace.createdAt === "number" ? new Date(trace.createdAt) : null;
+  const createdAt = created && Number.isFinite(created.getTime()) ? created.toISOString() : null;
   return {
     id,
     scope,
@@ -126,10 +127,14 @@ function traceView(scope: LangFnOperatorScope, trace: Record<string, unknown>): 
 export function createLangFnTraceReader(
   source: { getTraces(query: TraceQuery): Promise<Record<string, unknown>[]> },
 ): LangFnTraceReader {
-  const list = async (scope: LangFnOperatorScope) =>
-    (await source.getTraces(langFnTraceOwner(scope)))
+  const list = async (scope: LangFnOperatorScope) => {
+    const owner = langFnTraceOwner(scope);
+    // Fail closed: project only rows whose stored owner is this exact scope.
+    return (await source.getTraces(owner))
+      .filter((trace) => trace.tenantId === owner.tenantId)
       .map((trace) => traceView(scope, trace))
       .filter((trace): trace is LangFnTraceRecord => trace !== null);
+  };
   return {
     list,
     async get(scope, id) {
