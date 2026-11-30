@@ -1155,14 +1155,16 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       }
       // The rows are judged before the watch is released, so a state forgotten in between still reaches them.
       return watched(true, () => listTokens(parentOnly), (scanned, watch) => {
-        // A state forgotten while the scan ran (a confirmed delete, a judged or a later expiry) still reaches its rows; past the bound, fail.
-        if (watch.overflow) throw fail('provider_error', 'The token list changed while it was read (too many tokens changed meanwhile)', parentOnly, { status: 200, retryable: true });
+        // A state forgotten while the scan ran (a confirmed delete, a judged or a later expiry) still reaches its rows.
         for (const token of scanned) recall(watch, token.id);
         // The validated scan's expiry reaches every token the minter already tracks, whatever its name, before anything is
         // pruned: it extends that token's handles and pending operations. The prefix only chooses the listings returned.
         for (const token of scanned) if (find(token.id)) tokenState(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY);
         // A mint whose POST is pending does not track its ID yet: record every ID the scan saw for it to check.
         if (pendingPosts > 0) for (const token of scanned) observeListed(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY);
+        // Past the watch's bound a forgotten state may be missing from the rows' judgement: the expiries above only raise what
+        // is known, so they still apply, but no listing is returned.
+        if (watch.overflow) throw fail('provider_error', 'The token list changed while it was read (too many tokens changed meanwhile)', parentOnly, { status: 200, retryable: true });
         pruneTokens();
         const found: CloudflareTokenListing[] = [];
         for (const token of scanned) {

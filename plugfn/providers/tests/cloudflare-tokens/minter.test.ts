@@ -1715,6 +1715,16 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
     }
   });
 
+  /** A full scan of `ids` tokens named `name` (50 a page) from `cfId(from)`, each listed until `expiresOn`. */
+  const pages = (from: number, ids = 5000, expiresOn = '2026-11-28T12:10:00Z'): RecordedResponse[] =>
+    Array.from({ length: Math.ceil(ids / 50) }, (_, page) => ({
+      status: 200,
+      body: envelope(
+        Array.from({ length: Math.min(50, ids) }, (_, i) => ({ id: cfId(from + page * 50 + i), name, status: 'active', expires_on: expiresOn, policies: [] })),
+        { result_info: { page: page + 1, per_page: 50, count: Math.min(50, ids), total_count: ids, total_pages: Math.ceil(ids / 50) } },
+      ),
+    }));
+
   /** Runs `body` with WeakRef stubbed so the test drops every weakly held state at an exact point (`collect`). */
   async function withDroppableRefs(body: (collect: () => void) => Promise<void>): Promise<void> {
     let collected = false;
@@ -1794,11 +1804,6 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
   });
 
   it('counts each ID once toward a pending scan\'s bound, so forgetting an ID it already holds never overflows it', async () => {
-    const pages = (from: number): RecordedResponse[] =>
-      Array.from({ length: 100 }, (_, page) => ({
-        status: 200,
-        body: listPage(Array.from({ length: 50 }, (_, i) => ({ id: cfId(from + page * 50 + i), name })), page + 1, 100, 5000),
-      }));
     const page2 = gate();
     const { minter, calls, advance } = minterWith([
       { status: 200, body: listPage([{ id: cfId(0xa00000), name: 'plugfn:other' }], 1, 2, 2) },
@@ -1818,11 +1823,6 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
   }, 30_000);
 
   it('never lets unrelated expiries pruned while a POST is pending overflow its watch, so a rejected token keeps its reported expiry', async () => {
-    const pages = (from: number, ids = 5000): RecordedResponse[] =>
-      Array.from({ length: Math.ceil(ids / 50) }, (_, page) => ({
-        status: 200,
-        body: listPage(Array.from({ length: Math.min(50, ids) }, (_, i) => ({ id: cfId(from + page * 50 + i), name })), page + 1, Math.ceil(ids / 50), ids),
-      }));
     const answer = gate();
     const denied: RecordedResponse = { status: 403, body: failure(9109, 'Unauthorized to access requested resource') };
     const { minter, calls, advance } = minterWith([
@@ -1846,6 +1846,33 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
     const error = await pending;
     if (error.revokeHandle !== undefined) await minter.revoke(error.revokeHandle as never);
     expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(0); // past its reported 12:10: no cleanup request
+  }, 30_000);
+
+  it('still gives a pending POST the expiry a scan listed when unrelated expiries overflow that scan\'s watch', async () => {
+    const [answer, scanned] = [gate(), gate()];
+    const { minter, calls, advance } = minterWith([
+      ...pages(0x100000, 5000, '2026-11-28T12:01:00Z'),
+      ...pages(0x200000, 5000, '2026-11-28T12:01:00Z'),
+      ...pages(0x300000, 1, '2026-11-28T12:01:00Z'),
+      { after: answer.opened, then: { echo: {} } }, // reports the requested 12:10
+      { after: scanned.opened, then: { status: 200, body: listingOf('2026-11-28T13:10:00Z') } },
+      { status: 200, body: listPage([], 1, 1) },
+      { status: 200, body: envelope({ id: TOKEN_ID }) },
+    ]);
+    const held = [await minter.list({ namePrefix: name }), await minter.list({ namePrefix: name }), await minter.list({ namePrefix: name })];
+    expect(held.map((rows) => rows.length)).toEqual([5000, 5000, 1]);
+    const pending = rejection(minter.mint(request));
+    const scan = minter.list({ namePrefix: 'plugfn:' }).then(() => 'listed', (e: unknown) => (e as CredentialMinterError).code);
+    await vi.waitFor(() => expect(calls.slice(-2).map((c) => c.method)).toEqual(['POST', 'GET']));
+    advance(7 * 60_000); // 12:07: the 10,001 listed 12:01 expiries have passed
+    await minter.list({ namePrefix: name }); // prunes them: the pending scan's watch overflows
+    scanned.open();
+    expect(['listed', 'provider_error']).toContain(await scan); // failed retryably or not, its rows reach the pending POST
+    answer.open();
+    const error = await pending;
+    expect([error.code, error.revokeHandle]).toEqual(['provider_error', undefined]);
+    expect(error.message).toContain('was listed with a later or unknown expires_on');
+    expect(calls.at(-1)!.method).toBe('DELETE');
   }, 30_000);
 
   it('counts only unpinned confirmed deletes toward the cap, so a delete held pinned never evicts a newer one', async () => {
