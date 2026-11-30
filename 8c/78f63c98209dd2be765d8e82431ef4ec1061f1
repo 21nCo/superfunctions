@@ -1,0 +1,23 @@
+plugfn/core/README.md
+  s_b62914e6e0f9ab::t_d2545f1dbff51a 237,239
+plugfn/providers/src/cloudflare-tokens/minter.ts
+  s_b62914e6e0f9ab::t_23037e435a546e 307-310,386,446-450,461,463-465,500,506-510,528-529,759-761,765-766,793-796,801-806,844-853,945-950,957-960,962-963,966,969
+plugfn/providers/tests/cloudflare-tokens/minter.test.ts
+  s_b62914e6e0f9ab::t_02423dfd666380 1149-1273
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8c78f63c98209dd2be765d8e82431ef4ec1061f1",
+  "prompts": {},
+  "sessions": {
+    "s_b62914e6e0f9ab": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22037-8a9d-7c03-8736-34292adec001",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
