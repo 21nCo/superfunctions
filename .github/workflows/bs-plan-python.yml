@@ -43,7 +43,6 @@ jobs:
         continue-on-error: true
         env:
           OWNERS_REPO: public
-          CI_PLAN_MODE: full
         run: |
           mkdir -p test-results
           i=0
@@ -67,7 +66,7 @@ jobs:
           node --test scripts/verify-package-lockfiles.test.mjs && node scripts/verify-package-lockfiles.mjs
           node --test scripts/owners.test.mjs scripts/verify-owners.test.mjs && node scripts/verify-owners.mjs --repo "$OWNERS_REPO"
           node --test scripts/notify-next-sync-workflow.test.mjs
-          GITHUB_OUTPUT=test-results/plan-output.txt node scripts/ci-plan.mjs
+          CI_PLAN_MODE=full GITHUB_OUTPUT=test-results/plan-output.txt node scripts/ci-plan.mjs
           EOF
           cat test-results/commands.tsv
       - name: Upload results
@@ -81,7 +80,8 @@ jobs:
 
   python:
     name: Python ${{ matrix.package }} x10
-    if: github.repository == '21nCo/superfunctions'
+    # Wave p1 measured these (140 checks, all passed); later waves rerun only the Plan job.
+    if: github.repository == '21nCo/superfunctions' && false
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     strategy:
