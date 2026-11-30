@@ -232,7 +232,7 @@ DataFn does not record a deletion as a durable event for a cleanup job, and it d
 - Nothing is stored in the delete's transaction to say which rows were removed. A cascade (application or database) removes attachment rows without telling you, and DataFn does not report which version of a row a delete removed or the join rows an `unrelate` removes.
 - Nothing retries a FileFn call that fails after the DataFn delete committed, and nothing re-checks that no other record references the file before it is deleted.
 
-So `detachFile` deletes the file only for the attachment the caller deleted itself, once. If `files.deleteFile` fails, or a cascade removed the attachment, the file stays in FileFn. That is the safe failure described above: keep such files rather than deleting files that no attachment row references.
+So `detachFile` deletes the file only for the attachment the caller deleted itself, once. If a cascade removed the attachment, `detachFile` never runs and the file stays in FileFn. If `files.deleteFile` throws, times out or the process stops during the call, the outcome is unknown: the delete may or may not have taken effect in FileFn, so don't treat the error as proof that the file is still there. Re-check the file's state in FileFn before you retry, report or reuse it. Leaving a file behind is the safe failure here: an orphaned file is better than deleting a file that an attachment row still references.
 
 ## Quota and limits
 
