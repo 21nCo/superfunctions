@@ -1165,6 +1165,26 @@ async def test_an_artifact_naming_a_version_of_another_file_is_never_listed_or_s
     assert storage.sign_calls == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_artifacts_of_the_current_version_published_with_an_earlier_timestamp_still_list_and_sign(standalone: bool) -> None:
+    # An upload completion takes its timestamp, a concurrent completion then
+    # creates the parent, and the first one replaces it: the parent's current
+    # version is older than the parent row itself.
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    later = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
+    db.tables["files"] = [{**db.tables["files"][0], "createdAt": later, "updatedAt": later}]
+    storage = RecordingSigningStorage()
+    service = _artifact_read_service(db, storage, standalone)
+    owner = _ctx("user_123")
+
+    assert [row["artifactId"] for row in await service.list_artifacts("file_001", owner)] == ["art_001"]
+    for file_id in ("file_001", None):
+        await service.get_artifact_download_url("art_001", owner, file_id=file_id)
+    assert storage.sign_calls == ["org_123/user_123/file_001/ver_001-a.png.thumb.png"] * 2
+
+
 class _RecreateOnArtifactLookupDB(FakeDB):
     """Deletes and recreates the parent for another owner right after the
     first artifact lookup, leaving the old generation's artifact row behind."""
