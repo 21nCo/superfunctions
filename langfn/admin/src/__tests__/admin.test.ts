@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { LangFn, models } from "langfn";
+import { LangFn, models, observability } from "langfn";
 import { createAdminClient, validateAdminCapabilityManifest, type AdminOperationContext } from "@superfunctions/admin";
 import {
   createLangFnAdminAdapter,
   createLangFnAdminClient,
   createLangFnOperatorService,
+  createLangFnTraceReader,
   langFnAdminCapability,
   MemoryLangFnOperatorStore,
   type LangFnOperatorScope,
@@ -17,6 +18,17 @@ function context(projectId: string, workspaceId = "workspace", environmentId?: s
 }
 function legacyContext(projectId: string): AdminOperationContext {
   return { ...context(projectId), scope: { organizationId: "installation", workspaceId: "workspace", projectId } };
+}
+/** Minimal database adapter for LangFn's real scope-aware TraceStorage (eq filters only). */
+function traceTable() {
+  const rows: Record<string, unknown>[] = [];
+  const matches = (row: Record<string, unknown>, where: Array<{ field: string; value: unknown }> = []) =>
+    where.every((clause) => row[clause.field] === clause.value);
+  return {
+    async create(params: { data: Record<string, unknown> }) { rows.push(structuredClone(params.data)); return params.data; },
+    async findOne(params: { where: Array<{ field: string; value: unknown }> }) { return rows.find((row) => matches(row, params.where)) ?? null; },
+    async findMany(params: { where?: Array<{ field: string; value: unknown }> }) { return rows.filter((row) => matches(row, params.where)); },
+  };
 }
 function scopeKey(scope: LangFnOperatorScope): string {
   return `${scope.installationId}/${scope.workspaceId}/${scope.projectId}/${scope.environmentId ?? ""}`;
@@ -56,6 +68,40 @@ describe("@langfn/admin", () => {
     expect(otherWorkspace.data.items).toEqual([]);
     expect(otherEnvironment.data.items).toEqual([]);
     expect((await adapter.execute<any>("langfn.profiles.list", {}, legacyContext("same-project"))).data.items).toHaveLength(2);
+  });
+
+  it("lists and fetches a prompt run trace only in the scope that produced it", async () => {
+    const client = new LangFn({
+      model: new models.MockChatModel({ responses: ["Hello Ada"], usage: { prompt_tokens: 4, completion_tokens: 2 } }),
+      observability: { enabled: true, traceStorage: new observability.TraceStorage(traceTable() as never) },
+    });
+    const adapter = createLangFnAdminAdapter(createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader(client), client: async () => client }));
+    const own = context("same-project", "workspace", "staging");
+    await adapter.execute("langfn.profiles.upsert", { id: "primary", name: "Primary", provider: "mock", model: "mock-1" }, own);
+    await adapter.execute("langfn.prompts.upsert", { id: "welcome", name: "Welcome", template: "Welcome {{name}}" }, own);
+    const run = await adapter.execute<any>("langfn.prompts.run", { promptId: "welcome", profileId: "primary", variables: { name: "Ada" } }, own);
+    const traceId: string = run.data.item.traceId;
+    expect(traceId).toEqual(expect.any(String));
+
+    const listed = await adapter.execute<any>("langfn.traces.list", {}, own);
+    expect(listed.data.items.map((trace: { id: string }) => trace.id)).toEqual([traceId]);
+    expect(listed.data.items[0]).toMatchObject({ kind: "completion", status: "succeeded", promptTokens: 4, completionTokens: 2, totalTokens: 6 });
+    expect((await adapter.execute<any>("langfn.traces.get", { id: traceId }, own)).data.item.id).toBe(traceId);
+
+    for (const neighbour of [context("same-project", "other-workspace", "staging"), context("same-project", "workspace", "production"), context("same-project", "workspace"), context("other-project", "workspace", "staging")]) {
+      expect((await adapter.execute<any>("langfn.traces.list", {}, neighbour)).data.items).toEqual([]);
+      await expect(adapter.execute("langfn.traces.get", { id: traceId }, neighbour)).rejects.toMatchObject({ code: "not_found" });
+    }
+  });
+
+  it("lists missing prompt variables in sorted order", async () => {
+    const complete = vi.fn();
+    const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: { list: async () => [], get: async () => null }, client: () => ({ complete }) });
+    await service.upsertProfile({ id: "primary", name: "Primary", provider: "mock", model: "mock-1" }, context("same-project"));
+    await service.upsertPrompt({ id: "letter", name: "Letter", template: "{{zeta}} {{alpha}} {{Mid}} {{beta}}" }, context("same-project"));
+    await expect(service.runPrompt({ promptId: "letter", profileId: "primary", variables: { beta: "b" } }, context("same-project")))
+      .rejects.toThrow("Missing prompt variables: alpha, Mid, zeta.");
+    expect(complete).not.toHaveBeenCalled();
   });
 
   it("exposes named typed methods and common capability methods", async () => {

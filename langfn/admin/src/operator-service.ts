@@ -1,4 +1,4 @@
-import type { CompletionResponse, LangFn, ProviderName } from "langfn";
+import type { CompletionResponse, LangFn, ProviderName, TraceQuery } from "langfn";
 import { AdminError, adminScopeRootId, type AdminOperationContext } from "@superfunctions/admin";
 
 export interface LangFnOperatorScope {
@@ -69,10 +69,73 @@ export interface LangFnOperatorStore {
   deletePrompt(scope: LangFnOperatorScope, id: string): Promise<boolean>;
 }
 
-/** Scope-aware adapter over the application's real LangFn trace storage. */
+/**
+ * Scope-aware adapter over the application's real LangFn trace storage.
+ * Prompt runs stamp traces with `langFnTraceOwner(scope)`; a reader must return
+ * only traces owned by that value. `createLangFnTraceReader` does this.
+ */
 export interface LangFnTraceReader {
   list(scope: LangFnOperatorScope): Promise<LangFnTraceRecord[]>;
   get(scope: LangFnOperatorScope, id: string): Promise<LangFnTraceRecord | null>;
+}
+
+/**
+ * Trace ownership for an administration scope. LangFn stores `tenantId` from
+ * request metadata on each trace and filters scoped trace queries by it, so
+ * every scope part (installation, workspace, project, environment) takes part.
+ */
+export function langFnTraceOwner(scope: LangFnOperatorScope): { tenantId: string } {
+  const parts = [scope.installationId, scope.workspaceId, scope.projectId, scope.environmentId];
+  return { tenantId: `langfn-admin:${JSON.stringify(parts)}` };
+}
+
+const traceKinds: readonly LangFnTraceRecord["kind"][] = ["completion", "chat", "stream", "agent", "workflow"];
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+function traceView(scope: LangFnOperatorScope, trace: Record<string, unknown>): LangFnTraceRecord | null {
+  const id = text(trace.traceId);
+  if (!id) return null;
+  const usage = (trace.usage ?? {}) as Record<string, unknown>;
+  const cost = (trace.cost ?? {}) as Record<string, unknown>;
+  const kind = traceKinds.find((value) => value === trace.kind) ?? "completion";
+  const createdAt = typeof trace.createdAt === "number" ? new Date(trace.createdAt).toISOString() : null;
+  return {
+    id,
+    scope,
+    provider: text(trace.provider),
+    model: text(trace.model),
+    kind,
+    status: trace.status === "error" ? "failed" : "succeeded",
+    promptTokens: count(usage.prompt_tokens),
+    completionTokens: count(usage.completion_tokens),
+    totalTokens: count(usage.total_tokens),
+    costTotal: count(cost.total),
+    currency: text(cost.currency) || "USD",
+    startedAt: createdAt ?? new Date(0).toISOString(),
+    endedAt: createdAt,
+  };
+}
+
+/** Read traces written by admin prompt runs through a LangFn client's scope-aware trace store. */
+export function createLangFnTraceReader(
+  source: { getTraces(query: TraceQuery): Promise<Record<string, unknown>[]> },
+): LangFnTraceReader {
+  const list = async (scope: LangFnOperatorScope) =>
+    (await source.getTraces(langFnTraceOwner(scope)))
+      .map((trace) => traceView(scope, trace))
+      .filter((trace): trace is LangFnTraceRecord => trace !== null);
+  return {
+    list,
+    async get(scope, id) {
+      return (await list(scope)).find((trace) => trace.id === id) ?? null;
+    },
+  };
 }
 
 /** Explicit in-memory implementation for tests and local development. */
@@ -171,7 +234,7 @@ function renderPrompt(template: string, variables: Record<string, string>): stri
     return value;
   });
   if (missing.size > 0) {
-    throw new AdminError("invalid_argument", `Missing prompt variables: ${[...missing].sort().join(", ")}.`);
+    throw new AdminError("invalid_argument", `Missing prompt variables: ${[...missing].sort((left, right) => left.localeCompare(right)).join(", ")}.`);
   }
   return output;
 }
@@ -280,6 +343,7 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       const rendered = renderPrompt(prompt.template, input.variables ?? {});
       const response = await (await options.client(profile, context)).complete(rendered, {
         metadata: {
+          ...langFnTraceOwner(scope),
           adminRequestId: context.requestId,
           promptId: prompt.id,
           profileId: profile.id,
