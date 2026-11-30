@@ -1,0 +1,71 @@
+.github/workflows/datafn-postgres.yml
+  s_39afba83b19ba5::t_52bb6d40c43dde 5-6
+datafn/cli/package.json
+  s_f31cb298f994da::t_b7fad493bc203a 30
+datafn/client/package.json
+  s_f31cb298f994da::t_58a2153d424a37 23
+datafn/core/package.json
+  s_f31cb298f994da::t_f8b11b89f7a9ab 3
+datafn/docs/content/docs/recipes/filefn-integration.mdx
+  s_c0fd0d5ca96800::t_58d705d13f473b 228-236
+datafn/docs/public/llms-full.txt
+  s_39afba83b19ba5::t_8b0d44184e9d8b 22568-22576
+datafn/extfn/package.json
+  s_f31cb298f994da::t_9b7b9c6a934dd3 35
+datafn/server/__tests__/drizzle-sqlite/suite.ts
+  s_f31cb298f994da::t_e38dfbdd1ba748 62
+datafn/server/__tests__/relation-refusals.test.ts
+  s_39afba83b19ba5::t_5f06e794b40732 2-6,13,18-19,78-122,144,151,185,233,240,242,313-314,323,328
+datafn/server/package.json
+  s_f31cb298f994da::t_95f1fb4a9c05e1 57
+datafn/server/src/execution/idempotency-db.ts
+  s_f31cb298f994da::t_d68d73699bf81d 152
+datafn/server/src/execution/mutation/execute.ts
+  s_39afba83b19ba5::t_2d61186dba32dd 1324-1335,1455,1504-1510,1545,1600,1627-1633,1647,1672,1761
+datafn/server/src/execution/mutation/relations.ts
+  s_39afba83b19ba5::t_f5bc15137211e2 764,791-792,796-803,887
+datafn/server/src/execution/sync/push.ts
+  s_39afba83b19ba5::t_d396a2a9c634e4 1194-1195,1198,1204,1211,1213,1217-1219,1305-1326,1397,1476,1479,1483
+datafn/svelte/package.json
+  s_f31cb298f994da::t_d22e69c6fa5824 22
+datafn/swift-bridge/package.json
+  s_f31cb298f994da::t_3055134bbc447e 27
+scripts/verify-package-lockfiles.mjs
+  s_f31cb298f994da::t_3259cec5ddaf0b 10
+scripts/verify-package-lockfiles.test.mjs
+  s_f31cb298f994da::t_6b6e2e81a1814d 55
+package-lock.json
+  s_39afba83b19ba5::t_0206417a8e4529 8962,9167,9203,10190,10214,10278,10513
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c791b42683154b9ffea4ea743d03f5ffbd0867b4",
+  "prompts": {},
+  "sessions": {
+    "s_39afba83b19ba5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bcd372f6-acca-471f-a8eb-73949ced9c48",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c0fd0d5ca96800": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9b9925ea-46e9-46ab-ab08-2954bc494dcf",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_f31cb298f994da": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "aeaa829d-5f18-4423-9e73-a02a73171754",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
