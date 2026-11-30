@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMcpFnServer, McpFnError, McpFnRegistry, McpFnValidationError, type McpFnRequestExtra } from "../src/index.js";
 import { fromOpenAPI, httpExecutor, type HttpExecutorHeaderSource, type OpenApiExecutor, type OpenApiOperation } from "../src/openapi/index.js";
 import { requestExtra } from "./openapi-helpers.js";
+import { expectLinearTiming, onCI } from "./openapi-timing.js";
 
 interface Received {
   method: string;
@@ -3403,15 +3404,18 @@ describe("httpExecutor security arrays shared by many operations", () => {
   });
 
   it("inspects one large array once, however many operations (excluded ones included) reference it", () => {
-    const security: unknown[] = Array.from({ length: 2000 }, () => ({}));
-    const started = performance.now();
-    const { tools } = fromOpenAPI(documentWith(security, 5000), {
-      executor: httpExecutor({ baseUrl: api.origin }),
-      include: ["op0"],
-    });
-    expect(performance.now() - started).toBeLessThan(400);
+    // Scale both dimensions so inspecting the full array for every operation costs about 4x.
+    const convert = (requirements: number, operations: number) => fromOpenAPI(
+      documentWith(Array.from({ length: requirements }, () => ({})), operations),
+      { executor: httpExecutor({ baseUrl: api.origin }), include: ["op0"] },
+    );
+    const { tools } = expectLinearTiming(
+      () => convert(1000, 2500),
+      () => convert(2000, 5000),
+      onCI ? 800 : 400,
+    );
     expect(tools.map((tool) => tool.name)).toEqual(["op0"]);
-  });
+  }, 10_000);
 
   it("still marks a class-instance entry of the shared array for every operation that uses it", () => {
     class Requirement {}
