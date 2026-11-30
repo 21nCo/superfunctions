@@ -463,6 +463,45 @@ function pauseNextPendingPut(backend: ReturnType<typeof recordStore>) {
   return { paused, resume };
 }
 
+/**
+ * Holds the next write of a pending record (not the index) until `resume()`,
+ * then lets it land and either reports a failure (a lost acknowledgement) or
+ * never answers (the writer stopped before it could settle the record).
+ */
+function interruptNextPendingPut(
+  backend: ReturnType<typeof recordStore>,
+  afterLanding: "throw" | "stop",
+) {
+  const put = backend.store.put.bind(backend.store);
+  let reached!: () => void;
+  let resume!: () => void;
+  let landed!: () => void;
+  const paused = new Promise<void>((resolve) => { reached = resolve; });
+  const gate = new Promise<void>((resolve) => { resume = resolve; });
+  const written = new Promise<void>((resolve) => { landed = resolve; });
+  let armed = true;
+  backend.store.put = async (key, value, options) => {
+    if (!armed || !key.includes(":pending:")) return put(key, value, options);
+    armed = false;
+    reached();
+    await gate;
+    await put(key, value, options);
+    landed();
+    if (afterLanding === "throw") throw new Error("test: acknowledgement lost");
+    return new Promise<boolean>(() => undefined);
+  };
+  return { paused, resume, written };
+}
+
+function pendingIndexEntries(records: Map<string, McpFnEncryptedSessionRecord>): unknown[] {
+  const record = records.get("session-1:pending-index");
+  if (!record) return [];
+  const envelope = JSON.parse(record.ciphertext.slice("sealed:".length)) as {
+    value: { entries: unknown[] } | null;
+  };
+  return envelope.value?.entries ?? [];
+}
+
 describe.each([true, false])(
   "encrypted pending records on a record store that ignores retainUntil (versioned: %s)",
   (versioned) => {
@@ -647,6 +686,77 @@ describe.each([true, false])(
       await binding;
       // Whatever the binding left is listed, so a clear reclaims it.
       await worker(session()).invalidateCredentials("all");
+      expect(pendingRecordKeys(backend.records)).toEqual([]);
+    });
+
+    it("deletes a record whose write landed with a lost acknowledgement after another worker's clear", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      const { paused, resume } = interruptNextPendingPut(backend, "throw");
+      // The start is admitted and listed, then a clear on another worker runs
+      // wholly before its record write lands.
+      const started = worker(session()).state();
+      await paused;
+      await worker(session()).invalidateCredentials("all");
+      resume();
+      await expect(started).rejects.toThrow("test: acknowledgement lost");
+      expect(pendingRecordKeys(backend.records)).toHaveLength(1);
+      await worker(session()).invalidateCredentials("all");
+      expect(pendingRecordKeys(backend.records)).toEqual([]);
+    });
+
+    it("deletes a record whose writer stopped after another worker's clear, without that worker settling it", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      const { paused, resume, written } = interruptNextPendingPut(backend, "stop");
+      // The starting worker is discarded once its write lands: it never settles.
+      void worker(session()).state();
+      await paused;
+      await worker(session()).invalidateCredentials("all");
+      resume();
+      await written;
+      expect(pendingRecordKeys(backend.records)).toHaveLength(1);
+      // The next change on another worker, here a start, deletes it.
+      const next = await worker(session()).state();
+      expect(pendingRecordKeys(backend.records)).toHaveLength(1);
+      await expect(worker(session()).validateAuthorizationState(next)).resolves.toBeUndefined();
+      expect(pendingRecordKeys(backend.records)).toEqual([]);
+    });
+
+    it("deletes a record a binding wrote back after a clear when the binding's worker stopped before settling", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      const provider = worker(session());
+      const state = await provider.state();
+      await provider.saveCodeVerifier("test-code-verifier");
+      const { paused, resume, written } = interruptNextPendingPut(backend, "stop");
+      void provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"));
+      await paused;
+      await worker(session()).invalidateCredentials("all");
+      resume();
+      await written;
+      await worker(session()).invalidateCredentials("all");
+      expect(pendingRecordKeys(backend.records)).toEqual([]);
+    });
+
+    it("admits the bound of new authorizations after a clear and keeps the index bounded", async () => {
+      const { backend, session } = retentionIgnoringSession(versioned);
+      for (let index = 0; index < LIMIT; index += 1) await worker(session()).state();
+      await worker(session()).invalidateCredentials("all");
+      expect(pendingRecordKeys(backend.records)).toEqual([]);
+      // Reclaimed entries whose record was deleted take no place.
+      const states: string[] = [];
+      for (let index = 0; index < LIMIT; index += 1) states.push(await worker(session()).state());
+      await expect(worker(session()).state()).rejects.toMatchObject({
+        code: "MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT",
+      });
+      for (const state of states) {
+        await expect(worker(session()).validateAuthorizationState(state)).resolves.toBeUndefined();
+      }
+      // Starting and clearing over and over keeps at most the bound of live
+      // entries plus the bound of reclaimed ones.
+      for (let index = 0; index < 3 * LIMIT; index += 1) {
+        await worker(session()).state();
+        await worker(session()).invalidateCredentials("all");
+        expect(pendingIndexEntries(backend.records).length).toBeLessThanOrEqual(2 * LIMIT);
+      }
       expect(pendingRecordKeys(backend.records)).toEqual([]);
     });
   },

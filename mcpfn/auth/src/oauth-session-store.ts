@@ -524,21 +524,39 @@ interface PendingIndexEntry {
   expiresAt: number;
   /** The pending-authorization generation the record was created in. */
   generation: string;
+  /**
+   * Set once the record was reclaimed (cleared, retired, taken, deleted or
+   * expired). The entry stays listed, and every later change of the index
+   * deletes the record again, so a write of it that was still under way when
+   * it was reclaimed (a start, or an unversioned binding, whose writer may
+   * since have stopped) cannot leave a record nothing lists.
+   */
+  reclaimed?: true;
 }
 
-/** The index's change and the records to delete before it is written. */
+/**
+ * The index's change. `entries` and `reclaim` are drawn from the live
+ * entries; the reclaimed ones are handled by `updatePendingIndex`.
+ */
 interface PendingIndexChange {
+  /** The live entries that stay live. */
   entries: PendingIndexEntry[];
+  /** Live entries (or a just-written record) to reclaim now. */
   reclaim: PendingIndexEntry[];
   /**
    * A new authorization's entry, listed only while fewer than the bound of
-   * entries remain listed after the reclaim, counting the entries whose
-   * record could not be deleted; otherwise the start is refused.
+   * entries are live or hold a record that could not be deleted; otherwise
+   * the start is refused.
    */
   add?: PendingIndexEntry;
 }
 
 const PENDING_INDEX_PART = "pending-index";
+/**
+ * Reclaimed entries whose record was deleted that the index keeps listed;
+ * the oldest goes, with a final delete, when a newer one would exceed this.
+ */
+const PENDING_INDEX_RECLAIMED_LIMIT = PENDING_AUTHORIZATION_LIMIT;
 
 const TOKEN_RECORD_WRITE_ATTEMPTS = 16;
 /** Conditional deletes a refresh-claim release tries before it reports failure. */
@@ -549,7 +567,9 @@ const REFRESH_CLAIM_RELEASE_ATTEMPTS = 8;
  * Each pending authorization is its own record, keyed by a hash of its state.
  * A per-session index lists those records, so expired, retired and abandoned
  * ones are deleted and at most 64 live ones exist at once, whether or not the
- * record store honours `retainUntil`.
+ * record store honours `retainUntil`. Reclaimed records stay listed for a
+ * while and are deleted again by each change of the index (see
+ * `updatePendingIndex`).
  */
 export function createEncryptedMcpFnOAuthSessionStore(options: {
   namespace: string;
@@ -656,50 +676,91 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
    * before the generation: an index entry of a newer generation was written
    * after that generation began, so `change` never sees an entry newer than
    * the generation it is given, and never reclaims a flow started after it.
-   * The records `change` reclaims are deleted before the index is written; one
-   * whose delete fails stays listed and is tried again by a later change.
-   * Once the index is written they are deleted again: a delayed write of one
-   * of them (a start or an unversioned binding) that lands between the first
-   * delete and the index write is removed, and one that lands later finds
-   * its entry gone when it settles (see `settlePendingRecord`). On a
-   * versioned store the write is conditional on the index read, so concurrent
-   * changes from several workers all land; without versioning the last writer
-   * wins and another worker's concurrent entry can be lost. Resolves the
-   * generation `change` was given; throws MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT
-   * after writing the index when `add` is refused.
+   *
+   * A reclaimed entry stays listed, marked `reclaimed`: no change drops an
+   * entry whose record may still be written. Every change deletes the record
+   * of each reclaimed entry, those it reclaims and those reclaimed earlier,
+   * before it writes the index, and those it reclaims again after that, so a
+   * write that lands after a reclaim (even one whose writer then stopped) is
+   * removed by the next change. A reclaimed entry is dropped, with that
+   * delete as its final one, only once its authorization is past
+   * `expiresAt + MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS` by `now`
+   * (given by starts only) or once `PENDING_INDEX_RECLAIMED_LIMIT` newer
+   * reclaimed entries are listed. One whose delete failed stays listed and
+   * counts toward the bound of live authorizations, so a start is refused
+   * instead of exceeding it.
+   *
+   * On a versioned store the write is conditional on the index read, so
+   * concurrent changes from several workers all land; without versioning the
+   * last writer wins and another worker's concurrent entry can be lost.
+   * Resolves the generation `change` was given; throws
+   * MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT after writing the index when `add`
+   * is refused.
    */
   const updatePendingIndex = async (
-    change: (entries: PendingIndexEntry[], generation: string) => PendingIndexChange,
+    change: (
+      live: PendingIndexEntry[],
+      generation: string,
+      reclaimed: PendingIndexEntry[],
+    ) => PendingIndexChange,
+    now?: number,
   ): Promise<string> => {
     for (let attempt = 0; attempt < TOKEN_RECORD_WRITE_ATTEMPTS; attempt += 1) {
       const stored = await read<unknown>(PENDING_INDEX_PART);
       const generation = await currentGeneration();
       const entries = asPendingIndexEntries(stored.value);
-      const { entries: next, reclaim, add } = change(entries, generation);
-      const deleted: PendingIndexEntry[] = [];
-      for (const entry of reclaim) {
+      const live = entries.filter((entry) => !entry.reclaimed);
+      const earlier = entries.filter((entry) => entry.reclaimed);
+      const { entries: kept, reclaim, add } = change(live, generation, earlier);
+      // A part listed live (or added) keeps its record; any older reclaimed
+      // entry for the same state is replaced by it.
+      const liveParts = new Set([...kept, ...(add ? [add] : [])].map((entry) => entry.part));
+      const byPart = new Map<string, PendingIndexEntry>();
+      for (const entry of [...earlier, ...reclaim]) {
+        if (liveParts.has(entry.part)) continue;
+        byPart.delete(entry.part);
+        byPart.set(entry.part, { ...entry, reclaimed: true });
+      }
+      const reclaimed = [...byPart.values()];
+      const outcomes = await Promise.all(reclaimed.map(async (entry) => {
         try {
           await options.store.delete(key(entry.part));
-          deleted.push(entry);
+          return true;
         } catch {
-          next.push(entry);
+          return false;
         }
-      }
-      // Entries whose delete failed still have a record, so they count.
-      const admitted = add !== undefined && next.length < PENDING_AUTHORIZATION_LIMIT;
-      if (admitted) next.push(add);
+      }));
+      const failed = reclaimed.filter((_, index) => !outcomes[index]);
+      const deleted = reclaimed.filter((_, index) => outcomes[index]);
+      // A record still held after a failed delete keeps its entry. One that
+      // was deleted keeps it until its retention passed or newer ones push it
+      // out; this delete was then its last.
+      const retained = new Set(deleted
+        .filter((entry) => now === undefined ||
+          entry.expiresAt + MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS > now)
+        .slice(-PENDING_INDEX_RECLAIMED_LIMIT));
+      const next = [
+        ...kept,
+        ...reclaimed.filter((entry, index) => !outcomes[index] || retained.has(entry)),
+      ];
+      // Records that could not be deleted still exist, so they count.
+      const admitted = add !== undefined && kept.length + failed.length < PENDING_AUTHORIZATION_LIMIT;
+      if (admitted) next.splice(kept.length, 0, add);
       if (JSON.stringify(next) !== JSON.stringify(entries)) {
         const written = await write(PENDING_INDEX_PART, { entries: next }, {
           ...(versioned ? { expectedVersion: conditionOf(stored) } : {}),
         });
         if (!written) continue;
-        for (const entry of deleted) {
-          try {
-            await options.store.delete(key(entry.part));
-          } catch {
-            // Only a write that raced the first delete can have left a record.
-          }
-        }
+        const reclaimedNow = new Set(reclaim.map((entry) => entry.part));
+        await Promise.all(deleted
+          .filter((entry) => reclaimedNow.has(entry.part))
+          .map(async (entry) => {
+            try {
+              await options.store.delete(key(entry.part));
+            } catch {
+              // The entry is still listed (or this was its final delete).
+            }
+          }));
       }
       if (add !== undefined && !admitted) throw pendingAuthorizationLimitError("encrypted");
       return generation;
@@ -710,18 +771,18 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     );
   };
   /**
-   * Removes a record's index entry once its record is gone. The record is
-   * deleted again with the entry (a delayed unversioned binding may have
-   * written it back). A failure only leaves the entry listed: it counts
-   * toward the bound until the authorization expires and is reclaimed after
-   * that.
+   * Reclaims a record's index entry once its record was deleted. The entry
+   * stays listed as reclaimed, so a later change deletes the record again if
+   * a delayed write (an unversioned binding) put it back. A failure only
+   * leaves the entry live: it counts toward the bound until the
+   * authorization expires and is reclaimed after that.
    */
   const forgetPendingRecord = async (part: string) => {
     try {
-      await updatePendingIndex((entries) => {
-        const listed = entries.filter((entry) => entry.part === part);
-        return { entries: entries.filter((entry) => entry.part !== part), reclaim: listed };
-      });
+      await updatePendingIndex((live) => ({
+        entries: live.filter((entry) => entry.part !== part),
+        reclaim: live.filter((entry) => entry.part === part),
+      }));
     } catch {
       // Bookkeeping only; see above.
     }
@@ -730,24 +791,27 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
    * Called after a pending record is written without a condition (a start,
    * or a binding on an unversioned store), so that no record outlives its
    * entry. The index and generation are read after the write. A record whose
-   * generation was retired meanwhile is deleted: the clear that retired it
-   * may have run wholly before the write. A record whose entry is no longer
-   * listed was reclaimed (or, on a versioned store, taken) by another change
-   * whose delete may have come before the write: a versioned store deletes it
-   * again; without versioning the entry may instead have been lost to a
-   * concurrent last-writer-wins index write, so it is listed again.
+   * generation was retired meanwhile is reclaimed: the clear that retired it
+   * may have run wholly before the write. One whose entry was reclaimed is
+   * deleted again (every change does that). One that is not listed at all
+   * is reclaimed on a versioned store; without versioning its entry may have
+   * been lost to a concurrent last-writer-wins index write, so it is listed
+   * again. This is not what keeps a record reclaimable when the writer stops
+   * before settling: the reclaimed entry the other change left listed is.
    */
-  const settlePendingRecord = (written: PendingIndexEntry) =>
-    updatePendingIndex((entries, generation) => {
-      const listed = entries.some((entry) => entry.part === written.part);
-      if (generation !== written.generation || (!listed && versioned)) {
+  const settlePendingRecord = (written: PendingIndexEntry, now?: number) =>
+    updatePendingIndex((live, generation, reclaimed) => {
+      const listed = live.some((entry) => entry.part === written.part);
+      const wasReclaimed = reclaimed.some((entry) => entry.part === written.part);
+      if (generation !== written.generation || (!listed && !wasReclaimed && versioned)) {
         return {
-          entries: entries.filter((entry) => entry.part !== written.part),
+          entries: live.filter((entry) => entry.part !== written.part),
           reclaim: [written],
         };
       }
-      return { entries: listed ? entries : [...entries, written], reclaim: [] };
-    });
+      if (listed || wasReclaimed) return { entries: live, reclaim: [] };
+      return { entries: [...live, written], reclaim: [] };
+    }, now);
   return {
     security: "encrypted",
     consistency: versioned ? "compare-and-set" : "last-writer-wins",
@@ -853,13 +917,13 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       await options.store.delete(key("state"));
       const part = pendingPart(value.state);
       const now = value.createdAt;
-      // The record is listed before it is written and settled after it (see
-      // `settlePendingRecord`), so a clear or reclaim that runs in between
-      // cannot leave it unlisted. The generation is read before the record is
-      // written: a clear that lands in between retires the new record, and
-      // the settle deletes it.
-      const generation = await updatePendingIndex((entries, current) => {
-        const others = entries.filter((entry) => entry.part !== part);
+      // The record is listed before it is written. A clear or reclaim that
+      // runs before the write lands leaves the entry listed as reclaimed, so
+      // the next change deletes the record even if this worker stops before
+      // it settles. The generation is read before the record is written: a
+      // clear that lands in between retires the new record.
+      const generation = await updatePendingIndex((live, current) => {
+        const others = live.filter((entry) => entry.part !== part);
         // Retired records are refused, and records past their retention may
         // be reported as unknown: neither is kept.
         let kept = others.filter((entry) =>
@@ -880,12 +944,13 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
           reclaim,
           add: { part, expiresAt: value.expiresAt, generation: current },
         };
-      });
+      }, now);
       const { codeVerifier: _unbound, ...created } = value;
-      // A failed write keeps its entry: the put may have landed before it
-      // failed, and the entry is reclaimed once the authorization expires.
+      // A failed write keeps its entry, live or reclaimed: the put may have
+      // landed before it failed. A live entry is reclaimed once the
+      // authorization expires; a reclaimed one is deleted by the next change.
       await write(part, { ...created, generation }, retention(value));
-      await settlePendingRecord({ part, expiresAt: value.expiresAt, generation });
+      await settlePendingRecord({ part, expiresAt: value.expiresAt, generation }, now);
     },
     async getPendingAuthorization(state) {
       return (await readPending(state)).value;
@@ -902,7 +967,8 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
         });
         if (!bound) continue;
         // Without versioning the write can recreate a record a clear, take
-        // or reclaim deleted after the read; settling lists it or deletes it.
+        // or reclaim deleted after the read. That change left its entry listed
+        // as reclaimed, so the next change deletes it; settling does so now.
         if (!versioned) {
           await settlePendingRecord({ part, expiresAt: value.expiresAt, generation });
         }
@@ -926,7 +992,7 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
         await options.store.delete(key(part));
       } catch (error) {
         // A versioned take already landed its removal marker; only cleanup
-        // failed. The entry stays listed, so a later change reclaims it.
+        // failed. The entry stays live, so a later change reclaims it.
         if (!versioned) throw error;
         return value;
       }
@@ -1006,11 +1072,13 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
         if (removesTokens) await options.store.delete(key("tokens"));
       }
       if (retiresPending) {
-        // The retired records are refused already; this deletes them. A flow
-        // started in the new generation, or a newer one, keeps its record.
-        await updatePendingIndex((entries, generation) => ({
-          entries: entries.filter((entry) => entry.generation === generation),
-          reclaim: entries.filter((entry) => entry.generation !== generation),
+        // The retired records are refused already; this deletes them and
+        // keeps their entries listed as reclaimed, so a start whose record
+        // write is still under way cannot leave it unlisted. A flow started
+        // in the new generation, or a newer one, keeps its record.
+        await updatePendingIndex((live, generation) => ({
+          entries: live.filter((entry) => entry.generation === generation),
+          reclaim: live.filter((entry) => entry.generation !== generation),
         }));
       }
     },
@@ -1134,7 +1202,12 @@ function asPendingIndexEntries(value: unknown): PendingIndexEntry[] {
     ) {
       return [];
     }
-    return [{ part: fields.part, expiresAt: fields.expiresAt, generation: fields.generation }];
+    return [{
+      part: fields.part,
+      expiresAt: fields.expiresAt,
+      generation: fields.generation,
+      ...(fields.reclaimed === true ? { reclaimed: true as const } : {}),
+    }];
   });
 }
 

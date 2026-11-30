@@ -232,22 +232,33 @@ generations and of authorizations past their 24-hour retention grace, and, at
 fails with the same error and no live sign-in is dropped. A clear that retires
 pending authorizations (`"all"`, `"state"` or `"verifier"`) deletes every
 listed record of the retired generations, and a callback, or an exchange
-finished without one, removes its own entry. A start lists its record
+finished without one, reclaims its own entry. A start lists its record
 before writing it and checks the index again after the write: a record whose
 generation a clear retired in between is deleted, and, on a versioned store,
-so is one whose entry another worker reclaimed. A reclaim deletes each record
-before and again after it writes the index, so a delayed write that lands in
-between is removed too. A start whose record write fails keeps its entry,
-because the record may have been stored; the entry counts until the
-authorization expires and is reclaimed then. A record whose delete fails
-stays listed, counts toward the 64 and is tried again by the next change;
-while such records fill the bound, starts fail with the same error rather
-than exceed it. On a versioned record store the index is written with
-compare-and-set, so concurrent changes on several workers keep every entry,
-and at most 64 pending records exist even when the store ignores
-`retainUntil`, such as one written before 0.2.0. The one exception needs a
-failed delete: when both deletes of a reclaimed record fail while a delayed
-write of that record lands between them, the record is left unlisted.
+so is one whose entry is no longer listed. A reclaimed entry is not dropped
+at once: it stays in the index, marked reclaimed, and every later change of
+the index (a start, a clear, a callback) deletes its record again. A record
+write still under way when its entry was reclaimed is therefore deleted by
+the next change, even when the worker that wrote it lost the put's
+acknowledgement or stopped before it could check the index. A reclaimed
+entry is dropped, with a final delete, once its authorization is 24 hours
+past its expiry (checked by starts), or once 64 newer reclaimed entries whose
+record was deleted are listed (the oldest goes first). Reclaimed entries
+whose record was deleted do not count toward the 64. A start whose record
+write fails keeps its entry, because the record may have been stored; the
+entry counts until the authorization expires and is reclaimed then. A record
+whose delete fails stays listed, counts toward the 64 and is tried again by
+the next change; while such records fill the bound, starts fail with the same
+error rather than exceed it. The index thus holds at most 64 entries that are
+live or whose record could not be deleted, plus at most 64 reclaimed entries
+whose record was deleted: 128 entries. On a versioned record store the index
+is written with compare-and-set, so concurrent changes on several workers keep
+every entry, and at most 64 pending records exist even when the store ignores
+`retainUntil`, such as one written before 0.2.0, apart from records written
+after their entry was reclaimed, which last until the next change. The one
+exception is a record write that lands after its reclaimed entry was dropped
+(more than 24 hours past the authorization's expiry, or after 64 newer
+reclaims): that record is left unlisted.
 Without versioning the index is last-writer-wins: concurrent changes on
 several workers can overwrite each other's entries, so more than 64 records
 can exist. A start, and a binding of the PKCE verifier (which rewrites the
