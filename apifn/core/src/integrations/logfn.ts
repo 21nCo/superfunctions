@@ -57,8 +57,10 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
     let boundary = createReportBoundary();
     // The results as they streamed in: a report without its own results list still gets each request's diagnostics.
     let streamed: unknown[] = [];
-    // Runs open on this reporter: an onStart while one is open joins its registry, and every report until all close
-    // is withheld (only the counts stay), so no run is sanitized against another's credentials alone; the registry goes with the last run.
+    // Runs open on this reporter (callbacks carry no run identity): an onStart while one is open joins its registry and
+    // adds its redactHeaders, so every open run is sanitized against all of its own credentials (a value of another
+    // run is only masked too). Only the streamed results, which cannot be attributed to one run then, are incomplete.
+    // The registry goes with the last open run; one that never completes keeps it, and nothing is withheld for it.
     let [open, overlapped] = [0, false];
     return {
         onStart(collection: LogfnCollection, options: LogfnRunOptions) {
@@ -98,8 +100,8 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
         onComplete(unsanitized: LogfnRunReport) {
             const [results, incomplete] = [streamed, overlapped];
             streamed = [];
-            const [copy, lost] = withResults(unsanitized, results);
-            const report = boundary.report(copy, lost || incomplete);
+            const [copy, lost] = withResults(unsanitized, results, incomplete);
+            const report = boundary.report(copy, lost);
             open = Math.max(0, open - 1);
             if (open === 0) [boundary, overlapped] = [createReportBoundary(), false];
             // Each request's name, URL and diagnostics, sanitized with the complete registry: one info record for a
@@ -131,12 +133,12 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
     };
 }
 
-/** A copy of the report's readable members, holding the streamed results when it carries no readable results list of its own; lost when a member could not be read. */
-function withResults(report: LogfnRunReport, streamed: unknown[]): [LogfnRunReport, boolean] {
+/** A copy of the report's readable members, holding the streamed results when it carries no readable results list of its own; lost when a member could not be read, or the streamed results are mixed (runs overlapped). */
+function withResults(report: LogfnRunReport, streamed: unknown[], mixed: boolean): [LogfnRunReport, boolean] {
     let lost = false;
     const copy = (readMembers(report, () => (lost = true)) ?? {}) as LogfnRunReport;
     const array = safe(() => Array.isArray(copy.results), undefined);
-    if (array !== true) [copy.results, lost] = [streamed, lost || array === undefined];
+    if (array !== true) [copy.results, lost] = [streamed, lost || array === undefined || mixed];
     return [copy, lost];
 }
 

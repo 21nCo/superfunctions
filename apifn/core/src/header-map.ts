@@ -23,6 +23,14 @@ const safeRead = (work: () => boolean): boolean => { try { return work(); } catc
 /** The most slots one list is read for (its length read once): past it, the rest is unread (incomplete). */
 export const READ_CAP = 200_000;
 
+/** A list's length, read once: the slots to read (at most the cap), complete only for an integer in [0, cap] (a negative, fractional or non-number length, or one past the cap, is incomplete). */
+export function listLength(list: object): { count: number; complete: boolean } {
+  let length: unknown;
+  const read = safeRead(() => ((length = (list as { length?: unknown }).length), true));
+  const count = typeof length === "number" && length >= 0 ? Math.min(Math.floor(length), READ_CAP) : 0;
+  return { count, complete: read && count === length };
+}
+
 /** Own enumerable string keys, each descriptor read on its own: one that throws calls lost and never hides its siblings. */
 export function ownKeys(value: object, lost: () => void): string[] {
   let all: Array<string | symbol> = [];
@@ -39,9 +47,9 @@ export function ownKeys(value: object, lost: () => void): string[] {
 function readInto(headers: object, out: Pairs): boolean {
   let all = true;
   if (Array.isArray(headers)) {
-    const length = headers.length;
-    if (!(length <= READ_CAP)) all = false;
-    for (let i = 0; i < Math.min(length, READ_CAP); i += 1) {
+    const { count, complete } = listLength(headers);
+    all = complete;
+    for (let i = 0; i < count; i += 1) {
       // A malformed or unreadable pair marks the map incomplete; its readable siblings are still read, so their credentials are known.
       all = safeRead(() => ((pair: unknown) => Array.isArray(pair) && pair.length === 2 && push(out, pair[0], pair[1]))(headers[i])) && all;
     }

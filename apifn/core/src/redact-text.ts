@@ -29,6 +29,7 @@ import {
   isTextKeyword,
   isTokenShaped,
   normalize,
+  percentDecode,
 } from "./redact-keys.js";
 import { KNOWN_AUTH_SCHEMES } from "./redact-syntax.js";
 
@@ -295,4 +296,19 @@ function baseValueEnd(text: string, start: number): number {
 
 export function applySpans(text: string, spans: Array<[number, number]>): string {
   return spans.length === 0 ? text : applyEdits(text, mergeSpans(spans).map(([start, end]) => [start, end, REDACTED]));
+}
+
+/** Spans found in a percent-encoded text's decoded form, masked in its written text (one unit per decoded character, a UTF-8 sequence of escapes): every unmasked byte (a %2F) stays as written, so a path names the same target. */
+export function maskDecoded(written: string, spansOf: (decoded: string) => Array<[number, number]>): string {
+  const units: Array<[number, number, number, boolean]> = []; // written start, decoded start and end, literal
+  let decoded = "";
+  const unitText = /%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-7](?:%[89ab][0-9a-f]){3}|%[0-9a-f]{2}|[^%]+|%/gi;
+  for (const { 0: unit, index = 0 } of written.matchAll(unitText)) units.push([index, decoded.length, (decoded += unit[0] === "%" && unit.length > 1 ? percentDecode(unit) : unit).length, unit[0] !== "%" || unit.length === 1]);
+  let u = 0;
+  return applySpans(written, spansOf(decoded).map(([start, end]) => {
+    while (units[u][2] <= start) u += 1;
+    const from = units[u][3] ? units[u][0] + start - units[u][1] : units[u][0];
+    while (units[u][2] < end) u += 1;
+    return [from, units[u][3] ? units[u][0] + end - units[u][1] : (units[u + 1]?.[0] ?? written.length)];
+  }));
 }

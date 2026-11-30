@@ -68,9 +68,11 @@ export function tokenEnd(text: string, i: number): number {
  */
 export function separatorEnd(text: string, start: number, end: number, out?: { element?: boolean }): number {
   // An element named by the key (<password>, <ns:Password attr="x">), whatever whitespace follows the name: its content follows the start tag.
+  // A namespace prefix is any run of XML name characters; one still running at the bound is not ruled out (fail closed: a tag).
+  const nameChar = (c: string | undefined): boolean => c !== undefined && /[^\s<>"'=/:;,&]/.test(c);
   let k = start - 2;
-  while (k >= 0 && k > start - 64 && /[\w.-]/.test(text[k])) k -= 1;
-  const tag = text[start - 1] === "<" || (text[start - 1] === ":" && text[k] === "<");
+  while (k >= 0 && k > start - 64 && nameChar(text[k])) k -= 1;
+  const tag = text[start - 1] === "<" || (text[start - 1] === ":" && (text[k] === "<" || (k === start - 64 && nameChar(text[k]))));
   // A command-line flag (--password value) or a tab-separated pair (token<TAB>value).
   if (!tag && (text[end] === "\t" || (text[start] === "-" && text[end] === " " && /[^\s-]/.test(text[end + 1] ?? "")))) return end + 1;
   let j = end;

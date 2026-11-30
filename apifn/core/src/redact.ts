@@ -48,7 +48,7 @@ import {
   isFormBody,
   resolveDots, schemeStart, respelledNumbers, writtenHost,
 } from "./redact-syntax.js";
-import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, applyEdits, applySpans, blankMarkers, keywordSpans, mergeSpans, withoutMarkers, type UrlRange } from "./redact-text.js";
+import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, applyEdits, applySpans, blankMarkers, maskDecoded, keywordSpans, mergeSpans, withoutMarkers, type UrlRange } from "./redact-text.js";
 import {
   REDACTED,
   NAME_KEYS,
@@ -147,11 +147,14 @@ class Registry implements CredentialRegistry {
    */
   private levels: Array<{ values: Map<string, boolean>; automaton: Automaton; lower?: Automaton }> = [];
   private pending = new Map<string, boolean>();
-  private readonly names: ReadonlySet<string>;
+  private readonly names: Set<string>;
 
   constructor(redactHeaders: readonly string[] = []) {
     this.names = new Set(redactHeaders.map((name) => name.trim().toLowerCase()));
   }
+
+  /** @internal A joined run's redactHeaders: added to the names, and every name classified before is classified again. */
+  addNames = (headers: readonly string[]): void => void (headers.forEach((name) => this.names.add(name.trim().toLowerCase())), this.cookieNames.clear(), this.policies.clear());
 
   has(value: unknown): boolean {
     return (typeof value === "string" || typeof value === "number" || typeof value === "bigint") && this.values.has(String(value));
@@ -573,21 +576,23 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
     redactParams(segments[j], ctx, depth);
   }
   const plain = cut !== undefined && depth < MAX_NESTING && !(isBaseBodyKey(key) || isParamName(key, ctx.names));
-  const nested = plain ? safe(() => new URL(tail), undefined) : undefined;
-  let kept = nested && (nested.username !== "" || nested.password !== "") ? withoutUserinfo(tail, nested, ctx, depth) : undefined;
+  // The nested URL is the value and the segments after it; matrix parameters after the value (;mode=1) are the outer path's.
   const matrix = cut ? rest[0].replace(/^[^;]*/, "") : "";
+  const reading = [rest[0]?.slice(0, rest[0].length - matrix.length), ...rest.slice(1)].join("/");
+  const nested = plain ? safe(() => new URL(reading), undefined) : undefined;
+  let kept = nested && (nested.username !== "" || nested.password !== "") ? withoutUserinfo(reading, nested, ctx, depth) : undefined;
   if (matrix !== "" && redactMatrix(matrix, ctx, depth) !== matrix) kept = undefined;
   else if (plain && (kept !== undefined || !userinfo)) {
     // The one nested-URL reading of a spanning value, decoded and by structure (known values are masked in place below; a scheme-relative one
     // under a stand-in scheme its output drops): its encoded output replaces the tail when it masks anything, and is final; else the path stays as written.
-    const decoded = percentDecode(kept ?? tail);
+    const decoded = percentDecode(kept ?? reading);
     const relative = /^[\\/]{2}/.test(urlText(decoded));
     const read = urlIn(relative ? `https:${urlText(decoded)}` : decoded, { ...ctx, registry: (EMPTY ??= new Registry()) }, undefined, depth + 1).replace(relative ? /^https:/ : /^(?!)/, "");
     if (read !== decoded) kept = encodePiece(read, ctx);
     else if (kept === undefined) cut = undefined;
   }
   if (kept !== undefined) {
-    segments[keyed] = `${redactMatrix(segments[keyed].slice(0, start), ctx, depth)}${segments[keyed].slice(start, eq + 1)}${kept}`;
+    segments[keyed] = `${redactMatrix(segments[keyed].slice(0, start), ctx, depth)}${segments[keyed].slice(start, eq + 1)}${kept}${matrix}`;
     segments.length = keyed + 1;
   } else if (cut) {
     const own = rest[0].split(";")[0];
@@ -620,31 +625,19 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
       i = h - 1;
     }
   }
-  return maskDecoded(ctx.registry.scrub(segments.map((segment, i) => (kept !== undefined && i === keyed ? segment : segmentRef(redactMatrix(segment, ctx, depth), ctx, depth))).join("/")), ctx);
+  // Known values read decoded across the segments; a registry without spans masks the whole path.
+  const spans = (decoded: string) => (ctx.registry instanceof Registry ? ctx.registry.spans(decoded) : ctx.registry.scrub(decoded) === decoded ? [] : [[0, decoded.length] as [number, number]]);
+  return maskDecoded(ctx.registry.scrub(segments.map((segment, i) => (kept !== undefined && i === keyed ? segment : segmentRef(redactMatrix(segment, ctx, depth), ctx, depth))).join("/")), spans);
 }
 
 /** A segment whose decoded text holds a query or fragment with a parameter (x%3Faccess_token%3DV) is read as that reference too, whatever was decided before it. */
 function segmentRef(segment: string, ctx: Context, depth: number): string {
   const decoded = percentDecode(segment);
-  if (!/[?#][^]*=/.test(decoded)) return segment;
+  const mark = decoded.search(/[?#]/);
+  if (mark < 0 || !decoded.includes("=", mark)) return segment;
   if (depth >= MAX_NESTING) return (ctx.capture?.unparsed(), mask(ctx, undefined, [decoded, segment]));
   const read = redactRef(decoded, { ...ctx, registry: (EMPTY ??= new Registry()) }, depth + 1);
   return read === decoded ? segment : encodePiece(read, ctx);
-}
-
-/** Known values of a path read decoded across its segments, masked in its written text: every unmasked byte (a %2F) stays as written, so it names the same target. */
-function maskDecoded(written: string, ctx: Context): string {
-  const units: Array<[number, number, number, boolean]> = []; // written start, decoded start and end, literal
-  let decoded = "";
-  for (const { 0: unit, index = 0 } of written.matchAll(/(?:%[0-9a-f]{2})+|[^%]+|%/gi)) units.push([index, decoded.length, (decoded += unit[0] === "%" && unit.length > 1 ? percentDecode(unit) : unit).length, unit[0] !== "%" || unit.length === 1]);
-  const spans = ctx.registry instanceof Registry ? ctx.registry.spans(decoded) : ctx.registry.scrub(decoded) === decoded ? [] : [[0, decoded.length] as [number, number]];
-  let u = 0;
-  return applySpans(written, spans.map(([start, end]) => {
-    while (units[u][2] <= start) u += 1;
-    const from = units[u][3] ? units[u][0] + start - units[u][1] : units[u][0];
-    while (units[u][2] < end) u += 1;
-    return [from, units[u][3] ? units[u][0] + end - units[u][1] : (units[u + 1]?.[0] ?? written.length)];
-  }));
 }
 
 /**
@@ -703,13 +696,18 @@ function keyedCut(segments: string[], ctx: Context): [number, number, number, bo
     const head = segment.split(";")[0];
     const eq = head.indexOf("=");
     if (eq >= 0 && head.slice(eq + 1) !== REDACTED && ((eq > 0 && credential(percentDecode(head.slice(0, eq)))) || (userinfo = spansUserinfo(head.slice(eq + 1), i)) || spans(head.slice(eq + 1), i, head === segment))) return [i, 0, eq, userinfo];
-    // Every matrix value, left to right (;next=https:;session=x//h spans at next): an earlier one only by its scheme.
+    // Every matrix value, not only the last, gets the userinfo, scheme and scheme-relative readings (;next=%2F;mode=1/u:V@h); the
+    // userinfo one parses only an empty or scheme value, once per distinct one, and past 16 of them cuts (fail closed).
+    const readings = new Map<string, boolean>();
+    const parsed = (value: string): boolean => readings.get(value) ?? readings.set(value, readings.size >= 16 || spansUserinfo(value, i)).get(value)!;
     for (let start = segment.indexOf(";") + 1; start > 0; start = segment.indexOf(";", start) + 1) {
       const close = segment.indexOf(";", start);
       const last = start + segment.slice(start, close < 0 ? undefined : close).indexOf("=");
       const value = segment.slice(last + 1, close < 0 ? undefined : close);
-      if (last < start || (close >= 0 && !BARE_SCHEME.test(urlText(percentDecode(value))))) continue;
-      if ((userinfo = spansUserinfo(value, i)) || spans(value, i, close < 0)) return [i, start, last, userinfo];
+      if (last < start) continue;
+      const scheme = urlText(percentDecode(value));
+      userinfo = (scheme === "" || BARE_SCHEME.test(scheme)) && parsed(value);
+      if (userinfo || spans(value, i, true)) return [i, start, last, userinfo];
     }
   }
   return undefined;

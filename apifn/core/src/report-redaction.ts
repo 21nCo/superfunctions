@@ -25,7 +25,7 @@ import {
   type RedactionOptions,
 } from "./redact.js";
 import { isCredentialCookie, isOpaqueValue } from "./redact-keys.js";
-import { READ_CAP, ownKeys } from "./header-map.js";
+import { READ_CAP, listLength, ownKeys } from "./header-map.js";
 
 // ---------------------------------------------------------------------------
 
@@ -124,10 +124,10 @@ function readSlots(value: unknown, lost: () => void): Array<{ item: unknown } | 
   const array = arrayShape(value);
   if (array === undefined) lost();
   if (!array) return undefined;
-  // The length is read once and capped (a list longer than the cap, or with no numeric length, is lost provenance).
-  const length = safe(() => (value as unknown[]).length, undefined);
-  if (typeof length !== "number" || !(length <= READ_CAP)) lost();
-  return Array.from({ length: typeof length === "number" ? Math.min(length, READ_CAP) : 0 }, (_, i) => safe(() => ({ item: (value as unknown[])[i] }), undefined) ?? void lost());
+  // The length is read once and capped (one past the cap, or not an integer in range, is lost provenance).
+  const { count, complete } = listLength(value as object);
+  if (!complete) lost();
+  return Array.from({ length: count }, (_, i) => safe(() => ({ item: (value as unknown[])[i] }), undefined) ?? void lost());
 }
 
 /** A run result copied field by field before anything else reads it; broken is set when any part could not be read. */
@@ -271,9 +271,9 @@ const COUNT_KEYS = new Set(["total", "passed", "failed", "skipped", "errors", "d
 /**
  * Builds the sanitized result as plain data: known fields by their rules, every other field by walkJson. When any
  * part of the result's credential provenance could not be read (broken), only an allow-list is kept: the status,
- * status codes, sizes, durations, attempt numbers, assertion outcomes, an HTTP method token, header names, the
- * runner's provenance warnings, and names and paths sanitized against the registry. Every other value (URLs,
- * header values, bodies, errors, assertion text, unknown members, a non-number where a number belongs) is withheld.
+ * status codes, sizes, durations, attempt numbers, assertion outcomes, an HTTP method token, header names and the
+ * runner's provenance warnings. Every other value (names, paths, URLs, header values, bodies, errors, assertion
+ * text, unknown members, a non-number where a number belongs) is withheld.
  */
 function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = false, wasCut = false, collect = false): Loose {
   const { source, request, response, requestHeaders, responseHeaders, requestFields, responseFields, redirects, lists, requestUrl } = prepared;
@@ -311,7 +311,7 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
   };
   const out: Loose = rest(source, ["name", "path", "method", "url", "status", "statusCode", "duration", "error", "warnings", "attempts", "assertions", "request", "response"]);
   const method = (item: unknown): unknown => (broken && !(typeof item === "string" && METHOD.test(item)) ? derived(item) : value(item));
-  for (const key of ["name", "path"]) if (key in source) out[key] = value(source[key]);
+  for (const key of ["name", "path"]) if (key in source) out[key] = derived(source[key]);
   if ("method" in source) out.method = method(source.method);
   if ("url" in source) out.url = url(source.url);
   if ("status" in source) out.status = STATUSES.has(source.status as string) ? source.status : derived(source.status);
@@ -589,11 +589,11 @@ export function createReportBoundary(): ReportBoundary {
     start(collection, raw, join = false) {
       const start = (isRecord(raw) ? raw : {}) as StartOptions;
       const headers = safe(() => (Array.isArray(start.redactHeaders) ? start.redactHeaders.filter((name): name is string => typeof name === "string") : []), []);
-      if (!join) {
-        options = { redactHeaders: headers };
-        ctx = contextOf(options);
-        options.registry = ctx.registry;
-      }
+      // A joined run shares the open run's registry and adds its redactHeaders: no open run's configuration is dropped.
+      if (join) (ctx.registry as { addNames?: (names: string[]) => void }).addNames?.(headers);
+      options = { redactHeaders: [...(join ? (options.redactHeaders ?? []) : []), ...headers], registry: join ? ctx.registry : undefined };
+      ctx = contextOf(options);
+      options.registry = ctx.registry;
       const environment = start.environment;
       // A named environment is the collection's: its variables are the run's as much as an inline one's.
       const environments = isRecord(collection) && isRecord(collection.environments) ? collection.environments : {};

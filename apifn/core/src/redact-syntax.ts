@@ -140,8 +140,10 @@ export function droppedMembers(
   // An array frame counts its elements (index) and keeps a string first element (first): [name, value] pair slots.
   // slot: the array whose value slot (index 1, after a credential name) holds this frame; slotDropped: a member was
   // dropped there, which makes the scan incomplete once the array proves a [name, value] pair (exactly two elements).
-  // deferred: what was dropped under this object's pair value member, walked with its credential names once they are all read.
-  type Frame = { members?: Member[]; seen?: Set<string>; dropped: Member[]; key?: string; start: number; cost: number; paired: boolean; index?: number; first?: string; slot?: Frame; slotDropped?: boolean; deferred?: Array<[string, () => unknown, number]>; valued?: boolean };
+  // deferred: what was dropped under this object's pair value member (walked with its credential names once they are all
+  // read) or in this array's value slot (with its name once the array proves a two-element pair); held: the stack index of
+  // the nearest such holder's child, tracked per frame so a dropped member never rescans the stack.
+  type Frame = { members?: Member[]; seen?: Set<string>; dropped: Member[]; key?: string; start: number; cost: number; paired: boolean; index?: number; first?: string; slot?: Frame; slotDropped?: boolean; deferred?: Array<[string, () => unknown, number]>; held?: number };
   const frames: Frame[] = [];
   const dropped: Array<Record<string, unknown>> = [];
   const numbers: Array<[string, string]> = [];
@@ -171,11 +173,13 @@ export function droppedMembers(
   const emit = (frame: Frame, size: number, walk: () => Record<string, unknown>): boolean => {
     budget -= size;
     if (budget < 0) return false;
-    // Under an object's pair value member ({"name":"access_token","value":{"k":V,"k":"x"}}): held until that object closes.
-    let owner = frames.length - 1;
-    for (let child = frame; owner >= 0 && !child.valued; owner -= 1) child = frames[owner];
+    // Under an object's pair value member ({"name":"access_token","value":{"k":V,"k":"x"}}) or an array's value slot: held
+    // until that holder closes. The wrapping is charged before it is built; past its budget the member is held unwrapped.
+    const owner = (frame.held ?? 0) - 1;
     if (owner >= 0) {
-      const inner = enclosed(frame, walk(), owner + 1);
+      const wrapped = (wrapping -= frame.cost) >= 0;
+      incomplete ||= !wrapped;
+      const inner = wrapped ? enclosed(frame, walk(), owner + 1) : walk();
       return (frames[owner].deferred ??= []).push([(owner + 1 < frames.length ? frames[owner + 1] : frame).key!, () => inner, size]) > 0;
     }
     wrapping -= frame.cost;
@@ -198,7 +202,8 @@ export function droppedMembers(
       const slot = parent !== undefined && !parent.members && parent.index === 1 && parent.first !== undefined && (parent.first.length > 256 || credential(parent.first) || pairName(parent.first)) ? parent : parent?.slot;
       const role = pending === undefined ? undefined : pair(pending);
       const paired = (parent?.paired ?? false) || role !== undefined;
-      frames.push({ members: c === "{" ? [] : undefined, seen: c === "{" ? new Set() : undefined, dropped: [], key: pending, start: i, cost: (parent?.cost ?? 0) + (pending?.length ?? 0) + 1, paired, index: c === "[" ? 0 : undefined, slot, valued: role === "value" && parent?.members !== undefined });
+      const holds = (role === "value" && parent?.members !== undefined) || (parent?.index === 1 && parent.first !== undefined);
+      frames.push({ members: c === "{" ? [] : undefined, seen: c === "{" ? new Set() : undefined, dropped: [], key: pending, start: i, cost: (parent?.cost ?? 0) + (pending?.length ?? 0) + 1, paired, index: c === "[" ? 0 : undefined, slot, held: holds ? frames.length : parent?.held });
       pending = undefined;
     } else if (c === "}" || c === "]") {
       const frame = frames.pop()!;
@@ -207,7 +212,9 @@ export function droppedMembers(
       // Every distinct credential name a string name member holds (any may pass the gate).
       const pairDropped = frame.dropped.some(([key]) => pair(key));
       const names = frame.members && (frame.deferred || pairDropped) ? new Map(frame.members.filter(([key, start]) => pair(key) === "name" && text[start] === '"').map((item) => [parse(item), item[0]] as const).filter(([name]) => pairName(name as string))) : new Map();
-      for (const [key, value, size] of frame.deferred ?? []) for (const [name, nameKey] of names.size > 0 ? names : [[undefined, undefined]]) if (!emit(frame, size, () => (nameKey === undefined ? { [key]: value() } : { [nameKey]: name, [key]: value() }))) return partial();
+      // An array's slot value is a [name, value] pair only in a two-element array, as the walker reads the kept one.
+      const tuple = (value: unknown): Record<string, unknown> => (frame.index === 1 ? [frame.first, value] : [value]) as unknown as Record<string, unknown>;
+      for (const [key, value, size] of frame.deferred ?? []) for (const [name, nameKey] of names.size > 0 && frame.members ? names : [[undefined, undefined]]) if (!emit(frame, size, () => (!frame.members ? tuple(value()) : nameKey === undefined ? { [key]: value() } : { [nameKey]: name, [key]: value() }))) return partial();
       if (frame.dropped.length === 0) continue;
       // Under a pair member's key the sibling name is not known yet: walked as wrapped, and incomplete (fail closed).
       incomplete ||= frame.paired;
