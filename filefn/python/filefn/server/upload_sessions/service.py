@@ -1147,8 +1147,12 @@ class UploadSessionService:
                         fence.append({"field": "generationId", "operator": "eq", "value": generation_id})
                     else:
                         # A row from before generation stamps gets one in the same
-                        # fenced update, so this version binds to it as well.
-                        generation_id = f"gen_{secrets.token_urlsafe(12)}"
+                        # fenced update, so this version binds to it as well. It is
+                        # derived from the fence, so every writer that can match this
+                        # update (such as concurrent retries of one completion)
+                        # writes the same stamp and none can overwrite another's.
+                        fenced = f"{file_id}\x00{current.get('currentVersionId')}".encode()
+                        generation_id = f"gen_{hashlib.sha256(fenced).hexdigest()[:24]}"
                         changes["generationId"] = generation_id
                     try:
                         updated = await conditional_update(

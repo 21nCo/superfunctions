@@ -1584,6 +1584,10 @@ class _PausingDB(FakeDB):
         await self._maybe_pause("create", model, data)
         return await super().create(model, data, namespace)
 
+    async def update(self, model: str, where: List[Dict[str, Any]], data: Dict[str, Any], namespace: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        await self._maybe_pause("update", model, data)
+        return await super().update(model, where, data, namespace)
+
 
 class _SignRecordingStorage(FakeStorage):
     def __init__(self) -> None:
@@ -1730,3 +1734,38 @@ async def test_a_version_published_late_for_a_deleted_file_never_joins_its_recre
     for reader in rig.readers():
         await reader.get_artifact_download_url(current, _ctx())
     assert rig.storage.sign_calls == [f"thumbs/{b['versionId']}.png"] * 2
+
+
+@pytest.mark.asyncio
+async def test_concurrent_retries_into_a_pre_upgrade_row_agree_on_its_generation() -> None:
+    rig = _GenerationRig()
+    file_id = (await rig.complete(await rig.session()))["fileId"]
+    # The file was written before generation stamps (schema version 1).
+    for table in ("files", "fileVersions"):
+        for row in rig.db.tables[table]:
+            row.pop("generationId", None)
+    a = await rig.session(file_id)
+    # An earlier attempt of A pointed the row at A's version and stopped
+    # before publishing the version; two retries now race to finish it.
+    rig.db.tables["files"][0]["currentVersionId"] = a["versionId"]
+
+    async def keep_object(key: str, target: Optional[str] = None) -> None:
+        return None
+
+    # Both retries finalize the same uploaded parts; only the row update races.
+    rig.storage.delete_object = keep_object  # type: ignore[method-assign]
+    reached, release = rig.db.pause_when(lambda op, model, data: op == "update" and model == "files")
+    first = rig.complete(a)
+    await reached.wait()
+    await rig.complete(a)
+    release.set()
+    await first
+
+    parent = rig.db.tables["files"][0]
+    stamps = {row.get("generationId") for row in rig.db.tables["fileVersions"] if row["versionId"] == a["versionId"]}
+    assert stamps == {parent["generationId"]}
+    artifact = await rig.add_artifact(file_id, a["versionId"])
+    for reader in rig.readers():
+        assert [row["artifactId"] for row in await reader.list_artifacts(file_id, _ctx())] == [artifact]
+        await reader.get_artifact_download_url(artifact, _ctx())
+    assert len(rig.storage.sign_calls) == 2
