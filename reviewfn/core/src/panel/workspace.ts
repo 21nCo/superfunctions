@@ -132,17 +132,32 @@ function listed(paths: string[]): string {
 
 class GitSlotWorkspace implements SlotWorkspace {
   private removed = false;
+  /** The latest comparison: each one starts only after the previous one has settled, so they never share the index. */
+  private comparison: Promise<unknown> = Promise.resolve();
 
   public constructor(private readonly directory: string, public readonly path: string, private readonly verifyGitDir: string, private readonly expectedTree: string, private readonly headCommit: string, private readonly gitExecutable: string, private readonly maxOutputBytes?: number) {}
 
-  public async verify(signal?: AbortSignal): Promise<WorkspaceCheck> {
+  /**
+   * Comparisons of one checkout run one at a time: a caller may stop waiting for a comparison whose Git is still running
+   * (until its stop grace ends), and the next comparison must not seed or unlock the index that Git is still using.
+   */
+  public verify(signal?: AbortSignal): Promise<WorkspaceCheck> {
+    const result = this.comparison.then(() => this.compare(signal));
+    this.comparison = result.catch(() => undefined);
+    return result;
+  }
+
+  private async compare(signal?: AbortSignal): Promise<WorkspaceCheck> {
     try {
       const info = await lstat(this.path).catch(() => undefined);
       if (!info?.isDirectory()) return { unchanged: false, reason: "The checkout is no longer a directory." };
       // An index outside the checkout, seeded from the head tree and hashed through the run-owned Git directory: the
       // slot's own .git (config, hooks, index, HEAD) is never consulted, so the slot cannot hide a change or run code
       // through it. Seeding keeps submodule (gitlink) entries, which `git add` never creates from a checkout.
+      // The index and its lock are the run's own, and no other comparison is running: a lock left by a Git that a stopped
+      // comparison terminated or killed would otherwise fail every later comparison of this checkout.
       const index = path.join(this.directory, "verify.index");
+      await rm(`${index}.lock`, { force: true });
       await rm(index, { force: true });
       const env = { GIT_INDEX_FILE: index };
       const run = (args: string[], overrides: Partial<GitRunOptions> = {}) => git(this.gitExecutable, args, { cwd: this.directory, signal, env, maxOutputBytes: this.maxOutputBytes, ...overrides });

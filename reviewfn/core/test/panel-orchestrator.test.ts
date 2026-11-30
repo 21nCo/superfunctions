@@ -328,6 +328,28 @@ describe("slot workspaces", () => {
     await workspace.remove();
   });
 
+  it("compares an unchanged checkout as unchanged after a stopped comparison left its index lock, without touching the checkout's own lock", async () => {
+    const workspace = await provider().create("mu");
+    try {
+      // A Git that a stopped comparison terminated or killed between creating its index lock and renaming it leaves this.
+      await writeFile(path.join(path.dirname(workspace.path), "verify.index.lock"), "");
+      // A lock in the slot's own .git is the slot's: the comparison never consults or removes it.
+      const checkoutLock = path.join(workspace.path, ".git", "index.lock");
+      await writeFile(checkoutLock, "slot-owned\n");
+      await expect(workspace.verify()).resolves.toEqual({ unchanged: true });
+      await expect(workspace.verify()).resolves.toEqual({ unchanged: true });
+      expect(await readFile(checkoutLock, "utf8")).toBe("slot-owned\n");
+    } finally { await workspace.remove(); }
+  });
+
+  it("runs overlapping comparisons of one checkout one at a time, so none fails on another's index lock", async () => {
+    const workspace = await provider().create("nu");
+    try {
+      const checks = await Promise.all(Array.from({ length: 6 }, () => workspace.verify()));
+      expect(checks).toEqual(Array.from({ length: 6 }, () => ({ unchanged: true })));
+    } finally { await workspace.remove(); }
+  });
+
   it("reports a top-level .git case variant on a case-sensitive filesystem as mutated", async context => {
     const workspace = await provider().create("eta");
     try {
