@@ -3142,6 +3142,21 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         await callback.validateAuthorizationState(url.searchParams.get("state")!);
         await expect(callback.clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
       }
+      // The choice ends with that start: after a deliberate replacement by the
+      // client the loser had registered, its next request names that client.
+      await workers[0].clientInformation();
+      await workers[0].saveClientInformation({
+        client_id: "test-client-1",
+        redirect_uris: [REDIRECT],
+        issuer: ISSUER,
+      } as OAuthClientInformationFull);
+      await expect(workers[1].clientInformation()).resolves.toMatchObject({ client_id: "test-client-1" });
+      const state = await workers[1].state();
+      await workers[1].saveCodeVerifier("test-code-verifier-later");
+      const later = authorizationUrl(state, "test-code-verifier-later");
+      later.searchParams.set("client_id", "test-client-1");
+      await workers[1].redirectToAuthorization(later);
+      expect(opened.at(-1)?.searchParams.get("client_id")).toBe("test-client-1");
     });
 
     it("replaces the registration when a save follows a read of the one it replaces", async () => {

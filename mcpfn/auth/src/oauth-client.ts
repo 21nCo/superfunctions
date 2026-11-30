@@ -357,6 +357,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
     const information = await this.store.getClientInformation();
     this.readRegistration = { clientId: information?.client_id };
+    // A new start reads the registration first: an earlier one's choice ends.
+    this.sharedRegistration = undefined;
     // Client information saved before the MCP SDK recorded the authorization
     // server's issuer cannot prove where its client secret belongs: the SDK
     // would present it to whichever server an MCP server names first. Drop
@@ -457,10 +459,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       throw new Error("MCP authorization request is missing redirect_uri");
     }
     try {
-      if (authorizationUrl.searchParams.get("client_id") === this.sharedRegistration?.registered) {
-        // Every flow of the session uses the registration the session holds,
-        // which its callback exchanges the code with.
-        authorizationUrl.searchParams.set("client_id", this.sharedRegistration.stored);
+      const shared = this.sharedRegistration;
+      this.sharedRegistration = undefined;
+      if (shared && authorizationUrl.searchParams.get("client_id") === shared.registered) {
+        // The request of the start whose registration lost names the one the
+        // session holds, which its callback exchanges the code with.
+        authorizationUrl.searchParams.set("client_id", shared.stored);
       }
       const client = await this.store.getClientInformation();
       const registered = "redirect_uris" in (client ?? {}) &&
@@ -1316,12 +1320,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private async bindRequestedAuthorization(authorizationUrl: URL): Promise<void> {
     const state = authorizationUrl.searchParams.get("state");
     if (!this.perFlow || !state) return;
-    const pending = await this.store.getPendingAuthorization!(state);
-    if (!pending) throw unknownRequestState();
     const challenge = authorizationUrl.searchParams.get("code_challenge");
     const pkce = Boolean(challenge) && authorizationUrl.searchParams.get("code_challenge_method") === "S256";
+    // Digests first: nothing waits between reading the record and binding it.
     const candidates = [...this.recentVerifiers];
     const challenges = pkce ? await Promise.all(candidates.map(sha256Base64Url)) : [];
+    const pending = await this.store.getPendingAuthorization!(state);
+    if (!pending) throw unknownRequestState();
     const verifier = pkce ? candidates[challenges.indexOf(challenge!)] : candidates.at(-1);
     if (!verifier) {
       if (!pkce) return;

@@ -139,17 +139,23 @@ export function streamableHttpTarget(
       const send: FetchLike = provider?.coordinateFetch
         ? provider.coordinateFetch(options.fetch)
         : options.fetch ?? ((input, init) => fetch(input, init));
-      // A request a callback sends fails once its target closes, and a response
-      // that arrives later is never applied: the callback settles, without
-      // storing tokens, and the provider's next callback can run.
+      // A request a callback sends fails once its target closes: the close
+      // aborts it (one not yet sent is never sent, a body still arriving is
+      // not read), and a response that arrives later is never applied. The
+      // callback settles without storing tokens, and the next one can run.
       const fetchUntilClosed: FetchLike = (input, init) => {
         if (callbacksRunning === 0) return send(input, init);
         if (closing.signal.aborted) return Promise.reject(targetClosedError());
+        const request = new AbortController();
+        const caller = init?.signal;
+        if (caller?.aborted) request.abort(caller.reason);
+        caller?.addEventListener("abort", () => request.abort(caller.reason), { once: true });
         return new Promise<Response>((resolve, reject) => {
-          const onClose = () => reject(targetClosedError());
-          closing.signal.addEventListener("abort", onClose, { once: true });
-          send(input, init).then(resolve, reject)
-            .finally(() => closing.signal.removeEventListener("abort", onClose));
+          closing.signal.addEventListener("abort", () => {
+            request.abort(targetClosedError());
+            reject(targetClosedError());
+          }, { once: true });
+          send(input, { ...init, signal: request.signal }).then(resolve, reject);
         });
       };
       const transport = new StreamableHTTPClientTransport(targetUrl, { ...options, fetch: fetchUntilClosed });

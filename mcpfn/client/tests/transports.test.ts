@@ -213,7 +213,9 @@ describe("McpFn first-class transports", () => {
     // The first target's server answers only after its target closed, and ignores the abort.
     let answer!: () => void;
     const late = new Promise<void>((resolve) => { answer = resolve; });
-    const stalled = await open(async () => {
+    let aborted = false;
+    const stalled = await open(async (_input, init) => {
+      init?.signal?.addEventListener("abort", () => { aborted = true; });
       await late;
       return new Response("unavailable", { status: 503 });
     });
@@ -229,6 +231,8 @@ describe("McpFn first-class transports", () => {
     expect(events).toEqual(["validate:test-state-a"]);
     await stalled.close?.();
     await expect(first).rejects.toMatchObject({ code: "MCPFN_TARGET_CLOSED" });
+    // The close also aborts the request, so one not sent yet is never sent.
+    expect(aborted).toBe(true);
     // A queued callback whose target closed never takes its state.
     await expect(second).rejects.toMatchObject({ code: "MCPFN_TARGET_CLOSED" });
     await expect(third).rejects.toBeDefined();
