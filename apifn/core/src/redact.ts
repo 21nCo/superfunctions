@@ -229,7 +229,8 @@ class Registry implements CredentialRegistry {
       }
       return credential || (typeof value === "string" && isOpaqueValue(value));
     }
-    if (kind === "nested") return typeof value === "string" && isLeafShaped(value) && collectableBy(this.policyOf(key), value, exchange);
+    // A leaf inside a masked container: token-shaped text, or a number (a secret's numeric part is masked there too).
+    if (kind === "nested") return (typeof value === "string" ? isLeafShaped(value) : typeof value === "number") && collectableBy(this.policyOf(key), value, exchange);
     if (kind === "member") return collectableBy(this.policyOf(key), value, exchange);
     return (typeof value === "string" && collectableParam(key, value, this.names)) || (exchange && collectable(key, value, this.names, true));
   }
@@ -364,13 +365,14 @@ class Registry implements CredentialRegistry {
     if (typeof body !== "string") return;
     const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
     if (parsed) {
-      const oauth = exchangeIn(parsed.value);
+      const pair = (key: string) => (NAME_KEYS.has(key.toLowerCase()) ? "name" : VALUE_KEYS.has(key.toLowerCase()) ? "value" : undefined);
+      const scan = droppedMembers(body, (key) => key.length <= 256 && isParamName(key, this.names, true), pair, (name) => name.length <= 256 && isParamName(name, this.names));
+      // A code grant in any reading (a dropped duplicate grant_type included) makes the body an exchange.
+      const oauth = exchangeIn(parsed.value) || scan.dropped.some(exchangeIn);
       walkJson(parsed.value, this.collecting(oauth));
       // Members a parser drops (earlier duplicates in one object) are on the wire: each is walked as a kept member is,
       // and a dropped pair member pairs every value with a credential name ({"name":"access_token","value":V,"name":"x"});
       // a credential-named number is recorded as written too (123456e1). Past the body's length, provenance is incomplete.
-      const pair = (key: string) => (NAME_KEYS.has(key.toLowerCase()) ? "name" : VALUE_KEYS.has(key.toLowerCase()) ? "value" : undefined);
-      const scan = droppedMembers(body, (key) => key.length <= 256 && isParamName(key, this.names, true), pair, (name) => name.length <= 256 && isParamName(name, this.names));
       // What the scan found is registered even when it stopped or skipped a member (incomplete).
       if (scan.incomplete) this.incompleteSeen = true;
       for (const member of scan.dropped) walkJson(member, this.collecting(oauth));
@@ -561,9 +563,10 @@ function redactPathParam(part: string, ctx: Context, depth: number, decode: (tex
 
 /** Path matrix parameters (/x;jsessionid=V), each read as a path key=value part. */
 function redactMatrix(segment: string, ctx: Context, depth: number): string {
-  if (!segment.includes(";")) return segment;
+  if (!segment.includes(";") && !segment.includes("=")) return segment;
   const [head, ...params] = segment.split(";");
-  return [head, ...params.map((param) => redactPathParam(param, ctx, depth, percentDecode))].join(";");
+  // A keyed head (/cb/next=<encoded URL>) gets a matrix value's nested readings too.
+  return [head.includes("=") ? redactPathParam(head, ctx, depth, percentDecode) : head, ...params.map((param) => redactPathParam(param, ctx, depth, percentDecode))].join(";");
 }
 
 /**
@@ -586,7 +589,7 @@ function redactOpaquePath(path: string, ctx: Context, depth: number): string {
  */
 function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   const segments = pathname.split("/");
-  const cut = keyedCut(segments, ctx);
+  const cut = keyedCut(segments, ctx, depth);
   const [keyed, start, eq] = cut ?? [0, 0, 0];
   const rest = cut ? [segments[keyed].slice(eq + 1), ...segments.slice(keyed + 1)] : [];
   const tail = rest.join("/");
@@ -672,8 +675,18 @@ function withoutUserinfo(tail: string, nested: URL, ctx: Context, depth: number)
  * that is only a scheme with a segment after it, which starts a URL spanning segments (/a;access_token=https: then
  * // and a URL's userinfo, host and path).
  */
-function keyedCut(segments: string[], ctx: Context): [number, number, number] | undefined {
+function keyedCut(segments: string[], ctx: Context, depth: number): [number, number, number] | undefined {
   const credential = (key: string): boolean => key !== "" && (isBaseBodyKey(key) || isParamName(key, ctx.names));
+  // A URL spanning segments under any key (/a;next=https: then //idp/x%3Faccess_token%3DV) is cut when its decoded
+  // structural reading masks anything (a known host or value is masked in place below). Read once (a later scheme is
+  // in its path, which that reading covers): linear work.
+  let read = false;
+  const carries = (i: number, value: string): boolean => {
+    if (read) return false;
+    read = true;
+    const url = percentDecode([value, ...segments.slice(i + 1)].join("/"));
+    return depth >= MAX_NESTING || urlIn(url, { names: ctx.names, registry: (EMPTY ??= new Registry()) }, undefined, depth + 1) !== url;
+  };
   // A value that is only a scheme (then any empty segments) or empty (then //), which the parser reads (a
   // scheme-relative one against a stand-in) as having userinfo, starts a URL spanning segments under any key: cut.
   const spansUserinfo = (value: string, i: number): boolean => {
@@ -694,7 +707,7 @@ function keyedCut(segments: string[], ctx: Context): [number, number, number] | 
     if (eq >= 0 && head.slice(eq + 1) !== REDACTED && ((eq > 0 && credential(percentDecode(head.slice(0, eq)))) || spansUserinfo(head.slice(eq + 1), i))) return [i, 0, eq];
     const start = segment.lastIndexOf(";") + 1;
     const last = segment.indexOf("=", start);
-    if (start > 0 && last >= start && i + 1 < segments.length && (spansUserinfo(segment.slice(last + 1), i) || (BARE_SCHEME.test(percentDecode(segment.slice(last + 1))) && credential(percentDecode(segment.slice(start, last)))))) return [i, start, last];
+    if (start > 0 && last >= start && i + 1 < segments.length && (spansUserinfo(segment.slice(last + 1), i) || (BARE_SCHEME.test(percentDecode(segment.slice(last + 1))) && (credential(percentDecode(segment.slice(start, last))) || carries(i, segment.slice(last + 1)))))) return [i, start, last];
   }
   return undefined;
 }
@@ -896,7 +909,10 @@ export function redactUrl(ref: string, options: RedactionOptions & { base?: stri
 export function finalUrl(requestUrl: unknown, redirects: readonly unknown[]): string | undefined {
   let url = typeof requestUrl === "string" ? requestUrl : undefined;
   for (const record of redirects as Array<Record<string, unknown> | undefined>) {
-    const hop = typeof record?.url === "string" ? record.url : url;
+    // A hop without its own URL is incomplete provenance: its base is unknown, never the carried URL parsed again
+    // (each hop parses only its own input, so the work stays linear).
+    if (typeof record?.url !== "string") return undefined;
+    const hop = record.url;
     const next = typeof record?.location === "string" ? safe(() => new URL(record.location as string, hop).href, undefined) : undefined;
     url = next ?? hop;
   }

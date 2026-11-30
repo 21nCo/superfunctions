@@ -109,3 +109,18 @@ describe("LogFn request records", () => {
     expect(logfn.error).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("LogFn run state (logfn-run-state-retention)", () => {
+  const V = fake("logfn", "reuse");
+
+  it("never replays an earlier run's raw results in a reused reporter", () => {
+    const logfn = mockLogFn();
+    const reporter = logfnReporter(logfn as unknown as LogFnClient);
+    reporter.onStart({ info: { name: "A" } } as never, { environment: { name: "a", variables: { apiKey: V } } } as never);
+    reporter.onRequestComplete({ name: "one", method: "GET", url: "https://h.example.test/a", status: "error", error: `echo ${V}`, duration: 1 } as never);
+    reporter.onStart({ info: { name: "B" } } as never, { environment: { name: "b", variables: {} } } as never);
+    reporter.onComplete({ duration: 1, summary: {} } as never);
+    expect(logged(logfn)).not.toContain(V);
+    expect(logfn.error).not.toHaveBeenCalled();
+  });
+});

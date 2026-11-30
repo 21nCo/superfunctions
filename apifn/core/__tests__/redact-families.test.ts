@@ -4,7 +4,7 @@
  * host the URL parser reads. Fake values are assembled at runtime, so no committed literal has a detector's shape.
  */
 import { describe, expect, it } from "vitest";
-import { REDACTED, createCredentialRegistry, redactText, redactUrl, sanitizeRequestResult } from "../src/index.js";
+import { REDACTED, createCredentialRegistry, redactText, redactUrl, sanitizeRequestResult, sanitizeRunReport } from "../src/index.js";
 
 const fake = (...parts: string[]) => ["test", ...parts, "value"].join("-");
 
@@ -224,5 +224,71 @@ describe("registry work under interleaved add and scrub (registry-interleaved-re
     time(500);
     // Eight times the adds: a rebuild per add is quadratic (about 64); the log-structured levels stay near 10.
     expect(time(8000) / time(1000)).toBeLessThan(24);
+  });
+});
+
+describe("local review round 2: capture before emit", () => {
+  const V = fake("round", "two", "0002");
+  const echoed = (result: unknown): string => JSON.stringify(sanitizeRequestResult(result as never));
+  const get = (url: string) => ({ name: "r", status: "error", url, error: `failed ${V}`, request: { method: "GET", url, headers: {} } });
+
+  it.each([
+    ["a keyed path segment holding an encoded URL", `https://api.example.test/cb/next=${encodeURIComponent(`https://idp.example.test/x?access_token=${V}`)}`, "/cb/next=https%3A%2F%2Fidp.example.test%2Fx%3Faccess_token%3D"],
+    ["a matrix value whose URL spans path segments", `https://api.example.test/cb;next=https:/idp.example.test/x%3Faccess_token%3D${V}/more`, "/cb;next="],
+  ])("reads %s as a nested URL and masks its echo (structured-url-credential-provenance)", (_label, url, kept) => {
+    const out = echoed(get(url));
+    expect(out).not.toContain(V);
+    expect(out).toContain(kept);
+  });
+
+  it("keeps a keyed path segment holding a URL with nothing to mask", () => {
+    const url = `https://api.example.test/cb/next=${encodeURIComponent("https://idp.example.test/x/y")}/z`;
+    expect((sanitizeRequestResult(get(url) as never) as { request: { url: string } }).request.url).toBe(url);
+  });
+
+  it("captures a code when any grant_type member makes the body an exchange (structured-json-credential-capture)", () => {
+    const body = `{"grant_type":"authorization_code","code":"${V}","grant_type":"client_credentials"}`;
+    const result = { name: "r", status: "error", error: `bad ${V}`, request: { method: "POST", url: "https://idp.example.test/token", headers: { "content-type": "application/json" }, body }, response: { status: 400, headers: {}, body: `invalid code ${V}` } };
+    expect(echoed(result)).not.toContain(V);
+  });
+
+  it("captures a number leaf inside a masked credential container", () => {
+    const n = 99887766;
+    const body = JSON.stringify({ client_secret: [fake("x!y"), n] });
+    const result = { name: "r", status: "error", error: `got ${n}`, request: { method: "POST", url: "https://h.example.test/", headers: { "content-type": "application/json" }, body } };
+    expect(echoed(result)).not.toContain(String(n));
+  });
+
+  it("collects assertion values before emitting any field (report-diagnostic-credential-capture)", () => {
+    const out = sanitizeRequestResult({ name: "r", status: "failed", error: `mismatch ${V}`, request: { method: "GET", url: "https://h.example.test/", headers: {} }, assertions: [{ passed: false, expected: { name: "access_token", value: V }, actual: V }] } as never) as Record<string, any>;
+    expect(JSON.stringify(out)).not.toContain(V);
+    expect(out.assertions[0].expected).toEqual({ name: "access_token", value: REDACTED });
+  });
+
+  it("reads the readable pairs after a malformed one (header-map-incomplete-sibling-capture)", () => {
+    const report = sanitizeRunReport({ results: [
+      { name: "a", status: "passed", request: { method: "GET", url: "https://h.example.test/", headers: {} }, response: { status: 200, headers: [[], ["authorization", `Bearer ${V}`]], body: "" } },
+      { name: "b", status: "error", error: `echo ${V}`, request: { method: "GET", url: "https://h.example.test/", headers: {} } },
+    ] } as never);
+    expect(JSON.stringify(report)).not.toContain(V);
+  });
+
+  it("drops a clipped body's dangling credential prefix with no byte limit (report-redaction-upstream-truncation)", () => {
+    const result = { name: "r", status: "passed", request: { method: "GET", url: `https://h.example.test/?access_token=${V}`, headers: {} }, response: { status: 200, headers: {}, body: `ok ${V.slice(0, 9)}`, size: 40 } };
+    for (const bodyLimit of [Number.POSITIVE_INFINITY, 1024]) {
+      expect((sanitizeRequestResult(result as never, { bodyLimit }) as Record<string, any>).response.body).toBe("ok ");
+    }
+  });
+
+  it("resolves fragment-only hops without a URL in linear work (redirect-resolution-repeated-base-work)", () => {
+    const time = (n: number) => {
+      const redirects = Array.from({ length: n }, () => ({ status: 302, location: "#f" }));
+      const started = performance.now();
+      sanitizeRequestResult({ name: "r", status: "passed", request: { method: "GET", url: `https://h.example.test/${"a".repeat(n * 5)}`, headers: {} }, response: { status: 200, headers: {}, body: "", redirects } } as never);
+      return performance.now() - started;
+    };
+    time(1000);
+    // Eight times the hops on an eight times longer URL: re-parsing the carried URL per hop is about 64 times slower.
+    expect(time(16000) / Math.max(time(2000), 1)).toBeLessThan(24);
   });
 });

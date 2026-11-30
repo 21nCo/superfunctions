@@ -54,8 +54,7 @@ export function truncateUtf8(text: string, maxBytes: number): string {
  * value left behind. The cap holds after that trim.
  */
 function capBody(text: string, limit: number, registry: CredentialRegistry, wasCut: boolean): { text: string; cut: boolean } {
-  if (!Number.isFinite(limit)) return { text, cut: wasCut };
-  const capped = utf8Prefix(text, limit);
+  const capped = Number.isFinite(limit) ? utf8Prefix(text, limit) : { text };
   const cut = wasCut || capped.text.length < text.length;
   return { text: cut ? capped.text.slice(0, capped.text.length - danglingPrefix(registry, capped.text)) : capped.text, cut };
 }
@@ -184,6 +183,13 @@ function prepare(result: unknown, ctx: Context): Prepared {
     () => response && ctx.registry.collectResponse({ ...response, headers: responseFields, redirects, url: prepared.requestUrl }),
   ].map((work) => safe(() => (work(), true), false));
   prepared.broken = broken || collected.includes(false);
+  // Diagnostics and unknown members are collected item by item as the display walks them (a parsed body, never under
+  // the list's own name: assertions names a credential), before any field is emitted, so a value one masks
+  // ({name: "access_token", value: V}) is masked where another echoes it. Text the collector cannot read fully
+  // does not withhold the exchange.
+  const { request: _request, response: _response, warnings, attempts, assertions, ...others } = source;
+  const items = [others, ...(["warnings", "attempts", "assertions"] as const).flatMap((key) => prepared.lists[key] ?? [source[key]])];
+  for (const item of items) safe(() => ctx.registry.collectResponse({ body: [item] }), undefined);
   return prepared;
 }
 

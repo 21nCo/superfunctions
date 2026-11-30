@@ -55,9 +55,10 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
     // (environment variables, overrides, redactHeaders, each item's request), so a direct call logs no credential.
     const boundary = createReportBoundary();
     // The results as they streamed in: a report without its own results list still gets each request's diagnostics.
-    const streamed: unknown[] = [];
+    let streamed: unknown[] = [];
     return {
         onStart(collection: LogfnCollection, options: LogfnRunOptions) {
+            streamed = []; // A raw result never outlives its run, an interrupted one included.
             const names = boundary.start(collection, options);
             logfn.info("collection_run_start", {
                 collection: names.collection,
@@ -90,6 +91,7 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
         },
         onComplete(unsanitized: LogfnRunReport) {
             const report = boundary.report(withResults(unsanitized, streamed));
+            streamed = [];
             // Each request's name, URL and diagnostics, sanitized with the complete registry: one info record for a
             // passed or skipped request, one error-level record for a failed or errored one.
             for (const result of Array.isArray(report.results) ? report.results : []) {

@@ -22,9 +22,8 @@ function readInto(headers: object, out: Pairs): boolean {
   let all = true;
   if (Array.isArray(headers)) {
     for (const pair of headers as unknown[]) {
-      if (!Array.isArray(pair) || pair.length !== 2) return false;
-      const [name, value] = pair as unknown[];
-      all = push(out, name, value) && all;
+      // A malformed pair marks the map incomplete; its readable siblings are still read, so their credentials are known.
+      all = (Array.isArray(pair) && pair.length === 2 && push(out, pair[0], pair[1])) && all;
     }
     return all;
   }
