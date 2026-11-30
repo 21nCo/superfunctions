@@ -1,6 +1,7 @@
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { Worker } from "node:worker_threads";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, DEFAULT_POLICY, lensOutputSchema, runProcessGroup, structuredOutputValidator, type CommandRunner, type HarnessProfile, type ReviewFnConfig, type SlotHarnessInput } from "@superfunctions/reviewfn-core";
@@ -483,19 +484,52 @@ describe("CliHarnessAdapter model reporting", () => {
 
   it("returns the reporter's captures promptly after an abort at the panel's slot deadline", async () => {
     const controller = new AbortController();
-    // The panel's deadline aborts with a TimeoutError just as the CLI finishes.
+    // The panel's deadline aborts with a TimeoutError while the stalled reporter is still matching, once it has
+    // observably posted its mismatching capture: the abort grace keeps the captures a reporter has delivered, and does
+    // not promise that a worker scheduled late on a loaded machine delivers one within it.
+    let aborted: number | undefined;
+    const onMessage = (posted: { mismatch?: unknown }) => {
+      if (posted.mismatch === undefined || aborted !== undefined) return;
+      aborted = Date.now();
+      controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+    };
+    const onWorker = (worker: Worker) => worker.on("message", onMessage);
+    process.on("worker", onWorker);
+    try {
+      const config = configuration(profile({ modelReport: String.raw`stderr-regex:served model: (\S+)|(?:a+)+$`, extra: ["--model-stderr", "other-model", "--stderr", `${"a".repeat(40)}!`] }), "fake-model-1");
+      const output = await new CliHarnessAdapter({ environment: environment() }).run(input(config, { signal: controller.signal }));
+      expect(aborted).toBeDefined();
+      expect(output.terminal).toBe("timed_out");
+      expect(output.observed).toMatchObject({ model: "other-model", modelMismatch: true });
+      // The abort ended the read, not the reporter's own 2 s timeout, which the stalled pattern would otherwise reach.
+      expect(output.error).toContain("deadline");
+      expect(Date.now() - (aborted ?? 0)).toBeLessThan(1_000);
+    } finally {
+      process.off("worker", onWorker);
+    }
+  }, 30_000);
+
+  it("still reads the reporter, within its grace, when the panel's slot deadline aborts as the CLI finishes", async () => {
+    const controller = new AbortController();
+    // The panel's deadline aborts with a TimeoutError after the CLI returns and before the reporter is handed its text.
+    let aborted: number | undefined;
     const runner: CommandRunner = async (command, args, options) => {
       const result = await runProcessGroup(command, args, { ...options, signal: undefined });
-      if (args.includes("--state")) controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+      if (args.includes("--state")) {
+        aborted = Date.now();
+        controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+      }
       return result;
     };
-    const started = Date.now();
     const config = configuration(profile({ modelReport: String.raw`stderr-regex:served model: (\S+)|(?:a+)+$`, extra: ["--model-stderr", "other-model", "--stderr", `${"a".repeat(40)}!`] }), "fake-model-1");
     const output = await new CliHarnessAdapter({ environment: environment(), runner }).run(input(config, { signal: controller.signal }));
+    expect(aborted).toBeDefined();
+    // The reporter still reads the stderr and ends the run at the deadline within its grace, rather than its own 2 s
+    // timeout or the judge's cancellation; which captures a worker delivers within the grace depends on scheduling, so
+    // none are asserted.
     expect(output.terminal).toBe("timed_out");
-    expect(output.observed).toMatchObject({ model: "other-model", modelMismatch: true });
     expect(output.error).toContain("deadline");
-    expect(Date.now() - started).toBeLessThan(1_900);
+    expect(Date.now() - (aborted ?? 0)).toBeLessThan(1_000);
   }, 30_000);
 
   it("bounds a stderr-regex reporter by the run's own deadline, with no caller signal, keeping its earlier mismatch", async () => {
