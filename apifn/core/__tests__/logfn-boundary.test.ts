@@ -210,3 +210,57 @@ describe("LogFn run state, local review round 7 (logfn-run-state-retention, repo
     expect(logged(logfn)).not.toContain(V);
   });
 });
+
+describe("LogFn run state, local review round 8 (logfn-run-state-retention)", () => {
+  const H = fake("logfn", "header", "eight");
+  type Reporter = ReturnType<typeof logfnReporter>;
+  const start = (reporter: Reporter, name: string, redactHeaders: string[]) => reporter.onStart({ info: { name } } as never, { environment: "e", redactHeaders } as never);
+  // Run B's item sends H in x-src and echoes it in its name, path and error; only x-src's configuration makes H a credential.
+  const item = { name: `echo ${H}`, path: `p/${H}`, request: { http: { method: "GET", url: "https://h.example.test/", headers: [{ name: "x-src", value: H }] } } };
+  const result = { name: `echo ${H}`, method: "GET", url: "https://h.example.test/a", status: "error", error: `echo ${H}`, duration: 1, request: { method: "GET", url: "https://h.example.test/a", headers: { "x-src": H } } };
+  const runB = (reporter: Reporter) => [reporter.onRequestStart(item as never), reporter.onRequestComplete(result as never)];
+  const complete = (reporter: Reporter, results: unknown[]) => reporter.onComplete({ duration: 1, summary: { total: results.length }, results } as never);
+  const lifecycles: Array<[string, (reporter: Reporter, a: string[], b: string[]) => void]> = [
+    ["sequential", (r, a, b) => [start(r, "A", a), complete(r, []), start(r, "B", b), runB(r), complete(r, [result])]],
+    ["concurrent, A completes first", (r, a, b) => [start(r, "A", a), start(r, "B", b), runB(r), complete(r, []), complete(r, [result])]],
+    ["concurrent, B completes first", (r, a, b) => [start(r, "A", a), start(r, "B", b), runB(r), complete(r, [result]), complete(r, [])]],
+    ["A abandoned", (r, a, b) => [start(r, "A", a), start(r, "B", b), runB(r), complete(r, [result])]],
+  ];
+  const configs: Array<[string, string[], string[]]> = [["A only", ["x-src"], []], ["B only", [], ["x-src"]], ["both", ["x-src"], ["x-src"]]];
+  const cases = lifecycles.flatMap(([lifecycle, run]) => configs.map(([config, a, b]) => [lifecycle, config, run, a, b] as const));
+
+  it.each(cases)("%s, redactHeaders on %s: B's credential is masked wherever an open run configures it", (lifecycle, config, run, a, b) => {
+    const logfn = mockLogFn();
+    run(logfnReporter(logfn as unknown as LogFnClient), a, b);
+    // Sequential runs keep their own configuration: B's H is a credential only when B configures x-src.
+    if (lifecycle === "sequential" && config === "A only") expect(logfn.debug).toHaveBeenCalledWith("collection_request_start", { name: `echo ${H}`, path: `p/${H}` });
+    else {
+      expect(logged(logfn)).not.toContain(H);
+      expect(logfn.debug).toHaveBeenCalledWith("collection_request_start", { name: `echo ${REDACTED}`, path: `p/${REDACTED}` });
+      expect(logfn.error).toHaveBeenCalledWith("collection_request_diagnostics", `echo ${REDACTED}`, expect.objectContaining({ request_name: `echo ${REDACTED}` }));
+    }
+  });
+
+  it("an abandoned run withholds nothing from the runs after it", () => {
+    const logfn = mockLogFn();
+    const reporter = logfnReporter(logfn as unknown as LogFnClient);
+    start(reporter, "A", []);
+    for (const name of ["B", "C", "D"]) {
+      start(reporter, name, []);
+      const safe = { name: `safe ${name}`, method: "GET", url: "https://h.example.test/ok", status: "error", error: `safe error ${name}`, duration: 1 };
+      reporter.onRequestComplete(safe as never);
+      complete(reporter, [safe]);
+      expect(logfn.error).toHaveBeenCalledWith("collection_request_diagnostics", `safe error ${name}`, expect.objectContaining({ request_name: `safe ${name}` }));
+    }
+  });
+
+  it("guard: a report without its own results while runs overlap does not log the mixed streamed results", () => {
+    const logfn = mockLogFn();
+    const reporter = logfnReporter(logfn as unknown as LogFnClient);
+    start(reporter, "A", []);
+    start(reporter, "B", []);
+    reporter.onRequestComplete({ name: "b", method: "GET", url: "https://h.example.test/", status: "error", error: "safe error b", duration: 1 } as never);
+    reporter.onComplete({ duration: 1, summary: { total: 1 } } as never);
+    expect(logged(logfn)).not.toContain("safe error b");
+  });
+});

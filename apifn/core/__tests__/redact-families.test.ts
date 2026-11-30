@@ -4,7 +4,8 @@
  * host the URL parser reads. Fake values are assembled at runtime, so no committed literal has a detector's shape.
  */
 import { describe, expect, it } from "vitest";
-import { REDACTED, createCredentialRegistry, redactHeaders, redactText, redactUrl, sanitizeRequestResult, sanitizeRunReport } from "../src/index.js";
+import { REDACTED, createCredentialRegistry, logfnReporter, redactHeaders, redactText, redactUrl, sanitizeRequestResult, sanitizeRunReport } from "../src/index.js";
+import type { LogFnClient } from "../src/types.js";
 
 type CredentialRegistry = ReturnType<typeof createCredentialRegistry>;
 /** A report sanitized with its own registry, kept on the output (not enumerable) so capture is checked where the output withholds. */
@@ -829,7 +830,8 @@ describe("local review round 6: architecture reset and shared invariants", () =>
       throwing(source, "metadata");
       const out = sanitizeRunReport(source as never) as unknown as Record<string, any>;
       expect(JSON.stringify(out)).not.toContain(V);
-      expect(out.results[0].name).toBe("a");
+      // Round 8: under lost provenance a name is withheld like any caller text; the results and their outcomes stay.
+      expect(out.results.map((result: Record<string, unknown>) => result.status)).toEqual(["passed", "error"]);
       expect(out.summary).toEqual({ total: 2, duration: 51 });
     });
 
@@ -1104,3 +1106,168 @@ describe("local review round 7: shared invariants", () => {
     });
   });
 });
+
+describe("local review round 8: shared invariants", () => {
+  const V = fake("round", "eight", "0008");
+  const auth = () => `Bearer ${V}`;
+  const sibling = () => ({ name: `echo ${V}`, path: `p/${V}`, status: "error", error: `echo ${V}`, request: { method: "GET", url: "https://h.example.test/", headers: {} } });
+  const base = () => ({ name: "a", status: "passed", request: { method: "GET", url: "https://h.example.test/", headers: {} as unknown } });
+  const report = (result: unknown, extra: Record<string, unknown> = {}) =>
+    withRegistry((registry) => sanitizeRunReport({ ...extra, results: [result, sibling()] } as never, { registry })) as unknown as Record<string, any> & { results: Array<Record<string, any>> };
+  const json = (body: string) => ({ ...base(), request: { method: "POST", url: "https://h.example.test/t", headers: { "content-type": "application/json" }, body } });
+  const registered = (out: object): boolean => (out as { registry: CredentialRegistry }).registry.scrub(`echo ${V}`) === `echo ${REDACTED}`;
+  /** The fastest of three runs of work at size n, in ms (load only adds time). */
+  const fastest = (work: (n: number) => void, n: number): number => Math.max(0.05, Math.min(...[0, 1, 2].map(() => { const t = performance.now(); work(n); return performance.now() - t; })));
+
+  describe("report-diagnostic-snapshot-cap-throws: a length is complete only as an integer in [0, cap]", () => {
+    const sized = (items: unknown[], length: unknown) => new Proxy(items, { get: (target, key) => (key === "length" ? length : (target as never)[key]) });
+    // Each list holds a credential source in slot 1; a length that is not an integer in range is lost provenance.
+    const positions: Array<[string, (length: unknown) => Record<string, unknown>]> = [
+      ["report.results", (length) => ({ collection: `echo ${V}`, results: sized([base(), { ...base(), request: { ...base().request, headers: { authorization: auth() } } }], length) })],
+      ["result.warnings", (length) => ({ results: [{ ...base(), warnings: sized(["w", `echo ${V}`], length) }, sibling()] })],
+      ["result.attempts", (length) => ({ results: [{ ...base(), attempts: sized([{ attempt: 1 }, { attempt: 2, error: `echo ${V}` }], length) }, sibling()] })],
+      ["result.assertions", (length) => ({ results: [{ ...base(), assertions: sized([{ passed: true }, { passed: false, expected: { access_token: V } }], length) }, sibling()] })],
+      ["response.redirects", (length) => ({ results: [{ ...base(), response: { status: 200, headers: {}, body: "", redirects: sized([{ status: 302, url: "https://h.example.test/", location: "/a" }, { status: 302, url: "https://h.example.test/a", location: `/cb?access_token=${V}` }], length) } }, sibling()] })],
+      ["a header list", (length) => ({ results: [{ ...base(), request: { ...base().request, headers: sized([["x-a", "1"], ["authorization", auth()]], length) } }, sibling()] })],
+    ];
+    const lengths: unknown[] = [-1, 0.5, 1.5, "1", "0", Number.NaN, Number.POSITIVE_INFINITY, 2 ** 32];
+    const cases = positions.flatMap(([position, build]) => lengths.map((length) => [position, String(length), build, length] as const));
+    it.each(cases)("%s with a length of %s: a report, never a throw, and nothing echoed", (_position, _label, build, length) => {
+      let out: unknown;
+      expect(() => (out = sanitizeRunReport(build(length) as never))).not.toThrow();
+      expect(JSON.stringify(out)).not.toContain(V);
+    });
+    it("guard: an integer length in range is complete and every slot is read", () => {
+      const out = sanitizeRunReport(positions[5][1](2) as never) as unknown as Record<string, any>;
+      expect(out.results[0].name).toBe("a");
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+  });
+
+  describe("report-diagnostic-credential-capture: under lost provenance every caller text field gets the same treatment", () => {
+    const own = () => ({ name: `echo ${V}`, path: `p/${V}`, status: "error", error: `echo ${V}`, request: { method: "GET", url: "https://h.example.test/", headers: { authorization: auth() } } });
+    const huge = () => new Proxy([], { get: (target, key) => (key === "length" ? 2 ** 32 : (target as never)[key]) });
+    const losses: Array<[string, () => Record<string, unknown>]> = [
+      ["an incomplete response", () => ({ ...own(), response: { status: 200, headers: {}, body: "x", incomplete: true } })],
+      ["an unreadable member", () => Object.defineProperty(own(), "details", { enumerable: true, get: () => { throw new Error("unreadable"); } })],
+      ["a list past the cap", () => ({ ...own(), warnings: huge() })],
+    ];
+    const sinks: Array<[string, (results: unknown[]) => string]> = [
+      ["sanitizeRunReport", (results) => JSON.stringify(sanitizeRunReport({ results } as never))],
+      ["the LogFn sink", (results) => {
+        const calls: unknown[] = [];
+        const logfn = { info: (...a: unknown[]) => calls.push(a), warn: (...a: unknown[]) => calls.push(a), error: (...a: unknown[]) => calls.push(a), debug: (...a: unknown[]) => calls.push(a), child: () => logfn };
+        const reporter = logfnReporter(logfn as unknown as LogFnClient);
+        reporter.onStart({ info: { name: "c" } } as never, { environment: "e" } as never);
+        reporter.onComplete({ duration: 1, summary: { total: 2 }, results } as never);
+        return JSON.stringify(calls);
+      }],
+    ];
+    const cases = losses.flatMap(([loss, build]) => sinks.flatMap(([sink, run]) => (["own result", "sibling"] as const).map((whose) => [loss, sink, whose, build, run] as const)));
+    it.each(cases)("%s in %s: the %s's name, path and error are withheld", (_loss, _sink, whose, build, run) => {
+      const out = run([build(), sibling()]);
+      expect(out).not.toContain(V);
+      const result = JSON.parse(out) as unknown;
+      // Each of the three fields is gone from the result whose text could echo the lost value: no "echo" and no "p/" survive.
+      const text = JSON.stringify(whose === "own result" ? (Array.isArray(result) ? result : (result as { results: unknown[] }).results[0]) : result);
+      expect(text).not.toContain("echo ");
+      expect(text).not.toContain("p/");
+    });
+  });
+
+  describe("structured-url-credential-provenance: every matrix value, not only the last, gets the spanning readings", () => {
+    const shapes: Array<[string, string]> = [
+      ["userinfo after ;next=%2F;mode=1", `/x;next=%2F;mode=1/u:${V}@other.example.test/t`],
+      ["userinfo after ;a=1;next=%2F", `/x;a=1;next=%2F/u:${V}@other.example.test/t`],
+      ["a query after ;next=%2F;mode=1", `/x;next=%2F;mode=1/safe.example.test/x%3Faccess_token%3D${V}`],
+      ["a query after ;a=1;next=%2F", `/x;a=1;next=%2F/safe.example.test/x%3Faccess_token%3D${V}`],
+      ["a fragment after ;next=%2F;mode=1", `/x;next=%2F;mode=1/safe.example.test/x%23access_token%3D${V}`],
+      ["a fragment after ;a=1;next=%2F", `/x;a=1;next=%2F/safe.example.test/x%23access_token%3D${V}`],
+    ];
+    const positions: Array<[string, (url: string) => Record<string, unknown>]> = [
+      ["request.url", (url) => ({ ...base(), request: { method: "GET", url, headers: {} } })],
+      ["the result url", (url) => ({ name: "a", status: "passed", url })],
+      ["a response Location", (url) => ({ ...base(), response: { status: 302, headers: { location: url }, body: "" } })],
+      ["a hop location", (url) => ({ ...base(), response: { status: 200, headers: {}, body: "", redirects: [{ status: 302, url: "https://h.example.test/", location: url }] } })],
+    ];
+    const cases = shapes.flatMap(([shape, path]) => positions.map(([position, build]) => [shape, position, path, build] as const));
+    it.each(cases)("%s in %s: masked and captured for the sibling", (_shape, _position, path, build) => {
+      const out = report(build(`https://h.example.test${path}`));
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+    it("keeps the outer matrix parameter after the nested URL it masks", () => {
+      expect(redactUrl(`https://h.example.test/x;next=%2F;mode=1/u:${V}@other.example.test/t`)).toBe("https://h.example.test/x;next=%2F%2Fother.example.test%2Ft;mode=1");
+    });
+    it("guard: an encoded slash in an earlier matrix value with nothing to mask stays as written and complete", () => {
+      const registry = createCredentialRegistry();
+      expect(() => registry.collectRequest({ url: "https://h.example.test/x;a=%2F;b=1/safe/path" })).not.toThrow();
+      expect(redactUrl("https://h.example.test/x;a=%2F;b=1/safe/path")).toBe("https://h.example.test/x;a=%2F;b=1/safe/path");
+    });
+    it("stays linear over a run of distinct scheme values before userinfo", () => {
+      const path = (n: number) => `https://h.example.test/x${Array.from({ length: n }, (_, i) => `;a=s${i}:`).join("")}/u:p@other.example.test/t`;
+      expect(fastest((n) => redactUrl(path(n)), 16_000) / fastest((n) => redactUrl(path(n)), 2_000)).toBeLessThan(24);
+    });
+  });
+
+  describe("url-segment-parameter-scan-work: the segment parameter test is one linear pass", () => {
+    it.each(["%3F", "%23"])("n x %s", (unit) => {
+      const run = (n: number) => sanitizeRunReport({ results: [{ ...base(), request: { method: "GET", url: `https://h.example.test/${unit.repeat(n)}`, headers: {} } }] } as never);
+      expect(fastest(run, 64_000) / fastest(run, 8_000)).toBeLessThan(24);
+    });
+  });
+
+  describe("api41-xml-start-tag-quoted-attribute: a start tag is recognized whatever its namespace prefix", () => {
+    const prefixes: Array<[string, string]> = [["no prefix", ""], ["a short prefix", "ns:"], ["a 70-character prefix", `${"p".repeat(70)}:`], ["a non-ASCII prefix", "é:"]];
+    const spaces: Array<[string, string]> = [["a space", " "], ["a tab", "\t"], ["a carriage return", "\r"], ["a line feed", "\n"]];
+    const attributes: Array<[string, string]> = [["no attribute", ""], ["a quoted attribute holding >", 'hint="a>b"']];
+    const cases = prefixes.flatMap(([prefix, p]) => spaces.flatMap(([space, s]) => attributes.map(([attribute, a]) => [prefix, space, attribute, `<${p}password${s}${a}>\n${V}\n</${p}password> tail`] as const)));
+    it.each(cases)("%s, %s, %s: the content is masked", (_prefix, _space, _attribute, text) => {
+      const out = redactText(text);
+      expect(out).not.toContain(V);
+      expect(redactText(out)).toBe(out);
+    });
+  });
+
+  describe("structured-json-credential-capture and json-dropped-member-wrapping-work: owner parity, linear", () => {
+    const dup = `{"k":"${V}","k":"safe"}`;
+    const depths: Array<[string, (inner: string) => string]> = [["in the slot", (inner) => inner], ["two levels down", (inner) => `{"a":[1,${inner}]}`]];
+    const cases = depths.flatMap(([depth, nest]) => [
+      ["a two-element tuple", depth, `["access_token",${nest(dup)}]`, true] as const,
+      ["a three-element array", depth, `["access_token",${nest(dup)},false]`, false] as const,
+    ]);
+    it.each(cases)("a duplicate in slot 1 of %s, %s: registered only for a [name, value] pair", (_array, _depth, body, expected) => {
+      const out = report(json(body));
+      expect(registered(out)).toBe(expected);
+    });
+    it("D nested objects with D duplicates under a pair value: linear", () => {
+      const body = (n: number) => `{"name":"access_token","value":${'{"a":'.repeat(n)}{${Array.from({ length: n }, () => '"k":"s"').join(",")}}${"}".repeat(n)}}`;
+      const run = (n: number) => safe(() => createCredentialRegistry().collectRequest({ url: "https://h.example.test/", headers: { "content-type": "application/json" }, body: body(n) }));
+      expect(fastest(run, 4_000) / fastest(run, 1_000)).toBeLessThan(10);
+    });
+  });
+
+  describe("redirect-target-encoded-segment-rewrite: a span maps to exactly the escapes that encode it", () => {
+    const S = "test secret/value";
+    const enc = (text: string) => Array.from(text, (c) => `%${c.charCodeAt(0).toString(16).padStart(2, "0")}`).join("");
+    const registry = createCredentialRegistry();
+    registry.add(S);
+    it.each([
+      ["starts inside an escape run", `/a/%41${enc("test secret")}/value/tail`, `/a/%41${REDACTED}/tail`],
+      ["ends inside an escape run", `/a/${enc("test secret")}/valu%65%42/tail`, `/a/${REDACTED}%42/tail`],
+      ["crosses literal boundaries", `/a/%41te%73t%20secret/value%42`, `/a/%41${REDACTED}%42`],
+      ["follows a multi-byte character", `/a/%C3%A9${enc("test secret")}/value`, `/a/%C3%A9${REDACTED}`],
+      ["sits at the run's edges", `/a/${enc("test secret")}/value`, `/a/${REDACTED}`],
+    ])("%s", (_label, path, expected) => {
+      expect(redactUrl(`https://h.example.test${path}`, { registry })).toBe(`https://h.example.test${expected}`);
+    });
+  });
+});
+
+function safe(work: () => void): void {
+  try {
+    work();
+  } catch {
+    // An incomplete source throws by contract; only the time matters here.
+  }
+}
