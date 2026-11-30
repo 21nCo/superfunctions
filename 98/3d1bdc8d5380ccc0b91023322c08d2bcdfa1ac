@@ -1,0 +1,39 @@
+clifn/create/README.md
+  s_df9b743698673a::t_2b477f26a05746 45,47
+clifn/create/src/create.ts
+  s_df9b743698673a::t_35899832733b5f 2,154-214,219-223,227,276-279
+clifn/create/src/errors.ts
+  s_df9b743698673a::t_8841490137f746 6-7
+clifn/create/src/name.ts
+  s_df9b743698673a::t_dc36ca9423caae 9-11,13-15,18-22,66,69-70,79
+clifn/create/template/README.md
+  s_df9b743698673a::t_cef1660e727cf3 29,41
+clifn/create/template/src/cli.ts
+  s_df9b743698673a::t_79d2957a0a7895 3,61-93,98-107,146,150-157
+clifn/create/template/src/commands/completion.ts
+  s_df9b743698673a::t_5b8e9a9b0c0ce2 14,19,22,29
+clifn/create/template/test/cli.test.ts
+  s_df9b743698673a::t_1c3a3b2347f36f 50-54,99-132
+clifn/create/tests/create.test.ts
+  s_df9b743698673a::t_cffa332ab2e2de 2,186-189,194-248
+clifn/create/tests/e2e.test.ts
+  s_df9b743698673a::t_1f65fd3197bbae 44-48,140
+clifn/create/tests/name.test.ts
+  s_df9b743698673a::t_809135ba5f533a 1-2,25,27,51,56,63-69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "983d1bdc8d5380ccc0b91023322c08d2bcdfa1ac",
+  "prompts": {},
+  "sessions": {
+    "s_df9b743698673a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_df9b743698673a",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

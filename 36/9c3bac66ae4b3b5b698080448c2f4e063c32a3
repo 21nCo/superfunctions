@@ -1,0 +1,51 @@
+.github/workflows/ci.yml
+  s_c1cf41a2cfdb79::t_5c6ed1dbcfe627 535
+AGENTS.md
+  s_c1cf41a2cfdb79::t_37571e7d1afcd8 63
+README.md
+  s_c1cf41a2cfdb79::t_d7e981bbd6d813 267
+authfn/core/README.md
+  s_c1cf41a2cfdb79::t_3ed2d44b8e7437 1
+billfn/bare/README.md
+  s_c1cf41a2cfdb79::t_78dc35ff24be9d 1
+catchfn/typescript/README.md
+  s_c1cf41a2cfdb79::t_77a7da33bba39f 1
+filefn/bare/README.md
+  s_c1cf41a2cfdb79::t_c919a59987be6c 1
+hostfn/cli/README.md
+  s_c1cf41a2cfdb79::t_5a040830421196 1
+langfn/typescript/README.md
+  s_c1cf41a2cfdb79::t_639bcffb6d49fd 1
+mailfn/facade/README.md
+  s_c1cf41a2cfdb79::t_92cdf57e606252 1
+memoryfn/bare/README.md
+  s_c1cf41a2cfdb79::t_a316c591d2c2db 1
+packages/superfunctions/README.md
+  s_c1cf41a2cfdb79::t_451b3503b770d3 1
+plugfn/bare/README.md
+  s_c1cf41a2cfdb79::t_26e86d4c0e4a1c 1
+reviewfn/bare/README.md
+  s_c1cf41a2cfdb79::t_cab31f92da9124 1
+scripts/bare-readme.mjs
+  s_c1cf41a2cfdb79::t_fb3958dea2e604 3,32,39,430-433,436,438,452-465,504-506,575-578
+scripts/bare-readme.test.mjs
+  s_c1cf41a2cfdb79::t_a2d0593b5442a4 10,12,68,322-329,389-396,400-401,409,413,420,458-459
+sendfn/typescript/README.md
+  s_c1cf41a2cfdb79::t_7a465c54b0f0e7 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "369c3bac66ae4b3b5b698080448c2f4e063c32a3",
+  "prompts": {},
+  "sessions": {
+    "s_c1cf41a2cfdb79": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "70f75898-6c3e-4564-8380-14fd41f1bde3",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
