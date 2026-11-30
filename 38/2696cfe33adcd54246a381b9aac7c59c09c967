@@ -1,0 +1,27 @@
+mcpfn/core/tests/openapi-timing.ts
+  s_dc72eb7ab1684b::t_2bb0b8b2787aeb 1-26
+mcpfn/core/tests/openapi-http-executor.test.ts
+  s_dc72eb7ab1684b::t_c6a7c000da1246 10,3407-3416
+  s_dc72eb7ab1684b::t_2bb0b8b2787aeb 3418
+mcpfn/core/tests/openapi-forms.test.ts
+  s_dc72eb7ab1684b::t_c6a7c000da1246 12,1167,1170-1177,1179-1184,1186-1189,1196,1200-1206,1219
+  s_dc72eb7ab1684b::t_2bb0b8b2787aeb 1190-1195
+mcpfn/core/turbo.json
+  s_dc72eb7ab1684b::t_2bb0b8b2787aeb 1-9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "382696cfe33adcd54246a381b9aac7c59c09c967",
+  "prompts": {},
+  "sessions": {
+    "s_dc72eb7ab1684b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a229d3-833c-7d41-8875-349c35903637",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
