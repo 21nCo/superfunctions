@@ -76,6 +76,10 @@ class CreateSessionInput(BaseModel):
     idempotencyKey: Optional[str] = None
 
 
+# Marks the stamp given to a files row created before generation stamps, whose
+# unstamped historical versions stay readable (see processing/service.py).
+LEGACY_GENERATION_PREFIX = "gen_legacy_"
+
 MAX_FILE_NAME_LENGTH = 255
 MAX_MIME_TYPE_LENGTH = 1024
 MAX_IDEMPOTENCY_KEY_LENGTH = 255
@@ -1116,6 +1120,10 @@ class UploadSessionService:
                 if self.file_write_checker and not await self.file_write_checker.can_write_file(file_id, ctx):
                     refuse_replace()
 
+            # The generation of the files row this completion publishes into. Its
+            # version is stamped with it, so artifact reads bind the version to
+            # that row and never to a row that later reuses the file id.
+            generation_id: Optional[str] = None
             if existing_file:
                 # Conditional on the row that was authorized: a row deleted or
                 # replaced since is not overwritten.
@@ -1127,20 +1135,32 @@ class UploadSessionService:
                 # A concurrent authorized replacement may advance the row between the
                 # read and the update: reload, re-authorize and try again (bounded).
                 for _ in range(3):
+                    generation_id = current.get("generationId")
+                    fence = [
+                        {"field": "fileId", "operator": "eq", "value": file_id},
+                        {"field": "currentVersionId", "operator": "eq", "value": current.get("currentVersionId")},
+                    ]
+                    changes: Dict[str, Any] = {
+                        "currentVersionId": version_id,
+                        "size": session.size,
+                        "mimeType": session.mimeType,
+                        "metadata": metadata,
+                        "updatedAt": now_str,
+                    }
+                    if generation_id is not None:
+                        fence.append({"field": "generationId", "operator": "eq", "value": generation_id})
+                    else:
+                        # A row from before generation stamps gets one in the same
+                        # update, fenced on it still having none, so this version
+                        # binds to it and no stale writer overwrites a newer stamp.
+                        fence.append({"field": "generationId", "operator": "is_null", "value": None})
+                        generation_id = f"{LEGACY_GENERATION_PREFIX}{secrets.token_urlsafe(12)}"
+                        changes["generationId"] = generation_id
                     try:
                         updated = await conditional_update(
                             model="files",
-                            where=[
-                                {"field": "fileId", "operator": "eq", "value": file_id},
-                                {"field": "currentVersionId", "operator": "eq", "value": current.get("currentVersionId")},
-                            ],
-                            data={
-                                "currentVersionId": version_id,
-                                "size": session.size,
-                                "mimeType": session.mimeType,
-                                "metadata": metadata,
-                                "updatedAt": now_str,
-                            },
+                            where=fence,
+                            data=changes,
                             namespace=self.namespace,
                         )
                     except NotFoundError:
@@ -1160,11 +1180,13 @@ class UploadSessionService:
                 if not updated:
                     refuse_replace()
             else:
+                generation_id = f"gen_{secrets.token_urlsafe(12)}"
                 try:
                     await self.db.create(
                     model="files",
                     data={
                         "fileId": file_id,
+                        "generationId": generation_id,
                         "currentVersionId": version_id,
                         "ownerId": session.ownerId,
                         "tenantId": session.tenantId,
@@ -1195,6 +1217,7 @@ class UploadSessionService:
                     "checksumSha256Base64": checksum_sha256_base64,
                     "tenantId": session.tenantId,
                     "createdAt": now_str,
+                    "generationId": generation_id,
                 },
                 namespace=self.namespace,
             )
