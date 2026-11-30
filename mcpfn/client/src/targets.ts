@@ -94,14 +94,21 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
 /**
  * Callbacks in progress per OAuth provider. A provider exchanges the code of
  * the authorization its last validated callback took, so callbacks sharing a
- * provider run one at a time, across every target opened with it.
+ * provider run one at a time, across every target opened with it. A callback
+ * holds the next one only until it settles or its target closes, so a stalled
+ * token exchange never blocks the provider's other targets past that close.
  */
 const providerCallbacks = new WeakMap<object, Promise<unknown>>();
 
-function serialiseCallback<T>(provider: object | undefined, run: () => Promise<T>, local: { tail: Promise<unknown> }): Promise<T> {
+function serialiseCallback<T>(
+  provider: object | undefined,
+  run: () => Promise<T>,
+  local: { tail: Promise<unknown> },
+  closed: Promise<void>,
+): Promise<T> {
   const tail = provider ? providerCallbacks.get(provider) ?? Promise.resolve() : local.tail;
   const result = tail.then(run);
-  const next = result.catch(() => undefined);
+  const next = Promise.race([result.catch(() => undefined), closed]);
   if (provider) providerCallbacks.set(provider, next);
   else local.tail = next;
   return result;
@@ -133,6 +140,8 @@ export function streamableHttpTarget(
           : options,
       );
       const callbacks = { tail: Promise.resolve() as Promise<unknown> };
+      let markClosed!: () => void;
+      const closed = new Promise<void>((resolve) => { markClosed = resolve; });
       const finish = async (authorizationCode: string, state: string | undefined) => {
         let taken = false;
         try {
@@ -149,9 +158,12 @@ export function streamableHttpTarget(
       return {
         transport,
         finishAuthorization: (authorizationCode, state) =>
-          serialiseCallback(provider, () => finish(authorizationCode, state), callbacks),
+          serialiseCallback(provider, () => finish(authorizationCode, state), callbacks, closed),
         terminateSession: () => transport.terminateSession(),
-        close: () => transport.close(),
+        close: () => {
+          markClosed();
+          return transport.close();
+        },
       };
     },
   });

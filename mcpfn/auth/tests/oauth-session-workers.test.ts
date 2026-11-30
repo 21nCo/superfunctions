@@ -1,6 +1,6 @@
 import { derivePkceS256Challenge } from "@superfunctions/oauth-core";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
+import type { OAuthClientInformationFull, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -18,6 +18,7 @@ import {
   type McpFnOAuthClientProviderOptions,
   type McpFnOAuthSessionStore,
 } from "../src/index.js";
+import { sha256Base64Url } from "../src/sha256.js";
 
 const REDIRECT = "https://app.example.com/callback";
 const ISSUER = "https://login.example.com/";
@@ -266,7 +267,7 @@ describe("pending authorization records", () => {
     const provider = worker(store);
     const state = await provider.state();
     await provider.saveCodeVerifier("test-code-verifier");
-    const key = `session-1:pending:${derivePkceS256Challenge(state)}`;
+    const key = `session-1:pending:${await sha256Base64Url(state)}`;
     // Beside the record, the session's index lists it (encrypted too).
     expect([...backend.records.keys()].sort()).toEqual([key, "session-1:pending-index"].sort());
     expect(backend.records.get(key)!.ciphertext).toMatch(/^sealed:/);
@@ -3026,5 +3027,121 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])(
         await expect(provider.tokens()).resolves.toEqual(rotated(2));
       },
     );
+  },
+);
+
+describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversioned"])(
+  "pending authorization state reuse and shared registration (%s store)",
+  (kind) => {
+    const REUSED = "test-reused-state";
+    const fixed = { state: () => REUSED };
+
+    it("refuses a start that reuses a live state and keeps that authorization intact", async () => {
+      const session = sharedSession(kind);
+      const first = worker(session(), fixed);
+      await first.state();
+      await first.saveCodeVerifier("test-code-verifier-first");
+      await first.redirectToAuthorization(authorizationUrl(REUSED, "test-code-verifier-first"));
+      await expect(worker(session(), fixed).state()).rejects.toMatchObject({
+        code: "MCPFN_OAUTH_PENDING_STATE_IN_USE",
+      });
+      await expect(session().getPendingAuthorization!(REUSED)).resolves.toMatchObject({
+        codeVerifier: "test-code-verifier-first",
+        expiresAt: START + DEFAULT_MCPFN_PENDING_AUTHORIZATION_TTL_MS,
+      });
+      const callback = worker(session());
+      await callback.validateAuthorizationState(REUSED);
+      await expect(callback.codeVerifier()).resolves.toBe("test-code-verifier-first");
+    });
+
+    it("refuses a reused live state at the bound of live ones without evicting it", async () => {
+      const session = sharedSession(kind);
+      for (let index = 0; index < 63; index += 1) await worker(session()).state();
+      await worker(session(), fixed).state();
+      await expect(worker(session(), fixed).state()).rejects.toMatchObject({
+        code: "MCPFN_OAUTH_PENDING_STATE_IN_USE",
+      });
+      await expect(worker(session()).validateAuthorizationState(REUSED)).resolves.toBeUndefined();
+    });
+
+    it("keeps a legacy callback completable when a start is refused at the bound", async () => {
+      const session = sharedSession(kind);
+      for (let index = 0; index < 64; index += 1) await worker(session()).state();
+      // A worker before 0.2.0 starts its single-slot authorization.
+      await session().setState("test-legacy-state");
+      await session().setCodeVerifier("test-legacy-verifier");
+      await expect(worker(session()).state()).rejects.toMatchObject({
+        code: "MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT",
+      });
+      const callback = worker(session());
+      await callback.validateAuthorizationState("test-legacy-state");
+      await expect(callback.codeVerifier()).resolves.toBe("test-legacy-verifier");
+    });
+
+    it.skipIf(kind === "memory")(
+      "refuses a reused state while its callback completes and after, so its cleanup cannot reach a new flow",
+      async () => {
+        const backend = recordStore(kind === "encrypted-versioned");
+        let gate: Promise<void> | undefined;
+        const records: McpFnEncryptedSessionRecordStore = {
+          ...backend.store,
+          async delete(key) {
+            await gate;
+            await backend.store.delete(key);
+          },
+        };
+        const session = () => createEncryptedMcpFnOAuthSessionStore({
+          namespace: "session-1",
+          keyRef: "test-key-ref",
+          cipher,
+          store: records,
+        });
+        await worker(session(), fixed).state();
+        let release!: () => void;
+        gate = new Promise((resolve) => { release = resolve; });
+        const taking = worker(session()).validateAuthorizationState(REUSED);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        await expect(worker(session(), fixed).state()).rejects.toMatchObject({
+          code: "MCPFN_OAUTH_PENDING_STATE_IN_USE",
+        });
+        release();
+        await expect(taking).resolves.toBeUndefined();
+        await expect(worker(session(), fixed).state()).rejects.toMatchObject({
+          code: "MCPFN_OAUTH_PENDING_STATE_IN_USE",
+        });
+        // A new state starts normally.
+        await expect(worker(session()).state()).resolves.toEqual(expect.any(String));
+      },
+    );
+
+    it("shares one client registration between workers that register concurrently", async () => {
+      const session = sharedSession(kind);
+      const opened: URL[] = [];
+      const open = { openAuthorization: (url: URL) => { opened.push(url); } };
+      const workers = [worker(session(), open), worker(session(), open)];
+      // As the SDK's auth() does: each finds no registration and registers.
+      for (const provider of workers) await expect(provider.clientInformation()).resolves.toBeUndefined();
+      for (const [index, provider] of workers.entries()) {
+        await provider.saveClientInformation({
+          client_id: `test-client-${index}`,
+          redirect_uris: [REDIRECT],
+          issuer: ISSUER,
+        } as OAuthClientInformationFull);
+      }
+      for (const [index, provider] of workers.entries()) {
+        const state = await provider.state();
+        await provider.saveCodeVerifier(`test-code-verifier-${index}`);
+        const url = authorizationUrl(state, `test-code-verifier-${index}`);
+        url.searchParams.set("client_id", `test-client-${index}`);
+        await provider.redirectToAuthorization(url);
+      }
+      expect(opened.map((url) => url.searchParams.get("client_id"))).toEqual(["test-client-0", "test-client-0"]);
+      // Each callback, on any worker, exchanges its code under the client its request named.
+      for (const url of opened) {
+        const callback = worker(session());
+        await callback.validateAuthorizationState(url.searchParams.get("state")!);
+        await expect(callback.clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
+      }
+    });
   },
 );

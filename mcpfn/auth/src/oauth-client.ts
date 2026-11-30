@@ -10,7 +10,6 @@ import {
   type OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import {
-  derivePkceS256Challenge,
   generateStateId,
   redactOAuthValue,
 } from "@superfunctions/oauth-core";
@@ -27,6 +26,7 @@ import {
   matchMcpRedirectUri,
   type McpFnRedirectPolicy,
 } from "./redirects.js";
+import { sha256Base64Url } from "./sha256.js";
 
 export {
   MemoryMcpFnOAuthSessionStore,
@@ -203,6 +203,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private readonly versioned: boolean;
   /** Most recent state this instance issued whose authorization is not complete. */
   private lastIssuedState?: string;
+  /**
+   * Set when this instance's registration lost to one a concurrent start
+   * stored first: its authorization request names the stored one instead.
+   */
+  private sharedRegistration?: { registered: string; stored: string };
   /** Verifiers saved by this instance; each request binds the one its challenge names. */
   private readonly recentVerifiers: string[] = [];
   /** The authorization whose callback this instance validated and has not exchanged yet. */
@@ -370,10 +375,16 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       storage: this.store.security,
     });
     try {
-      await this.store.setClientInformation(value);
+      let stored = value;
+      if (this.store.shareClientInformation) stored = await this.store.shareClientInformation(value);
+      else await this.store.setClientInformation(value);
+      this.sharedRegistration = stored.client_id === value.client_id
+        ? undefined
+        : { registered: value.client_id, stored: stored.client_id };
       await this.emit("client-registration", "succeeded", undefined, {
-        clientId: value.client_id,
+        clientId: stored.client_id,
         storage: this.store.security,
+        ...(this.sharedRegistration ? { shared: true } : {}),
       });
     } catch (error) {
       await this.emit("client-registration", "failed", readCode(error) ?? "MCPFN_OAUTH_STORAGE_FAILED", {
@@ -436,6 +447,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       throw new Error("MCP authorization request is missing redirect_uri");
     }
     try {
+      if (authorizationUrl.searchParams.get("client_id") === this.sharedRegistration?.registered) {
+        // Every flow of the session uses the registration the session holds,
+        // which its callback exchanges the code with.
+        authorizationUrl.searchParams.set("client_id", this.sharedRegistration.stored);
+      }
       const client = await this.store.getClientInformation();
       const registered = "redirect_uris" in (client ?? {}) &&
           Array.isArray((client as { redirect_uris?: unknown }).redirect_uris)
@@ -1294,9 +1310,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     if (!pending) throw unknownRequestState();
     const challenge = authorizationUrl.searchParams.get("code_challenge");
     const pkce = Boolean(challenge) && authorizationUrl.searchParams.get("code_challenge_method") === "S256";
-    const verifier = pkce
-      ? this.recentVerifiers.find((candidate) => derivePkceS256Challenge(candidate) === challenge)
-      : this.recentVerifiers.at(-1);
+    const candidates = [...this.recentVerifiers];
+    const challenges = pkce ? await Promise.all(candidates.map(sha256Base64Url)) : [];
+    const verifier = pkce ? candidates[challenges.indexOf(challenge!)] : candidates.at(-1);
     if (!verifier) {
       if (!pkce) return;
       throw Object.assign(
@@ -1456,7 +1472,8 @@ function tokenResponseKey(tokens: Record<string, unknown>): string {
   return JSON.stringify(
     Object.keys(tokens)
       .filter((name) => tokens[name] !== undefined)
-      .sort()
+      // Code-unit order, which every runtime gives alike.
+      .sort((a, b) => (a < b ? -1 : Number(a > b)))
       .map((name) => [name, tokens[name]]),
   );
 }

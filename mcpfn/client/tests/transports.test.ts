@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { FetchLike, Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { McpFnRegistry, createMcpFnServer, structuredResult } from "@mcpfn/core";
 
 import {
@@ -183,6 +183,44 @@ describe("McpFn first-class transports", () => {
     ]);
     await a.close?.();
     await b.close?.();
+  });
+
+  it("lets the next callback on a provider run once the target of a stalled exchange closes", async () => {
+    const events: string[] = [];
+    const provider: OAuthClientProvider & {
+      validateAuthorizationState(state: string | undefined): Promise<void>;
+      invalidatePendingAuthorization(state?: string): Promise<void>;
+    } = {
+      redirectUrl: "https://client.example.com/callback",
+      clientMetadata: { redirect_uris: ["https://client.example.com/callback"] },
+      clientInformation: async () => ({ client_id: "client" }),
+      tokens: async () => undefined,
+      saveTokens: async () => undefined,
+      redirectToAuthorization: async () => undefined,
+      saveCodeVerifier: async () => undefined,
+      codeVerifier: async () => "v".repeat(43),
+      validateAuthorizationState: async (state) => { events.push(`validate:${state}`); },
+      invalidatePendingAuthorization: async (state) => { events.push(`abandon:${state}`); },
+    };
+    const open = (fetch: FetchLike) => streamableHttpTarget("https://mcp.example.com/mcp", {
+      authProvider: provider,
+      fetch,
+    }).open({
+      requestId: "test",
+      signal: new AbortController().signal,
+      diagnostic: async () => undefined,
+    });
+    // The first target's authorization server never answers.
+    const stalled = await open(() => new Promise<Response>(() => undefined));
+    const other = await open(async () => new Response("unavailable", { status: 503 }));
+    void stalled.finishAuthorization!("code-a", "test-state-a");
+    const next = other.finishAuthorization!("code-b", "test-state-b");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events).toEqual(["validate:test-state-a"]);
+    await stalled.close?.();
+    await expect(next).rejects.toBeDefined();
+    expect(events).toEqual(["validate:test-state-a", "validate:test-state-b", "abandon:test-state-b"]);
+    await other.close?.();
   });
 
   it("sends HTTP requests through the auth provider's coordinated fetch", async () => {

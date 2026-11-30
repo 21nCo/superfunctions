@@ -14,6 +14,9 @@
   `invalidatePendingAuthorization()`: only a callback that took its
   authorization abandons it (by its state) when the code exchange fails, so a
   retried callback cannot clear the one in progress.
+  A callback holds the provider's next one only until it settles or its
+  target closes, so closing the target of a stalled token exchange lets the
+  callbacks of the provider's other targets run.
 
 ## 0.1.3
 

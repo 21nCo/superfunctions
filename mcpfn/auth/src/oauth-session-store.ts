@@ -2,8 +2,10 @@ import type {
   OAuthClientInformationMixed,
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
-import { derivePkceS256Challenge, generateStateId } from "@superfunctions/oauth-core";
+import { generateStateId } from "@superfunctions/oauth-core";
 import type { TokenCipher } from "@superfunctions/oauth-storage";
+
+import { sha256Base64Url } from "./sha256.js";
 
 export type McpFnOAuthCredentialScope =
   | "all"
@@ -110,6 +112,14 @@ export interface McpFnOAuthSessionStore {
   readonly consistency?: "compare-and-set" | "last-writer-wins";
   getClientInformation(): Promise<OAuthClientInformationMixed | undefined>;
   setClientInformation(value: OAuthClientInformationMixed): Promise<void>;
+  /**
+   * Stores a registration the MCP SDK saves, unless the session already holds
+   * one for the same `issuer` with another `client_id` (a concurrent start
+   * registered first): that one is kept. Resolves the registration the
+   * session holds, so concurrent starts share it. Atomic on versioned stores.
+   * Without it, concurrent registrations are last-writer-wins.
+   */
+  shareClientInformation?(value: OAuthClientInformationMixed): Promise<OAuthClientInformationMixed>;
   getTokens(): Promise<OAuthTokens | undefined>;
   setTokens(value: OAuthTokens): Promise<void>;
   /** Single-slot verifier, used only by stores without pending-authorization records. */
@@ -233,6 +243,21 @@ function pendingAuthorizationLimitError(session: string): Error {
   );
 }
 
+/**
+ * A start whose state names a live pending authorization (or, in the
+ * encrypted session, one whose record is still kept after it was completed,
+ * cleared or expired) is refused, so the record and its verifier stay intact
+ * and no cleanup of the earlier one can remove the new one.
+ */
+function pendingStateInUseError(session: string): Error {
+  return Object.assign(
+    new Error(
+      `The ${session} McpFn OAuth session already holds a pending authorization with this state; each authorization needs a new state`,
+    ),
+    { code: "MCPFN_OAUTH_PENDING_STATE_IN_USE" },
+  );
+}
+
 export interface MemoryMcpFnOAuthSessionStoreOptions {
   /**
    * `"compare-and-set"` makes providers sharing this store coordinate their
@@ -267,6 +292,11 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
 
   async setClientInformation(value: OAuthClientInformationMixed): Promise<void> {
     this.client = structuredClone(value);
+  }
+
+  async shareClientInformation(value: OAuthClientInformationMixed): Promise<OAuthClientInformationMixed> {
+    if (!registeredConcurrently(this.client, value)) this.client = structuredClone(value);
+    return structuredClone(this.client!);
   }
 
   async getTokens(): Promise<OAuthTokens | undefined> {
@@ -350,19 +380,27 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
       ...structuredClone(value),
       generation: String(this.pendingGeneration),
     };
-    this.pending.delete(value.state);
-    if (this.pending.size >= PENDING_AUTHORIZATION_LIMIT) {
+    // Checked before anything changes: a refused start leaves every record,
+    // including one of the same state, as it was.
+    const same = this.currentPending(value.state);
+    if (same && value.createdAt < same.expiresAt) {
+      throw pendingStateInUseError("in-memory");
+    }
+    const replaced = this.pending.has(value.state) ? 1 : 0;
+    if (this.pending.size - replaced >= PENDING_AUTHORIZATION_LIMIT) {
       // Abandoned authorizations would otherwise accumulate for the life of
       // the process. Only expired ones make room (they stay until then, so a
       // late callback is still reported as expired); a live sign-in is never
       // dropped for a newer one, which is refused instead.
-      for (const [state, pending] of this.pending) {
-        if (pending.expiresAt <= value.createdAt) this.pending.delete(state);
-      }
-      if (this.pending.size >= PENDING_AUTHORIZATION_LIMIT) {
+      const expired = [...this.pending]
+        .filter(([state, pending]) => state !== value.state && pending.expiresAt <= value.createdAt);
+      if (this.pending.size - replaced - expired.length >= PENDING_AUTHORIZATION_LIMIT) {
         throw pendingAuthorizationLimitError("in-memory");
       }
+      for (const [state] of expired) this.pending.delete(state);
     }
+    // An expired or retired record of the same state is replaced.
+    this.pending.delete(value.state);
     this.pending.set(value.state, record);
     // A newer authorization retires one a version before 0.2.0 left behind.
     this.pendingState = undefined;
@@ -427,7 +465,7 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
 
   private currentPending(state: string): McpFnPendingAuthorization | undefined {
     const value = this.pending.get(state);
-    return value && value.generation === String(this.pendingGeneration) ? value : undefined;
+    return value?.generation === String(this.pendingGeneration) ? value : undefined;
   }
 }
 
@@ -582,7 +620,8 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
   }
   const versioned = options.store.versioned === true;
   const key = (part: string) => `${options.namespace}:${part}`;
-  const pendingPart = (state: string) => `pending:${derivePkceS256Challenge(state)}`;
+  // A digest names the record, so record keys never reveal a state value.
+  const pendingPart = async (state: string) => `pending:${await sha256Base64Url(state)}`;
   const read = async <T>(part: string): Promise<StoredPart<T>> => {
     const record = await options.store.get(key(part));
     if (!record) return { value: undefined, version: undefined, present: false, meta: {} };
@@ -663,10 +702,10 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     return typeof value?.id === "string" ? value.id : INITIAL_PENDING_GENERATION;
   };
   const readPending = async (state: string) => {
-    const part = pendingPart(state);
+    const part = await pendingPart(state);
     const [stored, generation] = await Promise.all([read(part), currentGeneration()]);
     const value = asPendingAuthorization(stored.value, state);
-    return { part, stored, generation, value: value && value.generation === generation ? value : undefined };
+    return { part, stored, generation, value: value?.generation === generation ? value : undefined };
   };
   const retention = (value: McpFnPendingAuthorization) => ({
     retainUntil: value.expiresAt + MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS,
@@ -697,6 +736,15 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
    * MCPFN_OAUTH_PENDING_AUTHORIZATION_LIMIT after writing the index when `add`
    * is refused.
    */
+  /** Resolves whether the record is gone; never rejects. */
+  const deleteRecord = async (part: string): Promise<boolean> => {
+    try {
+      await options.store.delete(key(part));
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const updatePendingIndex = async (
     change: (
       live: PendingIndexEntry[],
@@ -722,14 +770,7 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
         byPart.set(entry.part, { ...entry, reclaimed: true });
       }
       const reclaimed = [...byPart.values()];
-      const outcomes = await Promise.all(reclaimed.map(async (entry) => {
-        try {
-          await options.store.delete(key(entry.part));
-          return true;
-        } catch {
-          return false;
-        }
-      }));
+      const outcomes = await Promise.all(reclaimed.map((entry) => deleteRecord(entry.part)));
       const failed = reclaimed.filter((_, index) => !outcomes[index]);
       const deleted = reclaimed.filter((_, index) => outcomes[index]);
       // A record still held after a failed delete keeps its entry. One that
@@ -752,15 +793,10 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
         });
         if (!written) continue;
         const reclaimedNow = new Set(reclaim.map((entry) => entry.part));
+        // A failure is ignored: the entry is still listed (or this was its final delete).
         await Promise.all(deleted
           .filter((entry) => reclaimedNow.has(entry.part))
-          .map(async (entry) => {
-            try {
-              await options.store.delete(key(entry.part));
-            } catch {
-              // The entry is still listed (or this was its final delete).
-            }
-          }));
+          .map((entry) => deleteRecord(entry.part)));
       }
       if (add !== undefined && !admitted) throw pendingAuthorizationLimitError("encrypted");
       return generation;
@@ -817,6 +853,19 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     consistency: versioned ? "compare-and-set" : "last-writer-wins",
     getClientInformation: () => get("client"),
     setClientInformation: async (value) => { await write("client", value); },
+    async shareClientInformation(value) {
+      for (let attempt = 0; attempt < TOKEN_RECORD_WRITE_ATTEMPTS; attempt += 1) {
+        const stored = await read<OAuthClientInformationMixed>("client");
+        if (registeredConcurrently(stored.value, value)) return stored.value!;
+        if (await write("client", value, versioned ? { expectedVersion: conditionOf(stored) } : undefined)) {
+          return value;
+        }
+      }
+      throw Object.assign(
+        new Error("McpFn OAuth client registration kept changing while it was being written"),
+        { code: "MCPFN_OAUTH_STORAGE_CONFLICT" },
+      );
+    },
     getTokens: () => get("tokens"),
     async setTokens(value) {
       if (!versioned) {
@@ -911,18 +960,22 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     getState: () => get("state"),
     setState: async (value) => { await write("state", value); },
     async savePendingAuthorization(value) {
-      // A newer authorization retires one a version before 0.2.0 left behind.
-      // It is retired before the new record exists, and a failure fails the
-      // start, so the legacy slot never outlives a started authorization.
-      await options.store.delete(key("state"));
-      const part = pendingPart(value.state);
+      const part = await pendingPart(value.state);
       const now = value.createdAt;
       // The record is listed before it is written. A clear or reclaim that
       // runs before the write lands leaves the entry listed as reclaimed, so
       // the next change deletes the record even if this worker stops before
       // it settles. The generation is read before the record is written: a
       // clear that lands in between retires the new record.
-      const generation = await updatePendingIndex((live, current) => {
+      const generation = await updatePendingIndex((live, current, reclaimed) => {
+        // A state still listed (live, or reclaimed within its retention) is
+        // refused before anything changes; on a versioned store the index
+        // write is conditional on this read. Cleanup of the earlier record,
+        // which addresses it by its state, then never reaches a new one.
+        if ([...live, ...reclaimed].some((entry) => entry.part === part &&
+          entry.expiresAt + MCPFN_PENDING_AUTHORIZATION_RETENTION_GRACE_MS > now)) {
+          throw pendingStateInUseError("encrypted");
+        }
         const others = live.filter((entry) => entry.part !== part);
         // Retired records are refused, and records past their retention may
         // be reported as unknown: neither is kept.
@@ -945,6 +998,16 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
           add: { part, expiresAt: value.expiresAt, generation: current },
         };
       }, now);
+      // A newer authorization retires one a version before 0.2.0 left behind:
+      // once it is admitted (a refused start keeps it) and before its record
+      // exists. A failure fails the start, so the legacy slot never outlives
+      // a started authorization.
+      try {
+        await options.store.delete(key("state"));
+      } catch (error) {
+        await forgetPendingRecord(part);
+        throw error;
+      }
       const { codeVerifier: _unbound, ...created } = value;
       // A failed write keeps its entry, live or reclaimed: the put may have
       // landed before it failed. A live entry is reclaimed once the
@@ -1000,7 +1063,7 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       return value;
     },
     async deletePendingAuthorization(state) {
-      const part = pendingPart(state);
+      const part = await pendingPart(state);
       await options.store.delete(key(part));
       await forgetPendingRecord(part);
     },
@@ -1085,6 +1148,16 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
   };
 }
 
+/** `stored` is another registration for `value`'s issuer: a concurrent start made it first. */
+function registeredConcurrently(
+  stored: OAuthClientInformationMixed | undefined,
+  value: OAuthClientInformationMixed,
+): boolean {
+  const issuer = (value as { issuer?: unknown }).issuer;
+  return typeof issuer === "string" && stored !== undefined &&
+    (stored as { issuer?: unknown }).issuer === issuer && stored.client_id !== value.client_id;
+}
+
 function tokenRecordMeta(parsed: unknown): TokenRecordMeta {
   if (!parsed || typeof parsed !== "object") return {};
   const fields = parsed as Record<string, unknown>;
@@ -1096,7 +1169,7 @@ function tokenRecordMeta(parsed: unknown): TokenRecordMeta {
 }
 
 function isHeldBy(claim: McpFnTokenRefreshClaim | undefined, holder: string, now: number): boolean {
-  return claim !== undefined && claim.holder === holder && claim.expiresAt > now;
+  return claim?.holder === holder && claim.expiresAt > now;
 }
 
 function isHeldByAnother(claim: McpFnTokenRefreshClaim | undefined, holder: string, now: number): boolean {

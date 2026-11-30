@@ -315,7 +315,17 @@ encrypted index record per session (`<namespace>:pending-index`) that lists
 the pending records it created. Each start deletes the records of retired
 generations and of authorizations past their 24-hour retention grace, and, at
 64 listed records, those that have expired; if all 64 are still live, the start
-fails with the same error and no live sign-in is dropped. A clear that retires
+fails with the same error and no live sign-in is dropped. A start whose state
+(from the `state` option) names a live pending authorization fails with
+`MCPFN_OAUTH_PENDING_STATE_IN_USE` and leaves that authorization intact; the
+encrypted session also refuses a state whose earlier record is still listed
+(within its retention grace after it was completed, cleared or expired), so
+cleanup of the earlier flow can never remove the new one. Use a new state for
+each authorization. When workers sharing a session register a client
+concurrently, the first registration stored for an authorization server is
+kept (atomically on a versioned store) and every worker's authorization request
+names it, so each callback exchanges its code under the client its request
+used; without versioning, concurrent registrations are last-writer-wins. A clear that retires
 pending authorizations (`"all"`, `"state"` or `"verifier"`) deletes every
 listed record of the retired generations, and a callback, or an exchange
 finished without one, reclaims its own entry. A start lists its record
