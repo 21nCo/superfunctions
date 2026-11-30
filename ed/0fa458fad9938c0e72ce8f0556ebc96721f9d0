@@ -1,0 +1,23 @@
+billfn/core/src/__tests__/refund-idempotency.test.ts
+  s_06cf714950ca2f::t_2025dd30b987b4 52-53,77-84,640-726
+billfn/core/src/service.ts
+  s_06cf714950ca2f::t_830b3aa7825598 4595-4597,4634,4637-4640,4646-4650
+billfn/docs/content/docs/server/setup.mdx
+  s_06cf714950ca2f::t_3cb34caac390b8 231-235
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ed0fa458fad9938c0e72ce8f0556ebc96721f9d0",
+  "prompts": {},
+  "sessions": {
+    "s_06cf714950ca2f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_06cf714950ca2f",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
