@@ -1,0 +1,21 @@
+searchfn/bare/README.md
+  s_cbcc6a0f3990ca::t_0d5921ea680c40 172-174
+searchfn/bare/front-door.template.md
+  s_cbcc6a0f3990ca::t_7f6af37bd23988 50-52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0d7cb3f3fe6de8faa71b13bb214ca4928f0480f3",
+  "prompts": {},
+  "sessions": {
+    "s_cbcc6a0f3990ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22b26-3be6-7380-b162-672a5c7247f5",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
