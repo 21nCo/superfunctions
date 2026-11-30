@@ -466,19 +466,19 @@ export class UploadManager {
     // completion call finishes it.
     let completionStarted = initResponse.status === "in_progress" && initResponse.completionStarted === true;
     // A keyed init answered without a status (servers before 0.8) may have
-    // replayed an existing session: it is read before any part is signed.
+    // replayed an existing session: it is read before any part is signed (a completed one's completion call returns its result).
     const legacyReplay = initResponse.status === undefined && keyed;
     if ((initResponse.status === "in_progress" && !completionStarted) || legacyReplay) {
       // Skip the parts the server already recorded.
       const status = await this.httpClient.getUploadStatus(uploadSessionId, this.uploadSessionToken, signal);
       this.checkStatusSnapshot(status, prepared.fileId);
-      if (legacyReplay && status.status !== "pending" && status.status !== "in_progress") {
+      if (legacyReplay && (status.status === "aborted" || status.status === "expired")) {
         throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads ${status.status}, and the server's replay cannot confirm it`, {
           uploadSessionId,
           status: status.status,
         });
       }
-      if (status.status === "completed") {
+      if (status.status === "completed" && !legacyReplay) {
         // Completed since the init answered: the same key's replay reports
         // the recorded version, which is reconciled (no part is sent).
         const replayed = await init();
@@ -492,7 +492,7 @@ export class UploadManager {
         // Only an upload/init replay confirms an end (and retires the key).
         throw new Error(`Upload session ${uploadSessionId} reads ${status.status}; its replay settles it`);
       }
-      completionStarted = status.completionStarted === true;
+      completionStarted = status.completionStarted === true || status.status === "completed";
       this.completedParts = new Set(status.recordedParts || status.uploadedParts || []);
       this.bytesUploaded = this.calculateUploadedBytes(status);
     }
