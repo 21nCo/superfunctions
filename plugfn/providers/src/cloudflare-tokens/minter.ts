@@ -62,6 +62,8 @@ const MAX_LIST_PAGES = 100;
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 /** Distinct token IDs recorded from listings while mint POSTs are pending: two full scans of the largest account `list` reads. */
 const MAX_LISTED_DURING_POSTS = 2 * MAX_LIST_PAGES * LIST_PAGE_SIZE;
+/** How many confirmed deletes (the most recent) the index remembers; an issued handle keeps its own state past that. */
+const MAX_DELETED_TOKENS = 1000;
 
 /** Where a child token is minted: the parent's account, and the session its name records. */
 export interface CloudflareTokenInstallation {
@@ -374,9 +376,11 @@ function optionalFunction<T>(value: unknown, name: string): T | undefined {
  * expiry reaches all of them at once. The minter's index keeps one state per
  * ID: it forgets a state only once the token is inactive and no mint, cleanup
  * or revoke is using it, and a handle whose state was forgotten adopts the
- * index's newer state for the same ID. A confirmed delete, and a revoke or
- * cleanup that judged the token past its expiry, are terminal: that state is
- * never forgotten and no later report raises its expiry.
+ * index's newer state for the same ID. Only a confirmed delete is terminal:
+ * no later report raises its expiry, and the index keeps the most recent
+ * `MAX_DELETED_TOKENS` of them. A revoke or cleanup that judged the token past
+ * its expiry holds until a later report raises that expiry (a later or no
+ * `expires_on`), which reopens it.
  */
 interface TokenState {
   readonly id: string;
@@ -384,11 +388,11 @@ interface TokenState {
   liveUntilMs: number;
   /** Whether a Cloudflare 2xx confirmed the delete of this ID. */
   deleted: boolean;
-  /** Whether a revoke or cleanup resolved because the token was past its latest reported expiry plus skew. */
+  /** Whether a revoke or cleanup resolved because the token was past its latest reported expiry plus skew; a later expiry clears it. */
   expired: boolean;
 }
 
-/** Whether the token's state is terminal: its delete was confirmed, or a revoke or cleanup judged it expired. */
+/** Whether the token is done: its delete was confirmed, or a revoke or cleanup judged it expired (until a later report reopens it). */
 function ended(token: TokenState): boolean {
   return token.deleted || token.expired;
 }
@@ -474,9 +478,10 @@ interface ListedToken {
  * cannot be read is a `TypeError` with fixed text and no cause, and a `now`
  * that throws or answers a non-finite time is a fixed `invalid_configuration`
  * (after the POST, the issued token is deleted and never returned). A
- * confirmed delete, and a revoke or cleanup that found the token past its
- * expiry, are terminal: never forgotten, never extended by a later `list`,
- * and resolved before `now` is read. A token any `list` (whatever its
+ * confirmed delete is terminal: never extended by a later `list`, and
+ * resolved before `now` is read. A revoke or cleanup that found the token
+ * past its expiry resolves the same way until a later `list` reports a later
+ * or no `expires_on` for it, which reopens it. A token any `list` (whatever its
  * prefix) reported with a later or no `expires_on` while its POST was in
  * flight is rejected, never returned.
  */
@@ -556,11 +561,26 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     return value;
   }
 
-  /** The shared state of a token, its known expiry raised (never lowered, and never once terminal) to `liveUntilMs`. */
+  /**
+   * Takes a report that the token lives until `liveUntilMs` (and whether that
+   * expiry was already judged passed) into `token`. A confirmed delete never
+   * changes. A later expiry replaces the known one and its judgement, so newer
+   * evidence of liveness reopens an inferred expiry; the same expiry keeps
+   * either side's judgement; an earlier one changes nothing.
+   */
+  function observe(token: TokenState, liveUntilMs: number, expired: boolean): void {
+    if (token.deleted) return;
+    if (liveUntilMs > token.liveUntilMs) {
+      token.liveUntilMs = liveUntilMs;
+      token.expired = expired;
+    } else if (liveUntilMs === token.liveUntilMs) token.expired ||= expired;
+  }
+
+  /** The shared state of a token, its known expiry raised (never lowered, never after a confirmed delete) to `liveUntilMs`. */
   function tokenState(id: string, liveUntilMs: number): TokenState {
     const known = tokens.get(id);
     if (known) {
-      if (!ended(known)) known.liveUntilMs = Math.max(known.liveUntilMs, liveUntilMs);
+      observe(known, liveUntilMs, false);
       return known;
     }
     const created: TokenState = { id, liveUntilMs, deleted: false, expired: false };
@@ -571,19 +591,18 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   /**
    * The state a holder of `token` uses now: the index's state for its ID. A
    * state the index forgot (expired and unused) and a later `list` replaced
-   * passes what it knew to the newer one; a terminal state on either side
-   * makes the result terminal, with its expiry no longer raised.
+   * passes what it knew to the newer one: a confirmed delete on either side
+   * makes the result terminal, and the later expiry (with its judgement) wins.
    */
   function current(token: TokenState): TokenState {
     const known = tokens.get(token.id);
     if (known === undefined || known === token) return token;
     known.deleted ||= token.deleted;
-    known.expired ||= token.expired;
-    if (!ended(known)) known.liveUntilMs = Math.max(known.liveUntilMs, token.liveUntilMs);
+    observe(known, token.liveUntilMs, token.expired);
     return known;
   }
 
-  /** Records that a revoke or cleanup judged `token` past its expiry: terminal, and kept in the index so a later `list` reaches it. */
+  /** Records that a revoke or cleanup judged `token` past its expiry, kept in the index so a later `list` reaches it (and may reopen it). */
   function markExpired(token: TokenState): void {
     token.expired = true;
     if (!tokens.has(token.id)) tokens.set(token.id, token);
@@ -609,15 +628,28 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   }
 
   /**
-   * Forgets the states of tokens past their latest reported expiry plus skew
-   * that nothing pending uses. A terminal state (a confirmed delete, or a
-   * revoke or cleanup that judged the token expired) is never forgotten, so a
-   * later `list` naming the ID still gets it; like a state with no readable
-   * expiry, it costs one small entry per distinct token ID for the minter's life.
+   * Forgets the states that nothing pending uses of tokens past their latest
+   * reported expiry plus skew (judged expired or not), and of confirmed
+   * deletes beyond the most recent `MAX_DELETED_TOKENS` (the index orders them
+   * by confirmation). An issued handle keeps its own state, so its revoke
+   * still resolves with no request; only a later `list` still naming a
+   * forgotten deleted ID gets a new state. A state with no readable expiry
+   * stays until its delete is confirmed.
    */
   function pruneTokens(): void {
     const nowMs = clock();
-    for (const [id, token] of tokens) if (!ended(token) && !inUse.has(token) && nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS) tokens.delete(id);
+    let deleted = 0;
+    for (const [id, token] of tokens) {
+      if (token.deleted) deleted++;
+      else if (!inUse.has(token) && nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS) tokens.delete(id);
+    }
+    for (const [id, token] of tokens) {
+      if (deleted <= MAX_DELETED_TOKENS) break;
+      if (token.deleted && !inUse.has(token)) {
+        tokens.delete(id);
+        deleted--;
+      }
+    }
   }
 
   /**
@@ -688,9 +720,10 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   }
 
   /**
-   * Every token in the account, reading every page `total_pages` advertises.
-   * Fails rather than return a partial list: `total_pages` and `total_count`
-   * are fixed by page 1, every later page must repeat them, and the scan must
+   * Every token in the account, reading every page `total_pages` advertises,
+   * or, when the answer has no `total_pages` (as Cloudflare documents it),
+   * `total_count` divided by `per_page`, rounded up. Fails rather than return
+   * a partial list: the page count and `total_count` are fixed by page 1, every later page must repeat them, and the scan must
    * end with exactly `total_count` distinct tokens. An offset scan of a list
    * that changes while it is read can still miss a token (one deleted and one
    * created between pages), so a list never proves a token absent.
@@ -708,9 +741,13 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       const result = record?.result;
       const info = record?.result_info;
       const fields = typeof info === 'object' && info !== null ? (info as Record<string, unknown>) : undefined;
-      const totalPages = fields?.total_pages;
       const totalCount = fields?.total_count;
-      // Without total_pages and total_count the minter cannot tell whether it saw every token, so a sweeper could miss an orphan.
+      const perPage = fields?.per_page;
+      const totalPages =
+        fields?.total_pages !== undefined ? fields.total_pages
+        : isCount(totalCount) && isCount(perPage) && perPage > 0 ? Math.ceil(totalCount / perPage)
+        : undefined;
+      // Without a page count and total_count the minter cannot tell whether it saw every token, so a sweeper could miss an orphan.
       if (record?.success !== true || !Array.isArray(result) || !isCount(totalPages) || !isCount(totalCount)) {
         throw fail('provider_error', 'Cloudflare answered the token list with a body the minter cannot read', secrets, { status: 200 });
       }
@@ -779,6 +816,11 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       throw statusFailure(status, 'deleting the token', providerMessage(text, secrets, true), secrets);
     }
     token.deleted = true;
+    // The index keeps the most recent confirmed deletes: move this one to the end.
+    if (tokens.get(token.id) === token) {
+      tokens.delete(token.id);
+      tokens.set(token.id, token);
+    }
   }
 
   /**
@@ -976,11 +1018,11 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       if (!held) throw new TypeError('revoke needs a revokeHandle this Cloudflare token minter returned');
       const token = current(held);
       if (token !== held) issued.set(revokeHandle, token);
-      // A terminal state (a confirmed delete, or an earlier revoke or cleanup that found the token expired) resolves before
-      // the clock is read, so a failing now() cannot turn it into an error.
+      // A confirmed delete, or an earlier revoke or cleanup that found the token expired (with no later expiry reported
+      // since), resolves before the clock is read, so a failing now() cannot turn it into an error.
       if (ended(token)) return;
       pruneTokens();
-      // A token past its expiry needs no request, and that judgement is terminal. A failed DELETE is checked again: a
+      // A token past its expiry needs no request, until a later listed expiry reopens it. A failed DELETE is checked again: a
       // concurrent revoke of another handle for this token may have confirmed the delete meanwhile, a list may have reported
       // a later expiry, or the token may have expired. The state stays indexed meanwhile, so a list reaches it.
       if (inactive(token, clock())) return markExpired(token);

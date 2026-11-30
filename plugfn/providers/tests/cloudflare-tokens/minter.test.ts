@@ -1331,7 +1331,7 @@ describe('Cloudflare token minter: listed expiry during a mint, and cleanup of a
   });
 });
 
-describe('Cloudflare token minter: expiry is terminal, and listings of any prefix reach a pending mint', () => {
+describe('Cloudflare token minter: an inferred expiry reopens, and listings of any prefix reach a pending mint', () => {
   const request = { installation: INSTALLATION, scope: SCOPE, ttl: 600 };
   const pastRequested = 15 * 60_000 + 1; // the requested expires_on (12:10) plus the five-minute tolerance
   const listingOf = (expiresOn: string | null, name = `plugfn:${SESSION}`) =>
@@ -1340,18 +1340,50 @@ describe('Cloudflare token minter: expiry is terminal, and listings of any prefi
     });
 
   it.each([['no', null], ['a later', '2026-11-28T13:10:00Z']])(
-    'keeps a revoke that resolved by expiry terminal, so a later listing with %s expires_on sends no DELETE for any handle',
+    'reopens a revoke that resolved by expiry once a later listing reports %s expires_on: one DELETE reaches every handle',
     async (_label, expiresOn) => {
-      const { minter, calls, advance } = minterWith([{ echo: {} }, { status: 200, body: listingOf(expiresOn) }]);
+      const { minter, calls, advance } = minterWith([{ echo: {} }, { status: 200, body: listingOf(expiresOn) }, { status: 200, body: envelope({ id: TOKEN_ID }) }]);
       const { revokeHandle } = await minter.mint(request);
       advance(pastRequested);
       await minter.revoke(revokeHandle); // past 12:10 plus skew: resolves with no request
       const [listed] = await minter.list({ namePrefix: 'plugfn:' });
       await minter.revoke(listed!.revokeHandle);
       await minter.revoke(revokeHandle);
-      expect(calls.map((c) => c.method)).toEqual(['POST', 'GET']);
+      await minter.revoke(listed!.revokeHandle);
+      expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE']);
     },
   );
+
+  it('keeps a confirmed delete terminal when a later listing reports a later expires_on', async () => {
+    const { minter, calls } = minterWith([{ echo: {} }, { status: 200, body: envelope({ id: TOKEN_ID }) }, { status: 200, body: listingOf('2026-11-28T13:10:00Z') }]);
+    const { revokeHandle } = await minter.mint(request);
+    await minter.revoke(revokeHandle);
+    const [listed] = await minter.list({ namePrefix: 'plugfn:' });
+    await minter.revoke(listed!.revokeHandle);
+    await minter.revoke(revokeHandle);
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE', 'GET']);
+  });
+
+  it('deletes a rejected token whose inferred expiry a later listing reopened, instead of skipping its cleanup', async () => {
+    const answer = gate();
+    const { minter, calls, advance } = minterWith([
+      { after: answer.opened, then: { echo: {} } },
+      { status: 200, body: listingOf('2026-11-28T12:10:00Z') },
+      { status: 200, body: listingOf('2026-11-28T13:10:00Z') },
+      { status: 200, body: envelope({ id: TOKEN_ID }) },
+    ]);
+    const pending = rejection(minter.mint(request));
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST']));
+    const [listed] = await minter.list({ namePrefix: 'plugfn:' });
+    advance(pastRequested);
+    await minter.revoke(listed!.revokeHandle); // judged expired: no request
+    await minter.list({ namePrefix: 'plugfn:' }); // reports 13:10: the token is live again
+    answer.open();
+    const error = await pending;
+    expect([error.code, error.revokeHandle]).toEqual(['provider_error', undefined]);
+    expect(error.message).toContain('it was deleted');
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'GET', 'DELETE']);
+  });
 
   it.each([['throws', () => { throw new Error(`boom ${PARENT_TOKEN}`); }], ['answers NaN', () => Number.NaN]])(
     'resolves a second revoke of a confirmed delete with no request when now() %s',
@@ -1447,5 +1479,74 @@ describe('Cloudflare token minter: one indexed state while a revoke is pinned', 
     await revoking;
     await minter.revoke(listed!.revokeHandle);
     expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE', 'GET']);
+  });
+});
+
+describe('Cloudflare token minter: bounded deleted-token retention', () => {
+  const request = { installation: INSTALLATION, scope: SCOPE, ttl: 600 };
+  const CAP = 1000; // MAX_DELETED_TOKENS in minter.ts
+
+  it('forgets the oldest confirmed delete past the cap, while its issued handle still resolves with no request', async () => {
+    const ids = Array.from({ length: CAP + 1 }, (_, i) => cfId(0x200000 + i));
+    const responses: RecordedResponse[] = ids.flatMap((id): RecordedResponse[] => [{ echo: { id } }, { status: 200, body: envelope({ id }) }]);
+    const name = `plugfn:${SESSION}`;
+    responses.push({ status: 200, body: listPage([{ id: ids[0]!, name }, { id: ids[1]!, name }], 1, 1) });
+    responses.push({ status: 200, body: envelope({ id: ids[0] }) });
+    const { minter, calls } = minterWith(responses);
+    const handles = [];
+    for (const _id of ids) {
+      const { revokeHandle } = await minter.mint(request);
+      await minter.revoke(revokeHandle);
+      handles.push(revokeHandle);
+    }
+    expect(calls).toHaveLength(2 * (CAP + 1));
+    const listed = await minter.list({ namePrefix: 'plugfn:' });
+    // The oldest delete was forgotten, so its listing is a new state; the next oldest is still remembered.
+    await minter.revoke(listed.find((t) => t.id === ids[0])!.revokeHandle);
+    await minter.revoke(listed.find((t) => t.id === ids[1])!.revokeHandle);
+    await minter.revoke(handles[0]!);
+    await minter.revoke(handles[1]!);
+    expect(calls.slice(2 * (CAP + 1)).map((c) => [c.method, c.url.slice(BASE.length)])).toEqual([
+      ['GET', `/accounts/${ACCOUNT}/tokens?page=1&per_page=50`],
+      ['DELETE', `/accounts/${ACCOUNT}/tokens/${ids[0]}`],
+    ]);
+  }, 30_000);
+});
+
+describe('Cloudflare token minter: lists without total_pages', () => {
+  /** A page as Cloudflare documents it: page, per_page, count and total_count, no total_pages. */
+  const documentedPage = (from: number, size: number, pageNo: number, totalCount: number, perPage: unknown) =>
+    envelope(
+      Array.from({ length: size }, (_, i) => ({ id: cfId(0x300000 + from + i), name: `plugfn:session-${from + i}`, status: 'active', expires_on: '2026-11-28T12:10:00Z', policies: [] })),
+      { result_info: { page: pageNo, per_page: perPage, count: size, total_count: totalCount } },
+    );
+
+  it('reads one page when total_count fits it', async () => {
+    const { minter, calls } = minterWith([{ status: 200, body: documentedPage(0, 1, 1, 1, 50) }]);
+    const listed = await minter.list({ namePrefix: 'plugfn:' });
+    expect(listed.map((t) => t.id)).toEqual([cfId(0x300000)]);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('reads ceil(total_count / per_page) pages', async () => {
+    const { minter, calls } = minterWith([
+      { status: 200, body: documentedPage(0, 50, 1, 120, 50) },
+      { status: 200, body: documentedPage(50, 50, 2, 120, 50) },
+      { status: 200, body: documentedPage(100, 20, 3, 120, 50) },
+    ]);
+    const listed = await minter.list({ namePrefix: 'plugfn:' });
+    expect(listed).toHaveLength(120);
+    expect(calls.map((c) => c.url.slice(BASE.length))).toEqual([1, 2, 3].map((page) => `/accounts/${ACCOUNT}/tokens?page=${page}&per_page=50`));
+  });
+
+  it.each([
+    ['no per_page', undefined],
+    ['a zero per_page', 0],
+    ['a text per_page', '50'],
+  ])('fails a list with no total_pages and %s', async (_label, perPage) => {
+    const { minter } = minterWith([{ status: 200, body: documentedPage(0, 1, 1, 1, perPage) }]);
+    const error = await rejection(minter.list({ namePrefix: 'plugfn:' }));
+    expect(error.code).toBe('provider_error');
+    expect(error.message).toContain('a body the minter cannot read');
   });
 });
