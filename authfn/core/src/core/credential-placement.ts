@@ -1,0 +1,298 @@
+import type { ConditionalKVStoreAdapter } from '@superfunctions/db';
+import {
+  AuthFnConfigError,
+  AuthFnConflictError,
+  AuthFnPlacementDirectoryUnavailableError,
+  AuthFnValidationError
+} from './errors.js';
+import type { AuthFnGatewayIdentity, AuthFnRouteClassification } from './gateway-routing.js';
+import { hashSecret } from './sessions.js';
+
+/** Distinct from the identity placement keyspace (`authfn:placement:`). */
+const CREDENTIAL_PLACEMENT_KEY_PREFIX = 'authfn:credential-placement:';
+const CREDENTIAL_HASH_PATTERN = /^[0-9a-f]{64}$/;
+const MAX_IDENTITY_KEY_LENGTH = 512;
+const MAX_BEARER_CREDENTIAL_LENGTH = 4096;
+// RFC 6750 section 2.1: `Bearer` 1*SP b64token, with a case-insensitive scheme.
+const BEARER_AUTHORIZATION_PATTERN = /^bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
+const RETIRE_ATTEMPTS = 3;
+
+/**
+ * Routing hint that maps a stored credential hash to the stable identity key
+ * whose placement serves it. It never certifies the credential: the regional
+ * cell still verifies it on every request.
+ */
+export interface AuthFnCredentialPlacementEntry {
+  /** `hashAuthFnCredential` output (lowercase hex SHA-256); never the credential itself. */
+  credentialHash: string;
+  identityKey: string;
+  /** ISO-8601 instant after which the entry no longer routes. */
+  expiresAt: string;
+  /** Set once the credential is retired; a retired entry never routes again. */
+  retiredAt?: string;
+}
+
+export interface AuthFnCredentialPlacementWrite {
+  credentialHash: string;
+  identityKey: string;
+  expiresAt: Date | string;
+}
+
+export interface AuthFnCredentialPlacementWriteResult {
+  /** `unchanged` when an identical entry was already indexed (an idempotent retry). */
+  status: 'inserted' | 'unchanged';
+  entry: AuthFnCredentialPlacementEntry;
+}
+
+export interface AuthFnCredentialPlacementRetireResult {
+  /** `absent` when nothing is indexed, `unchanged` when the entry was already retired. */
+  status: 'retired' | 'unchanged' | 'absent';
+}
+
+export interface AuthFnCredentialPlacementIndex {
+  /** Returns the routable entry, or null when it is absent, expired, retired or unreadable. */
+  resolve(credentialHash: string): Promise<AuthFnCredentialPlacementEntry | null>;
+  /**
+   * Indexes a credential once. Repeating an identical write is idempotent; any
+   * other write for an indexed hash, including one after retirement, throws
+   * `AuthFnConflictError` and leaves the stored identity unchanged.
+   */
+  put(input: AuthFnCredentialPlacementWrite): Promise<AuthFnCredentialPlacementWriteResult>;
+  /**
+   * Permanently stops a credential from routing. Idempotent; refuses (with
+   * `AuthFnConflictError`) to retire an entry that belongs to another identity.
+   */
+  retire(input: { credentialHash: string; identityKey: string }): Promise<AuthFnCredentialPlacementRetireResult>;
+}
+
+export interface AuthFnCredentialPlacementIndexOptions {
+  now?: () => Date;
+}
+
+/** The stored credential hash the index keys on (the same hash AuthFn stores for sessions and API keys). */
+export function hashAuthFnCredential(credential: string): string {
+  return hashSecret(credential);
+}
+
+/** Fixture and single-process index with the same semantics as the store-backed index. */
+export function createInMemoryAuthFnCredentialPlacementIndex(
+  options: AuthFnCredentialPlacementIndexOptions & { entries?: AuthFnCredentialPlacementWrite[] } = {}
+): AuthFnCredentialPlacementIndex {
+  const now = options.now ?? (() => new Date());
+  const entries = new Map<string, AuthFnCredentialPlacementEntry>();
+  for (const input of options.entries ?? []) {
+    const entry = normalizeWrite(input, now);
+    if (entries.has(entry.credentialHash)) throw conflict();
+    entries.set(entry.credentialHash, entry);
+  }
+  return {
+    async resolve(credentialHash) {
+      const entry = entries.get(credentialHash);
+      return entry && isRoutable(entry, credentialHash, now) ? { ...entry } : null;
+    },
+    async put(input) {
+      const entry = normalizeWrite(input, now);
+      const existing = entries.get(entry.credentialHash);
+      if (existing) return { status: compareWrite(existing, entry), entry: { ...existing } };
+      entries.set(entry.credentialHash, entry);
+      return { status: 'inserted', entry: { ...entry } };
+    },
+    async retire(input) {
+      const { credentialHash, identityKey } = normalizeRetire(input);
+      const existing = entries.get(credentialHash);
+      if (!existing) return { status: 'absent' };
+      if (existing.identityKey !== identityKey) throw conflict();
+      if (existing.retiredAt !== undefined) return { status: 'unchanged' };
+      entries.set(credentialHash, { ...existing, retiredAt: now().toISOString() });
+      return { status: 'retired' };
+    }
+  };
+}
+
+/**
+ * Composes the credential index over any conditional KV adapter, in its own
+ * keyspace. Entries carry a TTL to their expiry, and reads enforce the expiry
+ * even when the adapter's cleanup lags.
+ */
+export function createStoreBackedAuthFnCredentialPlacementIndex(
+  store: ConditionalKVStoreAdapter,
+  options: AuthFnCredentialPlacementIndexOptions = {}
+): AuthFnCredentialPlacementIndex {
+  if (!store.compareAndSet) {
+    throw new AuthFnConfigError('AuthFn credential placement requires compareAndSet support');
+  }
+  const compareAndSet = store.compareAndSet.bind(store);
+  const now = options.now ?? (() => new Date());
+  return {
+    async resolve(credentialHash) {
+      if (!CREDENTIAL_HASH_PATTERN.test(credentialHash)) return null;
+      const entry = parseEntry(await store.get(credentialKey(credentialHash)));
+      return entry && isRoutable(entry, credentialHash, now) ? entry : null;
+    },
+    async put(input) {
+      const entry = normalizeWrite(input, now);
+      const key = credentialKey(entry.credentialHash);
+      const result = await store.setIfAbsent({
+        key,
+        value: JSON.stringify(entry),
+        ttlSeconds: ttlSeconds(entry, now)
+      });
+      if (result.inserted) return { status: 'inserted', entry };
+      const existing = parseEntry(result.existing ?? await store.get(key));
+      // An unreadable or vanished record is not proof of a compatible claim.
+      if (!existing || existing.credentialHash !== entry.credentialHash) throw conflict();
+      return { status: compareWrite(existing, entry), entry: existing };
+    },
+    async retire(input) {
+      const { credentialHash, identityKey } = normalizeRetire(input);
+      const key = credentialKey(credentialHash);
+      for (let attempt = 0; attempt < RETIRE_ATTEMPTS; attempt += 1) {
+        const raw = await store.get(key);
+        if (raw === null) return { status: 'absent' };
+        const existing = parseEntry(raw);
+        if (!existing || existing.credentialHash !== credentialHash || existing.identityKey !== identityKey) {
+          throw conflict();
+        }
+        if (existing.retiredAt !== undefined) return { status: 'unchanged' };
+        const retired = { ...existing, retiredAt: now().toISOString() };
+        const result = await compareAndSet({
+          key,
+          expected: raw,
+          value: JSON.stringify(retired),
+          ttlSeconds: ttlSeconds(retired, now)
+        });
+        if (result.updated) return { status: 'retired' };
+      }
+      throw new AuthFnConflictError('Credential placement changed while it was being retired');
+    }
+  };
+}
+
+export interface AuthFnBearerIdentityResolverOptions {
+  index: AuthFnCredentialPlacementIndex;
+}
+
+/**
+ * Resolves a gateway routing identity from an `Authorization: Bearer` header
+ * through the credential placement index. It returns null for a missing,
+ * malformed, unknown, expired or retired credential so the gateway answers
+ * every one of them with the same host challenge. The identity never permits
+ * initial placement and does not mean the credential is valid; the regional
+ * cell verifies it.
+ */
+export function createAuthFnBearerIdentityResolver(
+  options: AuthFnBearerIdentityResolverOptions
+): (request: Request, classification?: AuthFnRouteClassification) => Promise<AuthFnGatewayIdentity | null> {
+  const { index } = options;
+  return async (request) => {
+    const credential = readBearerCredential(request.headers.get('authorization'));
+    if (!credential) return null;
+    const credentialHash = hashAuthFnCredential(credential);
+    let entry: AuthFnCredentialPlacementEntry | null;
+    try {
+      entry = await index.resolve(credentialHash);
+    } catch {
+      throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
+    }
+    if (!entry || entry.credentialHash !== credentialHash || !entry.identityKey.trim()) return null;
+    return { identityKey: entry.identityKey, allowInitialPlacement: false };
+  };
+}
+
+function readBearerCredential(header: string | null): string | null {
+  if (!header || header.length > MAX_BEARER_CREDENTIAL_LENGTH + 16) return null;
+  const match = BEARER_AUTHORIZATION_PATTERN.exec(header);
+  const credential = match?.[1];
+  return credential && credential.length <= MAX_BEARER_CREDENTIAL_LENGTH ? credential : null;
+}
+
+function normalizeWrite(
+  input: AuthFnCredentialPlacementWrite,
+  now: () => Date
+): AuthFnCredentialPlacementEntry {
+  const { credentialHash, identityKey } = normalizeRetire(input);
+  const expiresAt = input.expiresAt instanceof Date ? input.expiresAt : new Date(input.expiresAt);
+  const expiresAtMs = expiresAt.getTime();
+  if (!Number.isFinite(expiresAtMs)) {
+    throw new AuthFnValidationError('Credential placement expiry is invalid');
+  }
+  if (expiresAtMs <= now().getTime()) {
+    throw new AuthFnValidationError('Credential placement expiry must be in the future');
+  }
+  return { credentialHash, identityKey, expiresAt: expiresAt.toISOString() };
+}
+
+function normalizeRetire(input: { credentialHash: string; identityKey: string }) {
+  if (typeof input.credentialHash !== 'string' || !CREDENTIAL_HASH_PATTERN.test(input.credentialHash)) {
+    throw new AuthFnValidationError('Credential placement requires a stored credential hash');
+  }
+  if (
+    typeof input.identityKey !== 'string'
+    || !input.identityKey.trim()
+    || input.identityKey !== input.identityKey.trim()
+    || input.identityKey.length > MAX_IDENTITY_KEY_LENGTH
+  ) {
+    throw new AuthFnValidationError('Credential placement requires a trimmed identity key');
+  }
+  return { credentialHash: input.credentialHash, identityKey: input.identityKey };
+}
+
+function compareWrite(
+  existing: AuthFnCredentialPlacementEntry,
+  entry: AuthFnCredentialPlacementEntry
+): 'unchanged' {
+  if (
+    existing.retiredAt !== undefined
+    || existing.identityKey !== entry.identityKey
+    || existing.expiresAt !== entry.expiresAt
+  ) {
+    throw conflict();
+  }
+  return 'unchanged';
+}
+
+function isRoutable(
+  entry: AuthFnCredentialPlacementEntry,
+  credentialHash: string,
+  now: () => Date
+): boolean {
+  return entry.credentialHash === credentialHash
+    && entry.retiredAt === undefined
+    && Date.parse(entry.expiresAt) > now().getTime();
+}
+
+function ttlSeconds(entry: AuthFnCredentialPlacementEntry, now: () => Date): number {
+  return Math.max(1, Math.ceil((Date.parse(entry.expiresAt) - now().getTime()) / 1000));
+}
+
+function credentialKey(credentialHash: string): string {
+  return `${CREDENTIAL_PLACEMENT_KEY_PREFIX}${credentialHash}`;
+}
+
+function parseEntry(value: string | null | undefined): AuthFnCredentialPlacementEntry | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as Partial<AuthFnCredentialPlacementEntry>;
+    if (
+      typeof parsed.credentialHash !== 'string'
+      || !CREDENTIAL_HASH_PATTERN.test(parsed.credentialHash)
+      || typeof parsed.identityKey !== 'string'
+      || !parsed.identityKey.trim()
+      || typeof parsed.expiresAt !== 'string'
+      || !Number.isFinite(Date.parse(parsed.expiresAt))
+      || (parsed.retiredAt !== undefined && typeof parsed.retiredAt !== 'string')
+    ) return null;
+    return {
+      credentialHash: parsed.credentialHash,
+      identityKey: parsed.identityKey,
+      expiresAt: parsed.expiresAt,
+      ...(parsed.retiredAt !== undefined ? { retiredAt: parsed.retiredAt } : {})
+    };
+  } catch {
+    return null;
+  }
+}
+
+function conflict(): AuthFnConflictError {
+  return new AuthFnConflictError('Credential placement is already indexed differently');
+}

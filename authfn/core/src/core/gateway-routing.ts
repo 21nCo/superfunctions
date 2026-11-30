@@ -19,16 +19,20 @@ import {
   AuthFnRegionNotFoundError,
   AuthFnRoutingAssertionInvalidError,
   AuthFnRoutingCellUnavailableError,
-  AuthFnValidationError
+  AuthFnValidationError,
+  toAuthFnError
 } from './errors.js';
 import { jsonError, resolveRequestId } from '../http/envelopes.js';
-import { assertAuthRequestBodyLimit, getOAuthBodyPolicy } from '../http/body-limit.js';
+import { AUTHFN_MAX_BODY_BYTES, assertAuthRequestBodyLimit, getOAuthBodyPolicy } from '../http/body-limit.js';
 import { emitAuthEvent, eventRequestId } from './observability.js';
 
 const ASSERTION_HEADER = 'x-authfn-routing-assertion';
 const MISMATCH_HEADER = 'x-authfn-routing-mismatch';
 const INTERNAL_HEADER_PREFIX = 'x-authfn-routing-';
 const PLACEMENT_KEY_PREFIX = 'authfn:placement:';
+/** The gateway buffers routed bodies to sign their digest, so resource limits stay bounded. */
+const MAX_RESOURCE_BODY_BYTES = 64 * 1024 * 1024;
+const MAX_RESOURCE_LABEL_LENGTH = 64;
 const verifiedRoutingIdentityKeys = new WeakMap<Request, string>();
 
 export type AuthFnRouteScope = 'global' | 'identity';
@@ -44,7 +48,10 @@ export interface AuthFnRouteClassification {
     | 'oauth'
     | 'handoff'
     | 'account'
-    | 'auth';
+    | 'auth'
+    | 'resource';
+  /** Host resource label (for example `mcp`), present only for the `resource` family. */
+  resource?: string;
 }
 
 export interface AuthFnGatewayIdentity {
@@ -83,6 +90,12 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
     request: Request,
     classification: AuthFnRouteClassification
   ) => Promise<Response> | Response;
+  /**
+   * Host resource routes (for example MCP or REST APIs) routed by a bearer
+   * credential. These options apply only to requests they classify; AuthFn
+   * routes keep their defaults.
+   */
+  resourceRoutes?: AuthFnGatewayResourceRoutes;
   /** OAuth provider operations served by the regional cells, for ingress error formatting. */
   oauthBodyErrorOperations?: readonly ('oauthRegister' | 'oauthDeviceAuthorization')[];
   assertionTtlSeconds?: number;
@@ -93,6 +106,34 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
   clockSkewSeconds?: number;
   now?: () => Date;
   onEvent?: (event: AuthFnEventInput) => Promise<void> | void;
+}
+
+export interface AuthFnGatewayResourceRoutes {
+  /**
+   * Returns a non-secret resource label for a host resource route, or null
+   * for any other request. Requests under the AuthFn base path are never
+   * offered, so AuthFn route classification cannot be overridden.
+   */
+  classify(request: Request): string | null | undefined;
+  /**
+   * Resolves the routing identity for a resource request, such as
+   * `createAuthFnBearerIdentityResolver`. A resource request never creates
+   * identity placement, whatever this returns.
+   */
+  resolveIdentity(
+    request: Request,
+    classification: AuthFnRouteClassification
+  ): Promise<AuthFnGatewayIdentity | null> | AuthFnGatewayIdentity | null;
+  /**
+   * The host's 401 challenge, returned alike for a missing, malformed,
+   * unknown, expired or retired credential and for an identity without an
+   * active placement.
+   */
+  challenge(request: Request): Promise<Response> | Response;
+  /** Body-size limit for resource routes. Defaults to the AuthFn limit (64 KiB). */
+  maxBodyBytes?: number;
+  /** Formats every other gateway error on resource routes. Defaults to the AuthFn JSON envelope. */
+  formatError?(request: Request, error: AuthFnError): Promise<Response> | Response;
 }
 
 export interface AuthFnCanonicalGateway {
@@ -296,7 +337,49 @@ export function createAuthFnCanonicalGateway<TTarget>(
   if (!Number.isSafeInteger(clockSkewSeconds) || clockSkewSeconds < 0 || clockSkewSeconds > 60) {
     throw new AuthFnConfigError('AuthFn clockSkewSeconds must be between 0 and 60');
   }
+  const resourceRoutes = options.resourceRoutes;
+  const resourceMaxBodyBytes = resourceRoutes?.maxBodyBytes ?? AUTHFN_MAX_BODY_BYTES;
+  if (resourceRoutes) {
+    if (basePath === '/') {
+      throw new AuthFnConfigError('AuthFn resource routes require a basePath other than /');
+    }
+    if (
+      !Number.isSafeInteger(resourceMaxBodyBytes)
+      || resourceMaxBodyBytes < 1
+      || resourceMaxBodyBytes > MAX_RESOURCE_BODY_BYTES
+    ) {
+      throw new AuthFnConfigError(`AuthFn resource maxBodyBytes must be between 1 and ${MAX_RESOURCE_BODY_BYTES}`);
+    }
+  }
   const cache = new Map<string, CachedPlacement>();
+
+  function classifyResource(request: Request, pathname: string): AuthFnRouteClassification | null {
+    if (!resourceRoutes || pathname === basePath || pathname.startsWith(`${basePath}/`)) return null;
+    const label = resourceRoutes.classify(request);
+    if (typeof label !== 'string' || !label.trim()) return null;
+    return { scope: 'identity', family: 'resource', resource: label.trim().slice(0, MAX_RESOURCE_LABEL_LENGTH) };
+  }
+
+  async function resourceError(request: Request, error: unknown): Promise<Response> {
+    const authError = toAuthFnError(error);
+    if (!resourceRoutes?.formatError) return jsonError(request, authError);
+    try {
+      return stripInternalResponseHeaders(await resourceRoutes.formatError(request, authError));
+    } catch {
+      return jsonError(request, authError);
+    }
+  }
+
+  async function resourceChallenge(request: Request): Promise<Response> {
+    try {
+      return stripInternalResponseHeaders(await resourceRoutes!.challenge(request));
+    } catch {
+      return new Response(null, {
+        status: 401,
+        headers: { 'cache-control': 'no-store', 'www-authenticate': 'Bearer' }
+      });
+    }
+  }
 
   function cachePlacement(identityKey: string, placement: AuthFnIdentityPlacement): void {
     const currentTime = now().getTime();
@@ -371,7 +454,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
     request: Request,
     identity: AuthFnGatewayIdentity,
     placement: AuthFnIdentityPlacement,
-    attempt: 0 | 1
+    attempt: 0 | 1,
+    classification: AuthFnRouteClassification,
+    fail: (request: Request, error: unknown) => Promise<Response> | Response
   ): Promise<Response> {
     let cell: AuthFnGatewayCell<TTarget> | null;
     try {
@@ -385,7 +470,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
         regionId: placement.regionId,
         epoch: placement.epoch
       });
-      return jsonError(request, new AuthFnRoutingCellUnavailableError());
+      return fail(request, new AuthFnRoutingCellUnavailableError());
     }
     const issuedAt = Math.floor(now().getTime() / 1000);
     const requestId = resolveRequestId(request);
@@ -419,13 +504,14 @@ export function createAuthFnCanonicalGateway<TTarget>(
         regionId: placement.regionId,
         epoch: placement.epoch
       });
-      return jsonError(request, new AuthFnRoutingCellUnavailableError());
+      return fail(request, new AuthFnRoutingCellUnavailableError());
     }
     await emit(options, request, 'authfn.routing.forwarded', {
       outcome: 'success',
       regionId: placement.regionId,
       epoch: placement.epoch,
-      family: classifyAuthFnRoute(request, basePath).family,
+      family: classification.family,
+      ...(classification.resource ? { resource: classification.resource } : {}),
       attempt
     });
 
@@ -462,7 +548,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
           epoch: refreshed.epoch,
           attempt: 1
         });
-        return forward(request, identity, refreshed, 1);
+        return forward(request, identity, refreshed, 1, classification, fail);
       }
     }
     return stripInternalResponseHeaders(response);
@@ -474,10 +560,22 @@ export function createAuthFnCanonicalGateway<TTarget>(
       if (url.origin !== publicAuthority) {
         return jsonError(request, new AuthFnValidationError('AuthFn gateway accepts only its public authority'));
       }
-      const classification = classifyAuthFnRoute(request, basePath);
+      let resource: AuthFnRouteClassification | null;
       try {
-        const bodyError = await checkGatewayBody(request, url.pathname, basePath, oauthBodyErrorOperations);
-        if (bodyError) return bodyError;
+        resource = classifyResource(request, url.pathname);
+      } catch (error) {
+        return jsonError(request, error);
+      }
+      const classification = resource ?? classifyAuthFnRoute(request, basePath);
+      const fail = resource ? resourceError : jsonError;
+      try {
+        if (resource) {
+          // Resource limits never apply to AuthFn routes; the reader keeps its abort and timeout bounds.
+          await assertAuthRequestBodyLimit(request, { maxBytes: resourceMaxBodyBytes });
+        } else {
+          const bodyError = await checkGatewayBody(request, url.pathname, basePath, oauthBodyErrorOperations);
+          if (bodyError) return bodyError;
+        }
         const sanitizedRequest = stripClientRoutingHeaders(request);
         sanitizedRequest.headers.set('x-request-id', resolveRequestId(request));
         if (classification.scope === 'global') {
@@ -487,17 +585,24 @@ export function createAuthFnCanonicalGateway<TTarget>(
           const response = await options.handleGlobal(sanitizedRequest, classification);
           return stripInternalResponseHeaders(response);
         }
-        const identity = await options.resolveIdentity(sanitizedRequest.clone(), classification);
-        if (!identity?.identityKey?.trim()) {
-          return jsonError(request, new AuthFnValidationError('A trusted identity routing key is required'));
+        const identity = resource
+          ? await resourceRoutes!.resolveIdentity(sanitizedRequest.clone(), resource)
+          : await options.resolveIdentity(sanitizedRequest.clone(), classification);
+        const identityKey = typeof identity?.identityKey === 'string' ? identity.identityKey.trim() : '';
+        if (!identity || !identityKey) {
+          return resource
+            ? resourceChallenge(request)
+            : jsonError(request, new AuthFnValidationError('A trusted identity routing key is required'));
         }
-        const normalizedIdentity = { ...identity, identityKey: identity.identityKey.trim() };
+        const normalizedIdentity: AuthFnGatewayIdentity = resource
+          ? { ...identity, identityKey, allowInitialPlacement: false }
+          : { ...identity, identityKey };
         const placement = await resolveOrClaimPlacement(
           normalizedIdentity,
           sanitizedRequest,
           false
         );
-        return forward(sanitizedRequest, normalizedIdentity, placement, 0);
+        return await forward(sanitizedRequest, normalizedIdentity, placement, 0, classification, fail);
       } catch (error) {
         const code = readErrorCode(error);
         const eventType = code === 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE'
@@ -513,7 +618,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
             outcome: 'rejected'
           });
         }
-        return jsonError(request, error);
+        // An identity without an active placement looks like an unknown credential.
+        if (resource && code === 'AUTHFN_REGION_NOT_FOUND') return resourceChallenge(request);
+        return fail(request, error);
       }
     },
     invalidate(identityKey) {

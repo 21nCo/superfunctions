@@ -1,0 +1,380 @@
+import { describe, expect, it } from 'vitest';
+import { createRouter, type Router } from '@superfunctions/http';
+import type { ConditionalKVStoreAdapter } from '@superfunctions/db';
+import {
+  createAuthFnBearerIdentityResolver,
+  createStoreBackedAuthFnCredentialPlacementIndex,
+  hashAuthFnCredential
+} from '../core/credential-placement.js';
+import {
+  authFnVerifiedRoutingIdentityKey,
+  createAuthFnCanonicalGateway,
+  createAuthFnCellPlacementMiddleware,
+  createInMemoryAuthFnPlacementDirectory,
+  createInMemoryAuthFnRoutingReplayStore,
+  type AuthFnCanonicalGatewayOptions,
+  type AuthFnGatewayResourceRoutes
+} from '../core/gateway-routing.js';
+import type {
+  AuthFnIdentityPlacement,
+  AuthFnIdentityPlacementDirectoryAdapter,
+  AuthFnRoutingKeyring
+} from '../plugin-types.js';
+import { AUTHFN_MAX_BODY_BYTES, assertAuthRequestBodyLimit } from '../http/body-limit.js';
+
+const AUTHORITY = 'https://account.example.com';
+const NOW = Date.parse('2026-11-30T00:00:00.000Z');
+const keyring: AuthFnRoutingKeyring = {
+  active: { keyId: 'routing-2026-11', secret: 'test-routing-secret-with-enough-entropy' }
+};
+const MIB = 1024 * 1024;
+
+/** The cells' authoritative credential table; the gateway index is only a routing hint. */
+interface CellCredential {
+  identityKey: string;
+  revoked?: boolean;
+}
+
+interface Harness {
+  gateway: ReturnType<typeof createAuthFnCanonicalGateway<Router>>;
+  directory: AuthFnIdentityPlacementDirectoryAdapter;
+  cells: Map<string, Router>;
+  dispatched: string[];
+  executed: string[];
+  placementWrites: string[];
+  cellCredentials: Map<string, CellCredential>;
+  kv: Map<string, string>;
+}
+
+function challenge(): Response {
+  return new Response(JSON.stringify({ error: 'invalid_token' }), {
+    status: 401,
+    headers: {
+      'content-type': 'application/json',
+      'www-authenticate': 'Bearer resource_metadata="https://account.example.com/.well-known/oauth-protected-resource"'
+    }
+  });
+}
+
+async function createHarness(overrides: Partial<AuthFnGatewayResourceRoutes> = {}, gatewayOverrides: Partial<AuthFnCanonicalGatewayOptions<Router>> = {}): Promise<Harness> {
+  const kv = new Map<string, string>();
+  const store: ConditionalKVStoreAdapter = {
+    async get(key) { return kv.get(key) ?? null; },
+    async set(input) { kv.set(input.key, input.value); },
+    async setIfAbsent(input) {
+      const existing = kv.get(input.key);
+      if (existing !== undefined) return { inserted: false, existing };
+      kv.set(input.key, input.value);
+      return { inserted: true };
+    },
+    async compareAndSet(input) {
+      const existing = kv.get(input.key) ?? null;
+      if (existing !== input.expected) return { updated: false, existing: existing ?? undefined };
+      kv.set(input.key, input.value);
+      return { updated: true };
+    },
+    async delete(key) { kv.delete(key); }
+  };
+  const clock = { now: NOW };
+  const index = createStoreBackedAuthFnCredentialPlacementIndex(store, { now: () => new Date(clock.now) });
+  const seed = async (credential: string, identityKey: string, expiresAt = '2026-12-30T00:00:00.000Z') => {
+    await index.put({ credentialHash: hashAuthFnCredential(credential), identityKey, expiresAt });
+  };
+  await seed('test-bearer-ada', 'person:ada');
+  await seed('test-bearer-grace', 'person:grace');
+  await seed('test-bearer-expired', 'person:ada', '2026-11-30T00:00:01.000Z');
+  await seed('test-bearer-retired', 'person:ada');
+  await seed('test-bearer-stale', 'person:ada');
+  await seed('test-bearer-unplaced', 'person:nobody');
+  await index.retire({ credentialHash: hashAuthFnCredential('test-bearer-retired'), identityKey: 'person:ada' });
+  clock.now = NOW + 2_000;
+
+  const inner = createInMemoryAuthFnPlacementDirectory([
+    placement('person:ada', 'us-east-1', 1),
+    placement('person:grace', 'eu-west-1', 1)
+  ]);
+  const placementWrites: string[] = [];
+  const directory: AuthFnIdentityPlacementDirectoryAdapter = {
+    get: (identityKey) => inner.get(identityKey),
+    putIfAbsent: (record) => { placementWrites.push(record.identityKey); return inner.putIfAbsent(record); },
+    compareAndSet: (input) => inner.compareAndSet(input)
+  };
+  const cellCredentials = new Map<string, CellCredential>([
+    ['test-bearer-ada', { identityKey: 'person:ada' }],
+    ['test-bearer-grace', { identityKey: 'person:grace' }],
+    // The index still routes this credential, but the cell has revoked it.
+    ['test-bearer-stale', { identityKey: 'person:ada', revoked: true }]
+  ]);
+  const dispatched: string[] = [];
+  const executed: string[] = [];
+  const cells = new Map<string, Router>([
+    ['us-east-1', createResourceCell('us-east-1', inner, cellCredentials, executed)],
+    ['eu-west-1', createResourceCell('eu-west-1', inner, cellCredentials, executed)]
+  ]);
+  const gateway = createAuthFnCanonicalGateway<Router>({
+    publicAuthority: AUTHORITY,
+    placementDirectory: directory,
+    keyring,
+    resolveIdentity: () => { throw new Error('AuthFn identity resolution must not run for resource routes'); },
+    selectInitialRegion: () => 'us-east-1',
+    resolveCell: (regionId) => {
+      const target = cells.get(regionId);
+      return target ? { regionId, audience: `cell:${regionId}`, target } : null;
+    },
+    async dispatch(target, request) {
+      dispatched.push([...cells].find(([, router]) => router === target)?.[0] ?? 'unknown');
+      return target.handle(request);
+    },
+    resourceRoutes: {
+      classify: (request) => {
+        const { pathname } = new URL(request.url);
+        if (pathname === '/mcp' || pathname.startsWith('/mcp/')) return 'mcp';
+        if (pathname.startsWith('/v1/')) return 'api';
+        return null;
+      },
+      resolveIdentity: createAuthFnBearerIdentityResolver({ index }),
+      challenge,
+      ...overrides
+    },
+    ...gatewayOverrides
+  });
+  return { gateway, directory: inner, cells, dispatched, executed, placementWrites, cellCredentials, kv };
+}
+
+function createResourceCell(
+  regionId: string,
+  directory: AuthFnIdentityPlacementDirectoryAdapter,
+  credentials: Map<string, CellCredential>,
+  executed: string[]
+): Router {
+  const middleware = createAuthFnCellPlacementMiddleware({ basePath: '/auth' }, {
+    routing: {
+      mode: 'gateway',
+      publicAuthority: AUTHORITY,
+      placementDirectory: directory,
+      identityKeyForIdentifier: (identifier) => identifier,
+      identityKeyForUserId: (userId) => userId,
+      cell: {
+        regionId,
+        audience: `cell:${regionId}`,
+        keyring,
+        replayStore: createInMemoryAuthFnRoutingReplayStore()
+      }
+    }
+  });
+  if (!middleware) throw new Error('cell middleware missing');
+  const handler = async (request: Request) => {
+    // The cell verifies the credential itself and checks it against the signed routing identity.
+    const credential = request.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
+    const record = credentials.get(credential);
+    const routedIdentity = authFnVerifiedRoutingIdentityKey(request);
+    if (!record || record.revoked || record.identityKey !== routedIdentity) {
+      return new Response(null, { status: 401, headers: { 'www-authenticate': 'Bearer error="invalid_token"' } });
+    }
+    executed.push(regionId);
+    const body = request.method === 'POST' ? (await request.arrayBuffer()).byteLength : 0;
+    return Response.json({ executedIn: regionId, identityKey: routedIdentity, path: new URL(request.url).pathname, body });
+  };
+  return createRouter({
+    middleware: [middleware],
+    routes: [
+      { method: 'POST', path: '/mcp/demo', handler },
+      { method: 'GET', path: '/v1/demo/items', handler },
+      { method: 'POST', path: '/v1/demo/items', handler }
+    ]
+  });
+}
+
+function placement(identityKey: string, regionId: string, epoch: number): AuthFnIdentityPlacement {
+  return { identityKey, regionId, epoch, state: 'active', updatedAt: '2026-11-30T00:00:00.000Z' };
+}
+
+function resourceRequest(path: string, init: { authorization?: string; body?: BodyInit; method?: string; headers?: Record<string, string> } = {}) {
+  const headers: Record<string, string> = { ...init.headers };
+  if (init.authorization !== undefined) headers.authorization = init.authorization;
+  return new Request(`${AUTHORITY}${path}`, {
+    method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
+    headers,
+    body: init.body,
+    ...(init.body instanceof ReadableStream ? { duplex: 'half' } : {})
+  } as RequestInit);
+}
+
+describe('AuthFn gateway bearer resource routing', () => {
+  it.each([
+    ['/mcp/demo', 'test-bearer-ada', 'us-east-1', 'person:ada', '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'],
+    ['/v1/demo/items', 'test-bearer-grace', 'eu-west-1', 'person:grace', undefined]
+  ])('routes %s to the identity home cell, which verifies the signed assertion', async (path, credential, regionId, identityKey, body) => {
+    const harness = await createHarness();
+    const response = await harness.gateway.handle(resourceRequest(path, { authorization: `Bearer ${credential}`, body }));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ executedIn: regionId, identityKey, path });
+    expect(harness.dispatched).toEqual([regionId]);
+    expect(response.headers.get('x-authfn-routing-assertion')).toBeNull();
+
+    // The same request sent straight to the cell, without the gateway's assertion, is refused.
+    const direct = await harness.cells.get(regionId)!.handle(resourceRequest(path, { authorization: `Bearer ${credential}`, body }));
+    expect(direct.status).toBe(401);
+    await expect(direct.json()).resolves.toMatchObject({ error: { code: 'AUTHFN_ROUTING_ASSERTION_INVALID' } });
+    expect(harness.executed).toEqual([regionId]);
+  });
+
+  it('reroutes after a placement move through the pre-execution retry with the refreshed epoch', async () => {
+    const harness = await createHarness({}, { placementCacheTtlMs: 60_000 });
+    const send = () => harness.gateway.handle(resourceRequest('/mcp/demo', { authorization: 'Bearer test-bearer-ada', body: '{}' }));
+    expect((await send()).status).toBe(200);
+    const moved = await harness.directory.compareAndSet({
+      identityKey: 'person:ada',
+      expectedEpoch: 1,
+      expectedState: 'active',
+      placement: placement('person:ada', 'eu-west-1', 2)
+    });
+    expect(moved.updated).toBe(true);
+
+    const response = await send();
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ executedIn: 'eu-west-1' });
+    expect(harness.dispatched).toEqual(['us-east-1', 'us-east-1', 'eu-west-1']);
+    expect(harness.executed).toEqual(['us-east-1', 'eu-west-1']);
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['unknown', 'Bearer test-bearer-unknown'],
+    ['expired', 'Bearer test-bearer-expired'],
+    ['retired', 'Bearer test-bearer-retired'],
+    ['malformed', 'Bearer test-bearer-ada extra'],
+    ['another scheme', 'Basic test-bearer-ada'],
+    ['indexed for an identity with no placement', 'Bearer test-bearer-unplaced']
+  ])('answers a %s credential with the host challenge before any cell', async (_label, authorization) => {
+    const harness = await createHarness();
+    const kvBefore = new Map(harness.kv);
+    const response = await harness.gateway.handle(resourceRequest('/mcp/demo', { authorization, body: '{}' }));
+    const expected = challenge();
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(expected.headers.get('www-authenticate'));
+    const text = await response.text();
+    expect(text).toBe(await expected.text());
+    expect(text).not.toMatch(/test-bearer|person:|us-east|eu-west/);
+    expect(harness.dispatched).toEqual([]);
+    expect(harness.placementWrites).toEqual([]);
+    await expect(harness.directory.get('person:nobody')).resolves.toBeNull();
+    expect(harness.kv).toEqual(kvBefore);
+  });
+
+  it('never claims placement for a resource identity, even when the resolver asks to', async () => {
+    const harness = await createHarness({
+      resolveIdentity: () => ({ identityKey: 'person:new', allowInitialPlacement: true })
+    });
+    const response = await harness.gateway.handle(resourceRequest('/v1/demo/items', { authorization: 'Bearer test-bearer-ada' }));
+    expect(response.status).toBe(401);
+    expect(harness.placementWrites).toEqual([]);
+    expect(harness.dispatched).toEqual([]);
+  });
+
+  it('leaves a credential with a stale index entry to the cell, which refuses it', async () => {
+    const harness = await createHarness();
+    const response = await harness.gateway.handle(resourceRequest('/v1/demo/items', { authorization: 'Bearer test-bearer-stale' }));
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+    expect(harness.dispatched).toEqual(['us-east-1']);
+    expect(harness.executed).toEqual([]);
+  });
+
+  it('formats resource routing failures with the host formatter', async () => {
+    const harness = await createHarness({
+      formatError: (_request, error) => Response.json({ error: 'resource_unavailable', code: error.code }, { status: error.status })
+    }, { resolveCell: () => null });
+    const response = await harness.gateway.handle(resourceRequest('/mcp/demo', { authorization: 'Bearer test-bearer-ada', body: '{}' }));
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'resource_unavailable', code: 'AUTHFN_ROUTING_CELL_UNAVAILABLE' });
+  });
+});
+
+describe('AuthFn gateway resource body limits', () => {
+  const fourMiB = () => 'a'.repeat(4 * MIB);
+
+  it('admits a 4 MiB resource body under an explicit limit and refuses it under the default', async () => {
+    const explicit = await createHarness({ maxBodyBytes: 5 * MIB });
+    const accepted = await explicit.gateway.handle(resourceRequest('/mcp/demo', { authorization: 'Bearer test-bearer-ada', body: fourMiB() }));
+    expect(accepted.status).toBe(200);
+    await expect(accepted.json()).resolves.toMatchObject({ body: 4 * MIB });
+
+    const defaults = await createHarness();
+    const refused = await defaults.gateway.handle(resourceRequest('/mcp/demo', { authorization: 'Bearer test-bearer-ada', body: fourMiB() }));
+    expect(refused.status).toBe(413);
+    expect(defaults.dispatched).toEqual([]);
+  });
+
+  it('rejects an oversize streamed body without Content-Length before resolving identity or dispatching', async () => {
+    let identityLookups = 0;
+    const harness = await createHarness({
+      maxBodyBytes: MIB,
+      resolveIdentity: () => { identityLookups += 1; return { identityKey: 'person:ada' }; },
+      formatError: (_request, error) => Response.json({ error: 'too_large', maxBytes: error.details?.maxBytes }, { status: error.status })
+    });
+    const chunk = new Uint8Array(256 * 1024);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 1;
+        if (sent > 8) controller.close();
+        else controller.enqueue(chunk);
+      }
+    });
+    const request = resourceRequest('/mcp/demo', { authorization: 'Bearer test-bearer-ada', body });
+    expect(request.headers.get('content-length')).toBeNull();
+    const response = await harness.gateway.handle(request);
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toEqual({ error: 'too_large', maxBytes: MIB });
+    expect(identityLookups).toBe(0);
+    expect(harness.dispatched).toEqual([]);
+  });
+
+  it('keeps AuthFn route limits and OAuth error bodies when resource routes are configured', async () => {
+    const harness = await createHarness(
+      { maxBodyBytes: 5 * MIB, classify: () => 'everything' },
+      { oauthBodyErrorOperations: ['oauthRegister'] }
+    );
+    const oauth = await harness.gateway.handle(new Request(`${AUTHORITY}/auth/oauth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: 'a'.repeat(AUTHFN_MAX_BODY_BYTES + 1)
+    }));
+    expect(oauth.status).toBe(400);
+    await expect(oauth.json()).resolves.toMatchObject({ error: 'invalid_client_metadata' });
+
+    const signIn = await harness.gateway.handle(new Request(`${AUTHORITY}/auth/sign-in/password`, {
+      method: 'POST',
+      body: 'a'.repeat(AUTHFN_MAX_BODY_BYTES + 1)
+    }));
+    expect(signIn.status).toBe(413);
+    await expect(signIn.json()).resolves.toMatchObject({ error: { code: 'AUTHFN_VALIDATION_ERROR' } });
+    expect(harness.dispatched).toEqual([]);
+  });
+
+  it('keeps the reader abort bound under a custom limit', async () => {
+    const controller = new AbortController();
+    const body = new ReadableStream<Uint8Array>({
+      pull(stream) {
+        stream.enqueue(new Uint8Array(1024));
+        controller.abort();
+      }
+    });
+    const request = new Request(`${AUTHORITY}/mcp/demo`, {
+      method: 'POST',
+      body,
+      signal: controller.signal,
+      duplex: 'half'
+    } as RequestInit);
+    await expect(assertAuthRequestBodyLimit(request, { maxBytes: 5 * MIB })).rejects.toMatchObject({ status: 408 });
+  });
+
+  it.each([
+    ['a zero resource limit', { maxBodyBytes: 0 }, {}],
+    ['a resource limit above 64 MiB', { maxBodyBytes: 64 * MIB + 1 }, {}],
+    ['a root AuthFn base path', {}, { basePath: '/' }]
+  ])('rejects %s at construction', async (_label, overrides, gatewayOverrides) => {
+    await expect(createHarness(overrides, gatewayOverrides)).rejects.toMatchObject({ code: 'AUTHFN_CONFIG_INVALID' });
+  });
+});

@@ -86,10 +86,26 @@ export type {
   AuthFnCanonicalGatewayOptions,
   AuthFnGatewayCell,
   AuthFnGatewayIdentity,
+  AuthFnGatewayResourceRoutes,
   AuthFnIdentityMoveCallbacks,
   AuthFnRouteClassification,
   AuthFnRouteScope
 } from 'authfn/core/gateway-routing';
+export {
+  createAuthFnBearerIdentityResolver,
+  createInMemoryAuthFnCredentialPlacementIndex,
+  createStoreBackedAuthFnCredentialPlacementIndex,
+  hashAuthFnCredential
+} from 'authfn/core/credential-placement';
+export type {
+  AuthFnBearerIdentityResolverOptions,
+  AuthFnCredentialPlacementEntry,
+  AuthFnCredentialPlacementIndex,
+  AuthFnCredentialPlacementIndexOptions,
+  AuthFnCredentialPlacementRetireResult,
+  AuthFnCredentialPlacementWrite,
+  AuthFnCredentialPlacementWriteResult
+} from 'authfn/core/credential-placement';
 
 export function authFnMultiRegionPlugin(
   config: MultiRegionPluginConfig = {}
