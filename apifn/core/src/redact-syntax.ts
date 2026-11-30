@@ -54,6 +54,36 @@ export function urlText(ref: string): string {
   while (end > start && text.charCodeAt(end - 1) <= 32) end -= 1;
   return start === 0 && end === text.length ? text : text.slice(start, end);
 }
+/** The first two characters the URL parser reads of text: tabs and newlines removed, and (leading) C0 controls and spaces before the first. */
+export function urlLead(text: string, leading: boolean): string {
+  let out = "";
+  for (let k = 0; k < text.length && out.length < 2; k += 1) if (!("\t\n\r".includes(text[k]) || (leading && out === "" && text[k] <= " "))) out += text[k];
+  return out;
+}
+
+/**
+ * A spanning nested URL's host where it is written in a path's segments: after the value's scheme (segments[at] from
+ * from, length long), or in the value when relative, then past every written slash (/ \\ %2F %5C), tab and newline,
+ * and leading spaces. When known(host as written, its port left out), the host's segment and the text before and after
+ * it (the port kept). Work bounded by the text up to the host's end.
+ */
+export function spanningHostAt(segments: string[], at: number, from: number, length: number, relative: boolean, known: (name: string) => boolean): [number, string, string] | undefined {
+  const unit = (s: string, i: number): [number, string] => (/^%[0-7][0-9a-f]/i.test(s.slice(i, i + 3)) ? [3, String.fromCharCode(Number.parseInt(s.slice(i + 1, i + 3), 16))] : [1, s[i]]);
+  let [h, p, end, lead] = [at, relative ? from : from + length, from + length, true];
+  while (p < end || ((h += 1) < segments.length && ([p, end, lead] = [0, segments[h].length, false]))) {
+    if (p >= end) continue;
+    const [n, c] = unit(segments[h], p);
+    if (!("/\\\t\n\r".includes(c) || (lead && c.charCodeAt(0) <= 32))) break;
+    lead &&= !"/\\".includes(c);
+    p += n;
+  }
+  if (h >= segments.length || p >= end) return undefined;
+  let q = p;
+  while (q < end && !"/\\?#".includes(unit(segments[h], q)[1])) q += unit(segments[h], q)[0];
+  q -= /:\d*$/.exec(segments[h].slice(p, q))?.[0].length ?? 0;
+  return known(segments[h].slice(p, q)) ? [h, segments[h].slice(0, p), segments[h].slice(q)] : undefined;
+}
+
 /** The scheme of a reference (lowercased, with its colon), if it names one. */
 export const schemeOf = (ref: string): string | undefined => /^[A-Za-z][A-Za-z0-9+.-]*:/.exec(urlText(ref))?.[0].toLowerCase();
 
