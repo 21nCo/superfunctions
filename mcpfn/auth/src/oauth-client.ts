@@ -842,12 +842,15 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     if (!this.versioned) {
       const record = await this.readTokenRecord();
       if (record.tokens && otherClient(record, presenter)) {
-        return this.answerWithCurrent({ version: undefined, issuer: issuerOf(record.tokens) }, record);
+        // Answered only with tokens of the issuer this refresh started from.
+        return this.answerWithCurrent({ version: undefined, issuer: handed?.issuer }, record);
       }
       // A refresh stopped before it was sent rejects with the last caller's reason.
       const snapshot = await send().catch((error: unknown) => { throw error instanceof RefreshNotSent ? error.reason : error; });
       const parsed = parseTokenResponse(snapshot);
-      const client = record.tokens?.refresh_token === refreshToken ? record.clientInformation : undefined;
+      const client = record.tokens?.refresh_token === refreshToken
+        ? record.clientInformation ?? this.presentedRegistration(presenter)
+        : undefined;
       // The SDK saves the rotation: with the registration it was sent with.
       if (parsed && client) remember(this.rotationClients, tokenResponseKey({ refresh_token: refreshToken, ...parsed }), client);
       return { snapshot };
@@ -910,7 +913,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           }
           return this.answerWithCurrent(base, settled);
         }
-        const result = await this.refreshUnderClaim(refreshToken, base, presenter, claim, send);
+        const result = await this.refreshUnderClaim(refreshToken, base, presenter, claim, signal, send);
         if (result) return result;
       }
       await untilAborted(sleep(delay), signal);
@@ -956,18 +959,24 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     base: HandedOutRefreshToken,
     presenter: string | undefined,
     claim: McpFnTokenRefreshClaim,
+    signal: AbortSignal,
     send: () => Promise<TokenResponseSnapshot>,
   ): Promise<CoordinatedResult | undefined> {
     const version = base.version!;
     const lease = this.holdClaim(claim);
+    // Every caller left (or the sent request outlived its bound): the claim is no longer renewed.
+    const stop = () => lease.stop();
+    signal.addEventListener("abort", stop, { once: true });
     try {
       const confirmed = await this.store.getTokenRecord!();
       if (confirmed.version !== version) return undefined;
       // The SDK read its registration before these tokens: another client's
       // tokens were stored in between. Nothing is sent; they are the answer.
       if (otherClient(confirmed, presenter)) return this.answerWithCurrent(base, confirmed);
-      // Its rotation keeps the registration stored with the tokens it replaces.
-      const client = confirmed.clientInformation;
+      // Its rotation keeps the registration stored with the tokens it
+      // replaces, else the one the SDK presented them with.
+      const client = confirmed.clientInformation ?? this.presentedRegistration(presenter);
+      if (signal.aborted) throw new RefreshNotSent(signal.reason);
       // A claim acknowledged late may already have lapsed, and another worker
       // may have taken it: send only while it is held with a margin to spare.
       if (!lease.usable()) return undefined;
@@ -1005,8 +1014,14 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       // tokens unchanged; the SDK reports it.
       return { snapshot };
     } finally {
+      signal.removeEventListener("abort", stop);
       await lease.release();
     }
+  }
+
+  /** The registration the SDK read for a request presenting `clientId`. */
+  private presentedRegistration(clientId: string | undefined): OAuthClientInformationMixed | undefined {
+    return clientId === undefined ? undefined : this.registrations.get(clientId);
   }
 
   /**
@@ -1103,6 +1118,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       heldUntil: () => heldUntil,
       /** Leaves the claim to expire on its own instead of releasing it. */
       keep: () => { kept = true; },
+      /** Stops renewing the claim, so it lapses unless released first. */
+      stop: () => {
+        renewing = false;
+        clearInterval(timer);
+      },
       /**
        * Removes the claim. A renewal (or dispatch mark) of this holder still
        * in flight is awaited first, so its conditional write cannot land

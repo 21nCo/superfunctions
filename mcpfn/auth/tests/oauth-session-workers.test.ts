@@ -3815,6 +3815,20 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       await expect(sdkAuth(worker(session()), server.fetchFn)).resolves.toBe("AUTHORIZED");
     });
 
+    it("stores the rotation of tokens saved without a registration with the client that refreshed them", async () => {
+      const session = sharedSession(kind);
+      await worker(session()).saveClientInformation(client("test-client-a"));
+      await worker(session()).saveTokens(tokenSet("saved"));
+      const endpoint = clientBoundRefresh("test-client-a");
+      // Another worker replaces the session's registration while the refresh is outstanding.
+      const during: FetchLike = async (url, init) => {
+        await worker(session()).saveClientInformation(client("test-client-b"));
+        return endpoint.fetchFn(url, init);
+      };
+      await expect(sdkClientRefresh(worker(session()), during)).resolves.toBe(200);
+      await expect(session().getTokenRecord!()).resolves.toMatchObject({ clientInformation: { client_id: "test-client-a" } });
+    });
+
     it("lets the SDK choose a confidential flow registration's method from the server's metadata", async () => {
       const session = sharedSession(kind);
       const server = sdkAuthorizationServer(["none", "client_secret_post"]);
