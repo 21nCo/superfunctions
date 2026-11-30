@@ -246,6 +246,12 @@ describe("local review round 2: capture before emit", () => {
     expect((sanitizeRequestResult(get(url) as never) as { request: { url: string } }).request.url).toBe(url);
   });
 
+  it("never registers URL syntax while collecting diagnostics (the URL is collected structurally)", () => {
+    const url = `https://h.example.test/token=https://u:${V}@o.example.test/cb`;
+    const out = sanitizeRequestResult({ name: "n", status: "failed", url, response: { status: 200, headers: {}, body: `echo ${V}` }, assertions: [{ name: "echo", passed: false, actual: V }] } as never) as { url: string };
+    expect(out.url).toBe(`https://h.example.test/token=${REDACTED}`);
+  });
+
   it("captures a code when any grant_type member makes the body an exchange (structured-json-credential-capture)", () => {
     const body = `{"grant_type":"authorization_code","code":"${V}","grant_type":"client_credentials"}`;
     const result = { name: "r", status: "error", error: `bad ${V}`, request: { method: "POST", url: "https://idp.example.test/token", headers: { "content-type": "application/json" }, body }, response: { status: 400, headers: {}, body: `invalid code ${V}` } };

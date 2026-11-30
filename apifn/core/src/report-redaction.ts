@@ -187,7 +187,8 @@ function prepare(result: unknown, ctx: Context): Prepared {
   // the list's own name: assertions names a credential), before any field is emitted, so a value one masks
   // ({name: "access_token", value: V}) is masked where another echoes it. Text the collector cannot read fully
   // does not withhold the exchange.
-  const { request: _request, response: _response, warnings, attempts, assertions, ...others } = source;
+  // The URL, request and response were collected structurally above (a URL read as text registers its syntax).
+  const { url: _url, request: _request, response: _response, warnings: _warnings, attempts: _attempts, assertions: _assertions, ...others } = source;
   const items = [others, ...(["warnings", "attempts", "assertions"] as const).flatMap((key) => prepared.lists[key] ?? [source[key]])];
   for (const item of items) safe(() => ctx.registry.collectResponse({ body: [item] }), undefined);
   return prepared;
