@@ -1824,6 +1824,13 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     })).rejects.toThrow("test caller abort");
     await expect(sdkRefresh(worker(session()), server.fetchFn)).resolves.toBe("AUTHORIZED");
     expect(server.presented).toEqual(["test-refresh-one"]);
+    // Without compare-and-set the caller gets its own abort reason too.
+    const unversioned = worker(sharedSession("encrypted-unversioned")());
+    await unversioned.saveTokens(tokenSet("two"));
+    await expect(unversioned.coordinateFetch(fetchFn)(TOKEN_URL, {
+      ...refreshRequest("test-refresh-two"),
+      signal: AbortSignal.abort(new Error("test caller abort")),
+    })).rejects.toThrow("test caller abort");
   });
 
   it("shares one refresh between concurrent refreshes on one worker", async () => {

@@ -747,7 +747,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   ): Promise<CoordinatedResult> {
     // Without compare-and-set only this instance's refreshes are shared; the
     // SDK saves the response last-writer-wins.
-    if (!this.versioned) return { snapshot: await send() };
+    if (!this.versioned) {
+      // A refresh aborted before it was sent rejects with the caller's reason.
+      return { snapshot: await send().catch((error: unknown) => { throw error instanceof RefreshNotSent ? error.reason : error; }) };
+    }
     let base = handed;
     if (base?.version === undefined) {
       const current = await this.store.getTokenRecord!();
