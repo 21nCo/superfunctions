@@ -197,12 +197,12 @@ describe("structured JSON capture: written numbers and masked containers (struct
     expect(registry.scrub(`got ${written} and 1234560`)).toBe(`got ${REDACTED} and ${REDACTED}`);
   });
 
-  it("records a punctuated leaf of a masked credential container, not its plain words", () => {
+  it("records every text leaf of a strong credential container, plain words too (the emitter masks them all; round 11)", () => {
     const leaf = ["test", "auth", "value"].join("!");
     const registry = createCredentialRegistry();
-    registry.collectResponse({ body: JSON.stringify({ access_token: { value: leaf, type: "bearer", note: "description" } }) });
+    registry.collectResponse({ body: JSON.stringify({ access_token: { value: leaf, type: "testplainword", note: "description" } }) });
     expect(registry.scrub(`echo ${leaf}`)).toBe(`echo ${REDACTED}`);
-    expect(registry.scrub("a bearer description")).toBe("a bearer description");
+    expect(registry.scrub("a testplainword description")).toBe(`a ${REDACTED} ${REDACTED}`);
   });
 
   it("classifies a long inherited credential name once (collection work linear in the body)", () => {
@@ -1246,6 +1246,154 @@ describe("local review round 10: shared invariants", () => {
       const work = (n: number) => void redactText(element.repeat(n));
       expect(fastest(work, 8_000) / fastest(work, 1_000)).toBeLessThan(24);
     }, 60_000);
+  });
+});
+
+describe("local review round 11: shared invariants", () => {
+  const word = (...parts: string[]): string => parts.join("-");
+  const registryOf = (...values: string[]): CredentialRegistry => {
+    const registry = createCredentialRegistry();
+    for (const value of values) registry.add(value);
+    return registry;
+  };
+  const quickest = (work: (n: number) => void, n: number): number => Math.max(0.05, Math.min(...[0, 1, 2].map(() => { const t = performance.now(); work(n); return performance.now() - t; })));
+
+  describe("structured-url-credential-provenance: a special scheme then any run of / and \\ is read for its host at every nested position", () => {
+    const host = word("test", "crédential", "host");
+    const puny = new URL(`https://${host}`).hostname;
+    const spellings: Array<[string, string]> = [["lower", host], ["UPPER", host.toUpperCase()], ["Unicode", host.replace("test", "tést")], ["Punycode", puny.toUpperCase()]];
+    const registry = registryOf(host, host.replace("test", "tést"));
+    const forbidden = (out: string): string[] =>
+      [host, puny, host.replace("test", "tést"), new URL(`https://${host.replace("test", "tést")}`).hostname, "cr%C3%A9dential", "CR%C3%89DENTIAL", "t%C3%A9st", "T%C3%89ST"].filter((item) => out.toLowerCase().includes(item.toLowerCase()));
+    const encode = (text: string): string => text.replace(/:/g, "%3A").replace(/\//g, "%2F").replace(/\\/g, "%5C");
+    const positions: Array<[string, (lead: string, h: string) => string | undefined]> = [
+      ["whole segment", (lead, h) => (lead.startsWith("/") ? undefined : `/a/${lead}${h}/keep-after`)],
+      ["encoded whole segment", (lead, h) => `/a/${encode(lead)}${h}/keep-after`],
+      ["segment query value", (lead, h) => `/a/x%3Fq%3D${encode(lead)}${h}/keep-after`],
+      ["matrix value", (lead, h) => `/a/x;next=${encode(lead)}${h};m=1/keep-after`],
+    ];
+    const cases = ["https:", "https:/", "https:\\", "https://", "http:/", "//"].flatMap((lead) => spellings.flatMap(([spelling, h]) => positions.map(([position, make]): [string, string, string, string | undefined] => [lead, spelling, position, make(lead, h)])));
+
+    it.each(cases.filter((item) => item[3] !== undefined))("%s %s host in a %s: no spelling of the host is emitted", (_lead, _spelling, _position, path) => {
+      for (const out of [redactUrl(`https://h.example.test${path}`, { registry }), redactUrl(path!, { registry, base: "https://h.example.test/z/" })]) {
+        expect(forbidden(out)).toEqual([]);
+        expect(out).toContain("keep-after");
+      }
+    });
+
+    it("guard: an unknown host in any of these positions stays as written", () => {
+      for (const path of ["/a/https%3Asafe.example.test/x", "/a/https:safe.example.test/x", "/a/x;next=https%3A%5Csafe.example.test;m=1/t"]) expect(redactUrl(`https://h.example.test${path}`, { registry })).toBe(`https://h.example.test${path}`);
+    });
+  });
+
+  describe("url-registry-raw-decoded-span-union: a component's matches are read before any nested pass replaces text in it", () => {
+    const inner = word("test", "inner", "value");
+    const forms: Array<[string, (value: string, registry: CredentialRegistry) => string]> = [
+      ["query value", (value, registry) => redactUrl(`https://h.example.test/x?q=${value}&r=keep-after`, { registry })],
+      ["Location query value", (value, registry) => redactUrl(`/x?q=${value}&r=keep-after`, { registry, base: "https://h.example.test/a/" })],
+      ["form value", (value, registry) => redactBodyIn(`q=${value}&r=keep-after`, contextOf({ registry }), "application/x-www-form-urlencoded")],
+      ["fragment value", (value, registry) => redactUrl(`https://h.example.test/x#q=${value}&r=keep-after`, { registry })],
+      ["matrix value", (value, registry) => redactUrl(`https://h.example.test/x;m=${value.replace(/[;/]/g, (c) => encodeURIComponent(c))};r=1/keep-after`, { registry })],
+      ["path segment", (value, registry) => redactUrl(`https://h.example.test/x/${value}/keep-after`, { registry })],
+      ["nested URL's query value", (value, registry) => redactUrl(`https://h.example.test/x?next=${encodeURIComponent(`/cb?q=${value}`)}&r=keep-after`, { registry })],
+    ];
+    const cases = ["=", ":", ";", "&"].flatMap((separator) =>
+      [true, false].flatMap((innerKnown) =>
+        (["written", "inner encoded", "separator encoded"] as const).flatMap((spelling) =>
+          forms.map(([form, run]): [string, string, string, string, boolean, (value: string, registry: CredentialRegistry) => string] => [form, separator, spelling, innerKnown ? "inner registered" : "outer only", innerKnown, run]),
+        ),
+      ),
+    );
+
+    it.each(cases)("%s, separator %s, %s, %s: the outer value leaves no piece", (_form, separator, spelling, _label, innerKnown, run) => {
+      const outer = `${word("test", "prefix")}${separator}${inner}`;
+      const registry = innerKnown ? registryOf(inner, outer) : registryOf(outer);
+      const written = spelling === "written" ? (separator === "&" ? outer.replace("&", "%26") : outer) : spelling === "inner encoded" ? outer.replace("inner-", "inner%2D").replace("&", "%26") : outer.replace(separator, encodeURIComponent(separator));
+      const out = run(written, registry);
+      expect(out).not.toContain("test-prefix");
+      expect(out).not.toContain("test-inner");
+      expect(out).toContain("keep-after");
+    });
+
+    it("guard: without a registered outer value the structure stays and only the inner value is masked", () => {
+      expect(redactUrl(`https://h.example.test/x?q=test-prefix=${inner}&r=keep-after`, { registry: registryOf(inner) })).toBe(`https://h.example.test/x?q=test-prefix=${REDACTED}&r=keep-after`);
+      expect(redactUrl(`https://h.example.test/x;m=test-prefix=${inner};r=1/keep-after`, { registry: registryOf(inner) })).toBe(`https://h.example.test/x;m=test-prefix=${REDACTED};r=1/keep-after`);
+    });
+
+    it("work stays linear with a union in every part", () => {
+      const registry = registryOf(inner, `test-prefix=${inner}`, `test-prefix:${inner}`);
+      const url = (n: number) => `https://h.example.test/x?${Array.from({ length: n }, (_, i) => `k${i}=test-prefix:test-inner%2Dvalue`).join("&")}`;
+      const work = (n: number) => void redactUrl(url(n), { registry });
+      quickest(work, 500);
+      expect(quickest(work, 8_000) / quickest(work, 1_000)).toBeLessThan(24);
+    }, 60_000);
+  });
+
+  describe("structured-json-credential-capture: what a strong ancestor masks is registered; the stateless emitter masks a dropped pair's value", () => {
+    const values: Array<[string, unknown, string]> = [
+      ["token-shaped", word("test", "shaped", "Value9"), word("test", "shaped", "Value9")],
+      ["all-letter", "testonlyletters", "testonlyletters"],
+      ["number", 12345678, "12345678"],
+    ];
+    const inners: Array<[string, (value: unknown) => unknown]> = [["code", (value) => ({ code: value })], ["state", (value) => ({ state: value })], ["x", (value) => ({ x: value })], ["none", (value) => value]];
+    const containers: Array<[string, (inner: unknown) => unknown]> = [
+      ["member", (inner) => ({ access_token: inner })],
+      ["pair", (inner) => ({ name: "access_token", value: inner })],
+      ["tuple", (inner) => ["access_token", inner]],
+    ];
+    const cases = containers.flatMap(([container, wrap]) => inners.flatMap(([inner, nest]) => values.flatMap(([shape, value, text]) => (["request", "response"] as const).map((side): [string, string, string, string, string, unknown] => [container, inner, shape, side, text, wrap(nest(value))]))));
+
+    it.each(cases)("%s holding %s, %s value, %s: registered and masked", (_container, _inner, _shape, side, text, body) => {
+      const registry = createCredentialRegistry();
+      const json = JSON.stringify(body);
+      if (side === "request") registry.collectRequest({ url: "https://h.example.test/x", body: json });
+      else registry.collectResponse({ body: json });
+      expect(registry.scrub(`echo ${text} end`)).toBe(`echo ${REDACTED} end`);
+      expect(redactBodyIn(json, contextOf({ registry }), "application/json")).not.toContain(text);
+    });
+
+    const hidden = word("test", "hidden", "value");
+    const dropped = [10, 300, 10_000].flatMap((length) =>
+      (["pair object", "pair in array"] as const).flatMap((shape) =>
+        (["stateless", "collected"] as const).map((mode): [string, number, string] => [shape, length, mode]),
+      ),
+    );
+
+    it.each(dropped)("a dropped credential name in a %s (name length %i), %s: the value is never emitted", (shape, length, mode) => {
+      const member = `{"name":"${"x".repeat(length)}_token","value":"${hidden}","name":"label"}`;
+      const body = shape === "pair object" ? member : `[${member}]`;
+      const registry = createCredentialRegistry();
+      if (mode === "collected") registry.collectResponse({ body });
+      const out = redactBodyIn(body, contextOf({ registry }), "application/json");
+      expect(out).not.toContain(hidden);
+      expect(out).toContain("label");
+    });
+
+    it("guard: a body without dropped members is emitted as before", () => {
+      const body = JSON.stringify({ name: "label", value: "keep-this" });
+      expect(JSON.parse(redactBodyIn(body, contextOf(), "application/json"))).toEqual({ name: "label", value: "keep-this" });
+    });
+  });
+
+  describe("api41-xml-start-tag-quoted-attribute: a URL token in a credential element never cancels its content mask", () => {
+    const value = word("test", "xml", "value");
+    const attributes = ["https://safe.test?x=1", "https://safe.test#f=1", "https://safe.test?x=a>b", "a>b", "plain"];
+    const cases = attributes.flatMap((attribute) =>
+      ['"', "'"].flatMap((quote) =>
+        ["password", "ns:password"].flatMap((tag) => [value, `https://h.example.test/x?q=${value}`].map((content): [string, string, string, string] => [attribute, quote, tag, content])),
+      ),
+    );
+
+    it.each(cases)("attribute %s in %s quotes on <%s>, content %s: masked through the close tag", (attribute, quote, tag, content) => {
+      const out = redactText(`x <${tag} hint=${quote}${attribute}${quote}>${content}</${tag}> tail`);
+      expect(out).not.toContain(value);
+      expect(out).toContain("tail");
+      expect(out.startsWith("x <")).toBe(true);
+    });
+
+    it("guard: an attribute URL without a query keeps the attribute and the close tag", () => {
+      expect(redactText(`x <password hint="https://safe.test/x">${value}</password> tail`)).toBe(`x <password hint="https://safe.test/x">${REDACTED}</password> tail`);
+    });
   });
 });
 
