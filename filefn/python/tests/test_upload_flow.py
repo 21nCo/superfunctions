@@ -1682,10 +1682,16 @@ async def test_a_version_stamped_before_its_parent_keeps_its_artifacts_after_it_
 
 
 @pytest.mark.asyncio
-async def test_a_version_published_late_for_a_deleted_file_never_joins_its_recreation() -> None:
+@pytest.mark.parametrize("legacy_parent", [False, True])
+async def test_a_version_published_late_for_a_deleted_file_never_joins_its_recreation(legacy_parent: bool) -> None:
     rig = _GenerationRig()
     first = await rig.session()
     file_id = (await rig.complete(first))["fileId"]
+    if legacy_parent:
+        # The file was written before generation stamps (schema version 1).
+        for table in ("files", "fileVersions"):
+            for row in rig.db.tables[table]:
+                row.pop("generationId", None)
     a, b = await rig.session(file_id), await rig.session(file_id)
 
     # B takes its timestamp and waits; A then replaces the original row and

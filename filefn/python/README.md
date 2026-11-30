@@ -143,7 +143,7 @@ The `FileFnConfig` model accepts the following parameters:
 
 `get_schema()` reports the table layout FileFn expects; its `version` rises whenever that layout changes. Apply each upgrade to the database before any upgraded worker accepts uploads.
 
-- **Version 2** adds a nullable string column `generationId` to both `files` and `fileVersions` (named with your `namespace` prefix). Add both columns before deploying: upload completion writes the field to both tables, and an adapter whose table lacks the column fails the insert. Rows written earlier keep a null `generationId` and stay readable; see the artifact rules under ProcessingService below.
+- **Version 2** adds a nullable string column `generationId` to both `files` and `fileVersions` (named with your `namespace` prefix). Add both columns before deploying: upload completion writes the field to both tables, and an adapter whose table lacks the column fails the insert. Rows written earlier keep a null `generationId` and stay readable; the next upload into an unstamped `files` row assigns it one. See the artifact rules under ProcessingService below.
 
 ## Processors
 

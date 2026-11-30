@@ -1136,19 +1136,25 @@ class UploadSessionService:
                         {"field": "fileId", "operator": "eq", "value": file_id},
                         {"field": "currentVersionId", "operator": "eq", "value": current.get("currentVersionId")},
                     ]
+                    changes: Dict[str, Any] = {
+                        "currentVersionId": version_id,
+                        "size": session.size,
+                        "mimeType": session.mimeType,
+                        "metadata": metadata,
+                        "updatedAt": now_str,
+                    }
                     if generation_id is not None:
                         fence.append({"field": "generationId", "operator": "eq", "value": generation_id})
+                    else:
+                        # A row from before generation stamps gets one in the same
+                        # fenced update, so this version binds to it as well.
+                        generation_id = f"gen_{secrets.token_urlsafe(12)}"
+                        changes["generationId"] = generation_id
                     try:
                         updated = await conditional_update(
                             model="files",
                             where=fence,
-                            data={
-                                "currentVersionId": version_id,
-                                "size": session.size,
-                                "mimeType": session.mimeType,
-                                "metadata": metadata,
-                                "updatedAt": now_str,
-                            },
+                            data=changes,
                             namespace=self.namespace,
                         )
                     except NotFoundError:
@@ -1194,22 +1200,19 @@ class UploadSessionService:
                     # this one may not publish over it. Other errors propagate.
                     refuse_replace()
 
-            version_data: Dict[str, Any] = {
-                "versionId": version_id,
-                "fileId": file_id,
-                "storageKey": final_storage_key,
-                "mimeType": session.mimeType,
-                "size": session.size,
-                "checksumSha256Base64": checksum_sha256_base64,
-                "tenantId": session.tenantId,
-                "createdAt": now_str,
-            }
-            if generation_id is not None:
-                # A row from before generation stamps leaves the version unstamped.
-                version_data["generationId"] = generation_id
             await self.db.create(
                 model="fileVersions",
-                data=version_data,
+                data={
+                    "versionId": version_id,
+                    "fileId": file_id,
+                    "storageKey": final_storage_key,
+                    "mimeType": session.mimeType,
+                    "size": session.size,
+                    "checksumSha256Base64": checksum_sha256_base64,
+                    "tenantId": session.tenantId,
+                    "createdAt": now_str,
+                    "generationId": generation_id,
+                },
                 namespace=self.namespace,
             )
 
