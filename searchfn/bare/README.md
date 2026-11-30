@@ -142,8 +142,9 @@ Available synchronous helpers:
 
 ## Upgrading from searchfn 0.2
 
-`searchfn` 0.2 was a standalone, IndexedDB-backed engine. From 0.3 the package is SearchFn's front door, and its API
-changed:
+`searchfn` 0.2 was a standalone, IndexedDB-backed engine. From 0.3 the package is SearchFn's front door with a new
+API: anything 0.2 exported that `@searchfn/client` does not export is gone, and the options and methods that remain
+accept only what the client's types declare. The main changes:
 
 - `SearchFn` is now an alias of `InMemorySearchFn`, an in-process engine that keeps nothing in IndexedDB. Its `add`,
   `search`, `searchDetailed` and `remove` are synchronous, and `destroy()`, `flush()`, `addBulk()`,
@@ -156,6 +157,9 @@ changed:
   `SearchOptions` and `SearchDetailedOptions` become `InMemorySearchOptions` and `InMemorySearchDetailedOptions`, and
   `SearchResultItem` becomes `InMemorySearchResultItem`. The client's `search()` takes `SearchParams` and returns
   document IDs.
+- The `mode`, `minScore` and `applyQueryNGrams` search options are gone (an unknown option is ignored at run time). To
+  keep a score threshold, filter the detailed results:
+  `engine.searchDetailed(query).filter((hit) => hit.score >= minScore)`.
 - Snapshots exported by 0.2's `InMemorySearchFn` use the same format and import unchanged. Snapshots of 0.2's
   `SearchFn` and its worker snapshots cannot be imported: `importSnapshot()` clears the instance and then throws on
   them, so rebuild those from your source documents.
