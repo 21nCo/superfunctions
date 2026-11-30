@@ -331,6 +331,11 @@ function utf8Units(bytes: number[]): number[] {
  * stays as written, so a path names the same target.
  */
 export function maskDecoded(written: string, spansOf: (decoded: string) => Array<[number, number]>, form = false): string {
+  return applySpans(written, decodedSpans(written, spansOf, form));
+}
+
+/** The written spans maskDecoded masks. */
+export function decodedSpans(written: string, spansOf: (decoded: string) => Array<[number, number]>, form = false): Array<[number, number]> {
   const units: Array<[number, number, number, boolean]> = []; // written start, decoded start and end, literal
   let decoded = "";
   for (const { 0: run, index = 0 } of written.matchAll(/(?:%[0-9a-f]{2})+|[^%]+|%/gi)) {
@@ -351,5 +356,5 @@ export function maskDecoded(written: string, spansOf: (decoded: string) => Array
     while (units[u][2] < end) u += 1;
     return [from, units[u][3] ? units[u][0] + end - units[u][1] : (units[u + 1]?.[0] ?? written.length)];
   });
-  return applySpans(written, [...spansOf(written), ...mapped]);
+  return [...spansOf(written), ...mapped];
 }

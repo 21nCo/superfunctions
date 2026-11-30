@@ -2,7 +2,7 @@
  * URL and credential-header syntax shared by the redaction passes: how the WHATWG parser reads a reference before
  * tokenizing it, and the auth-scheme and auth-param vocabulary of credential headers. Pure functions, no registry.
  */
-import { REDACTED, formDecode, isOpaqueValue, percentDecode, trimEnds } from "./redact-keys.js";
+import { REDACTED, formDecode, isBaseBodyKey, isOpaqueValue, isParamName, percentDecode, trimEnds } from "./redact-keys.js";
 
 /** Headers whose value starts with an auth scheme (RFC 9110 credentials). */
 export const AUTH_HEADERS = new Set(["authorization", "proxy-authorization"]);
@@ -616,4 +616,56 @@ export function writtenHost(ref: string): string {
   while (end < text.length && !"/\\?#".includes(text[end])) end += 1;
   const host = text.slice(text.lastIndexOf("@", end - 1) + 1 || authority, end);
   return host.replace(/:\d*$/, "");
+}
+
+/**
+ * Where a path is cut, as [segment, key start, =, cut by userinfo whole]: a credential-keyed segment (/x/token=V), or a keyed head or matrix
+ * value that starts a URL spanning segments (/a;access_token=https: then // and a URL's userinfo, host and path).
+ */
+/** redact.ts's stand-in base (DUMMY_BASE), against which a scheme-relative reading is parsed. */
+const STAND_IN_BASE = "https://redaction.invalid/";
+export function keyedCut(segments: string[], names: ReadonlySet<string>): [number, number, number, boolean] | undefined {
+  let userinfo = false;
+  const credential = (key: string): boolean => key !== "" && (isBaseBodyKey(key) || isParamName(key, names));
+  // A value that is only a scheme (as the parser reads it: htt%09ps:), or one ending its segment that starts a scheme-relative
+  // URL as the parser reads it with the segments after it (next=//h, next=/%2Fh, next=%5C/h), starts a URL spanning segments under any key.
+  // A value then "/" and the next two segments as the parser starts them, the segments' part read once each (linear per value).
+  const after = new Map<number, string>();
+  const following = (i: number): string => after.get(i) ?? after.set(i, urlLead(percentDecode(segments.slice(i + 1, i + 3).join("/")), false)).get(i)!;
+  const spans = (value: string, i: number, ends: boolean): boolean =>
+    i + 1 < segments.length && (BARE_SCHEME.test(urlText(percentDecode(value))) || (ends && /^[\\/]{2}/.test(`${urlLead(percentDecode(value), true)}/${following(i)}`.slice(0, 2))));
+  // A value that is only a scheme (then any empty segments) or empty (then //), which the parser reads (a
+  // scheme-relative one against a stand-in) as having userinfo, starts a URL spanning segments under any key: cut.
+  const spansUserinfo = (value: string, i: number): boolean => {
+    const scheme = urlText(percentDecode(value));
+    if (scheme !== "" && !BARE_SCHEME.test(scheme)) return false;
+    let next = i + 1;
+    while (next < segments.length && segments[next] === "") next += 1;
+    // Read as written (a %2F in the password) and decoded (a %40 for its @): either with userinfo cuts, and so does
+    // an authority with a decoded @ that does not parse as written (u%2FV%40o), failing closed.
+    if (next >= segments.length || !percentDecode(segments[next]).includes("@")) return false;
+    const joined = [value, ...segments.slice(i + 1, next + 1)].join("/");
+    const urls = [joined, percentDecode(joined)].map((text) => safe(() => new URL(text, scheme === "" ? STAND_IN_BASE : undefined), undefined));
+    return urls[0] === undefined || urls.some((url) => url !== undefined && (url.username !== "" || url.password !== ""));
+  };
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
+    const head = segment.split(";")[0];
+    const eq = head.indexOf("=");
+    if (eq >= 0 && head.slice(eq + 1) !== REDACTED && ((eq > 0 && credential(percentDecode(head.slice(0, eq)))) || (userinfo = spansUserinfo(head.slice(eq + 1), i)) || spans(head.slice(eq + 1), i, head === segment))) return [i, 0, eq, userinfo];
+    // Every matrix value, not only the last, gets the userinfo, scheme and scheme-relative readings (;next=%2F;mode=1/u:V@h); the
+    // userinfo one parses only an empty or scheme value, once per distinct one, and past 16 of them cuts (fail closed).
+    const readings = new Map<string, boolean>();
+    const parsed = (value: string): boolean => readings.get(value) ?? readings.set(value, readings.size >= 16 || spansUserinfo(value, i)).get(value)!;
+    for (let start = segment.indexOf(";") + 1; start > 0; start = segment.indexOf(";", start) + 1) {
+      const close = segment.indexOf(";", start);
+      const last = start + segment.slice(start, close < 0 ? undefined : close).indexOf("=");
+      const value = segment.slice(last + 1, close < 0 ? undefined : close);
+      if (last < start) continue;
+      const scheme = urlText(percentDecode(value));
+      userinfo = (scheme === "" || BARE_SCHEME.test(scheme)) && parsed(value);
+      if (userinfo || spans(value, i, true)) return [i, start, last, userinfo];
+    }
+  }
+  return undefined;
 }
