@@ -45,8 +45,15 @@ interface Harness {
   cellCredentials: Map<string, CellCredential>;
   kv: Map<string, string>;
   /** Fault switches for the gateway's view of the directory and the cells. */
-  faults: { hangDirectoryReads: boolean; cell: 'up' | 'unresolvable' | 'dispatch-throws' };
+  faults: {
+    hangDirectoryReads: boolean;
+    cell: 'up' | 'unresolvable' | 'dispatch-throws';
+    /** The cells' own directory reads fail (an outage the gateway does not see). */
+    cellDirectoryDown: boolean;
+  };
   directoryReads: string[];
+  /** Answers each held gateway directory read with the record it read when it started. */
+  releaseHeldReads(): Promise<void>;
 }
 
 function challenge(): Response {
@@ -98,11 +105,14 @@ async function createHarness(overrides: Partial<AuthFnGatewayResourceRoutes> = {
   ]);
   const placementWrites: string[] = [];
   const directoryReads: string[] = [];
-  const faults: Harness['faults'] = { hangDirectoryReads: false, cell: 'up' };
+  const faults: Harness['faults'] = { hangDirectoryReads: false, cell: 'up', cellDirectoryDown: false };
+  const heldReads: Array<() => void> = [];
   const directory: AuthFnIdentityPlacementDirectoryAdapter = {
     get: (identityKey) => {
       directoryReads.push(identityKey);
-      return faults.hangDirectoryReads ? new Promise(() => undefined) : inner.get(identityKey);
+      const read = inner.get(identityKey);
+      if (!faults.hangDirectoryReads) return read;
+      return new Promise((resolve) => heldReads.push(() => resolve(read)));
     },
     putIfAbsent: (record) => { placementWrites.push(record.identityKey); return inner.putIfAbsent(record); },
     compareAndSet: (input) => inner.compareAndSet(input)
@@ -115,9 +125,17 @@ async function createHarness(overrides: Partial<AuthFnGatewayResourceRoutes> = {
   ]);
   const dispatched: string[] = [];
   const executed: string[] = [];
+  const cellDirectory: AuthFnIdentityPlacementDirectoryAdapter = {
+    get: async (identityKey) => {
+      if (faults.cellDirectoryDown) throw new Error('cell directory connection refused');
+      return inner.get(identityKey);
+    },
+    putIfAbsent: (record) => inner.putIfAbsent(record),
+    compareAndSet: (input) => inner.compareAndSet(input)
+  };
   const cells = new Map<string, Router>([
-    ['us-east-1', createResourceCell('us-east-1', inner, cellCredentials, executed)],
-    ['eu-west-1', createResourceCell('eu-west-1', inner, cellCredentials, executed)]
+    ['us-east-1', createResourceCell('us-east-1', cellDirectory, cellCredentials, executed)],
+    ['eu-west-1', createResourceCell('eu-west-1', cellDirectory, cellCredentials, executed)]
   ]);
   const gateway = createAuthFnCanonicalGateway<Router>({
     publicAuthority: AUTHORITY,
@@ -148,7 +166,14 @@ async function createHarness(overrides: Partial<AuthFnGatewayResourceRoutes> = {
     },
     ...gatewayOverrides
   });
-  return { gateway, directory: inner, cells, dispatched, executed, placementWrites, cellCredentials, kv, faults, directoryReads };
+  const releaseHeldReads = async () => {
+    for (const release of heldReads.splice(0)) release();
+    for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  return {
+    gateway, directory: inner, cells, dispatched, executed, placementWrites, cellCredentials, kv, faults, directoryReads,
+    releaseHeldReads
+  };
 }
 
 function createCellMiddleware(regionId: string, directory: AuthFnIdentityPlacementDirectoryAdapter, basePath = '/auth'): Middleware {
@@ -812,5 +837,141 @@ describe('AuthFn gateway resource failure settling', () => {
     for (let turn = 0; turn < 10 && !settled; turn += 1) await new Promise((resolve) => setImmediate(resolve));
     expect(settled?.status).toBe(503);
     await expect(settled!.json()).resolves.toEqual({ error: 'resource_error', code: 'AUTHFN_ROUTING_CELL_UNAVAILABLE' });
+  });
+  it('never tells a client to retry after a dispatch with an unknown outcome, even when the identity is now moving', async () => {
+    const seen: Array<{ code: string; retryable: boolean; details: unknown }> = [];
+    const harness = await harnessWithCache('warm', {
+      formatError: (request, error) => {
+        seen.push({ code: error.code, retryable: error.retryable, details: error.details });
+        return formatError!(request, error);
+      }
+    });
+    await setAdaState(harness, 'moving');
+    harness.faults.cell = 'dispatch-throws';
+    const before = harness.dispatched.length;
+    const response = await send(harness, 'test-bearer-ada');
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'resource_error', code: 'AUTHFN_ROUTING_CELL_UNAVAILABLE' });
+    expect(seen).toEqual([{ code: 'AUTHFN_ROUTING_CELL_UNAVAILABLE', retryable: false, details: undefined }]);
+    expect(harness.dispatched.length - before).toBe(1);
+  });
+
+  it.each(caches)('settles a cell directory outage against the gateway directory (%s cache)', async (cache) => {
+    const harness = await harnessWithCache(cache, { formatError });
+    harness.faults.cellDirectoryDown = true;
+    // An active identity keeps the outage, formatted by the host.
+    const active = await send(harness, 'test-bearer-ada');
+    expect(active.status).toBe(503);
+    expect(active.headers.get('x-authfn-routing-inactive')).toBeNull();
+    await expect(active.json()).resolves.toEqual({ error: 'resource_error', code: 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE' });
+
+    // A tombstoned identity looks like an unknown credential, whatever the gateway cached.
+    const warmAgain = await harnessWithCache(cache, { formatError });
+    warmAgain.faults.cellDirectoryDown = true;
+    await setAdaState(warmAgain, 'tombstoned');
+    const unknown = await send(warmAgain, 'test-bearer-unknown');
+    const tombstoned = await send(warmAgain, 'test-bearer-ada');
+    expect(tombstoned.status).toBe(401);
+    expect(tombstoned.headers.get('www-authenticate')).toBe(unknown.headers.get('www-authenticate'));
+    await expect(tombstoned.text()).resolves.toBe(await unknown.text());
+    expect(warmAgain.executed).toEqual(cache === 'warm' ? ['us-east-1'] : []);
+  });
+
+  it('keeps the cell envelope for an AuthFn route during a cell directory outage, without the marker', async () => {
+    const harness = await createHarness({}, { resolveIdentity: () => ({ identityKey: 'person:ada' }) });
+    harness.faults.cellDirectoryDown = true;
+    const response = await harness.gateway.handle(resourceRequest('/auth/account/demo'));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('x-authfn-routing-inactive')).toBeNull();
+    await expect(response.json()).resolves.toMatchObject({ error: { code: 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE' } });
+  });
+
+  it('marks only the cell refusals of verified requests, never a handler response', async () => {
+    const directory = createInMemoryAuthFnPlacementDirectory([placement('person:ada', 'us-east-1', 1)]);
+    const cell = createRouter({
+      middleware: [createCellMiddleware('us-east-1', directory)],
+      routes: [{ method: 'GET', path: '/v1/demo/items', handler: () => new Response(null, { status: 404 }) }]
+    });
+    let routed: Request | undefined;
+    const gateway = createAuthFnCanonicalGateway<Router>({
+      publicAuthority: AUTHORITY,
+      placementDirectory: directory,
+      keyring,
+      resolveIdentity: () => ({ identityKey: 'person:ada' }),
+      selectInitialRegion: () => 'us-east-1',
+      resolveCell: (regionId) => ({ regionId, audience: `cell:${regionId}`, target: cell }),
+      async dispatch(target, request) {
+        routed = request.clone();
+        return target.handle(request);
+      },
+      resourceRoutes: { classify: () => 'api', resolveIdentity: () => ({ identityKey: 'person:ada' }), challenge }
+    });
+    const response = await gateway.handle(resourceRequest('/v1/demo/items'));
+    // The handler's own 404 passes through.
+    expect(response.status).toBe(404);
+    // A forged or replayed request is refused unmarked; the marker is for verified requests only.
+    const forged = new Request(routed!, { headers: { ...Object.fromEntries(routed!.headers), 'x-authfn-routing-assertion': 'forged.token' } });
+    const refusedForged = await cell.handle(forged);
+    expect(refusedForged.status).toBe(401);
+    expect(refusedForged.headers.get('x-authfn-routing-inactive')).toBeNull();
+    const replayed = await cell.handle(routed!);
+    expect(replayed.status).toBe(401);
+    expect(replayed.headers.get('x-authfn-routing-inactive')).toBe('refused');
+  });
+
+  it.each(['aborted', 'deadline'] as const)(
+    'bounds the first placement lookup of a resource request when the directory hangs (%s)',
+    async (kind) => {
+      const harness = await harnessWithCache('cold', { formatError });
+      harness.faults.hangDirectoryReads = true;
+      const cancel = vi.fn(() => new Promise<void>(() => undefined));
+      const body = new ReadableStream<Uint8Array>({ pull() { return new Promise<void>(() => undefined); }, cancel });
+      const controller = new AbortController();
+      if (kind === 'deadline') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      let settled: Response | undefined;
+      void send(harness, 'test-bearer-ada', { body, signal: controller.signal }).then((response) => { settled = response; });
+      for (let turn = 0; turn < 50 && harness.directoryReads.length < 1; turn += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(harness.directoryReads).toEqual(['person:ada']);
+      if (kind === 'aborted') {
+        controller.abort();
+      } else {
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(settled).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      for (let turn = 0; turn < 10 && !settled; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+      expect(settled?.status).toBe(kind === 'aborted' ? 408 : 503);
+      if (kind === 'deadline') {
+        await expect(settled!.json()).resolves.toEqual({ error: 'resource_error', code: 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE' });
+      }
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(harness.dispatched).toEqual([]);
+    }
+  );
+
+  it('never lets an abandoned directory read refill the placement cache', async () => {
+    const harness = await createHarness({ formatError }, { placementCacheTtlMs: 60_000 });
+    harness.faults.hangDirectoryReads = true;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    let settled: Response | undefined;
+    void send(harness, 'test-bearer-ada').then((response) => { settled = response; });
+    for (let turn = 0; turn < 50 && harness.directoryReads.length < 1; turn += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    for (let turn = 0; turn < 10 && !settled; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(settled?.status).toBe(503);
+    vi.useRealTimers();
+
+    // The identity is tombstoned, then the abandoned read answers with the old active record.
+    await setAdaState(harness, 'tombstoned');
+    harness.faults.hangDirectoryReads = false;
+    await harness.releaseHeldReads();
+    const response = await send(harness, 'test-bearer-ada');
+    expect(response.status).toBe(401);
+    // Had the late read been cached, the request would have been dispatched on stale placement.
+    expect(harness.dispatched).toEqual([]);
   });
 });

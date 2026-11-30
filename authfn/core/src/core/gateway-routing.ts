@@ -185,6 +185,27 @@ interface RoutingMismatchAssertion {
 type SignedRoutingPayload = RoutingAssertion | RoutingMismatchAssertion;
 
 type PlacementCacheMode = 'use' | 'active' | 'bypass';
+type BoundedRead<T> = { settled: true; value: T } | { settled: false; reason: 'aborted' | 'deadline' };
+
+interface ResourceFailure {
+  /** The request reached a cell, which may have executed it. */
+  dispatched?: boolean;
+  /** When the settling directory read gives up (epoch milliseconds). */
+  deadline?: number;
+}
+
+/** The error behind a cell's marked pre-execution refusal of a verified request. */
+function cellRefusalError(marker: string): AuthFnError {
+  if (marker === 'absent') return new AuthFnRegionNotFoundError('Identity placement is not active');
+  if (marker === 'moving') return new AuthFnPlacementMovingError(undefined, { executionStarted: false });
+  if (marker === 'unavailable') return new AuthFnPlacementDirectoryUnavailableError();
+  return new AuthFnRoutingCellUnavailableError();
+}
+
+/** Matches the bounded body reader's response to a client that went away. */
+function canceledBodyError(): AuthFnError {
+  return new AuthFnError('AUTHFN_VALIDATION_ERROR', 'Request body was canceled', { status: 408 });
+}
 
 interface CachedPlacement {
   placement: AuthFnIdentityPlacement;
@@ -411,9 +432,14 @@ export function createAuthFnCanonicalGateway<TTarget>(
 
   /**
    * `active` trusts only a cached active placement, so any refusal comes from the directory.
-   * `bypass` always reads the directory.
+   * `bypass` always reads the directory. A read whose caller has given up (`abandoned`) never
+   * writes the cache, so a late answer cannot replace a newer entry.
    */
-  async function loadPlacement(identityKey: string, cacheMode: PlacementCacheMode): Promise<AuthFnIdentityPlacement | null> {
+  async function loadPlacement(
+    identityKey: string,
+    cacheMode: PlacementCacheMode,
+    abandoned?: AbortSignal
+  ): Promise<AuthFnIdentityPlacement | null> {
     const cached = cache.get(identityKey);
     if (
       cacheMode !== 'bypass'
@@ -429,6 +455,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
     } catch {
       throw new AuthFnPlacementDirectoryUnavailableError();
     }
+    if (abandoned?.aborted) return placement;
     if (placement) cachePlacement(identityKey, placement);
     else cache.delete(identityKey);
     return placement;
@@ -437,9 +464,10 @@ export function createAuthFnCanonicalGateway<TTarget>(
   async function resolveOrClaimPlacement(
     identity: AuthFnGatewayIdentity,
     request: Request,
-    cacheMode: PlacementCacheMode
+    cacheMode: PlacementCacheMode,
+    abandoned?: AbortSignal
   ): Promise<AuthFnIdentityPlacement> {
-    const existing = await loadPlacement(identity.identityKey, cacheMode);
+    const existing = await loadPlacement(identity.identityKey, cacheMode, abandoned);
     if (existing) return requireActivePlacement(existing);
     if (!identity.allowInitialPlacement) {
       throw new AuthFnRegionNotFoundError('Identity placement is not active');
@@ -476,28 +504,35 @@ export function createAuthFnCanonicalGateway<TTarget>(
   }
 
   /**
-   * Reads the directory's current placement for a failed resource request, bounded by the
-   * client's abort signal and a deadline. Returns `undefined` when it cannot tell in time.
+   * Runs a placement read bounded by the client's abort signal and a deadline. When the bound
+   * wins, the read is abandoned: it keeps running but never writes the cache.
    */
-  async function readSettledPlacement(
-    identityKey: string,
+  async function boundedPlacementRead<T>(
+    read: (abandoned: AbortSignal) => Promise<T>,
     signal: AbortSignal,
     deadline: number
-  ): Promise<AuthFnIdentityPlacement | null | undefined> {
+  ): Promise<BoundedRead<T>> {
+    if (signal.aborted) return { settled: false, reason: 'aborted' };
     const remaining = deadline - Date.now();
-    if (signal.aborted || remaining <= 0) return undefined;
+    if (remaining <= 0) return { settled: false, reason: 'deadline' };
+    const abandon = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: (() => void) | undefined;
-    const interrupted = new Promise<undefined>((resolve) => {
-      onAbort = () => resolve(undefined);
+    const interrupted = new Promise<BoundedRead<T>>((resolve) => {
+      onAbort = () => resolve({ settled: false, reason: 'aborted' });
       signal.addEventListener('abort', onAbort, { once: true });
-      timer = setTimeout(() => resolve(undefined), remaining);
+      timer = setTimeout(() => resolve({ settled: false, reason: 'deadline' }), remaining);
     });
     try {
-      return await Promise.race([
-        loadPlacement(identityKey, 'bypass').catch(() => undefined),
+      const result = await Promise.race([
+        read(abandon.signal).then((value): BoundedRead<T> => ({ settled: true, value })),
         interrupted
       ]);
+      if (!result.settled) abandon.abort();
+      return result;
+    } catch (error) {
+      abandon.abort();
+      throw error;
     } finally {
       clearTimeout(timer);
       if (onAbort) signal.removeEventListener('abort', onAbort);
@@ -506,26 +541,33 @@ export function createAuthFnCanonicalGateway<TTarget>(
 
   /**
    * The one exit for a resource request that failed after its identity was resolved (body
-   * refused, cell unresolvable, dispatch failed, or the cell refused the placement before
+   * refused, cell unresolvable, dispatch failed, or the cell refused the request before
    * execution). The response follows the directory, never the gateway cache: no placement or a
-   * tombstone gets the host challenge, a moving or deleting placement gets
-   * AUTHFN_PLACEMENT_MOVING, and an active placement keeps the original error. When the
-   * directory cannot answer before the deadline or the client aborts, the original error
-   * stands. The read never dispatches.
+   * tombstone gets the host challenge, and an active placement keeps the original error. A
+   * moving or deleting placement gets AUTHFN_PLACEMENT_MOVING only when nothing executed
+   * (`dispatched` is false); after a dispatch with an unknown outcome the original error stands,
+   * so a client is never told it may safely repeat the request. When the directory cannot
+   * answer before the deadline or the client aborts, the original error stands. The read never
+   * dispatches.
    */
   async function settleResourceFailure(
     ingress: Request,
     identityKey: string,
     error: unknown,
-    deadline = Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS
+    { dispatched = false, deadline = Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS }: ResourceFailure = {}
   ): Promise<Response> {
     // Nobody reads the client's body after a failure; release it without waiting.
     cancelBody(ingress.body);
-    const current = await readSettledPlacement(identityKey, ingress.signal, deadline);
+    const read = await boundedPlacementRead(
+      (abandoned) => loadPlacement(identityKey, 'bypass', abandoned).catch(() => undefined),
+      ingress.signal,
+      deadline
+    );
+    const current = read.settled ? read.value : undefined;
     let settled = error;
     if (current === null || current?.state === 'tombstoned') {
       settled = new AuthFnRegionNotFoundError('Identity placement is not active');
-    } else if (current?.state === 'moving' || current?.state === 'deleting') {
+    } else if (!dispatched && (current?.state === 'moving' || current?.state === 'deleting')) {
       settled = new AuthFnPlacementMovingError(undefined, { executionStarted: false });
     }
     const code = readErrorCode(settled);
@@ -543,7 +585,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
     placement: AuthFnIdentityPlacement,
     attempt: 0 | 1,
     classification: AuthFnRouteClassification,
-    fail: (error: unknown) => Promise<Response> | Response
+    fail: (error: unknown, dispatched?: boolean) => Promise<Response> | Response
   ): Promise<Response> {
     let cell: AuthFnGatewayCell<TTarget> | null;
     try {
@@ -591,7 +633,8 @@ export function createAuthFnCanonicalGateway<TTarget>(
         regionId: placement.regionId,
         epoch: placement.epoch
       });
-      return fail(new AuthFnRoutingCellUnavailableError());
+      // The cell may have executed the request.
+      return fail(new AuthFnRoutingCellUnavailableError(), true);
     }
     await emit(options, request, 'authfn.routing.forwarded', {
       outcome: 'success',
@@ -604,13 +647,11 @@ export function createAuthFnCanonicalGateway<TTarget>(
 
     const inactive = response.headers.get(INACTIVE_HEADER);
     if (inactive !== null) {
-      // The cell refused before execution because the identity has no active placement.
-      cache.delete(identity.identityKey);
+      // The cell refused the verified request before execution.
+      if (inactive === 'absent' || inactive === 'moving') cache.delete(identity.identityKey);
       if (classification.family === 'resource') {
         cancelBody(response.body);
-        return fail(inactive === 'moving'
-          ? new AuthFnPlacementMovingError(undefined, { executionStarted: false })
-          : new AuthFnRegionNotFoundError('Identity placement is not active'));
+        return fail(cellRefusalError(inactive));
       }
     }
     const mismatchToken = response.headers.get(MISMATCH_HEADER);
@@ -684,11 +725,27 @@ export function createAuthFnCanonicalGateway<TTarget>(
             return await resourceChallenge(request);
           }
           // A resource request never creates identity placement, whatever the resolver returns.
-          resourceIdentity = { ...identity, identityKey, allowInitialPlacement: false };
+          const routedIdentity = { ...identity, identityKey, allowInitialPlacement: false };
+          resourceIdentity = routedIdentity;
           // Placement is resolved before the body is read, so an identity without an active
           // placement gets the unknown-credential challenge whatever the body size. Only a
-          // cached active placement is trusted; every refusal comes from the directory.
-          resourcePlacement = await resolveOrClaimPlacement(resourceIdentity, request, 'active');
+          // cached active placement is trusted; every refusal comes from the directory. The
+          // lookup has the body read's abort and time bounds.
+          const initial = await boundedPlacementRead(
+            (abandoned) => resolveOrClaimPlacement(routedIdentity, request, 'active', abandoned),
+            request.signal,
+            Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS
+          );
+          if (!initial.settled) {
+            cancelBody(request.body);
+            if (initial.reason === 'aborted') return await resourceError(request, canceledBodyError());
+            await emit(options, request, 'authfn.routing.directory_unavailable', {
+              errorType: 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE',
+              outcome: 'rejected'
+            });
+            return await resourceError(request, new AuthFnPlacementDirectoryUnavailableError());
+          }
+          resourcePlacement = initial.value;
           const bodyDeadline = Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS;
           try {
             // Resource limits never apply to AuthFn routes; the reader keeps its abort and timeout bounds.
@@ -697,7 +754,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
             // The cached placement may be stale, so the directory decides the response within
             // the body-read bound. A body that timed out or was aborted used the whole bound.
             const interrupted = bodyError instanceof AuthFnError && bodyError.status === 408;
-            return await settleResourceFailure(request, identityKey, bodyError, interrupted ? 0 : bodyDeadline);
+            return await settleResourceFailure(request, identityKey, bodyError, {
+              deadline: interrupted ? 0 : bodyDeadline
+            });
           }
         } else {
           const bodyError = await checkGatewayBody(request, url.pathname, basePath, oauthBodyErrorOperations);
@@ -730,7 +789,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
         const routedIdentityKey = normalizedIdentity.identityKey;
         // Failures answer with the client's request; resource failures settle against the directory.
         const fail = resource
-          ? (error: unknown) => settleResourceFailure(request, routedIdentityKey, error)
+          ? (error: unknown, dispatched?: boolean) => settleResourceFailure(request, routedIdentityKey, error, { dispatched })
           : (error: unknown) => jsonError(request, error);
         return await forward(sanitizedRequest, normalizedIdentity, placement, 0, classification, fail);
       } catch (error) {
@@ -823,12 +882,15 @@ export function createAuthFnCellPlacementMiddleware(
   }
   return async (request, _context, next) => {
     if (isUnroutedGlobalRequest(request, config.basePath)) return next();
+    // Set once the assertion is verified; every later refusal is marked as pre-execution.
+    let verified = false;
     try {
       const token = request.headers.get(ASSERTION_HEADER);
       if (!token) throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion is required');
       const assertion = verifyPayload(token, cell.keyring, () => new Date(), skew);
       if (assertion.kind !== 'request') throw new AuthFnRoutingAssertionInvalidError();
       await validateRequestAssertion(assertion, request, cell.audience);
+      verified = true;
       if (!await cell.replayStore.claim(assertion.nonce, assertion.expiresAt + skew)) {
         throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion was replayed');
       }
@@ -893,11 +955,14 @@ export function createAuthFnCellPlacementMiddleware(
         metadata: { errorType: code }
       });
       const response = jsonError(request, error);
-      // Marks a pre-execution placement refusal so the gateway settles it; the gateway strips it.
+      if (!verified) return response;
+      // Marks a refusal of a verified request, made before any handler ran, so the gateway
+      // settles it against the directory. The gateway strips the marker.
       const inactive = code === 'AUTHFN_REGION_NOT_FOUND'
         ? 'absent'
-        : code === 'AUTHFN_PLACEMENT_MOVING' ? 'moving' : null;
-      if (!inactive) return response;
+        : code === 'AUTHFN_PLACEMENT_MOVING'
+          ? 'moving'
+          : code === 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE' ? 'unavailable' : 'refused';
       const headers = new Headers(response.headers);
       headers.set(INACTIVE_HEADER, inactive);
       return new Response(response.body, { status: response.status, headers });
