@@ -1,0 +1,25 @@
+plugfn/providers/tests/cloudflare-tokens/minter.test.ts
+  s_ed7a0b33264eab::t_45f7d13e30abc7 159,255,258-260,266,268-269,272-274,278-279,281,284,287,321,324,484-494,497,500-501,503-504,512,558,565,569-571,615,621-622,630,650,658,665,710-712,765-766,771-773,780-784,787,789-791,793-794,833-835,845,868,875,881,884-886,889,891-892,895-897,901,903,915,934,936,944-952,954-955,958,1017-1128
+plugfn/CHANGELOG.md
+  s_ed7a0b33264eab::t_7f642725ab6e91 6
+plugfn/core/README.md
+  s_ed7a0b33264eab::t_26082f4fcd6829 236-238
+plugfn/providers/src/cloudflare-tokens/minter.ts
+  s_ed7a0b33264eab::t_0b681ef445cd00 49,201-203,207,213,216,353-357,361,367,374-378,390-391,419-420,425-431,435-437,440-441,470,472-473,487-521,551,620-625,640,667,669,681-683,691,695-697,701-704,709-726,773-775,800-801,805-809,811-812,814-820,833,838
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9de3d912d48284f0966354f12b2497f009c7f45f",
+  "prompts": {},
+  "sessions": {
+    "s_ed7a0b33264eab": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ec20ce4a-571c-4155-93fa-283bf0d40b09",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
