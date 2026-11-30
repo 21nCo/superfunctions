@@ -393,6 +393,12 @@ interface TokenState {
   expired: boolean;
 }
 
+/** A pending POST or scan, holding the ended states the index stopped keeping while it ran, by ID; `overflow` once there were too many. */
+interface Watch {
+  readonly forgotten: Map<string, TokenState>;
+  overflow: boolean;
+}
+
 /** Whether the token is done: its delete was confirmed, or a revoke or cleanup judged it expired (until a later report reopens it). */
 function ended(token: TokenState): boolean {
   return token.deleted || token.expired;
@@ -538,6 +544,8 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   const tokens = new Map<string, TokenState>();
   /** The last state made for each ID, held weakly: while a handle or operation still holds it, `find` returns it, so an ID never has two states. */
   const reachable = new Map<string, WeakRef<TokenState>>();
+  /** Each pending mint POST and `list` scan, with the ended states the index stopped keeping while it ran (see `watched`). */
+  const watches = new Set<Watch>();
   /** How many pending mints, cleanups and revokes use each state: a state in use is never forgotten. */
   const inUse = new Map<TokenState, number>();
   /** How many mint POSTs are pending; while any is, `list` records each ID it sees in `listedDuringPosts`. */
@@ -642,9 +650,9 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
   /**
    * Stops keeping the states that nothing pending uses of tokens past their
-   * latest reported expiry plus skew (judged expired or not; a judged one is
-   * kept while a mint POST is pending, since its answer may name that ID), and
-   * of confirmed deletes past the cap (`capDeleted`). A state with no
+   * latest reported expiry plus skew (judged expired or not), and of
+   * confirmed deletes past the cap (`capDeleted`); a pending POST or scan
+   * still gets an ended one through its watch (`forget`). A state with no
    * readable expiry is kept until its delete is confirmed. A state an issued
    * handle still holds stays reachable through `find`, so a later `list`
    * reaches it whatever its prefix, and the handle never gets a second state.
@@ -652,8 +660,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   function pruneTokens(): void {
     const nowMs = clock();
     for (const [id, token] of tokens) {
-      if (token.deleted || inUse.has(token) || (pendingPosts > 0 && token.expired)) continue;
-      if (nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS) tokens.delete(id);
+      if (!token.deleted && !inUse.has(token) && nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS) forget(id, token);
     }
     for (const [id, ref] of reachable) if (ref.deref() === undefined) reachable.delete(id);
     capDeleted();
@@ -662,20 +669,60 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   /**
    * Keeps at most the `MAX_DELETED_TOKENS` most recently confirmed deletes
    * (the index orders them by confirmation) that nothing pending uses. Runs
-   * whenever an operation finishes; while a mint POST is pending it keeps them
-   * all, so the POST's answer cannot return a token whose delete was confirmed.
+   * whenever a revoke or cleanup finishes, and before each mint, revoke and list.
    */
   function capDeleted(): void {
-    if (pendingPosts > 0) return;
     let excess = -MAX_DELETED_TOKENS;
     for (const token of tokens.values()) if (token.deleted) excess++;
     for (const [id, token] of tokens) {
       if (excess <= 0) break;
       if (token.deleted && !inUse.has(token)) {
-        tokens.delete(id);
+        forget(id, token);
         excess--;
       }
     }
+  }
+
+  /**
+   * Stops keeping `token`. An ended one (a confirmed delete, or a judged
+   * expiry) is recorded for every pending POST and scan, which may already
+   * hold an answer naming its ID; past `MAX_LISTED_DURING_POSTS` such IDs a
+   * watch overflows, and its POST is rejected or its scan fails, never trusted.
+   */
+  function forget(id: string, token: TokenState): void {
+    tokens.delete(id);
+    if (!ended(token)) return;
+    for (const watch of watches) {
+      if (watch.overflow) continue;
+      if (watch.forgotten.size < MAX_LISTED_DURING_POSTS) watch.forgotten.set(id, token);
+      else {
+        watch.overflow = true;
+        watch.forgotten.clear();
+      }
+    }
+  }
+
+  /** Runs one POST or scan with a watch, holding each ended state forgotten meanwhile for `recall`. */
+  async function watched<T>(run: () => Promise<T>): Promise<{ result: T; watch: Watch }> {
+    const watch: Watch = { forgotten: new Map(), overflow: false };
+    watches.add(watch);
+    try {
+      return { result: await run(), watch };
+    } finally {
+      watches.delete(watch);
+    }
+  }
+
+  /**
+   * Keeps again the ended state `watch` held for `id` when nothing else
+   * reaches it, so the POST or scan answer naming `id` is judged by it: a
+   * deleted or expired ID is never revived by an answer read before it ended.
+   */
+  function recall(watch: Watch, id: string): void {
+    const forgotten = watch.forgotten.get(id);
+    if (forgotten === undefined || find(id) !== undefined) return;
+    tokens.set(id, forgotten);
+    reachable.set(id, new WeakRef(forgotten));
   }
 
   /**
@@ -921,9 +968,13 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     let answer: Awaited<ReturnType<typeof observeAnswer>>;
     let listed: number | undefined;
     try {
-      const sent = await send('POST', `/accounts/${parentAccount}/tokens`, JSON.stringify(body), MINT_REQUEST_TIMEOUT_MS, parentOnly);
-      answer = await observeAnswer(sent.response, sent.status, apiToken);
-      listed = listedOverflow ? Number.POSITIVE_INFINITY : answer.tokenId === undefined ? undefined : listedDuringPosts.get(answer.tokenId);
+      const { result, watch } = await watched(async () => {
+        const sent = await send('POST', `/accounts/${parentAccount}/tokens`, JSON.stringify(body), MINT_REQUEST_TIMEOUT_MS, parentOnly);
+        return observeAnswer(sent.response, sent.status, apiToken);
+      });
+      answer = result;
+      if (answer.tokenId !== undefined) recall(watch, answer.tokenId);
+      listed = listedOverflow || watch.overflow ? Number.POSITIVE_INFINITY : answer.tokenId === undefined ? undefined : listedDuringPosts.get(answer.tokenId);
     } finally {
       if (--pendingPosts === 0) {
         listedDuringPosts.clear();
@@ -1036,11 +1087,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
         throw fail('invalid_request', (error as Error).message, parentOnly);
       }
       pruneTokens();
-      try {
-        return await mintToken(body, parseCloudflareTime(body.expires_on));
-      } finally {
-        capDeleted();
-      }
+      return mintToken(body, parseCloudflareTime(body.expires_on));
     },
 
     async revoke(revokeHandle: CloudflareTokenRevokeHandle): Promise<void> {
@@ -1079,7 +1126,10 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       if (typeof prefix !== 'string' || !prefix.startsWith(namePrefix)) {
         throw fail('invalid_request', `list needs a namePrefix that starts with ${JSON.stringify(namePrefix)}`, parentOnly);
       }
-      const scanned = await listTokens(parentOnly);
+      const { result: scanned, watch } = await watched(() => listTokens(parentOnly));
+      // A delete confirmed (or an expiry judged) while the scan ran, and then forgotten, still reaches its rows; past the bound, fail.
+      if (watch.overflow) throw fail('provider_error', 'The token list changed while it was read (too many tokens ended meanwhile)', parentOnly, { status: 200, retryable: true });
+      for (const token of scanned) recall(watch, token.id);
       // The validated scan's expiry reaches every token the minter already tracks, whatever its name, before anything is
       // pruned: it extends that token's handles and pending operations. The prefix only chooses the listings returned.
       for (const token of scanned) if (find(token.id)) tokenState(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY);

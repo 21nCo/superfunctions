@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { CredentialMinterError, ScopeNotGrantable } from '@plugfn/core/credentials';
 import {
@@ -1483,6 +1485,14 @@ describe('Cloudflare token minter: one indexed state while a revoke is pinned', 
   });
 });
 
+/** Lets pending jobs finish, then runs a full garbage collection, so a state nothing holds is gone from every WeakRef. */
+setFlagsFromString('--expose_gc');
+const collect = runInNewContext('gc') as () => void;
+async function settleAndCollect(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  collect();
+}
+
 describe('Cloudflare token minter: one state per ID while a handle holds it, and bounded deleted-token retention', () => {
   const request = { installation: INSTALLATION, scope: SCOPE, ttl: 600 };
   const CAP = 1000; // MAX_DELETED_TOKENS in minter.ts
@@ -1565,6 +1575,8 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
     await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST']));
     await minter.revoke((await minter.list({ namePrefix: 'plugfn:' }))[0]!.revokeHandle);
     for (const _id of ids) await minter.revoke((await minter.mint(request)).revokeHandle);
+    expect(keptTokenStates(minter)).toBe(CAP); // bounded while the POST is still pending
+    await settleAndCollect();
     answer.open();
     const error = await pending;
     expect([error.code, error.revokeHandle]).toEqual(['provider_unavailable', undefined]);
@@ -1572,6 +1584,51 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
     expect(calls).toHaveLength(3 + 2 * CAP);
     expect(keptTokenStates(minter)).toBe(CAP);
   }, 30_000);
+
+  it('keeps a delete confirmed and forgotten while a list scan is paused, so its row gives a handle that resolves with no request', async () => {
+    const first = cfId(0x500000);
+    const ids = Array.from({ length: CAP }, (_, i) => cfId(0x600000 + i));
+    const page2 = gate();
+    const { minter, calls } = minterWith([
+      { echo: { id: first } },
+      { status: 200, body: listPage([{ id: first, name }], 1, 2, 2) },
+      { after: page2.opened, then: { status: 200, body: listPage([{ id: cfId(0x500001), name: 'plugfn:other' }], 2, 2, 2) } },
+      { status: 200, body: envelope({ id: first }) },
+      ...ids.flatMap((id): RecordedResponse[] => [{ echo: { id } }, { status: 200, body: envelope({ id }) }]),
+    ]);
+    let held: { revokeHandle: unknown } | undefined = await minter.mint(request);
+    const listing = minter.list({ namePrefix: 'plugfn:' });
+    await vi.waitFor(() => expect(calls).toHaveLength(3)); // page 1 read, page 2 pending
+    await minter.revoke(held.revokeHandle as never);
+    held = undefined;
+    for (const _id of ids) await minter.revoke((await minter.mint(request)).revokeHandle);
+    await settleAndCollect();
+    page2.open();
+    const [row] = await listing;
+    await minter.revoke(row!.revokeHandle);
+    expect(calls).toHaveLength(4 + 2 * CAP);
+  }, 30_000);
+
+  it('keeps an expiry judged and forgotten while a POST is pending, so its answer is rejected after a clock correction', async () => {
+    const answer = gate();
+    const { minter, calls, advance } = minterWith([
+      { after: answer.opened, then: { echo: {} } },
+      { status: 200, body: listingOf('2026-11-28T12:10:00Z') },
+      { status: 200, body: listPage([], 1, 1) },
+    ]);
+    const pending = rejection(minter.mint(request));
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST']));
+    advance(pastRequested);
+    await minter.revoke((await minter.list({ namePrefix: 'plugfn:' }))[0]!.revokeHandle); // judged expired: no request
+    await minter.list({ namePrefix: 'plugfn:' }); // stops keeping the judged state
+    await settleAndCollect();
+    advance(-pastRequested + 5 * 60_000); // the clock is corrected to 12:05
+    answer.open();
+    const error = await pending;
+    expect([error.code, error.revokeHandle]).toEqual(['provider_error', undefined]);
+    expect(error.message).toContain('was already judged past its expires_on');
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'GET']);
+  });
 });
 
 describe('Cloudflare token minter: lists without total_pages', () => {
