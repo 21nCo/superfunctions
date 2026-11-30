@@ -115,20 +115,10 @@ export const DEFAULT_MCPFN_TOKEN_REFRESH_CLAIM_TTL_MS = 30_000;
 const TokenResponseSchema = OAuthTokensSchema.omit({ issuer: true });
 
 const RECENT_VERIFIER_LIMIT = 8;
-/** How long a read that found no registration waits for its start's registration. */
-const REGISTRATION_READ_TTL_MS = 60_000;
 const TOKEN_MEMORY_LIMIT = 32;
 const REFRESH_WAIT_FIRST_DELAY_MS = 10;
 const REFRESH_WAIT_MAX_DELAY_MS = 250;
 const TOKEN_WRITE_ATTEMPTS = 8;
-
-/** A `clientInformation()` read that found no usable registration. */
-interface RegistrationRead {
-  /** The `client_id` the session held at the read (a dropped legacy registration), if any. */
-  clientId: string | undefined;
-  /** Epoch milliseconds. */
-  at: number;
-}
 
 /** How a token request sent through `coordinateFetch()` ended, for the save that follows it. */
 type CoordinatedOutcome =
@@ -220,12 +210,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
    */
   private readonly lostRegistrations = new Map<string, string>();
   /**
-   * Reads that found no usable registration, oldest first, each until the
-   * registration its start saves next (or `REGISTRATION_READ_TTL_MS`): the
-   * SDK registers only after such a read, so each start's save is shared
-   * against its own read, however many starts overlap on this instance.
+   * The registration `clientInformation()` last read (`clientId` undefined
+   * for none). A save does not consume it, so every start that overlaps on
+   * this instance after the same read shares against it; set once read.
    */
-  private readonly registrationReads: RegistrationRead[] = [];
+  private lastRegistrationRead?: { clientId: string | undefined };
   /** Verifiers saved by this instance; each request binds the one its challenge names. */
   private readonly recentVerifiers: string[] = [];
   /** The authorization whose callback this instance validated and has not exchanged yet. */
@@ -372,9 +361,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
 
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
     const information = await this.store.getClientInformation();
-    const usable = usableClientInformation(information);
-    if (!usable) this.recordRegistrationRead(information?.client_id);
-    return usable;
+    // Every read counts: the SDK also registers again after a usable one,
+    // for example one stamped for another issuer.
+    this.lastRegistrationRead = { clientId: information?.client_id };
+    return usableClientInformation(information);
   }
 
   async saveClientInformation(value: OAuthClientInformationMixed): Promise<void> {
@@ -382,9 +372,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       storage: this.store.security,
     });
     try {
-      // A registration the SDK made after its start found none is shared
-      // with a concurrent start's; a save without such a read replaces it.
-      const read = this.takeRegistrationRead();
+      // A registration saved after a read keeps one a concurrent start stored
+      // since that read (it is shared) and replaces the one read; a save on
+      // an instance that never read replaces whatever is stored.
+      const read = this.lastRegistrationRead;
       let stored = value;
       if (read && this.store.shareClientInformation) {
         stored = await this.store.shareClientInformation(value, read.clientId);
@@ -405,24 +396,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         storage: this.store.security,
       });
       throw error;
-    }
-  }
-
-  private recordRegistrationRead(clientId: string | undefined): void {
-    this.dropExpiredRegistrationReads();
-    this.registrationReads.push({ clientId, at: this.now() });
-    if (this.registrationReads.length > RECENT_VERIFIER_LIMIT) this.registrationReads.shift();
-  }
-
-  private takeRegistrationRead(): RegistrationRead | undefined {
-    this.dropExpiredRegistrationReads();
-    return this.registrationReads.shift();
-  }
-
-  private dropExpiredRegistrationReads(): void {
-    const now = this.now();
-    while (this.registrationReads.length && now - this.registrationReads[0]!.at >= REGISTRATION_READ_TTL_MS) {
-      this.registrationReads.shift();
     }
   }
 

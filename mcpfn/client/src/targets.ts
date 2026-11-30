@@ -109,6 +109,50 @@ function serialiseCallback<T>(provider: object | undefined, run: () => Promise<T
   return result;
 }
 
+/**
+ * `response` with a body that errors with `MCPFN_TARGET_CLOSED` once `signal`
+ * aborts (already aborted included), cancelling the original body; reads
+ * after that never see its data.
+ */
+function bodyUntilClosed(response: Response, signal: AbortSignal): Response {
+  if (!response.body) return response;
+  const reader = response.body.getReader();
+  const ended = () => signal.removeEventListener("abort", onClose);
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const onClose = () => {
+    controller.error(targetClosedError());
+    reader.cancel(targetClosedError()).catch(() => undefined);
+  };
+  const body = new ReadableStream<Uint8Array>({
+    start(started) {
+      controller = started;
+      if (signal.aborted) onClose();
+      else signal.addEventListener("abort", onClose, { once: true });
+    },
+    async pull() {
+      try {
+        const { done, value } = await reader.read();
+        if (signal.aborted) return;
+        if (done) {
+          ended();
+          controller.close();
+        } else {
+          controller.enqueue(value);
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        ended();
+        controller.error(error);
+      }
+    },
+    cancel(reason) {
+      ended();
+      return reader.cancel(reason);
+    },
+  });
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
 function targetClosedError(): Error {
   return Object.assign(new Error("The McpFn target closed before its OAuth callback completed"), {
     code: "MCPFN_TARGET_CLOSED",
@@ -140,29 +184,27 @@ export function streamableHttpTarget(
         ? provider.coordinateFetch(options.fetch)
         : options.fetch ?? ((input, init) => fetch(input, init));
       // A request a callback sends fails once its target closes: the close
-      // aborts it (one not yet sent is never sent), and its response,
-      // body included, is read within the close, so a response or body that
+      // aborts it (one not yet sent is never sent), and its body is read
+      // through a stream the close errors, so a response or body that
       // arrives later is never applied. The callback settles without storing
-      // tokens, and the next one can run.
+      // tokens, and the next one can run. Headers arrive unchanged, so a body
+      // the SDK cancels is never waited for.
       const fetchUntilClosed: FetchLike = async (input, init) => {
         if (callbacksRunning === 0) return send(input, init);
         if (closing.signal.aborted) throw targetClosedError();
         const request = new AbortController();
         const caller = init?.signal;
         const onCallerAbort = () => request.abort(caller!.reason);
-        const onClose = () => request.abort(targetClosedError());
         if (caller?.aborted) request.abort(caller.reason);
         caller?.addEventListener("abort", onCallerAbort, { once: true });
-        closing.signal.addEventListener("abort", onClose, { once: true });
         try {
           const response = await untilAborted(send(input, { ...init, signal: request.signal }), closing.signal);
-          // An event stream is not a token response; it ends with its request.
-          if (!response.body || response.headers.get("content-type")?.includes("text/event-stream")) return response;
-          const body = await untilAborted(response.arrayBuffer(), closing.signal);
-          return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+          return bodyUntilClosed(response, closing.signal);
+        } catch (error) {
+          if (closing.signal.aborted) request.abort(targetClosedError());
+          throw error;
         } finally {
           caller?.removeEventListener("abort", onCallerAbort);
-          closing.signal.removeEventListener("abort", onClose);
         }
       };
       const transport = new StreamableHTTPClientTransport(targetUrl, { ...options, fetch: fetchUntilClosed });

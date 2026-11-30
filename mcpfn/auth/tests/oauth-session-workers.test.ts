@@ -3198,6 +3198,48 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-1" });
     });
 
+    it("replaces the registration just read even after an earlier read that found none", async () => {
+      const session = sharedSession(kind);
+      const client = (clientId: string) =>
+        ({ client_id: clientId, redirect_uris: [REDIRECT], issuer: ISSUER }) as OAuthClientInformationFull;
+      const provider = worker(session());
+      // A start that found no registration never finishes; another worker registers meanwhile.
+      await expect(provider.clientInformation()).resolves.toBeUndefined();
+      await worker(session()).saveClientInformation(client("test-client-0"));
+      await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
+      await provider.saveClientInformation(client("test-client-1"));
+      await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-1" });
+    });
+
+    it("shares one new registration between starts that both register again for another issuer", async () => {
+      const session = sharedSession(kind);
+      const other = "https://login.other.example.com/";
+      await session().setClientInformation({
+        client_id: "test-client-old",
+        redirect_uris: [REDIRECT],
+        issuer: ISSUER,
+      } as OAuthClientInformationFull);
+      const opened: URL[] = [];
+      const provider = worker(session(), { openAuthorization: (url: URL) => { opened.push(url); } });
+      // Both starts read the registration, but the SDK discards it for the other issuer.
+      await provider.clientInformation();
+      await provider.clientInformation();
+      for (const index of [0, 1]) {
+        await provider.saveClientInformation({
+          client_id: `test-client-${index}`,
+          redirect_uris: [REDIRECT],
+          issuer: other,
+        } as OAuthClientInformationFull);
+      }
+      const state = await provider.state();
+      await provider.saveCodeVerifier("test-code-verifier-1");
+      const url = authorizationUrl(state, "test-code-verifier-1");
+      url.searchParams.set("client_id", "test-client-1");
+      await provider.redirectToAuthorization(url);
+      expect(opened[0]?.searchParams.get("client_id")).toBe("test-client-0");
+      await expect(session().getClientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
+    });
+
     it("shares one client registration between overlapping starts on one provider", async () => {
       const session = sharedSession(kind);
       const opened: URL[] = [];

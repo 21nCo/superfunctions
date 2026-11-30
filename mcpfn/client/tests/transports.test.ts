@@ -275,14 +275,17 @@ describe("McpFn first-class transports", () => {
     });
     // The token endpoint answers at once, but its body (which ignores the abort) arrives only later.
     let finishBody!: () => void;
+    let cancelled = false;
     let tokenRequested!: () => void;
     const requested = new Promise<void>((resolve) => { tokenRequested = resolve; });
     const stalled = await open(async (input) => {
       if (!String(input).endsWith("/token")) return new Response("not found", { status: 404 });
       tokenRequested();
       const body = new ReadableStream<Uint8Array>({
+        cancel() { cancelled = true; },
         start(controller) {
           finishBody = () => {
+            if (cancelled) return;
             controller.enqueue(new TextEncoder().encode(JSON.stringify({
               access_token: "test-late-access-token",
               token_type: "Bearer",
@@ -302,6 +305,8 @@ describe("McpFn first-class transports", () => {
     await stalled.close?.();
     await expect(first).rejects.toMatchObject({ code: "MCPFN_TARGET_CLOSED" });
     await expect(second).rejects.toBeDefined();
+    // The close cancelled the body; a server that sends it anyway is not read.
+    expect(cancelled).toBe(true);
     finishBody();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(events).toEqual([
@@ -311,6 +316,44 @@ describe("McpFn first-class transports", () => {
       "abandon:test-state-b",
     ]);
     await other.close?.();
+  });
+
+  it("ends a callback whose target closes as its token response headers arrive", async () => {
+    const provider: OAuthClientProvider & { validateAuthorizationState(state: string | undefined): Promise<void> } = {
+      redirectUrl: "https://client.example.com/callback",
+      clientMetadata: { redirect_uris: ["https://client.example.com/callback"] },
+      clientInformation: async () => ({ client_id: "client" }),
+      tokens: async () => undefined,
+      saveTokens: async () => { throw new Error("a closed callback stored tokens"); },
+      redirectToAuthorization: async () => undefined,
+      saveCodeVerifier: async () => undefined,
+      codeVerifier: async () => "v".repeat(43),
+      validateAuthorizationState: async () => undefined,
+    };
+    // The close lands a few microtasks after the response resolves, covering the
+    // handoff from the headers to the body, whose stream ignores the abort.
+    for (let hops = 0; hops < 8; hops += 1) {
+      let close: (() => unknown) | undefined;
+      const target = await streamableHttpTarget("https://mcp.example.com/mcp", {
+        authProvider: provider,
+        fetch: async (input) => {
+          if (!String(input).endsWith("/token")) return new Response("not found", { status: 404 });
+          let tick: Promise<void> = Promise.resolve();
+          for (let hop = 0; hop < hops; hop += 1) tick = tick.then(() => undefined);
+          void tick.then(() => close?.());
+          return new Response(new ReadableStream<Uint8Array>(), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        },
+      }).open({ requestId: "test", signal: new AbortController().signal, diagnostic: async () => undefined });
+      close = () => target.close?.();
+      const settled = await Promise.race([
+        target.finishAuthorization!("code", "test-state").then(() => "resolved", (error: { code?: string }) => error.code),
+        new Promise((resolve) => setTimeout(() => resolve("pending"), 1_000)),
+      ]);
+      expect(settled, `close after ${hops} microtasks`).toBe("MCPFN_TARGET_CLOSED");
+    }
   });
 
   it("sends HTTP requests through the auth provider's coordinated fetch", async () => {
