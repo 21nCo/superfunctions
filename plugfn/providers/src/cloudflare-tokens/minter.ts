@@ -589,11 +589,18 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     if (!tokens.has(token.id)) tokens.set(token.id, token);
   }
 
-  /** Runs `use` with `token` kept in the index, so a `list` meanwhile reaches the state `use` judges by. */
-  async function pinned<T>(token: TokenState, use: () => Promise<T>): Promise<T> {
+  /**
+   * Runs `use` with the one state for `held`'s ID kept in the index, so a
+   * `list` meanwhile reaches the state `use` judges by: a state the index
+   * holds for the ID is adopted through `current`, and one it forgot is put
+   * back, never left aside for a `list` to build a second state beside.
+   */
+  async function pinned<T>(held: TokenState, use: (token: TokenState) => Promise<T>): Promise<T> {
+    const token = current(held);
+    if (!tokens.has(token.id)) tokens.set(token.id, token);
     inUse.set(token, (inUse.get(token) ?? 0) + 1);
     try {
-      return await use();
+      return await use(token);
     } finally {
       const left = inUse.get(token)! - 1;
       if (left > 0) inUse.set(token, left);
@@ -861,12 +868,12 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     if (status >= 400 && status < 500 && !answer.issuance) throw statusFailure(status, 'creating the token', detail, secrets, true);
     // The token lives until the expiry Cloudflare reported for it, not the one requested; with none readable, until a confirmed
     // delete. A list during the POST that reported a later or no expires_on raises it, so the problem chain below rejects it.
-    const token = tokenId === undefined ? undefined : tokenState(tokenId, Math.max(reported ?? Number.POSITIVE_INFINITY, listed ?? Number.NEGATIVE_INFINITY));
-    if (token === undefined) {
+    const issuedState = tokenId === undefined ? undefined : tokenState(tokenId, Math.max(reported ?? Number.POSITIVE_INFINITY, listed ?? Number.NEGATIVE_INFINITY));
+    if (issuedState === undefined) {
       if (ok) throw fail('mint_outcome_unknown', `Cloudflare answered ${status} without a readable token; a token may exist until its expires_on, and list() finds it by name`, secrets, { status });
       throw statusFailure(status, 'creating the token', detail, secrets);
     }
-    return pinned(token, async () => {
+    return pinned(issuedState, async (token) => {
       // list() found the token and a revoke deleted it while this answer was in flight: nothing from this POST is live.
       if (token.deleted) throw fail('provider_unavailable', 'The token was revoked before its mint finished; retry to mint a new one', secrets, { status, retryable: true });
       const value = fields!.value;
@@ -977,13 +984,15 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       // concurrent revoke of another handle for this token may have confirmed the delete meanwhile, a list may have reported
       // a later expiry, or the token may have expired. The state stays indexed meanwhile, so a list reaches it.
       if (inactive(token, clock())) return markExpired(token);
-      await pinned(token, async () => {
+      await pinned(token, async (state) => {
+        if (state !== token) issued.set(revokeHandle, state);
+        if (ended(state)) return;
         try {
-          await deleteToken(token, parentOnly);
+          await deleteToken(state, parentOnly);
         } catch (error) {
-          if (ended(token)) return;
-          if (!inactive(token, clock())) throw error;
-          markExpired(token);
+          if (ended(state)) return;
+          if (!inactive(state, clock())) throw error;
+          markExpired(state);
         }
       });
     },

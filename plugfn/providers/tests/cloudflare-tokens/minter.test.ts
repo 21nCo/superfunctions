@@ -1423,3 +1423,29 @@ describe('Cloudflare token minter: expiry is terminal, and listings of any prefi
     expect(calls.at(-1)!.method).toBe('DELETE');
   });
 });
+
+describe('Cloudflare token minter: one indexed state while a revoke is pinned', () => {
+  const request = { installation: INSTALLATION, scope: SCOPE, ttl: 600 };
+  const pastRequested = 15 * 60_000 + 1; // the requested expires_on (12:10) plus the five-minute tolerance
+
+  it('puts a forgotten state back in the index for its DELETE, so a handle listed meanwhile shares the confirmation', async () => {
+    const deleted = gate();
+    const { minter, calls, advance } = minterWith([
+      { echo: {} },
+      { status: 200, body: listPage([], 1, 1) },
+      { after: deleted.opened, then: { status: 200, body: envelope({ id: TOKEN_ID }) } },
+      { status: 200, body: listPage([{ id: TOKEN_ID, name: `plugfn:${SESSION}` }], 1, 1) },
+    ]);
+    const { revokeHandle } = await minter.mint(request);
+    advance(pastRequested);
+    expect(await minter.list({ namePrefix: 'plugfn:' })).toEqual([]); // prunes the expired, unused state
+    advance(-pastRequested); // the clock steps back: the token is live again
+    const revoking = minter.revoke(revokeHandle);
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE']));
+    const [listed] = await minter.list({ namePrefix: 'plugfn:' });
+    deleted.open();
+    await revoking;
+    await minter.revoke(listed!.revokeHandle);
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE', 'GET']);
+  });
+});

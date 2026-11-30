@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ScopeError } from '@plugfn/core/scopes';
 import { createCloudflareTokenScopeGrammar } from '../../src/cloudflare-tokens/index.js';
 import { ACCOUNT, CATALOGUE, cfId, GROUPS, OTHER_ACCOUNT, PARENT_SCOPE, PARENT_TOKEN, ZONE_A, ZONE_B } from './helpers.js';
 
@@ -94,5 +95,66 @@ describe('Cloudflare token scope grammar: an unreadable catalogue', () => {
       expect(text).not.toContain(PARENT_TOKEN);
       expect(text).not.toContain('boom');
     }
+  });
+});
+
+describe('Cloudflare token scope grammar: classification errors carry no cause', () => {
+  const boom = (): Error => new Error(`boom ${PARENT_TOKEN}`);
+  const grammar = createCloudflareTokenScopeGrammar(CATALOGUE);
+  const throwingLifetime = () => ({ account: ACCOUNT, permissionGroups: [cfId(1)], get lifetime(): never { throw boom(); } });
+
+  const expectClean = (error: Error) => {
+    expect(error.cause).toBeUndefined();
+    expect(Object.hasOwn(error, 'cause') ? error.cause : undefined).toBeUndefined();
+    for (const text of [error.message, String(error.stack), JSON.stringify(error)]) {
+      expect(text).not.toContain(PARENT_TOKEN);
+      expect(text).not.toContain('boom');
+    }
+  };
+
+  it.each([
+    ['classifyRisk with a throwing input getter', () => grammar.classifyRisk(throwingLifetime() as never), 'Scope request for "cloudflare" does not fit the grammar'],
+    ['classifyScope with a value it never returned', () => grammar.classifyScope(throwingLifetime() as never), 'Scope grammar "cloudflare": classifyScope accepts only a scope this grammar returned'],
+  ])('raises a ScopeError with the fixed message and no cause from %s', (_label, call, message) => {
+    let thrown: unknown;
+    try {
+      call();
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ScopeError);
+    expect((thrown as ScopeError).message).toBe(message);
+    expectClean(thrown as ScopeError);
+  });
+
+  it('keeps the violations of a request that does not fit', () => {
+    let thrown: unknown;
+    try {
+      grammar.classifyRisk(throwingLifetime() as never);
+    } catch (error) {
+      thrown = error;
+    }
+    expect((thrown as ScopeError).violations.map((v) => v.code)).toEqual(['malformed']);
+  });
+
+  it('never rethrows a captured catalogue error a later catalogue mutated and threw again', () => {
+    let captured: unknown;
+    try {
+      createCloudflareTokenScopeGrammar({} as never);
+    } catch (error) {
+      captured = error;
+    }
+    expect(captured).toBeInstanceOf(TypeError);
+    Object.defineProperty(captured, 'cause', { value: boom(), enumerable: true });
+    let thrown: unknown;
+    try {
+      createCloudflareTokenScopeGrammar(new Proxy({}, { ownKeys: () => { throw captured; } }) as never);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(TypeError);
+    expect(thrown).not.toBe(captured);
+    expect((thrown as TypeError).message).toBe('permissionGroups must list at least one permission group');
+    expectClean(thrown as TypeError);
   });
 });

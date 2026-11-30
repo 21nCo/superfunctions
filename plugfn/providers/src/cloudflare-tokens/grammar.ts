@@ -1,4 +1,4 @@
-import { defineScopeGrammar } from '@plugfn/core/scopes';
+import { defineScopeGrammar, ScopeError } from '@plugfn/core/scopes';
 import type { NormalizedScope, ScopeCallbackGrammar, ScopeItem, ScopeRisk } from '@plugfn/core/scopes';
 
 export const CLOUDFLARE_TOKENS_PROVIDER = 'cloudflare';
@@ -128,32 +128,38 @@ function normalizeCloudflareTokenScope(input: CloudflareTokenScope): {
 
 const INVALID_CATALOGUE =
   'permissionGroups must map 32-character hexadecimal IDs to { access: "read" | "write", resource: "account" | "zone" | "workersScript" }';
+const NOT_A_CATALOGUE = 'permissionGroups must map permission-group IDs to { access, resource }';
+const EMPTY_CATALOGUE = 'permissionGroups must list at least one permission group';
+const CATALOGUE_MESSAGES: ReadonlySet<unknown> = new Set([INVALID_CATALOGUE, NOT_A_CATALOGUE, EMPTY_CATALOGUE]);
 
-/** Errors `readCatalogue` raised itself, with fixed text: anything else a getter or proxy threw is replaced. */
-const fixedCatalogueErrors = new WeakSet<object>();
-
-function catalogueError(message: string): TypeError {
-  const error = new TypeError(message);
-  fixedCatalogueErrors.add(error);
-  return error;
+/** The own data `message` of an `Error`, or `undefined`: never runs a getter or proxy trap of what was thrown. */
+function ownMessage(error: unknown): unknown {
+  try {
+    if (!(error instanceof Error)) return undefined;
+    return Object.getOwnPropertyDescriptor(error, 'message')?.value;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
- * Copies the catalogue. A getter or proxy trap that throws while it is read
- * becomes the fixed invalid-catalogue `TypeError`, with no cause: what it
- * threw may hold a secret.
+ * Copies the catalogue. Whatever is thrown while it is read becomes a new
+ * `TypeError` with no cause, never the thrown object: its message is the
+ * thrown one only when that is exactly one of the fixed catalogue messages,
+ * otherwise the invalid-catalogue text. A getter, proxy trap or rethrown
+ * error object may hold a secret.
  */
 function readCatalogue(catalogue: unknown): CloudflarePermissionCatalogue {
   try {
     return readCatalogueFields(catalogue);
   } catch (error) {
-    if (typeof error === 'object' && error !== null && fixedCatalogueErrors.has(error)) throw error;
-    throw new TypeError(INVALID_CATALOGUE);
+    const message = ownMessage(error);
+    throw new TypeError(CATALOGUE_MESSAGES.has(message) ? (message as string) : INVALID_CATALOGUE);
   }
 }
 
 function readCatalogueFields(catalogue: unknown): CloudflarePermissionCatalogue {
-  if (!isRecord(catalogue)) throw catalogueError('permissionGroups must map permission-group IDs to { access, resource }');
+  if (!isRecord(catalogue)) throw new TypeError(NOT_A_CATALOGUE);
   const copy: Record<string, CloudflarePermissionGroup> = Object.create(null);
   for (const id of Object.keys(catalogue)) {
     const entry: unknown = catalogue[id];
@@ -161,11 +167,11 @@ function readCatalogueFields(catalogue: unknown): CloudflarePermissionCatalogue 
     const resource: unknown = isRecord(entry) ? entry.resource : undefined;
     if (!CLOUDFLARE_ID.test(id) || !ACCESS.has(access) || !RESOURCES.has(resource)) {
       // The message never quotes the key: caller input may hold a secret.
-      throw catalogueError(INVALID_CATALOGUE);
+      throw new TypeError(INVALID_CATALOGUE);
     }
     copy[id] = Object.freeze({ access, resource } as CloudflarePermissionGroup);
   }
-  if (Object.keys(copy).length === 0) throw catalogueError('permissionGroups must list at least one permission group');
+  if (Object.keys(copy).length === 0) throw new TypeError(EMPTY_CATALOGUE);
   return Object.freeze(copy);
 }
 
@@ -195,5 +201,44 @@ export function createCloudflareTokenScopeGrammar(permissionGroups: CloudflarePe
     normalize: normalizeCloudflareTokenScope,
     riskOf,
   });
-  return Object.freeze({ ...grammar, permissionGroups: catalogue });
+  return Object.freeze({
+    ...grammar,
+    classifyRisk: (request: CloudflareTokenScope) => guarded(() => grammar.classifyRisk(request)),
+    classifyScope: (scope: CloudflareTokenNormalizedScope) => guarded(() => grammar.classifyScope(scope)),
+    permissionGroups: catalogue,
+  });
+}
+
+/** Every message core's callback grammar gives a `ScopeError` it throws from `classifyRisk` or `classifyScope` for this grammar. */
+const SCOPE_ERROR_MESSAGES: ReadonlySet<unknown> = new Set([
+  `Scope request for "${CLOUDFLARE_TOKENS_PROVIDER}" does not fit the grammar`,
+  `Scope grammar "${CLOUDFLARE_TOKENS_PROVIDER}": classifyScope accepts only a scope this grammar returned`,
+  ...[...SCOPE_KEYS].flatMap((dimension) => [
+    `Scope grammar "${CLOUDFLARE_TOKENS_PROVIDER}": riskOf failed for dimension "${dimension}"`,
+    `Scope grammar "${CLOUDFLARE_TOKENS_PROVIDER}": riskOf returned an unknown risk for dimension "${dimension}"`,
+  ]),
+]);
+const UNCLASSIFIED = 'A Cloudflare token scope could not be classified';
+
+/**
+ * Runs a core classification. Core keeps what an input getter, `normalize` or
+ * `riskOf` threw as the `ScopeError`'s `cause`, and that may hold a secret, so
+ * a `ScopeError` becomes a new one with the same fixed message and violations
+ * and no cause; anything else becomes a fixed `TypeError` with no cause.
+ */
+function guarded(classify: () => ScopeRisk): ScopeRisk {
+  try {
+    return classify();
+  } catch (error) {
+    if (!(error instanceof ScopeError)) throw new TypeError(UNCLASSIFIED);
+    const message = ownMessage(error);
+    if (!SCOPE_ERROR_MESSAGES.has(message)) throw new TypeError(UNCLASSIFIED);
+    let violations: unknown;
+    try {
+      violations = Object.getOwnPropertyDescriptor(error, 'violations')?.value;
+    } catch {
+      violations = undefined;
+    }
+    throw new ScopeError(message as string, Array.isArray(violations) && Object.isFrozen(violations) ? violations : []);
+  }
 }
