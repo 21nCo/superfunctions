@@ -7,7 +7,7 @@ The current TypeScript source includes first-party chat adapters for OpenAI, Ant
 
 Provider `timeout` is a total response deadline, including streaming bodies, in milliseconds. Set `0` only when intentionally disabling it. Cancellation remains independent. For Google tool continuations, persist the returned assistant `message`, including `providerData`, before appending tool results; streamed chat emits a `message` event for the same purpose. `stream` is the prompt-only convenience method.
 
-The Google TypeScript adoption includes native SSE and signed tool continuation, but live Gemini qualification is a separate release gate. Python is not part of this TypeScript source tree. Use the [source model exports](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/models/index.ts) for concrete constructors and options.
+The TypeScript Google adapter includes native SSE and signed tool continuation, but live Gemini qualification is a separate release gate. The Python SDK is not covered here. Use the [source model exports](https://github.com/21nCo/super-functions/blob/dev/langfn/typescript/src/models/index.ts) for concrete constructors and options.
 
 ## Construct a real provider
 
