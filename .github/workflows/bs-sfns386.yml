@@ -39,7 +39,7 @@ jobs:
       - run: npm rebuild esbuild
       - run: npm rebuild better-sqlite3
       - run: node scripts/ci-install-rollup-native.mjs
-      - run: sudo apt-get install -y -q inotify-tools stress-ng > /dev/null
+      - run: sudo apt-get update -q > /dev/null && sudo apt-get install -y -q inotify-tools stress-ng > /dev/null
       - name: Build (fills the local Turbo cache)
         env:
           TURBO_CACHE: local:rw
