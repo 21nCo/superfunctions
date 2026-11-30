@@ -161,32 +161,6 @@ export type {
 } from "./namespace-storage.js";
 export { drainNamespacePermissionDirectoryOutbox } from "./execution/mutation/permission-directory-outbox.js";
 
-// DATA-54: durable commit events for application cleanup
-export {
-  COMMIT_EVENTS_REQUIRE_TRANSACTIONS_MESSAGE,
-  commitEventNamespaceKey,
-  DATAFN_COMMIT_EVENTS_CAPABILITY,
-  DatafnCommitEventsError,
-  datafnCommitEventsPlugin,
-  drainCommitEvents,
-  ensureCommitEventTables,
-  getDatafnCommitEventsConfig,
-  takeCommitEventFence,
-} from "./execution/commit-events.js";
-export type {
-  CommitDeleteContext,
-  CommitEventInput,
-  CommitEventJson,
-  DatafnAuthorizedCommitEvent,
-  DatafnCommitEvent,
-  DatafnCommitEventDecision,
-  DatafnCommitEventsConfig,
-  DatafnCommitEventsErrorCode,
-  DatafnCommitEventsPlugin,
-  DrainCommitEventsOptions,
-  DrainCommitEventsResult,
-} from "./execution/commit-events.js";
-
 // Re-export SearchProvider for consumer use
 export type { SearchProvider } from "./search-provider.js";
 

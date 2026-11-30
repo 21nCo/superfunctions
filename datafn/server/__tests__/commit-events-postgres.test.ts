@@ -1,10 +1,11 @@
 /**
- * DATA-54: commit events under truly concurrent PostgreSQL sessions. PGlite
+ * DATA-54: commit-event capture under truly concurrent PostgreSQL sessions
+ * (draining them is DATA-109's). PGlite
  * has one session, so these run only against a PostgreSQL server named by
  * DATAFN_TEST_POSTGRES_URL (skipped otherwise), at its default READ COMMITTED
  * isolation unless a test says otherwise. Each "process" is its own
  * connection pool; a restart is a new pool over the same database. Every
- * write, drain and cleanup is scoped to a namespace unique to this run, so
+ * write and cleanup is scoped to a namespace unique to this run, so
  * runs sharing a database never touch each other's events.
  */
 import pg from "pg";
@@ -17,16 +18,11 @@ import {
   COMMIT_EVENT_OUTBOX_TABLE,
   commitEventNamespaceKey,
   datafnCommitEventsPlugin,
-  drainCommitEvents,
   ensureCommitEventTables,
-  type DatafnCommitEvent,
 } from "../src/execution/commit-events.js";
 import {
   attachmentCleanupPlugin,
-  deliverTo,
   EVENT_TYPE,
-  FakeObjectStore,
-  resolveByReferences,
   serveCleanup,
 } from "./helpers/commit-events-fixture.js";
 import {
@@ -65,7 +61,7 @@ const SESSION_LIMITS = [
   "-c idle_in_transaction_session_timeout=45s",
 ];
 
-/** Tracked writes, drains and checked-out connections of this suite. */
+/** Tracked writes and checked-out connections of this suite. */
 const work = liveWork();
 const { gate, track } = work;
 
@@ -185,77 +181,6 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
 
   /** This run's server on `db`. */
   const serve = (db: Adapter, plugins?: unknown[]) => serveCleanup(db, plugins, { tenant: NS, track });
-  /** Drains this run's events only, tracked. */
-  const drain = (db: Adapter, options: Parameters<typeof drainCommitEvents>[1]) =>
-    track(drainCommitEvents(db, { namespace: NS, ...options }));
-
-  it.each([
-    ["READ COMMITTED", undefined],
-    ["REPEATABLE READ", "repeatable read" as const],
-  ])("never authorizes a cleanup an in-flight reattaching write invalidates (drainer at %s)", async (_level, isolation) => {
-    await reset();
-    const writer = startProcess();
-    const app = await serve(writer, [
-      datafnCommitEventsPlugin({
-        resources: ["attachment"],
-        async onDelete(ctx) {
-          if (ctx.record.objectId === "obj-hold") {
-            holdEntered.resolve();
-            await holdRelease.promise;
-            return;
-          }
-          await ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: { objectId: ctx.record.objectId as string } });
-        },
-      }),
-    ]);
-    const holdEntered = deferred();
-    const holdRelease = gate();
-    await app.attach("att:1", "obj-1");
-    await app.attach("att:hold", "obj-hold");
-    expect((await app.remove("att:1")).body.result.ok).toBe(true);
-
-    // One write reattaches obj-1 and is held open, before it commits, by a
-    // second step's delete hook. Its transaction holds the namespace fence.
-    const reattach = track(app.transact([
-      { resource: "attachment", operation: "insert", id: "att:2", record: { objectId: "obj-1" } },
-      { resource: "attachment", operation: "delete", id: "att:hold" },
-    ]));
-    await within(holdEntered.promise, "the held write to enter its hook");
-
-    const drainer = startProcess(4, isolation);
-    const store = new FakeObjectStore(["obj-1"]);
-    let resolveCalled = false;
-    const start = Date.now();
-    const options = {
-      retry: { baseMs: 1_000, maxMs: 1_000 },
-      resolve: async (event: DatafnCommitEvent, ctx: { db: Adapter }) => {
-        resolveCalled = true;
-        return resolveByReferences(event, ctx);
-      },
-      deliver: deliverTo(store),
-    };
-    const drained = track(drain(drainer, { ...options, now: () => start }));
-    // The resolver waits for the fence: it has not been asked to decide.
-    // Released before asserting, so a failure never leaves the write open.
-    const waited = await stillPending(drained);
-    const resolvedWhileHeld = resolveCalled;
-    holdRelease.resolve();
-    expect(waited).toBe(true);
-    expect(resolvedWhileHeld).toBe(false);
-    expect((await reattach).body.result.ok).toBe(true);
-    if (isolation) {
-      // The drainer's snapshot predates the write, so PostgreSQL fails its
-      // fence update with a serialization error; the event is retried.
-      expect(await drained).toMatchObject({ claimed: 1, retried: 1, delivered: 0 });
-      expect(resolveCalled).toBe(false);
-      expect(String((await events())[0].last_error)).toMatch(/could not serialize/);
-      expect(await drain(drainer, { ...options, now: () => start + 5_000 })).toMatchObject({ claimed: 1, skipped: 1 });
-    } else {
-      expect(await drained).toMatchObject({ claimed: 1, skipped: 1, delivered: 0 });
-    }
-    expect(store.calls).toEqual([]);
-    expect(await events()).toEqual([]);
-  });
 
   it("reports a REPEATABLE READ write that waited for the fence as retryable, and applies its replay once", async () => {
     await reset();
@@ -298,158 +223,24 @@ describe.skipIf(!url)("DATA-54 commit events on a PostgreSQL server", { timeout:
     expect((await events()).map((row) => row.record_id)).toEqual(["att:1"]);
   });
 
-  it("makes a write that reaches the fence during a decision wait until the decision commits", async () => {
-    await reset();
-    const writer = startProcess();
-    const app = await serve(writer);
-    await app.attach("att:1", "obj-1");
-    expect((await app.remove("att:1")).body.result.ok).toBe(true);
-
-    const decided = deferred();
-    const finish = gate();
-    const drainer = startProcess();
-    const store = new FakeObjectStore(["obj-1"]);
-    const drained = track(drain(drainer, {
-      resolve: async (event, ctx) => {
-        const decision = await resolveByReferences(event, ctx);
-        decided.resolve();
-        await finish.promise;
-        return decision;
-      },
-      deliver: deliverTo(store),
-    }));
-    await within(decided.promise, "the resolver to decide");
-
-    const write = track(app.attach("att:2", "obj-other"));
-    const waited = await stillPending(write);
-    finish.resolve();
-    expect(waited).toBe(true);
-    await drained;
-    await write;
-    // The decision committed first; the write was ordered after it.
-    expect(store.logicalDeletions).toEqual(["obj-1"]);
-  });
-
-  it("delivers each event once across concurrent drainers in separate processes", async () => {
-    await reset();
-    const writer = startProcess();
-    const app = await serve(writer);
-    const keys = Array.from({ length: 12 }, (_, i) => `obj-${i}`);
-    for (const [i, key] of keys.entries()) await app.attach(`att:${i}`, key);
-    for (let i = 0; i < keys.length; i++) expect((await app.remove(`att:${i}`)).body.result.ok).toBe(true);
-
-    const store = new FakeObjectStore(keys);
-    const results = await work.all(
-      Array.from({ length: 4 }, () =>
-        drain(startProcess(2), { resolve: resolveByReferences, deliver: deliverTo(store) })),
-    );
-    expect(results.reduce((sum, result) => sum + result.delivered, 0)).toBe(keys.length);
-    expect(store.calls).toHaveLength(keys.length);
-    expect([...store.logicalDeletions].sort()).toEqual([...keys].sort());
-    expect(await events()).toEqual([]);
-  });
-
-  it("recovers after a restart: a committed deletion survives, and a delivery cut off by a crash is redelivered once", async () => {
+  it("keeps a committed deletion's event across a restart, unchanged by the next process's writes", async () => {
     await reset();
     const writer = startProcess();
     const app = await serve(writer, [attachmentCleanupPlugin()]);
     await app.attach("att:1", "obj-1");
     expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    const [stored] = await events();
     await app.server.close?.();
     await stopProcess(writer);
 
-    // The first worker authorizes the cleanup, deletes the object, and dies
-    // before acknowledging it.
-    const store = new FakeObjectStore(["obj-1"]);
-    const crashed = deferred<string>();
-    const revive = gate();
-    const doomed = startProcess();
-    const start = Date.now();
-    const doomedDrain = track(drain(doomed, {
-      now: () => start,
-      leaseMs: 1_000,
-      resolve: resolveByReferences,
-      deliver: async (event, ctx) => {
-        await deliverTo(store)(event, ctx);
-        crashed.resolve(ctx.idempotencyKey);
-        // "Dead" until the end of the test, holding no transaction.
-        await revive.promise;
-      },
-    }));
-    const firstKey = await within(crashed.promise, "the first delivery");
-    const [orphaned] = await events();
-    expect(orphaned).toMatchObject({ id: firstKey, state: "authorized", generation: 1 });
-
-    // A restarted worker, after the lease, delivers it again with the same key.
-    const restarted = startProcess();
-    let resolvedAgain = false;
-    const result = await drain(restarted, {
-      now: () => start + 2_000,
-      resolve: async (event: DatafnCommitEvent, ctx) => {
-        resolvedAgain = true;
-        return resolveByReferences(event, ctx);
-      },
-      deliver: deliverTo(store),
-    });
-    expect(result).toMatchObject({ claimed: 1, delivered: 1 });
-    expect(resolvedAgain).toBe(false);
-    expect(store.calls.map((call) => call.idempotencyKey)).toEqual([firstKey, firstKey]);
-    expect(store.logicalDeletions).toEqual(["obj-1"]);
-    expect(await events()).toEqual([]);
-    // Revived, the first worker's acknowledgment finds a later claim's
-    // event gone: lost, not a second deletion.
-    revive.resolve();
-    expect(await doomedDrain).toMatchObject({ delivered: 0, lost: 1 });
-    expect(store.logicalDeletions).toEqual(["obj-1"]);
-    await stopProcess(doomed);
-  });
-
-  it("keeps the decision of a drainer whose lease expired while it resolved", async () => {
-    await reset();
-    const writer = startProcess();
-    const app = await serve(writer);
-    await app.attach("att:1", "obj-1");
-    expect((await app.remove("att:1")).body.result.ok).toBe(true);
-
-    const store = new FakeObjectStore(["obj-1"]);
-    const start = Date.now();
-    const resolving = deferred();
-    const finish = gate();
-    const slow = track(drain(startProcess(), {
-      now: () => start,
-      leaseMs: 1_000,
-      resolve: async (event, ctx) => {
-        const decision = await resolveByReferences(event, ctx);
-        resolving.resolve();
-        await finish.promise;
-        return decision;
-      },
-      deliver: deliverTo(store),
-    }));
-    await within(resolving.promise, "the slow resolver");
-
-    // Past the lease: the next drainer reads the event as unresolved, and its
-    // claim waits on the row until the slow drainer's decision commits. The
-    // claim is conditional on the state it read, so it then claims nothing,
-    // and the slow drainer, whose claim is still the latest, delivers.
-    let resolvedAgain = false;
-    const next = track(drain(startProcess(), {
-      now: () => start + 2_000,
-      resolve: async () => {
-        resolvedAgain = true;
-        return { action: "skip" };
-      },
-      deliver: deliverTo(store),
-    }));
-    const waited = await stillPending(next);
-    finish.resolve();
-    expect(waited).toBe(true);
-
-    expect(await next).toMatchObject({ claimed: 0, delivered: 0, skipped: 0 });
-    expect(resolvedAgain).toBe(false);
-    expect(await slow).toMatchObject({ claimed: 1, delivered: 1, lost: 0 });
-    expect(store.logicalDeletions).toEqual(["obj-1"]);
-    expect(await events()).toEqual([]);
+    // A restarted process reads the same event and adds its own beside it.
+    const restarted = await serve(startProcess(), [attachmentCleanupPlugin()]);
+    await restarted.attach("att:2", "obj-2");
+    expect((await restarted.remove("att:2")).body.result.ok).toBe(true);
+    const rows = await events();
+    expect(rows.map((row) => row.record_id).sort()).toEqual(["att:1", "att:2"]);
+    expect(rows.find((row) => row.id === stored.id)).toEqual(stored);
+    expect(stored).toMatchObject({ type: EVENT_TYPE, state: "queued", generation: 0, attempts: 0, payload: JSON.stringify({ objectId: "obj-1" }) });
   });
 
   it("enqueues one event when two processes delete the same record at once", async () => {

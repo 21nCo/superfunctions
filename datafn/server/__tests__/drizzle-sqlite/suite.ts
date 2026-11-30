@@ -10,7 +10,8 @@ import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { toHono } from "@superfunctions/http-hono";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import type { Adapter } from "@superfunctions/db";
-import { createDatafnServer, datafnCommitEventsPlugin, drainCommitEvents } from "../../src/index.js";
+import { createDatafnServer } from "../../src/index.js";
+import { datafnCommitEventsPlugin } from "../../src/execution/commit-events.js";
 import { isDatafnE2eeEnvelope, resolveTemporalPeriodRange, time, TIMEZONE_CHANGE_RESOURCE_NAME } from "@datafn/core";
 import { executeQuery } from "../../src/execution/query/execute.js";
 import { MemoryStore } from "../../src/execution/memory-store.js";
@@ -186,12 +187,6 @@ export function describeDrizzleSqliteConformance(
         expect(enqueued).toEqual([]);
         const tables = await harness.all(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '__datafn_commit_event*'`);
         expect(tables).toEqual([]);
-        await expect(
-          drainCommitEvents(drizzleAdapter({ db: harness.db, dialect: "sqlite" }), {
-            resolve: async () => ({ action: "skip" }),
-            deliver: async () => {},
-          }),
-        ).rejects.toMatchObject({ code: "DATAFN_COMMIT_EVENTS_REQUIRE_TRANSACTIONS" });
       });
     });
 

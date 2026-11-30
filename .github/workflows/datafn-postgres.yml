@@ -2,8 +2,8 @@ name: DataFn Postgres Integration
 
 # DATA-41: per-record revisions under truly concurrent PostgreSQL sessions
 # (overlapping writers and deletes at READ COMMITTED, clone and
-# versioned-query snapshots). DATA-54: commit-event fencing, concurrent
-# drainers and restart recovery, on PostgreSQL and on MySQL.
+# versioned-query snapshots). DATA-54: commit-event capture under the
+# namespace fence, concurrent deletes and restarts, on PostgreSQL and MySQL.
 # PGlite has one session, so these suites need a database server.
 
 on:
@@ -13,8 +13,7 @@ on:
       - "datafn/server/**"
       - "datafn/core/**"
       - "packages/db/**"
-      # The MySQL suite runs the guide's DDL.
-      - "datafn/docs/content/docs/documentation/server/commit-events.mdx"
+      - ".github/datafn-mysql-test-driver/**"
       - "package-lock.json"
       - ".github/workflows/datafn-postgres.yml"
   pull_request:
@@ -23,8 +22,7 @@ on:
       - "datafn/server/**"
       - "datafn/core/**"
       - "packages/db/**"
-      # The MySQL suite runs the guide's DDL.
-      - "datafn/docs/content/docs/documentation/server/commit-events.mdx"
+      - ".github/datafn-mysql-test-driver/**"
       - "package-lock.json"
       - ".github/workflows/datafn-postgres.yml"
 
@@ -140,13 +138,13 @@ jobs:
       - name: Build the DataFn server's workspace dependencies
         run: ./node_modules/.bin/turbo run build --filter=@datafn/server^... --concurrency=2
 
-      # mysql2 is not a dependency of the workspace: install it outside the
-      # repository and link it, so package-lock.json stays as committed.
-      - name: Install the mysql2 driver without changing the lockfile
+      # mysql2 is not a dependency of the workspace. Its own lockfile pins the
+      # whole tree (integrity included), and no install script runs; the
+      # suite loads the driver from there.
+      - name: Install the locked mysql2 driver without install scripts
         run: |
-          npm install --prefix "$RUNNER_TEMP/mysql2-driver" --no-audit --no-fund mysql2@3.24.6
-          ln -s "$RUNNER_TEMP/mysql2-driver/node_modules/mysql2" node_modules/mysql2
-          git diff --exit-code -- package-lock.json
+          npm ci --prefix .github/datafn-mysql-test-driver --ignore-scripts --no-audit --no-fund
+          git diff --exit-code -- package-lock.json .github/datafn-mysql-test-driver/package-lock.json
 
       # datafn_test_engine holds only the engine test's MyISAM tables.
       - name: Create databases for loose-collation tables and the engine test
@@ -157,9 +155,9 @@ jobs:
 
       # DATAFN_TEST_MYSQL_REQUIRED makes a missing server URL fail the suite
       # instead of skipping it. The first run creates the commit-event tables
-      # from the guide's DDL; the second creates them under
+      # from the suite's MySQL DDL; the second creates them under
       # utf8mb4_general_ci (case, accent and trailing-space folding).
-      - name: Run the commit-events suite against MySQL 8.4 (guide DDL)
+      - name: Run the commit-events suite against MySQL 8.4 (exact-collation DDL)
         working-directory: datafn/server
         env:
           DATAFN_TEST_MYSQL_URL: mysql://root@127.0.0.1:3307/datafn_test

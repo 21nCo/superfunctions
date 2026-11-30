@@ -116,7 +116,6 @@ This document is intended for large language models and agentic developer tools.
 - [WebSocket Security](https://datafn.dev/docs/documentation/security/websocket-security): How DataFn protects WebSocket connections: auth at upgrade, namespace lock, connection caps, and heartbeats.
 - [Administration](https://datafn.dev/docs/documentation/server/administration): Connect the scoped DataFn capability to a host-owned operator console.
 - [Authorization](https://datafn.dev/docs/documentation/server/authorization): Control access to resources and fields.
-- [Commit Events](https://datafn.dev/docs/documentation/server/commit-events): Schedule external cleanup, such as deleting stored files, from committed DataFn deletes.
 - [Observability](https://datafn.dev/docs/documentation/server/observability): Monitor server performance with timing events.
 - [Rate Limiting](https://datafn.dev/docs/documentation/server/rate-limiting): Protect your server with configurable rate limits.
 - [REST API](https://datafn.dev/docs/documentation/server/rest-api): Optional RESTful endpoint wrappers.
