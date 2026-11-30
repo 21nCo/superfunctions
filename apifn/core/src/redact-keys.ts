@@ -295,8 +295,9 @@ export function isExchangeBody(root: unknown): boolean {
     if (node === null || typeof node !== "object" || seen.has(node)) continue;
     seen.add(node);
     const members = Object.entries(Object.getOwnPropertyDescriptors(node)).flatMap(([key, item]) => (item.enumerable && "value" in item ? [[key, item.value as unknown] as const] : []));
-    const slot = (keys: ReadonlySet<string>): unknown => members.find(([key]) => keys.has(key.toLowerCase()))?.[1];
-    const pairs = Array.isArray(node) ? (members.length === 2 ? [[members[0][1], members[1][1]]] : []) : [[slot(NAME_KEYS), slot(VALUE_KEYS)]];
+    // Every name alias with every value alias ({name: "x", key: "grant_type", value: ...}): one grant_type name with each value.
+    const slots = (keys: ReadonlySet<string>): unknown[] => members.flatMap(([key, value]) => (keys.has(key.toLowerCase()) ? [value] : []));
+    const pairs = Array.isArray(node) ? (members.length === 2 ? [[members[0][1], members[1][1]]] : []) : slots(NAME_KEYS).filter((name) => OAUTH_EXCHANGE_KEYS.has(name as string)).slice(0, 1).flatMap((name) => slots(VALUE_KEYS).map((value) => [name, value]));
     if ([...members, ...pairs].some(([key, value]) => isCodeExchange(key, value))) return true;
     for (const [, value] of members) pending.push(value);
   }

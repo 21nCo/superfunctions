@@ -137,9 +137,10 @@ function prepare(result: unknown, ctx: Context): Prepared {
   };
   const list = (value: unknown): unknown[] | undefined => {
     if (!Array.isArray(value)) return undefined;
-    const items = safe(() => Array.from(value as unknown[], (item) => (isRecord(item) ? (read(item) ?? {}) : item)), undefined);
+    // Each slot is read on its own: an unreadable one never hides its readable siblings from collection.
+    const items = safe(() => Array.from({ length: (value as unknown[]).length }, (_, i) => (safe(() => ({ item: (value as unknown[])[i] }), undefined) ?? { item: void (broken = true) }).item), undefined);
     if (!items) broken = true;
-    return items ?? [];
+    return (items ?? []).map((item) => (isRecord(item) ? (read(item) ?? {}) : item));
   };
   // A header map is read through the API its shape supports; any other shape leaves its credentials unknown.
   const fieldsOf = (value: unknown): Array<[string, string]> | undefined => {
@@ -182,7 +183,7 @@ function prepare(result: unknown, ctx: Context): Prepared {
   // Every collector runs whatever an earlier one did, so one unreadable source never hides another's credentials.
   const collected = [
     () => typeof source.url === "string" && ctx.registry.collectRequest({ url: source.url }),
-    () => request && ctx.registry.collectRequest({ ...request, headers: requestFields }),
+    () => request && ctx.registry.collectRequest({ ...request, url: request.url ?? prepared.requestUrl, headers: requestFields }), // the base emit resolves headers against
     () => response && ctx.registry.collectResponse({ ...response, headers: responseFields, redirects, url: prepared.requestUrl }),
   ].map((work) => safe(() => (work(), true), false));
   prepared.broken = broken || collected.includes(false);
@@ -406,15 +407,15 @@ export function sanitizeRunReport<T extends object>(report: T, options: Sanitize
     const sanitized = field(() => walkJson(extra, ctx));
     return { ...(isRecord(sanitized) ? sanitized : {}), ...keep };
   };
-  // Report members are read once, into the snapshot collected and emitted; any loss there withholds every result once.
+  // Report members are read once, into the snapshot collected and emitted; any loss there withholds every result once, and report-level text as a result's is (only the counts stay).
   let unread = false;
   const [lost, copies] = [() => void (unread = true), new Map<object, unknown>()];
   const [summary, members] = [source.summary, Object.fromEntries(Object.entries(source).filter(([key]) => key !== "results" && key !== "summary"))].map((entry) => snapshot(entry, lost, copies)) as [unknown, Loose];
   for (const entry of [members, summary]) register(entry, ctx, lost, copies);
   if (unread) for (const { item } of prepared ?? []) item.broken = true;
-  const out: Loose = plain(members, counts(members));
-  if (isRecord(summary)) out.summary = plain(summary, counts(summary));
-  else if (summary !== undefined) out.summary = field(() => sanitizeValue(summary, ctx));
+  const out: Loose = unread ? counts(members) : plain(members, counts(members));
+  if (isRecord(summary)) out.summary = unread ? counts(summary) : plain(summary, counts(summary));
+  else if ("summary" in source) out.summary = unread ? WITHHELD : field(() => sanitizeValue(summary, ctx));
   if (prepared) out.results = prepared.map(({ again, wasCut, item }) => emit(item, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT, options.resanitize === true || again, wasCut));
   return out as T;
 }

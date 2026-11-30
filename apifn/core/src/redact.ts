@@ -217,13 +217,8 @@ class Registry implements CredentialRegistry {
 
   /** A member name's capture policy, classified once (every leaf of a masked container is reported under its owner's name). */
   private policyOf(key: string): string {
-    let policy = this.policies.get(key);
-    if (policy === undefined) {
-      policy = capturePolicy(key, this.names);
-      if (this.policies.size >= 10_000) this.policies.clear();
-      this.policies.set(key, policy);
-    }
-    return policy;
+    if (!this.policies.has(key) && this.policies.size >= 10_000) this.policies.clear();
+    return this.policies.get(key) ?? this.policies.set(key, capturePolicy(key, this.names)).get(key)!;
   }
 
   private readonly policies = new Map<string, string>();
@@ -295,7 +290,7 @@ class Registry implements CredentialRegistry {
       const headers = this.headersOf(request.headers);
       const url = this.textOf(request.url);
       if (url !== undefined) this.collectUrl(url);
-      redactHeaderMap(headers, this.collecting(), url ?? DUMMY_BASE);
+      redactHeaderMap(headers, this.collecting(), url); // no url: an unknown base, both scheme readings
       this.collectAnyBody(request.body, headerValue(headers, "content-type"), true);
     });
   }
@@ -567,7 +562,7 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   const tail = rest.join("/");
   const key = percentDecode(segments[keyed].slice(start, eq));
   // A URL under a key that names no credential (a ;next= value with userinfo) keeps its host, path and parts, its userinfo
-  // and credentials redacted as a URL's are.
+  // and credentials redacted as a URL's are. The outer reader still reads the cut segment's own matrix parameters (next=https:;session=V/...): one it masks cuts the tail whole.
   // With capture, every segment after a cut is also read on its own (/password=A/access_token=V2, x%3Faccess_token%3DV/more).
   for (let j = keyed + 1; cut && ctx.capture && j < segments.length; j += 1) {
     redactSegments(segments[j], ctx, depth);
@@ -576,11 +571,14 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   const plain = cut !== undefined && depth < MAX_NESTING && !(isBaseBodyKey(key) || isParamName(key, ctx.names));
   const nested = plain ? safe(() => new URL(tail), undefined) : undefined;
   let kept = nested && (nested.username !== "" || nested.password !== "") ? withoutUserinfo(tail, nested, ctx, depth) : undefined;
-  if (plain && (kept !== undefined || !userinfo)) {
-    // The one nested-URL reading of a spanning value, decoded and by structure (known values are masked in place below):
-    // its encoded output replaces the tail when it masks anything, and is final; else the path stays as written.
+  const matrix = cut ? rest[0].replace(/^[^;]*/, "") : "";
+  if (matrix !== "" && redactMatrix(matrix, ctx, depth) !== matrix) kept = undefined;
+  else if (plain && (kept !== undefined || !userinfo)) {
+    // The one nested-URL reading of a spanning value, decoded and by structure (known values are masked in place below; a scheme-relative one
+    // under a stand-in scheme its output drops): its encoded output replaces the tail when it masks anything, and is final; else the path stays as written.
     const decoded = percentDecode(kept ?? tail);
-    const read = urlIn(decoded, { ...ctx, registry: (EMPTY ??= new Registry()) }, undefined, depth + 1);
+    const relative = /^[\\/]{2}/.test(urlText(decoded));
+    const read = urlIn(relative ? `https:${urlText(decoded)}` : decoded, { ...ctx, registry: (EMPTY ??= new Registry()) }, undefined, depth + 1).replace(relative ? /^https:/ : /^(?!)/, "");
     if (read !== decoded) kept = encodePiece(read, ctx);
     else if (kept === undefined) cut = undefined;
   }
@@ -658,8 +656,8 @@ function withoutUserinfo(tail: string, nested: URL, ctx: Context, depth: number)
 function keyedCut(segments: string[], ctx: Context): [number, number, number, boolean] | undefined {
   let userinfo = false;
   const credential = (key: string): boolean => key !== "" && (isBaseBodyKey(key) || isParamName(key, ctx.names));
-  // A value that is only a scheme (as the parser reads it: htt%09ps:), with a segment after it, starts a URL spanning segments under any key.
-  const spans = (value: string, i: number): boolean => i + 1 < segments.length && BARE_SCHEME.test(urlText(percentDecode(value)));
+  // A value that is only a scheme (as the parser reads it: htt%09ps:), or empty before // (scheme-relative), with a segment after it, starts a URL spanning segments under any key.
+  const spans = (value: string, i: number, scheme = urlText(percentDecode(value))): boolean => i + 1 < segments.length && (BARE_SCHEME.test(scheme) || (scheme === "" && segments[i + 1] === ""));
   // A value that is only a scheme (then any empty segments) or empty (then //), which the parser reads (a
   // scheme-relative one against a stand-in) as having userinfo, starts a URL spanning segments under any key: cut.
   const spansUserinfo = (value: string, i: number): boolean => {

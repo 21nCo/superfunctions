@@ -565,3 +565,126 @@ describe("local review round 4: capture invariants", () => {
     });
   });
 });
+
+describe("local review round 5: capture invariants", () => {
+  const V = fake("round", "five", "0005");
+  const sibling = (echo = V) => ({ name: "b", status: "error", error: `echo ${echo}`, request: { method: "GET", url: "https://h.example.test/", headers: {} } });
+  const report = (result: Record<string, unknown>, extra: Record<string, unknown> = {}, echo = V) =>
+    sanitizeRunReport({ ...extra, results: [result, sibling(echo)] } as never) as unknown as Record<string, any> & { results: Array<Record<string, any>> };
+  const base = () => ({ name: "a", status: "passed", request: { method: "GET", url: "https://h.example.test/", headers: {} as Record<string, string> } });
+  const throwing = (target: object, key: PropertyKey) =>
+    Object.defineProperty(target, key, { enumerable: true, get: () => { throw new Error("unreadable"); } });
+
+  describe("structured-url-credential-provenance: the outer path reader and the nested reading both apply", () => {
+    const shapes: Array<[string, string, boolean]> = [
+      ["a scheme-relative keyed head", `/cb/next=//safe.example.test/x%3Faccess_token%3D${V}`, true],
+      ["a scheme-relative matrix value", `/cb;next=//safe.example.test/x%3Faccess_token%3D${V}`, true],
+      ["a scheme-relative keyed head after a tab", `/cb/next=%09//safe.example.test/x%3Faccess_token%3D${V}`, true],
+      ["an outer matrix credential after a cut scheme", `/cb/next=https:;session=${V}/safe.example.test/x%3Faccess_token%3D${fake("inner")}`, false],
+      ["an outer matrix credential before //", `/cb/next=https:;session=${V}//safe.example.test/x`, false],
+    ];
+    const positions: Array<[string, (url: string) => Record<string, unknown>]> = [
+      ["request.url", (url) => ({ ...base(), request: { method: "GET", url, headers: {} } })],
+      ["the result url", (url) => ({ ...base(), url })],
+      ["response Location", (url) => ({ ...base(), response: { status: 302, headers: { location: url }, body: "" } })],
+      ["a hop location", (url) => ({ ...base(), response: { status: 200, headers: {}, body: "", redirects: [{ status: 302, url: "https://h.example.test/a", location: url }] } })],
+    ];
+    const cases = shapes.flatMap(([shape, path, safeKept]) => positions.map(([position, build]) => [shape, position, path, safeKept, build] as const));
+
+    it.each(cases)("%s in %s: masked and captured for the sibling", (_shape, _position, path, safeKept, build) => {
+      const out = report(build(`https://api.example.test${path}`));
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+      if (safeKept) expect(JSON.stringify(out.results[0])).toContain("safe.example.test");
+    });
+
+    it.each([`/cb/next=https:;session=${V}/safe.example.test/x`, `/cb/next=//safe.example.test/x;session=${V}`])("masks an outer matrix credential with no registry: %s", (path) => {
+      expect(redactUrl(`https://api.example.test${path}`)).not.toContain(V);
+    });
+
+    it.each(["/cb/next=//safe.example.test/x", "/cb;next=//safe.example.test/x"])("keeps %s, which has nothing to mask, as written", (path) => {
+      expect(redactUrl(`https://api.example.test${path}`)).toBe(`https://api.example.test${path}`);
+    });
+  });
+
+  describe("report-diagnostic-credential-capture: loss withholds its own level, and each list slot is read on its own", () => {
+    const losses: Array<[string, (node: Record<string, unknown>) => void]> = [
+      ["an unreadable member", (node) => throwing(node, "details")],
+      ["a value the collector cannot register", (node) => void (node.details = { access_token: fake("long", "x".repeat(70_000)) })],
+    ];
+    const levels = ["summary", "metadata"] as const;
+    const cases = levels.flatMap((level) => losses.map(([loss, apply]) => [level, loss, apply] as const));
+
+    it.each(cases)("%s with %s keeps only the report's counts", (level, _loss, apply) => {
+      const node: Record<string, unknown> = { total: 2, note: `echo ${V}` };
+      apply(node);
+      const out = report(base(), { [level]: node, collection: `echo ${V}` }, "zzz");
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.collection).toBeUndefined();
+      expect(level === "summary" ? out.summary : out).toMatchObject(level === "summary" ? { total: 2 } : {});
+      expect(out.results[0].request.url).not.toBe("https://h.example.test/");
+    });
+
+    const lists: Array<[string, (readable: unknown) => Record<string, unknown>]> = [
+      ["warnings", (readable) => ({ ...base(), warnings: [null, readable] })],
+      ["attempts", (readable) => ({ ...base(), attempts: [null, { attempt: 2, details: readable }] })],
+      ["assertions", (readable) => ({ ...base(), assertions: [null, { passed: false, expected: readable }] })],
+      ["redirects", () => ({ ...base(), response: { status: 200, headers: {}, body: "", redirects: [null, { status: 302, url: "https://h.example.test/a", location: `/cb?access_token=${V}` }] } })],
+    ];
+
+    it.each(lists)("an unreadable first slot of %s never hides the readable second one from collection", (key, build) => {
+      const result = build({ access_token: V });
+      const list = (key === "redirects" ? (result.response as Record<string, unknown>).redirects : result[key]) as unknown[];
+      throwing(list, 0);
+      const out = report(result);
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+  });
+
+  describe("report-diagnostic-snapshot-cap-throws: an exhausted snapshot budget is lost provenance", () => {
+    const many = () => Array.from({ length: 100_010 }, () => ({}));
+    it.each([
+      ["the summary", () => [base(), { summary: { total: 1, items: many() }, metadata: { note: `echo ${V}` } }] as const],
+      ["a report member", () => [base(), { metadata: { items: many(), note: `echo ${V}` } }] as const],
+      ["a result member", () => [{ ...base(), error: `echo ${V}`, details: many() }, {}] as const],
+      ["a parsed request body and details", () => [{ ...base(), error: `echo ${V}`, details: many(), request: { ...base().request, body: many() } }, {}] as const],
+    ])("past the budget in %s, the report is returned with that level withheld", (_label, build) => {
+      const [result, extra] = build();
+      const out = report(result, extra, "zzz");
+      expect(out.results).toHaveLength(2);
+      expect(JSON.stringify(out)).not.toContain(V);
+    });
+  });
+
+  describe("structured-json-credential-capture: every name alias with every value alias", () => {
+    const C = fake("alias", "code");
+    const grant = "authorization_code";
+    const forms = [
+      ["a second name alias names the grant", [{ name: "other", key: "grant_type", value: grant }, { name: "code", value: C }]],
+      ["a second value alias holds the code grant", [{ name: "grant_type", value: "client_credentials", content: grant }, { name: "code", value: C }]],
+      ["a later value alias in a nested list", { params: [{ field: "grant_type", val: "x", values: grant }, { name: "code", value: C }] }],
+    ] as const;
+    const cases = forms.flatMap(([label, body]) => [[label, "as text", JSON.stringify(body)] as const, [label, "parsed", body] as const]);
+
+    it.each(cases)("%s (%s) makes the body an exchange: the code is captured", (_label, _form, body) => {
+      const request = { method: "POST", url: "https://idp.example.test/token", headers: { "content-type": "application/json" }, body };
+      const out = report({ ...base(), request }, {}, C);
+      expect(JSON.stringify(out)).not.toContain(C);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+  });
+
+  describe("redirect-resolution-repeated-base-work: collect and emit resolve a request header against the same base", () => {
+    // Against an https base, http:/access_token=V is a host, as the parser reads it; with no base at all, both readings are collected.
+    const cases = ["referer", "location", "content-location"].flatMap((header) =>
+      [["http://example.test/a/b", "http"], ["https://example.test/a/b", "https"], [undefined, "http"], [undefined, "https"]].map(([url, scheme]) => [header, url, scheme] as const),
+    );
+
+    it.each(cases)("%s on a request without its own url, against the result url %s (%s:/ value)", (header, url, scheme) => {
+      const out = report({ name: "a", status: "passed", url, request: { method: "GET", headers: { [header]: `${scheme}:/access_token=${V}` } } });
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+  });
+});
