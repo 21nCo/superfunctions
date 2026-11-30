@@ -1127,18 +1127,21 @@ function mapAppleNotificationEvent(
   const transaction = ignored ? null : decodedTransaction;
   const state = ignored ? undefined : fullState;
 
+  const signedAt = millisToIso(readTimestamp(notification, ['signedDate'])) ?? undefined;
   return {
     providerEventId: readString(notification, ['notificationUUID']) ?? readString(notification, ['notificationId']) ?? signedPayload,
     type: subtype ? `${notificationType}.${subtype}` : notificationType,
     signatureVerified: decoded.signatureVerified,
-    occurredAt: millisToIso(readTimestamp(notification, ['signedDate'])) ?? undefined,
+    occurredAt: signedAt,
     providerSubscriptionId: readString(transaction ?? {}, ['originalTransactionId']) ?? undefined,
     providerChargeId: readString(transaction ?? {}, ['transactionId']) ?? undefined,
     priceId: catalogPriceIdFor(transaction) ?? readString(transaction ?? {}, ['productId']) ?? undefined,
     billingState: state,
     // Apple's REFUND names no refund id and refunds the whole transaction: BillFn settles that transaction's full
-    // refunds awaiting their outcome.
-    ...(transaction && notificationType === 'REFUND' ? { refund: { outcome: 'succeeded' as const, scope: 'transaction' as const } } : {}),
+    // refunds awaiting their outcome, dated by Apple's signature time.
+    ...(transaction && notificationType === 'REFUND'
+      ? { refund: { outcome: 'succeeded' as const, scope: 'transaction' as const, ...(signedAt ? { occurredAt: signedAt } : {}) } }
+      : {}),
     raw: notification
   };
 }

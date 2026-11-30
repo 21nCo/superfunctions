@@ -535,6 +535,16 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
             headers: createHeaders(config.apiKey)
           });
           Object.assign(refundBody, { items: allocateDodoPartialRefund(input.amount, lineItems, currency), currency });
+        } else if (input.mode === 'full' && input.recordChargeTotal) {
+          // A full refund records the payment's total too, so BillFn can refuse it when partial refunds (including
+          // ones it stored before it kept charge totals) already returned all of it. A total in a currency other than
+          // the catalog one is not comparable with BillFn's partial amounts and is not recorded.
+          const payment = await get('payments', paymentId);
+          const chargeTotal = readDodoChargeAmount(payment);
+          const paid = readString(payment, ['currency'])?.toUpperCase();
+          if (chargeTotal !== undefined && paid && paid === input.currency?.toUpperCase()) {
+            await input.recordChargeTotal(chargeTotal);
+          }
         }
       } catch (error) {
         throw withRefundDispatchPhase(error, 'not_sent');

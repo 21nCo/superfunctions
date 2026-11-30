@@ -830,12 +830,13 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   }
 
   async function enqueueReconciliationJobInternal(
-    input: BillFnEnqueueReconciliationJobRequest & { jobId?: string }
+    input: BillFnEnqueueReconciliationJobRequest & { jobId?: string },
+    options?: { delayMs?: number }
   ) {
     const job = await createReconciliationJobRecord(input);
     const queuedJob = jobToQueuePayload(job);
     if (deps.queue) {
-      await deps.queue.enqueue(RECONCILIATION_QUEUE, queuedJob);
+      await (options?.delayMs ? deps.queue.enqueue(RECONCILIATION_QUEUE, queuedJob, options) : deps.queue.enqueue(RECONCILIATION_QUEUE, queuedJob));
     }
     await recordBillingEvent(deps, {
       id: deps.generateId('evt'),
@@ -912,7 +913,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     };
     try {
       await assertLease();
-      await processReconciliationJob(deps, job, assertLease);
+      await processReconciliationJob(deps, job, assertLease, (provider, providerEventId) =>
+        // A history event whose refund settlement was deferred is retried as its own webhook event job, under the
+        // queue's attempt bound for deferred settlements, whatever the history cursor does.
+        enqueueReconciliationJobInternal({ kind: 'webhook-event', provider, providerEventId }, { delayMs: REFUND_SETTLEMENT_RETRY_MS })
+      );
       await assertLease();
       const completedAt = toIsoString(deps.now());
       const finalized = await deps.db.updateMany({
@@ -1346,7 +1351,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         throw repeatedFullRefundError(repeated);
       }
       const reservedAt = toIsoString(deps.now());
-      const reservation = await reserveRefundRecord(deps, {
+      const reservation = await reserveRefundRecord(deps, ledgerKey, {
         billingAccountId: billingAccount.id,
         subscriptionId: subscription.id,
         provider: providerName,
@@ -1398,7 +1403,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           amount,
           currency,
           reason,
-          recordChargeTotal: (total) => recordRefundChargeTotal(deps, ledgerKey, total)
+          recordChargeTotal: (total) => recordRefundChargeTotal(deps, ledgerKey, reservation.refund, total)
         });
       } catch (error) {
         await recordRefundDispatchFailure(deps, ledgerKey, reservation.refund, error);
@@ -2114,7 +2119,8 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
 async function processReconciliationJob(
   deps: ServiceDeps,
   job: BillFnReconciliationJob,
-  assertLease: ReconciliationLeaseGuard
+  assertLease: ReconciliationLeaseGuard,
+  retryDeferredEvent: (provider: BillingProviderName, providerEventId: string) => Promise<unknown>
 ) {
   switch (job.kind) {
     case 'webhook-event':
@@ -2325,6 +2331,7 @@ async function processReconciliationJob(
           continue;
         }
         let receiptCompleted = false;
+        let settlementDeferred = false;
         try {
           await deps.db.update({
             model: TABLES.webhookReceipts,
@@ -2355,12 +2362,14 @@ async function processReconciliationJob(
             });
           }
           if (deferred) {
-            // Its refund settlement waits for an answer: the receipt stays unprocessed, and the backfill goes on.
+            // Its refund settlement waits for an answer: the receipt stays unprocessed and is retried by its own job
+            // once its claim is released, and the backfill goes on.
             deps.metrics.track('reconciliation.event.skipped', {
               provider: job.provider,
               providerEventId: event.providerEventId,
               reason: 'refund_settlement_uncorrelated'
             });
+            settlementDeferred = true;
             continue;
           }
           await assertLease();
@@ -2387,6 +2396,10 @@ async function processReconciliationJob(
         } finally {
           if (!receiptCompleted) {
             await releaseWebhookReceiptClaim(deps, receiptId, receiptClaimId);
+          }
+          if (settlementDeferred) {
+            // Scheduled before the cursor moves past the event; a failure fails the backfill, which reads it again.
+            await retryDeferredEvent(job.provider, event.providerEventId);
           }
         }
       }
@@ -4628,11 +4641,11 @@ async function findLedgerRepeatedFullRefund(deps: ServiceDeps, key: RefundLedger
   return findRepeatedFullRefund(await readRefundLedgerOrLegacy(deps, key), '');
 }
 
-function repeatedFullRefundError(reason: string) {
+function repeatedFullRefundError(reason: string, refundDispatch?: 'not_sent') {
   return createBillFnError({
     code: 'BILLFN_CONFLICT',
     message: 'The charge already has a full refund, or partial refunds that cover it',
-    details: { reason }
+    details: { reason, ...(refundDispatch ? { refundDispatch } : {}) }
   });
 }
 
@@ -4652,10 +4665,12 @@ function unsentLedgerEntry(refund: BillFnRefund, now: Date, error: unknown): Ref
 /**
  * Writes the refund as `pending` before anything is decided, so a retry with its key finds it: a keyed refund's id is
  * derived from its billing account and key, so its unique id holds one refund per key on every adapter. A key another
- * call holds answers that call's refund.
+ * call holds answers that call's refund. A write that fails other than as a duplicate may still have landed, so the
+ * refund is recorded as never sent in the charge's ledger (`abandonRefundEntry`) before the error is thrown.
  */
 async function reserveRefundRecord(
   deps: ServiceDeps,
+  key: RefundLedgerKey,
   input: Omit<BillFnRefund, 'id' | 'status'>
 ): Promise<{ refund: BillFnRefund } | { stored: BillFnRefund }> {
   const refund: BillFnRefund = {
@@ -4666,6 +4681,10 @@ async function reserveRefundRecord(
   try {
     await deps.db.create({ model: TABLES.refunds, data: refund, namespace: deps.namespace });
   } catch (error) {
+    if (!isDuplicateRecordError(error)) {
+      await abandonRefundEntry(deps, key, refund, error);
+      throw error;
+    }
     const stored =
       input.idempotencyKey && isDuplicateRecordError(error)
         ? await findKeyedRefund(deps, input.billingAccountId, input.idempotencyKey)
@@ -4682,15 +4701,21 @@ async function reserveRefundRecord(
  * Admits the refund for dispatch: the one ledger write that adds its entry as `pending`, deciding a full refund's
  * repeat check (`findRepeatedFullRefund`) against the ledger it replaces. Nothing else lets a refund reach the
  * provider, so of concurrent full refunds of a charge exactly one is sent, and an answer or settlement written before
- * it is seen. A refund it refuses is failed and never sent; one whose admission cannot be written, or whose write
- * landed but was not acknowledged, is recorded as never sent (`abandonRefundEntry`): this call is the only one that
- * can send it, and it stops here.
+ * it is seen. A refund it refuses is failed and never sent; one whose admission cannot be written is recorded as never
+ * sent (`abandonRefundEntry`): this call is the only one that can send it, and it stops here. An admission that landed
+ * but was reported lost (a duplicate on create, a missed conditional write) is found as this call's own entry when the
+ * write is retried, and stands.
  */
 async function admitRefund(deps: ServiceDeps, key: RefundLedgerKey, refund: BillFnRefund) {
   let refusal: unknown = null;
   try {
     await updateRefundLedger(deps, key, (ledger) => {
-      if (ledger.entries[refund.id]) {
+      const entry = ledger.entries[refund.id];
+      if (entry && isOwnRefundAdmission(entry)) {
+        // This call's admission landed though its write was reported lost: it stands.
+        return false;
+      }
+      if (entry) {
         // A keyed call recorded it as never sent while this call stalled (`reconcileStoredRefund`).
         refusal = createBillFnError({
           code: 'BILLFN_CONFLICT',
@@ -4726,6 +4751,14 @@ async function admitRefund(deps: ServiceDeps, key: RefundLedgerKey, refund: Bill
     }
     throw error;
   }
+}
+
+/**
+ * Whether a refund's ledger entry is still exactly what its admission wrote: pending, unanswered, unsettled and
+ * without a dispatch error. Only the admitting call writes such an entry; a refund recorded as never sent is failed.
+ */
+function isOwnRefundAdmission(entry: RefundLedgerEntry) {
+  return entry.status === 'pending' && !entry.answered && !entry.settlement && !entry.dispatchError;
 }
 
 /**
@@ -4776,19 +4809,45 @@ async function reconcileStoredRefund(deps: ServiceDeps, stored: BillFnRefund): P
   return (await syncRefundRow(deps, key, stored.id)) ?? stored;
 }
 
-/** Records the charge total an adapter read before sending the refund; the largest reported total is kept. */
-async function recordRefundChargeTotal(deps: ServiceDeps, key: RefundLedgerKey, amount: unknown) {
+/**
+ * Records the charge total an adapter read before sending the refund; the largest reported total is kept. For a full
+ * refund the same ledger write decides again whether the charge's other live partial refunds cover that total (which
+ * refunds stored before ledgers existed could not say at admission): if they do, the refund is recorded as never sent
+ * and the call answers 409 before the adapter sends anything.
+ */
+async function recordRefundChargeTotal(deps: ServiceDeps, key: RefundLedgerKey, refund: BillFnRefund, amount: unknown) {
   const total = readPositiveAmount(amount);
   if (total === undefined) {
     return;
   }
+  const covered = repeatedFullRefundError('partial_refunds_cover_charge', 'not_sent');
+  let refused = false;
   await updateRefundLedger(deps, key, (ledger) => {
-    if (ledger.chargeTotal !== undefined && ledger.chargeTotal >= total) {
-      return false;
+    refused = false;
+    let changed = false;
+    if (ledger.chargeTotal === undefined || ledger.chargeTotal < total) {
+      ledger.chargeTotal = total;
+      changed = true;
     }
-    ledger.chargeTotal = total;
-    return true;
+    const entry = ledger.entries[refund.id];
+    if (
+      refund.mode === 'full' &&
+      entry &&
+      isOwnRefundAdmission(entry) &&
+      sumRefundAmounts(liveLedgerEntries(ledger, refund.id)) >= ledger.chargeTotal!
+    ) {
+      ledger.entries[refund.id] = { ...unsentLedgerEntry(refund, deps.now(), covered), sentAt: entry.sentAt };
+      refused = true;
+      changed = true;
+    }
+    return changed;
   });
+  if (refused) {
+    await syncRefundRow(deps, key, refund.id).catch(() =>
+      deps.metrics.track('refund.failure_not_recorded', { provider: refund.provider })
+    );
+    throw covered;
+  }
 }
 
 /**
@@ -5037,7 +5096,8 @@ async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProvide
   if (!settlement) {
     return;
   }
-  const occurredAt = settlement.occurredAt ?? event.occurredAt;
+  // Settlements are ordered by the provider's own time only: the event's time may be when BillFn read it.
+  const occurredAt = settlement.occurredAt;
   const ledgers = await findSettlementLedgers(deps, provider, event, settlement);
   const now = deps.now().getTime();
   const results = ledgers.map((ledger) => ({ ledger, result: correlateRefundSettlement(ledger, event, settlement, now) }));
@@ -5069,12 +5129,7 @@ async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProvide
     for (const refundId of settled) {
       const entry = ledger.entries[refundId]!;
       const previous = entry.settlement;
-      if (
-        previous?.providerEventId === event.providerEventId ||
-        (previous?.occurredAt &&
-          occurredAt &&
-          (parseProviderEventTime(occurredAt) ?? 0) < (parseProviderEventTime(previous.occurredAt) ?? 0))
-      ) {
+      if (previous?.providerEventId === event.providerEventId || !settlementSupersedes(previous, occurredAt)) {
         continue;
       }
       entry.settlement = { providerEventId: event.providerEventId, outcome: settlement.outcome, ...(occurredAt ? { occurredAt } : {}) };
@@ -5137,6 +5192,23 @@ async function findSettlementLedgers(
   return ledgers;
 }
 
+/**
+ * Whether a settlement the provider dated `occurredAt` (undefined when it gave no time) replaces the one an entry
+ * holds: any settlement replaces none, a dated one replaces an undated or older one, and an undated one replaces only
+ * an undated one.
+ */
+function settlementSupersedes(previous: RefundLedgerEntry['settlement'], occurredAt: string | undefined) {
+  if (!previous) {
+    return true;
+  }
+  const previousTime = previous.occurredAt ? parseProviderEventTime(previous.occurredAt) : null;
+  const time = occurredAt ? parseProviderEventTime(occurredAt) : null;
+  if (previousTime === null) {
+    return true;
+  }
+  return time !== null && time >= previousTime;
+}
+
 function findLedgerRefundById(ledger: RefundLedger, providerRefundId: string) {
   return Object.keys(ledger.entries).find((refundId) => ledger.entries[refundId]!.providerRefundId === providerRefundId);
 }
@@ -5189,9 +5261,10 @@ const REFUND_EVENT_CLOCK_SKEW_MS = 60_000;
  * The refunds of a ledger a verified refund event settles: the one holding the event's provider refund id. An event
  * the adapter says covers the whole transaction (`scope: 'transaction'`, Apple REFUND) settles every full refund
  * awaiting its outcome; another event without a refund id settles nothing. An event naming a refund id no entry holds
- * settles, for succeeded and failed alike, the single entry without a provider refund id whose dispatch answered (or
- * whose answer window passed), whose amount agrees with the event's and whose admission the event's provider time
- * (`settlement.occurredAt`) does not precede by more than `REFUND_EVENT_CLOCK_SKEW_MS`. A redelivery names the
+ * settles, for succeeded and failed alike, an entry only when it is the ledger's single refund awaiting its outcome
+ * without a provider refund id (whatever its mode or amount; two or more are `ambiguous`), its dispatch answered (or
+ * its answer window passed), its amount agrees with the event's and the event's provider time
+ * (`settlement.occurredAt`) precedes its admission by no more than `REFUND_EVENT_CLOCK_SKEW_MS`. A redelivery names the
  * refunds the event already settled. `defer` while a dispatch of the charge still awaits the answer that may name the
  * event's refund.
  */
@@ -5224,21 +5297,19 @@ function correlateRefundSettlement(
   if (entries.some(([, entry]) => awaitsAnswer(entry))) {
     return 'defer';
   }
-  const eventTime = settlement.occurredAt ? parseProviderEventTime(settlement.occurredAt) : null;
-  const candidates = entries
-    .filter(
-      ([id, entry]) =>
-        awaitsRefundSettlement(entry) &&
-        !entry.providerRefundId &&
-        eventTime !== null &&
-        eventTime >= (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS &&
-        agreesWithRefundSettlement(ledger, id, entry, settlement)
-    )
-    .map(([id]) => id);
-  if (candidates.length === 1) {
-    return candidates;
+  // Any other refund the event could be makes it ambiguous, whether or not its amount agrees: the event may be that
+  // refund's, reporting an amount BillFn does not know (a full refund's remainder).
+  const unnamed = entries.filter(([, entry]) => awaitsRefundSettlement(entry) && !entry.providerRefundId);
+  if (unnamed.length !== 1) {
+    return unnamed.length === 0 ? 'unmatched' : 'ambiguous';
   }
-  return candidates.length === 0 ? 'unmatched' : 'ambiguous';
+  const [id, entry] = unnamed[0]!;
+  const eventTime = settlement.occurredAt ? parseProviderEventTime(settlement.occurredAt) : null;
+  return eventTime !== null &&
+    eventTime >= (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS &&
+    agreesWithRefundSettlement(ledger, id, entry, settlement)
+    ? [id]
+    : 'unmatched';
 }
 
 /** A dispatched refund whose outcome no provider event has settled yet: pending, waiting on the customer, or answered. */

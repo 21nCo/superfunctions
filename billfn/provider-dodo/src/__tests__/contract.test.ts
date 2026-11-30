@@ -889,15 +889,26 @@ describe('refundCharge -> POST /refunds', () => {
       totals.push({ total, callsBefore: api.calls.length });
     };
     await provider(api.fetchMock).refundCharge?.({ ...refundInput({ mode: 'custom', amount: 600 }), recordChargeTotal });
-    await provider(api.fetchMock).refundCharge?.({ ...refundInput(), recordChargeTotal });
+    const fullStart = api.calls.length;
+    await provider(api.fetchMock).refundCharge?.({ ...refundInput({ currency: 'USD' }), recordChargeTotal });
+    const otherCurrencyStart = api.calls.length;
+    await provider(api.fetchMock).refundCharge?.({ ...refundInput({ currency: 'JPY' }), recordChargeTotal });
 
-    // Recorded once the payment was read and before the refund was posted; a full refund does not read the payment.
+    // Recorded once the payment was read and before the refund was posted, for a full refund too (so BillFn can
+    // refuse it when partial refunds already cover the payment); a total in another currency is not recorded.
+    const total = (recorded.getSubscriptionPayment.response as { total_amount: number }).total_amount;
     expect(totals).toEqual([
-      { total: (recorded.getSubscriptionPayment.response as { total_amount: number }).total_amount, callsBefore: 1 }
+      { total, callsBefore: 1 },
+      { total, callsBefore: fullStart + 1 }
     ]);
+    expect(paths(api.calls.slice(fullStart, otherCurrencyStart))).toEqual([`GET /payments/${PAYMENT_ID}`, 'POST /refunds']);
+    expect(paths(api.calls.slice(otherCurrencyStart))).toEqual([`GET /payments/${PAYMENT_ID}`, 'POST /refunds']);
   });
 
-  it('sends no refund when BillFn cannot record the payment total', async () => {
+  it.each([
+    ['partial', { mode: 'custom', amount: 600 }],
+    ['full', { currency: 'USD' }]
+  ])('sends no %s refund when BillFn cannot record the payment total', async (_kind, patch) => {
     const api = dodoApi({
       [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
       [`GET /payments/${PAYMENT_ID}/line-items`]: recorded.getPaymentLineItems.response,
@@ -906,7 +917,7 @@ describe('refundCharge -> POST /refunds', () => {
 
     await expect(
       provider(api.fetchMock).refundCharge?.({
-        ...refundInput({ mode: 'custom', amount: 600 }),
+        ...refundInput(patch),
         recordChargeTotal: async () => {
           throw new Error('ledger store unavailable');
         }
