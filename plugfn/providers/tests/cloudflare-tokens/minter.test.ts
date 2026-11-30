@@ -1635,11 +1635,12 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
     expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'GET']);
   });
 
-  it('keeps an expiry judged while a POST is pending when its answer reports a later expires_on than the listing did', async () => {
+  it('withholds a token judged expired while its POST was pending when the answer reports a later expires_on, and deletes it', async () => {
     const answer = gate();
     const { minter, calls, advance } = minterWith([
       { after: answer.opened, then: { echo: {} } }, // reports the requested 12:10
       { status: 200, body: listingOf('2026-11-28T12:01:00Z') },
+      { status: 200, body: envelope({ id: TOKEN_ID }) },
     ]);
     const pending = rejection(minter.mint(request));
     await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST']));
@@ -1649,9 +1650,33 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
     answer.open();
     const error = await pending;
     expect([error.code, error.revokeHandle]).toEqual(['provider_error', undefined]);
-    expect(error.message).toContain('was already judged past its expires_on');
+    expect(error.message).toContain('was already judged past its expires_on; it was deleted');
     for (const text of [error.message, String(error.stack), JSON.stringify(error)]) expect(text).not.toContain(childToken());
-    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET']);
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE']); // the answer reports it live until 12:10
+  });
+
+  it.each([
+    ['a listing of another prefix reported no expires_on', { echo: {} }, true],
+    ['its answer has no readable expires_on', { echo: { expires_on: null } }, false],
+  ] as const)('withholds a token judged expired while its POST was pending, and deletes it when %s', async (_label, posted, otherPrefix) => {
+    const answer = gate();
+    const { minter, calls, advance } = minterWith([
+      { after: answer.opened, then: posted },
+      ...(otherPrefix ? [{ status: 200, body: listingOf(null) }] : []),
+      { status: 200, body: listingOf('2026-11-28T12:01:00Z') },
+      { status: 200, body: envelope({ id: TOKEN_ID }) },
+    ]);
+    const pending = rejection(minter.mint(request));
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST']));
+    if (otherPrefix) expect(await minter.list({ namePrefix: 'plugfn:other' })).toEqual([]); // recorded for the POST, no state made
+    const [row] = await minter.list({ namePrefix: 'plugfn:' });
+    advance(7 * 60_000);
+    await minter.revoke(row!.revokeHandle); // judged expired: no request
+    answer.open();
+    const error = await pending;
+    expect([error.code, error.revokeHandle]).toEqual(['provider_error', undefined]);
+    expect(error.message).toContain('; it was deleted');
+    expect(calls.at(-1)!.method).toBe('DELETE');
   });
 
   it('judges a POST answer before releasing its watch, so a judged expiry forgotten and collected just after the answer stays judged', async () => {

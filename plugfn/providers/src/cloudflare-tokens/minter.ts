@@ -391,7 +391,7 @@ interface TokenState {
   deleted: boolean;
   /** Whether a revoke or cleanup resolved because the token was past its latest reported expiry plus skew; a later expiry clears it. */
   expired: boolean;
-  /** When that judgement was made, in the minter's order of judgements: a POST answer sent before it never clears it. */
+  /** When a revoke or cleanup last judged it expired, in the minter's order of judgements (0 if never), even if a later report reopened it. */
   judgedAt: number;
 }
 
@@ -556,7 +556,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   const listedDuringPosts = new Map<string, number>();
   /** Whether `listedDuringPosts` passed its cap since no POST was pending: every pending mint is then rejected. */
   let listedOverflow = false;
-  /** How many expiry judgements were made: a mint records it before its POST, whose answer never clears a later one. */
+  /** How many expiry judgements were made: a mint records it before its POST, and never returns a token judged after that. */
   let judgements = 0;
 
   /**
@@ -578,30 +578,24 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
   /**
    * Takes a report that the token lives until `liveUntilMs` (and whether that
-   * expiry was already judged passed), read after `since` judgements, into
-   * `token`. A confirmed delete never changes, nor does an expiry judged after
-   * that (a POST answer read before a revoke judged it): only newer evidence
-   * reopens it. Otherwise a later expiry replaces the known one
-   * and its judgement; the same expiry keeps either side's judgement; an
-   * earlier one changes nothing.
+   * expiry was already judged passed) into `token`. A confirmed delete never
+   * changes. A later expiry replaces the known one and its judgement, so newer
+   * evidence of liveness reopens an inferred expiry; the same expiry keeps
+   * either side's judgement; an earlier one changes nothing.
    */
-  function observe(token: TokenState, liveUntilMs: number, expired: boolean, since: number): void {
-    if (token.deleted || (token.expired && token.judgedAt > since)) return;
+  function observe(token: TokenState, liveUntilMs: number, expired: boolean): void {
+    if (token.deleted) return;
     if (liveUntilMs > token.liveUntilMs) {
       token.liveUntilMs = liveUntilMs;
       token.expired = expired;
     } else if (liveUntilMs === token.liveUntilMs) token.expired ||= expired;
   }
 
-  /**
-   * The shared state of a token, its known expiry raised (as `observe` allows)
-   * to `liveUntilMs`. A scan's report may reopen any judged expiry (a DELETE
-   * then follows); a POST answer passes the judgements made before it was sent.
-   */
-  function tokenState(id: string, liveUntilMs: number, since = Number.POSITIVE_INFINITY): TokenState {
+  /** The shared state of a token, its known expiry raised (never lowered, never after a confirmed delete) to `liveUntilMs`. */
+  function tokenState(id: string, liveUntilMs: number): TokenState {
     const known = find(id);
     if (known) {
-      observe(known, liveUntilMs, false, since);
+      observe(known, liveUntilMs, false);
       // A confirmed delete a handle still holds stays reachable without the index, so it never pushes the index past its cap.
       if (!known.deleted && !tokens.has(id)) tokens.set(id, known);
       return known;
@@ -627,8 +621,8 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     const known = find(token.id);
     if (known === undefined || known === token) return token;
     known.deleted ||= token.deleted;
-    observe(known, token.liveUntilMs, token.expired, Number.POSITIVE_INFINITY);
-    if (known.expired && token.expired) known.judgedAt = Math.max(known.judgedAt, token.judgedAt);
+    observe(known, token.liveUntilMs, token.expired);
+    known.judgedAt = Math.max(known.judgedAt, token.judgedAt);
     return known;
   }
 
@@ -1000,7 +994,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
           const listed = listedOverflow || watch.overflow ? Number.POSITIVE_INFINITY : listedDuringPosts.get(tokenId);
           // The token lives until the expiry Cloudflare reported for it, not the one requested; with none readable, until a confirmed
           // delete. A list during the POST that reported a later or no expires_on raises it, so the problem chain below rejects it.
-          return { answer: result, issuedState: tokenState(tokenId, Math.max(reported ?? Number.POSITIVE_INFINITY, listed ?? Number.NEGATIVE_INFINITY), since) };
+          return { answer: result, issuedState: tokenState(tokenId, Math.max(reported ?? Number.POSITIVE_INFINITY, listed ?? Number.NEGATIVE_INFINITY)) };
         },
       ));
     } finally {
@@ -1029,8 +1023,9 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
         : reported !== expiresOnMs ? 'has a different expires_on'
         // A list() while the POST was in flight may have reported this ID with a later or no expires_on.
         : token.liveUntilMs > expiresOnMs ? 'was listed with a later or unknown expires_on'
-        // A revoke of a listed handle for this ID resolved it as expired: it must not come back as a live credential.
-        : token.expired ? 'was already judged past its expires_on'
+        // A revoke of a listed handle for this ID resolved it as expired, even if this answer reopened that judgement for its
+        // cleanup: it must not come back as a live credential.
+        : token.expired || token.judgedAt > since ? 'was already judged past its expires_on'
         : fields!.status !== undefined && fields!.status !== 'active' ? 'is not active'
         : canonicalPolicies(fields!.policies) !== canonicalPolicies(body.policies) ? 'has different policies'
         : clockAfterIssue(expiresOnMs);
