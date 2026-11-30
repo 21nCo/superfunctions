@@ -519,7 +519,8 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       if (next && (createdAt === null || typeof next.id !== "string")) {
         throw new AdminError("internal", "LangFn trace reader returned a page position without a safe epoch createdAt and string id.");
       }
-      return { items: result.items, nextCursor: next ? encodeTraceCursor({ createdAt: createdAt!, id: next.id }) : null };
+      // A copy, so a reader reusing its buffer cannot change the checked page.
+      return { items: [...result.items], nextCursor: next ? encodeTraceCursor({ createdAt: createdAt!, id: next.id }) : null };
     },
     async getTrace(input: { id: string }, context: AdminOperationContext) {
       const value = await options.traces.get(requireScope(context), input.id);

@@ -378,6 +378,12 @@ describe("@langfn/admin", () => {
     const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: oversized, client: () => ({ complete: vi.fn() }) });
     await expect(service.listTraces({ limit: 2 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
     expect(await service.listTraces({ limit: 3 }, context("same-project"))).toMatchObject({ nextCursor: "t:5:c" });
+    // A reader that later grows the array it returned does not change the checked page.
+    const buffer = [trace("a")];
+    const reused = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: { list: async () => ({ items: buffer, next: null }), get: async () => null }, client: () => ({ complete: vi.fn() }) });
+    const accepted = await reused.listTraces({ limit: 1 }, context("same-project"));
+    buffer.push(trace("b"));
+    expect(accepted.items.map((value) => value.id)).toEqual(["a"]);
   });
 
   it("trusts the store's collation for keys that share a createdAt", async () => {
