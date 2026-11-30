@@ -239,7 +239,8 @@ instead. A request that gets an answer other than a rotation or `invalid_grant` 
 malformed body, or another error) releases its claim, so another worker may
 present that refresh token again. A request that fails with no answer once it
 was sent (a transport error, or a body that cannot be read) keeps its
-dispatched claim: the server may have consumed the refresh token, so no
+dispatched claim (a refresh is shared, so it is sent without the caller's
+abort signal): the server may have consumed the refresh token, so no
 worker presents it again, and the session needs a new authorization unless a
 late rotation is stored. The holder's release first waits for its own claim
 renewal still in flight (at most until the claim's held-until), so that
@@ -328,16 +329,16 @@ writer wins). Each authorization request binds the registration it names to its
 pending authorization. Its code exchange, sent through `coordinateFetch()` on
 any worker, presents that client (with the client authentication method the
 SDK chose) however the session's registration changed meanwhile, and its
-tokens are stored together with that registration, which becomes the
-session's: later refreshes present the client that obtained the tokens.
+tokens are stored together with that registration, in the same write. A
+refresh sent through `coordinateFetch()` presents the registration stored
+with its refresh token, whatever registration is saved later.
 `clientInformation()` always answers the session's registration, also while a
-callback is in progress. An exchange sent without `coordinateFetch()`, or
-when the provider has an `addClientAuthentication` option, uses the client the
-SDK read. A request naming a client the provider never read
+callback is in progress. A token request is presented with another
+registration only when it belongs to the issuer of the registration the SDK
+read; otherwise, without `coordinateFetch()`, or when the provider has an
+`addClientAuthentication` option, it uses the client the SDK read. A request naming a client the provider never read
 or saved binds none, and its callback uses the session's registration, as one
-started before 0.2.0 does. On a compare-and-set store the tokens and the
-registration are written in one write; without compare-and-set the tokens are
-written first, then the registration (last writer wins). A clear that retires
+started before 0.2.0 does. A clear that retires
 pending authorizations (`"all"`, `"state"` or `"verifier"`) deletes every
 listed record of the retired generations, and a callback, or an exchange
 finished without one, reclaims its own entry. A start lists its record
@@ -418,9 +419,10 @@ remove the tokens in one write. A store that bounds its pending
 authorizations must refuse a new one while it is full of live ones, never
 drop a live one to make room.
 `compareAndSetTokens()` must honour `pendingGeneration` atomically with its
-version check, and store `clientInformation`, when given, as the session's
-registration in the same write; `getTokenRecord()` returns the registration
-together with the tokens. Removing tokens must write
+version check, and store `clientInformation` (the registration that obtained
+the tokens) with the tokens in the same write, keeping the stored one for a
+write of tokens without it and dropping it with a removal; `getTokenRecord()`
+returns it together with the tokens. Removing tokens must write
 a new version, and a removal written with `rejectedVersion` reports it from
 `getTokenRecord()`. Without the pending-authorization operations it keeps one
 pending authorization per session in `setState()`/`setCodeVerifier()`,
