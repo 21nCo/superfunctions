@@ -94,24 +94,25 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
 /**
  * Callbacks in progress per OAuth provider. A provider exchanges the code of
  * the authorization its last validated callback took, so callbacks sharing a
- * provider run one at a time, across every target opened with it. A callback
- * holds the next one only until it settles or its target closes, so a stalled
- * token exchange never blocks the provider's other targets past that close.
+ * provider run one at a time, across every target opened with it. Closing a
+ * target ends its callback's requests (see `streamableHttpTarget()`), so a
+ * stalled token exchange holds the others only until its target closes.
  */
 const providerCallbacks = new WeakMap<object, Promise<unknown>>();
 
-function serialiseCallback<T>(
-  provider: object | undefined,
-  run: () => Promise<T>,
-  local: { tail: Promise<unknown> },
-  closed: Promise<void>,
-): Promise<T> {
+function serialiseCallback<T>(provider: object | undefined, run: () => Promise<T>, local: { tail: Promise<unknown> }): Promise<T> {
   const tail = provider ? providerCallbacks.get(provider) ?? Promise.resolve() : local.tail;
   const result = tail.then(run);
-  const next = Promise.race([result.catch(() => undefined), closed]);
+  const next = result.catch(() => undefined);
   if (provider) providerCallbacks.set(provider, next);
   else local.tail = next;
   return result;
+}
+
+function targetClosedError(): Error {
+  return Object.assign(new Error("The McpFn target closed before its OAuth callback completed"), {
+    code: "MCPFN_TARGET_CLOSED",
+  });
 }
 
 function abortReason(signal: AbortSignal): unknown {
@@ -133,17 +134,31 @@ export function streamableHttpTarget(
     descriptor: { url: descriptorUrl.toString() },
     open: () => {
       const provider = options.authProvider as StateValidatingOAuthProvider | undefined;
-      const transport = new StreamableHTTPClientTransport(
-        targetUrl,
-        provider?.coordinateFetch
-          ? { ...options, fetch: provider.coordinateFetch(options.fetch) }
-          : options,
-      );
+      const closing = new AbortController();
+      let callbacksRunning = 0;
+      const send: FetchLike = provider?.coordinateFetch
+        ? provider.coordinateFetch(options.fetch)
+        : options.fetch ?? ((input, init) => fetch(input, init));
+      // A request a callback sends fails once its target closes, and a response
+      // that arrives later is never applied: the callback settles, without
+      // storing tokens, and the provider's next callback can run.
+      const fetchUntilClosed: FetchLike = (input, init) => {
+        if (callbacksRunning === 0) return send(input, init);
+        if (closing.signal.aborted) return Promise.reject(targetClosedError());
+        return new Promise<Response>((resolve, reject) => {
+          const onClose = () => reject(targetClosedError());
+          closing.signal.addEventListener("abort", onClose, { once: true });
+          send(input, init).then(resolve, reject)
+            .finally(() => closing.signal.removeEventListener("abort", onClose));
+        });
+      };
+      const transport = new StreamableHTTPClientTransport(targetUrl, { ...options, fetch: fetchUntilClosed });
       const callbacks = { tail: Promise.resolve() as Promise<unknown> };
-      let markClosed!: () => void;
-      const closed = new Promise<void>((resolve) => { markClosed = resolve; });
       const finish = async (authorizationCode: string, state: string | undefined) => {
+        // A callback queued behind another never takes its state once its target closed.
+        if (closing.signal.aborted) throw targetClosedError();
         let taken = false;
+        callbacksRunning += 1;
         try {
           await provider?.validateAuthorizationState?.(state);
           taken = true;
@@ -153,15 +168,17 @@ export function streamableHttpTarget(
           // retried one) leaves the callback that did take it alone.
           if (taken) await provider?.invalidatePendingAuthorization?.(state);
           throw error;
+        } finally {
+          callbacksRunning -= 1;
         }
       };
       return {
         transport,
         finishAuthorization: (authorizationCode, state) =>
-          serialiseCallback(provider, () => finish(authorizationCode, state), callbacks, closed),
+          serialiseCallback(provider, () => finish(authorizationCode, state), callbacks),
         terminateSession: () => transport.terminateSession(),
         close: () => {
-          markClosed();
+          closing.abort();
           return transport.close();
         },
       };

@@ -113,13 +113,18 @@ export interface McpFnOAuthSessionStore {
   getClientInformation(): Promise<OAuthClientInformationMixed | undefined>;
   setClientInformation(value: OAuthClientInformationMixed): Promise<void>;
   /**
-   * Stores a registration the MCP SDK saves, unless the session already holds
-   * one for the same `issuer` with another `client_id` (a concurrent start
-   * registered first): that one is kept. Resolves the registration the
-   * session holds, so concurrent starts share it. Atomic on versioned stores.
-   * Without it, concurrent registrations are last-writer-wins.
+   * Stores a registration made after the caller read the session's
+   * registration (`readClientId`: the `client_id` it read, `undefined` for
+   * none), unless another registration for the same `issuer` was stored
+   * since that read (a concurrent start registered first): that one is
+   * kept. Resolves the registration the session holds, so concurrent starts
+   * share it. Atomic on versioned stores. Without it, concurrent
+   * registrations are last-writer-wins.
    */
-  shareClientInformation?(value: OAuthClientInformationMixed): Promise<OAuthClientInformationMixed>;
+  shareClientInformation?(
+    value: OAuthClientInformationMixed,
+    readClientId: string | undefined,
+  ): Promise<OAuthClientInformationMixed>;
   getTokens(): Promise<OAuthTokens | undefined>;
   setTokens(value: OAuthTokens): Promise<void>;
   /** Single-slot verifier, used only by stores without pending-authorization records. */
@@ -294,8 +299,11 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
     this.client = structuredClone(value);
   }
 
-  async shareClientInformation(value: OAuthClientInformationMixed): Promise<OAuthClientInformationMixed> {
-    if (!registeredConcurrently(this.client, value)) this.client = structuredClone(value);
+  async shareClientInformation(
+    value: OAuthClientInformationMixed,
+    readClientId: string | undefined,
+  ): Promise<OAuthClientInformationMixed> {
+    if (!registeredConcurrently(this.client, value, readClientId)) this.client = structuredClone(value);
     return structuredClone(this.client!);
   }
 
@@ -853,10 +861,10 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     consistency: versioned ? "compare-and-set" : "last-writer-wins",
     getClientInformation: () => get("client"),
     setClientInformation: async (value) => { await write("client", value); },
-    async shareClientInformation(value) {
+    async shareClientInformation(value, readClientId) {
       for (let attempt = 0; attempt < TOKEN_RECORD_WRITE_ATTEMPTS; attempt += 1) {
         const stored = await read<OAuthClientInformationMixed>("client");
-        if (registeredConcurrently(stored.value, value)) return stored.value!;
+        if (registeredConcurrently(stored.value, value, readClientId)) return stored.value!;
         if (await write("client", value, versioned ? { expectedVersion: conditionOf(stored) } : undefined)) {
           return value;
         }
@@ -1148,14 +1156,19 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
   };
 }
 
-/** `stored` is another registration for `value`'s issuer: a concurrent start made it first. */
+/**
+ * `stored` is another registration for `value`'s issuer, stored after the
+ * caller read `readClientId`: a concurrent start made it first.
+ */
 function registeredConcurrently(
   stored: OAuthClientInformationMixed | undefined,
   value: OAuthClientInformationMixed,
+  readClientId: string | undefined,
 ): boolean {
   const issuer = (value as { issuer?: unknown }).issuer;
   return typeof issuer === "string" && stored !== undefined &&
-    (stored as { issuer?: unknown }).issuer === issuer && stored.client_id !== value.client_id;
+    (stored as { issuer?: unknown }).issuer === issuer &&
+    stored.client_id !== value.client_id && stored.client_id !== readClientId;
 }
 
 function tokenRecordMeta(parsed: unknown): TokenRecordMeta {

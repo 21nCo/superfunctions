@@ -185,7 +185,7 @@ describe("McpFn first-class transports", () => {
     await b.close?.();
   });
 
-  it("lets the next callback on a provider run once the target of a stalled exchange closes", async () => {
+  it("ends a stalled callback when its target closes, keeping callbacks on the provider one at a time", async () => {
     const events: string[] = [];
     const provider: OAuthClientProvider & {
       validateAuthorizationState(state: string | undefined): Promise<void>;
@@ -195,7 +195,7 @@ describe("McpFn first-class transports", () => {
       clientMetadata: { redirect_uris: ["https://client.example.com/callback"] },
       clientInformation: async () => ({ client_id: "client" }),
       tokens: async () => undefined,
-      saveTokens: async () => undefined,
+      saveTokens: async () => { events.push("save"); },
       redirectToAuthorization: async () => undefined,
       saveCodeVerifier: async () => undefined,
       codeVerifier: async () => "v".repeat(43),
@@ -210,16 +210,37 @@ describe("McpFn first-class transports", () => {
       signal: new AbortController().signal,
       diagnostic: async () => undefined,
     });
-    // The first target's authorization server never answers.
-    const stalled = await open(() => new Promise<Response>(() => undefined));
+    // The first target's server answers only after its target closed, and ignores the abort.
+    let answer!: () => void;
+    const late = new Promise<void>((resolve) => { answer = resolve; });
+    const stalled = await open(async () => {
+      await late;
+      return new Response("unavailable", { status: 503 });
+    });
+    const queued = await open(async () => new Response("unavailable", { status: 503 }));
     const other = await open(async () => new Response("unavailable", { status: 503 }));
-    void stalled.finishAuthorization!("code-a", "test-state-a");
-    const next = other.finishAuthorization!("code-b", "test-state-b");
+    const first = stalled.finishAuthorization!("code-a", "test-state-a");
+    const second = queued.finishAuthorization!("code-b", "test-state-b");
+    const third = other.finishAuthorization!("code-c", "test-state-c");
     await new Promise((resolve) => setTimeout(resolve, 20));
+    await queued.close?.();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The next callbacks still wait for the one in progress.
     expect(events).toEqual(["validate:test-state-a"]);
     await stalled.close?.();
-    await expect(next).rejects.toBeDefined();
-    expect(events).toEqual(["validate:test-state-a", "validate:test-state-b", "abandon:test-state-b"]);
+    await expect(first).rejects.toMatchObject({ code: "MCPFN_TARGET_CLOSED" });
+    // A queued callback whose target closed never takes its state.
+    await expect(second).rejects.toMatchObject({ code: "MCPFN_TARGET_CLOSED" });
+    await expect(third).rejects.toBeDefined();
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The closed callback ended before the next one validated, and its late answer was not applied.
+    expect(events).toEqual([
+      "validate:test-state-a",
+      "abandon:test-state-a",
+      "validate:test-state-c",
+      "abandon:test-state-c",
+    ]);
     await other.close?.();
   });
 

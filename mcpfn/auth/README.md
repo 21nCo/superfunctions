@@ -322,10 +322,12 @@ encrypted session also refuses a state whose earlier record is still listed
 (within its retention grace after it was completed, cleared or expired), so
 cleanup of the earlier flow can never remove the new one. Use a new state for
 each authorization. When workers sharing a session register a client
-concurrently, the first registration stored for an authorization server is
-kept (atomically on a versioned store) and every worker's authorization request
-names it, so each callback exchanges its code under the client its request
-used; without versioning, concurrent registrations are last-writer-wins. A clear that retires
+concurrently (each after reading no registration, or the same one), the first
+registration stored for an authorization server is kept (atomically on a
+versioned store) and every worker's authorization request names it, so each
+callback exchanges its code under the client its request used. A registration
+saved after reading the one it replaces, or without a read, replaces it.
+Without versioning, concurrent registrations are last-writer-wins. A clear that retires
 pending authorizations (`"all"`, `"state"` or `"verifier"`) deletes every
 listed record of the retired generations, and a callback, or an exchange
 finished without one, reclaims its own entry. A start lists its record

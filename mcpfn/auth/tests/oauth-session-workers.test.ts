@@ -3143,5 +3143,16 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         await expect(callback.clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
       }
     });
+
+    it("replaces the registration when a save follows a read of the one it replaces", async () => {
+      const session = sharedSession(kind);
+      const client = (clientId: string) =>
+        ({ client_id: clientId, redirect_uris: [REDIRECT], issuer: ISSUER }) as OAuthClientInformationFull;
+      const provider = worker(session());
+      await provider.saveClientInformation(client("test-client-0"));
+      await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
+      await provider.saveClientInformation(client("test-client-1"));
+      await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-1" });
+    });
   },
 );

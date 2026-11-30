@@ -208,6 +208,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
    * stored first: its authorization request names the stored one instead.
    */
   private sharedRegistration?: { registered: string; stored: string };
+  /** The registration `clientInformation()` last read, until a save uses it. */
+  private readRegistration?: { clientId: string | undefined };
   /** Verifiers saved by this instance; each request binds the one its challenge names. */
   private readonly recentVerifiers: string[] = [];
   /** The authorization whose callback this instance validated and has not exchanged yet. */
@@ -354,6 +356,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
 
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
     const information = await this.store.getClientInformation();
+    this.readRegistration = { clientId: information?.client_id };
     // Client information saved before the MCP SDK recorded the authorization
     // server's issuer cannot prove where its client secret belongs: the SDK
     // would present it to whichever server an MCP server names first. Drop
@@ -375,9 +378,16 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       storage: this.store.security,
     });
     try {
+      // A registration the SDK made after reading the session's is shared
+      // with a concurrent start's; a save without that read replaces it.
+      const read = this.readRegistration;
+      this.readRegistration = undefined;
       let stored = value;
-      if (this.store.shareClientInformation) stored = await this.store.shareClientInformation(value);
-      else await this.store.setClientInformation(value);
+      if (read && this.store.shareClientInformation) {
+        stored = await this.store.shareClientInformation(value, read.clientId);
+      } else {
+        await this.store.setClientInformation(value);
+      }
       this.sharedRegistration = stored.client_id === value.client_id
         ? undefined
         : { registered: value.client_id, stored: stored.client_id };
