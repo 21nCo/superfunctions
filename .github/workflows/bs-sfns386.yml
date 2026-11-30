@@ -1,0 +1,80 @@
+name: SFNS-386 own-dist race repro
+
+# Measurement only (blacksmith-quota-runs branch, never merged). Reproduces the own-dist race: `test` depends on
+# `^build` only, so when another package's test needs @mcpfn/auth#build, Turbo replays that build from the local cache
+# (rewriting mcpfn/auth/dist) while @mcpfn/auth#test reads dist. Each copy builds once, then runs the test graph
+# `iterations` times with the test results uncached, timestamping Turbo's output and every file event under mcpfn/auth.
+# Variants: replay (auth + testing), replay under CPU stress, and control (auth alone under stress: auth#build is not in
+# its graph). Runs only on a push to this branch that changes the trigger file; no pull request runs it.
+on:
+  push:
+    branches: [blacksmith-quota-runs]
+    paths: [".github/blacksmith-trials/sfns386.json"]
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: ${{ matrix.variant }} copy ${{ matrix.copy }}
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [replay, replay-stress, control-stress]
+        copy: [1, 2, 3, 4, 5]
+    env:
+      ITERATIONS: "10"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci --ignore-scripts
+      - run: npm rebuild esbuild
+      - run: npm rebuild better-sqlite3
+      - run: node scripts/ci-install-rollup-native.mjs
+      - run: sudo apt-get install -y -q inotify-tools stress-ng > /dev/null
+      - name: Build (fills the local Turbo cache)
+        env:
+          TURBO_CACHE: local:rw
+        run: ./node_modules/.bin/turbo run build --filter=@mcpfn/testing...
+      - name: Test graph
+        run: |
+          mkdir -p test-results
+          for filters in "--filter=@mcpfn/auth --filter=@mcpfn/testing" "--filter=@mcpfn/auth"; do
+            echo "## turbo run test $filters"
+            ./node_modules/.bin/turbo run test $filters --dry=json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const t of JSON.parse(s).tasks)if(t.taskId.startsWith("@mcpfn/"))console.log(t.taskId,"<-",t.dependencies.join(" "))})'
+          done | tee test-results/graph.txt
+      - name: Repeat the test graph
+        continue-on-error: true
+        env:
+          TURBO_CACHE: local:r
+          NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
+        run: |
+          stamp() { perl -MTime::HiRes=time -MPOSIX=strftime -ne 'BEGIN{$|=1} my $t=time; printf "%s.%03d %s", strftime("%H:%M:%S",gmtime $t), ($t-int $t)*1000, $_'; }
+          inotifywait -m -r -q -e create,delete,close_write,moved_to,moved_from --exclude '/(node_modules|coverage|\.turbo)/' --format '%e %w%f' mcpfn/auth 2>/dev/null | stamp > test-results/auth-file-events.log &
+          case "${{ matrix.variant }}" in
+            replay) filters="--filter=@mcpfn/auth --filter=@mcpfn/testing" ;;
+            replay-stress) filters="--filter=@mcpfn/auth --filter=@mcpfn/testing"; stress-ng --cpu 4 --timeout 1800s -q & ;;
+            control-stress) filters="--filter=@mcpfn/auth"; stress-ng --cpu 4 --timeout 1800s -q & ;;
+          esac
+          for it in $(seq 1 "$ITERATIONS"); do
+            echo "=== iteration $it" | stamp | tee -a test-results/turbo.log
+            ./node_modules/.bin/turbo run test --concurrency=4 --continue $filters 2>&1 | stamp | tee -a test-results/turbo.log
+            printf '%s\t%s\n' "$it" "${PIPESTATUS[0]}" >> test-results/iterations.tsv
+          done
+          cat test-results/iterations.tsv
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sfns386-${{ matrix.variant }}-copy-${{ matrix.copy }}
+          path: test-results/
+          if-no-files-found: warn
+          retention-days: 7
