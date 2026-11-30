@@ -169,9 +169,9 @@ accept only what the client's types declare. The main changes:
 - For an index persisted in IndexedDB, use `createIndexedDbSearchClient()` and the client API (`index`, `search`,
   `remove`, `clear`, `dispose`); the client already depends on the IndexedDB adapter.
 - 0.3 does not migrate an index that 0.2 stored, so index your documents again through the new client.
-
-- `searchfn` is now ESM-only. From CommonJS, load it with `await import("searchfn")` (Node.js versions that support
-  `require()` of ES modules can also `require` it), or require `@searchfn/client` directly.
+- `searchfn` is now ESM-only. From CommonJS, load it with a dynamic `import("searchfn")` inside an async function
+  (Node.js versions that support `require()` of ES modules can also `require` it), or require `@searchfn/client`
+  directly.
 
 To stay on the old engine until you migrate, pin it: `npm install searchfn@0.2.0`.
 
