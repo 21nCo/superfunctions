@@ -36,6 +36,11 @@ export type CheckoutSessionStatus =
   | 'expired';
 
 export type BillFnOperationStatus = 'applied' | 'requires_action';
+/**
+ * What a refund's dispatch reported: the provider's `applied` or `requires_action`, or `unknown` while no answer
+ * decides it (before the provider answers, when the dispatch failed, or when it timed out after the request was sent).
+ */
+export type BillFnRefundOperationStatus = BillFnOperationStatus | 'unknown';
 export type BillFnChangeEffectiveAt = 'immediate' | 'next_renewal';
 export type BillFnProrationBehavior = 'provider_default' | 'prorate' | 'none';
 export type BillFnRefundMode = 'full' | 'prorated_remaining_period' | 'custom';
@@ -343,12 +348,21 @@ export interface BillFnRefund {
   provider: BillingProviderName;
   providerChargeId?: string;
   providerRefundId?: string;
+  /** The caller's idempotency key, unique within the billing account. */
+  idempotencyKey?: string;
   mode: BillFnRefundMode;
   amount?: number;
   currency?: string;
+  /** The charge's total in minor units of `currency`, when the provider reported it while refunding. */
+  chargeAmount?: number;
   reason?: string;
+  /**
+   * `pending` from before dispatch until the provider answers; a provider refund event (`refund.succeeded` or
+   * `refund.failed` on Dodo, `REFUND` on Apple) settles it to `succeeded` or `failed` afterwards.
+   */
   status: 'pending' | 'succeeded' | 'failed' | 'requires_action';
-  operationStatus: BillFnOperationStatus;
+  operationStatus: BillFnRefundOperationStatus;
+  clientAction?: BillFnClientAction;
   metadata?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
@@ -452,7 +466,19 @@ export interface BillFnProviderOperationResult {
   billingState?: BillFnVerifiedBillingState | null;
   clientAction?: BillFnClientAction;
   providerRefundId?: string;
+  /**
+   * For a refund: the charge's total in minor units of the refund currency, when the provider read it. BillFn
+   * refuses a full refund once the charge's stored partial refunds add up to it.
+   */
+  chargeAmount?: number;
   raw?: Record<string, unknown>;
+}
+
+/** A provider refund's settlement carried by a verified refund event. */
+export interface BillFnParsedRefundSettlement {
+  /** The provider's refund id, when the event names it. */
+  providerRefundId?: string;
+  outcome: 'succeeded' | 'failed';
 }
 
 export interface BillFnParsedWebhookEvent {
@@ -472,6 +498,8 @@ export interface BillFnParsedWebhookEvent {
    */
   checkoutReferenceSource?: 'provider' | 'metadata';
   billingState?: BillFnVerifiedBillingState;
+  /** Set on a refund event: BillFn settles the matching refund row (by refund id, or the charge's pending refund). */
+  refund?: BillFnParsedRefundSettlement;
   raw: Record<string, unknown>;
 }
 
@@ -968,6 +996,12 @@ export interface BillFnRefundChargeRequest {
   mode?: BillFnRefundMode;
   amount?: number;
   reason?: string;
+  /**
+   * 1 to 200 printable ASCII characters, scoped to the billing account. A call with a key that already has a refund
+   * returns that refund without calling the provider when the charge, mode and amount match (a target the call
+   * leaves out matches), and fails with `409 BILLFN_CONFLICT` when they differ.
+   */
+  idempotencyKey?: string;
 }
 
 /**
@@ -994,6 +1028,11 @@ export interface BillFnRefundAuthorizationInput {
   /** The currency BillFn records the refund in: that of the subscription's catalog price. */
   currency: string;
   reason?: string;
+  /**
+   * The request's idempotency key. A retry with the key of a stored refund is authorized again with that refund's
+   * target before BillFn returns it, so a policy that reserves a charge should approve the key that holds it.
+   */
+  idempotencyKey?: string;
 }
 
 export interface BillFnRestorePurchasesRequest {
@@ -1128,7 +1167,7 @@ export interface BillFnRefundChargeResponseData {
   refund: BillFnRefund;
   subscription: BillFnSubscription | null;
   entitlements: BillFnEntitlementSnapshot | null;
-  operationStatus: BillFnOperationStatus;
+  operationStatus: BillFnRefundOperationStatus;
   clientAction?: BillFnClientAction;
 }
 

@@ -4,7 +4,7 @@ from billfn import get_schema
 def test_schema_exposes_expected_version_and_tables() -> None:
     schema = get_schema()
 
-    assert schema["version"] == 6
+    assert schema["version"] == 7
     model_names = [table["modelName"] for table in schema["schemas"]]
     assert model_names == [
         "billingAccounts",

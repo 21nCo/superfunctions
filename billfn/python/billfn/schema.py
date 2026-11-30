@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-BILLFN_SCHEMA_VERSION = 6
+BILLFN_SCHEMA_VERSION = 7
 
 
 def get_schema() -> Dict[str, Any]:
@@ -177,12 +177,15 @@ def get_schema() -> Dict[str, Any]:
             "provider": {"type": "string", "required": True},
             "providerChargeId": {"type": "string", "required": False},
             "providerRefundId": {"type": "string", "required": False},
+            "idempotencyKey": {"type": "string", "required": False},
             "mode": {"type": "string", "required": True},
             "amount": {"type": "number", "required": False},
             "currency": {"type": "string", "required": False},
+            "chargeAmount": {"type": "number", "required": False},
             "reason": {"type": "string", "required": False},
             "status": {"type": "string", "required": True},
             "operationStatus": {"type": "string", "required": True},
+            "clientAction": {"type": "json", "required": False},
             "metadata": {"type": "json", "required": False},
             "createdAt": {"type": "string", "required": True},
             "updatedAt": {"type": "string", "required": True},
@@ -193,6 +196,11 @@ def get_schema() -> Dict[str, Any]:
             {
                 "name": "refunds_provider_refund_idx",
                 "fields": ["provider", "providerRefundId"],
+                "unique": True,
+            },
+            {
+                "name": "refunds_idempotency_idx",
+                "fields": ["billingAccountId", "idempotencyKey"],
                 "unique": True,
             },
         ],

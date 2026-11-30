@@ -235,6 +235,22 @@ describe('sandbox purchases in a production deployment', () => {
   });
 });
 
+describe('Apple refund notifications', () => {
+  it('carries a REFUND as a succeeded refund settlement of its transaction', async () => {
+    const [event] = (await notification({ ...renewal('Production'), notificationType: 'REFUND' }))!;
+
+    expect(event).toMatchObject({ providerChargeId: 'txn_1', refund: { outcome: 'succeeded' } });
+    // Apple names no refund id: BillFn settles the transaction's pending refund.
+    expect(event!.refund?.providerRefundId).toBeUndefined();
+  });
+
+  it.each(['DID_RENEW', 'REVOKE', 'REFUND_REVERSED'])('carries no refund settlement on %s', async (notificationType) => {
+    const [event] = (await notification({ ...renewal('Production'), notificationType }))!;
+
+    expect(event!.refund).toBeUndefined();
+  });
+});
+
 describe('Apple billing retry', () => {
   it.each([
     [1, 'active'],

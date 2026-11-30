@@ -877,6 +877,21 @@ describe('refundCharge -> POST /refunds', () => {
     });
   });
 
+  it('reports the payment total with a partial refund, so BillFn can tell when partial refunds cover it', async () => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      [`GET /payments/${PAYMENT_ID}/line-items`]: recorded.getPaymentLineItems.response,
+      'POST /refunds': recorded.createRefund.response
+    });
+
+    const partial = await provider(api.fetchMock).refundCharge?.(refundInput({ mode: 'custom', amount: 600 }));
+    const full = await provider(api.fetchMock).refundCharge?.(refundInput());
+
+    expect(partial?.chargeAmount).toBe((recorded.getSubscriptionPayment.response as { total_amount: number }).total_amount);
+    // A full refund does not read the payment, so it reports no total.
+    expect(full?.chargeAmount).toBeUndefined();
+  });
+
   it('refuses a partial amount in another currency than the payment before creating a refund', async () => {
     const api = dodoApi({
       [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,

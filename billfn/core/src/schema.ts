@@ -263,12 +263,15 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       provider: { type: 'string', required: true },
       providerChargeId: { type: 'string', required: false },
       providerRefundId: { type: 'string', required: false },
+      idempotencyKey: { type: 'string', required: false },
       mode: { type: 'string', required: true },
       amount: { type: 'number', required: false },
       currency: { type: 'string', required: false },
+      chargeAmount: { type: 'number', required: false },
       reason: { type: 'string', required: false },
       status: { type: 'string', required: true },
       operationStatus: { type: 'string', required: true },
+      clientAction: { type: 'json', required: false },
       metadata: { type: 'json', required: false },
       createdAt: { type: 'string', required: true },
       updatedAt: { type: 'string', required: true }
@@ -276,7 +279,8 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
     indexes: [
       { name: 'refunds_subscription_idx', fields: ['subscriptionId', 'updatedAt'] },
       { name: 'refunds_provider_charge_idx', fields: ['provider', 'providerChargeId'] },
-      { name: 'refunds_provider_refund_idx', fields: ['provider', 'providerRefundId'], unique: true }
+      { name: 'refunds_provider_refund_idx', fields: ['provider', 'providerRefundId'], unique: true },
+      { name: 'refunds_idempotency_idx', fields: ['billingAccountId', 'idempotencyKey'], unique: true }
     ]
   };
 
@@ -363,7 +367,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
   ];
 
   return {
-    version: 6,
+    version: 7,
     schemas
   };
 }

@@ -257,6 +257,40 @@ describe('router refunds', () => {
     expect(env.refundCharge.mock.calls[0][0].currency).toBe('USD');
   });
 
+  it('passes the idempotency key through and authorizes a retry with it before answering the stored refund', async () => {
+    const authorize = vi.fn<RefundAuthorizer>(() => true);
+    const env = await setup({ auth: { resolveSubject: () => CALLER }, refunds: { authorize } });
+
+    const first = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'router-key' });
+    const retried = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'router-key' });
+
+    expect(first.status).toBe(200);
+    expect(retried.status).toBe(200);
+    expect(retried.payload.data.refund.id).toBe(first.payload.data.refund.id);
+    expect(first.payload.data.refund.idempotencyKey).toBe('router-key');
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(authorize.mock.calls[1][0]).toMatchObject({
+      billingAccountId: 'ba_user_caller',
+      providerChargeId: first.payload.data.refund.providerChargeId,
+      mode: 'full',
+      idempotencyKey: 'router-key'
+    });
+
+    // A host that refuses the retry gets no stored refund back.
+    authorize.mockReturnValueOnce(false);
+    const refused = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'router-key' });
+    expect(refused.status).toBe(403);
+    expect(refused.payload.data).toBeUndefined();
+    // Nor does it learn that the key holds another refund: the host decides before the request is compared.
+    authorize.mockReturnValueOnce(false);
+    const probed = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'router-key', mode: 'custom', amount: 100 });
+    expect(probed.status).toBe(403);
+    const mismatched = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'router-key', mode: 'custom', amount: 100 });
+    expect(mismatched.status).toBe(409);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a named charge of another subscription before asking the host', async () => {
     const authorize = vi.fn<RefundAuthorizer>(() => true);
     const env = await setup({ auth: { resolveSubject: () => CALLER }, refunds: { authorize } });

@@ -167,6 +167,61 @@ The router refund acts on the resolved subject's own account. To refund
 another account, use `@billfn/admin` or call `billfn.refundCharge()` from host
 code, which do not use this hook.
 
+### Retries, repeated refunds and settlement
+
+A refund call may carry an `idempotencyKey`: 1 to 200 printable ASCII
+characters, scoped to the billing account. Send the same key when you retry a
+refund (after a timeout or a lost response, for example).
+
+- BillFn writes the refund with `status: "pending"` and the key before the
+  provider is called, so a refund has its id before any money moves. Two
+  concurrent calls with one key send one refund and answer with the same
+  refund id; the call that did not send it may answer while the refund is
+  still `pending`.
+- A call whose key already names a refund returns that refund without calling
+  the provider, when its `mode` and `amount` match and any `subscriptionId` or
+  `providerChargeId` it names is the stored one (a target it leaves out
+  matches). Anything else answers `409 BILLFN_CONFLICT` with
+  `details.reason` `idempotency_key_reused`. A retry through the router calls
+  `refunds.authorize` again, with the stored refund's target and the key
+  (`idempotencyKey`), before it answers; a policy that reserves a charge
+  should approve the key that holds the reservation.
+- A key answers its refund in whatever state it is in. When the provider
+  refused the refund before accepting it, the refund is `failed` (the error is
+  in `metadata.dispatchError`) and the call fails with the provider's error;
+  a retry with that key answers the failed refund, so use a new key to try
+  again. When the outcome is unknown (the request was sent but no answer came
+  back, or the transport failed), the refund stays `pending` with
+  `operationStatus: "unknown"` and the call fails with the provider's error; a
+  retry with the key answers the pending refund and never sends another.
+- Without a key, every call is a new refund, as before.
+
+A full refund answers `409 BILLFN_CONFLICT` without calling the provider when
+the charge already has a `pending` or `succeeded` full refund
+(`details.reason` `charge_fully_refunded`), or when its `pending` and
+`succeeded` partial refunds add up to the charge total the provider reported
+while refunding (`partial_refunds_cover_charge`; Dodo reports the payment's
+`total_amount` with a partial refund). Two concurrent full refunds of one
+charge with different keys send at most one. A `pending` full refund whose
+outcome is unknown holds the charge until its provider event settles it.
+Partial refunds stay allowed while the provider reports a refundable balance.
+
+The provider's refund event settles the stored refund: Dodo's
+`refund.succeeded` and `refund.failed`, and Apple's `REFUND` notification.
+BillFn finds the refund by the provider's refund id, or, when no refund has
+that id yet (Apple's `REFUND` names none), takes the charge's oldest `pending`
+refund without a provider refund id. The event's outcome replaces the status
+the provider's first answer gave (Dodo accepts a refund as `pending` and BillFn
+records an accepted refund as `succeeded` until the event arrives), and
+`metadata.billfnSettlement` names the event. A redelivery, or an event that
+occurred before the one that settled the refund, changes nothing. An event
+that matches no refund is acknowledged and recorded as the
+`refund.settlement.unmatched` metric. A refund that failed this way no longer
+holds the charge, so it can be refunded again.
+
+Prorated refund settlement is unchanged: BillFn records the amount the caller
+supplied for a `prorated_remaining_period` refund and does not compute one.
+
 Production must set `environment: "live_mode"` with a live mode Dodo key. The
 Dodo adapter calls Dodo's test mode (`https://test.dodopayments.com`) when
 `environment` is not set, where a live key is rejected.

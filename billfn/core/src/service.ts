@@ -68,6 +68,7 @@ import type {
   BillFnReconciliationJob,
   BillFnReconciliationJobKind,
   BillFnReconciliationJobResponse,
+  BillFnParsedRefundSettlement,
   BillFnRefund,
   BillFnRefundAuthorizationInput,
   BillFnRefundChargeRequest,
@@ -123,6 +124,8 @@ const TABLES = {
 } as const;
 
 const PROVIDER_EVENT_OCCURRED_AT_METADATA_KEY = 'billfnProviderEventOccurredAt';
+/** Refund metadata naming the provider event that settled the refund. */
+const REFUND_SETTLEMENT_METADATA_KEY = 'billfnSettlement';
 /** When the committed provider mutation that set the provider-state time started; it opens that mutation's window. */
 const PROVIDER_MUTATION_STARTED_AT_METADATA_KEY = 'billfnProviderMutationStartedAt';
 /** References a committed mutation's write dropped but could not record as replaced (`replacedReferencesPending`). */
@@ -274,6 +277,7 @@ type ParsedProviderEvent = {
   checkoutReferenceId?: string;
   checkoutReferenceSource?: 'provider' | 'metadata';
   billingState?: VerifiedBillingState;
+  refund?: BillFnParsedRefundSettlement;
   raw: Record<string, unknown>;
 };
 type ProviderProjectionContext = NonNullable<Awaited<ReturnType<typeof resolveProjectionContextForProviderState>>>;
@@ -313,6 +317,15 @@ function assertRefundModeAndAmount(mode: unknown, amount: unknown): asserts mode
 export interface RefundChargeOptions {
   /** Runs once the refund target is resolved and before the provider is called; throws to refuse. */
   authorize?: (target: Omit<BillFnRefundAuthorizationInput, 'request'>) => Promise<void>;
+}
+
+/** What a keyed refund call asked for, compared with the refund its key already names. */
+interface KeyedRefundRequest {
+  subject: BillableSubject;
+  requestedSubscriptionId?: string;
+  requestedChargeId?: string;
+  mode: BillFnRefundMode;
+  amount?: number;
 }
 
 export function createBillFnService(config: BillFnConfig) {
@@ -617,6 +630,57 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       subscriptionId: projection.subscription.id
     });
     return (await reconcileCommittedMutation(projection.subscription, projection.providerStateRaced.priceId)) ?? projection;
+  }
+
+  /**
+   * Answers a refund call whose idempotency key already names a refund, without calling the provider. A router call
+   * is authorized again for the stored refund's target first, so nothing about the refund reaches a caller the host
+   * refuses. The call must then ask for the same refund: a subscription or charge it names, its mode and its amount
+   * must match the stored refund's.
+   */
+  async function replayKeyedRefund(
+    stored: BillFnRefund,
+    billingAccount: BillFnBillingAccount,
+    request: KeyedRefundRequest,
+    authorize?: RefundChargeOptions['authorize']
+  ): Promise<BillFnRefundChargeResponse> {
+    const subscription = stored.subscriptionId
+      ? await getSubscriptionForAccount(deps, billingAccount.id, stored.subscriptionId)
+      : null;
+    if (authorize) {
+      await authorize({
+        subject: request.subject,
+        billingAccountId: billingAccount.id,
+        subscriptionId: stored.subscriptionId ?? '',
+        providerSubscriptionId: subscription?.providerSubscriptionId,
+        providerChargeId: stored.providerChargeId ?? undefined,
+        mode: stored.mode,
+        amount: stored.amount ?? undefined,
+        currency: stored.currency ?? '',
+        reason: stored.reason ?? undefined,
+        idempotencyKey: stored.idempotencyKey ?? undefined
+      });
+    }
+    if (
+      (request.requestedSubscriptionId !== undefined && request.requestedSubscriptionId !== stored.subscriptionId) ||
+      (request.requestedChargeId !== undefined && request.requestedChargeId !== stored.providerChargeId) ||
+      request.mode !== stored.mode ||
+      request.amount !== (stored.amount ?? undefined)
+    ) {
+      throw createBillFnError({
+        code: 'BILLFN_CONFLICT',
+        message: 'The idempotency key was already used for a different refund',
+        details: { reason: 'idempotency_key_reused', refundId: stored.id }
+      });
+    }
+    deps.metrics.track('refund.idempotent_replay', { provider: stored.provider, status: stored.status });
+    return ok({
+      refund: stored,
+      subscription,
+      entitlements: await applyGrants(grantDeps, billingAccount.id, await findEntitlementSnapshot(deps, billingAccount.id)),
+      operationStatus: stored.operationStatus,
+      ...(stored.clientAction ? { clientAction: stored.clientAction } : {})
+    });
   }
 
   /**
@@ -1172,8 +1236,18 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       // Only an absent mode means a full refund; an explicit null or other value is refused below.
       const mode = input.mode === undefined ? 'full' : input.mode;
       assertRefundModeAndAmount(mode, amount);
+      const idempotencyKey = readRefundIdempotencyKey(input.idempotencyKey);
       // A refund never creates a billing account: an account without one has nothing to refund.
       const billingAccount = await findBillingAccountForSubject(deps, subject);
+      const request: KeyedRefundRequest = { subject, requestedSubscriptionId, requestedChargeId, mode, amount };
+      if (billingAccount && idempotencyKey) {
+        // A key that already names a refund answers it before anything is resolved again: the refund may have
+        // canceled the subscription a fresh resolution would look for.
+        const stored = await findKeyedRefund(deps, billingAccount.id, idempotencyKey);
+        if (stored) {
+          return replayKeyedRefund(stored, billingAccount, request, options.authorize);
+        }
+      }
       const subscription = billingAccount
         ? requestedSubscriptionId
           ? await getSubscriptionForAccount(deps, billingAccount.id, requestedSubscriptionId)
@@ -1226,33 +1300,45 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         }
       }
       const provider = requireProvider(deps, providerName, 'refundCharge');
-      const operation = await provider.refundCharge({
-        subscription,
-        billingAccount,
-        providerChargeId,
-        mode,
-        amount,
-        currency,
-        reason
-      });
-
-      const timestamp = toIsoString(deps.now());
-      const refund = await createRefundRecord(deps, {
+      // The refund is written as pending before the provider sees it, so a retry with its key finds it.
+      const reservedAt = toIsoString(deps.now());
+      const reservation = await reserveRefundRecord(deps, {
         billingAccountId: billingAccount.id,
         subscriptionId: subscription.id,
         provider: providerName,
         providerChargeId,
-        providerRefundId: operation.providerRefundId,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
         mode,
         amount,
         currency,
         reason,
-        status: operation.operationStatus === 'applied' ? 'succeeded' : 'requires_action',
-        operationStatus: operation.operationStatus,
-        metadata: operation.raw,
-        createdAt: timestamp,
-        updatedAt: timestamp
+        status: 'pending',
+        operationStatus: 'unknown',
+        createdAt: reservedAt,
+        updatedAt: reservedAt
       });
+      if ('stored' in reservation) {
+        // A concurrent call with this key reserved it first; this call was authorized for its own target.
+        return replayKeyedRefund(reservation.stored, billingAccount, request);
+      }
+      let operation: BillFnProviderOperationResult;
+      try {
+        operation = await provider.refundCharge({
+          subscription,
+          billingAccount,
+          providerChargeId,
+          mode,
+          amount,
+          currency,
+          reason
+        });
+      } catch (error) {
+        await recordRefundDispatchFailure(deps, reservation.refund, error);
+        throw error;
+      }
+
+      const timestamp = toIsoString(deps.now());
+      const refund = await recordRefundDispatchResult(deps, reservation.refund, operation, timestamp);
 
       let projectedSubscription: BillFnSubscription | null = subscription;
       let projectedEntitlements = await findEntitlementSnapshot(deps, billingAccount.id);
@@ -1995,6 +2081,10 @@ async function processReconciliationJob(
         return;
       }
       const parsed = deserializeParsedWebhookEvent(asRecord(receipt.rawPayload)?.parsed);
+      if (parsed?.refund) {
+        await assertLease();
+        await settleRefundFromEvent(deps, job.provider, parsed);
+      }
       if (parsed?.billingState) {
         await assertLease();
         await processParsedWebhookEvent(deps, job.provider, parsed);
@@ -2175,6 +2265,7 @@ async function processReconciliationJob(
           });
           try {
             await assertLease();
+            await settleRefundFromEvent(deps, job.provider, event);
             await processParsedWebhookEvent(deps, job.provider, event);
           } catch (error) {
             if (!isBillFnNotFoundError(error)) {
@@ -4139,20 +4230,363 @@ function buildProviderEventBillingEventId(provider: BillingProviderName, provide
   return `evt_${provider}_${Buffer.from(providerEventId).toString('base64url')}`;
 }
 
-async function createRefundRecord(
-  deps: ServiceDeps,
-  input: Omit<BillFnRefund, 'id'>
-) {
-  const refund: BillFnRefund = {
-    id: deps.generateId('rfd'),
-    ...input
-  };
-  await deps.db.create({
+/** Printable ASCII (space to tilde), 1 to 200 characters. */
+const REFUND_IDEMPOTENCY_KEY_PATTERN = /^[\x20-\x7e]{1,200}$/;
+
+function readRefundIdempotencyKey(value: unknown): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'string' || !REFUND_IDEMPOTENCY_KEY_PATTERN.test(value)) {
+    throw createBillFnError({
+      code: 'BILLFN_VALIDATION_ERROR',
+      message: 'A refund idempotencyKey must be 1 to 200 printable ASCII characters'
+    });
+  }
+  return value;
+}
+
+/**
+ * The id of the refund a billing account's idempotency key names. Deriving it from the key makes the record's
+ * unique id hold one refund per key on every adapter, including those that do not enforce the schema's
+ * `(billingAccountId, idempotencyKey)` index.
+ */
+function buildKeyedRefundId(billingAccountId: string, idempotencyKey: string) {
+  const digest = createHash('sha256').update(`${billingAccountId}\n${idempotencyKey}`).digest('base64url');
+  return `rfd_key_${digest.slice(0, 32)}`;
+}
+
+async function findKeyedRefund(deps: ServiceDeps, billingAccountId: string, idempotencyKey: string) {
+  const stored = await getRefundById(deps, buildKeyedRefundId(billingAccountId, idempotencyKey));
+  if (stored && (stored.billingAccountId !== billingAccountId || stored.idempotencyKey !== idempotencyKey)) {
+    throw createBillFnError({
+      code: 'BILLFN_CONFLICT',
+      message: 'The refund idempotency key collides with another refund; use another key'
+    });
+  }
+  return stored;
+}
+
+function getRefundById(deps: ServiceDeps, id: string) {
+  return deps.db.findOne<BillFnRefund>({
     model: TABLES.refunds,
-    data: refund,
+    where: [{ field: 'id', operator: 'eq', value: id }],
     namespace: deps.namespace
   });
-  return refund;
+}
+
+/** The refunds recorded for a charge (or, without a charge id, for the subscription's refunds without one). */
+async function findChargeRefunds(deps: ServiceDeps, refund: BillFnRefund) {
+  if (refund.providerChargeId) {
+    return deps.db.findMany<BillFnRefund>({
+      model: TABLES.refunds,
+      where: [
+        { field: 'provider', operator: 'eq', value: refund.provider },
+        { field: 'providerChargeId', operator: 'eq', value: refund.providerChargeId }
+      ],
+      namespace: deps.namespace
+    });
+  }
+  if (!refund.subscriptionId) {
+    return [];
+  }
+  const rows = await deps.db.findMany<BillFnRefund>({
+    model: TABLES.refunds,
+    where: [{ field: 'subscriptionId', operator: 'eq', value: refund.subscriptionId }],
+    namespace: deps.namespace
+  });
+  return rows.filter((row) => row.provider === refund.provider && !row.providerChargeId);
+}
+
+/**
+ * Why a full refund of the charge would repeat one: the charge has a pending or succeeded full refund, or its
+ * pending and succeeded partial refunds add up to the charge total the provider reported. Null when it would not.
+ */
+function findRepeatedFullRefund(rows: BillFnRefund[], refundId: string): string | null {
+  const live = rows.filter((row) => row.id !== refundId && (row.status === 'pending' || row.status === 'succeeded'));
+  if (live.some((row) => row.mode === 'full')) {
+    return 'charge_fully_refunded';
+  }
+  const reported = rows
+    .map((row) => row.chargeAmount)
+    .filter((value): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
+  if (reported.length === 0) {
+    return null;
+  }
+  const refunded = live.reduce((sum, row) => sum + (typeof row.amount === 'number' ? row.amount : 0), 0);
+  return refunded >= Math.max(...reported) ? 'partial_refunds_cover_charge' : null;
+}
+
+function repeatedFullRefundError(reason: string) {
+  return createBillFnError({
+    code: 'BILLFN_CONFLICT',
+    message: 'The charge already has a full refund, or partial refunds that cover it',
+    details: { reason }
+  });
+}
+
+/**
+ * Writes the refund as pending before dispatch. A key another call holds answers that call's refund. A full
+ * refund that would repeat one is refused, checked again after the write: two concurrent full refunds of one
+ * charge each see the other's row, so at most one is sent.
+ */
+async function reserveRefundRecord(
+  deps: ServiceDeps,
+  input: Omit<BillFnRefund, 'id'>
+): Promise<{ refund: BillFnRefund } | { stored: BillFnRefund }> {
+  const refund: BillFnRefund = {
+    id: input.idempotencyKey ? buildKeyedRefundId(input.billingAccountId, input.idempotencyKey) : deps.generateId('rfd'),
+    ...input
+  };
+  const full = refund.mode === 'full';
+  if (full) {
+    const repeated = findRepeatedFullRefund(await findChargeRefunds(deps, refund), refund.id);
+    if (repeated) {
+      throw repeatedFullRefundError(repeated);
+    }
+  }
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await deps.db.create({ model: TABLES.refunds, data: refund, namespace: deps.namespace });
+      break;
+    } catch (error) {
+      if (!input.idempotencyKey || !isDuplicateRecordError(error)) {
+        throw error;
+      }
+      const stored = await findKeyedRefund(deps, input.billingAccountId, input.idempotencyKey);
+      if (stored) {
+        return { stored };
+      }
+      // The row was removed by a reservation that was refused after its write; reserve the key again.
+      if (attempt >= 2) {
+        throw error;
+      }
+    }
+  }
+  if (full) {
+    const repeated = findRepeatedFullRefund(await findChargeRefunds(deps, refund), refund.id);
+    if (repeated) {
+      await deps.db.deleteMany({
+        model: TABLES.refunds,
+        where: [
+          { field: 'id', operator: 'eq', value: refund.id },
+          { field: 'status', operator: 'eq', value: 'pending' }
+        ],
+        namespace: deps.namespace
+      });
+      throw repeatedFullRefundError(repeated);
+    }
+  }
+  return { refund };
+}
+
+/**
+ * Whether a refund dispatch error leaves the provider's outcome unknown: an error that is not BillFn's own (a
+ * transport failure), or a provider error marked not retryable (a deadline after the request was sent).
+ */
+function isRefundOutcomeUnknown(error: unknown) {
+  const billFnError = readBillFnErrorShape(error);
+  return !billFnError || (billFnError.code === 'BILLFN_PROVIDER_ERROR' && billFnError.retryable !== true);
+}
+
+/** A BillFn error's code and retryability, read by shape so an error from another copy of the package counts. */
+function readBillFnErrorShape(error: unknown): { code: string; retryable?: boolean; message?: string } | null {
+  if (typeof error !== 'object' || error === null) {
+    return null;
+  }
+  const { code, retryable, message } = error as Record<string, unknown>;
+  if (typeof code !== 'string' || !code.startsWith('BILLFN_')) {
+    return null;
+  }
+  return {
+    code,
+    ...(typeof retryable === 'boolean' ? { retryable } : {}),
+    ...(typeof message === 'string' ? { message } : {})
+  };
+}
+
+/**
+ * A dispatch that failed before the provider accepted it marks the refund failed. One whose outcome is unknown
+ * leaves it pending (`operationStatus: 'unknown'`) for the provider's refund event, and a retry with its key
+ * answers it instead of sending another. The dispatch error is what the call reports, even if this write fails.
+ */
+async function recordRefundDispatchFailure(deps: ServiceDeps, refund: BillFnRefund, error: unknown) {
+  if (isRefundOutcomeUnknown(error)) {
+    deps.metrics.track('refund.outcome_unknown', { provider: refund.provider });
+    return;
+  }
+  try {
+    await deps.db.updateMany({
+      model: TABLES.refunds,
+      where: [
+        { field: 'id', operator: 'eq', value: refund.id },
+        { field: 'status', operator: 'eq', value: 'pending' }
+      ],
+      data: {
+        status: 'failed',
+        metadata: { dispatchError: describeDispatchError(error) },
+        updatedAt: toIsoString(deps.now())
+      },
+      namespace: deps.namespace
+    });
+  } catch {
+    deps.metrics.track('refund.failure_not_recorded', { provider: refund.provider });
+  }
+}
+
+function describeDispatchError(error: unknown): Record<string, unknown> {
+  return readBillFnErrorShape(error) ?? { message: error instanceof Error ? error.message : String(error) };
+}
+
+/**
+ * Records what the provider answered. A provider refund event that settled the refund meanwhile keeps its status;
+ * the answer still adds the refund id and the other details it carries.
+ */
+async function recordRefundDispatchResult(
+  deps: ServiceDeps,
+  refund: BillFnRefund,
+  operation: BillFnProviderOperationResult,
+  timestamp: string
+): Promise<BillFnRefund> {
+  const chargeAmount =
+    typeof operation.chargeAmount === 'number' && Number.isSafeInteger(operation.chargeAmount) && operation.chargeAmount > 0
+      ? operation.chargeAmount
+      : undefined;
+  const details: Partial<BillFnRefund> = {
+    ...(operation.providerRefundId ? { providerRefundId: operation.providerRefundId } : {}),
+    ...(chargeAmount !== undefined ? { chargeAmount } : {}),
+    ...(operation.clientAction ? { clientAction: operation.clientAction } : {}),
+    operationStatus: operation.operationStatus,
+    ...(operation.raw ? { metadata: operation.raw } : {}),
+    updatedAt: timestamp
+  };
+  const status: BillFnRefund['status'] = operation.operationStatus === 'applied' ? 'succeeded' : 'requires_action';
+  const answered = await deps.db.updateMany({
+    model: TABLES.refunds,
+    where: [
+      { field: 'id', operator: 'eq', value: refund.id },
+      { field: 'status', operator: 'eq', value: 'pending' }
+    ],
+    data: { ...details, status },
+    namespace: deps.namespace
+  });
+  if (answered === 1) {
+    return { ...refund, ...details, status, metadata: operation.raw };
+  }
+  const settled = await getRefundById(deps, refund.id);
+  if (!settled) {
+    return { ...refund, ...details, status, metadata: operation.raw };
+  }
+  const { metadata: _metadata, operationStatus: _operationStatus, ...answer } = details;
+  const kept: Partial<BillFnRefund> = {
+    ...answer,
+    ...(settled.providerRefundId ? { providerRefundId: settled.providerRefundId } : {})
+  };
+  await deps.db.updateMany({
+    model: TABLES.refunds,
+    where: [{ field: 'id', operator: 'eq', value: refund.id }],
+    data: kept,
+    namespace: deps.namespace
+  });
+  return { ...settled, ...kept };
+}
+
+/**
+ * Settles the refund a verified provider refund event names: by the provider's refund id, or, when no row has
+ * that id yet, the charge's oldest pending refund whose provider id is not known (a dispatch with an unknown
+ * outcome, or one still in flight). The provider's settlement replaces the dispatch answer's status; a redelivery
+ * of the same event, or an event older than the one that settled the row, changes nothing.
+ */
+async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProviderName, event: ParsedProviderEvent) {
+  const settlement = event.refund;
+  if (!settlement) {
+    return;
+  }
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const refund = await findSettledRefund(deps, provider, event, settlement);
+    if (!refund) {
+      deps.metrics.track('refund.settlement.unmatched', { provider, providerEventId: event.providerEventId });
+      return;
+    }
+    const previous = asRecord(asRecord(refund.metadata)?.[REFUND_SETTLEMENT_METADATA_KEY]);
+    const previousEventId = previous ? readString(previous, 'providerEventId') : null;
+    const previousOccurredAt = previous ? readString(previous, 'occurredAt') : null;
+    if (
+      previousEventId === event.providerEventId ||
+      (previousOccurredAt &&
+        event.occurredAt &&
+        (parseProviderEventTime(event.occurredAt) ?? 0) < (parseProviderEventTime(previousOccurredAt) ?? 0))
+    ) {
+      return;
+    }
+    const timestamp = toIsoString(deps.now());
+    const updated = await deps.db.updateMany({
+      model: TABLES.refunds,
+      where: [
+        { field: 'id', operator: 'eq', value: refund.id },
+        { field: 'updatedAt', operator: 'eq', value: refund.updatedAt }
+      ],
+      data: {
+        status: settlement.outcome,
+        ...(settlement.outcome === 'succeeded' ? { operationStatus: 'applied' } : {}),
+        ...(!refund.providerRefundId && settlement.providerRefundId ? { providerRefundId: settlement.providerRefundId } : {}),
+        metadata: mergeJson(refund.metadata, {
+          [REFUND_SETTLEMENT_METADATA_KEY]: {
+            providerEventId: event.providerEventId,
+            outcome: settlement.outcome,
+            ...(event.occurredAt ? { occurredAt: event.occurredAt } : {})
+          }
+        }),
+        updatedAt: timestamp
+      },
+      namespace: deps.namespace
+    });
+    if (updated === 1) {
+      deps.metrics.track('refund.settled', { provider, outcome: settlement.outcome });
+      return;
+    }
+  }
+  throw createBillFnError({
+    code: 'BILLFN_CONFLICT',
+    message: 'The refund changed while its provider event was being applied; the event is retried',
+    retryable: true
+  });
+}
+
+async function findSettledRefund(
+  deps: ServiceDeps,
+  provider: BillingProviderName,
+  event: ParsedProviderEvent,
+  settlement: BillFnParsedRefundSettlement
+) {
+  if (settlement.providerRefundId) {
+    const byId = await deps.db.findOne<BillFnRefund>({
+      model: TABLES.refunds,
+      where: [
+        { field: 'provider', operator: 'eq', value: provider },
+        { field: 'providerRefundId', operator: 'eq', value: settlement.providerRefundId }
+      ],
+      namespace: deps.namespace
+    });
+    if (byId) {
+      return byId;
+    }
+  }
+  if (!event.providerChargeId) {
+    return null;
+  }
+  const rows = await deps.db.findMany<BillFnRefund>({
+    model: TABLES.refunds,
+    where: [
+      { field: 'provider', operator: 'eq', value: provider },
+      { field: 'providerChargeId', operator: 'eq', value: event.providerChargeId }
+    ],
+    namespace: deps.namespace
+  });
+  const pending = rows
+    .filter((row) => row.status === 'pending' && !row.providerRefundId)
+    .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
+  return pending[0] ?? null;
 }
 
 async function createSubscriptionChangeRequestRecord(
@@ -5820,6 +6254,7 @@ function serializeParsedWebhookEvent(event: {
   checkoutReferenceId?: string;
   checkoutReferenceSource?: 'provider' | 'metadata';
   billingState?: NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
+  refund?: BillFnParsedRefundSettlement;
   raw: Record<string, unknown>;
 }) {
   return {
@@ -5834,6 +6269,7 @@ function serializeParsedWebhookEvent(event: {
     checkoutReferenceId: event.checkoutReferenceId,
     ...(event.checkoutReferenceSource ? { checkoutReferenceSource: event.checkoutReferenceSource } : {}),
     billingState: event.billingState,
+    ...(event.refund ? { refund: event.refund } : {}),
     raw: event.raw
   };
 }
@@ -5857,8 +6293,19 @@ function deserializeParsedWebhookEvent(value: unknown) {
     billingState: asRecord(record.billingState) as unknown as NonNullable<
       Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>
     > | undefined,
+    refund: readRefundSettlement(record.refund),
     raw: asRecord(record.raw) ?? {}
   };
+}
+
+function readRefundSettlement(value: unknown): BillFnParsedRefundSettlement | undefined {
+  const record = asRecord(value);
+  const outcome = record?.outcome;
+  if (!record || (outcome !== 'succeeded' && outcome !== 'failed')) {
+    return undefined;
+  }
+  const providerRefundId = readString(record, 'providerRefundId');
+  return { outcome, ...(providerRefundId ? { providerRefundId } : {}) };
 }
 
 function readString(record: Record<string, unknown>, key: string) {

@@ -4,6 +4,7 @@ import type {
   BillFnCreateCheckoutInput,
   BillFnImportSubscriptionInput,
   BillFnParseWebhookInput,
+  BillFnParsedRefundSettlement,
   BillFnParsedWebhookEvent,
   BillFnProviderAdapter,
   BillFnProviderOperationResult,
@@ -510,6 +511,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
         payment_id: paymentId,
         reason: input.reason
       };
+      let chargeAmount: number | undefined;
       if ((input.mode === 'custom' || input.mode === 'prorated_remaining_period') && input.amount !== undefined) {
         assertDodoRefundAmount(input.amount);
         // BillFn records the amount in the currency of the subscription's current catalog price; Dodo refunds it in
@@ -517,6 +519,9 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
         const payment = await get('payments', paymentId);
         const markers = await readDodoRefundMarkers(payment, (subscriptionId) => get('subscriptions', subscriptionId));
         const currency = assertDodoRefundCurrency(input, payment, markers);
+        // The payment's total, in the paid currency the refund amount was just shown to be in, lets BillFn refuse a
+        // full refund once partial refunds have returned all of it.
+        chargeAmount = readDodoChargeAmount(payment);
         // Dodo refunds part of a payment only through its line items, each up to its refundable amount, read in
         // the paid currency (without it Dodo answers in the settlement currency).
         const lineItems = await requestJson(fetchImpl, dodoUrl(baseUrl, ['payments', paymentId, 'line-items'], { currency }), {
@@ -552,6 +557,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       return {
         operationStatus: 'applied',
         providerRefundId: readString(refund, ['refund_id', 'id']),
+        ...(chargeAmount !== undefined ? { chargeAmount } : {}),
         raw: committedRaw(response)
       } satisfies BillFnProviderOperationResult;
     },
@@ -657,6 +663,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       const recordKind = dodoWebhookRecordKind(type, data);
       const revocation = recordKind === 'other' ? await readDodoRevocationState(type, data) : undefined;
       const billingState = recordKind === 'other' ? revocation?.state : mapDodoWebhookState(recordKind, data);
+      const refund = readDodoRefundSettlement(type, data);
 
       return [
         {
@@ -686,6 +693,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
                   ? 'metadata'
                   : undefined,
           billingState,
+          ...(refund ? { refund } : {}),
           raw: payload
         }
       ];
@@ -1071,6 +1079,29 @@ function isDodoRevocationEvent(type: string, data: Record<string, unknown>): 'fu
     return data.is_partial === false ? 'full' : 'partial';
   }
   return type === 'dispute.lost' || type === 'dispute.accepted' ? 'full' : null;
+}
+
+/**
+ * The settlement a `refund.succeeded` or `refund.failed` webhook reports for its refund. A payload whose own status
+ * contradicts its type settles nothing.
+ */
+function readDodoRefundSettlement(type: string, data: Record<string, unknown>): BillFnParsedRefundSettlement | undefined {
+  if (type !== 'refund.succeeded' && type !== 'refund.failed') {
+    return undefined;
+  }
+  const outcome = type === 'refund.succeeded' ? 'succeeded' : 'failed';
+  const status = readString(data, ['status']);
+  if (status && (status === 'succeeded' || status === 'failed') && status !== outcome) {
+    return undefined;
+  }
+  const providerRefundId = readString(data, ['refund_id']);
+  return { outcome, ...(providerRefundId ? { providerRefundId } : {}) };
+}
+
+/** A payment's `total_amount` when it is a positive integer in minor units. */
+function readDodoChargeAmount(payment: Record<string, unknown>): number | undefined {
+  const total = payment.total_amount;
+  return typeof total === 'number' && Number.isSafeInteger(total) && total > 0 ? total : undefined;
 }
 
 /** Dodo's `SubscriptionStatus` values (and `paused`, which older answers report for a held subscription). */

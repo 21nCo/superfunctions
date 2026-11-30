@@ -3,7 +3,7 @@ title: Schema
 description: The normalized BillFn persistence model in the current TypeScript core.
 ---
 
-`getSchema()` in `@billfn/core` currently returns version `6` with sixteen table definitions.
+`getSchema()` in `@billfn/core` currently returns version `7` with sixteen table definitions.
 
 ## Tables
 
@@ -46,6 +46,7 @@ Phase 1 relies on a few critical indexes:
 - `entitlementGrants.billingAccountId + createdAt` for an account's grants
 - `entitlementGrants.expiresAt` for the `lifecycle-events` job's expiry sweep
 - `lifecycleEvents.status + nextAttemptAt` for due events
+- `refunds.billingAccountId + idempotencyKey` as a unique refund idempotency key (schema 7; rows without a key are not constrained), and `refunds.provider + providerRefundId` for settlement by provider refund id
 
 ## Example
 
@@ -57,9 +58,13 @@ console.log(schema.version);
 console.log(schema.schemas.map((table) => table.modelName));
 ```
 
-The Python SDK mirrors schema version `6`. Both helpers expose the same sixteen logical model names and mark record identifiers as unique.
+The Python SDK mirrors schema version `7`. Both helpers expose the same sixteen logical model names and mark record identifiers as unique.
 
 ## Migrations
+
+### Schema 6 to 7 (`@billfn/core` 0.9.0)
+
+Version `7` adds three optional fields to `refunds`: `idempotencyKey` (string), `chargeAmount` (number, the charge total in minor units a provider reported while refunding) and `clientAction` (json, the provider's client action, returned again when a retry answers the stored refund), and one unique index, `refunds_idempotency_idx` on `billingAccountId, idempotencyKey`. Create them before deploying `@billfn/core` 0.9.0: every `refundCharge` writes the refund (with `status: "pending"`) before calling the provider, and a keyed refund's id is derived from its billing account and key, so its unique `id` holds one refund per key even on adapters that do not create the index. Rows without a key leave `idempotencyKey` null, which the unique index does not constrain on Postgres, MySQL or SQLite (D1). No backfill is needed. The migration is additive, so rolling back to 0.8.x leaves the fields and index unused; refunds written as `pending` by 0.9.0 whose dispatch never answered stay `pending`.
 
 ### Schema 5 to 6 (`@billfn/core` 0.6.0)
 
