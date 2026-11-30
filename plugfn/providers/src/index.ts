@@ -34,3 +34,16 @@ export {
   GitHubAppRevokeHandle,
 } from './github-app/index.js';
 export type { GitHubAppMinter, GitHubAppMinterOptions, GitHubAppMintScope, GitHubAppScope } from './github-app/index.js';
+export {
+  createCloudflareTokenMinter,
+  createCloudflareTokenScopeGrammar,
+  CloudflareTokenRevokeHandle,
+} from './cloudflare-tokens/index.js';
+export type {
+  CloudflarePermissionCatalogue,
+  CloudflareTokenInstallation,
+  CloudflareTokenListing,
+  CloudflareTokenMinter,
+  CloudflareTokenMinterOptions,
+  CloudflareTokenScope,
+} from './cloudflare-tokens/index.js';
