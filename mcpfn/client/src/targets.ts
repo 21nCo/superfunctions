@@ -140,23 +140,30 @@ export function streamableHttpTarget(
         ? provider.coordinateFetch(options.fetch)
         : options.fetch ?? ((input, init) => fetch(input, init));
       // A request a callback sends fails once its target closes: the close
-      // aborts it (one not yet sent is never sent, a body still arriving is
-      // not read), and a response that arrives later is never applied. The
-      // callback settles without storing tokens, and the next one can run.
-      const fetchUntilClosed: FetchLike = (input, init) => {
+      // aborts it (one not yet sent is never sent), and its response,
+      // body included, is read within the close, so a response or body that
+      // arrives later is never applied. The callback settles without storing
+      // tokens, and the next one can run.
+      const fetchUntilClosed: FetchLike = async (input, init) => {
         if (callbacksRunning === 0) return send(input, init);
-        if (closing.signal.aborted) return Promise.reject(targetClosedError());
+        if (closing.signal.aborted) throw targetClosedError();
         const request = new AbortController();
         const caller = init?.signal;
+        const onCallerAbort = () => request.abort(caller!.reason);
+        const onClose = () => request.abort(targetClosedError());
         if (caller?.aborted) request.abort(caller.reason);
-        caller?.addEventListener("abort", () => request.abort(caller.reason), { once: true });
-        return new Promise<Response>((resolve, reject) => {
-          closing.signal.addEventListener("abort", () => {
-            request.abort(targetClosedError());
-            reject(targetClosedError());
-          }, { once: true });
-          send(input, { ...init, signal: request.signal }).then(resolve, reject);
-        });
+        caller?.addEventListener("abort", onCallerAbort, { once: true });
+        closing.signal.addEventListener("abort", onClose, { once: true });
+        try {
+          const response = await untilAborted(send(input, { ...init, signal: request.signal }), closing.signal);
+          // An event stream is not a token response; it ends with its request.
+          if (!response.body || response.headers.get("content-type")?.includes("text/event-stream")) return response;
+          const body = await untilAborted(response.arrayBuffer(), closing.signal);
+          return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+        } finally {
+          caller?.removeEventListener("abort", onCallerAbort);
+          closing.signal.removeEventListener("abort", onClose);
+        }
       };
       const transport = new StreamableHTTPClientTransport(targetUrl, { ...options, fetch: fetchUntilClosed });
       const callbacks = { tail: Promise.resolve() as Promise<unknown> };
@@ -184,7 +191,7 @@ export function streamableHttpTarget(
           serialiseCallback(provider, () => finish(authorizationCode, state), callbacks),
         terminateSession: () => transport.terminateSession(),
         close: () => {
-          closing.abort();
+          closing.abort(targetClosedError());
           return transport.close();
         },
       };

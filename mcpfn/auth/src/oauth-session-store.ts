@@ -832,6 +832,24 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     }
   };
   /**
+   * Withdraws the entry a start added when the start fails before writing
+   * its record: only that entry (a sibling listed for the same state stays),
+   * and unlisted rather than reclaimed, as no record was written for it, so
+   * the same state can be started again. A failure leaves the entry live
+   * until the authorization expires and is reclaimed after that.
+   */
+  const withdrawPendingEntry = async (added: PendingIndexEntry) => {
+    try {
+      await updatePendingIndex((live) => ({
+        entries: live.filter((entry) => entry.part !== added.part ||
+          entry.expiresAt !== added.expiresAt || entry.generation !== added.generation),
+        reclaim: [],
+      }));
+    } catch {
+      // Bookkeeping only; see above.
+    }
+  };
+  /**
    * Called after a pending record is written without a condition (a start,
    * or a binding on an unversioned store), so that no record outlives its
    * entry. The index and generation are read after the write. A record whose
@@ -1013,7 +1031,7 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       try {
         await options.store.delete(key("state"));
       } catch (error) {
-        await forgetPendingRecord(part);
+        await withdrawPendingEntry({ part, expiresAt: value.expiresAt, generation });
         throw error;
       }
       const { codeVerifier: _unbound, ...created } = value;

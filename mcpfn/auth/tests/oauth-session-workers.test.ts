@@ -3114,6 +3114,34 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       },
     );
 
+    it.skipIf(kind === "memory")(
+      "withdraws only its own entry when retiring the legacy slot fails, so the same state can start again",
+      async () => {
+        const backend = recordStore(kind === "encrypted-versioned");
+        let failLegacyDelete = false;
+        const records: McpFnEncryptedSessionRecordStore = {
+          ...backend.store,
+          async delete(key) {
+            if (failLegacyDelete && key === "session-1:state") throw new Error("test legacy delete failure");
+            await backend.store.delete(key);
+          },
+        };
+        const session = () => createEncryptedMcpFnOAuthSessionStore({
+          namespace: "session-1",
+          keyRef: "test-key-ref",
+          cipher,
+          store: records,
+        });
+        const sibling = await worker(session()).state();
+        failLegacyDelete = true;
+        await expect(worker(session(), fixed).state()).rejects.toThrow("test legacy delete failure");
+        failLegacyDelete = false;
+        await expect(worker(session(), fixed).state()).resolves.toBe(REUSED);
+        await expect(worker(session()).validateAuthorizationState(REUSED)).resolves.toBeUndefined();
+        await expect(worker(session()).validateAuthorizationState(sibling)).resolves.toBeUndefined();
+      },
+    );
+
     it("shares one client registration between workers that register concurrently", async () => {
       const session = sharedSession(kind);
       const opened: URL[] = [];
@@ -3168,6 +3196,37 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
       await provider.saveClientInformation(client("test-client-1"));
       await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-1" });
+    });
+
+    it("shares one client registration between overlapping starts on one provider", async () => {
+      const session = sharedSession(kind);
+      const opened: URL[] = [];
+      const provider = worker(session(), { openAuthorization: (url: URL) => { opened.push(url); } });
+      // Two SDK auth() starts overlap: both find no registration, then both register.
+      await expect(provider.clientInformation()).resolves.toBeUndefined();
+      await expect(provider.clientInformation()).resolves.toBeUndefined();
+      for (const index of [0, 1]) {
+        await provider.saveClientInformation({
+          client_id: `test-client-${index}`,
+          redirect_uris: [REDIRECT],
+          issuer: ISSUER,
+        } as OAuthClientInformationFull);
+      }
+      for (const index of [0, 1]) {
+        const state = await provider.state();
+        await provider.saveCodeVerifier(`test-code-verifier-${index}`);
+        // An unrelated read between the save and the request changes nothing.
+        await provider.clientInformation();
+        const url = authorizationUrl(state, `test-code-verifier-${index}`);
+        url.searchParams.set("client_id", `test-client-${index}`);
+        await provider.redirectToAuthorization(url);
+      }
+      expect(opened.map((url) => url.searchParams.get("client_id"))).toEqual(["test-client-0", "test-client-0"]);
+      for (const url of opened) {
+        const callback = worker(session());
+        await callback.validateAuthorizationState(url.searchParams.get("state")!);
+        await expect(callback.clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
+      }
     });
   },
 );

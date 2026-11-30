@@ -115,10 +115,20 @@ export const DEFAULT_MCPFN_TOKEN_REFRESH_CLAIM_TTL_MS = 30_000;
 const TokenResponseSchema = OAuthTokensSchema.omit({ issuer: true });
 
 const RECENT_VERIFIER_LIMIT = 8;
+/** How long a read that found no registration waits for its start's registration. */
+const REGISTRATION_READ_TTL_MS = 60_000;
 const TOKEN_MEMORY_LIMIT = 32;
 const REFRESH_WAIT_FIRST_DELAY_MS = 10;
 const REFRESH_WAIT_MAX_DELAY_MS = 250;
 const TOKEN_WRITE_ATTEMPTS = 8;
+
+/** A `clientInformation()` read that found no usable registration. */
+interface RegistrationRead {
+  /** The `client_id` the session held at the read (a dropped legacy registration), if any. */
+  clientId: string | undefined;
+  /** Epoch milliseconds. */
+  at: number;
+}
 
 /** How a token request sent through `coordinateFetch()` ended, for the save that follows it. */
 type CoordinatedOutcome =
@@ -204,12 +214,18 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   /** Most recent state this instance issued whose authorization is not complete. */
   private lastIssuedState?: string;
   /**
-   * Set when this instance's registration lost to one a concurrent start
-   * stored first: its authorization request names the stored one instead.
+   * Registrations this instance saved that lost to one a concurrent start
+   * stored first, by the `client_id` registered: the authorization request
+   * naming one names the stored one instead while the session holds it.
    */
-  private sharedRegistration?: { registered: string; stored: string };
-  /** The registration `clientInformation()` last read, until a save uses it. */
-  private readRegistration?: { clientId: string | undefined };
+  private readonly lostRegistrations = new Map<string, string>();
+  /**
+   * Reads that found no usable registration, oldest first, each until the
+   * registration its start saves next (or `REGISTRATION_READ_TTL_MS`): the
+   * SDK registers only after such a read, so each start's save is shared
+   * against its own read, however many starts overlap on this instance.
+   */
+  private readonly registrationReads: RegistrationRead[] = [];
   /** Verifiers saved by this instance; each request binds the one its challenge names. */
   private readonly recentVerifiers: string[] = [];
   /** The authorization whose callback this instance validated and has not exchanged yet. */
@@ -356,23 +372,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
 
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
     const information = await this.store.getClientInformation();
-    this.readRegistration = { clientId: information?.client_id };
-    // A new start reads the registration first: an earlier one's choice ends.
-    this.sharedRegistration = undefined;
-    // Client information saved before the MCP SDK recorded the authorization
-    // server's issuer cannot prove where its client secret belongs: the SDK
-    // would present it to whichever server an MCP server names first. Drop
-    // such a confidential registration so the client registers again; store
-    // pre-registered confidential clients with their `issuer`.
-    if (!information || typeof (information as { issuer?: unknown }).issuer === "string") return information;
-    const secret = (information as { client_secret?: unknown }).client_secret;
-    if (secret === "") {
-      // An empty secret is no secret: keep the public registration without it.
-      const { client_secret: _empty, ...rest } = information as { client_secret?: string };
-      return rest as OAuthClientInformationMixed;
-    }
-    if (typeof secret === "string") return undefined;
-    return information;
+    const usable = usableClientInformation(information);
+    if (!usable) this.recordRegistrationRead(information?.client_id);
+    return usable;
   }
 
   async saveClientInformation(value: OAuthClientInformationMixed): Promise<void> {
@@ -380,23 +382,22 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       storage: this.store.security,
     });
     try {
-      // A registration the SDK made after reading the session's is shared
-      // with a concurrent start's; a save without that read replaces it.
-      const read = this.readRegistration;
-      this.readRegistration = undefined;
+      // A registration the SDK made after its start found none is shared
+      // with a concurrent start's; a save without such a read replaces it.
+      const read = this.takeRegistrationRead();
       let stored = value;
       if (read && this.store.shareClientInformation) {
         stored = await this.store.shareClientInformation(value, read.clientId);
       } else {
         await this.store.setClientInformation(value);
       }
-      this.sharedRegistration = stored.client_id === value.client_id
-        ? undefined
-        : { registered: value.client_id, stored: stored.client_id };
+      const shared = stored.client_id !== value.client_id;
+      if (shared) remember(this.lostRegistrations, value.client_id, stored.client_id);
+      else this.lostRegistrations.delete(value.client_id);
       await this.emit("client-registration", "succeeded", undefined, {
         clientId: stored.client_id,
         storage: this.store.security,
-        ...(this.sharedRegistration ? { shared: true } : {}),
+        ...(shared ? { shared: true } : {}),
       });
     } catch (error) {
       await this.emit("client-registration", "failed", readCode(error) ?? "MCPFN_OAUTH_STORAGE_FAILED", {
@@ -404,6 +405,24 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         storage: this.store.security,
       });
       throw error;
+    }
+  }
+
+  private recordRegistrationRead(clientId: string | undefined): void {
+    this.dropExpiredRegistrationReads();
+    this.registrationReads.push({ clientId, at: this.now() });
+    if (this.registrationReads.length > RECENT_VERIFIER_LIMIT) this.registrationReads.shift();
+  }
+
+  private takeRegistrationRead(): RegistrationRead | undefined {
+    this.dropExpiredRegistrationReads();
+    return this.registrationReads.shift();
+  }
+
+  private dropExpiredRegistrationReads(): void {
+    const now = this.now();
+    while (this.registrationReads.length && now - this.registrationReads[0]!.at >= REGISTRATION_READ_TTL_MS) {
+      this.registrationReads.shift();
     }
   }
 
@@ -459,14 +478,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       throw new Error("MCP authorization request is missing redirect_uri");
     }
     try {
-      const shared = this.sharedRegistration;
-      this.sharedRegistration = undefined;
-      if (shared && authorizationUrl.searchParams.get("client_id") === shared.registered) {
-        // The request of the start whose registration lost names the one the
-        // session holds, which its callback exchanges the code with.
-        authorizationUrl.searchParams.set("client_id", shared.stored);
-      }
       const client = await this.store.getClientInformation();
+      const winner = this.lostRegistrations.get(authorizationUrl.searchParams.get("client_id") ?? "");
+      if (winner !== undefined && client?.client_id === winner) {
+        // The request of a start whose registration lost names the one the
+        // session holds, which its callback exchanges the code with.
+        authorizationUrl.searchParams.set("client_id", winner);
+      }
       const registered = "redirect_uris" in (client ?? {}) &&
           Array.isArray((client as { redirect_uris?: unknown }).redirect_uris)
         ? (client as { redirect_uris: string[] }).redirect_uris
@@ -1418,6 +1436,27 @@ function positiveInteger(value: number, name: string): number {
     throw new Error(`McpFn OAuth ${name} must be a positive integer`);
   }
   return value;
+}
+
+/**
+ * Client information saved before the MCP SDK recorded the authorization
+ * server's issuer cannot prove where its client secret belongs: the SDK would
+ * present it to whichever server an MCP server names first. Such a
+ * confidential registration is dropped so the client registers again; store
+ * pre-registered confidential clients with their `issuer`.
+ */
+function usableClientInformation(
+  information: OAuthClientInformationMixed | undefined,
+): OAuthClientInformationMixed | undefined {
+  if (!information || typeof (information as { issuer?: unknown }).issuer === "string") return information;
+  const secret = (information as { client_secret?: unknown }).client_secret;
+  if (secret === "") {
+    // An empty secret is no secret: keep the public registration without it.
+    const { client_secret: _empty, ...rest } = information as { client_secret?: string };
+    return rest as OAuthClientInformationMixed;
+  }
+  if (typeof secret === "string") return undefined;
+  return information;
 }
 
 function remember<K, V>(map: Map<K, V>, key: K, value: V): void {

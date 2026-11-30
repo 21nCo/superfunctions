@@ -248,6 +248,71 @@ describe("McpFn first-class transports", () => {
     await other.close?.();
   });
 
+  it("ends a callback whose token response body stalls when its target closes, and never applies that body", async () => {
+    const events: string[] = [];
+    const provider: OAuthClientProvider & {
+      validateAuthorizationState(state: string | undefined): Promise<void>;
+      invalidatePendingAuthorization(state?: string): Promise<void>;
+    } = {
+      redirectUrl: "https://client.example.com/callback",
+      clientMetadata: { redirect_uris: ["https://client.example.com/callback"] },
+      clientInformation: async () => ({ client_id: "client" }),
+      tokens: async () => undefined,
+      saveTokens: async () => { events.push("save"); },
+      redirectToAuthorization: async () => undefined,
+      saveCodeVerifier: async () => undefined,
+      codeVerifier: async () => "v".repeat(43),
+      validateAuthorizationState: async (state) => { events.push(`validate:${state}`); },
+      invalidatePendingAuthorization: async (state) => { events.push(`abandon:${state}`); },
+    };
+    const open = (fetch: FetchLike) => streamableHttpTarget("https://mcp.example.com/mcp", {
+      authProvider: provider,
+      fetch,
+    }).open({
+      requestId: "test",
+      signal: new AbortController().signal,
+      diagnostic: async () => undefined,
+    });
+    // The token endpoint answers at once, but its body (which ignores the abort) arrives only later.
+    let finishBody!: () => void;
+    let tokenRequested!: () => void;
+    const requested = new Promise<void>((resolve) => { tokenRequested = resolve; });
+    const stalled = await open(async (input) => {
+      if (!String(input).endsWith("/token")) return new Response("not found", { status: 404 });
+      tokenRequested();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          finishBody = () => {
+            controller.enqueue(new TextEncoder().encode(JSON.stringify({
+              access_token: "test-late-access-token",
+              token_type: "Bearer",
+            })));
+            controller.close();
+          };
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+    });
+    const other = await open(async () => new Response("unavailable", { status: 503 }));
+    const first = stalled.finishAuthorization!("code-a", "test-state-a");
+    const second = other.finishAuthorization!("code-b", "test-state-b");
+    await requested;
+    // The response's headers have arrived; only its body is outstanding.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await stalled.close?.();
+    await expect(first).rejects.toMatchObject({ code: "MCPFN_TARGET_CLOSED" });
+    await expect(second).rejects.toBeDefined();
+    finishBody();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events).toEqual([
+      "validate:test-state-a",
+      "abandon:test-state-a",
+      "validate:test-state-b",
+      "abandon:test-state-b",
+    ]);
+    await other.close?.();
+  });
+
   it("sends HTTP requests through the auth provider's coordinated fetch", async () => {
     const sent: string[] = [];
     const base = vi.fn(async () => new Response(null, { status: 202 }));
