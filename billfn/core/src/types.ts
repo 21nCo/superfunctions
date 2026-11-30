@@ -358,9 +358,10 @@ export interface BillFnRefund {
   reason?: string;
   /**
    * `pending` from before dispatch until the provider answers; a provider refund event (`refund.succeeded` or
-   * `refund.failed` on Dodo, `REFUND` on Apple) settles it to `succeeded` or `failed` afterwards.
+   * `refund.failed` on Dodo, `REFUND` on Apple) settles it to `succeeded` or `failed` afterwards. `reserving` marks a
+   * full refund while BillFn checks it does not repeat another one; it is never dispatched or answered in that state.
    */
-  status: 'pending' | 'succeeded' | 'failed' | 'requires_action';
+  status: 'reserving' | 'pending' | 'succeeded' | 'failed' | 'requires_action';
   operationStatus: BillFnRefundOperationStatus;
   clientAction?: BillFnClientAction;
   metadata?: Record<string, unknown>;
@@ -474,11 +475,28 @@ export interface BillFnProviderOperationResult {
   raw?: Record<string, unknown>;
 }
 
+/**
+ * How far a failed refund dispatch got, set by a provider adapter as `details.refundDispatch` on the error its
+ * `refundCharge` throws: `not_sent` (it failed before the refund request left), `refused` (the provider answered
+ * that it did not create the refund) or `unknown` (the request may have reached the provider). Without it, BillFn
+ * treats a `BILLFN_PROVIDER_ERROR` or a non-BillFn error as `unknown` and any other BillFn error as `not_sent`.
+ */
+export type BillFnRefundDispatchPhase = 'not_sent' | 'refused' | 'unknown';
+
 /** A provider refund's settlement carried by a verified refund event. */
 export interface BillFnParsedRefundSettlement {
   /** The provider's refund id, when the event names it. */
   providerRefundId?: string;
   outcome: 'succeeded' | 'failed';
+  /** The refunded amount in minor units, when the event reports it. */
+  amount?: number;
+  /** Whether the provider reports the refund as partial (`true`) or of the whole charge (`false`). */
+  partial?: boolean;
+  /**
+   * When the provider issued the event, which orders the refund's settlements. Without it the event's `occurredAt`
+   * does, so an adapter whose `occurredAt` is not the provider's own time sets this.
+   */
+  occurredAt?: string;
 }
 
 export interface BillFnParsedWebhookEvent {
@@ -498,7 +516,10 @@ export interface BillFnParsedWebhookEvent {
    */
   checkoutReferenceSource?: 'provider' | 'metadata';
   billingState?: BillFnVerifiedBillingState;
-  /** Set on a refund event: BillFn settles the matching refund row (by refund id, or the charge's pending refund). */
+  /**
+   * Set on a refund event: BillFn settles the refund with its provider refund id or, when none has it, the one refund
+   * of the charge still awaiting its outcome that agrees with the event's amount and partiality.
+   */
   refund?: BillFnParsedRefundSettlement;
   raw: Record<string, unknown>;
 }
@@ -612,6 +633,11 @@ export interface BillFnProviderAdapter {
   cancelSubscription?(input: BillFnCancelSubscriptionInput): Promise<BillFnProviderOperationResult | null>;
   changeSubscription?(input: BillFnChangeSubscriptionInput): Promise<BillFnProviderOperationResult>;
   resumeSubscription?(input: BillFnResumeSubscriptionInput): Promise<BillFnProviderOperationResult>;
+  /**
+   * Refunds a charge. An error it throws may say how far the refund got as `details.refundDispatch`
+   * (`BillFnRefundDispatchPhase`); BillFn marks the refund failed only when the request was not sent or was refused,
+   * and otherwise keeps it pending for the provider's refund event.
+   */
   refundCharge?(input: BillFnRefundChargeInput): Promise<BillFnProviderOperationResult>;
   restorePurchases?(input: BillFnRestorePurchasesInput): Promise<BillFnVerifiedBillingState[]>;
   /** Returns null when the provider has no such subscription. */
@@ -1029,8 +1055,8 @@ export interface BillFnRefundAuthorizationInput {
   currency: string;
   reason?: string;
   /**
-   * The request's idempotency key. A retry with the key of a stored refund is authorized again with that refund's
-   * target before BillFn returns it, so a policy that reserves a charge should approve the key that holds it.
+   * The request's idempotency key, on the call that dispatches the refund and on every call that answers a stored
+   * refund. Such a call is authorized with the stored refund's target before BillFn returns it.
    */
   idempotencyKey?: string;
 }
