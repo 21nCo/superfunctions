@@ -4425,31 +4425,10 @@ async function claimFullRefund(deps: ServiceDeps, refund: BillFnRefund) {
   const id = buildRefundClaimId(refund);
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const now = deps.now();
-    try {
-      await deps.db.create({
-        model: TABLES.refundClaims,
-        data: {
-          id,
-          provider: refund.provider,
-          ...(refund.providerChargeId ? { providerChargeId: refund.providerChargeId } : {}),
-          ...(refund.subscriptionId ? { subscriptionId: refund.subscriptionId } : {}),
-          refundId: refund.id,
-          createdAt: toIsoString(now),
-          updatedAt: toIsoString(now)
-        },
-        namespace: deps.namespace
-      });
+    if (await createRefundClaim(deps, id, refund)) {
       return;
-    } catch (error) {
-      if (!isDuplicateRecordError(error)) {
-        throw error;
-      }
     }
-    const claim = await deps.db.findOne<RefundClaim>({
-      model: TABLES.refundClaims,
-      where: [{ field: 'id', operator: 'eq', value: id }],
-      namespace: deps.namespace
-    });
+    const claim = await readRefundClaim(deps, id);
     if (claim?.refundId === refund.id) {
       return;
     }
@@ -4457,7 +4436,7 @@ async function claimFullRefund(deps: ServiceDeps, refund: BillFnRefund) {
       continue;
     }
     const holder = await getRefundById(deps, claim.refundId);
-    if (isLiveFullRefund(holder)) {
+    if (holdsRefundClaim(holder, id)) {
       throw repeatedFullRefundError('charge_fully_refunded');
     }
     if (!holder && now.getTime() - (Date.parse(claim.updatedAt) || 0) < REFUND_CLAIM_STALE_MS) {
@@ -4469,7 +4448,7 @@ async function claimFullRefund(deps: ServiceDeps, refund: BillFnRefund) {
     }
     // The holder may have written its row, or settled as a full refund, between the read and the move: it keeps the
     // charge, and its confirmation (`confirmFullRefundClaim`) finds the claim back.
-    if (isLiveFullRefund(await getRefundById(deps, claim.refundId))) {
+    if (holdsRefundClaim(await getRefundById(deps, claim.refundId), id)) {
       await moveRefundClaim(deps, id, { refundId: refund.id, updatedAt: revision }, claim.refundId, nextRefundRevision(revision, deps.now()));
       throw repeatedFullRefundError('charge_fully_refunded');
     }
@@ -4478,8 +4457,103 @@ async function claimFullRefund(deps: ServiceDeps, refund: BillFnRefund) {
   throw repeatedFullRefundError('full_refund_in_progress');
 }
 
-function isLiveFullRefund(row: BillFnRefund | null) {
+function readRefundClaim(deps: ServiceDeps, id: string) {
+  return deps.db.findOne<RefundClaim>({
+    model: TABLES.refundClaims,
+    where: [{ field: 'id', operator: 'eq', value: id }],
+    namespace: deps.namespace
+  });
+}
+
+/** Creates the claim `id` for `refund`; false when the claim exists. */
+async function createRefundClaim(deps: ServiceDeps, id: string, refund: BillFnRefund) {
+  const now = toIsoString(deps.now());
+  try {
+    await deps.db.create({
+      model: TABLES.refundClaims,
+      data: {
+        id,
+        provider: refund.provider,
+        ...(refund.providerChargeId ? { providerChargeId: refund.providerChargeId } : {}),
+        ...(refund.subscriptionId ? { subscriptionId: refund.subscriptionId } : {}),
+        refundId: refund.id,
+        createdAt: now,
+        updatedAt: now
+      },
+      namespace: deps.namespace
+    });
+    return true;
+  } catch (error) {
+    if (!isDuplicateRecordError(error)) {
+      throw error;
+    }
+    return false;
+  }
+}
+
+function isLiveFullRefund(row: BillFnRefund | null): row is BillFnRefund {
   return row?.mode === 'full' && (row.status === 'pending' || row.status === 'succeeded');
+}
+
+/**
+ * Whether `row` holds the claim `claimId`: a pending or succeeded full refund of that claim's own charge. A refund of
+ * another charge never does, even when a shared idempotency key made a call of this charge name it.
+ */
+function holdsRefundClaim(row: BillFnRefund | null, claimId: string) {
+  return isLiveFullRefund(row) && buildRefundClaimId(row) === claimId;
+}
+
+/**
+ * Releases the charge's claim this call took for `refund` when its row was never written (its key named a refund of
+ * another charge or mode); a conditional delete, so a claim another refund took meanwhile stays.
+ */
+async function releaseRefundClaim(deps: ServiceDeps, refund: BillFnRefund) {
+  const id = buildRefundClaimId(refund);
+  try {
+    const claim = await readRefundClaim(deps, id);
+    if (claim?.refundId === refund.id) {
+      await deps.db.deleteMany({
+        model: TABLES.refundClaims,
+        where: [
+          { field: 'id', operator: 'eq', value: id },
+          { field: 'refundId', operator: 'eq', value: refund.id },
+          { field: 'updatedAt', operator: 'eq', value: claim.updatedAt }
+        ],
+        namespace: deps.namespace
+      });
+    }
+  } catch {
+    // A claim left behind names a refund of another charge, which never holds it (`holdsRefundClaim`).
+    deps.metrics.track('refund.claim_not_released', { provider: refund.provider });
+  }
+}
+
+/**
+ * Moves the charge's claim to a full refund a provider settlement or answer made pending or succeeded, with a new
+ * revision, so a full refund that took the claim over from it while it read as failed or left to the customer finds
+ * the claim lost at its confirmation and is not sent.
+ */
+async function reassertRefundClaim(deps: ServiceDeps, refund: BillFnRefund) {
+  if (!isLiveFullRefund(refund)) {
+    return;
+  }
+  const id = buildRefundClaimId(refund);
+  try {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const claim = await readRefundClaim(deps, id);
+      if (
+        claim?.refundId === refund.id ||
+        (claim
+          ? await moveRefundClaim(deps, id, claim, refund.id, nextRefundRevision(claim.updatedAt, deps.now()))
+          : await createRefundClaim(deps, id, refund))
+      ) {
+        return;
+      }
+    }
+  } catch {
+    // Reported below; the settlement stands, and the charge's refunds still show the full refund to later checks.
+  }
+  deps.metrics.track('refund.claim_not_reasserted', { provider: refund.provider });
 }
 
 /** Moves the claim to `refundId` if it is still as read; true when it moved. */
@@ -4505,11 +4579,7 @@ async function moveRefundClaim(deps: ServiceDeps, id: string, from: Omit<RefundC
 async function confirmFullRefundClaim(deps: ServiceDeps, refund: BillFnRefund) {
   const id = buildRefundClaimId(refund);
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const claim = await deps.db.findOne<RefundClaim>({
-      model: TABLES.refundClaims,
-      where: [{ field: 'id', operator: 'eq', value: id }],
-      namespace: deps.namespace
-    });
+    const claim = await readRefundClaim(deps, id);
     if (claim?.refundId !== refund.id) {
       return false;
     }
@@ -4551,9 +4621,23 @@ async function reserveRefundRecord(
     if (!stored) {
       throw error;
     }
+    if (refund.mode === 'full' && !(stored.mode === 'full' && buildRefundClaimId(stored) === buildRefundClaimId(refund))) {
+      await releaseRefundClaim(deps, refund);
+    }
     return { stored };
   }
-  if (refund.mode === 'full' && !(await confirmFullRefundClaim(deps, refund))) {
+  if (refund.mode !== 'full') {
+    return { refund };
+  }
+  let confirmed: boolean;
+  try {
+    confirmed = await confirmFullRefundClaim(deps, refund);
+  } catch (error) {
+    // Nothing was sent: the refund is failed rather than left pending, holding the charge with no dispatch to settle.
+    await recordRefundDispatchFailure(deps, refund, error, 'not_sent');
+    throw error;
+  }
+  if (!confirmed) {
     const lost = createBillFnError({
       code: 'BILLFN_CONFLICT',
       message: 'Another full refund of the charge took it over before this one was sent; retry the refund',
@@ -4603,8 +4687,12 @@ function readBillFnErrorShape(error: unknown): { code: string; retryable?: boole
  * failed (`details.providerRefundId`, `details.chargeAmount`), and a settlement that a provider event wrote first
  * keeps its status. The dispatch error is what the call reports, even if this write fails.
  */
-async function recordRefundDispatchFailure(deps: ServiceDeps, refund: BillFnRefund, error: unknown) {
-  const phase = readRefundDispatchPhase(error);
+async function recordRefundDispatchFailure(
+  deps: ServiceDeps,
+  refund: BillFnRefund,
+  error: unknown,
+  phase: BillFnRefundDispatchPhase = readRefundDispatchPhase(error)
+) {
   if (phase === 'unknown') {
     deps.metrics.track('refund.outcome_unknown', { provider: refund.provider });
   }
@@ -4690,6 +4778,9 @@ async function recordRefundDispatchResult(
     }
     const written = await writeRefundAnswer(deps, current, data);
     if (written) {
+      if (current.status !== 'pending' && current.status !== 'succeeded') {
+        await reassertRefundClaim(deps, written);
+      }
       return written;
     }
     current = await getRefundById(deps, refund.id);
@@ -4783,6 +4874,7 @@ async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProvide
       });
       if (updated === 1) {
         deps.metrics.track('refund.settled', { provider, outcome: settlement.outcome });
+        await reassertRefundClaim(deps, { ...refund, status: settlement.outcome });
       } else {
         raced = true;
       }

@@ -227,7 +227,13 @@ refund once its refund failed or was left to the customer (an Apple refund
 request), or a minute after it was taken when its refund was never written. A
 full refund confirms the claim after writing its row and before it is sent; one
 whose claim was taken over meanwhile is marked `failed` and answers a retryable
-`409 BILLFN_CONFLICT` (`full_refund_claim_lost`) without reaching the provider. A
+`409 BILLFN_CONFLICT` (`full_refund_claim_lost`) without reaching the provider.
+A full refund whose claim could not be confirmed (a storage error) is marked
+`failed` and is not sent. When a provider event or answer later makes a
+failed or customer-held full refund `pending` or `succeeded`, the claim moves
+back to it, so a full refund that took it over meanwhile is not sent. A claim
+names only a refund of its own charge: when an idempotency key names a refund
+of another charge, the call answers `409` and leaves this charge free. A
 `pending` full refund whose outcome is unknown holds the charge until its
 provider event settles it. Partial refunds stay allowed
 while the provider reports a refundable balance.
