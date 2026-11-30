@@ -20,6 +20,7 @@ import {
   type DatafnRelationMatch,
 } from "@datafn/core";
 import type { Adapter, TransactionAdapter } from "@superfunctions/db";
+import type { DatafnLogger } from "../../logger.js";
 import type { DFQLMutation } from "./dfql.js";
 import { fkResourceFieldForRelation, htreeFkField } from "../relations/foreign-key.js";
 
@@ -682,9 +683,46 @@ export function publicReplayErrors(
 }
 
 /** The operator-only details of a relation policy refusal, for a server log entry's context (empty otherwise). */
-export function relationRefusalLogDiagnostics(result: unknown): { diagnostics?: Readonly<Record<string, unknown>> } {
+function relationRefusalLogDiagnostics(result: unknown): { diagnostics?: Readonly<Record<string, unknown>> } {
   const diagnostics = (result as { diagnostics?: Readonly<Record<string, unknown>> } | null)?.diagnostics;
   return diagnostics ? { diagnostics } : {};
+}
+
+/**
+ * Logs a relation policy refusal for operators. The refusal is already
+ * decided, so the host logger can never change it: a logger that throws, or
+ * an asynchronous one whose transport fails, is swallowed, and the failure is
+ * reported on the console (without the refusal's diagnostics) instead.
+ */
+export function logRelationRefusal(
+  logger: DatafnLogger | undefined,
+  message: string,
+  context: { operation: string; resource: string; code: string },
+  result: unknown,
+): void {
+  const reportLoggerFailure = (error: unknown) => {
+    try {
+      let reason: string;
+      try {
+        reason = String(error);
+      } catch {
+        reason = "unprintable error";
+      }
+      console.error(
+        JSON.stringify({ level: "error", msg: "DataFn logger failed to record a relation refusal", ...context, error: reason }),
+      );
+    } catch {
+      // Nothing else can report it; the refusal stands regardless.
+    }
+  };
+  try {
+    const pending = logger?.info(message, { ...context, ...relationRefusalLogDiagnostics(result) }) as unknown;
+    if (pending && typeof (pending as { then?: unknown }).then === "function") {
+      (pending as PromiseLike<unknown>).then(undefined, reportLoggerFailure);
+    }
+  } catch (error) {
+    reportLoggerFailure(error);
+  }
 }
 
 async function applyFkDeletePolicy(options: {

@@ -19,7 +19,7 @@ import {
   applyInactivePropagation,
   applyRelationDeletePolicies,
   publicReplayErrors,
-  relationRefusalLogDiagnostics,
+  logRelationRefusal,
   collectInactivePropagationSeeds,
   executeRelate,
   executeModifyRelation,
@@ -510,13 +510,14 @@ async function executeMutationCore(
             namespace,
           );
           if (!relationPolicyResult.ok) {
-            // The restricted row's identity goes to the server's logs only.
-            logger?.info("Mutation delete refused by a relation policy", {
-              operation: "delete",
-              resource: mutation.resource,
-              code: relationPolicyResult.code,
-              ...relationRefusalLogDiagnostics(relationPolicyResult),
-            });
+            // The restricted row's identity goes to the server's logs only, and a
+            // failing logger cannot change the refusal.
+            logRelationRefusal(
+              logger,
+              "Mutation delete refused by a relation policy",
+              { operation: "delete", resource: mutation.resource, code: relationPolicyResult.code },
+              relationPolicyResult,
+            );
             opResult = {
               ok: false,
               code: relationPolicyResult.code,

@@ -9,7 +9,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { Kysely, PostgresDialect, type PostgresPool, type PostgresPoolClient, type PostgresQueryResult } from "kysely";
 import { kyselyAdapter, memoryAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDatafnServer } from "../src/server.js";
 import { DbIdempotencyStore } from "../src/execution/idempotency-db.js";
 import { scopeIdempotencyStore, type MutationResult } from "../src/execution/idempotency.js";
@@ -316,6 +316,92 @@ describe.each<[string, () => Promise<Adapter>]>([
       expect((await db.findMany({ model: "folder", where: [], namespace: "datafn" } as any)).map((row: any) => row.id)).toEqual(["private-descendant-f"]);
       expect(logged.filter(([message]) => /delete refused by a relation policy/.test(message))).toEqual([]);
       for (const [clientId, mutationId] of keys) expect(await store.get(clientId, mutationId)).toEqual(legacy(mutationId));
+    },
+  );
+});
+
+// Host loggers that fail while the refusal is logged: the refusal is already
+// decided, so each must leave it exactly as a working logger does.
+const failingLoggers: Array<[string, (message: string) => unknown]> = [
+  ["a logger that throws", () => {
+    throw new Error("test-logger-failure");
+  }],
+  ["an asynchronous logger whose transport fails", async () => {
+    throw new Error("test-logger-transport-failure");
+  }],
+];
+
+describe.each<[string, () => Promise<Adapter>]>([
+  ["memory", async () => memoryAdapter() as Adapter],
+  ["PostgreSQL (PGlite)", pgliteRestricted],
+])("Relation refusals with a failing logger (%s)", { timeout: 60_000 }, (_name, makeDb) => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(failingLoggers)(
+    "returns the same refusal with %s on /mutation, REST, /transact and /push, and reports the logger failure",
+    async (_logger, info) => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      const db = await makeDb();
+      // Only the refusal's own log entry fails (the server's other log calls,
+      // such as request logging, are outside this guarantee).
+      let failing = false;
+      const app = await serve(db, {
+        rest: true,
+        logger: {
+          error: () => {},
+          info: (message) => (failing && /delete refused by a relation policy/.test(message) ? info(message) : undefined),
+        },
+      });
+      for (const fields of [
+        { resource: "owner", operation: "insert", id: "o1", record: {} },
+        { resource: "folder", operation: "insert", id: "private-descendant-f", record: { ownerId: "o1" } },
+        { resource: "pin", operation: "insert", id: "private-descendant-p", record: { folderId: "private-descendant-f" } },
+      ]) {
+        const res = await app.send("mutation", app.mutation(fields));
+        expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
+      }
+      failing = true;
+
+      const refusal = { code: "RELATION_RESTRICTED", message: 'Cannot delete the record; relation "pins" still references it', path: "id" };
+      const routes: Array<[string, () => Promise<{ status: number; body: Json }>, (body: Json) => Json, number]> = [
+        ["/mutation", () => app.remove("o1", "owner"), (body) => body.error, 409],
+        ["REST DELETE", async () => {
+          const res = await app.server.router.handle(
+            new Request("http://localhost/datafn/resources/owner/o1?clientId=c&mutationId=rest-failing-logger", { method: "DELETE" }),
+          );
+          return { status: res.status, body: (await res.json()) as Json };
+        }, (body) => body.error, 400],
+        ["/transact", () => app.transact([{ resource: "owner", operation: "delete", id: "o1" }]), (body) => body.result.results[0].errors[0], 200],
+        ["/transact (atomic: false)", () => app.transact([{ resource: "owner", operation: "delete", id: "o1" }], false), (body) => body.result.results[0].errors[0], 200],
+        ["/push", () => app.push([{ resource: "owner", operation: "delete", id: "o1" }]), (body) => body.result.errors[0], 400],
+      ];
+      for (const [route, send, errorOf, status] of routes) {
+        const res = await send();
+        const text = JSON.stringify(res.body);
+        expect(res.status, `${route}: ${text}`).toBe(status);
+        const error = errorOf(res.body);
+        expect({ code: error?.code, message: error?.message, path: error?.path ?? error?.details?.path }, `${route}: ${text}`).toEqual(refusal);
+        expect(text, route).not.toContain("private-descendant");
+        expect(text, route).not.toContain("test-logger");
+      }
+      // Let a failed asynchronous transport settle before checking its report.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      // The refusals kept every row.
+      expect((await db.findMany({ model: "owner", where: [], namespace: "datafn" } as any)).map((row: any) => row.id)).toEqual(["o1"]);
+      expect((await db.findMany({ model: "folder", where: [], namespace: "datafn" } as any)).map((row: any) => row.id)).toEqual(["private-descendant-f"]);
+      // Each failed log entry is reported for operators, without the row's identity.
+      const reports = consoleError.mock.calls
+        .map(([entry]) => String(entry))
+        .filter((entry) => entry.includes("DataFn logger failed to record a relation refusal"));
+      expect(reports.length).toBe(routes.length);
+      for (const entry of reports) {
+        expect(JSON.parse(entry)).toMatchObject({ level: "error", operation: "delete", resource: "owner", code: "RELATION_RESTRICTED" });
+        expect(entry).toContain("test-logger");
+        expect(entry).not.toContain("private-descendant");
+      }
     },
   );
 });
