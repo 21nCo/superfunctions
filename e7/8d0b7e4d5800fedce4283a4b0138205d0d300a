@@ -1,0 +1,21 @@
+.github/blacksmith-trials/sfns386.json
+  s_bf0544926f22ca::t_427fd741564f5c 1
+.github/workflows/bs-sfns386.yml
+  s_bf0544926f22ca::t_f86f7a4ee60371 1-80
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e78d0b7e4d5800fedce4283a4b0138205d0d300a",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
