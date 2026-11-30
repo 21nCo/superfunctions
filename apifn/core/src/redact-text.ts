@@ -183,7 +183,10 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
     const keyword = cached(equals ? `${token}=` : token, () => isTextKeyword(token, names, equals));
     const nameKey = NAME_KEYS.has(normalize(decodeEscapes(token)));
     const tag: { element?: boolean } = {};
-    const separator = keyword || nameKey ? separatorEnd(text, start, end, tag) : -1;
+    // A namespace prefix of a credential element's start or end tag (<token:password ...>) is never a key: the tag is the local name's.
+    const local = (keyword || nameKey) && text[end] === ":" && (text[start - 1] === "<" || text.slice(start - 2, start) === "</") ? text.slice(end + 1, tokenEnd(text, end + 1)).slice(-256) : "";
+    const prefix = local !== "" && cached(local, () => isTextKeyword(local, names, false));
+    const separator = (keyword || nameKey) && !prefix ? separatorEnd(text, start, end, tag) : -1;
     while (url < urls.length && urls[url][1] <= start) url += 1;
     // A key inside a URL token is the structured URL pass's (it owns the token's values; a key after the token is still found).
     if (keyword && separator >= 0 && url < urls.length && urls[url][0] <= start) continue;
@@ -208,12 +211,13 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
         continue;
       }
       let valueEnd = lineEnd(valueStart);
-      if (/^[\s"'{[(<\\]*$/.test(text.slice(valueStart, valueEnd))) {
+      // An element's extent is its tokenizer's (below): the rest of the line is never read for it, so adjacent elements stay linear.
+      if (!tag.element && /^[\s"'{[(<\\]*$/.test(text.slice(valueStart, valueEnd))) {
         let next = valueEnd;
         while (next < text.length && /\s/.test(text[next])) next += 1;
         if (next < text.length) valueEnd = lineEndOf(text, next);
       }
-      valueEnd = balancedEnd(text, valueStart, valueEnd, getMask());
+      if (!tag.element) valueEnd = balancedEnd(text, valueStart, valueEnd, getMask());
       // A start tag (an ambiguous one included): from its first > through the element's own closing tag (</password>,
       // </ns:Password>) as one tokenizer reads the start tag and content, nested elements of its name counted, found
       // within 640 characters of the tag; else through the rest of the text (the element's content has no known end:
@@ -298,12 +302,41 @@ export function applySpans(text: string, spans: Array<[number, number]>): string
   return spans.length === 0 ? text : applyEdits(text, mergeSpans(spans).map(([start, end]) => [start, end, REDACTED]));
 }
 
-/** Spans found in a percent-encoded text's decoded form, masked in its written text (one unit per decoded character, a UTF-8 sequence of escapes): every unmasked byte (a %2F) stays as written, so a path names the same target. */
+/** A run of escaped bytes split as the WHATWG UTF-8 decoder reads it: one character's bytes, or one maximal invalid subpart (one U+FFFD). */
+function utf8Units(bytes: number[]): number[] {
+  const lengths: number[] = [];
+  for (let i = 0; i < bytes.length; ) {
+    const lead = bytes[i];
+    const need = lead >= 0xc2 && lead <= 0xdf ? 1 : lead >= 0xe0 && lead <= 0xef ? 2 : lead >= 0xf0 && lead <= 0xf4 ? 3 : 0;
+    let n = 1;
+    for (; n <= need && i + n < bytes.length; n += 1) {
+      const [low, high] = n > 1 ? [0x80, 0xbf] : lead === 0xe0 ? [0xa0, 0xbf] : lead === 0xed ? [0x80, 0x9f] : lead === 0xf0 ? [0x90, 0xbf] : lead === 0xf4 ? [0x80, 0x8f] : [0x80, 0xbf];
+      if (bytes[i + n] < low || bytes[i + n] > high) break;
+    }
+    lengths.push(n);
+    i += n;
+  }
+  return lengths;
+}
+
+/**
+ * Spans found in a percent-encoded text's decoded form (exactly percentDecode's), masked in its written text (one unit
+ * per decoded character: a UTF-8 sequence of escapes, or a malformed one's maximal subpart): every unmasked byte (a %2F)
+ * stays as written, so a path names the same target.
+ */
 export function maskDecoded(written: string, spansOf: (decoded: string) => Array<[number, number]>): string {
   const units: Array<[number, number, number, boolean]> = []; // written start, decoded start and end, literal
   let decoded = "";
-  const unitText = /%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-7](?:%[89ab][0-9a-f]){3}|%[0-9a-f]{2}|[^%]+|%/gi;
-  for (const { 0: unit, index = 0 } of written.matchAll(unitText)) units.push([index, decoded.length, (decoded += unit[0] === "%" && unit.length > 1 ? percentDecode(unit) : unit).length, unit[0] !== "%" || unit.length === 1]);
+  for (const { 0: run, index = 0 } of written.matchAll(/(?:%[0-9a-f]{2})+|[^%]+|%/gi)) {
+    if (run[0] !== "%" || run.length === 1) units.push([index, decoded.length, (decoded += run).length, true]);
+    else {
+      let at = index;
+      for (const n of utf8Units(Array.from({ length: run.length / 3 }, (_, k) => Number.parseInt(run.slice(3 * k + 1, 3 * k + 3), 16)))) {
+        units.push([at, decoded.length, (decoded += percentDecode(written.slice(at, at + 3 * n))).length, false]);
+        at += 3 * n;
+      }
+    }
+  }
   let u = 0;
   return applySpans(written, spansOf(decoded).map(([start, end]) => {
     while (units[u][2] <= start) u += 1;

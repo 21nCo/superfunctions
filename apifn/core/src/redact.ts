@@ -586,10 +586,14 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
     // The one nested-URL reading of a spanning value, decoded and by structure (known values are masked in place below; a scheme-relative one
     // under a stand-in scheme its output drops): its encoded output replaces the tail when it masks anything, and is final; else the path stays as written.
     const decoded = percentDecode(kept ?? reading);
-    const relative = /^[\\/]{2}/.test(urlText(decoded));
-    const read = urlIn(relative ? `https:${urlText(decoded)}` : decoded, { ...ctx, registry: (EMPTY ??= new Registry()) }, undefined, depth + 1).replace(relative ? /^https:/ : /^(?!)/, "");
-    if (read !== decoded) kept = encodePiece(read, ctx);
-    else if (kept === undefined) cut = undefined;
+    const text = urlText(decoded);
+    const relative = /^[\\/]{2}/.test(text);
+    const read = urlIn(relative ? `https:${text}` : decoded, { ...ctx, registry: (EMPTY ??= new Registry()) }, undefined, depth + 1).replace(relative ? /^https:/ : /^(?!)/, "");
+    // Its host is compared as urlIn compares one (without case, decoded, width-folded), whatever spells its slashes: masked
+    // in place, or (when the reading changes anything else) with the whole value by the cut.
+    const host = kept === undefined ? hostIn(segments, keyed, eq + 1, rest[0].length - matrix.length, relative, safe(() => new URL(relative ? `https:${text}` : text).hostname, ""), ctx) : undefined;
+    if (read !== (relative ? text : decoded)) kept = host === undefined ? encodePiece(read, ctx) : undefined;
+    else if (kept === undefined) [cut, segments[host?.[0] ?? keyed]] = [undefined, host?.[1] ?? segments[keyed]];
   }
   if (kept !== undefined) {
     segments[keyed] = `${redactMatrix(segments[keyed].slice(0, start), ctx, depth)}${segments[keyed].slice(start, eq + 1)}${kept}${matrix}`;
@@ -628,6 +632,31 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   // Known values read decoded across the segments; a registry without spans masks the whole path.
   const spans = (decoded: string) => (ctx.registry instanceof Registry ? ctx.registry.spans(decoded) : ctx.registry.scrub(decoded) === decoded ? [] : [[0, decoded.length] as [number, number]]);
   return maskDecoded(ctx.registry.scrub(segments.map((segment, i) => (kept !== undefined && i === keyed ? segment : segmentRef(redactMatrix(segment, ctx, depth), ctx, depth))).join("/")), spans);
+}
+
+/**
+ * A spanning nested URL's host where it is written (after its value's scheme, or in the value, then past every written
+ * slash: / \\ %2F %5C, tabs and newlines, leading spaces) when the registry knows the parser's host or the written one:
+ * its segment with the host masked and the port kept. Work bounded by the text up to the host's end.
+ */
+function hostIn(segments: string[], at: number, from: number, length: number, relative: boolean, host: string, ctx: Context): [number, string] | undefined {
+  const unit = (s: string, i: number): [number, string] => (/^%[0-7][0-9a-f]/i.test(s.slice(i, i + 3)) ? [3, String.fromCharCode(Number.parseInt(s.slice(i + 1, i + 3), 16))] : [1, s[i]]);
+  if (host.length < MIN_VALUE_LENGTH - 1) return undefined;
+  let [h, p, end, lead] = [at, relative ? from : from + length, from + length, true];
+  while (p < end || ((h += 1) < segments.length && ([p, end, lead] = [0, segments[h].length, false]))) {
+    if (p >= end) continue;
+    const [n, c] = unit(segments[h], p);
+    if (!("/\\\t\n\r".includes(c) || (lead && c.charCodeAt(0) <= 32))) break;
+    lead &&= !"/\\".includes(c);
+    p += n;
+  }
+  if (h >= segments.length || p >= end) return undefined;
+  let q = p;
+  while (q < end && !"/\\?#".includes(unit(segments[h], q)[1])) q += unit(segments[h], q)[0];
+  const port = /:\d*$/.exec(segments[h].slice(p, q))?.[0] ?? "";
+  const name = segments[h].slice(p, q - port.length);
+  if (MARKERS.includes(name) || ![host, percentDecode(host), name, percentDecode(name), percentDecode(name).normalize("NFKC")].some((text) => hostHasKnown(ctx.registry, text))) return undefined;
+  return [h, `${segments[h].slice(0, p)}${mask(ctx, undefined, [host])}${segments[h].slice(q - port.length)}`];
 }
 
 /** A segment whose decoded text holds a query or fragment with a parameter (x%3Faccess_token%3DV) is read as that reference too, whatever was decided before it. */
@@ -675,8 +704,17 @@ function keyedCut(segments: string[], ctx: Context): [number, number, number, bo
   const credential = (key: string): boolean => key !== "" && (isBaseBodyKey(key) || isParamName(key, ctx.names));
   // A value that is only a scheme (as the parser reads it: htt%09ps:), or one ending its segment that starts a scheme-relative
   // URL as the parser reads it with the segments after it (next=//h, next=/%2Fh, next=%5C/h), starts a URL spanning segments under any key.
+  // The leading characters the parser reads (tabs and newlines removed, leading spaces too) of a value then "/" and the
+  // next two segments: the segments' part is read once per segment, so every matrix value's test is linear in the value.
+  const lead = (text: string, leading: boolean): string => {
+    let out = "";
+    for (let k = 0; k < text.length && out.length < 2; k += 1) if (!("\t\n\r".includes(text[k]) || (leading && out === "" && text[k] <= " "))) out += text[k];
+    return out;
+  };
+  const after = new Map<number, string>();
+  const following = (i: number): string => after.get(i) ?? after.set(i, lead(percentDecode(segments.slice(i + 1, i + 3).join("/")), false)).get(i)!;
   const spans = (value: string, i: number, ends: boolean): boolean =>
-    i + 1 < segments.length && (BARE_SCHEME.test(urlText(percentDecode(value))) || (ends && /^[\\/]{2}/.test(urlText(percentDecode([value, ...segments.slice(i + 1, i + 3)].join("/"))))));
+    i + 1 < segments.length && (BARE_SCHEME.test(urlText(percentDecode(value))) || (ends && /^[\\/]{2}/.test(`${lead(percentDecode(value), true)}/${following(i)}`.slice(0, 2))));
   // A value that is only a scheme (then any empty segments) or empty (then //), which the parser reads (a
   // scheme-relative one against a stand-in) as having userinfo, starts a URL spanning segments under any key: cut.
   const spansUserinfo = (value: string, i: number): boolean => {
