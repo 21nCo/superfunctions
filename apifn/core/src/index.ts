@@ -161,13 +161,3 @@ export {
   readHeaderMap,
 } from "./redact.js";
 export type { CredentialRegistry, RedactionOptions } from "./redact.js";
-export {
-  collectCollectionItem,
-  collectCookieJar,
-  createReportBoundary,
-  PROVENANCE_WARNINGS,
-  sanitizeRequestResult,
-  sanitizeRunReport,
-  truncateUtf8,
-} from "./report-redaction.js";
-export type { ReportBoundary, SanitizeOptions } from "./report-redaction.js";

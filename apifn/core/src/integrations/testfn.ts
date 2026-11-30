@@ -138,7 +138,7 @@ export class ApifnTestAdapter extends BaseAdapter {
 
     async run(tests: TestCase[], options: RunOptions): Promise<TestResult[]> {
         // @ts-ignore
-        const { runCollection, readCollection, COLLECTION_RUNNER_TRUST_OPTIONS, resultItemOf } = await import("@apifn/collections");
+        const { runCollection, readCollection, COLLECTION_RUNNER_TRUST_OPTIONS } = await import("@apifn/collections");
         if (COLLECTION_RUNNER_TRUST_OPTIONS !== true) {
             throw new Error("The ApiFn TestFn adapter requires @apifn/collections 0.0.5 or later.");
         }
@@ -220,9 +220,7 @@ export class ApifnTestAdapter extends BaseAdapter {
 
                 // Map collection results to testfn TestResults
                 for (const reqRes of report.results) {
-                    // Correlate by the item the result ran: the reported path is sanitized and may differ from the item's.
-                    const itemPath: string = (typeof resultItemOf === "function" ? resultItemOf(reqRes as never)?.path : undefined) ?? reqRes.path;
-                    for (const tc of casesByPath.get(itemPath) ?? []) {
+                    for (const tc of casesByPath.get(reqRes.path) ?? []) {
                         completedCases.add(tc);
                         let status: TestStatus = "passed";
                         let testError: TestError | undefined;
