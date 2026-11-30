@@ -512,11 +512,13 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       const { next } = result;
       // An oversized page would skip the rows past `limit`: the next cursor starts after them.
       // Check and return one detached snapshot by index, so neither a custom iterator nor later buffer reuse changes it.
-      const size = result.items.length;
+      const returned: unknown = result.items;
+      if (!Array.isArray(returned)) throw new AdminError("internal", "LangFn trace reader returned a page without an items array.");
+      const size = returned.length;
       if (size > limit) {
         throw new AdminError("internal", "LangFn trace reader returned more items than the requested limit.");
       }
-      const items = Array.from({ length: size }, (_, index) => result.items[index]);
+      const items = Array.from({ length: size }, (_, index) => returned[index] as LangFnTraceRecord);
       // Emit only cursors the next request accepts.
       const createdAt = next ? langFnTraceEpoch(next.createdAt) : null;
       if (next && (createdAt === null || typeof next.id !== "string")) {
