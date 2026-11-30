@@ -111,8 +111,12 @@ export function createInMemoryAuthFnCredentialPlacementIndex(
 
 /**
  * Composes the credential index over any conditional KV adapter, in its own
- * keyspace. Entries carry a TTL to their expiry, and reads enforce the expiry
- * even when the adapter's cleanup lags.
+ * keyspace. Reads enforce each entry's expiry themselves, so routing never
+ * depends on adapter cleanup. Records are written without an adapter TTL:
+ * the record is also the ownership and retirement fence for its hash, and
+ * an adapter that evicted it at expiry would let a conflicting identity claim
+ * the hash or re-index a retired credential. Purging expired records is a
+ * deliberate retention decision for the issuance slice, not adapter cleanup.
  */
 export function createStoreBackedAuthFnCredentialPlacementIndex(
   store: ConditionalKVStoreAdapter,
@@ -132,11 +136,7 @@ export function createStoreBackedAuthFnCredentialPlacementIndex(
     async put(input) {
       const entry = normalizeWrite(input, now);
       const key = credentialKey(entry.credentialHash);
-      const result = await store.setIfAbsent({
-        key,
-        value: JSON.stringify(entry),
-        ttlSeconds: ttlSeconds(entry, now)
-      });
+      const result = await store.setIfAbsent({ key, value: JSON.stringify(entry) });
       if (result.inserted) return { status: 'inserted', entry };
       const existing = parseEntry(result.existing ?? await store.get(key));
       // An unreadable or vanished record is not proof of a compatible claim.
@@ -155,12 +155,7 @@ export function createStoreBackedAuthFnCredentialPlacementIndex(
         }
         if (existing.retiredAt !== undefined) return { status: 'unchanged' };
         const retired = { ...existing, retiredAt: now().toISOString() };
-        const result = await compareAndSet({
-          key,
-          expected: raw,
-          value: JSON.stringify(retired),
-          ttlSeconds: ttlSeconds(retired, now)
-        });
+        const result = await compareAndSet({ key, expected: raw, value: JSON.stringify(retired) });
         if (result.updated) return { status: 'retired' };
       }
       throw new AuthFnConflictError('Credential placement changed while it was being retired');
@@ -194,7 +189,7 @@ export function createAuthFnBearerIdentityResolver(
     } catch {
       throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
     }
-    if (!entry || entry.credentialHash !== credentialHash || !entry.identityKey.trim()) return null;
+    if (!entry || entry.credentialHash !== credentialHash || !isValidIdentityKey(entry.identityKey)) return null;
     return { identityKey: entry.identityKey, allowInitialPlacement: false };
   };
 }
@@ -226,15 +221,18 @@ function normalizeRetire(input: { credentialHash: string; identityKey: string })
   if (typeof input.credentialHash !== 'string' || !CREDENTIAL_HASH_PATTERN.test(input.credentialHash)) {
     throw new AuthFnValidationError('Credential placement requires a stored credential hash');
   }
-  if (
-    typeof input.identityKey !== 'string'
-    || !input.identityKey.trim()
-    || input.identityKey !== input.identityKey.trim()
-    || input.identityKey.length > MAX_IDENTITY_KEY_LENGTH
-  ) {
+  if (!isValidIdentityKey(input.identityKey)) {
     throw new AuthFnValidationError('Credential placement requires a trimmed identity key');
   }
   return { credentialHash: input.credentialHash, identityKey: input.identityKey };
+}
+
+/** The write rules, applied to stored records too so an invalid record never routes. */
+function isValidIdentityKey(identityKey: unknown): identityKey is string {
+  return typeof identityKey === 'string'
+    && identityKey.length > 0
+    && identityKey.length <= MAX_IDENTITY_KEY_LENGTH
+    && identityKey === identityKey.trim();
 }
 
 function compareWrite(
@@ -261,10 +259,6 @@ function isRoutable(
     && Date.parse(entry.expiresAt) > now().getTime();
 }
 
-function ttlSeconds(entry: AuthFnCredentialPlacementEntry, now: () => Date): number {
-  return Math.max(1, Math.ceil((Date.parse(entry.expiresAt) - now().getTime()) / 1000));
-}
-
 function credentialKey(credentialHash: string): string {
   return `${CREDENTIAL_PLACEMENT_KEY_PREFIX}${credentialHash}`;
 }
@@ -276,8 +270,7 @@ function parseEntry(value: string | null | undefined): AuthFnCredentialPlacement
     if (
       typeof parsed.credentialHash !== 'string'
       || !CREDENTIAL_HASH_PATTERN.test(parsed.credentialHash)
-      || typeof parsed.identityKey !== 'string'
-      || !parsed.identityKey.trim()
+      || !isValidIdentityKey(parsed.identityKey)
       || typeof parsed.expiresAt !== 'string'
       || !Number.isFinite(Date.parse(parsed.expiresAt))
       || (parsed.retiredAt !== undefined && typeof parsed.retiredAt !== 'string')

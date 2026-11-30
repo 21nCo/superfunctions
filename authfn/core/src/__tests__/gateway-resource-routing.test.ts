@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createRouter, type Router } from '@superfunctions/http';
+import { createRouter, type Middleware, type Router } from '@superfunctions/http';
 import type { ConditionalKVStoreAdapter } from '@superfunctions/db';
 import {
   createAuthFnBearerIdentityResolver,
@@ -141,12 +141,7 @@ async function createHarness(overrides: Partial<AuthFnGatewayResourceRoutes> = {
   return { gateway, directory: inner, cells, dispatched, executed, placementWrites, cellCredentials, kv };
 }
 
-function createResourceCell(
-  regionId: string,
-  directory: AuthFnIdentityPlacementDirectoryAdapter,
-  credentials: Map<string, CellCredential>,
-  executed: string[]
-): Router {
+function createCellMiddleware(regionId: string, directory: AuthFnIdentityPlacementDirectoryAdapter): Middleware {
   const middleware = createAuthFnCellPlacementMiddleware({ basePath: '/auth' }, {
     routing: {
       mode: 'gateway',
@@ -163,6 +158,16 @@ function createResourceCell(
     }
   });
   if (!middleware) throw new Error('cell middleware missing');
+  return middleware;
+}
+
+function createResourceCell(
+  regionId: string,
+  directory: AuthFnIdentityPlacementDirectoryAdapter,
+  credentials: Map<string, CellCredential>,
+  executed: string[]
+): Router {
+  const middleware = createCellMiddleware(regionId, directory);
   const handler = async (request: Request) => {
     // The cell verifies the credential itself and checks it against the signed routing identity.
     const credential = request.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
@@ -281,6 +286,88 @@ describe('AuthFn gateway bearer resource routing', () => {
     expect(harness.executed).toEqual([]);
   });
 
+  it.each([
+    ['GET', '/environment'],
+    ['GET', '/discovery'],
+    ['GET', '/.well-known/oauth-protected-resource'],
+    ['POST', '/regions/lookup']
+  ])('keeps the AuthFn global route %s %s global even when the host classifier matches it', async (method, path) => {
+    const globals: string[] = [];
+    let resourceLookups = 0;
+    const harness = await createHarness({
+      classify: () => 'everything',
+      resolveIdentity: () => { resourceLookups += 1; return { identityKey: 'person:ada' }; }
+    }, {
+      handleGlobal: (_request, classification) => {
+        globals.push(classification.family);
+        return Response.json({ global: classification.family });
+      }
+    });
+    const response = await harness.gateway.handle(resourceRequest(path, {
+      method,
+      authorization: 'Bearer test-bearer-ada',
+      ...(method === 'POST' ? { body: '{}' } : {})
+    }));
+    expect(response.status).toBe(200);
+    expect(globals).toHaveLength(1);
+    expect(resourceLookups).toBe(0);
+    expect(harness.dispatched).toEqual([]);
+  });
+
+  it('dispatches only requests the cell verifies against a signed assertion, whatever the host classifier matches', async () => {
+    const verified: Array<string | null> = [];
+    const middlewares = new Map<string, Middleware>();
+    const harness: Harness = await createHarness({ classify: () => 'everything' }, {
+      handleGlobal: () => Response.json({ global: true }),
+      async dispatch(target, request) {
+        const regionId = [...harness.cells].find(([, router]) => router === target)![0];
+        harness.dispatched.push(regionId);
+        if (!middlewares.has(regionId)) middlewares.set(regionId, createCellMiddleware(regionId, harness.directory));
+        return middlewares.get(regionId)!(request, {}, async () => {
+          verified.push(authFnVerifiedRoutingIdentityKey(request) ?? null);
+          return Response.json({ ok: true });
+        });
+      }
+    });
+    const requests: Array<[string, string]> = [
+      ['GET', '/environment'],
+      ['GET', '/.well-known/openid-configuration'],
+      ['POST', '/regions/lookup'],
+      ['GET', '/discovery'],
+      ['POST', '/mcp/demo'],
+      ['GET', '/v1/demo/items'],
+      ['GET', '/session'],
+      ['POST', '/sign-out']
+    ];
+    for (const [method, path] of requests) {
+      await harness.gateway.handle(resourceRequest(path, {
+        method,
+        authorization: 'Bearer test-bearer-ada',
+        ...(method === 'POST' ? { body: '{}' } : {})
+      }));
+    }
+    expect(harness.dispatched).toHaveLength(4);
+    expect(verified).toEqual(['person:ada', 'person:ada', 'person:ada', 'person:ada']);
+  });
+
+  it.each([
+    ['an untrimmed', ' person:ada'],
+    ['an overlong', `person:${'a'.repeat(600)}`],
+    ['an empty', '']
+  ])('challenges a credential whose stored record has %s identity key', async (_label, identityKey) => {
+    const harness = await createHarness();
+    harness.kv.set(`authfn:credential-placement:${hashAuthFnCredential('test-bearer-ada')}`, JSON.stringify({
+      credentialHash: hashAuthFnCredential('test-bearer-ada'),
+      identityKey,
+      expiresAt: '2026-12-30T00:00:00.000Z'
+    }));
+    const response = await harness.gateway.handle(resourceRequest('/mcp/demo', { authorization: 'Bearer test-bearer-ada', body: '{}' }));
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe(await challenge().text());
+    expect(harness.dispatched).toEqual([]);
+    expect(harness.placementWrites).toEqual([]);
+  });
+
   it('formats resource routing failures with the host formatter', async () => {
     const harness = await createHarness({
       formatError: (_request, error) => Response.json({ error: 'resource_unavailable', code: error.code }, { status: error.status })
@@ -306,11 +393,9 @@ describe('AuthFn gateway resource body limits', () => {
     expect(defaults.dispatched).toEqual([]);
   });
 
-  it('rejects an oversize streamed body without Content-Length before resolving identity or dispatching', async () => {
-    let identityLookups = 0;
+  it('rejects an oversize streamed body without Content-Length before dispatching', async () => {
     const harness = await createHarness({
       maxBodyBytes: MIB,
-      resolveIdentity: () => { identityLookups += 1; return { identityKey: 'person:ada' }; },
       formatError: (_request, error) => Response.json({ error: 'too_large', maxBytes: error.details?.maxBytes }, { status: error.status })
     });
     const chunk = new Uint8Array(256 * 1024);
@@ -327,7 +412,31 @@ describe('AuthFn gateway resource body limits', () => {
     const response = await harness.gateway.handle(request);
     expect(response.status).toBe(413);
     await expect(response.json()).resolves.toEqual({ error: 'too_large', maxBytes: MIB });
-    expect(identityLookups).toBe(0);
+    expect(harness.dispatched).toEqual([]);
+  });
+
+  it('challenges an unrecognized credential before reading the body, and gives the resolver no body', async () => {
+    const seenBodies: Array<ReadableStream | null> = [];
+    const resolver = createAuthFnBearerIdentityResolver({
+      index: { resolve: async () => null, put: async () => { throw new Error('unused'); }, retire: async () => { throw new Error('unused'); } }
+    });
+    const harness = await createHarness({
+      maxBodyBytes: 64 * MIB,
+      resolveIdentity: (request, classification) => { seenBodies.push(request.body); return resolver(request, classification); }
+    });
+    let pulls = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(new Uint8Array(256 * 1024));
+      }
+    });
+    const response = await harness.gateway.handle(resourceRequest('/mcp/demo', { authorization: 'Bearer test-bearer-unknown', body }));
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe(await challenge().text());
+    expect(seenBodies).toEqual([null]);
+    // At most the stream's eager first pull; the gateway never read the body.
+    expect(pulls).toBeLessThanOrEqual(1);
     expect(harness.dispatched).toEqual([]);
   });
 

@@ -111,14 +111,17 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
 export interface AuthFnGatewayResourceRoutes {
   /**
    * Returns a non-secret resource label for a host resource route, or null
-   * for any other request. Requests under the AuthFn base path are never
-   * offered, so AuthFn route classification cannot be overridden.
+   * for any other request. Requests under the AuthFn base path and AuthFn
+   * global routes (such as `GET /environment`, `GET /.well-known/*` and
+   * `POST /regions/lookup`) are never offered, so AuthFn route
+   * classification and the cell's routing checks cannot be bypassed.
    */
   classify(request: Request): string | null | undefined;
   /**
    * Resolves the routing identity for a resource request, such as
-   * `createAuthFnBearerIdentityResolver`. A resource request never creates
-   * identity placement, whatever this returns.
+   * `createAuthFnBearerIdentityResolver`. It receives the request line and
+   * headers without the body, and runs before the body is read. A resource
+   * request never creates identity placement, whatever this returns.
    */
   resolveIdentity(
     request: Request,
@@ -355,6 +358,8 @@ export function createAuthFnCanonicalGateway<TTarget>(
 
   function classifyResource(request: Request, pathname: string): AuthFnRouteClassification | null {
     if (!resourceRoutes || pathname === basePath || pathname.startsWith(`${basePath}/`)) return null;
+    // Global routes (discovery, region lookup) skip the cell's assertion checks, so they stay global.
+    if (classifyAuthFnRoute(request, basePath).scope === 'global') return null;
     const label = resourceRoutes.classify(request);
     if (typeof label !== 'string' || !label.trim()) return null;
     return { scope: 'identity', family: 'resource', resource: label.trim().slice(0, MAX_RESOURCE_LABEL_LENGTH) };
@@ -569,7 +574,20 @@ export function createAuthFnCanonicalGateway<TTarget>(
       const classification = resource ?? classifyAuthFnRoute(request, basePath);
       const fail = resource ? resourceError : jsonError;
       try {
+        let resourceIdentity: AuthFnGatewayIdentity | null = null;
         if (resource) {
+          // The resolver sees only the request line and headers, so a request without a
+          // recognized credential is challenged before its body is read.
+          const headers = strippedRoutingHeaders(request.headers);
+          headers.set('x-request-id', resolveRequestId(request));
+          const identity = await resourceRoutes!.resolveIdentity(
+            new Request(request.url, { method: request.method, headers }),
+            resource
+          );
+          const identityKey = typeof identity?.identityKey === 'string' ? identity.identityKey.trim() : '';
+          if (!identity || !identityKey) return await resourceChallenge(request);
+          // A resource request never creates identity placement, whatever the resolver returns.
+          resourceIdentity = { ...identity, identityKey, allowInitialPlacement: false };
           // Resource limits never apply to AuthFn routes; the reader keeps its abort and timeout bounds.
           await assertAuthRequestBodyLimit(request, { maxBytes: resourceMaxBodyBytes });
         } else {
@@ -585,18 +603,16 @@ export function createAuthFnCanonicalGateway<TTarget>(
           const response = await options.handleGlobal(sanitizedRequest, classification);
           return stripInternalResponseHeaders(response);
         }
-        const identity = resource
-          ? await resourceRoutes!.resolveIdentity(sanitizedRequest.clone(), resource)
-          : await options.resolveIdentity(sanitizedRequest.clone(), classification);
-        const identityKey = typeof identity?.identityKey === 'string' ? identity.identityKey.trim() : '';
-        if (!identity || !identityKey) {
-          return resource
-            ? resourceChallenge(request)
-            : jsonError(request, new AuthFnValidationError('A trusted identity routing key is required'));
+        let normalizedIdentity: AuthFnGatewayIdentity;
+        if (resourceIdentity) {
+          normalizedIdentity = resourceIdentity;
+        } else {
+          const identity = await options.resolveIdentity(sanitizedRequest.clone(), classification);
+          if (!identity?.identityKey?.trim()) {
+            return jsonError(request, new AuthFnValidationError('A trusted identity routing key is required'));
+          }
+          normalizedIdentity = { ...identity, identityKey: identity.identityKey.trim() };
         }
-        const normalizedIdentity: AuthFnGatewayIdentity = resource
-          ? { ...identity, identityKey, allowInitialPlacement: false }
-          : { ...identity, identityKey };
         const placement = await resolveOrClaimPlacement(
           normalizedIdentity,
           sanitizedRequest,

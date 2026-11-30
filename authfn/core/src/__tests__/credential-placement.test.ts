@@ -8,6 +8,7 @@ import {
   type AuthFnCredentialPlacementIndex
 } from '../core/credential-placement.js';
 import { AuthFnConflictError } from '../core/errors.js';
+import { createMemoryAtomicKVStore } from '../../../../packages/db/src/adapters/memory/index.js';
 
 const T0 = Date.parse('2026-11-30T00:00:00.000Z');
 const LATER = '2026-12-30T00:00:00.000Z';
@@ -58,6 +59,17 @@ const fixtures: Array<[string, () => Fixture]> = [
       clock,
       index: createStoreBackedAuthFnCredentialPlacementIndex(createLaggingKv(), { now: () => new Date(clock.now) })
     };
+  }],
+  // Evicts keys as soon as their TTL passes, like Cloudflare DO, DynamoDB and memory stores.
+  ['TTL-honoring conditional KV', () => {
+    const clock = { now: T0 };
+    return {
+      clock,
+      index: createStoreBackedAuthFnCredentialPlacementIndex(
+        createMemoryAtomicKVStore(() => clock.now),
+        { now: () => new Date(clock.now) }
+      )
+    };
   }]
 ];
 
@@ -99,9 +111,13 @@ describe.each(fixtures)('AuthFn credential placement index (%s)', (_name, create
     await index.put({ credentialHash: ADA_HASH, identityKey: 'person:ada', expiresAt: LATER });
     clock.now = Date.parse(LATER);
     await expect(index.resolve(ADA_HASH)).resolves.toBeNull();
-    // The lingering expired record still blocks a different identity from claiming the hash.
+    // The expired record still blocks a different identity from claiming the hash, long after expiry.
     await expect(index.put({ credentialHash: ADA_HASH, identityKey: 'person:mallory', expiresAt: '2027-01-30T00:00:00.000Z' }))
       .rejects.toBeInstanceOf(AuthFnConflictError);
+    clock.now = Date.parse('2027-06-01T00:00:00.000Z');
+    await expect(index.put({ credentialHash: ADA_HASH, identityKey: 'person:mallory', expiresAt: '2027-07-01T00:00:00.000Z' }))
+      .rejects.toBeInstanceOf(AuthFnConflictError);
+    await expect(index.resolve(ADA_HASH)).resolves.toBeNull();
   });
 
   it('retires idempotently, never for another identity, and never re-indexes a retired credential', async () => {
@@ -119,6 +135,20 @@ describe.each(fixtures)('AuthFn credential placement index (%s)', (_name, create
     await expect(index.resolve(ADA_HASH)).resolves.toBeNull();
   });
 
+  it('keeps a retired credential retired and owned after its expiry', async () => {
+    const { index, clock } = create();
+    await index.put({ credentialHash: ADA_HASH, identityKey: 'person:ada', expiresAt: LATER });
+    await index.retire({ credentialHash: ADA_HASH, identityKey: 'person:ada' });
+    clock.now = Date.parse('2027-06-01T00:00:00.000Z');
+    const reindex = { credentialHash: ADA_HASH, expiresAt: '2027-07-01T00:00:00.000Z' };
+    await expect(index.put({ ...reindex, identityKey: 'person:ada' })).rejects.toBeInstanceOf(AuthFnConflictError);
+    await expect(index.put({ ...reindex, identityKey: 'person:mallory' })).rejects.toBeInstanceOf(AuthFnConflictError);
+    await expect(index.retire({ credentialHash: ADA_HASH, identityKey: 'person:mallory' }))
+      .rejects.toBeInstanceOf(AuthFnConflictError);
+    await expect(index.retire({ credentialHash: ADA_HASH, identityKey: 'person:ada' })).resolves.toEqual({ status: 'unchanged' });
+    await expect(index.resolve(ADA_HASH)).resolves.toBeNull();
+  });
+
   it.each([
     ['a raw credential instead of its hash', { credentialHash: 'test-bearer-ada', identityKey: 'person:ada', expiresAt: LATER }],
     ['an untrimmed identity key', { credentialHash: ADA_HASH, identityKey: ' person:ada', expiresAt: LATER }],
@@ -132,14 +162,36 @@ describe.each(fixtures)('AuthFn credential placement index (%s)', (_name, create
 });
 
 describe('AuthFn store-backed credential placement index', () => {
-  it('uses its own keyspace, stores only the hash, and gives entries a TTL to their expiry', async () => {
+  it('uses its own keyspace, stores only the hash, and writes no adapter TTL that could drop the ownership fence', async () => {
     const kv = createLaggingKv();
     const index = createStoreBackedAuthFnCredentialPlacementIndex(kv, { now: () => new Date(T0) });
     await index.put({ credentialHash: ADA_HASH, identityKey: 'person:ada', expiresAt: LATER });
     const key = `authfn:credential-placement:${ADA_HASH}`;
     expect([...kv.values.keys()]).toEqual([key]);
     expect(kv.values.get(key)).not.toContain('test-bearer-ada');
-    expect(kv.ttls.get(key)).toBe(30 * 24 * 60 * 60);
+    expect(kv.ttls.has(key)).toBe(true);
+    expect(kv.ttls.get(key)).toBeUndefined();
+    await index.retire({ credentialHash: ADA_HASH, identityKey: 'person:ada' });
+    expect(kv.values.get(key)).toContain('retiredAt');
+    expect(kv.ttls.get(key)).toBeUndefined();
+  });
+
+  it.each([
+    ['an untrimmed', ' person:ada'],
+    ['an overlong', `person:${'a'.repeat(600)}`],
+    ['an empty', '']
+  ])('does not route a stored record with %s identity key', async (_label, identityKey) => {
+    const kv = createLaggingKv();
+    const key = `authfn:credential-placement:${ADA_HASH}`;
+    kv.values.set(key, JSON.stringify({ credentialHash: ADA_HASH, identityKey, expiresAt: LATER }));
+    const index = createStoreBackedAuthFnCredentialPlacementIndex(kv, { now: () => new Date(T0) });
+    await expect(index.resolve(ADA_HASH)).resolves.toBeNull();
+    const resolveBearer = createAuthFnBearerIdentityResolver({ index });
+    await expect(resolveBearer(new Request('https://account.example.com/mcp/demo', {
+      headers: { authorization: 'Bearer test-bearer-ada' }
+    }))).resolves.toBeNull();
+    await expect(index.put({ credentialHash: ADA_HASH, identityKey: 'person:ada', expiresAt: LATER }))
+      .rejects.toBeInstanceOf(AuthFnConflictError);
   });
 
   it('fails closed on an unreadable stored record', async () => {
