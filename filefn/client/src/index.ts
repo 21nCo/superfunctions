@@ -1,5 +1,5 @@
 import { createHttpClient, FileFnHttpError } from './client.js';
-import { UploadManager, assertValidExplicitFileId, generateFileId, prepareUploadInput } from './upload-manager.js';
+import { UploadManager, assertValidExplicitFileId, generateFileId, isValidIdempotencyKey, prepareUploadInput } from './upload-manager.js';
 import type {
   ArtifactDescriptor,
   ClientArtifactKind,
@@ -295,7 +295,10 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
           uploadFile: async (input) => {
             const manager = new UploadManager(httpClient);
             manager.bindAbortSignal(input.signal);
-            return manager.startUpload(input);
+            // Only 0.4.0 staged a string key the header cannot carry; it went in
+            // the body, which the server ignores, so its replay sends none.
+            const legacyKey = typeof input.idempotencyKey === 'string' && !isValidIdempotencyKey(input.idempotencyKey);
+            return manager.startUpload(legacyKey ? { ...input, idempotencyKey: undefined } : input);
           }
         }
       });

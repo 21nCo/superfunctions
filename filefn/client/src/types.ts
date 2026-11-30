@@ -4,6 +4,12 @@ import type {
   UploadPreprocessor,
 } from './preprocessing/types.js';
 
+/** The server account an offline replay must act for: a FileFn principal and tenant. */
+export interface ReplayAccount {
+  principalId: string;
+  tenantId?: string | null;
+}
+
 export interface RetryOptions {
   maxRetries?: number;
   baseDelayMs?: number;
@@ -64,6 +70,13 @@ export interface UploadInput {
    * file the caller may not write to is refused with 403 at `upload/init`.
    */
   fileId?: string;
+  /**
+   * Sent as `x-idempotency-key`: 1-255 visible ASCII characters, else
+   * `uploadFile` throws `FILEFN_INVALID_IDEMPOTENCY_KEY`. The server matches a
+   * replay on the key and the request, `fileId` included, so an application
+   * retry must pass the same `fileId` as the first call (persist it with the
+   * key); a generated one differs and is refused as `FILEFN_IDEMPOTENCY_CONFLICT`.
+   */
   idempotencyKey?: string;
   preprocessors?: UploadPreprocessor[];
 }
@@ -174,12 +187,41 @@ export interface InitUploadResponse {
   chunkSizeBytes: number;
   totalParts: number;
   expiresAt: string;
+  /**
+   * Set when the idempotency key replayed an existing session (servers 0.8+).
+   * `completed` carries the stored `fileId` and `versionId`; `aborted` and
+   * `expired` are final.
+   */
+  status?: 'pending' | 'in_progress' | 'completed' | 'aborted' | 'expired';
+  fileId?: string;
+  versionId?: string;
+  /**
+   * `true` on a completed replay when the server checked, for the session's
+   * owner, that the recorded version is still stored under its file. The
+   * client then settles without reading the version back (no file read
+   * permission needed); otherwise it reads the version back.
+   */
+  versionConfirmed?: boolean;
+  /**
+   * `true` on an `in_progress` replay whose completion was already decided:
+   * no part is sent again, the completion call finishes it.
+   */
+  completionStarted?: boolean;
+  /**
+   * Returned to an offline replay (`x-filefn-replay-scope`): an opaque
+   * fingerprint of the owner and tenant the credentials resolved to. The
+   * queue pins it to the generation and sends it on every later replay, so
+   * the server refuses a replay under another (or no) account.
+   */
+  replayScope?: string;
 }
 
 export interface UploadStatusResponse {
   uploadSessionId?: string;
   fileId?: string;
-  status: 'pending' | 'in_progress' | 'completed' | 'aborted';
+  status: 'pending' | 'in_progress' | 'completed' | 'aborted' | 'expired';
+  /** `true` once the completion was decided: no part is sent, the completion call finishes it. */
+  completionStarted?: boolean;
   recordedParts: number[];
   uploadedParts?: number[];
   totalParts: number;
