@@ -632,15 +632,19 @@ describe('client-keyed-replay-legacy-statusless-init: a keyed init without a sta
     expect(requestUrls()).toHaveLength(4);
   });
 
-  it('refuses the recorded result of a completed session that names another file', async () => {
+  it.each([
+    ['another file', { uploadSessionId: 'ups_1', fileId: 'file_00000000000000000000000000000002', versionId: 'ver_1' }],
+    ['another session', { uploadSessionId: 'ups_2', fileId: FILE_ID, versionId: 'ver_1' }],
+  ])('refuses the recorded result of a completed session that names %s with a typed outcome and no further request', async (_label, completion) => {
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: legacyReplay }))
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, status: 'completed', totalParts: 2, chunkSizeBytes: 5, fileSize: 10, recordedParts: [1, 2] } }))
-      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: 'file_00000000000000000000000000000002', versionId: 'ver_1' } }));
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: completion }));
 
     const error = await manager().startUpload(replayInput).catch((e: unknown) => e);
 
-    expect((error as { code?: string }).code).toBe('FILEFN_CLIENT_FILE_ID_MISMATCH');
+    expect((error as { code?: string }).code).toBe(REPLAY_OUTCOME_UNCONFIRMED_ERROR);
+    expect(isConfirmedSessionEnd(error)).toBe(false);
     expect(requestUrls()).toHaveLength(3);
   });
 

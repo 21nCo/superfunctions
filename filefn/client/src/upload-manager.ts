@@ -474,9 +474,12 @@ export class UploadManager {
       this.checkStatusSnapshot(status, prepared.fileId);
       if (legacyReplay && status.status !== "pending" && status.status !== "in_progress") {
         if (status.status !== "completed") throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads ${status.status}, and the server's replay cannot confirm it`, { uploadSessionId, status: status.status });
-        const recorded = await this.httpClient.completeUpload(uploadSessionId, this.uploadSessionToken, signal);
-        // 0.7.x may answer with the file's current version: only a completion naming this session binds its version to it.
-        if ((recorded as { uploadSessionId?: string }).uploadSessionId !== uploadSessionId) throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads completed, and its completion does not bind a version to it`, { uploadSessionId, status: "completed" });
+        const unconfirmed = () => createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads completed, and its completion does not bind a version of this file to it`, { uploadSessionId, status: "completed" });
+        const recorded = await this.httpClient.completeUpload(uploadSessionId, this.uploadSessionToken, signal).catch((error: unknown) => {
+          throw (error as { code?: unknown })?.code === UPLOAD_RESULT_INVALID_ERROR ? Object.assign(unconfirmed(), { cause: error }) : error;
+        });
+        // 0.7.x may answer with the file's current version: only a completion naming this session and file binds its version to it.
+        if ((recorded as { uploadSessionId?: string }).uploadSessionId !== uploadSessionId || recorded.fileId !== prepared.fileId) throw unconfirmed();
         return this.reconcileCompletedSession({ ...initResponse, fileId: recorded.fileId, versionId: recorded.versionId, versionConfirmed: false }, prepared.fileId, signal);
       }
       if (status.status === "completed") {
