@@ -161,7 +161,7 @@ export class TraceStorage {
     if (options.offset) throw new TypeError("TraceStorage.findMany: before cannot be combined with offset.");
     // Only epochs within +/-MAX_SAFE_INTEGER bind exactly in every driver (shortest-form text equals the value).
     const { createdAt } = before;
-    if (typeof createdAt !== "number" || !(Math.abs(createdAt) <= Number.MAX_SAFE_INTEGER) || typeof before.id !== "string") {
+    if (typeof createdAt !== "number" || !Number.isFinite(createdAt) || Math.abs(createdAt) > Number.MAX_SAFE_INTEGER || typeof before.id !== "string") {
       throw new TypeError("TraceStorage.findMany: before needs a createdAt number within +/-Number.MAX_SAFE_INTEGER and a string id.");
     }
     // WhereClause has no grouping, so (createdAt = c AND id < i) OR (createdAt < c) is read as two bounded queries.

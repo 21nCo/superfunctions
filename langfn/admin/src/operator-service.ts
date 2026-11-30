@@ -78,8 +78,9 @@ export interface LangFnTraceReader {
   /**
    * Read one bounded window of traces, newest first, that continues after
    * `window.after`, so traces written between page requests do not shift
-   * later pages. Readers that return every trace of the scope as an array are
-   * still accepted and are paged in memory by ID.
+   * later pages. A page holds at most `window.limit` items; a larger page fails
+   * the listing closed. Readers that return every trace of the scope as an
+   * array are still accepted and are paged in memory by ID.
    */
   list(scope: LangFnOperatorScope, window: LangFnTraceWindow): Promise<LangFnTracePage | LangFnTraceRecord[]>;
   get(scope: LangFnOperatorScope, id: string): Promise<LangFnTraceRecord | null>;
@@ -135,10 +136,13 @@ function text(value: unknown): string {
  * views, sort positions and cursors alike, so every cursor round-trips.
  */
 export function langFnTraceEpoch(value: unknown): number | null {
-  const epoch = typeof value === "number" ? value
-    : typeof value === "bigint" ? Number(value)
-    : typeof value === "string" && String(Number(value)) === value ? Number(value) : Number.NaN;
-  return Math.abs(epoch) <= Number.MAX_SAFE_INTEGER ? epoch : null;
+  let epoch: number;
+  if (typeof value === "number") epoch = value;
+  else if (typeof value === "bigint") epoch = Number(value);
+  else if (typeof value === "string" && String(Number(value)) === value) epoch = Number(value);
+  else return null;
+  if (!Number.isFinite(epoch) || Math.abs(epoch) > Number.MAX_SAFE_INTEGER) return null;
+  return epoch;
 }
 /** Storage key of a trace row as `TraceStorage` stores, orders and filters it: `id ?? traceId`. */
 export function langFnTraceStorageId(row: object): string | null {
@@ -343,9 +347,16 @@ function decodeTraceCursor(cursor: string): LangFnTraceBoundary {
   return { createdAt, id: cursor.slice(split + 1) };
 }
 
+/** UTF-16 code-unit order, independent of the host locale. */
+function codeUnitCompare(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
 function page<T extends { id: string }>(items: T[], input: LangFnPageInput) {
   const { offset, limit } = pageWindow(input);
-  const ordered = [...items].sort((left, right) => left.id.localeCompare(right.id));
+  const ordered = [...items].sort((left, right) => codeUnitCompare(left.id, right.id));
   const values = ordered.slice(offset, offset + limit);
   const next = offset + values.length;
   return { items: values, nextCursor: next < ordered.length ? String(next) : null };
@@ -367,7 +378,7 @@ function renderPrompt(template: string, variables: Record<string, string>): stri
     return value;
   });
   if (missing.size > 0) {
-    throw new AdminError("invalid_argument", `Missing prompt variables: ${[...missing].sort((left, right) => left.localeCompare(right)).join(", ")}.`);
+    throw new AdminError("invalid_argument", `Missing prompt variables: ${[...missing].sort(codeUnitCompare).join(", ")}.`);
   }
   return output;
 }
@@ -499,12 +510,16 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       if (!("next" in result)) throw new AdminError("internal", "LangFn trace reader must return { items, next } or an array.");
       if (input.cursor !== undefined && !after) throw new AdminError("invalid_argument", "LangFn cursor is invalid.");
       const { next } = result;
+      // An oversized page would skip the rows past `limit`: the next cursor starts after them.
+      if (result.items.length > limit) {
+        throw new AdminError("internal", "LangFn trace reader returned more items than the requested limit.");
+      }
       // Emit only cursors the next request accepts.
       const createdAt = next ? langFnTraceEpoch(next.createdAt) : null;
       if (next && (createdAt === null || typeof next.id !== "string")) {
         throw new AdminError("internal", "LangFn trace reader returned a page position without a safe epoch createdAt and string id.");
       }
-      return { items: result.items.slice(0, limit), nextCursor: next ? encodeTraceCursor({ createdAt: createdAt!, id: next.id }) : null };
+      return { items: result.items, nextCursor: next ? encodeTraceCursor({ createdAt: createdAt!, id: next.id }) : null };
     },
     async getTrace(input: { id: string }, context: AdminOperationContext) {
       const value = await options.traces.get(requireScope(context), input.id);

@@ -264,7 +264,7 @@ describe("@langfn/admin", () => {
       [max + 1, null], [2 ** 53, null], [1e18 + 128, null], [BigInt(2) ** BigInt(60), null], [BigInt(max) + BigInt(1), null], [1e20, null],
       ["1700000000000", 1_700_000_000_000], ["1.5", 1.5], [String(max), max], ["01", null], ["1e3", null], ["", null], ["-0", null], [" 5", null],
       ["9007199254740992", null], ["1000000000000000128", null], ["1000000000000000100", null], ["Infinity", null],
-      [Number.NaN, null], [Number.POSITIVE_INFINITY, null], [null, null], [undefined, null], [new Date(5), null],
+      [Number.NaN, null], [Number.POSITIVE_INFINITY, null], [Number.NEGATIVE_INFINITY, null], [null, null], [undefined, null], [new Date(5), null],
     ];
     const storage = new observability.TraceStorage(traceTable() as never);
     for (const [value, epoch] of vectors) {
@@ -370,6 +370,16 @@ describe("@langfn/admin", () => {
     await expect(bad.listTraces({ limit: 1 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
   });
 
+  it("fails closed when a trace reader returns more items than the limit", async () => {
+    const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
+    const trace = (id: string) => ({ id, scope, provider: "mock", model: "mock-1", kind: "completion" as const, status: "succeeded" as const, promptTokens: 0, completionTokens: 0, totalTokens: 0, costTotal: 0, currency: "USD", startedAt: new Date(0).toISOString(), endedAt: null });
+    // Returning c with next at c would skip c: the next page starts after it.
+    const oversized = { list: async () => ({ items: [trace("a"), trace("b"), trace("c")], next: { createdAt: 5, id: "c" } }), get: async () => null };
+    const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: oversized, client: () => ({ complete: vi.fn() }) });
+    await expect(service.listTraces({ limit: 2 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
+    expect(await service.listTraces({ limit: 3 }, context("same-project"))).toMatchObject({ nextCursor: "t:5:c" });
+  });
+
   it("trusts the store's collation for keys that share a createdAt", async () => {
     const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
     // Like PostgreSQL under en_US: case is ignored first, so "Trace-b" sorts above "trace-a" newest first, against code-unit order.
@@ -426,6 +436,10 @@ describe("@langfn/admin", () => {
     const first = await service.listTraces({ limit: 2 }, context("same-project"));
     expect(first.items.map((value) => value.id)).toEqual(["a", "b"]);
     expect(first.nextCursor).toBe("2");
+    // In-memory pages use UTF-16 code-unit order, whatever the host locale.
+    const unicode = { list: async () => ["b", "a", "é", "Z", "😀", "～"].map(trace), get: async () => null };
+    const ordered = await createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: unicode, client: () => ({ complete: vi.fn() }) }).listTraces({ limit: 10 }, context("same-project"));
+    expect(ordered.items.map((value) => value.id)).toEqual(["Z", "a", "b", "é", "😀", "～"]);
     await expect(service.listTraces({ limit: 2, cursor: "t:1:a" }, context("same-project"))).rejects.toMatchObject({ code: "invalid_argument" });
     expect(() => createLangFnTraceReader({ getTraces: async () => [] } as never)).toThrow(TypeError);
   });
@@ -465,13 +479,13 @@ describe("@langfn/admin", () => {
     expect(complete).not.toHaveBeenCalled();
   });
 
-  it("lists missing prompt variables in sorted order", async () => {
+  it("lists missing prompt variables in code-unit order", async () => {
     const complete = vi.fn();
     const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: emptyTraces, client: () => ({ complete }) });
     await service.upsertProfile({ id: "primary", name: "Primary", provider: "mock", model: "mock-1" }, context("same-project"));
-    await service.upsertPrompt({ id: "letter", name: "Letter", template: "{{zeta}} {{alpha}} {{Mid}} {{beta}}" }, context("same-project"));
+    await service.upsertPrompt({ id: "letter", name: "Letter", template: "{{zeta}} {{alpha}} {{Mid}} {{beta}} {{_x}} {{9}}" }, context("same-project"));
     await expect(service.runPrompt({ promptId: "letter", profileId: "primary", variables: { beta: "b" } }, context("same-project")))
-      .rejects.toThrow("Missing prompt variables: alpha, Mid, zeta.");
+      .rejects.toThrow("Missing prompt variables: 9, Mid, _x, alpha, zeta.");
     expect(complete).not.toHaveBeenCalled();
   });
 
