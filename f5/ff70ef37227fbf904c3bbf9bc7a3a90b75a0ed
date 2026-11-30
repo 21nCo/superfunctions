@@ -1,0 +1,21 @@
+searchfn/bare/README.md
+  s_bf0544926f22ca::t_0658718ef10282 150-152
+searchfn/bare/front-door.template.md
+  s_bf0544926f22ca::t_07657bf4baefaa 28-30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f5ff70ef37227fbf904c3bbf9bc7a3a90b75a0ed",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
