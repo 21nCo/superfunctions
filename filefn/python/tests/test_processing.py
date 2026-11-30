@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
@@ -383,6 +383,11 @@ async def test_processing_queue_enqueue_uses_deterministic_idempotency_key_and_s
 async def test_artifact_access_authorization_and_proxy_descriptor_shape() -> None:
     db = FakeDB()
     await _seed_file_and_artifact(db)
+    checks: List[Any] = []
+
+    async def owner_or_user_456(file_id: str, ctx: Any) -> bool:
+        checks.append((file_id, ctx.principalId))
+        return ctx.principalId in {"user_123", "user_456"}
 
     service = create_processing_service(
         ProcessingServiceConfig(
@@ -392,28 +397,19 @@ async def test_artifact_access_authorization_and_proxy_descriptor_shape() -> Non
             processors=[],
             namespace="filefn",
             enabled=True,
+            can_read_file=owner_or_user_456,
         )
     )
 
     visible = await service.list_artifacts("file_001", _ctx("user_123"))
     assert len(visible) == 1
-
-    await db.create(
-        model="filePermissions",
-        data={
-            "permissionId": "perm_001",
-            "fileId": "file_001",
-            "userId": "user_456",
-            "tenantId": None,
-            "canRead": True,
-        },
-    )
-    visible_via_grant = await service.list_artifacts("file_001", _ctx("user_456"))
-    assert len(visible_via_grant) == 1
+    visible_via_callback = await service.list_artifacts("file_001", _ctx("user_456"))
+    assert len(visible_via_callback) == 1
 
     with pytest.raises(Exception) as exc_forbidden:
         await service.list_artifacts("file_001", _ctx("user_999"))
     assert getattr(exc_forbidden.value, "code", "") == "FILEFN_FORBIDDEN"
+    assert checks == [("file_001", "user_123"), ("file_001", "user_456"), ("file_001", "user_999")]
 
     descriptor = await service.get_artifact_download_url("art_001", _ctx("user_123"), file_id="file_001")
     assert descriptor["url"] == "/proxy/files/file_001/artifacts/art_001/download"
@@ -422,6 +418,233 @@ async def test_artifact_access_authorization_and_proxy_descriptor_shape() -> Non
     with pytest.raises(Exception) as exc_binding:
         await service.get_artifact_download_url("art_001", _ctx("user_123"), file_id="file_999")
     assert getattr(exc_binding.value, "code", "") == "FILEFN_NOT_FOUND"
+
+
+class RecordingSigningStorage(FakeStorage):
+    capabilities = {"signedDownloadUrls": True}
+
+    def __init__(self) -> None:
+        super().__init__(with_signing=True)
+        self.sign_calls: List[str] = []
+
+    async def sign_download_url(self, key: str, expires_in_seconds: int, target: Optional[str] = None) -> Dict[str, Any]:
+        self.sign_calls.append(key)
+        return await super().sign_download_url(key, expires_in_seconds, target)
+
+
+async def _seed_orphan_artifact(db: FakeDB) -> None:
+    await db.create(
+        model="fileArtifacts",
+        data={
+            "artifactId": "art_orphan",
+            "fileId": "file_gone",
+            "versionId": "ver_gone",
+            "kind": "thumbnail-small",
+            "storageKey": "org_123/user_123/file_gone/ver_gone.thumb.png",
+            "mimeType": "image/png",
+            "size": 3,
+            "metadata": {},
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+
+
+async def _assert_artifact_reads_denied(
+    service: Any,
+    storage: RecordingSigningStorage,
+    ctx: Any,
+    *,
+    file_id: str = "file_001",
+    artifact_id: str = "art_001",
+    code: str = "FILEFN_FORBIDDEN",
+) -> None:
+    with pytest.raises(Exception) as listed:
+        await service.list_artifacts(file_id, ctx)
+    assert getattr(listed.value, "code", "") == code
+    with pytest.raises(Exception) as bound:
+        await service.get_artifact_download_url(artifact_id, ctx, file_id=file_id)
+    assert getattr(bound.value, "code", "") == code
+    with pytest.raises(Exception) as unbound:
+        await service.get_artifact_download_url(artifact_id, ctx)
+    assert getattr(unbound.value, "code", "") == code
+    assert storage.sign_calls == []
+
+
+def _standalone_service(db: FakeDB, storage: Any, can_read_file: Any = None) -> Any:
+    return create_processing_service(
+        ProcessingServiceConfig(
+            db=db,
+            storage=storage,
+            events=create_event_emitter(),
+            processors=[],
+            namespace="filefn",
+            enabled=True,
+            can_read_file=can_read_file,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_standalone_artifact_reads_without_a_read_check_are_refused() -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    storage = RecordingSigningStorage()
+    service = _standalone_service(db, storage)
+
+    # Even the owner of a private file reads no artifacts without a host read check.
+    await _assert_artifact_reads_denied(service, storage, _ctx("user_123"))
+
+
+@pytest.mark.asyncio
+async def test_standalone_artifact_reads_fail_closed_when_the_read_check_cannot_authorize() -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+
+    async def denies(file_id: str, ctx: Any) -> bool:
+        return False
+
+    async def raises(file_id: str, ctx: Any) -> bool:
+        raise RuntimeError("authorizer unavailable")
+
+    async def answers_not_a_bool(file_id: str, ctx: Any) -> Any:
+        return "yes"
+
+    for check in (denies, raises, answers_not_a_bool):
+        storage = RecordingSigningStorage()
+        await _assert_artifact_reads_denied(_standalone_service(db, storage, check), storage, _ctx("user_123"))
+
+
+@pytest.mark.asyncio
+async def test_standalone_artifact_reads_of_a_missing_parent_never_reach_the_read_check() -> None:
+    db = FakeDB()
+    await _seed_orphan_artifact(db)
+    checks: List[str] = []
+
+    async def allows(file_id: str, ctx: Any) -> bool:
+        checks.append(file_id)
+        return True
+
+    storage = RecordingSigningStorage()
+    service = _standalone_service(db, storage, allows)
+    await _assert_artifact_reads_denied(
+        service,
+        storage,
+        _ctx("user_123"),
+        file_id="file_gone",
+        artifact_id="art_orphan",
+        code="FILEFN_NOT_FOUND",
+    )
+    assert checks == []
+
+
+@pytest.mark.asyncio
+async def test_standalone_authorized_artifact_reads_keep_the_list_payload_and_sign() -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    storage = RecordingSigningStorage()
+
+    async def allows(file_id: str, ctx: Any) -> bool:
+        return True
+
+    service = _standalone_service(db, storage, allows)
+    listed = await service.list_artifacts("file_001", _ctx("user_999"))
+    assert listed == db.tables["fileArtifacts"]
+
+    descriptor = await service.get_artifact_download_url("art_001", _ctx("user_999"), file_id="file_001")
+    assert descriptor["url"] == "https://download.local/org_123/user_123/file_001/ver_001-a.png.thumb.png"
+    assert storage.sign_calls == ["org_123/user_123/file_001/ver_001-a.png.thumb.png"]
+
+
+class _HostAuthorizer:
+    def __init__(self, readers: List[str]) -> None:
+        self.readers = readers
+
+    async def can_read(self, file: Any, ctx: Any) -> bool:
+        return ctx.principalId in self.readers
+
+    async def can_write(self, file: Any, ctx: Any) -> bool:
+        return False
+
+    async def can_delete(self, file: Any, ctx: Any) -> bool:
+        return False
+
+
+def _integrated(db: FakeDB, storage: Any, authorizer: Any = None) -> Any:
+    from filefn.server import FileFnConfig, create_file_fn
+
+    return create_file_fn(FileFnConfig(db=db, storage=storage, authorizer=authorizer))
+
+
+@pytest.mark.asyncio
+async def test_integrated_artifact_reads_follow_the_host_authorizer() -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    storage = RecordingSigningStorage()
+    # The host refuses the file's owner and admits a stranger.
+    fn = _integrated(db, storage, _HostAuthorizer(readers=["user_999"]))
+
+    await _assert_artifact_reads_denied(fn.processing_service, storage, _ctx("user_123"))
+    with pytest.raises(Exception) as via_fn:
+        await fn.list_artifacts({"fileId": "file_001"}, _ctx("user_123"))
+    assert getattr(via_fn.value, "code", "") == "FILEFN_FORBIDDEN"
+    with pytest.raises(Exception) as via_fn_download:
+        await fn.get_artifact_download_url({"artifactId": "art_001", "fileId": "file_001"}, _ctx("user_123"))
+    assert getattr(via_fn_download.value, "code", "") == "FILEFN_FORBIDDEN"
+    assert storage.sign_calls == []
+
+    listed = await fn.list_artifacts({"fileId": "file_001"}, _ctx("user_999"))
+    assert listed == db.tables["fileArtifacts"]
+    descriptor = await fn.get_artifact_download_url({"artifactId": "art_001", "fileId": "file_001"}, _ctx("user_999"))
+    assert descriptor["url"].startswith("https://download.local/")
+    assert storage.sign_calls == ["org_123/user_123/file_001/ver_001-a.png.thumb.png"]
+
+
+@pytest.mark.asyncio
+async def test_integrated_artifact_reads_honour_only_unexpired_read_grants() -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    storage = RecordingSigningStorage()
+    fn = _integrated(db, storage)
+    now = datetime.now(timezone.utc)
+    for permission_id, user_id, expires_at in (
+        ("perm_expired", "user_expired", (now - timedelta(minutes=5)).isoformat()),
+        ("perm_valid", "user_valid", (now + timedelta(minutes=5)).isoformat()),
+    ):
+        await db.create(
+            model="filePermissions",
+            data={
+                "permissionId": permission_id,
+                "fileId": "file_001",
+                "userId": user_id,
+                "tenantId": None,
+                "canRead": True,
+                "expiresAt": expires_at,
+            },
+        )
+
+    await _assert_artifact_reads_denied(fn.processing_service, storage, _ctx("user_none", tenant_id=None))
+    await _assert_artifact_reads_denied(fn.processing_service, storage, _ctx("user_expired", tenant_id=None))
+
+    assert len(await fn.list_artifacts({"fileId": "file_001"}, _ctx("user_valid", tenant_id=None))) == 1
+    await fn.get_artifact_download_url({"artifactId": "art_001"}, _ctx("user_valid", tenant_id=None))
+    assert len(storage.sign_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_integrated_artifact_reads_of_a_missing_parent_are_not_found() -> None:
+    db = FakeDB()
+    await _seed_orphan_artifact(db)
+    storage = RecordingSigningStorage()
+    fn = _integrated(db, storage, _HostAuthorizer(readers=["user_123"]))
+
+    await _assert_artifact_reads_denied(
+        fn.processing_service,
+        storage,
+        _ctx("user_123"),
+        file_id="file_gone",
+        artifact_id="art_orphan",
+        code="FILEFN_NOT_FOUND",
+    )
 
 
 @pytest.mark.asyncio

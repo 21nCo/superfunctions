@@ -1,20 +1,18 @@
 import asyncio
 import secrets
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Protocol, Set, cast
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Set, cast
 
 from pydantic import BaseModel
 
 from .. import errors
-from ..authz.grant_expiry import is_grant_expired
-from ..authz.ownership import is_file_owner
 from ..events import (
     FileFnEventEmitter,
     ProcessingCompletedEvent,
     ProcessingFailedEvent,
     ProcessingStartedEvent,
 )
-from ..models import FileProviderContext, FileRecord, Visibility
+from ..models import FileProviderContext, FileRecord
 from ..policies import resolve_artifact_storage_target, resolve_storage_target
 from ..routed_storage import get_storage_capabilities
 
@@ -59,6 +57,9 @@ class FlowFnProvider(Protocol):
     def get_queue(self, name: str) -> Optional[FlowFnQueue]: ...
 
 
+ReadChecker = Callable[[str, FileProviderContext], Awaitable[bool]]
+
+
 class ProcessingServiceConfig(BaseModel):
     db: Any
     storage: Any
@@ -68,6 +69,12 @@ class ProcessingServiceConfig(BaseModel):
     flow_fn: Optional[Any] = None
     namespace: str = "filefn"
     enabled: bool = True
+    # Decides who may read a file, and so list and download its artifacts.
+    # FileFn passes its file service's can_read_file, so the configured host
+    # authorizer and read grants decide exactly as they do for the file. A
+    # standalone service must pass one explicitly: without it every artifact
+    # read is refused.
+    can_read_file: Optional[ReadChecker] = None
 
     class Config:
         arbitrary_types_allowed = True
@@ -110,6 +117,7 @@ class ProcessingService:
         self.flow_fn = config.flow_fn
         self.namespace = config.namespace
         self.enabled = config.enabled
+        self.can_read_file = config.can_read_file
         self.queue_name = "filefn.processing"
         self._background_tasks: Set[asyncio.Task[Any]] = set()
 
@@ -120,39 +128,6 @@ class ProcessingService:
     def _artifact_storage_target(self, policy_name: Optional[str]) -> str:
         policy = self.policies.get(policy_name) if (self.policies and policy_name) else None
         return resolve_artifact_storage_target(policy)
-
-    async def _get_readable_grant_file_ids(self, ctx: FileProviderContext) -> Set[str]:
-        if not ctx.principalId:
-            return set()
-
-        grants: List[Dict[str, Any]] = []
-        grants.extend(
-            await self.db.find_many(
-                model="filePermissions",
-                where=[{"field": "userId", "operator": "eq", "value": ctx.principalId}],
-                namespace=self.namespace,
-            )
-        )
-        if ctx.tenantId:
-            grants.extend(
-                await self.db.find_many(
-                    model="filePermissions",
-                    where=[{"field": "tenantId", "operator": "eq", "value": ctx.tenantId}],
-                    namespace=self.namespace,
-                )
-            )
-
-        readable: Set[str] = set()
-        for grant in grants:
-            if not grant.get("canRead") or is_grant_expired(grant.get("expiresAt")):
-                continue
-            if (
-                grant.get("principalId") == ctx.principalId
-                or grant.get("userId") == ctx.principalId
-                or (grant.get("tenantId") and grant.get("tenantId") == ctx.tenantId)
-            ):
-                readable.add(grant["fileId"])
-        return readable
 
     def is_enabled(self) -> bool:
         return self.enabled and len(self.processors) > 0
@@ -334,18 +309,22 @@ class ProcessingService:
             raise errors.not_found("File")
 
         file = FileRecord(**file_data)
-        if file.visibility == Visibility.PUBLIC:
-            return file
-        if is_file_owner(file, ctx):
-            return file
-        if file.visibility == Visibility.SHARED and file.tenantId and file.tenantId == ctx.tenantId:
-            return file
 
-        grant_file_ids = await self._get_readable_grant_file_ids(ctx)
-        if file.fileId in grant_file_ids:
-            return file
-
-        raise errors.forbidden()
+        # Artifacts (previews, OCR text, transcodes) carry the file's content,
+        # so only the host's read decision may open them. Without a read check
+        # nothing is readable, and a check that fails or does not answer
+        # exactly True denies.
+        if self.can_read_file is None:
+            raise errors.forbidden()
+        try:
+            allowed = await self.can_read_file(file.fileId, ctx)
+        except errors.FileFnError:
+            raise
+        except Exception as exc:
+            raise errors.forbidden() from exc
+        if allowed is not True:
+            raise errors.forbidden()
+        return file
 
     async def list_artifacts(self, file_id: str, ctx: FileProviderContext) -> List[Dict[str, Any]]:
         await self._get_readable_file(file_id, ctx)

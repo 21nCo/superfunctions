@@ -162,6 +162,18 @@ class FileFn:
     async def delete_file(self, input: Dict[str, Any], ctx: Any) -> None:
         await self.file_service.delete_file(input["fileId"], ctx)
 
+    async def list_artifacts(self, input: Dict[str, Any], ctx: Any) -> List[Dict[str, Any]]:
+        result = await self.processing_service.list_artifacts(input["fileId"], ctx)
+        return cast(List[Dict[str, Any]], result)
+
+    async def get_artifact_download_url(self, input: Dict[str, Any], ctx: Any) -> Dict[str, Any]:
+        result = await self.processing_service.get_artifact_download_url(
+            input["artifactId"],
+            ctx,
+            file_id=input.get("fileId"),
+        )
+        return cast(Dict[str, Any], result)
+
     async def create_grant(self, input: Dict[str, Any], ctx: Any) -> Any:
         from .authz.grants_service import CreateGrantInput
 
@@ -230,20 +242,6 @@ def create_file_fn(config: FileFnConfig) -> FileFn:
     if config.rate_limit and not _has_configured_route_rate_limits(config.rate_limit.limits):
         raise ValueError("RATE_LIMIT_CONFIG_INVALID: Missing route-category limits")
 
-    processing_config = config.processing or ProcessingConfig()
-    processing_service = create_processing_service(
-        ProcessingServiceConfig(
-            db=config.db,
-            storage=config.storage,
-            policies=policy_registry,
-            events=events,
-            processors=processing_config.processors,
-            flow_fn=processing_config.flow_fn,
-            namespace=namespace,
-            enabled=processing_config.enabled,
-        )
-    )
-
     file_service = create_file_service(
         FileServiceConfig(
             db=config.db,
@@ -255,6 +253,22 @@ def create_file_fn(config: FileFnConfig) -> FileFn:
             authorizer=config.authorizer,
             namespace=namespace,
             signed_url_ttl_seconds=signed_url_ttl,
+        )
+    )
+
+    processing_config = config.processing or ProcessingConfig()
+    processing_service = create_processing_service(
+        ProcessingServiceConfig(
+            db=config.db,
+            storage=config.storage,
+            policies=policy_registry,
+            events=events,
+            processors=processing_config.processors,
+            flow_fn=processing_config.flow_fn,
+            namespace=namespace,
+            enabled=processing_config.enabled,
+            # Artifact reads use the same host authorizer and grants as file reads.
+            can_read_file=file_service.can_read_file,
         )
     )
 

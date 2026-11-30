@@ -134,7 +134,7 @@ The `FileFnConfig` model accepts the following parameters:
 | `namespace` | `str` | Table prefix for database (default: `'filefn'`). |
 | `policies` | `List[Policy]` | Custom storage/access policies. |
 | `processing` | `Dict` | Configuration for file processing (thumbnails, etc.). |
-| `authorizer` | `Authorizer` | Optional custom authorization logic. |
+| `authorizer` | `Authorizer` | Optional custom authorization logic. Its read decision (with read grants) also decides who may list and download a file's artifacts. |
 | `quota` | `QuotaProvider` | Optional quota management provider. |
 | `signed_url_ttl_seconds` | `int` | TTL for generated signed URLs (default: `900`). |
 | `upload_session_ttl_seconds` | `int` | TTL for pending upload sessions (default: `86400`). |
@@ -165,7 +165,7 @@ FileFn is built on a modular architecture:
 - **Core Service (`FileFn`):** Orchestrates all operations.
 - **UploadSessionService:** Manages the lifecycle of multipart uploads.
 - **FileService:** Handles file metadata (indexing, searching) and deletion.
-- **ProcessingService:** Runs background jobs (processors) on new files.
+- **ProcessingService:** Runs background jobs (processors) on new files and serves their artifacts. Artifact reads need a read check: `create_file_fn` passes the file service's `can_read_file`; a standalone `ProcessingServiceConfig` must set `can_read_file` (an async `(file_id, ctx) -> bool`), or every artifact read is refused.
 - **Adapters:** Decouples the logic from specific infrastructure (DB/Storage).
 
 This design allows FileFn to run on your local machine, in a serverless function, or a dedicated container with equal ease.

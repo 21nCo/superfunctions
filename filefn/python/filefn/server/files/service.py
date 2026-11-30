@@ -585,6 +585,22 @@ class FileService:
         )
         return {"versions": versions_data}
 
+    async def can_read_file(self, file_id: str, ctx: FileProviderContext) -> bool:
+        """The canonical read decision for a file id: the configured authorizer
+        plus unexpired read grants, exactly as get_file decides. A missing file
+        is never readable."""
+        file_data = await self.db.find_one(
+            model="files",
+            where=[{"field": "fileId", "operator": "eq", "value": file_id}],
+            namespace=self.namespace,
+        )
+        if not file_data:
+            return False
+
+        file = FileRecord(**file_data)
+        readable_grant_file_ids = await self._get_readable_grant_file_ids(ctx)
+        return await self._can_read_file(file, ctx, readable_grant_file_ids)
+
     async def can_write_file(self, file_id: str, ctx: FileProviderContext) -> bool:
         file_data = await self.db.find_one(
             model="files",
