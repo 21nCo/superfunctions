@@ -436,7 +436,11 @@ describe.each<[string, () => Promise<Adapter>]>([
       const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
       const db = await makeDb();
       let failing = false;
-      const level = () => (failing ? fail() : undefined);
+      const entries: string[] = [];
+      const level = (message: string) => {
+        entries.push(message);
+        return failing ? fail() : undefined;
+      };
       const app = await serve(db, { rest: true, timing: true, logger: { error: level, info: level, warn: level, debug: level } });
       for (const fields of [
         { resource: "owner", operation: "insert", id: "o1", record: {} },
@@ -492,6 +496,15 @@ describe.each<[string, () => Promise<Adapter>]>([
           else expect(receipt, `${route}: the replay leaves the stored receipt unchanged`).toEqual(stored);
         }
       }
+
+      // A push rejected by validation, before execution, keeps its 400 too.
+      const invalidPush = await app.send("push", {
+        clientId: "client:push",
+        mutations: [{ version: 1, clientId: "client:push", mutationId: "failing-invalid-push", resource: "owner", operation: "delete" }],
+      });
+      expect(invalidPush.status, JSON.stringify(invalidPush.body)).toBe(400);
+      expect(invalidPush.body.error?.code, JSON.stringify(invalidPush.body)).not.toBe("INTERNAL");
+      expect(entries).toContain("Push validation rejected");
 
       // The refusals kept every row.
       expect((await db.findMany({ model: "owner", where: [], namespace: "datafn" } as any)).map((row: any) => row.id)).toEqual(["o1"]);

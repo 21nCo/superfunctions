@@ -409,11 +409,14 @@ export function createPushHandler(
         });
         if (!validationResult.valid) {
           const firstError = validationResult.errors[0];
-          logger?.warn("Push validation rejected", {
+          logWithoutFailing(logger, "warn", "Push validation rejected", {
             operation: "push",
             clientId: payload.clientId,
             count: payload.mutations.length,
             error: firstError,
+          }, {
+            message: "DataFn logger failed to record a push rejection",
+            context: { operation: "push", code: firstError.code },
           });
           // VAL-009: In production (debug: false), strip field/schema details from messages
           const debug = handlerOpts?.debug ?? false;

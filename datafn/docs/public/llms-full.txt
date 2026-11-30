@@ -22560,8 +22560,8 @@ function deleteSucceeded(result: unknown): boolean {
 
 /**
  * The attachment rows matching `filters` that this client can read, trashed,
- * archived and ancestor-inactive rows included. Throws on a result without a
- * `data` array or with more pages (`nextCursor`), so `detachFile` keeps the file.
+ * archived and ancestor-inactive rows included. Throws unless the result is
+ * complete (a `data` array and `nextCursor: null`), so `detachFile` keeps the file.
  */
 async function attachmentRows(filters: Record<string, unknown>): Promise<unknown[]> {
   const result: unknown = await client.table("attachments").query({
@@ -22572,7 +22572,7 @@ async function attachmentRows(filters: Record<string, unknown>): Promise<unknown
     data?: unknown;
     nextCursor?: unknown;
   };
-  if (!Array.isArray(data) || (nextCursor !== undefined && nextCursor !== null)) {
+  if (!Array.isArray(data) || nextCursor !== null) {
     throw new Error("unrecognized or incomplete attachments query result");
   }
   return data;
@@ -22600,7 +22600,7 @@ export async function detachFile(attachmentId: string, fileId: string): Promise<
 }
 ```
 
-Why do them sequentially, and why check before deleting the file? The DataFn delete might fail (authz, conflict, a `restrict` relation). `delete()` reports most of those failures as a resolved result with `ok: false` rather than by throwing, so awaiting it isn't enough. A successful result isn't enough either: `ok: true` is not proof that this call deleted the attachment, because DataFn also returns `ok: true` when the row was already gone (deleted earlier, or by another request). So before calling `files.deleteFile`, confirm that (a) the attachment row is gone and (b) no other attachment references the file. Leave the file alone on a failed, thrown, queued or unrecognized delete result (only `ok: true` with an empty `errors` array counts), or when either check fails, can't be completed, returns no `data` array or has more pages. Otherwise you could delete a file that an attachment row still references. The checks narrow the window but don't close it: an attachment created for the same file between the checks and `files.deleteFile` can still lose its file.
+Why do them sequentially, and why check before deleting the file? The DataFn delete might fail (authz, conflict, a `restrict` relation). `delete()` reports most of those failures as a resolved result with `ok: false` rather than by throwing, so awaiting it isn't enough. A successful result isn't enough either: `ok: true` is not proof that this call deleted the attachment, because DataFn also returns `ok: true` when the row was already gone (deleted earlier, or by another request). So before calling `files.deleteFile`, confirm that (a) the attachment row is gone and (b) no other attachment references the file. Leave the file alone on a failed, thrown, queued or unrecognized delete result (only `ok: true` with an empty `errors` array counts), or when either check fails, can't be completed, or returns anything but a complete result (a `data` array with `nextCursor: null`). Otherwise you could delete a file that an attachment row still references. The checks narrow the window but don't close it: an attachment created for the same file between the checks and `files.deleteFile` can still lose its file.
 
 Run `detachFile` with a DataFn client that has no `storage` adapter, so the delete and both checks go to the server. A client with offline support applies a delete it couldn't send to the server locally, queues it, and also returns `ok: true`, and its queries can answer from local data. That delete isn't confirmed yet, and the server may still refuse it when it syncs. `deleteSucceeded` rejects that queued result, because it has no `errors` array.
 

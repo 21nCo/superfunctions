@@ -41,6 +41,15 @@ export function createDefaultLogger(debug: boolean): DatafnLogger {
   };
 }
 
+/** `String(error)`, or a placeholder for a value that can't be printed. */
+export function describeError(error: unknown): string {
+  try {
+    return String(error);
+  } catch {
+    return "unprintable error";
+  }
+}
+
 /**
  * Writes one log entry without letting the host logger change the caller's
  * result. A logger that throws, or an asynchronous one whose transport
@@ -56,13 +65,7 @@ export function logWithoutFailing(
 ): void {
   const reportLoggerFailure = (error: unknown) => {
     try {
-      let reason: string;
-      try {
-        reason = String(error);
-      } catch {
-        reason = "unprintable error";
-      }
-      console.error(JSON.stringify({ level: "error", msg: fallback.message, ...fallback.context, error: reason }));
+      console.error(JSON.stringify({ level: "error", msg: fallback.message, ...fallback.context, error: describeError(error) }));
     } catch {
       // Nothing else can report it; the caller's result stands regardless.
     }

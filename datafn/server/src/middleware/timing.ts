@@ -3,7 +3,7 @@
  * Provides structured phase-level timing for query, mutation, and sync operations.
  */
 
-import { logWithoutFailing } from "../logger.js";
+import { describeError, logWithoutFailing } from "../logger.js";
 
 /**
  * Timing event emitted after each operation completes.
@@ -85,14 +85,19 @@ export function createTimingEmitter(config?: {
         context: { endpoint: event.endpoint, operation: event.operation },
       }));
 
+  const reportHandlerError = (e: unknown) =>
+    logWithoutFailing(logger, "warn", "Timing handler error", { error: describeError(e), operation: "timing" }, {
+      message: "DataFn logger failed to record a timing handler error",
+      context: { operation: "timing" },
+    });
   return (event: ExecutionTimingEvent) => {
     try {
-      handler(event);
+      const pending = handler(event) as unknown;
+      if (pending && typeof (pending as { then?: unknown }).then === "function") {
+        (pending as PromiseLike<unknown>).then(undefined, reportHandlerError);
+      }
     } catch (e) {
-      logWithoutFailing(logger, "warn", "Timing handler error", { error: String(e), operation: "timing" }, {
-        message: "DataFn logger failed to record a timing handler error",
-        context: { operation: "timing" },
-      });
+      reportHandlerError(e);
     }
   };
 }
