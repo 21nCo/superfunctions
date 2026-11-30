@@ -80,9 +80,9 @@ export interface LangFnTraceReader {
    * `window.after`, so traces written between page requests do not shift
    * later pages. A page holds at most `window.limit` items and `next` is the
    * position of its last item; a larger page, an empty one with a `next`, a
-   * missing item, or a `next` equal to or newer than `after` fails the listing
-   * closed. Readers that return every trace of the scope as an array are still
-   * accepted and are paged in memory by ID.
+   * missing item, or a `next` equal to or newer than `after` or outside the last
+   * item's `startedAt` millisecond fails the listing closed. Array readers of
+   * every trace in the scope are still accepted and paged in memory by ID.
    */
   list(scope: LangFnOperatorScope, window: LangFnTraceWindow): Promise<LangFnTracePage | LangFnTraceRecord[]>;
   get(scope: LangFnOperatorScope, id: string): Promise<LangFnTraceRecord | null>;
@@ -507,7 +507,7 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       // Bounded readers page by trace position ("t:" cursors); array readers keep integer offsets.
       const after = input.cursor?.startsWith("t:") ? decodeTraceCursor(input.cursor) : null;
       const { limit } = pageWindow(after ? { limit: input.limit } : input);
-      const result = await options.traces.list(scope, { limit, after });
+      const result = await options.traces.list(scope, { limit, after: after && { ...after } });
       if (Array.isArray(result)) return page(result, input);
       if (!("next" in result)) throw new AdminError("internal", "LangFn trace reader must return { items, next } or an array.");
       if (input.cursor !== undefined && !after) throw new AdminError("invalid_argument", "LangFn cursor is invalid.");
@@ -522,13 +522,15 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       }
       const items = Array.from({ length: size }, (_, index) => returned[index] as LangFnTraceRecord | undefined);
       if (items.includes(undefined)) throw new AdminError("internal", "LangFn trace reader returned a page with a missing item.");
-      // Emit only cursors the next request accepts, and only ones that move past `after`.
+      // Emit only cursors the next request accepts.
       const createdAt = next ? langFnTraceEpoch(next.createdAt) : null;
       if (next && (createdAt === null || typeof next.id !== "string")) {
         throw new AdminError("internal", "LangFn trace reader returned a page position without a safe epoch createdAt and string id.");
       }
-      if (next && after && !continues({ createdAt: createdAt!, id: next.id }, after)) {
-        throw new AdminError("internal", "LangFn trace reader returned a next position that does not continue after the requested one.");
+      const at = next ? new Date(createdAt!).getTime() : Number.NaN; // NaN when a Date cannot hold the epoch
+      const lastAt = Date.parse(String((items[size - 1] as Partial<LangFnTraceRecord> | null)?.startedAt));
+      if (next && ((after && !continues({ createdAt: createdAt!, id: next.id }, after)) || (Number.isFinite(at) && lastAt !== at))) {
+        throw new AdminError("internal", "LangFn trace reader returned a next position that is not its last item after the requested one.");
       }
       return { items: items as LangFnTraceRecord[], nextCursor: next ? encodeTraceCursor({ createdAt: createdAt!, id: next.id }) : null };
     },

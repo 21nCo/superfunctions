@@ -368,7 +368,7 @@ describe("@langfn/admin", () => {
 
   it("fails closed when a trace reader returns more items than the limit", async () => {
     const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
-    const trace = (id: string) => ({ id, scope, provider: "mock", model: "mock-1", kind: "completion" as const, status: "succeeded" as const, promptTokens: 0, completionTokens: 0, totalTokens: 0, costTotal: 0, currency: "USD", startedAt: new Date(0).toISOString(), endedAt: null });
+    const trace = (id: string) => ({ id, scope, provider: "mock", model: "mock-1", kind: "completion" as const, status: "succeeded" as const, promptTokens: 0, completionTokens: 0, totalTokens: 0, costTotal: 0, currency: "USD", startedAt: new Date(5).toISOString(), endedAt: null });
     // Returning c with next at c would skip c: the next page starts after it.
     const oversized = { list: async () => ({ items: [trace("a"), trace("b"), trace("c")], next: { createdAt: 5, id: "c" } }), get: async () => null };
     const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: oversized, client: () => ({ complete: vi.fn() }) });
@@ -391,15 +391,16 @@ describe("@langfn/admin", () => {
     await expect(emptyWithNext.listTraces({ limit: 2 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
     // Every cursor the service emits is one it accepts, and it moves past the requested position.
     const reader = (items: unknown[], next: unknown) => createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: { list: async () => ({ items, next }) as never, get: async () => null }, client: () => ({ complete: vi.fn() }) });
-    for (const next of [{ createdAt: Number.NaN, id: "x" }, { createdAt: 5, id: 7 }]) {
-      await expect(reader([trace("a")], next).listTraces({ limit: 1 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
+    for (const [next, at] of [[{ createdAt: Number.NaN, id: "x" }, 0], [{ createdAt: 5, id: 7 }, 5]] as const) {
+      await expect(reader([{ ...trace("a"), startedAt: new Date(at).toISOString() }], next).listTraces({ limit: 1 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
     }
-    for (const next of [{ createdAt: 5, id: "b" }, { createdAt: 6, id: "a" }]) {
+    for (const next of [{ createdAt: 5, id: "b" }, { createdAt: 6, id: "a" }, { createdAt: 4, id: "skipped" }]) {
       await expect(reader([trace("a")], next).listTraces({ limit: 1, cursor: "t:5:b" }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
     }
     expect(await reader([trace("a")], { createdAt: 5, id: "a" }).listTraces({ limit: 1, cursor: "t:5:b" }, context("same-project"))).toMatchObject({ nextCursor: "t:5:a" });
-    // eslint-disable-next-line no-sparse-arrays
-    for (const items of [[trace("a"), ,], [undefined]]) {
+    const reuse = { list: async (_: unknown, { after }: { after: { createdAt: number; id: string } }) => ({ items: [trace("a")], next: Object.assign(after, { id: "a" }) }), get: async () => null }; // reuses the boundary it got
+    expect(await createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: reuse as never, client: () => ({ complete: vi.fn() }) }).listTraces({ limit: 1, cursor: "t:5:b" }, context("same-project"))).toMatchObject({ nextCursor: "t:5:a" });
+    for (const items of [Object.assign([trace("a")], { length: 2 }), [undefined]]) {
       await expect(reader(items, null).listTraces({ limit: 2 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
     }
   });
