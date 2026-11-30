@@ -158,13 +158,16 @@ function ownedView(scope: LangFnOperatorScope, row: object | null): LangFnTraceR
   return trace.tenantId === langFnTraceOwner(scope).tenantId ? traceView(scope, trace) : null;
 }
 
-/** Position of a raw stored row; a row without one cannot anchor the next page. */
-function rowBoundary(row: object | null | undefined): LangFnTraceBoundary {
+/** Sort position of a raw stored row, or null when it has none (TraceStorage always stores one). */
+function rowPosition(row: object | null): LangFnTraceBoundary | null {
   const trace = (row ?? {}) as Record<string, unknown>;
-  if (typeof trace.createdAt !== "number" || !Number.isFinite(trace.createdAt) || typeof trace.traceId !== "string" || !trace.traceId) {
-    throw new AdminError("internal", "LangFn trace row has no sortable createdAt and traceId.");
-  }
-  return { createdAt: trace.createdAt, traceId: trace.traceId };
+  return typeof trace.createdAt === "number" && Number.isFinite(trace.createdAt) && typeof trace.traceId === "string" && trace.traceId
+    ? { createdAt: trace.createdAt, traceId: trace.traceId }
+    : null;
+}
+/** A row at or before the boundary means the store ignored `before` and would repeat pages. */
+function afterBoundary(position: LangFnTraceBoundary, after: LangFnTraceBoundary): boolean {
+  return position.createdAt < after.createdAt || (position.createdAt === after.createdAt && position.traceId !== after.traceId);
 }
 
 /**
@@ -179,17 +182,24 @@ export function createLangFnTraceReader(
   }
   return {
     async list(scope, window) {
-      const rows = await source.findMany({
-        ...langFnTraceOwner(scope),
-        limit: window.limit + 1,
-        ...(window.after ? { before: window.after } : {}),
-      });
-      const read = rows.slice(0, window.limit);
-      return {
-        items: read.map((row) => ownedView(scope, row)).filter((trace): trace is LangFnTraceRecord => trace !== null),
-        // Anchor on the last row read, owned or not, so the next page never re-reads it.
-        next: rows.length > window.limit ? rowBoundary(read.at(-1)) : null,
-      };
+      const { after } = window;
+      const rows = await source.findMany({ ...langFnTraceOwner(scope), limit: window.limit + 1, ...(after ? { before: after } : {}) });
+      const items: LangFnTraceRecord[] = [];
+      let last: LangFnTraceBoundary | null = null;
+      for (const row of rows.slice(0, window.limit)) {
+        const position = rowPosition(row);
+        if (position && after && !afterBoundary(position, after)) {
+          throw new AdminError("internal", "LangFn trace store ignored the page boundary; findMany must honour `before`.");
+        }
+        // Only owned rows with a sort position are listed, and only they anchor the
+        // next page, so a cursor never carries another scope's trace or position.
+        const view = position ? ownedView(scope, row) : null;
+        if (view && position) {
+          items.push(view);
+          last = position;
+        }
+      }
+      return { items, next: rows.length > window.limit ? last : null };
     },
     async get(scope, id) {
       const view = ownedView(scope, await source.findOne(id, langFnTraceOwner(scope)));
@@ -292,7 +302,7 @@ function decodeTraceCursor(cursor: string): LangFnTraceBoundary {
   const stamp = split > 2 ? cursor.slice(2, split) : "";
   const createdAt = Number(stamp);
   const traceId = cursor.slice(split + 1);
-  if (cursor.length > 1024 || !stamp || !Number.isFinite(createdAt) || String(createdAt) !== stamp || !traceId) {
+  if (!stamp || !Number.isFinite(createdAt) || String(createdAt) !== stamp || !traceId) {
     throw new AdminError("invalid_argument", "LangFn cursor is invalid.");
   }
   return { createdAt, traceId };
@@ -451,6 +461,7 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       const { limit } = pageWindow(after ? { limit: input.limit } : input);
       const result = await options.traces.list(scope, { limit, after });
       if (Array.isArray(result)) return page(result, input);
+      if (!("next" in result)) throw new AdminError("internal", "LangFn trace reader must return { items, next } or an array.");
       if (input.cursor !== undefined && !after) throw new AdminError("invalid_argument", "LangFn cursor is invalid.");
       return { items: result.items.slice(0, limit), nextCursor: result.next ? encodeTraceCursor(result.next) : null };
     },
