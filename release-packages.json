@@ -65,6 +65,7 @@
   { "slug": "extfn-vite", "path": "extfn/vite", "name": "@extfn/vite" },
   { "slug": "hostfn", "path": "hostfn/cli", "name": "hostfn" },
   { "slug": "uifn-core", "path": "uifn/core", "name": "@uifn/core" },
+  { "slug": "uifn", "path": "uifn/bare", "name": "uifn", "kind": "bare", "core": "uifn-core", "cli": "uifn-registry" },
   { "slug": "uifn-dom", "path": "uifn/dom", "name": "@uifn/dom" },
   { "slug": "uifn-adapter-kit", "path": "uifn/adapter-kit", "name": "@uifn/adapter-kit" },
   { "slug": "uifn-react", "path": "uifn/react", "name": "@uifn/react" },

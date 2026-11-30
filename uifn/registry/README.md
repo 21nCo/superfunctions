@@ -89,7 +89,9 @@ A push made with the workflow's `GITHUB_TOKEN` does not start other workflows. A
 
 ## CLI
 
+<!-- region:commands -->
 ```bash
+uifn --version
 uifn list --json
 uifn info button --framework react --json
 uifn add button --framework react --cwd . --dry-run --json
@@ -111,6 +113,7 @@ Versioned presets are documented in `docs/PRESET.md`. `init` and `apply` reuse t
 `add` validates the complete plan before writing. It rejects unsupported frameworks, dependency conflicts, dirty tracked files, traversal, symlink escapes, checksum failures, invalid signatures, dependency cycles, and license/provenance failures. Successful writes are staged on the consumer filesystem and committed atomically; an interruption restores the original bytes.
 
 `--dry-run` returns the exact public plan and writes nothing. Repeating an unchanged install is byte-idempotent.
+<!-- endregion:commands -->
 
 ## Consumer metadata
 
