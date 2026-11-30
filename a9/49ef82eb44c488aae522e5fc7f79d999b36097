@@ -1,0 +1,19 @@
+.depot/workflows/agent-check.yml
+  s_2b71f9607403c4::t_39da65c2330003 159-161,168-175,177
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a949ef82eb44c488aae522e5fc7f79d999b36097",
+  "prompts": {},
+  "sessions": {
+    "s_2b71f9607403c4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22cc4-f247-7743-9892-3312a75f7dcd",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

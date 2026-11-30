@@ -1,0 +1,21 @@
+filefn/client/src/__tests__/replay-transport.test.ts
+  s_f421cdd7d4f18e::t_6fdbf6072d3cb5 571-572,575-577,619-631,1011-1013,1105
+filefn/client/src/upload-manager.ts
+  s_f421cdd7d4f18e::t_f54afb1327519e 476,531-555,721,730,732
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cf2584eb71eff9e573a9d812194d6d689b39bd40",
+  "prompts": {},
+  "sessions": {
+    "s_f421cdd7d4f18e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3c7181a9-1f66-4811-8f66-fb91b935351d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

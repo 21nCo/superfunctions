@@ -1,0 +1,21 @@
+filefn/python/filefn/server/processing/service.py
+  s_e862be9b044e70::t_35de96d91834f7 119-120,122-124,127-128
+filefn/python/tests/test_processing.py
+  s_e862be9b044e70::t_6af82111b2293c 1168-1187
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6a0c2005f0470cc40883b9eb97e6d6c76e73233e",
+  "prompts": {},
+  "sessions": {
+    "s_e862be9b044e70": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23feddd6-8eb9-460d-9f9f-fee934cdcc25",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

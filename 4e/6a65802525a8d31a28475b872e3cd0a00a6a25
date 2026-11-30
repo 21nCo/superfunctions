@@ -1,0 +1,25 @@
+.depot/workflows/agent-check.yml
+  s_bf0544926f22ca::t_700690668df814 1-134
+.depot/workflows/javascript.yml
+  s_bf0544926f22ca::t_466b1aae63c3f0 1-119
+scripts/workflow-pins.test.mjs
+  s_bf0544926f22ca::t_a8e8c01838d021 5,11-12
+superfunctions.owners.json
+  s_bf0544926f22ca::t_0544434fa0e5a5 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4e6a65802525a8d31a28475b872e3cd0a00a6a25",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

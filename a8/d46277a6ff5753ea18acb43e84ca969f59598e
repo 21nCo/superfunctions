@@ -1,0 +1,65 @@
+mcpfn/auth/README.md
+  s_de16d0dc80fdc9::t_3e01d3238241d8 318-328
+mcpfn/auth/src/oauth-client.ts
+  s_de16d0dc80fdc9::t_b925e63ece1b22 29,206-210,378-383,385,387,450-454,1313-1315,1475-1476
+mcpfn/auth/src/oauth-session-store.ts
+  s_1b6985b5f09364::t_a78c154e19dd69 5,8-9,115-122,246-260,297-301,383-390,395-397,400,402-403,468,623-624,705,708,739-747,773,796,799,856-868,963,970-978,1001-1010,1066,1151-1160,1172
+mcpfn/auth/src/sha256.ts
+  s_10919467104a9e::t_fa3e194b1150f8 1-12
+mcpfn/auth/tests/oauth-session-workers.test.ts
+  s_e88b99fded0d77::t_644cb75a034564 3,21,270,3032-3147
+mcpfn/client/CHANGELOG.md
+  s_de16d0dc80fdc9::t_98bf861035044d 17-19
+mcpfn/client/src/targets.ts
+  s_de16d0dc80fdc9::t_8cb542fc8e5385 97-99,103-108,111,143-144,161,163-166
+mcpfn/client/tests/transports.test.ts
+  s_1b787661aed629::t_f18990a3258be8 7,188-225
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a8d46277a6ff5753ea18acb43e84ca969f59598e",
+  "prompts": {},
+  "sessions": {
+    "s_10919467104a9e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22bcd-e7e4-7e90-9c2a-647a9631ca22",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_1b6985b5f09364": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4979228e-9ebe-4cd9-8a5d-12d44a23e50c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_1b787661aed629": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b01ca570-1a99-4e40-a130-d891397c56c4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_de16d0dc80fdc9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "34e73cad-aa3c-4b92-827c-b7dee79351ec",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_e88b99fded0d77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "277efe5e-7b88-45d7-921d-ccfe51886ece",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

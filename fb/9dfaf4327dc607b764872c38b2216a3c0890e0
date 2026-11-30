@@ -1,0 +1,23 @@
+.github/blacksmith-trials/flake-hunt.json
+  s_766640eb0d8a4a::t_2ee3db31429050 1
+.github/blacksmith-trials/item211.json
+  s_766640eb0d8a4a::t_e8bb67c4a1b1fa 1
+.github/workflows/blacksmith-flake-hunt.yml
+  s_766640eb0d8a4a::t_70952ed03cfdb1 24-28,40,48,51,59,74,81-86
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fb9dfaf4327dc607b764872c38b2216a3c0890e0",
+  "prompts": {},
+  "sessions": {
+    "s_766640eb0d8a4a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22cc5-9f21-7560-9d89-00853f5bd817",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

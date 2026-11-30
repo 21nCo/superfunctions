@@ -1,0 +1,35 @@
+.github/workflows/datafn-postgres.yml
+  s_1eb217f2cbe12c::t_985ef3a28dd4f3 16-17,26-27
+datafn/docs/content/docs/documentation/server/commit-events.mdx
+  s_1eb217f2cbe12c::t_e6306acc31c056 42,89,99,132-133,158,177
+datafn/docs/public/llms-full.txt
+  s_1eb217f2cbe12c::t_0e342e3a333e24 15659,15706,15716,15749-15750,15775,15794
+datafn/server/__tests__/commit-events-mysql.test.ts
+  s_1eb217f2cbe12c::t_cecb25236369a1 24,68-74,112-149,169-203,251-253,317,324,327-328,333,339,359,377,380-381,384-394,396-399,401-404,406,408,410,426,429,437-438,440,482,485,492-493,495-496,516-520,534-535,545-546,551,558,612-615,625-626,630-632,635,646,649,652-653,659-665,667
+datafn/server/__tests__/commit-events-postgres.test.ts
+  s_1eb217f2cbe12c::t_00aba603884cc9 14,75-112,129-131,189,196,199-200,214,241,258-259,263,286,289,297-298,300,342,345,352-353,355-356,376-380,394-395,405-406,413,420
+datafn/server/__tests__/commit-events.test.ts
+  s_1eb217f2cbe12c::t_2c53666b6cf986 13,187-207,730-745,1324-1327,1330-1332,1334-1336,1343-1344,1346-1449
+datafn/server/__tests__/helpers/commit-events-fixture.ts
+  s_1eb217f2cbe12c::t_6bba5ddc398e14 26-35,249-252
+datafn/server/src/execution/commit-events.ts
+  s_1eb217f2cbe12c::t_e629ec71195258 48-51,54-56,60-62,242-243,246-247,314,379-380,387-390,401-404,451,470-473,645-646,747,811,843,847,851-874,898
+datafn/server/src/execution/sync/push.ts
+  s_1eb217f2cbe12c::t_aa29f4ea3979a5 58,394-399,404
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4bfbe570c6a3e8584cbffb1f1f518e072fdc22dc",
+  "prompts": {},
+  "sessions": {
+    "s_1eb217f2cbe12c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b2155d1-b0bb-4e5e-bb89-8414e78e1489",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
