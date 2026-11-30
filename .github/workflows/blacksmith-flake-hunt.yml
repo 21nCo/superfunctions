@@ -21,6 +21,11 @@ jobs:
       js_test_filters: ${{ steps.plan.outputs.js_test_filters }}
       copies: ${{ steps.trial.outputs.copies }}
       wave: ${{ steps.trial.outputs.wave }}
+      runner: ${{ steps.trial.outputs.runner }}
+      concurrency: ${{ steps.trial.outputs.concurrency }}
+      force: ${{ steps.trial.outputs.force }}
+      mode: ${{ steps.trial.outputs.mode }}
+      devfn_test_filters: ${{ steps.plan.outputs.devfn_test_filters }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -32,7 +37,7 @@ jobs:
         id: trial
         run: |
           echo "copies=$(node -p 'JSON.stringify(require("./.github/blacksmith-trials/flake-hunt.json").copies)')" >> "$GITHUB_OUTPUT"
-          echo "wave=$(node -p 'require("./.github/blacksmith-trials/flake-hunt.json").wave')" >> "$GITHUB_OUTPUT"
+          node -e 'const t=require("./.github/blacksmith-trials/flake-hunt.json"); for (const k of ["wave","runner","concurrency","force","mode"]) console.log(k+"="+t[k])' >> "$GITHUB_OUTPUT"
       - name: Build CI plan
         id: plan
         env:
@@ -40,10 +45,10 @@ jobs:
         run: node scripts/ci-plan.mjs
 
   javascript:
-    name: JavaScript copy ${{ matrix.copy }}
+    name: ${{ needs.plan.outputs.mode }} copy ${{ matrix.copy }}
     needs: plan
     if: github.repository == '21nCo/superfunctions'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ${{ needs.plan.outputs.runner }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -51,7 +56,7 @@ jobs:
         copy: ${{ fromJson(needs.plan.outputs.copies) }}
     env:
       TURBO_CACHE: local:rw
-      TURBO_FORCE: "true"
+      TURBO_FORCE: ${{ needs.plan.outputs.force }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -66,13 +71,19 @@ jobs:
       - run: node scripts/ci-install-rollup-native.mjs
       - run: rustup target add wasm32-unknown-unknown
       - name: Build
+        if: needs.plan.outputs.mode == 'js'
         run: ./node_modules/.bin/turbo run build
       - name: Test
         id: test
         continue-on-error: true
         env:
           NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
-        run: ./node_modules/.bin/turbo run test --concurrency=4 --continue ${{ needs.plan.outputs.js_test_filters }}
+        run: |
+          if [ "${{ needs.plan.outputs.mode }}" = devfn ]; then
+            ./node_modules/.bin/turbo run test --concurrency=1 --continue ${{ needs.plan.outputs.devfn_test_filters }}
+          else
+            ./node_modules/.bin/turbo run test --concurrency=${{ needs.plan.outputs.concurrency }} --continue ${{ needs.plan.outputs.js_test_filters }}
+          fi
       - name: Upload test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
