@@ -16,6 +16,8 @@ interface RequestOptions {
    * reaches `onRequestMetric` or the returned error envelope.
    */
   sensitiveBody?: boolean;
+  /** Aborts the request; an aborted request settles as a transport error. */
+  signal?: AbortSignal;
 }
 
 const TRANSPORT_FAILURE_MESSAGE = 'AuthFn request failed before a response was received';
@@ -119,7 +121,8 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
 
       let response: Response;
       try {
-        const bearerToken = await resolveBearerToken();
+        // An abort settles the request without waiting for the credential and never dispatches it.
+        const bearerToken = await untilAborted(resolveBearerToken(), request.signal);
         if (bearerToken) {
           headers.set('authorization', `Bearer ${bearerToken}`);
         }
@@ -131,15 +134,21 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
           }
         }
 
-        response = await fetchImpl(url, {
+        // An abort that came after the credential (in a microtask the await
+        // let run) is checked here too: an aborted request is never dispatched.
+        request.signal?.throwIfAborted();
+        // A fetch that ignores the signal still settles at the abort; a
+        // response that arrives after it is released, never returned.
+        response = await untilAborted(fetchImpl(url, {
           method: request.method,
           headers,
           credentials,
           body: serializeBody(),
           // A followed 307/308 would resend a sensitive body to the Location
           // target, so such a request stops at the redirect instead.
-          ...(request.sensitiveBody === true ? { redirect: 'manual' as const } : {})
-        });
+          ...(request.sensitiveBody === true ? { redirect: 'manual' as const } : {}),
+          ...(request.signal ? { signal: request.signal } : {})
+        }), request.signal, releaseBody);
       } catch (error) {
         report?.({
           method: request.method,
@@ -171,6 +180,12 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
         accountRegion: response.headers.get('x-account-region') ?? undefined
       });
 
+      if (request.signal?.aborted) {
+        // The metric hook aborted the request: it settles as the abort, on every exit.
+        releaseBody(response);
+        return buildTransportError(request.signal.reason);
+      }
+
       const location = response.headers.get('location');
       // A browser answers a redirect it did not follow with an opaque
       // response: status 0 and no Location.
@@ -197,7 +212,10 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
         };
       }
 
-      const raw = await response.text();
+      // A body reader that ignores the signal settles at the abort too, and
+      // a body that finished after the abort is not a result.
+      const raw = await untilAborted(response.text(), request.signal);
+      request.signal?.throwIfAborted();
       if (!raw) {
         if (!response.ok) {
           return {
@@ -302,14 +320,19 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
   };
 
   return {
-    requestJson: <T>(request: RequestOptions): Promise<T | AuthFnErrorEnvelope> =>
-      request.sensitiveBody === true
-        ? sendSensitive<T>(request)
-        : transport.send<T>(
-            request,
-            () => (request.body !== undefined ? JSON.stringify(request.body) : undefined),
-            options.onRequestMetric ? (metric) => options.onRequestMetric?.(metric) : undefined
-          )
+    requestJson: <T>(request: RequestOptions): Promise<T | AuthFnErrorEnvelope> => {
+      if (request.sensitiveBody === true) {
+        return sendSensitive<T>(request);
+      }
+      const sent = transport.send<T>(
+        request,
+        () => (request.body !== undefined ? JSON.stringify(request.body) : undefined),
+        options.onRequestMetric ? (metric) => options.onRequestMetric?.(metric) : undefined
+      );
+      // A cancellable request settles as a transport error also when the
+      // signal aborts after the headers, while the body is read.
+      return request.signal ? sent.catch((error: unknown) => buildTransportError(error)) : sent;
+    }
   };
 }
 
@@ -576,4 +599,35 @@ function isAuthFnEnvelope(value: unknown): value is { ok: boolean; requestId: st
     && typeof envelopeError.message === 'string'
     && typeof envelopeError.retryable === 'boolean'
   );
+}
+
+/** `pending`, or a rejection with the signal's reason as soon as `signal` aborts. */
+function untilAborted<T>(
+  pending: Promise<T>,
+  signal: AbortSignal | undefined,
+  discardLate?: (late: T) => void
+): Promise<T> {
+  if (!signal) {
+    return pending;
+  }
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason ?? new Error('The request was aborted'));
+    if (signal.aborted) {
+      abort();
+    } else {
+      signal.addEventListener('abort', abort, { once: true });
+    }
+    pending
+      .then(
+        (value) => {
+          if (signal.aborted) {
+            // The abort settled this already: the value has no one to receive it.
+            discardLate?.(value);
+          }
+          resolve(value);
+        },
+        reject
+      )
+      .finally(() => signal.removeEventListener('abort', abort));
+  });
 }

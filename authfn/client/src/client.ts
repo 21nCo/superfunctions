@@ -20,10 +20,11 @@ export function createAuthFnClient(
         cookieAccessor: input?.cookieAccessor ?? options.cookieAccessor,
         cookiePrefix: input?.cookiePrefix ?? options.cookiePrefix
       }),
-    getSession: () =>
+    getSession: (input) =>
       http.requestJson({
         method: 'GET',
-        path: '/session'
+        path: '/session',
+        ...(input?.signal ? { signal: input.signal } : {})
       }),
     getAccountDetails: () =>
       http.requestJson({

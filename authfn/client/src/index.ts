@@ -26,3 +26,20 @@ export {
   type AuthFnIndexedDbHandoffStoreOptions,
   type AuthFnRegionalHandoffExchangeOptions
 } from './browser-handoff.js';
+export {
+  createIndexedDbSessionHintStore,
+  createMemorySessionHintStore,
+  createRestorableSession,
+  type AuthFnBroadcastChannelLike,
+  type AuthFnIndexedDbSessionHintStoreOptions,
+  type AuthFnRestorableSession,
+  type AuthFnRestorableSessionOptions,
+  type AuthFnRestorableSessionState,
+  type AuthFnRestorableSessionStatus,
+  type AuthFnRestoreContext,
+  type AuthFnSessionHint,
+  type AuthFnSessionHintMetadata,
+  type AuthFnSessionHintRecord,
+  type AuthFnSessionHintStore,
+  type AuthFnSessionHintWrite
+} from './restorable-session.js';
