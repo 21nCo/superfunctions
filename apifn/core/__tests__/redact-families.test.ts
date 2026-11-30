@@ -970,6 +970,137 @@ describe("local review round 8: shared invariants", () => {
   });
 });
 
+/**
+ * Local review round 9 (engine families kept by API-60 after the report boundary moved to API-70): one table per shared
+ * invariant, each over the engine entry points.
+ */
+describe("local review round 9: shared invariants", () => {
+  const V = fake("round", "nine", "0009");
+  const fastest = (work: (n: number) => void, n: number): number => Math.max(0.05, Math.min(...[0, 1, 2].map(() => { const t = performance.now(); work(n); return performance.now() - t; })));
+
+  describe("structured-url-credential-provenance: every nested reading compares its host as the explicit https: form does", () => {
+    const host = `${V}.example`;
+    const registry = createCredentialRegistry();
+    registry.add(host);
+    const spellings: Array<[string, string]> = [
+      ["lower case", host],
+      ["upper case", host.toUpperCase()],
+      ["mixed case", host.replace("round", "RoUnD")],
+      ["percent-encoded upper case", host.toUpperCase().replace("T", "%54")],
+    ];
+    const forms: Array<[string, (h: string) => string]> = [
+      ["an explicit scheme (control)", (h) => `/a;next=https://${h}/x`],
+      ["a scheme-relative matrix value", (h) => `/a;next=//${h}/x`],
+      ["a matrix value after %2F;mode=1", (h) => `/a;next=%2F;mode=1/${h}/x`],
+      ["a keyed head after /%2F", (h) => `/a/next=/%2F${h}/x`],
+      ["a keyed head after %5C/", (h) => `/a/next=%5C/${h}/x`],
+      ["a scheme then a later matrix parameter", (h) => `/a;next=https:;m=1//${h}/x`],
+      ["encoded slashes in the value", (h) => `/a/next=%2F%2F${h}/x`],
+      ["a leading space before //", (h) => `/a;next=%20//${h}/x`],
+    ];
+    const cases = forms.flatMap(([form, path]) => spellings.map(([spelling, h]) => [form, spelling, path(h)] as const));
+
+    it.each(cases)("%s, %s: the host is masked and the path after it kept", (_form, _spelling, path) => {
+      const out = redactUrl(`https://h.example.test${path}`, { registry });
+      expect(out.toLowerCase()).not.toContain(V);
+      expect(out.toLowerCase()).not.toContain("%54est");
+      expect(out.endsWith("/x")).toBe(true);
+    });
+
+    it("keeps the written port of a scheme-relative host", () => {
+      expect(redactUrl(`https://h.example.test/a/next=//${host.toUpperCase()}:8443/x?q=1`, { registry })).toBe(`https://h.example.test/a/next=//${REDACTED}:8443/x?q=1`);
+    });
+
+    it.each(forms)("guard: %s with an unknown host stays as written", (_form, path) => {
+      expect(redactUrl(`https://h.example.test${path("safe.example.test")}`, { registry })).toBe(`https://h.example.test${path("safe.example.test")}`);
+    });
+  });
+
+  describe("api41-xml-start-tag-quoted-attribute: a qualified start tag is a tag whatever its prefix spells", () => {
+    const prefixes: Array<[string, string]> = [["no prefix", ""], ["ns:", "ns:"], ["token:", "token:"], ["password:", "password:"], ["a 70-character prefix", `${"p".repeat(70)}:`], ["a non-ASCII prefix", "é:"]];
+    const attributes: Array<[string, string]> = [["no attribute", ""], ["a quoted attribute holding >", ' hint="a>b"'], ["whitespace", "\t"]];
+    const contents: Array<[string, (value: string) => string]> = [["inline", (value) => value], ["multiline", (value) => `\n${value}\n`]];
+    const cases = prefixes.flatMap(([prefix, p]) => attributes.flatMap(([attribute, a]) => contents.map(([content, wrap]) => [prefix, attribute, content, `<${p}password${a}>${wrap(V)}</${p}password> tail`] as const)));
+
+    it.each(cases)("%s, %s, %s content: masked, stable, and the text after the element kept", (_prefix, _attribute, _content, text) => {
+      const out = redactText(text);
+      expect(out).not.toContain(V);
+      expect(redactText(out)).toBe(out);
+      expect(out.endsWith("password> tail")).toBe(true);
+    });
+  });
+
+  describe("redirect-target-encoded-segment-rewrite: the offset map decodes exactly as percentDecode does", () => {
+    const sequences: Array<[string, string]> = [
+      ["a valid 2-byte sequence", "%C3%A9"],
+      ["a valid 3-byte sequence", "%E2%82%AC"],
+      ["a valid 4-byte sequence", "%F0%9F%98%80"],
+      ["a truncated 3-byte sequence", "%E2%82"],
+      ["a truncated 4-byte sequence", "%F0%9F%98"],
+      ["a truncated sequence before an ASCII escape", "%E2%82%41"],
+      ["an overlong sequence", "%C0%AF"],
+      ["a lone continuation byte", "%80"],
+      ["lower-case escapes", "%e2%82%ac"],
+    ];
+    const positions: Array<[string, (path: string, registry: CredentialRegistry) => string]> = [
+      ["a URL path", (path, registry) => redactUrl(`https://h.example.test${path}`, { registry }).slice("https://h.example.test".length)],
+      ["a relative Location", (path, registry) => redactHeaders({ location: path }, { registry, base: "https://h.example.test/a/" }).location],
+    ];
+    const cases = sequences.flatMap(([label, sequence]) => positions.map(([position, run]) => [label, position, sequence, run] as const));
+
+    it.each(cases)("%s in %s: masked, every other escape as written", (_label, _position, sequence, run) => {
+      const written = `test-${sequence}-value`;
+      const registry = createCredentialRegistry();
+      registry.add(decodeURIComponentLoose(written));
+      expect(run(`/a%2Fb/${written}/tail%2F`, registry)).toBe(`/a%2Fb/${REDACTED}/tail%2F`);
+    });
+  });
+
+  describe("url-segment-parameter-scan-work: a path's matrix values are read in linear work", () => {
+    const paths: Array<[string, (n: number) => string]> = [
+      ["n values then a literal segment", (n) => `/x${";a=q".repeat(n)}/${"b".repeat(n)}`],
+      ["n values then an escaped segment", (n) => `/x${";a=q".repeat(n)}/${"%62".repeat(n)}`],
+      ["n empty values then a literal segment", (n) => `/x${";a=".repeat(n)}/${"b".repeat(n)}`],
+      ["n empty values then empty segments", (n) => `/x${";a=".repeat(n)}${"/".repeat(n)}b`],
+    ];
+    const runs: Array<[string, (url: string) => void]> = [
+      ["emitted", (url) => void redactUrl(url)],
+      ["collected", (url) => safe(() => createCredentialRegistry().collectRequest({ url }))],
+    ];
+    const cases = paths.flatMap(([label, path]) => runs.map(([mode, run]) => [label, mode, path, run] as const));
+
+    it.each(cases)("%s, %s", (_label, _mode, path, run) => {
+      const work = (n: number) => run(`https://h.example.test${path(n)}`);
+      expect(fastest(work, 16_000) / fastest(work, 2_000)).toBeLessThan(24);
+    }, 60_000);
+
+    it("keeps the spanning readings: a matrix value among many still masks its nested URL's credential", () => {
+      const out = redactUrl(`https://h.example.test/x${";a=q".repeat(50)};next=//safe.example.test/x%3Faccess_token%3D${V}`);
+      expect(out).not.toContain(V);
+      expect(out).toContain("safe.example.test");
+    });
+  });
+
+  describe("xml-element-per-tag-rescan: adjacent elements are read in one forward pass", () => {
+    const elements: Array<[string, string, string]> = [
+      ["plain", "<password>", "</password>"],
+      ["with an attribute", "<password a='1'>", "</password>"],
+      ["namespaced", "<ns:password>", "</ns:password>"],
+    ];
+
+    it.each(elements)("%s: linear, and each element's content masked", (_label, open, close) => {
+      const work = (n: number) => void redactText(`${open}masked${close}`.repeat(n));
+      expect(fastest(work, 8_000) / fastest(work, 1_000)).toBeLessThan(24);
+      expect(redactText(`${open}${V}${close}`.repeat(3))).toBe(`${open}${REDACTED}${close}`.repeat(3));
+    }, 60_000);
+  });
+});
+
+/** Percent-decodes as the WHATWG URL parser does (malformed UTF-8 as U+FFFD), for building a registered value at runtime. */
+function decodeURIComponentLoose(text: string): string {
+  return text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16))));
+}
+
 function safe(work: () => void): void {
   try {
     work();
