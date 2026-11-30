@@ -1,0 +1,83 @@
+name: Blacksmith flake hunt
+
+# Measurement only (blacksmith-quota-runs branch, never merged): runs the JavaScript job's Build and Test steps N times
+# in parallel on the same commit, with no Turbo cache at all, and uploads every Vitest JUnit report so tests that fail
+# in some copies and pass in others can be listed. Runs only on a push to this branch that changes the trigger file
+# (copies and wave label): no pull request (fork or not) runs it.
+on:
+  push:
+    branches: [blacksmith-quota-runs]
+    paths: [".github/blacksmith-trials/flake-hunt.json"]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: ubuntu-latest
+    outputs:
+      js_test_filters: ${{ steps.plan.outputs.js_test_filters }}
+      copies: ${{ steps.trial.outputs.copies }}
+      wave: ${{ steps.trial.outputs.wave }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+      - name: Read trial
+        id: trial
+        run: |
+          echo "copies=$(node -p 'JSON.stringify(require("./.github/blacksmith-trials/flake-hunt.json").copies)')" >> "$GITHUB_OUTPUT"
+          echo "wave=$(node -p 'require("./.github/blacksmith-trials/flake-hunt.json").wave')" >> "$GITHUB_OUTPUT"
+      - name: Build CI plan
+        id: plan
+        env:
+          CI_PLAN_MODE: full
+        run: node scripts/ci-plan.mjs
+
+  javascript:
+    name: JavaScript copy ${{ matrix.copy }}
+    needs: plan
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: ${{ fromJson(needs.plan.outputs.copies) }}
+    env:
+      TURBO_CACHE: local:rw
+      TURBO_FORCE: "true"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci --ignore-scripts
+      - run: npm rebuild esbuild
+      - run: npm rebuild better-sqlite3
+      - run: node scripts/ci-install-rollup-native.mjs
+      - run: rustup target add wasm32-unknown-unknown
+      - name: Build
+        run: ./node_modules/.bin/turbo run build
+      - name: Test
+        id: test
+        continue-on-error: true
+        env:
+          NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
+        run: ./node_modules/.bin/turbo run test --concurrency=4 --continue ${{ needs.plan.outputs.js_test_filters }}
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: junit-${{ needs.plan.outputs.wave }}-copy-${{ matrix.copy }}
+          path: test-results/
+          if-no-files-found: warn
+          retention-days: 7
