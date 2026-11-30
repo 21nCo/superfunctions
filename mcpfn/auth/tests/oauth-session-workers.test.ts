@@ -1219,8 +1219,12 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         return new Response(new ReadableStream<Uint8Array>({
           start(controller) {
             deliver = () => {
-              controller.enqueue(new TextEncoder().encode(JSON.stringify(exchanged)));
-              controller.close();
+              try {
+                controller.enqueue(new TextEncoder().encode(JSON.stringify(exchanged)));
+                controller.close();
+              } catch {
+                // The abandoned body was cancelled: nothing is delivered.
+              }
             };
           },
         }), { status: 200, headers: { "content-type": "application/json" } });
@@ -1236,6 +1240,42 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       deliver();
       await new Promise((resolve) => setTimeout(resolve, 10));
       await expect(worker(session()).tokens()).resolves.toBeUndefined();
+    });
+
+    it("cancels an abandoned exchange's response body, including one that arrives after the abort", async () => {
+      const session = sharedSession(kind);
+      const { provider } = await startedFlow(session, "test-code-verifier-a");
+      await expect(provider.codeVerifier()).resolves.toBe("test-code-verifier-a");
+      const cancelled: unknown[] = [];
+      const stalled = () => new Response(new ReadableStream<Uint8Array>({
+        pull: () => new Promise<void>(() => undefined),
+        cancel: (reason) => { cancelled.push(reason); },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+      let answered!: () => void;
+      const headers = new Promise<void>((resolve) => { answered = resolve; });
+      const reading = new AbortController();
+      const exchange = provider.coordinateFetch(async () => { answered(); return stalled(); })(TOKEN_URL, {
+        ...exchangeRequest("test-code-verifier-a"),
+        signal: reading.signal,
+      });
+      await headers;
+      reading.abort(Object.assign(new Error("test request abort"), { code: "TEST_REQUEST_ABORT" }));
+      await expect(exchange).rejects.toMatchObject({ code: "TEST_REQUEST_ABORT" });
+      await vi.waitFor(() => expect(cancelled).toHaveLength(1));
+
+      const late = await startedFlow(session, "test-code-verifier-b");
+      await expect(late.provider.codeVerifier()).resolves.toBe("test-code-verifier-b");
+      let respond!: (response: Response) => void;
+      const waiting = new AbortController();
+      const lateExchange = late.provider.coordinateFetch(() => new Promise<Response>((resolve) => { respond = resolve; }))(
+        TOKEN_URL,
+        { ...exchangeRequest("test-code-verifier-b"), signal: waiting.signal },
+      );
+      await vi.waitFor(() => expect(respond).toBeTypeOf("function"));
+      waiting.abort(Object.assign(new Error("test request abort"), { code: "TEST_REQUEST_ABORT" }));
+      await expect(lateExchange).rejects.toMatchObject({ code: "TEST_REQUEST_ABORT" });
+      respond(stalled());
+      await vi.waitFor(() => expect(cancelled).toHaveLength(2));
     });
 
     it("sends no code when its request aborts while the exchange is checked", async () => {
@@ -3296,15 +3336,15 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       await expect(callback.clientInformation()).resolves.toBeUndefined();
     });
 
-    it("exchanges the SDK's own finishAuth under the registration bound with its verifier", async () => {
+    it("reads the session's registration for refreshes and starts while a flow bound to another is pending", async () => {
       const session = sharedSession(kind);
       const provider = worker(session());
       await provider.saveClientInformation(client("test-client-a"));
-      await request(provider, "test-client-a", "test-code-verifier-a");
+      const state = await request(provider, "test-client-a", "test-code-verifier-a");
       await worker(session()).saveClientInformation(client("test-client-b"));
-      // No callback was validated: the flow this instance started supplies both.
-      await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: "test-client-a" });
-      await expect(provider.codeVerifier()).resolves.toBe("test-code-verifier-a");
+      // No callback was validated on this instance: its reads are a refresh's or a start's.
+      await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: "test-client-b" });
+      await expect(callbackClient(session, state)).resolves.toBe("test-client-a");
     });
 
     it("refuses a repeated request for a flow that names another registration", async () => {

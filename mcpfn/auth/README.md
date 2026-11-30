@@ -323,9 +323,11 @@ encrypted session also refuses a state whose earlier record is still listed
 cleanup of the earlier flow can never remove the new one. Use a new state for
 each authorization. A saved client registration replaces the session's (last
 writer wins). Each authorization request binds the registration it names to its
-pending authorization, so its callback, on any worker, exchanges the code under
-that client however the session's registration changed meanwhile. Refreshes use
-the session's registration. A request naming a client the provider never read
+pending authorization, so its callback, validated with
+`validateAuthorizationState()` on any worker, exchanges the code under that
+client however the session's registration changed meanwhile. Refreshes, new
+starts and an SDK `finishAuth()` without a validated state use the session's
+registration. A request naming a client the provider never read
 or saved binds none, and its callback uses the session's registration, as one
 started before 0.2.0 does. A clear that retires
 pending authorizations (`"all"`, `"state"` or `"verifier"`) deletes every

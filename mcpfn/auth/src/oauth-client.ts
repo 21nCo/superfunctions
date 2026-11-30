@@ -347,7 +347,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           async () => {
             // Aborted while the exchange was checked: its code is never sent.
             if (signal?.aborted) throw signal.reason;
-            return snapshotOf(await untilAborted(send(url, init), signal), signal);
+            // A response that arrives after the abort is cancelled unread.
+            const sent = send(url, init).then((response) => {
+              if (signal?.aborted) response.body?.cancel(signal.reason).catch(() => undefined);
+              return response;
+            });
+            return snapshotOf(await untilAborted(sent, signal), signal);
           },
         );
       } else {
@@ -376,10 +381,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
-    // A callback exchanges its code under the registration its authorization
-    // request named: the one it validated, or (the SDK's own finishAuth) the
-    // one this instance started, whose verifier codeVerifier() hands out.
-    const bound = usableClientInformation((await this.exchangeAuthorization())?.clientInformation);
+    // A validated callback exchanges its code under the registration its
+    // authorization request named. Every other read (a refresh, a new start,
+    // the SDK's own finishAuth without a validated state) uses the session's.
+    const bound = usableClientInformation(this.activeAuthorization?.authorization?.clientInformation);
     if (bound) return structuredClone(bound);
     const information = usableClientInformation(await this.store.getClientInformation());
     if (information) this.rememberRegistration(information);
@@ -409,13 +414,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       });
       throw error;
     }
-  }
-
-  private async exchangeAuthorization(): Promise<McpFnPendingAuthorization | undefined> {
-    if (this.activeAuthorization) return this.activeAuthorization.authorization;
-    if (!this.perFlow || !this.lastIssuedState) return undefined;
-    const pending = await this.store.getPendingAuthorization!(this.lastIssuedState);
-    return pending && this.now() < pending.expiresAt ? pending : undefined;
   }
 
   private rememberRegistration(value: OAuthClientInformationMixed): void {
@@ -1497,8 +1495,31 @@ async function snapshotOf(response: Response, signal: AbortSignal | undefined): 
     status: response.status,
     statusText: response.statusText,
     headers: [...response.headers],
-    body: await untilAborted(response.text(), signal),
+    body: await bodyText(response, signal),
   };
+}
+
+/** Reads `response`'s body as text; once `signal` aborts the read rejects and the body is cancelled. */
+async function bodyText(response: Response, signal: AbortSignal | undefined): Promise<string> {
+  if (!signal || !response.body) return response.text();
+  const reader = response.body.getReader();
+  const cancel = () => { reader.cancel(signal.reason).catch(() => undefined); };
+  const text = (async () => {
+    const decoder = new TextDecoder();
+    let out = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return out + decoder.decode();
+      out += decoder.decode(value, { stream: true });
+    }
+  })();
+  if (signal.aborted) cancel();
+  else signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return await untilAborted(text, signal);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
 }
 
 /** Settles as `promise` does, or rejects with `signal`'s reason once it aborts (already aborted included). */
