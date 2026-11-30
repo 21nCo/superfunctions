@@ -304,7 +304,9 @@ class FileService:
             requested = 20
         limit = min(100, max(1, requested))
 
-        if isinstance(self.authorizer, DefaultAuthorizer):
+        # Only the built-in authorizer may use the visibility queries; any other
+        # (including a subclass) lists through the canonical read decision.
+        if type(self.authorizer) is DefaultAuthorizer:
             source_limit = None if options.get("cursor") else (limit + 1)
             accessible_files = await self._list_accessible_files_default(ctx, source_limit=source_limit)
         else:
@@ -400,7 +402,7 @@ class FileService:
     async def delete_file(self, file_id: str, ctx: FileProviderContext) -> None:
         file = await self._get_file_record(file_id)
 
-        if not await self.authorizer.can_delete(file, ctx):
+        if await self.authorizer.can_delete(file, ctx) is not True:
             raise errors.forbidden()
 
         versions_data = await self.db.find_many(
@@ -616,7 +618,7 @@ class FileService:
             return True
 
         file = FileRecord(**file_data)
-        return await self.authorizer.can_write(file, ctx)
+        return await self.authorizer.can_write(file, ctx) is True
 
     async def get_version(self, file_id: str, version_id: str, ctx: FileProviderContext) -> FileVersionRecord:
         await self.get_file(file_id, ctx)

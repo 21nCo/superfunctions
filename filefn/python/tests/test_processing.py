@@ -26,6 +26,7 @@ from filefn.processing.types import (
     ThumbnailConfig,
 )
 from filefn.server import create_event_emitter, create_routed_storage_adapter
+from filefn.server.files.service import DefaultAuthorizer
 from filefn.server.policies import Policy, create_policy_registry
 from filefn.server.processing.service import (
     ProcessingServiceConfig,
@@ -705,6 +706,51 @@ async def test_integrated_reads_keep_a_falsy_configured_authorizer() -> None:
     with pytest.raises(Exception) as parent:
         await fn.file_service.get_file("file_001", owner)
     assert getattr(parent.value, "code", "") == "FILEFN_FORBIDDEN"
+
+
+class _FalsyDenyingDefaultAuthorizer(DefaultAuthorizer):
+    def __len__(self) -> int:
+        return 0
+
+    async def can_read(self, file: Any, ctx: Any) -> bool:
+        return False
+
+
+@pytest.mark.asyncio
+async def test_file_listing_of_a_default_authorizer_subclass_follows_its_read_decision() -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    db.tables["files"][0]["visibility"] = "public"
+    storage = RecordingSigningStorage()
+    fn = _integrated(db, storage, _FalsyDenyingDefaultAuthorizer())
+    owner = _ctx("user_123")
+
+    listed = await fn.file_service.list_files(owner)
+    assert listed["files"] == []
+    await _assert_artifact_reads_denied(fn.processing_service, storage, owner)
+
+
+class _TruthyWriteDeleteAuthorizer(_HostAuthorizer):
+    async def can_write(self, file: Any, ctx: Any) -> Any:
+        return "yes"
+
+    async def can_delete(self, file: Any, ctx: Any) -> Any:
+        return "yes"
+
+
+@pytest.mark.asyncio
+async def test_write_and_delete_allow_only_a_literal_true_host_answer() -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    fn = _integrated(db, RecordingSigningStorage(), _TruthyWriteDeleteAuthorizer(readers=[]))
+    stranger = _ctx("user_999")
+
+    assert await fn.file_service.can_write_file("file_001", stranger) is False
+    with pytest.raises(Exception) as deleted:
+        await fn.file_service.delete_file("file_001", stranger)
+    assert getattr(deleted.value, "code", "") == "FILEFN_FORBIDDEN"
+    assert [row["fileId"] for row in db.tables["files"]] == ["file_001"]
+    assert len(db.tables["fileArtifacts"]) == 1
 
 
 @pytest.mark.asyncio
