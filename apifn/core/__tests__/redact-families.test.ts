@@ -4,7 +4,19 @@
  * host the URL parser reads. Fake values are assembled at runtime, so no committed literal has a detector's shape.
  */
 import { describe, expect, it } from "vitest";
-import { REDACTED, createCredentialRegistry, redactText, redactUrl, sanitizeRequestResult, sanitizeRunReport } from "../src/index.js";
+import { REDACTED, createCredentialRegistry, redactHeaders, redactText, redactUrl, sanitizeRequestResult, sanitizeRunReport } from "../src/index.js";
+
+type CredentialRegistry = ReturnType<typeof createCredentialRegistry>;
+/** A report sanitized with its own registry, kept on the output (not enumerable) so capture is checked where the output withholds. */
+const withRegistry = (run: (registry: CredentialRegistry) => object): object => {
+  const registry = createCredentialRegistry();
+  return Object.defineProperty(run(registry), "registry", { value: registry });
+};
+/** A result-level loss withholds its siblings too (round 7: loss withholds its level and above), and the value it held is still captured. */
+const capturedWithheld = (out: { results: Array<Record<string, any>> }, value: string): void => {
+  expect(out.results[1].error).toMatch(/withheld/);
+  expect((out as unknown as { registry: CredentialRegistry }).registry.scrub(`echo ${value}`)).toBe(`echo ${REDACTED}`);
+};
 
 const fake = (...parts: string[]) => ["test", ...parts, "value"].join("-");
 
@@ -307,7 +319,7 @@ describe("local review round 3: capture invariants", () => {
   const V = fake("round", "three", "0003");
   const sibling = { name: "b", status: "error", error: `echo ${V}`, request: { method: "GET", url: "https://h.example.test/", headers: {} } };
   const report = (result: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-    sanitizeRunReport({ ...extra, results: [result, sibling] } as never) as unknown as { results: Array<Record<string, any>> };
+    withRegistry((registry) => sanitizeRunReport({ ...extra, results: [result, sibling] } as never, { registry })) as unknown as { results: Array<Record<string, any>> };
   const base = () => ({ name: "a", status: "passed", request: { method: "GET", url: "https://h.example.test/", headers: {} as Record<string, string> } });
   const nestedUrl = `https://safe.example.test/x?access_token=${V}`;
   const spanning = `https:/safe.example.test/x%3Faccess_token%3D${V}`;
@@ -432,7 +444,7 @@ describe("local review round 3: capture invariants", () => {
     it("marks a result with an unreadable node incomplete and still reads the node's siblings", () => {
       const expected = { name: "access_token", value: V, get broken(): string { throw new Error("unreadable"); } };
       const out = report({ ...base(), status: "failed", error: "check failed", assertions: [{ passed: false, expected }] });
-      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+      capturedWithheld(out, V);
       expect(out.results[0].error).not.toBe("check failed");
     });
 
@@ -441,7 +453,7 @@ describe("local review round 3: capture invariants", () => {
       Object.defineProperty(bad, 1, { get() { throw new Error("unreadable"); } });
       const out = report({ ...base(), response: { status: 200, headers: [bad, ["authorization", `Bearer ${V}`]], body: "" } });
       expect(JSON.stringify(out)).not.toContain(V);
-      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+      capturedWithheld(out, V);
     });
   });
 
@@ -454,7 +466,7 @@ describe("local review round 3: capture invariants", () => {
       const out = report({ ...base(), response: { status: 200, headers: { location: `http:/access_token=${V}` }, body: "", redirects } });
       expect(JSON.stringify(out)).not.toContain(V);
       expect(out.results[0].response.headers.location).toMatch(/withheld/);
-      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+      capturedWithheld(out, V);
     });
   });
 });
@@ -463,7 +475,7 @@ describe("local review round 4: capture invariants", () => {
   const V = fake("round", "four", "0004");
   const sibling = (echo = V) => ({ name: "b", status: "error", error: `echo ${echo}`, request: { method: "GET", url: "https://h.example.test/", headers: {} } });
   const report = (result: Record<string, unknown>, extra: Record<string, unknown> = {}, echo = V) =>
-    sanitizeRunReport({ ...extra, results: [result, sibling(echo)] } as never) as unknown as { results: Array<Record<string, any>> };
+    withRegistry((registry) => sanitizeRunReport({ ...extra, results: [result, sibling(echo)] } as never, { registry })) as unknown as { results: Array<Record<string, any>> };
   const base = () => ({ name: "a", status: "passed", request: { method: "GET", url: "https://h.example.test/", headers: {} as Record<string, string> } });
 
   describe("structured-url-credential-provenance: a path's scheme test reads the value as the URL parser does", () => {
@@ -561,7 +573,7 @@ describe("local review round 4: capture invariants", () => {
     it.each(cases)("%s on %s: captured for the sibling, the result withheld", (_location, _hop, redirects) => {
       const out = report({ ...base(), response: { status: 200, headers: {}, body: "", redirects } });
       expect(JSON.stringify(out)).not.toContain(V);
-      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+      capturedWithheld(out, V);
     });
   });
 });
@@ -570,7 +582,7 @@ describe("local review round 5: capture invariants", () => {
   const V = fake("round", "five", "0005");
   const sibling = (echo = V) => ({ name: "b", status: "error", error: `echo ${echo}`, request: { method: "GET", url: "https://h.example.test/", headers: {} } });
   const report = (result: Record<string, unknown>, extra: Record<string, unknown> = {}, echo = V) =>
-    sanitizeRunReport({ ...extra, results: [result, sibling(echo)] } as never) as unknown as Record<string, any> & { results: Array<Record<string, any>> };
+    withRegistry((registry) => sanitizeRunReport({ ...extra, results: [result, sibling(echo)] } as never, { registry })) as unknown as Record<string, any> & { results: Array<Record<string, any>> };
   const base = () => ({ name: "a", status: "passed", request: { method: "GET", url: "https://h.example.test/", headers: {} as Record<string, string> } });
   const throwing = (target: object, key: PropertyKey) =>
     Object.defineProperty(target, key, { enumerable: true, get: () => { throw new Error("unreadable"); } });
@@ -638,7 +650,7 @@ describe("local review round 5: capture invariants", () => {
       throwing(list, 0);
       const out = report(result);
       expect(JSON.stringify(out)).not.toContain(V);
-      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+      capturedWithheld(out, V);
     });
   });
 
@@ -693,7 +705,7 @@ describe("local review round 6: architecture reset and shared invariants", () =>
   const V = fake("round", "six", "0006");
   const sibling = (echo = V) => ({ name: "b", status: "error", error: `echo ${echo}`, request: { method: "GET", url: "https://h.example.test/", headers: {} } });
   const report = (result: unknown, extra: Record<string, unknown> = {}, echo = V) =>
-    sanitizeRunReport({ ...extra, results: [result, sibling(echo)] } as never) as unknown as Record<string, any> & { results: Array<Record<string, any>> };
+    withRegistry((registry) => sanitizeRunReport({ ...extra, results: [result, sibling(echo)] } as never, { registry })) as unknown as Record<string, any> & { results: Array<Record<string, any>> };
   const base = () => ({ name: "a", status: "passed", request: { method: "GET", url: "https://h.example.test/", headers: {} as Record<string, string> } });
   const throwing = (target: object, key: PropertyKey) =>
     Object.defineProperty(target, key, { enumerable: true, get: () => { throw new Error("unreadable"); } });
@@ -899,6 +911,196 @@ describe("local review round 6: architecture reset and shared invariants", () =>
       [`token=${REDACTED}${V} tail`, `token=${REDACTED} tail`],
     ])("%s", (text, expected) => {
       expect(redactText(text)).toBe(expected);
+    });
+  });
+});
+
+describe("local review round 7: shared invariants", () => {
+  const V = fake("round", "seven", "0007");
+  const sibling = (echo = V) => ({ name: "b", status: "error", error: `echo ${echo}`, request: { method: "GET", url: "https://h.example.test/", headers: {} } });
+  const report = (result: unknown, extra: Record<string, unknown> = {}, echo = V) =>
+    withRegistry((registry) => sanitizeRunReport({ ...extra, results: [result, sibling(echo)] } as never, { registry })) as unknown as Record<string, any> & { results: Array<Record<string, any>> };
+  const base = () => ({ name: "a", status: "passed", request: { method: "GET", url: "https://h.example.test/", headers: {} as Record<string, string> } });
+  const registered = (out: object, value = V): boolean => (out as { registry: CredentialRegistry }).registry.scrub(`echo ${value}`) === `echo ${REDACTED}`;
+
+  describe("structured-json-credential-capture: a dropped duplicate keeps the owner the walker gives the kept member", () => {
+    const dup = `{"k":"${V}","k":"safe"}`;
+    // The owner forms, each with the duplicate directly in its value container and two levels down.
+    const owners: Array<[string, (inner: string) => string]> = [
+      ["a credential member", (inner) => `{"access_token":${inner}}`],
+      ["a {name, value} pair, name first", (inner) => `{"name":"access_token","value":${inner}}`],
+      ["a {name, value} pair, value first", (inner) => `{"value":${inner},"name":"access_token"}`],
+      ["a [name, value] tuple", (inner) => `["access_token",${inner}]`],
+      ["a pair inside a list", (inner) => `{"params":[{"name":"x","value":"y"},{"name":"access_token","value":${inner}}]}`],
+    ];
+    const depths: Array<[string, (inner: string) => string]> = [
+      ["in the value container", (inner) => inner],
+      ["two levels down", (inner) => `{"a":[1,${inner}]}`],
+    ];
+    const cases = owners.flatMap(([owner, wrap]) => depths.map(([depth, nest]) => [owner, depth, wrap(nest(dup))] as const));
+
+    it.each(cases)("%s, the duplicate %s, as text: registered for every echo", (_owner, _depth, body) => {
+      const out = report({ ...base(), request: { method: "POST", url: "https://h.example.test/t", headers: { "content-type": "application/json" }, body } });
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(registered(out)).toBe(true);
+    });
+
+    it.each([
+      ["a pair naming no credential", `{"name":"note","value":${dup}}`],
+      ["a tuple naming no credential", `["note",${dup}]`],
+    ])("guard: %s registers nothing", (_label, body) => {
+      const out = report({ ...base(), request: { method: "POST", url: "https://h.example.test/t", headers: { "content-type": "application/json" }, body } });
+      expect(registered(out)).toBe(false);
+    });
+  });
+
+  describe("structured-url-credential-provenance: every segment's decoded text is read on its own", () => {
+    const shapes: Array<[string, string]> = [
+      ["after ;next=%2F;mode=1", `/x;next=%2F;mode=1/safe.example.test/x%3Faccess_token%3D${V}`],
+      ["after ;a=1;next=x", `/x;a=1;next=x/safe.example.test/x%3Faccess_token%3D${V}`],
+      ["after a keyed head then a matrix value", `/k=1;next=x/safe.example.test/x%3Fq%3D1%26access_token%3D${V}`],
+      ["in a plain path", `/a/b%3Faccess_token%3D${V}`],
+      ["as an encoded fragment", `/a/b%23access_token%3D${V}`],
+    ];
+    const positions: Array<[string, (url: string) => Record<string, unknown>]> = [
+      ["request.url", (url) => ({ ...base(), request: { method: "GET", url, headers: {} } })],
+      ["the result url", (url) => ({ name: "a", status: "passed", url })],
+      ["a response Location", (url) => ({ ...base(), response: { status: 302, headers: { location: url }, body: "" } })],
+      ["a hop location", (url) => ({ ...base(), response: { status: 200, headers: {}, body: "", redirects: [{ status: 302, url: "https://h.example.test/", location: url }] } })],
+    ];
+    const cases = shapes.flatMap(([shape, path]) => positions.map(([position, build]) => [shape, position, path, build] as const));
+
+    it.each(cases)("a credential %s in %s: masked and captured for the sibling", (_shape, _position, path, build) => {
+      const out = report(build(`https://h.example.test${path}`));
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+
+    it("guard: an encoded ? with no parameter stays as written", () => {
+      expect(redactUrl("https://h.example.test/a/what%3F/b")).toBe("https://h.example.test/a/what%3F/b");
+    });
+  });
+
+  describe("redirect-target-encoded-segment-rewrite: only masked spans change, so a Location names the same target", () => {
+    const S = ["test", "seven", "path", "value"].join("/");
+    const registry = createCredentialRegistry();
+    registry.add(S);
+    it.each([
+      [`/%2Fother.example.test/${S}`],
+      [`/a%2Fb/${S}`],
+      [`/a%5Cb/${S}`],
+      [`/%2F%2Fother.example.test/x/${S}`],
+      [`/a%20b/${S}/tail%2F`],
+      [`/a/${S.replace("seven", "s%65ven")}/tail`],
+    ])("%s", (location) => {
+      const base = "https://example.test/";
+      const out = redactHeaders({ location }, { registry, base }).location;
+      expect(out).not.toContain("seven");
+      expect(out).not.toContain("s%65ven");
+      // Every byte outside the mask is as written, so the target keeps its host and segments.
+      const [head, tail] = location.split(location.includes("s%65ven") ? S.replace("seven", "s%65ven") : S);
+      expect(out).toBe(`${head}${REDACTED}${tail}`);
+      expect(new URL(out, base).host).toBe(new URL(location, base).host);
+    });
+  });
+
+  describe("report-diagnostic-credential-capture: per-key readers, one length read, and loss withholds its level and above", () => {
+    const auth = () => `Bearer ${V}`;
+    const flakyLength = () => {
+      let reads = 0;
+      return new Proxy([["x-a", "1"], ["authorization", auth()]], { get: (target, key) => { if (key === "length" && reads++ > 0) throw new Error("unreadable"); return (target as never)[key]; } });
+    };
+    const badDescriptor = <T extends object>(target: T): T =>
+      new Proxy(target, { getOwnPropertyDescriptor: (t, key) => { if (key === "first") throw new Error("unreadable"); return Reflect.getOwnPropertyDescriptor(t, key); } });
+    it.each([
+      ["a header list whose length throws on a later read", () => ({ ...base(), request: { ...base().request, headers: flakyLength() } })],
+      ["a header record with one throwing descriptor", () => ({ ...base(), request: { ...base().request, headers: badDescriptor({ first: "1", authorization: auth() }) } })],
+      ["a result with one throwing descriptor", () => badDescriptor({ ...base(), first: 1, request: { ...base().request, headers: { authorization: auth() } } })],
+      ["a response header record with one throwing descriptor", () => ({ ...base(), response: { status: 200, body: "", headers: badDescriptor({ first: "1", authorization: auth() }) } })],
+    ])("%s: the readable Authorization is captured", (_label, build) => {
+      const out = report(build());
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(registered(out)).toBe(true);
+    });
+
+    it("a report with one throwing descriptor: its readable members are still collected", () => {
+      const source = badDescriptor({ first: 1, metadata: { access_token: V }, results: [base(), sibling()] });
+      const out = withRegistry((registry) => sanitizeRunReport(source as never, { registry })) as Record<string, any>;
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(registered(out)).toBe(true);
+    });
+
+    // A result-level loss: the report-level text and every sibling keep only counts and validated outcomes.
+    const losses: Array<[string, () => Record<string, unknown>]> = [
+      ["an incomplete response", () => ({ ...base(), response: { status: 200, headers: {}, body: "x", incomplete: true } })],
+      ["a header value that is not text", () => ({ ...base(), request: { ...base().request, headers: { "x-count": 1 as unknown as string } } })],
+      ["an unreadable member", () => Object.defineProperty({ ...base() }, "details", { enumerable: true, get: () => { throw new Error("unreadable"); } })],
+    ];
+    const levels: Array<[string, Record<string, unknown>, (out: Record<string, any>) => unknown]> = [
+      ["the collection name", { collection: `c ${V}` }, (out) => out.collection],
+      ["the environment name", { environment: `e ${V}` }, (out) => out.environment],
+      ["summary text", { summary: { total: 2, note: `n ${V}` } }, (out) => out.summary],
+      ["a sibling's error", {}, (out) => out.results[1].error],
+    ];
+    const cases = losses.flatMap(([loss, build]) => levels.map(([level, extra, pick]) => [loss, level, build, extra, pick] as const));
+    it.each(cases)("%s withholds %s", (_loss, _level, build, extra, pick) => {
+      const out = report(build(), extra);
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(JSON.stringify(pick(out) ?? "")).not.toContain("echo");
+      expect(out.summary?.total ?? 2).toBe(2);
+    });
+  });
+
+  describe("report-diagnostic-snapshot-cap-throws: no list is allocated from an untrusted length", () => {
+    const huge = () => new Proxy([], { get: (target, key) => (key === "length" ? 2 ** 32 : (target as never)[key]) });
+    const odd = () => new Proxy([], { get: (target, key) => (key === "length" ? { valueOf: () => { throw new Error("unreadable"); } } : (target as never)[key]) });
+    const positions: Array<[string, (list: unknown) => Record<string, unknown>]> = [
+      ["report.results", (list) => ({ collection: `c ${V}`, results: list })],
+      ["result.warnings", (list) => ({ results: [{ ...base(), warnings: list }, sibling()] })],
+      ["result.attempts", (list) => ({ results: [{ ...base(), attempts: list }, sibling()] })],
+      ["result.assertions", (list) => ({ results: [{ ...base(), assertions: list }, sibling()] })],
+      ["response.redirects", (list) => ({ results: [{ ...base(), response: { status: 200, headers: {}, body: "", redirects: list } }, sibling()] })],
+      ["a header list", (list) => ({ results: [{ ...base(), request: { ...base().request, headers: list } }, sibling()] })],
+    ];
+    const cases = positions.flatMap(([position, build]) => [["2**32", huge], ["a throwing valueOf", odd]].map(([kind, make]) => [position, kind, build, make] as const));
+    it.each(cases)("%s with a length of %s: a report, never a throw, and nothing echoed", (_position, _kind, build, make) => {
+      let out: unknown;
+      expect(() => (out = sanitizeRunReport(build((make as () => unknown)()) as never))).not.toThrow();
+      expect(JSON.stringify(out)).not.toContain(V);
+    });
+  });
+
+  describe("api41-xml-start-tag-quoted-attribute: any XML whitespace after the name starts a tag", () => {
+    const spaces: Array<[string, string]> = [["a tab", "\t"], ["a line feed", "\n"], ["a carriage return", "\r"], ["a space", " "]];
+    const attributes: Array<[string, string]> = [["no attribute", ""], ['hint="public"', 'hint="public"'], ["a 300-character attribute", `a="${"x".repeat(300)}"`]];
+    const cases = spaces.flatMap(([space, s]) => attributes.map(([attribute, a]) => [space, attribute, `<password${s}${a}>\n${V}\n</password> tail`] as const));
+    it.each(cases)("%s then %s: the content is masked", (_space, _attribute, text) => {
+      const out = redactText(text);
+      expect(out).not.toContain(V);
+      expect(redactText(out)).toBe(out);
+    });
+    it("guard: a tab-separated pair still masks its value", () => {
+      expect(redactText(`password\t${V} tail`)).not.toContain(V);
+    });
+  });
+
+  describe("free-text-base-marker-boundary: a marked value ends where [^&\\s]+ ends, whatever follows the marker", () => {
+    it.each(["\\", "(", "{", "[", "<", '"', "'"])("a marker then %s", (c) => {
+      expect(redactText(`token=${REDACTED}${c}${V}&x=2 rest`)).toBe(`token=${REDACTED}&x=2 rest`);
+    });
+  });
+
+  describe("registry-bounded-match-work: a scrub is linear for any registry and never throws", () => {
+    const ones = (k: number) => "1".repeat(k);
+    it.each([
+      ["one long run", (n: number) => ones(n), (n: number) => ones(n)],
+      ["runs ending at a boundary", (n: number) => `${ones(68)} `.repeat(Math.ceil(n / 69)), (n: number) => `${REDACTED} `.repeat(Math.ceil(n / 69))],
+    ])("values 1^4 to 1^68 over %s", (_label, text, expected) => {
+      const registry = createCredentialRegistry();
+      for (let k = 4; k <= 68; k += 1) registry.add(ones(k));
+      expect(registry.scrub(text(25_000))).toBe(expected(25_000));
+      expect(() => registry.scrub(text(400_000))).not.toThrow();
+      expect(() => redactText(text(25_000), { registry })).not.toThrow();
     });
   });
 });

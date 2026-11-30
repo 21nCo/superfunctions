@@ -138,3 +138,75 @@ describe("LogFn run state (logfn-run-state-retention)", () => {
     expect(logfn.error).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("LogFn run state, local review round 7 (logfn-run-state-retention, report-diagnostic-credential-capture)", () => {
+  const V = fake("logfn", "seven");
+  const start = (reporter: ReturnType<typeof logfnReporter>, name: string, variables: Record<string, string>) =>
+    reporter.onStart({ info: { name } } as never, { environment: { name: name.toLowerCase(), variables } } as never);
+  // Positions in run A's results that echo A's environment credential without naming it.
+  const echoes: Array<[string, Record<string, unknown>]> = [
+    ["an error", { name: "one", method: "GET", url: "https://h.example.test/a", status: "error", error: `echo ${V}`, duration: 1 }],
+    ["a plain path segment", { name: "one", method: "GET", url: `https://h.example.test/users/${V}`, status: "passed", duration: 1 }],
+    ["a request name", { name: `n ${V}`, method: "GET", url: "https://h.example.test/a", status: "passed", duration: 1 }],
+  ];
+  const orders = ["A completes first", "B completes first"] as const;
+  const cases = echoes.flatMap(([position, result]) => orders.map((order) => [position, order, result] as const));
+
+  it.each(cases)("overlapping runs on one reporter: A's credential in %s is never logged (%s)", (_position, order, result) => {
+    const logfn = mockLogFn();
+    const reporter = logfnReporter(logfn as unknown as LogFnClient);
+    start(reporter, "A", { apiKey: V });
+    start(reporter, "B", {});
+    reporter.onRequestComplete(result as never);
+    const a = () => reporter.onComplete({ duration: 1, summary: { total: 1 }, results: [result] } as never);
+    const b = () => reporter.onComplete({ duration: 1, summary: { total: 0 }, results: [] } as never);
+    if (order === "A completes first") [a(), b()];
+    else [b(), a()];
+    expect(logged(logfn)).not.toContain(V);
+  });
+
+  it("guard: once every run has closed, the next run is sanitized on its own and keeps its safe text", () => {
+    const logfn = mockLogFn();
+    const reporter = logfnReporter(logfn as unknown as LogFnClient);
+    start(reporter, "A", { apiKey: V });
+    start(reporter, "B", {});
+    reporter.onComplete({ duration: 1, summary: { total: 0 }, results: [] } as never);
+    reporter.onComplete({ duration: 1, summary: { total: 0 }, results: [] } as never);
+    start(reporter, "C", {});
+    reporter.onComplete({ duration: 1, summary: { total: 1 }, results: [{ name: "safe", method: "GET", url: "https://h.example.test/safe", status: "passed", duration: 1 }] } as never);
+    expect(logfn.info).toHaveBeenCalledWith("collection_request_result", expect.objectContaining({ request_name: "safe", url: "https://h.example.test/safe" }));
+  });
+
+  const unreadable: Array<[string, () => Record<string, unknown>]> = [
+    ["a results getter that throws", () => ({ duration: 1, summary: { total: 1 }, metadata: { auth: `Bearer ${V}` }, get results() { throw new Error("unreadable"); } })],
+    ["a revoked results proxy", () => {
+      const { proxy, revoke } = Proxy.revocable([], {});
+      revoke();
+      return { duration: 1, summary: { total: 1 }, metadata: { auth: `Bearer ${V}` }, results: proxy };
+    }],
+    ["a metadata getter that throws", () => ({ duration: 1, summary: { total: 1 }, note: `Bearer ${V}`, get metadata() { throw new Error("unreadable"); } })],
+  ];
+  it.each(unreadable)("a report with %s: the buffered results are withheld and its readable counts kept", (_label, build) => {
+    const logfn = mockLogFn();
+    const reporter = logfnReporter(logfn as unknown as LogFnClient);
+    start(reporter, "A", {});
+    reporter.onRequestComplete({ name: "b", method: "GET", url: "https://h.example.test/", status: "error", error: `echo ${V}`, duration: 1 } as never);
+    reporter.onComplete(build() as never);
+    expect(logged(logfn)).not.toContain(V);
+    expect(logfn.info).toHaveBeenCalledWith("collection_run_complete", expect.objectContaining({ duration_ms: 1, summary: expect.objectContaining({ total: 1 }) }));
+  });
+
+  it.each([
+    ["method", { method: V }],
+    ["status", { status: V }],
+    ["duration", { duration: V }],
+  ])("a streamed %s echoing a value a later request reveals is never streamed", (_field, field) => {
+    const logfn = mockLogFn();
+    const reporter = logfnReporter(logfn as unknown as LogFnClient);
+    start(reporter, "A", {});
+    reporter.onRequestComplete({ name: "a", method: "GET", url: "https://h.example.test/a", status: "passed", duration: 1, assertions: [], ...field } as never);
+    reporter.onRequestComplete({ name: "login", method: "POST", url: "https://h.example.test/login", status: "passed", duration: 1, assertions: [], request: { method: "POST", url: "https://h.example.test/login", headers: { authorization: `Bearer ${V}` } } } as never);
+    reporter.onComplete({ duration: 1, summary: { total: 2 } } as never);
+    expect(logged(logfn)).not.toContain(V);
+  });
+});
