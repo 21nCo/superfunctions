@@ -959,14 +959,22 @@ export function createAuthFnCellPlacementMiddleware(
     if (isUnroutedGlobalRequest(request)) return next();
     // Set once the assertion is verified and its nonce claimed; every later refusal is marked
     // as pre-execution until a handler is called, after which nothing is marked. A nonce that
-    // could not be claimed (replayed, or the store failed) is marked as possibly executed.
+    // could not be claimed (replayed, the store failed, or an authentic request assertion that
+    // arrived outside its validity window, such as a late redelivery) is marked as possibly
+    // executed.
     let verified = false;
     let unclaimed = false;
     let handlerStarted = false;
     try {
       const token = request.headers.get(ASSERTION_HEADER);
       if (!token) throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion is required');
-      const assertion = verifyPayload(token, cell.keyring, () => new Date(), skew);
+      let assertion: SignedRoutingPayload;
+      try {
+        assertion = verifyPayload(token, cell.keyring, () => new Date(), skew);
+      } catch (error) {
+        unclaimed = error instanceof RoutingAssertionOutsideWindowError && error.kind === 'request';
+        throw error;
+      }
       if (assertion.kind !== 'request') throw new AuthFnRoutingAssertionInvalidError();
       await validateRequestAssertion(assertion, request, cell.audience);
       unclaimed = true;
@@ -1380,9 +1388,16 @@ function verifyPayload(
   }
   const current = Math.floor(now().getTime() / 1000);
   if (payload.issuedAt > current + clockSkewSeconds || payload.expiresAt < current - clockSkewSeconds) {
-    throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion is expired');
+    throw new RoutingAssertionOutsideWindowError(payload.kind);
   }
   return payload;
+}
+
+/** An authentic routing payload used outside its validity window. */
+class RoutingAssertionOutsideWindowError extends AuthFnRoutingAssertionInvalidError {
+  constructor(readonly kind: SignedRoutingPayload['kind']) {
+    super('Gateway routing assertion is expired');
+  }
 }
 
 function withRoutingAssertion(request: Request, assertion: string, requestId: string): Request {

@@ -1011,6 +1011,56 @@ describe('AuthFn gateway resource failure settling', () => {
     }
   );
 
+  it('never reports a request as unexecuted when the transport redelivers it after its assertion expired', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const directory = createInMemoryAuthFnPlacementDirectory([placement('person:ada', 'us-east-1', 1)]);
+    let executions = 0;
+    const cell = createRouter({
+      middleware: [createCellMiddleware('us-east-1', directory)],
+      routes: [{ method: 'POST', path: '/mcp/demo', handler: () => { executions += 1; return Response.json({ ok: true }); } }]
+    });
+    let marker: string | null = null;
+    const gateway = createAuthFnCanonicalGateway<Router>({
+      publicAuthority: AUTHORITY,
+      placementDirectory: directory,
+      keyring,
+      resolveIdentity: () => ({ identityKey: 'person:ada' }),
+      selectInitialRegion: () => 'us-east-1',
+      resolveCell: (regionId) => ({ regionId, audience: `cell:${regionId}`, target: cell }),
+      async dispatch(target, request) {
+        // The first delivery runs, its response is lost, and the redelivery arrives after the
+        // assertion's lifetime and the cell's clock skew.
+        await target.handle(request.clone());
+        vi.setSystemTime(Date.now() + 60_000);
+        const response = await target.handle(request);
+        marker = response.headers.get('x-authfn-routing-inactive');
+        return response;
+      },
+      resourceRoutes: { classify: () => 'mcp', resolveIdentity: () => ({ identityKey: 'person:ada' }), challenge }
+    });
+    const response = await gateway.handle(new Request(`${AUTHORITY}/mcp/demo`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-bearer-ada' },
+      body: '{}'
+    }));
+    expect(executions).toBe(1);
+    expect(marker).toBe('unclaimed');
+    expect(response.status).toBe(503);
+    expect(response.headers.get('www-authenticate')).toBeNull();
+    const body = await response.json();
+    expect(body).toMatchObject({ error: { code: 'AUTHFN_ROUTING_CELL_UNAVAILABLE', retryable: false } });
+    expect(JSON.stringify(body)).not.toContain('executionStarted');
+
+    // A forged token outside any window stays an unmarked refusal.
+    const forged = await cell.handle(new Request(`${AUTHORITY}/mcp/demo`, {
+      method: 'POST',
+      headers: { 'x-authfn-routing-assertion': 'forged.token' },
+      body: '{}'
+    }));
+    expect(forged.status).toBe(401);
+    expect(forged.headers.get('x-authfn-routing-inactive')).toBeNull();
+  });
+
   it('never reports a request as unexecuted when the replay store cannot claim its nonce', async () => {
     const directory = createInMemoryAuthFnPlacementDirectory([placement('person:ada', 'us-east-1', 1)]);
     const middleware = createAuthFnCellPlacementMiddleware({ basePath: '/auth' }, {
