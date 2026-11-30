@@ -1102,13 +1102,19 @@ describe('Cloudflare token minter: pinned token states, reported expiry and reda
   it.each([
     ['an error code', 'ECONNRESET'],
     ['an error name', 'TypeError'],
-  ])('omits a transport cause’s %s equal to the parent token', async (_label, apiToken) => {
-    const thrown = new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
-    const { minter } = minterWith([{ throws: thrown }], { apiToken });
-    const error = await rejection(minter.mint(request));
-    expect([error.code, error.retryable]).toEqual(['provider_unavailable', true]);
-    const cause = error.cause as Error;
-    expect([cause.name, cause.message].join(' ')).not.toContain(apiToken);
+    ['the fallback name', 'Error'],
+    ['19 characters', 'x'.repeat(19)],
+  ])('refuses a parent token shorter than every fixed cause name and code (%s) at construction', (_label, apiToken) => {
+    const thrown = (() => {
+      try {
+        createCloudflareTokenMinter({ apiToken, parentScope: PARENT_SCOPE, permissionGroups: CATALOGUE });
+      } catch (error) {
+        return error;
+      }
+      return undefined;
+    })();
+    expect(thrown).toBeInstanceOf(TypeError);
+    expect((thrown as Error).message).toBe('Cloudflare token minter: apiToken must be the parent API token (20 or more printable ASCII characters)');
   });
 
   it('refuses a child value that contains the parent token, and deletes its token', async () => {
@@ -1126,5 +1132,131 @@ describe('Cloudflare token minter: pinned token states, reported expiry and reda
     advance(pastRequested);
     expect((await rejection(minter.revoke(listed!.revokeHandle))).code).toBe('forbidden');
     expect(calls.map((c) => c.method)).toEqual(['GET', 'DELETE']);
+  });
+});
+
+describe('Cloudflare token minter: terminal deletes, guarded options and clock', () => {
+  const request = { installation: INSTALLATION, scope: SCOPE, ttl: 600 };
+  const confirmed: RecordedResponse = { status: 200, body: envelope({ id: TOKEN_ID }) };
+  const pastRequested = 15 * 60_000 + 1; // the requested expires_on (12:10) plus the five-minute tolerance
+  const listing = (expiresOn: string | null) =>
+    envelope([{ id: TOKEN_ID, name: `plugfn:${SESSION}`, status: 'active', expires_on: expiresOn, policies: [] }], {
+      result_info: { page: 1, per_page: 50, count: 1, total_count: 1, total_pages: 1 },
+    });
+  const emptyListing = envelope([], { result_info: { page: 1, per_page: 50, count: 0, total_count: 0, total_pages: 1 } });
+  const boom = (): Error => new Error(`boom ${PARENT_TOKEN}`);
+
+  it.each([['a later expiry', '2026-11-28T13:10:00Z'], ['no expiry', null]])(
+    'keeps a confirmed delete after its expiry and a prune, so a listing with %s gets a handle that resolves with no request',
+    async (_label, expiresOn) => {
+      const { minter, calls, advance } = minterWith([{ echo: {} }, confirmed, { status: 200, body: emptyListing }, { status: 200, body: listing(expiresOn) }]);
+      const { revokeHandle } = await minter.mint(request);
+      await minter.revoke(revokeHandle);
+      advance(pastRequested);
+      await minter.list({ namePrefix: 'plugfn:' }); // prunes
+      const [listed] = await minter.list({ namePrefix: 'plugfn:' });
+      await minter.revoke(listed!.revokeHandle);
+      await minter.revoke(revokeHandle);
+      expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE', 'GET', 'GET']);
+    },
+  );
+
+  it('applies a listing to a tracked token past its expiry before pruning, whatever the prefix', async () => {
+    const { minter, calls, advance } = minterWith([{ echo: {} }, { status: 200, body: listing('2026-11-28T13:10:00Z') }, confirmed]);
+    const { revokeHandle } = await minter.mint(request);
+    advance(pastRequested); // past 12:10 plus skew, with no call in between
+    expect(await minter.list({ namePrefix: 'plugfn:other' })).toEqual([]);
+    await minter.revoke(revokeHandle);
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE']);
+  });
+
+  const optionNames = ['apiToken', 'parentScope', 'permissionGroups', 'namePrefix', 'baseUrl', 'fetch', 'now', 'cleanupRetryDelayMs'] as const;
+  it.each(optionNames)('raises fixed text with no cause when the %s option getter throws', (option) => {
+    const options: Record<string, unknown> = { apiToken: PARENT_TOKEN, parentScope: PARENT_SCOPE, permissionGroups: CATALOGUE };
+    Object.defineProperty(options, option, { enumerable: true, get: () => { throw boom(); } });
+    const thrown = (() => {
+      try {
+        createCloudflareTokenMinter(options as never);
+      } catch (error) {
+        return error as Error;
+      }
+      return undefined;
+    })();
+    expect(thrown).toBeInstanceOf(TypeError);
+    expect(thrown!.message).toBe('Cloudflare token minter: options could not be read');
+    expect(thrown!.cause).toBeUndefined();
+    for (const text of [thrown!.message, String(thrown!.stack), JSON.stringify(thrown)]) {
+      expect(text).not.toContain(PARENT_TOKEN);
+      expect(text).not.toContain('boom');
+    }
+  });
+
+  it.each([
+    ['a catalogue entry', () => ({ permissionGroups: { ...CATALOGUE, [GROUPS.accountRead]: { get access(): never { throw boom(); }, resource: 'account' } } })],
+    ['a parent scope field', () => ({ parentScope: { ...PARENT_SCOPE, get zones(): never { throw boom(); } } })],
+  ])('keeps nothing %s getter threw', (_label, override) => {
+    const thrown = (() => {
+      try {
+        createCloudflareTokenMinter({ apiToken: PARENT_TOKEN, parentScope: PARENT_SCOPE, permissionGroups: CATALOGUE, ...override() } as never);
+      } catch (error) {
+        return error as Error;
+      }
+      return undefined;
+    })();
+    expect(thrown).toBeInstanceOf(TypeError);
+    expect(thrown!.cause).toBeUndefined();
+    for (const text of [thrown!.message, String(thrown!.stack)]) {
+      expect(text).not.toContain(PARENT_TOKEN);
+      expect(text).not.toContain('boom');
+    }
+  });
+
+  it.each([
+    ['throws', () => { throw boom(); }],
+    ['answers NaN', () => Number.NaN],
+  ])('refuses to mint with no request when now() %s', async (_label, now) => {
+    const { minter, calls } = minterWith([{ echo: {} }], { now });
+    const error = await rejection(minter.mint(request));
+    expect(error.code).toBe('invalid_configuration');
+    expect(error.cause).toBeUndefined();
+    for (const text of [error.message, String(error.stack), JSON.stringify(error)]) {
+      expect(text).not.toContain(PARENT_TOKEN);
+      expect(text).not.toContain('boom');
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it('deletes the token when now() throws after the POST, and returns no value or raw error', async () => {
+    const recorder = recordingFetch([{ echo: {} }, confirmed]);
+    const minter = createCloudflareTokenMinter({
+      apiToken: PARENT_TOKEN,
+      parentScope: PARENT_SCOPE,
+      permissionGroups: CATALOGUE,
+      fetch: recorder.fetch,
+      cleanupRetryDelayMs: 0,
+      now: () => {
+        if (recorder.calls.length > 0) throw boom();
+        return NOW_MS;
+      },
+    });
+    const error = await rejection(minter.mint(request));
+    expect(error.code).toBe('provider_error');
+    expect(error.cause).toBeUndefined();
+    for (const text of [error.message, String(error.stack), JSON.stringify(error)]) {
+      expect(text).not.toContain(childToken());
+      expect(text).not.toContain(PARENT_TOKEN);
+      expect(text).not.toContain('boom');
+    }
+    expect(recorder.calls.map((c) => [c.method, c.url.endsWith(TOKEN_ID)])).toEqual([['POST', false], ['DELETE', true]]);
+  });
+
+  it('drops a transport cause’s code when the parent token lies across the fixed text around it', async () => {
+    const apiToken = '(UND_ERR_SOCKETSABCD'; // 20 characters: the code below inside its parenthesis
+    const thrown = new TypeError('fetch failed', { cause: { code: 'UND_ERR_SOCKETSABCD' } });
+    const { minter } = minterWith([{ throws: thrown }], { apiToken });
+    const error = await rejection(minter.mint(request));
+    expect([error.code, error.retryable]).toEqual(['provider_unavailable', true]);
+    const cause = error.cause as Error;
+    expect([cause.name, cause.message, cause.stack]).toEqual(['TypeError', 'the request failed', 'TypeError: the request failed']);
   });
 });

@@ -17,8 +17,14 @@ const DEFAULT_BASE_URL = 'https://api.cloudflare.com/client/v4';
 const DEFAULT_NAME_PREFIX = 'plugfn:';
 const NAME_PREFIX = /^[A-Za-z0-9._-]{1,32}:$/;
 const SESSION_ID = /^[A-Za-z0-9._-]{1,64}$/;
-/** A parent token value: printable ASCII, safe in an `Authorization` header. */
-const TOKEN_VALUE = /^[\x21-\x7e]{1,4096}$/;
+/**
+ * A parent token value: printable ASCII, safe in an `Authorization` header,
+ * and at least {@link MIN_PARENT_TOKEN_LENGTH} characters, longer than every
+ * fixed error name and code a transport cause can carry, so none of them can
+ * equal or contain it. (Cloudflare's API tokens are 40 characters.)
+ */
+const MIN_PARENT_TOKEN_LENGTH = 20;
+const TOKEN_VALUE = /^[\x21-\x7e]{20,4096}$/;
 /**
  * A child token value the minter returns: Cloudflare's shape, 40 or more of
  * `A-Z a-z 0-9 _ -`. Every such value lies inside a {@link TOKEN_SHAPE} run
@@ -35,8 +41,14 @@ const LISTED_STATUSES = new Set(['active', 'disabled', 'expired']);
 const DIMENSIONS = new Set(['account', 'permissionGroups', 'zones', 'workersScripts', 'lifetime']);
 /** Transport error names a cause may keep: a fixed list, so no caller-chosen text gets through. */
 const ERROR_NAMES = new Set(['Error', 'TypeError', 'AbortError', 'TimeoutError', 'NetworkError', 'RangeError', 'SyntaxError']);
-/** Node's errno and undici codes, such as `ECONNRESET` or `UND_ERR_SOCKET`. */
-const ERROR_CODE = /^(?:E[A-Z]{2,15}|UND_ERR_[A-Z_]{1,24})$/;
+/**
+ * Node's errno and undici codes, such as `ECONNRESET` or `UND_ERR_SOCKET`, at
+ * most 19 characters (shorter than {@link MIN_PARENT_TOKEN_LENGTH}); a longer
+ * undici code, such as `UND_ERR_CONNECT_TIMEOUT`, is omitted.
+ */
+const ERROR_CODE = /^(?:E[A-Z]{2,15}|UND_ERR_[A-Z_]{1,11})$/;
+/** The fixed message every unreadable option raises; it never quotes what a getter threw. */
+const OPTIONS_UNREADABLE = 'Cloudflare token minter: options could not be read';
 const MAX_MESSAGE_LENGTH = 200;
 const MAX_BODY_BYTES = 1024 * 1024;
 const MINT_REQUEST_TIMEOUT_MS = 30_000;
@@ -202,7 +214,9 @@ function fixedViolations(violations: readonly ScopeViolation[]): ScopeViolation[
  * only when redaction with `secrets` would leave it unchanged, and a fixed
  * message. The thrown message is never kept: a `fetch` wrapper may put
  * anything in it, including a child value the minter does not know at that
- * point. Every read is guarded.
+ * point. Every read is guarded. The whole `name: message` header is checked
+ * too, dropping the code and then the name until redaction leaves it
+ * unchanged, and it is the cause's whole `stack`.
  */
 function transportCause(error: unknown, secrets: readonly string[]): Error {
   let name = 'Error';
@@ -218,8 +232,12 @@ function transportCause(error: unknown, secrets: readonly string[]): Error {
   } catch {
     // Unreadable: keep the defaults.
   }
-  const cause = new Error(`the request failed${code}`);
-  cause.name = name;
+  const candidates: [string, string][] = [[name, `the request failed${code}`], [name, 'the request failed'], ['Error', 'the request failed'], ['Error', '']];
+  // The last candidate, `Error: `, is shorter than any parent token, so one always fits.
+  const [shownName, message] = candidates.find(([n, m]) => redact(`${n}: ${m}`, secrets) === `${n}: ${m}`) ?? ['Error', ''];
+  const cause = new Error(message);
+  cause.name = shownName;
+  cause.stack = `${shownName}: ${message}`;
   return cause;
 }
 
@@ -441,36 +459,81 @@ interface ListedToken {
  * other value is deleted and the mint fails. Neither the parent token nor a child token value is ever logged, and
  * no error message, field or cause contains them: scope violations never
  * quote the caller's input, Cloudflare answers show only their error codes,
- * and an unreadable request field is a fixed `invalid_request`.
+ * and an unreadable request field is a fixed `invalid_request`. An option that
+ * cannot be read is a `TypeError` with fixed text and no cause, and a `now`
+ * that throws or answers a non-finite time is a fixed `invalid_configuration`
+ * (after the POST, the issued token is deleted and never returned). A
+ * confirmed delete is never forgotten.
  */
 export function createCloudflareTokenMinter(options: CloudflareTokenMinterOptions): CloudflareTokenMinter {
   if (typeof options !== 'object' || options === null) throw new TypeError('Cloudflare token minter: options are required');
-  const apiTokenOption: unknown = options.apiToken;
-  if (typeof apiTokenOption !== 'string' || !TOKEN_VALUE.test(apiTokenOption)) throw new TypeError('Cloudflare token minter: apiToken must be the parent API token');
+  // Each option is read once, and a throwing getter (or proxy) raises fixed text with no cause: what it threw may hold the parent token.
+  let raw: { [K in keyof CloudflareTokenMinterOptions]-?: unknown };
+  try {
+    const { apiToken, parentScope, permissionGroups, namePrefix, baseUrl, fetch, now, cleanupRetryDelayMs } = options as { [K in keyof CloudflareTokenMinterOptions]: unknown };
+    raw = { apiToken, parentScope, permissionGroups, namePrefix, baseUrl, fetch, now, cleanupRetryDelayMs };
+  } catch {
+    throw new TypeError(OPTIONS_UNREADABLE);
+  }
+  const apiTokenOption = raw.apiToken;
+  if (typeof apiTokenOption !== 'string' || !TOKEN_VALUE.test(apiTokenOption)) {
+    throw new TypeError(`Cloudflare token minter: apiToken must be the parent API token (${MIN_PARENT_TOKEN_LENGTH} or more printable ASCII characters)`);
+  }
   const apiToken: string = apiTokenOption;
   const parentOnly: readonly string[] = [apiToken];
-  const grammar = createCloudflareTokenScopeGrammar(options.permissionGroups);
-  const parent = grammar.normalize(options.parentScope);
+  let grammar: CloudflareTokenScopeGrammar;
+  try {
+    grammar = createCloudflareTokenScopeGrammar(raw.permissionGroups as CloudflarePermissionCatalogue);
+  } catch {
+    // The grammar's own messages are fixed, but a catalogue getter's would not be: neither is kept.
+    throw new TypeError(
+      'Cloudflare token minter: permissionGroups could not be read, or does not map 32-character hexadecimal IDs to { access: "read" | "write", resource: "account" | "zone" | "workersScript" }',
+    );
+  }
+  let parent: ReturnType<CloudflareTokenScopeGrammar['normalize']>;
+  try {
+    parent = grammar.normalize(raw.parentScope as CloudflareTokenScope);
+  } catch {
+    throw new TypeError(OPTIONS_UNREADABLE);
+  }
   if (!parent.ok) throw new TypeError('Cloudflare token minter: parentScope does not fit the Cloudflare token grammar');
   const parentScope = parent.scope;
   const parentAccount = parentScope.account[0]!;
-  const namePrefix = options.namePrefix ?? DEFAULT_NAME_PREFIX;
+  const namePrefix = raw.namePrefix ?? DEFAULT_NAME_PREFIX;
   if (typeof namePrefix !== 'string' || !NAME_PREFIX.test(namePrefix)) {
     throw new TypeError('Cloudflare token minter: namePrefix must be 1 to 32 of A-Z a-z 0-9 . _ - followed by ":"');
   }
-  const baseUrl = normalizeBaseUrl(options.baseUrl);
-  const doFetch = optionalFunction<typeof fetch>(options.fetch, 'fetch') ?? ((input, init) => fetch(input, init));
-  const now = optionalFunction<() => number>(options.now, 'now') ?? (() => Date.now());
-  const retryDelay = options.cleanupRetryDelayMs ?? DEFAULT_CLEANUP_RETRY_DELAY_MS;
-  if (typeof retryDelay !== 'number' || !Number.isFinite(retryDelay) || retryDelay < 0) {
+  const baseUrl = normalizeBaseUrl(raw.baseUrl);
+  const doFetch = optionalFunction<typeof fetch>(raw.fetch, 'fetch') ?? ((input, init) => fetch(input, init));
+  const now = optionalFunction<() => number>(raw.now, 'now') ?? (() => Date.now());
+  const retryDelayOption = raw.cleanupRetryDelayMs ?? DEFAULT_CLEANUP_RETRY_DELAY_MS;
+  if (typeof retryDelayOption !== 'number' || !Number.isFinite(retryDelayOption) || retryDelayOption < 0) {
     throw new TypeError('Cloudflare token minter: cleanupRetryDelayMs must be a non-negative number');
   }
+  const retryDelay: number = retryDelayOption;
   /** Every handle this minter returned, with the state of its token. */
   const issued = new WeakMap<CloudflareTokenRevokeHandle, TokenState>();
   /** Token states by ID, so new handles share the state older handles and pending operations hold. */
   const tokens = new Map<string, TokenState>();
   /** How many pending mints, cleanups and revokes use each state: a state in use is never forgotten. */
   const inUse = new Map<TokenState, number>();
+
+  /**
+   * The current time from `now`. A `now` that throws or answers a non-finite
+   * number raises a fixed `invalid_configuration`, never what it threw.
+   */
+  function clock(): number {
+    let value: unknown;
+    try {
+      value = now();
+    } catch {
+      value = undefined;
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw fail('invalid_configuration', 'The minter’s now() failed or answered a time that is not a finite number', parentOnly);
+    }
+    return value;
+  }
 
   /** The shared state of a token, its known expiry raised (never lowered) to `liveUntilMs`. */
   function tokenState(id: string, liveUntilMs: number): TokenState {
@@ -511,12 +574,14 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
   /**
    * Forgets the states of tokens past their latest reported expiry plus skew
-   * that nothing pending uses. A confirmed delete alone does not: a later
-   * `list` naming the ID still gets the deleted state.
+   * that nothing pending uses. A confirmed delete is terminal and never
+   * forgotten, so a later `list` naming the ID still gets the deleted state;
+   * like a state with no readable expiry, it costs one small entry per
+   * distinct token ID for the minter's life.
    */
   function pruneTokens(): void {
-    const nowMs = now();
-    for (const [id, token] of tokens) if (!inUse.has(token) && nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS) tokens.delete(id);
+    const nowMs = clock();
+    for (const [id, token] of tokens) if (!token.deleted && !inUse.has(token) && nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS) tokens.delete(id);
   }
 
   function handle(token: TokenState, name: string, expiresAtMs: number | undefined): CloudflareTokenRevokeHandle {
@@ -692,6 +757,17 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     });
   }
 
+  /** Why a token Cloudflare issued is unusable by the clock: expired, or the clock failed (the token is still rejected and deleted). */
+  function clockAfterIssue(expiresOnMs: number): string | undefined {
+    let nowMs: number;
+    try {
+      nowMs = clock();
+    } catch {
+      return 'could not be checked against the minter’s clock';
+    }
+    return nowMs >= expiresOnMs ? 'expired before its mint finished' : undefined;
+  }
+
   /** Sends the POST and judges its answer, read once by `observeAnswer` before any status branch. */
   async function mintToken(body: ReturnType<typeof buildCreateTokenBody>, expiresOnMs: number): Promise<MintedCredential<CloudflareTokenRevokeHandle>> {
     const sent = await send('POST', `/accounts/${parentAccount}/tokens`, JSON.stringify(body), MINT_REQUEST_TIMEOUT_MS, parentOnly);
@@ -719,8 +795,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
         : reported !== expiresOnMs ? 'has a different expires_on'
         : fields!.status !== undefined && fields!.status !== 'active' ? 'is not active'
         : canonicalPolicies(fields!.policies) !== canonicalPolicies(body.policies) ? 'has different policies'
-        : now() >= expiresOnMs ? 'expired before its mint finished'
-        : undefined;
+        : clockAfterIssue(expiresOnMs);
       if (problem !== undefined || typeof value !== 'string') return rejectToken(token, body.name, reported, problem ?? 'carries no usable value', status, secrets);
       return Object.freeze({ secret: value, expiresAt: new Date(expiresOnMs), revokeHandle: handle(token, body.name, expiresOnMs) });
     });
@@ -790,7 +865,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       }
 
       const name = `${namePrefix}${sessionId}`;
-      const nowMs = now();
+      const nowMs = clock();
       const body = buildCreateTokenBody(name, policies, nowMs + ttl * 1000);
       try {
         assertCreateTokenBody(body, nowMs, ttl);
@@ -810,12 +885,12 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       // A token known deleted or past its expiry needs no request. A failed DELETE is checked again: a concurrent revoke of
       // another handle for this token may have confirmed the delete meanwhile, a list may have reported a later expiry, or
       // the token may have expired. The state stays indexed meanwhile, so a list reaches it.
-      if (inactive(token, now())) return;
+      if (inactive(token, clock())) return;
       await pinned(token, async () => {
         try {
           await deleteToken(token, parentOnly);
         } catch (error) {
-          if (!inactive(token, now())) throw error;
+          if (!inactive(token, clock())) throw error;
         }
       });
     },
@@ -830,13 +905,14 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       if (typeof prefix !== 'string' || !prefix.startsWith(namePrefix)) {
         throw fail('invalid_request', `list needs a namePrefix that starts with ${JSON.stringify(namePrefix)}`, parentOnly);
       }
+      const scanned = await listTokens(parentOnly);
+      // The validated scan's expiry reaches every token the minter already tracks, whatever its name, before anything is
+      // pruned: it extends that token's handles and pending operations. The prefix only chooses the listings returned.
+      for (const token of scanned) if (tokens.has(token.id)) tokenState(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY);
       pruneTokens();
       const found: CloudflareTokenListing[] = [];
-      for (const token of await listTokens(parentOnly)) {
+      for (const token of scanned) {
         const liveUntilMs = token.expiresAtMs ?? Number.POSITIVE_INFINITY;
-        // The validated scan's expiry reaches a token the minter already tracks, whatever its name: it extends that
-        // token's handles and pending operations. The prefix only chooses the listings returned.
-        if (tokens.has(token.id)) tokenState(token.id, liveUntilMs);
         if (!token.name.startsWith(prefix)) continue;
         // The prefix matches the raw name; a name holding the parent token or a run shaped like a token is shown redacted.
         const name = redact(token.name, parentOnly);
