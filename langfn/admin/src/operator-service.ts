@@ -78,8 +78,9 @@ export interface LangFnTraceReader {
   /**
    * Read one bounded window of traces, newest first, that continues after
    * `window.after`, so traces written between page requests do not shift
-   * later pages. A page holds at most `window.limit` items; a larger page fails
-   * the listing closed. Readers that return every trace of the scope as an
+   * later pages. A page holds at most `window.limit` items and `next` is the
+   * position of its last item; a larger page, or an empty one with a `next`,
+   * fails the listing closed. Readers that return every trace of the scope as an
    * array are still accepted and are paged in memory by ID.
    */
   list(scope: LangFnOperatorScope, window: LangFnTraceWindow): Promise<LangFnTracePage | LangFnTraceRecord[]>;
@@ -515,8 +516,8 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       const returned: unknown = result.items;
       if (!Array.isArray(returned)) throw new AdminError("internal", "LangFn trace reader returned a page without an items array.");
       const size = returned.length;
-      if (size > limit) {
-        throw new AdminError("internal", "LangFn trace reader returned more items than the requested limit.");
+      if (size > limit || (size === 0 && next)) {
+        throw new AdminError("internal", "LangFn trace reader returned more items than the requested limit, or a next position after no items.");
       }
       const items = Array.from({ length: size }, (_, index) => returned[index] as LangFnTraceRecord);
       // Emit only cursors the next request accepts.

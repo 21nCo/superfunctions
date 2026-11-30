@@ -391,6 +391,8 @@ describe("@langfn/admin", () => {
     // A page without an items array never yields a cursor.
     const noItems = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: { list: async () => ({ items: {}, next: { createdAt: 5, id: "c" } }) as never, get: async () => null }, client: () => ({ complete: vi.fn() }) });
     await expect(noItems.listTraces({ limit: 1 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
+    const emptyWithNext = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: { list: async () => ({ items: [], next: { createdAt: 5, id: "c" } }), get: async () => null }, client: () => ({ complete: vi.fn() }) });
+    await expect(emptyWithNext.listTraces({ limit: 2 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
   });
 
   it("trusts the store's collation for keys that share a createdAt", async () => {
