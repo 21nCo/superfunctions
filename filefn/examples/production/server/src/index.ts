@@ -125,6 +125,7 @@ app.use(
       "Authorization",
       "x-filefn-client-version",
       "x-request-id",
+      "x-idempotency-key",
     ],
   }),
 );
