@@ -475,6 +475,8 @@ export class UploadManager {
       if (legacyReplay && status.status !== "pending" && status.status !== "in_progress") {
         if (status.status !== "completed") throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads ${status.status}, and the server's replay cannot confirm it`, { uploadSessionId, status: status.status });
         const recorded = await this.httpClient.completeUpload(uploadSessionId, this.uploadSessionToken, signal);
+        // 0.7.x may answer with the file's current version: only a completion naming this session binds its version to it.
+        if ((recorded as { uploadSessionId?: string }).uploadSessionId !== uploadSessionId) throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads completed, and its completion does not bind a version to it`, { uploadSessionId, status: "completed" });
         return this.reconcileCompletedSession({ ...initResponse, fileId: recorded.fileId, versionId: recorded.versionId, versionConfirmed: false }, prepared.fileId, signal);
       }
       if (status.status === "completed") {
@@ -691,10 +693,11 @@ export class UploadManager {
     }
   }
 
-  /** A status read is used only when its IDs, layout and distinct parts (1..totalParts) fit this session. */
+  /** A status read is used only when its IDs, layout and distinct parts (1..totalParts, one set under both aliases) fit this session. */
   private checkStatusSnapshot(status: UploadStatusResponse, expectedFileId?: string): void {
     const s = this.session!;
     const parts = status.recordedParts || status.uploadedParts || [];
+    const other = status.recordedParts && status.uploadedParts ? status.uploadedParts : parts;
     const differs = (value: unknown, expected: unknown) => value !== undefined && value !== expected;
     if (
       differs(status.uploadSessionId, s.uploadSessionId) ||
@@ -703,7 +706,8 @@ export class UploadManager {
       differs(status.fileSize, s.fileSize) ||
       (s.totalParts > 1 && differs(status.chunkSizeBytes, s.chunkSizeBytes)) ||
       new Set(parts).size !== parts.length ||
-      !parts.every((part) => Number.isInteger(part) && part >= 1 && part <= s.totalParts)
+      !parts.every((part) => Number.isInteger(part) && part >= 1 && part <= s.totalParts) ||
+      new Set(other).size !== other.length || other.length !== parts.length || !other.every((part) => parts.includes(part))
     ) {
       throw createClientError(UPLOAD_RESULT_INVALID_ERROR, 'The upload status does not describe this session', {
         uploadSessionId: s.uploadSessionId,
