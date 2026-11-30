@@ -364,10 +364,6 @@ describe("@langfn/admin", () => {
     const repeated = createLangFnTraceReader({ findMany: async () => [rows[0], rows[1], rows[0]], findOne: async () => null });
     await expect(repeated.list(scope, { limit: 3, after: null })).rejects.toMatchObject({ code: "internal" });
     expect((await createLangFnTraceReader(ignoresBefore).list(scope, { limit: 2, after: null })).items.map((trace) => trace.id)).toEqual(["d", "c"]);
-    // Every cursor the service emits is one it accepts.
-    const badPosition = { list: async () => ({ items: [], next: { createdAt: Number.NaN, id: "x" } }), get: async () => null };
-    const bad = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: badPosition, client: () => ({ complete: vi.fn() }) });
-    await expect(bad.listTraces({ limit: 1 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
   });
 
   it("fails closed when a trace reader returns more items than the limit", async () => {
@@ -393,6 +389,19 @@ describe("@langfn/admin", () => {
     await expect(noItems.listTraces({ limit: 1 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
     const emptyWithNext = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: { list: async () => ({ items: [], next: { createdAt: 5, id: "c" } }), get: async () => null }, client: () => ({ complete: vi.fn() }) });
     await expect(emptyWithNext.listTraces({ limit: 2 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
+    // Every cursor the service emits is one it accepts, and it moves past the requested position.
+    const reader = (items: unknown[], next: unknown) => createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: { list: async () => ({ items, next }) as never, get: async () => null }, client: () => ({ complete: vi.fn() }) });
+    for (const next of [{ createdAt: Number.NaN, id: "x" }, { createdAt: 5, id: 7 }]) {
+      await expect(reader([trace("a")], next).listTraces({ limit: 1 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
+    }
+    for (const next of [{ createdAt: 5, id: "b" }, { createdAt: 6, id: "a" }]) {
+      await expect(reader([trace("a")], next).listTraces({ limit: 1, cursor: "t:5:b" }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
+    }
+    expect(await reader([trace("a")], { createdAt: 5, id: "a" }).listTraces({ limit: 1, cursor: "t:5:b" }, context("same-project"))).toMatchObject({ nextCursor: "t:5:a" });
+    // eslint-disable-next-line no-sparse-arrays
+    for (const items of [[trace("a"), ,], [undefined]]) {
+      await expect(reader(items, null).listTraces({ limit: 2 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
+    }
   });
 
   it("trusts the store's collation for keys that share a createdAt", async () => {
