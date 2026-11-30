@@ -810,7 +810,9 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
         signal,
         retryOptions,
         uploadSessionToken ? { "x-upload-session-token": uploadSessionToken } : undefined,
-        uploadSchemas.stored,
+        // A completion that echoes another session does not identify this one.
+        (data: unknown): data is CompleteUploadResponse =>
+          uploadSchemas.stored(data) && optional((data as { uploadSessionId?: unknown }).uploadSessionId, (id): id is string => id === uploadSessionId),
       );
     },
 

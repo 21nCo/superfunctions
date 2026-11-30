@@ -11,6 +11,8 @@ import {
   prepareUploadInput,
   replayScopeOf,
 } from '../upload-manager.js';
+import { OPFSStore } from '../offline/opfs-store.js';
+import { OfflineSync } from '../offline/sync.js';
 
 const mockFetch = vi.fn();
 
@@ -327,10 +329,10 @@ describe('replayed session end', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('confirms the end of a well-formed expired session', async () => {
+  it('confirms the end of a well-formed expired session of a keyed init', async () => {
     const client = createFileFnClient({ baseUrl: 'https://api.test/files' });
     mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', status: 'expired', totalParts: 1, chunkSizeBytes: 100 } }));
-    const error = await client.uploadFile({ policy: 'p', file: blob(10), fileId: generateFileId() }).done().catch((e: unknown) => e);
+    const error = await client.uploadFile({ policy: 'p', file: blob(10), fileId: generateFileId(), idempotencyKey: KEY }).done().catch((e: unknown) => e);
     expect((error as { code?: string }).code).toBe(UPLOAD_SESSION_ENDED_ERROR);
   });
 });
@@ -693,5 +695,146 @@ describe('client-replay-response-validation-lax: a status read with a malformed 
     expect((error as { code?: string }).code).toBe(UPLOAD_RESULT_INVALID_ERROR);
     expect(handle.fileId).toBeUndefined();
     expect(requestUrls().every((url) => url === 'https://api.test/files/upload/ups_1/status')).toBe(true);
+  });
+});
+
+describe('client-replay-response-validation-lax: a response that does not identify this upload', () => {
+  it.each([
+    ['completed', { fileId: FILE_ID, versionId: 'ver_1' }],
+    ['aborted', {}],
+    ['expired', {}],
+  ])('refuses an unkeyed init that reports a %s session: no version adopted, no end confirmed', async (status, extra) => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', status, totalParts: 1, chunkSizeBytes: 100, ...extra } }));
+
+    const error = await manager().startUpload(unkeyedInput).catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe(UPLOAD_RESULT_INVALID_ERROR);
+    expect(isConfirmedSessionEnd(error)).toBe(false);
+    expect(requestUrls()).toEqual(['https://api.test/files/upload/init']);
+  });
+
+  const singlePartUpload = () =>
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', totalParts: 1, chunkSizeBytes: 100 } }))
+      .mockResolvedValueOnce(jsonResponse({ url: 'https://storage.test/part1' }))
+      .mockResolvedValueOnce(jsonResponse({}, 200, { ETag: '"etag-1"' }))
+      .mockResolvedValueOnce(jsonResponse({ recorded: true }));
+
+  it('refuses a completion that echoes another session on uploadFile', async () => {
+    singlePartUpload().mockResolvedValueOnce(jsonResponse({ fileId: FILE_ID, versionId: 'ver_1', uploadSessionId: 'ups_other' }));
+
+    const error = await manager().startUpload(unkeyedInput).catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe(UPLOAD_RESULT_INVALID_ERROR);
+  });
+
+  it('accepts a completion that echoes the same session', async () => {
+    singlePartUpload().mockResolvedValueOnce(jsonResponse({ fileId: FILE_ID, versionId: 'ver_1', uploadSessionId: 'ups_1' }));
+
+    await expect(manager().startUpload(unkeyedInput)).resolves.toMatchObject({ fileId: FILE_ID, versionId: 'ver_1' });
+  });
+
+  it('refuses a completion that echoes another session on resumeUpload and adopts nothing', async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, status: 'in_progress', completionStarted: true, totalParts: 1, chunkSizeBytes: 100, fileSize: 10, recordedParts: [1] } }))
+      .mockResolvedValueOnce(jsonResponse({ fileId: FILE_ID, versionId: 'ver_1', uploadSessionId: 'ups_other' }));
+    const client = createFileFnClient({ baseUrl: 'https://api.test/files' });
+
+    const error = await client.resumeUpload('ups_1', blob(10), { fileId: FILE_ID }).done().catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe(UPLOAD_RESULT_INVALID_ERROR);
+    expect(requestUrls()).toEqual(['https://api.test/files/upload/ups_1/status', 'https://api.test/files/upload/ups_1/complete']);
+  });
+});
+
+describe('client-legacy-expiry-wire-contract: a timed-out session on server 0.7.3', () => {
+  const legacyReplay = { uploadSessionId: 'ups_1', uploadMode: 'multipart', chunkSizeBytes: 5, totalParts: 2, expiresAt: '2020-01-01T00:00:00.000Z', warnings: [] };
+  // 0.7.3 getSessionStatus reports the stored status with a past expiresAt, then refuses with 410.
+  const expiredRefusal = () => jsonResponse({ ok: false, error: { code: 'FILEFN_UPLOAD_EXPIRED', message: 'Upload session expired' } }, 410);
+
+  it.each([
+    ['a part sign', { status: 'pending', recordedParts: [] }, 'https://api.test/files/upload/ups_1/parts/1/sign'],
+    ['the completion', { status: 'in_progress', completionStarted: true, recordedParts: [1, 2] }, 'https://api.test/files/upload/ups_1/complete'],
+  ])('maps a keyed replay refused as expired at %s to an unconfirmed outcome', async (_label, status, refusedUrl) => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: legacyReplay }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, totalParts: 2, chunkSizeBytes: 5, fileSize: 10, expiresAt: '2020-01-01T00:00:00.000Z', ...status } }))
+      .mockResolvedValueOnce(expiredRefusal());
+
+    const error = await manager().startUpload(replayInput).catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe(REPLAY_OUTCOME_UNCONFIRMED_ERROR);
+    expect((error as { details?: Record<string, unknown> }).details).toEqual({ uploadSessionId: 'ups_1', status: 'expired' });
+    expect(isConfirmedSessionEnd(error)).toBe(false);
+    expect(requestUrls().at(-1)).toBe(refusedUrl);
+  });
+
+  it('keeps the refusal as it is for an unkeyed upload', async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { ...legacyReplay, totalParts: 1, chunkSizeBytes: 100 } }))
+      .mockResolvedValueOnce(expiredRefusal());
+
+    const error = await manager().startUpload(unkeyedInput).catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe('FILEFN_UPLOAD_EXPIRED');
+  });
+});
+
+describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the header cannot carry', () => {
+  // A minimal in-memory OPFS root holding one record staged by 0.4.0.
+  function memoryRoot(metadata: Record<string, unknown>) {
+    const files = new Map<string, string | ArrayBuffer>([
+      ['metadata.json', JSON.stringify(metadata)],
+      ['data.bin', new Uint8Array(10).fill(1).buffer],
+    ]);
+    const file = (name: string) => ({
+      createWritable: async () => ({ write: async (data: string | ArrayBuffer) => void files.set(name, data), close: async () => {} }),
+      getFile: async () => {
+        const content = files.get(name);
+        if (content === undefined) throw new DOMException(`${name} not found`, 'NotFoundError');
+        return {
+          text: async () => (typeof content === 'string' ? content : new TextDecoder().decode(content)),
+          arrayBuffer: async () => (typeof content === 'string' ? new TextEncoder().encode(content).buffer : content),
+        };
+      },
+    });
+    const uploadDir = { getFileHandle: async (name: string) => file(name), removeEntry: async (name: string) => void files.delete(name) };
+    const recordsDir = { getDirectoryHandle: async () => uploadDir, removeEntry: async () => void files.clear() };
+    return { getDirectoryHandle: async () => recordsDir };
+  }
+  const staged = (idempotencyKey: string) => ({
+    uploadSessionId: 'offline_1',
+    fileId: FILE_ID,
+    policy: 'p',
+    idempotencyKey,
+    fileName: 'a.bin',
+    size: 10,
+    mimeType: 'application/octet-stream',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    retryCount: 0,
+    metadataVersion: 2,
+  });
+
+  it.each([' k ', 'schlüssel'])('replays the record %j without the key, as 0.4.0 did (the server ignored a body key)', async (key) => {
+    const store = new OPFSStore({ getRoot: async () => memoryRoot(staged(key)) });
+    const pending = await store.getPendingUpload('offline_1');
+    expect(pending?.idempotencyKey).toBeUndefined();
+
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', totalParts: 1, chunkSizeBytes: 100 } }))
+      .mockResolvedValueOnce(jsonResponse({ url: 'https://storage.test/part1' }))
+      .mockResolvedValueOnce(jsonResponse({}, 200, { ETag: '"etag-1"' }))
+      .mockResolvedValueOnce(jsonResponse({ recorded: true }))
+      .mockResolvedValueOnce(jsonResponse({ fileId: FILE_ID, versionId: 'ver_1' }));
+    const sync = new OfflineSync({ store, client: { uploadFile: (input) => manager().startUpload(input) } });
+
+    await expect(sync.syncOne('offline_1')).resolves.toEqual({ fileId: FILE_ID, versionId: 'ver_1' });
+    expect(requestHeaders(0).has('x-idempotency-key')).toBe(false);
+  });
+
+  it('keeps a stored key the header carries exactly', async () => {
+    const store = new OPFSStore({ getRoot: async () => memoryRoot(staged(KEY)) });
+
+    expect((await store.getPendingUpload('offline_1'))?.idempotencyKey).toBe(KEY);
   });
 });

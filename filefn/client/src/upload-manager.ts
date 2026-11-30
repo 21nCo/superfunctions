@@ -96,6 +96,8 @@ export const REPLAY_SCOPE_UNCONFIRMED_ERROR = 'FILEFN_REPLAY_SCOPE_UNCONFIRMED';
  * that reads completed or ended, which that server's replay cannot confirm.
  */
 export const REPLAY_OUTCOME_UNCONFIRMED_ERROR = 'FILEFN_REPLAY_OUTCOME_UNCONFIRMED';
+/** The server's refusal of a part or completion of a timed-out session. */
+const UPLOAD_EXPIRED_REFUSAL = 'FILEFN_UPLOAD_EXPIRED';
 
 /**
  * Binds an offline replay's sessions to one account. Every `upload/init`,
@@ -252,10 +254,9 @@ export function assertValidIdempotencyKey(key: unknown): void {
 }
 
 /**
- * A durable file ID from a cryptographically secure generator: the first
- * upload to complete for an ID creates the file, so a predictable ID could
- * collide with or preclaim another upload's file. Throws
- * `FILEFN_SECURE_RANDOM_UNAVAILABLE` when the runtime has no Web Crypto.
+ * A durable file ID, from Web Crypto when the runtime has it. A runtime
+ * without it keeps the 0.4 time-and-Math.random ID (still grammar-valid);
+ * failing closed there is left to the release that changes the public API.
  */
 export function generateFileId(): string {
   const cryptoApi = globalThis.crypto;
@@ -266,7 +267,7 @@ export function generateFileId(): string {
     const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
     return `file_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
   }
-  throw createClientError('FILEFN_SECURE_RANDOM_UNAVAILABLE', 'A secure random generator (crypto) is required to generate a file ID');
+  return `file_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export async function prepareUploadInput(
@@ -443,6 +444,12 @@ export class UploadManager {
       handle.fileId = prepared.fileId;
     }
 
+    // Only a keyed init can name a session it did not just create: an unkeyed
+    // one that reports a decided session does not identify this upload.
+    const terminal = initResponse.status === "completed" || initResponse.status === "aborted" || initResponse.status === "expired";
+    if (terminal && prepared.idempotencyKey === undefined) {
+      throw createClientError(UPLOAD_RESULT_INVALID_ERROR, `An upload/init without a key reported a ${initResponse.status} session`, { uploadSessionId });
+    }
     // An idempotent replay reports the session it found.
     if (initResponse.status === "completed") {
       return this.reconcileCompletedSession(initResponse, prepared.fileId, signal);
@@ -491,16 +498,24 @@ export class UploadManager {
       this.bytesUploaded = this.calculateUploadedBytes(status);
     }
 
-    if (!completionStarted) {
-      this.assertUsablePartLayout();
-      await this.uploadAllParts(signal);
+    let result: UploadResult;
+    try {
+      if (!completionStarted) {
+        this.assertUsablePartLayout();
+        await this.uploadAllParts(signal);
+      }
+      result = await this.httpClient.completeUpload(this.session.uploadSessionId, this.uploadSessionToken, signal);
+    } catch (error) {
+      // A server before 0.8 reads a timed-out session as pending and refuses
+      // its parts or completion as expired; its replay cannot confirm that end.
+      if (legacyReplay && (error as { code?: unknown } | null)?.code === UPLOAD_EXPIRED_REFUSAL) {
+        throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key was refused as expired, and the server's replay cannot confirm it`, {
+          uploadSessionId,
+          status: "expired",
+        });
+      }
+      throw error;
     }
-
-    const result = await this.httpClient.completeUpload(
-      this.session.uploadSessionId,
-      this.uploadSessionToken,
-      signal,
-    );
 
     // Decoded by the transport: it names a stored file and version.
     if (result.fileId !== prepared.fileId) {
