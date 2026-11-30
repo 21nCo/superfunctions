@@ -47,7 +47,7 @@ HTTP provider errors omit upstream response bodies and metadata. The built-in `P
 
 ## Mount an authenticated Node 20.16+ server
 
-Run this example in the repository checkout after building the local `langfn` workspace as described in the [TypeScript package guide](/docs/reference/typescript). The source changes documented here are not yet available from the registry.
+Install `langfn@0.2.4` in an ESM project as described in the [TypeScript package guide](/docs/reference/typescript), then run this example.
 
 ```sh
 npm install express
