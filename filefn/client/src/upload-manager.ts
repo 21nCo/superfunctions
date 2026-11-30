@@ -1,4 +1,4 @@
-import { FileFnHttpError, isWellFormedId, type HttpClient } from "./client.js";
+import { FileFnHttpError, initWasKeyed, isWellFormedId, type HttpClient } from "./client.js";
 import type {
   InitUploadResponse,
   PendingLocalDescriptor,
@@ -430,9 +430,9 @@ export class UploadManager {
     const initResponse = await init();
     const uploadSessionId = initResponse.uploadSessionId;
     if (replay) this.checkReplayScope(initResponse, replay);
-    // Only a keyed init can name a session it did not just create: an unkeyed
-    // one that reports any state but a fresh one does not identify this upload.
-    if (prepared.idempotencyKey === undefined && initResponse.status !== undefined && initResponse.status !== "pending") {
+    // Only a keyed init (by its key or the auth headers') can name a session it did not just create.
+    const keyed = prepared.idempotencyKey !== undefined || initWasKeyed(initResponse);
+    if (!keyed && initResponse.status !== undefined && initResponse.status !== "pending") {
       throw createClientError(UPLOAD_RESULT_INVALID_ERROR, `An upload/init without a key reported a ${initResponse.status} session`, { uploadSessionId });
     }
 
@@ -467,7 +467,7 @@ export class UploadManager {
     let completionStarted = initResponse.status === "in_progress" && initResponse.completionStarted === true;
     // A keyed init answered without a status (servers before 0.8) may have
     // replayed an existing session: it is read before any part is signed.
-    const legacyReplay = initResponse.status === undefined && prepared.idempotencyKey !== undefined;
+    const legacyReplay = initResponse.status === undefined && keyed;
     if ((initResponse.status === "in_progress" && !completionStarted) || legacyReplay) {
       // Skip the parts the server already recorded.
       const status = await this.httpClient.getUploadStatus(uploadSessionId, this.uploadSessionToken, signal);

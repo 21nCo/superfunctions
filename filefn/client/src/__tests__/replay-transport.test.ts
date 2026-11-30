@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFileFnClient, generateFileId } from '../index.js';
-import { createHttpClient, isWellFormedId, UPLOAD_RESULT_INVALID_ERROR } from '../client.js';
+import { createHttpClient, FileFnHttpError, isWellFormedId, UPLOAD_RESULT_INVALID_ERROR } from '../client.js';
 import {
   REPLAY_OUTCOME_UNCONFIRMED_ERROR,
   REPLAY_SCOPE_MISMATCH_ERROR,
@@ -302,9 +302,11 @@ describe('replayed session end', () => {
   ])('keeps an expired answer with %s ambiguous instead of confirming the end', async (_label, uploadSessionId) => {
     const client = createFileFnClient({ baseUrl: 'https://api.test/files' });
     mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId, status: 'expired', totalParts: 1, chunkSizeBytes: 100 } }));
-    const error = await client.uploadFile({ policy: 'p', file: blob(10), fileId: generateFileId() }).done().catch((e: unknown) => e);
+    const error = await client.uploadFile({ policy: 'p', file: blob(10), fileId: generateFileId(), idempotencyKey: KEY }).done().catch((e: unknown) => e);
     expect(error).toBeInstanceOf(Error);
     expect((error as { code?: string }).code).not.toBe(UPLOAD_SESSION_ENDED_ERROR);
+    expect(isConfirmedSessionEnd(error)).toBe(false);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -314,9 +316,10 @@ describe('replayed session end', () => {
     const client = createFileFnClient({ baseUrl: 'https://api.test/files' });
     mockFetch.mockReset();
     mockFetch.mockResolvedValueOnce(jsonResponse(body));
-    const error = await client.uploadFile({ policy: 'p', file: blob(10), fileId: generateFileId() }).done().catch((e: unknown) => e);
+    const error = await client.uploadFile({ policy: 'p', file: blob(10), fileId: generateFileId(), idempotencyKey: KEY }).done().catch((e: unknown) => e);
     expect(error).toBeInstanceOf(Error);
     expect((error as { code?: string }).code).not.toBe(UPLOAD_SESSION_ENDED_ERROR);
+    expect(isConfirmedSessionEnd(error)).toBe(false);
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
@@ -871,5 +874,96 @@ describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the
     expect((await store.getPendingUpload('offline_1'))?.idempotencyKey).toBe(' k ');
     await new OfflineSync({ store, client: { uploadFile } }).syncOne('offline_1');
     expect(uploadFile.mock.calls[0][0].idempotencyKey).toBe(' k ');
+  });
+});
+
+describe('client-replay-response-validation-lax: a key the auth headers add makes the init keyed', () => {
+  const hookManager = (name = 'x-idempotency-key') =>
+    new UploadManager(createHttpClient({ baseUrl: 'https://api.test/files', getAuthHeaders: async () => ({ [name]: KEY }) }));
+
+  it.each(['x-idempotency-key', 'X-Idempotency-Key'])('finishes a completionStarted replay of a %s auth header without signing a part', async (name) => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', status: 'in_progress', completionStarted: true, totalParts: 1, chunkSizeBytes: 100 } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { fileId: FILE_ID, versionId: 'ver_1' } }));
+
+    const result = await hookManager(name).startUpload(unkeyedInput);
+
+    expect(result).toEqual({ fileId: FILE_ID, versionId: 'ver_1' });
+    expect(requestHeaders(0).get('x-idempotency-key')).toBe(KEY);
+    expect(requestUrls()).toEqual(['https://api.test/files/upload/init', 'https://api.test/files/upload/ups_1/complete']);
+  });
+
+  it('reads the status of an in-progress replay and sends only the missing parts', async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', status: 'in_progress', totalParts: 2, chunkSizeBytes: 5 } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { status: 'in_progress', recordedParts: [1], totalParts: 2, chunkSizeBytes: 5, fileSize: 10 } }))
+      .mockResolvedValueOnce(jsonResponse({ url: 'https://storage.test/part2' }))
+      .mockResolvedValueOnce(jsonResponse({}, 200, { ETag: '"etag-2"' }))
+      .mockResolvedValueOnce(jsonResponse({ recorded: true }))
+      .mockResolvedValueOnce(jsonResponse({ fileId: FILE_ID, versionId: 'ver_1' }));
+
+    const result = await hookManager().startUpload(unkeyedInput);
+
+    expect(result).toEqual({ fileId: FILE_ID, versionId: 'ver_1' });
+    expect(requestUrls()).toEqual([
+      'https://api.test/files/upload/init',
+      'https://api.test/files/upload/ups_1/status',
+      'https://api.test/files/upload/ups_1/parts/2/sign',
+      'https://storage.test/part2',
+      'https://api.test/files/upload/ups_1/parts/2/complete',
+      'https://api.test/files/upload/ups_1/complete',
+    ]);
+  });
+
+  it('reads the status of a statusless (0.7.3) replay before any part: a completed session stays unconfirmed', async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', uploadMode: 'multipart', chunkSizeBytes: 5, totalParts: 2, expiresAt: '2030-01-01T00:00:00.000Z' } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, status: 'completed', totalParts: 2, chunkSizeBytes: 5, fileSize: 10, recordedParts: [1, 2] } }));
+
+    const error = await hookManager().startUpload(unkeyedInput).catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe(REPLAY_OUTCOME_UNCONFIRMED_ERROR);
+    expect(isConfirmedSessionEnd(error)).toBe(false);
+    expect(requestUrls()).toEqual(['https://api.test/files/upload/init', 'https://api.test/files/upload/ups_1/status']);
+  });
+
+  it('still refuses a non-pending init when the auth headers send an empty key', async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', status: 'in_progress', completionStarted: true, totalParts: 1, chunkSizeBytes: 100 } }));
+    const emptyKey = new UploadManager(createHttpClient({ baseUrl: 'https://api.test/files', getAuthHeaders: async () => ({ 'x-idempotency-key': '' }) }));
+
+    const error = await emptyKey.startUpload(unkeyedInput).catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe(UPLOAD_RESULT_INVALID_ERROR);
+    expect(requestUrls()).toEqual(['https://api.test/files/upload/init']);
+  });
+});
+
+describe('client-upload-refusal-body-abort-swallowed: an abort while a refusal body is read', () => {
+  const refusal = (text: () => Promise<string>) => ({ ok: false, status: 400, statusText: 'Bad Request', headers: new Headers(), text, json: text });
+
+  it('rejects done() with the AbortError, not an HTTP error', async () => {
+    const handle = createFileFnClient({ baseUrl: 'https://api.test/files' }).uploadFile(unkeyedInput);
+    mockFetch.mockResolvedValueOnce(
+      refusal(() => {
+        handle.abort();
+        return Promise.reject(new DOMException('Aborted', 'AbortError'));
+      }),
+    );
+
+    const error = await handle.done().catch((e: unknown) => e);
+
+    expect((error as { name?: string }).name).toBe('AbortError');
+    expect(error).not.toBeInstanceOf(FileFnHttpError);
+  });
+
+  it('keeps an uncoded HTTP error for another body read failure', async () => {
+    mockFetch.mockResolvedValueOnce(refusal(() => Promise.reject(new TypeError('body stream failed'))));
+
+    const error = await manager().startUpload(unkeyedInput).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(FileFnHttpError);
+    expect((error as FileFnHttpError).status).toBe(400);
+    expect((error as FileFnHttpError).code).toBeUndefined();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 });

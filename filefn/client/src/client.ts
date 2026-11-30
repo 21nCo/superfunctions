@@ -486,6 +486,9 @@ export interface HttpClientOptions {
   authHeaders?: () => Promise<Record<string, string> | undefined>;
 }
 
+const keyedAnswers = new WeakSet<object>();
+export const initWasKeyed = (response: object): boolean => keyedAnswers.has(response); // its request sent x-idempotency-key (the caller's or an auth header's)
+
 export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpClientOptions = {}): HttpClient {
   const retryOptions = resolveRetryOptions(config.retryOptions);
   const baseUrl = config.baseUrl.replace(/\/$/, "");
@@ -548,11 +551,10 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
   ): Promise<FileFnResult<T>> {
     const redirected = response.redirected === true;
     if (!response.ok) {
-      const { rawBody, parsedBody, isJson } = await readResponseBody(response).catch(() => ({
-        rawBody: "",
-        parsedBody: undefined,
-        isJson: false,
-      }));
+      const { rawBody, parsedBody, isJson } = await readResponseBody(response).catch((error: { name?: unknown } | null) => {
+        if (error?.name === "AbortError") throw error; // the caller's abort, not an answer
+        return { rawBody: "", parsedBody: undefined, isJson: false };
+      });
       const body = rawBody ? (isJson ? parsedBody : rawBody) : parsedBody;
       const coded = trusted && !redirected && isErrorEnvelope(body);
       const error = new FileFnHttpError(
@@ -611,6 +613,7 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
 
         if (schema) {
           const decoded = await decodeFileFnResult(response, schema);
+          if (decoded.kind === "ok" && isObject(decoded.data) && Object.entries(headers).some(([name, value]) => name.toLowerCase() === "x-idempotency-key" && value !== "")) keyedAnswers.add(decoded.data);
           if (decoded.kind === "ok") return decoded.data;
           throw decoded.error;
         }
