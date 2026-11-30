@@ -806,7 +806,7 @@ describe('client-legacy-expiry-wire-contract: a timed-out session on server 0.7.
 
 describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the header cannot carry', () => {
   // An in-memory OPFS root holding one record staged by 0.4.0.
-  function memoryRoot(idempotencyKey: string) {
+  function memoryRoot(idempotencyKey: unknown) {
     const files = new Map<string, string | ArrayBuffer>([
       ['metadata.json', JSON.stringify({ uploadSessionId: 'offline_1', fileId: FILE_ID, policy: 'p', idempotencyKey, fileName: 'a.bin', size: 10, mimeType: 'application/octet-stream', createdAt: '2026-01-01T00:00:00.000Z', retryCount: 0, metadataVersion: 2 })],
       ['data.bin', new Uint8Array(10).fill(1).buffer],
@@ -849,6 +849,18 @@ describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the
     await vi.waitFor(() => expect(files.size).toBe(0));
     expect(requestUrls()[0]).toBe('https://api.test/files/upload/init');
     expect(requestHeaders(0).has('x-idempotency-key')).toBe(false);
+  });
+
+  it('refuses a stored key that is not a string before any request and keeps the record', async () => {
+    const { root, files } = memoryRoot({ key: 'not-a-string' });
+    vi.stubGlobal('navigator', { onLine: true, storage: { getDirectory: async () => root } });
+    const client = createFileFnClient({ baseUrl: 'https://api.test/files', offline: { enabled: true } });
+
+    await client.getPendingLocalDescriptor(FILE_ID);
+
+    await vi.waitFor(() => expect(JSON.parse(files.get('metadata.json') as string).retryCount).toBe(1));
+    expect(files.has('data.bin')).toBe(true);
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('keeps the stored key exactly for the store and a custom UploadClient', async () => {

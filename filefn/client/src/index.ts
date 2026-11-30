@@ -295,9 +295,10 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
           uploadFile: async (input) => {
             const manager = new UploadManager(httpClient);
             manager.bindAbortSignal(input.signal);
-            // Only 0.4.0 staged a key the header cannot carry; it went in the
-            // body, which the server ignores, so its replay sends none.
-            return manager.startUpload(isValidIdempotencyKey(input.idempotencyKey) ? input : { ...input, idempotencyKey: undefined });
+            // Only 0.4.0 staged a string key the header cannot carry; it went in
+            // the body, which the server ignores, so its replay sends none.
+            const legacyKey = typeof input.idempotencyKey === 'string' && !isValidIdempotencyKey(input.idempotencyKey);
+            return manager.startUpload(legacyKey ? { ...input, idempotencyKey: undefined } : input);
           }
         }
       });
