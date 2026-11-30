@@ -125,18 +125,25 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 /**
- * Epoch milliseconds of a stored trace `createdAt`, or null. Accepts a number
- * (as `TraceStorage.saveTrace` stores it), a bigint (SQLite safe integers) or a
- * decimal string in canonical number form (the default PostgreSQL bigint
- * decoding), each within ±(2^53 - 1) so no integer epoch is rounded; rejects
- * lossy and malformed values. Used for trace views, sort positions and cursors
- * alike, so every cursor round-trips exactly.
+ * Epoch milliseconds of a stored trace `createdAt`, or null. Accepts a finite
+ * number (as `TraceStorage.saveTrace` stores it), a bigint (SQLite safe
+ * integers) or a decimal string (the default PostgreSQL bigint decoding):
+ * integer digits without leading zeros, or another value in canonical number
+ * form. An integer must convert to a number exactly; lossy and malformed values
+ * are rejected, as they would move the page boundary. Used for trace views,
+ * sort positions and cursors alike, so every cursor round-trips.
  */
 export function langFnTraceEpoch(value: unknown): number | null {
-  if (typeof value === "bigint") return value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
-  const epoch = typeof value === "string" ? Number(value) : value;
-  if (typeof epoch !== "number" || !(Math.abs(epoch) <= Number.MAX_SAFE_INTEGER)) return null;
-  return typeof value === "string" && String(epoch) !== value ? null : epoch;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  const epoch = typeof value === "bigint" || typeof value === "string" ? Number(value) : Number.NaN;
+  if (!Number.isFinite(epoch)) return null;
+  if (typeof value === "bigint") return BigInt(epoch) === value ? epoch : null;
+  if (/^(0|-?[1-9]\d*)$/.test(value as string)) return BigInt(epoch) === BigInt(value as string) ? epoch : null;
+  return !Number.isInteger(epoch) && String(epoch) === value ? epoch : null;
+}
+/** Text form `langFnTraceEpoch` reads back exactly: integers as exact digits. */
+function epochText(epoch: number): string {
+  return Number.isInteger(epoch) ? BigInt(epoch).toString() : String(epoch);
 }
 /** Storage key of a trace row as `TraceStorage` stores, orders and filters it: `id ?? traceId`. */
 export function langFnTraceStorageId(row: object): string | null {
@@ -331,7 +338,7 @@ function pageWindow(input: LangFnPageInput) {
 }
 
 function encodeTraceCursor(boundary: LangFnTraceBoundary): string {
-  return `t:${boundary.createdAt}:${boundary.id}`;
+  return `t:${epochText(boundary.createdAt)}:${boundary.id}`;
 }
 /** Accept only cursors `encodeTraceCursor` emits: `t:<createdAt>:<storage id>`; the id may be empty, as TraceStorage may store it. */
 function decodeTraceCursor(cursor: string): LangFnTraceBoundary {
@@ -499,7 +506,7 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       const { next } = result;
       // Emit only cursors the next request accepts.
       if (next && (langFnTraceEpoch(next.createdAt) === null || typeof next.id !== "string")) {
-        throw new AdminError("internal", "LangFn trace reader returned a page position without a safe createdAt and string id.");
+        throw new AdminError("internal", "LangFn trace reader returned a page position without an exact createdAt and string id.");
       }
       return { items: result.items.slice(0, limit), nextCursor: next ? encodeTraceCursor(next) : null };
     },

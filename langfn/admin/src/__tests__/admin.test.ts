@@ -120,7 +120,6 @@ describe("@langfn/admin", () => {
       { traceId: "unowned", createdAt: 1 },
       { traceId: "unpositioned", tenantId: owner.tenantId },
       { traceId: "lossy", tenantId: owner.tenantId, createdAt: "1000000000000000100" },
-      { traceId: "lossy-number", tenantId: owner.tenantId, createdAt: 1e20 },
       { traceId: "padded", tenantId: owner.tenantId, createdAt: "01" },
       { traceId: "numeric-id", id: 7, tenantId: owner.tenantId, createdAt: 1 },
     ];
@@ -258,8 +257,10 @@ describe("@langfn/admin", () => {
   });
 
   it("normalizes stored epochs and storage keys the way TraceStorage stores them", () => {
-    expect([5, BigInt(5), "5", "-5", "1700000000000", 1.5, "1.5", Number.MAX_SAFE_INTEGER].map(langFnTraceEpoch)).toEqual([5, 5, 5, -5, 1_700_000_000_000, 1.5, 1.5, Number.MAX_SAFE_INTEGER]);
-    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, 1e20, "1000000000000000100", BigInt(2) ** BigInt(60), "01", "-0", "1e3", " 5", "", "Infinity", "9007199254740993", null, undefined, new Date(5)]) {
+    const big = 2 ** 60;
+    expect([5, BigInt(5), "5", "-5", "1700000000000", 1.5, "1.5", 1e20, BigInt(big), BigInt(big).toString()].map(langFnTraceEpoch)).toEqual([5, 5, 5, -5, 1_700_000_000_000, 1.5, 1.5, 1e20, big, big]);
+    // Integer epochs that a number would round are rejected: the rounded boundary would repeat or skip rows.
+    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, "1000000000000000100", BigInt("1000000000000000100"), "9007199254740993", String(big), BigInt(10) ** BigInt(400), "1e+21", "01", "-0", "1e3", " 5", "", "Infinity", "9007199254740993", null, undefined, new Date(5)]) {
       expect(langFnTraceEpoch(value)).toBeNull();
     }
     expect([{ id: "row", traceId: "trace" }, { id: "", traceId: "trace" }, { traceId: "trace" }, { id: null, traceId: "trace" }, { id: 7, traceId: "trace" }].map(langFnTraceStorageId))
@@ -335,14 +336,16 @@ describe("@langfn/admin", () => {
     expect(seen).toEqual(rows.map((row) => row.id));
   });
 
-  it("lists and continues after fractional timestamps TraceStorage stored", async () => {
+  it("lists and continues after fractional and beyond-safe timestamps TraceStorage stored", async () => {
     const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
     const storage = new observability.TraceStorage(traceTable() as never);
-    for (const [traceId, createdAt] of [["fraction", 1.5], ["whole", 1]] as const) {
+    for (const [traceId, createdAt] of [["fraction", 1.5], ["whole", 1], ["beyond-safe", 2 ** 60]] as const) {
       await storage.saveTrace({ ...langFnTraceOwner(scope), traceId, kind: "completion", provider: "mock", model: "mock-1", createdAt });
     }
     const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader(storage), client: () => ({ complete: vi.fn() }) });
-    const first = await service.listTraces({ limit: 1 }, context("same-project"));
+    const top = await service.listTraces({ limit: 1 }, context("same-project"));
+    expect(top.nextCursor).toBe("t:1152921504606846976:beyond-safe");
+    const first = await service.listTraces({ limit: 1, cursor: top.nextCursor! }, context("same-project"));
     expect(first).toEqual({ items: [expect.objectContaining({ id: "fraction", startedAt: new Date(1).toISOString() })], nextCursor: "t:1.5:fraction" });
     expect(await service.listTraces({ limit: 1, cursor: first.nextCursor! }, context("same-project"))).toEqual({ items: [expect.objectContaining({ id: "whole" })], nextCursor: null });
   });
