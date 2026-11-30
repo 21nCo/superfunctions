@@ -247,11 +247,14 @@ class FileService:
         return list(files_by_id.values())
 
     def _uses_default_read_decision(self) -> bool:
+        # Judge the read decision the authorizer actually answers with (the bound
+        # method instance lookup returns), not its class attributes.
         authorizer = self.authorizer
+        can_read = getattr(authorizer, "can_read", None)
         return (
             isinstance(authorizer, DefaultAuthorizer)
-            and getattr(type(authorizer), "can_read", None) is DefaultAuthorizer.can_read
-            and "can_read" not in getattr(authorizer, "__dict__", {})
+            and getattr(can_read, "__func__", None) is DefaultAuthorizer.can_read
+            and getattr(can_read, "__self__", None) is authorizer
         )
 
     async def _can_read_file(

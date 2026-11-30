@@ -319,7 +319,9 @@ class ProcessingService:
         if self.can_read_file is None:
             raise errors.forbidden()
         try:
-            allowed = await self.can_read_file(file, ctx)
+            # The check gets its own copy, so nothing it changes on the record can
+            # redirect the storage target used for signing.
+            allowed = await self.can_read_file(file.model_copy(deep=True), ctx)
         except errors.FileFnError:
             raise
         except Exception as exc:
@@ -329,13 +331,25 @@ class ProcessingService:
         return file
 
     async def list_artifacts(self, file_id: str, ctx: FileProviderContext) -> List[Dict[str, Any]]:
-        await self._get_readable_file(file_id, ctx)
+        file = await self._get_readable_file(file_id, ctx)
         artifacts = await self.db.find_many(
             model="fileArtifacts",
             where=[{"field": "fileId", "operator": "eq", "value": file_id}],
             order_by=[{"field": "createdAt", "direction": "desc"}],
             namespace=self.namespace,
         )
+        # Artifact rows are keyed by file id alone, so return them only while the
+        # authorized parent record is still the file under that id: a parent
+        # deleted and recreated meanwhile is a different record.
+        current = await self.db.find_one(
+            model="files",
+            where=[{"field": "fileId", "operator": "eq", "value": file_id}],
+            namespace=self.namespace,
+        )
+        if not current:
+            raise errors.not_found("File")
+        if FileRecord(**current).createdAt != file.createdAt:
+            raise errors.forbidden()
         return cast(List[Dict[str, Any]], artifacts)
 
     async def get_artifact_download_url(

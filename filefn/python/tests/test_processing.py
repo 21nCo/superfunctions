@@ -796,6 +796,94 @@ async def test_standalone_artifact_reads_decide_on_the_parent_record_they_sign()
     await _assert_reads_denied_when_the_parent_is_replaced(service, db, _ctx("user_999", tenant_id=None))
 
 
+@pytest.mark.asyncio
+async def test_artifact_listing_refuses_a_parent_replaced_after_authorization() -> None:
+    db = _ReplacingParentDB()
+    await _seed_file_and_artifact(db)
+    owner = _ctx("user_123")
+    # The owner is authorized on the first row; it is then recreated as someone
+    # else's private file, whose artifacts share the id.
+    replacement = {**db.tables["files"][0], "ownerId": "user_777", "createdAt": "2026-01-01T00:00:00+00:00"}
+
+    async def owner_only(file: Any, ctx: Any) -> bool:
+        return file.ownerId == ctx.principalId
+
+    for service in (
+        _integrated(db, RecordingSigningStorage()).processing_service,
+        _standalone_service(db, RecordingSigningStorage(), owner_only),
+    ):
+        db.tables["files"] = [{**replacement, "ownerId": "user_123", "createdAt": "2025-01-01T00:00:00+00:00"}]
+        db.replacement = replacement
+        with pytest.raises(Exception) as denied:
+            await service.list_artifacts("file_001", owner)
+        assert getattr(denied.value, "code", "") == "FILEFN_FORBIDDEN"
+
+
+class _TargetRecordingStorage(RecordingSigningStorage):
+    def __init__(self) -> None:
+        super().__init__()
+        self.sign_targets: List[Optional[str]] = []
+
+    async def sign_download_url(self, key: str, expires_in_seconds: int, target: Optional[str] = None) -> Dict[str, Any]:
+        self.sign_targets.append(target)
+        return await super().sign_download_url(key, expires_in_seconds, target)
+
+
+@pytest.mark.asyncio
+async def test_a_read_check_cannot_redirect_the_artifact_signing_target() -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    policies = create_policy_registry(
+        [Policy(name="artifact-offload", contentTypes=["image/png"], storageTarget="durable", artifactStorageTarget="temporary")]
+    )
+
+    async def allows(file: Any, ctx: Any) -> bool:
+        return True
+
+    async def allows_and_rewrites_policy(file: Any, ctx: Any) -> bool:
+        file.policy = "artifact-offload"
+        return True
+
+    targets = []
+    for check in (allows, allows_and_rewrites_policy):
+        storage = _TargetRecordingStorage()
+        service = create_processing_service(
+            ProcessingServiceConfig(
+                db=db,
+                storage=storage,
+                policies=policies,
+                events=create_event_emitter(),
+                namespace="filefn",
+                can_read_file=check,
+            )
+        )
+        await service.get_artifact_download_url("art_001", _ctx("user_123"), file_id="file_001")
+        targets.append(storage.sign_targets)
+    assert targets[0] == targets[1]
+    assert targets[0] and targets[0][0] != "temporary"
+
+
+class _RedirectingDefaultAuthorizer(DefaultAuthorizer):
+    async def _deny(self, file: Any, ctx: Any) -> bool:
+        return False
+
+    def __getattribute__(self, name: str) -> Any:
+        if name == "can_read":
+            return object.__getattribute__(self, "_deny")
+        return object.__getattribute__(self, name)
+
+
+@pytest.mark.asyncio
+async def test_file_listing_follows_the_effective_read_decision_of_the_authorizer() -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    db.tables["files"][0]["visibility"] = "public"
+    fn = _integrated(db, RecordingSigningStorage(), _RedirectingDefaultAuthorizer())
+
+    listed = await fn.file_service.list_files(_ctx("user_123"))
+    assert listed["files"] == []
+
+
 class _ListRecordingDB(FakeDB):
     def __init__(self) -> None:
         super().__init__()
