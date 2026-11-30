@@ -92,7 +92,8 @@ jobs:
         if: steps.filters.outputs.from_file != 'true'
         env:
           CI_PLAN_MODE: affected
-        run: node scripts/ci-plan.mjs
+        # The planner's summary describes ci.yml's jobs; the Select step writes this job's own.
+        run: GITHUB_STEP_SUMMARY='' node scripts/ci-plan.mjs
 
       - name: Select packages
         id: select
@@ -116,6 +117,8 @@ jobs:
               echo "test=true"; echo "test_filters=$FILE_FILTERS"
               echo "devfn=false"
             } >> "$GITHUB_OUTPUT"
+            printf "### Agent check\n\nBuild, typecheck and test of the filters in .depot/agent-check.filters: \`%s\`\n" \
+              "$FILE_FILTERS" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           # A plan output that is neither true nor false would skip checks silently: fail instead.
@@ -130,10 +133,16 @@ jobs:
             echo "test=$test"; echo "test_filters=$TEST_FILTERS"
             echo "devfn=$RUN_DEVFN"; echo "devfn_filters=$DEVFN_FILTERS"
           } >> "$GITHUB_OUTPUT"
-          echo "build=$build ($BUILD_FILTERS)"
-          echo "typecheck=$typecheck ($TYPECHECK_FILTERS)"
-          echo "test=$test ($TEST_FILTERS)"
-          echo "devfn tests=$RUN_DEVFN ($DEVFN_FILTERS)"
+          {
+            echo "### Agent check (affected packages)"
+            echo
+            echo "| Step | Runs | Filters (empty: every package) |"
+            echo "| --- | --- | --- |"
+            echo "| Build | $build | \`$BUILD_FILTERS\` |"
+            echo "| Typecheck | $typecheck | \`$TYPECHECK_FILTERS\` |"
+            echo "| Test | $test | \`$TEST_FILTERS\` |"
+            echo "| DevFn tests | $RUN_DEVFN | \`$DEVFN_FILTERS\` |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -146,6 +155,21 @@ jobs:
 
       - name: Install Rust WASM target
         run: rustup target add wasm32-unknown-unknown
+
+      # Turbo runs nothing, and passes, for a filter that matches no package.
+      - name: Check the filters match packages
+        if: steps.filters.outputs.from_file == 'true'
+        env:
+          FILTERS: ${{ steps.filters.outputs.filters }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086 # one word per filter
+          count="$(./node_modules/.bin/turbo ls $FILTERS --output=json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).packages.count))')"
+          echo "packages matched: $count"
+          if [ "$count" = "0" ]; then
+            echo "::error::.depot/agent-check.filters matches no package: $FILTERS"
+            exit 1
+          fi
 
       # The planner's build selection, as ci.yml's Build step: some tests read their own package's build.
       - name: Build

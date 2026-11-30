@@ -53,7 +53,8 @@ jobs:
         id: plan
         env:
           CI_PLAN_MODE: full
-        run: node scripts/ci-plan.mjs
+        # The planner's summary describes ci.yml's jobs (DevFn, McpFn, Python and others), not this one.
+        run: GITHUB_STEP_SUMMARY='' node scripts/ci-plan.mjs
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
