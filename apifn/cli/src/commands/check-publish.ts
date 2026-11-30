@@ -102,6 +102,11 @@ function sameState(a: FileState, b: FileState): boolean {
   return sameContent(a, b) && a.ctimeNs === b.ctimeNs;
 }
 
+/** The same state and mode: a chmod can land in the same change-time tick (file times are as coarse as a clock tick). */
+function sameStateAndMode(a: FileState, b: FileState): boolean {
+  return sameState(a, b) && a?.mode === b?.mode;
+}
+
 /** Same inode with the same size and modification time (a new link or a rename changes ctime only). */
 function sameContent(a: FileState, b: FileState): boolean {
   if (a === null || b === null) return a === b;
@@ -415,12 +420,16 @@ function backupVerified(staged: Staged): FileState | false {
   const fd = staged.backupFd;
   if (staged.backup === undefined || !made || fd === undefined || !dirsHold(staged)) return false; // never made: not this run's
   const was = stateOf(fstatSync(fd, BIG));
-  // A copy is this run's own inode, so its change time is too; a link's mode must still be the recorded one.
-  if (staged.linked ? !sameContent(was, made) || was?.mode !== made.mode : !sameState(was, made)) return false;
+  // A copy is this run's own inode, so its change time is too. Either way its mode must stay the recorded one through
+  // every check: a chmod can land in the same change-time tick as the step before it (Linux file times are as coarse
+  // as a clock tick), so the change time alone does not show it.
+  const keepsMode = (state: FileState) => state?.mode === made.mode;
+  if (!keepsMode(was) || (staged.linked ? !sameContent(was, made) : !sameState(was, made))) return false;
   // An incomplete copy (its write failed) is never restored: its unchanged state is all that is checked.
   const intact = staged.linked ? typeof staged.digest === "string" && digestOf(fd) === staged.digest : staged.previous === undefined || holdsBytes(fd, staged.previous);
   const read = stateOf(fstatSync(fd, BIG)); // an edit, even one restoring the mtime, changes the change time
-  return intact && sameState(read, was) && sameState(currentState(staged.backup), read) && read; // the verified state
+  const named = currentState(staged.backup);
+  return intact && keepsMode(read) && sameState(read, was) && keepsMode(named) && sameState(named, read) && read; // the verified state
 }
 
 /** The SHA-256 of the file open as `fd`, read from its start; null when it cannot be read through `fd`
@@ -726,7 +735,7 @@ function install(staged: Staged, hook: PublishHook | undefined, verify: Verify):
     throw changed(staged);
   }
   if (!sameState(currentState(staged.temp as string), staged.installed as FileState)) throw changed(staged);
-  if (verified && !sameState(currentState(staged.backup as string), verified)) throw changed(staged);
+  if (verified && !sameStateAndMode(currentState(staged.backup as string), verified)) throw changed(staged);
   renameSync(staged.temp as string, staged.destination);
   staged.temp = undefined;
   staged.published = true;
@@ -773,7 +782,7 @@ function rollBack(staged: Staged, hook: PublishHook | undefined): string | null 
     }
     // The destination again after the backup's read: one replaced meanwhile is left as it is.
     if (!sameState(currentState(staged.destination), staged.installed as FileState)) return `${staged.destination} changed after apifn check wrote it, so it was left as it is. Its previous bytes are in ${staged.backup}.`;
-    if (!sameState(currentState(staged.backup), verified)) return `${staged.backup}, apifn check's backup of ${staged.destination}, changed, so both were left as they are.`;
+    if (!sameStateAndMode(currentState(staged.backup), verified)) return `${staged.backup}, apifn check's backup of ${staged.destination}, changed, so both were left as they are.`;
     renameSync(staged.backup, staged.destination);
   } else {
     unlinkSync(staged.destination);

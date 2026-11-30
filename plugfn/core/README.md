@@ -40,8 +40,8 @@ plug.providers.register(linearProvider);
 const router = createPlugFnRouter(plug);
 ```
 
-The PlugFn CLI loads this runtime from `plugfn.config.ts`: put the setup there and export it, as `export const plug` or
-as the default export.
+To use this runtime with the PlugFn CLI, put the setup in `plugfn.config.ts` and export it as `export const plug`
+or as the default export. Select the config with `--config ./plugfn.config.ts --trust-config` when you trust its code.
 <!-- endregion:usage -->
 
 ## Shared foundations

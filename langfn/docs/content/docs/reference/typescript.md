@@ -5,20 +5,17 @@ description: Current langfn TypeScript package guide.
 
 LangFn for TypeScript ships the canonical `langfn` package plus the documented subpath exports used throughout the SDK examples and tests.
 
-Current release target: `0.2.3`.
+Current release target: `0.2.4`.
 
 ## Install
 
-From the repository root, build this checkout before using its TypeScript exports:
-
 ```bash
-npm install
-npm run build --workspace=langfn
+npm install langfn@0.2.4
 ```
 
-For a separate application, pack this built workspace and install the resulting tarball. A same-version registry package may contain different code from this unpublished source.
+To work on the SDK itself, build it from the repository root with `npm install` and `npm run build --workspace=langfn`.
 
-Python is outside this TypeScript source adoption. This site does not prescribe a Python registry installation; inspect its separately maintained source and release line.
+The Python SDK releases separately; its PyPI release isn't usable yet, so this site doesn't give a Python install.
 
 ## Supported imports
 
