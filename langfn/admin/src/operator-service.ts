@@ -97,8 +97,11 @@ export interface LangFnTracePage { items: LangFnTraceRecord[]; next: LangFnTrace
  * Both bounded operations are required; a custom store must implement
  * `findMany` with `limit` and the keyset boundary `before` (rows that sort after
  * it, newest first) and `findOne(traceId, { tenantId })`. `findMany` must return
- * only rows of that `tenantId`, each with an epoch `createdAt` and a unique `id`
- * (or `traceId`); listing fails closed otherwise.
+ * only rows of that `tenantId`, each with an epoch `createdAt` (see
+ * `langFnTraceEpoch`) and a unique storage key (see `langFnTraceStorageId`),
+ * strictly after `before` in that order: `createdAt` desc, then storage key desc
+ * in code-unit order, which a database collation agrees with for LangFn's UUID
+ * trace IDs. Listing fails closed on any other row, so pages never repeat.
  */
 export interface LangFnTraceSource {
   findMany(query: { tenantId: string; limit: number; before?: LangFnTraceBoundary }): Promise<readonly object[]>;
@@ -120,10 +123,23 @@ const traceKinds: readonly LangFnTraceRecord["kind"][] = ["completion", "chat", 
 function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
-/** Epoch milliseconds; SQL adapters with safe integers return them as bigint. */
-function epochOf(value: unknown): number | null {
+/**
+ * Epoch milliseconds of a stored trace `createdAt`, or null. Accepts a safe
+ * integer number, a safe bigint (SQLite safe integers) or its canonical decimal
+ * string (the default PostgreSQL bigint decoding); rejects fractional, lossy and
+ * malformed values. Used for trace views, sort positions and cursors alike.
+ */
+export function langFnTraceEpoch(value: unknown): number | null {
   if (typeof value === "bigint") return value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+  const epoch = typeof value === "string" && /^-?\d{1,16}$/.test(value) ? Number(value) : value;
+  if (typeof epoch !== "number" || !Number.isSafeInteger(epoch)) return null;
+  return typeof value === "string" && String(epoch) !== value ? null : epoch;
+}
+/** Storage key of a trace row as `TraceStorage` stores, orders and filters it: `id ?? traceId`. */
+export function langFnTraceStorageId(row: object): string | null {
+  const trace = row as Record<string, unknown>;
+  const id = trace.id ?? trace.traceId;
+  return typeof id === "string" ? id : null;
 }
 /** Token counts must be non-negative integers to satisfy the trace output schema. */
 function count(value: unknown): number {
@@ -139,7 +155,7 @@ function traceView(scope: LangFnOperatorScope, trace: Record<string, unknown>): 
   const usage = (trace.usage ?? {}) as Record<string, unknown>;
   const cost = (trace.cost ?? {}) as Record<string, unknown>;
   const kind = traceKinds.find((value) => value === trace.kind) ?? "completion";
-  const epoch = epochOf(trace.createdAt);
+  const epoch = langFnTraceEpoch(trace.createdAt);
   const created = epoch === null ? null : new Date(epoch);
   const createdAt = created && Number.isFinite(created.getTime()) ? created.toISOString() : null;
   return {
@@ -167,15 +183,14 @@ function ownedView(scope: LangFnOperatorScope, row: object | null): LangFnTraceR
 }
 
 /** Sort position of a raw stored row, or null when it has none (TraceStorage always stores one). */
-function rowPosition(row: object | null): LangFnTraceBoundary | null {
-  const trace = (row ?? {}) as Record<string, unknown>;
-  const createdAt = epochOf(trace.createdAt);
-  const id = text(trace.id) || text(trace.traceId);
-  return createdAt !== null && id ? { createdAt, id } : null;
+function rowPosition(row: object): LangFnTraceBoundary | null {
+  const createdAt = langFnTraceEpoch((row as Record<string, unknown>).createdAt);
+  const id = langFnTraceStorageId(row);
+  return createdAt !== null && id !== null ? { createdAt, id } : null;
 }
-/** A row at or before the boundary means the store ignored `before` and would repeat pages. */
-function afterBoundary(position: LangFnTraceBoundary, after: LangFnTraceBoundary): boolean {
-  return position.createdAt < after.createdAt || (position.createdAt === after.createdAt && position.id !== after.id);
+/** Strictly after `boundary` in the source order; an equal or newer row would repeat a page. */
+function sortsAfter(position: LangFnTraceBoundary, boundary: LangFnTraceBoundary): boolean {
+  return position.createdAt < boundary.createdAt || (position.createdAt === boundary.createdAt && position.id < boundary.id);
 }
 
 /**
@@ -194,16 +209,19 @@ export function createLangFnTraceReader(
       const rows = await source.findMany({ ...langFnTraceOwner(scope), limit: window.limit + 1, ...(after ? { before: after } : {}) });
       const items: LangFnTraceRecord[] = [];
       let last: LangFnTraceBoundary | null = null;
+      let previous = after;
       // Fail closed on rows the source contract excludes instead of skipping them,
       // so pages never stall or repeat and a cursor only ever carries an owned row.
       for (const row of rows) {
         const view = ownedView(scope, row);
         if (!view) throw new AdminError("internal", "LangFn trace store returned a row outside the requested owner; findMany must filter by tenantId.");
         const position = rowPosition(row);
-        if (!position) throw new AdminError("internal", "LangFn trace store returned a row without an epoch createdAt and id.");
-        if (after && !afterBoundary(position, after)) {
-          throw new AdminError("internal", "LangFn trace store ignored the page boundary; findMany must honour `before`.");
+        if (!position) throw new AdminError("internal", "LangFn trace store returned a row without an epoch createdAt and storage id.");
+        // Each row, the first one included, must sort strictly after the one before it.
+        if (previous && !sortsAfter(position, previous)) {
+          throw new AdminError("internal", "LangFn trace store ignored the page boundary or order; findMany must honour `before`.");
         }
+        previous = position;
         if (items.length < window.limit) {
           items.push(view);
           last = position;
@@ -306,16 +324,12 @@ function pageWindow(input: LangFnPageInput) {
 function encodeTraceCursor(boundary: LangFnTraceBoundary): string {
   return `t:${boundary.createdAt}:${boundary.id}`;
 }
-/** Accept only cursors `encodeTraceCursor` emits: `t:<createdAt>:<id>`. */
+/** Accept only cursors `encodeTraceCursor` emits: `t:<createdAt>:<storage id>`; the id may be empty, as TraceStorage may store it. */
 function decodeTraceCursor(cursor: string): LangFnTraceBoundary {
   const split = cursor.indexOf(":", 2);
-  const stamp = split > 2 ? cursor.slice(2, split) : "";
-  const createdAt = Number(stamp);
-  const id = cursor.slice(split + 1);
-  if (!stamp || !Number.isFinite(createdAt) || String(createdAt) !== stamp || !id) {
-    throw new AdminError("invalid_argument", "LangFn cursor is invalid.");
-  }
-  return { createdAt, id };
+  const createdAt = split > 2 ? langFnTraceEpoch(cursor.slice(2, split)) : null;
+  if (createdAt === null) throw new AdminError("invalid_argument", "LangFn cursor is invalid.");
+  return { createdAt, id: cursor.slice(split + 1) };
 }
 
 function page<T extends { id: string }>(items: T[], input: LangFnPageInput) {
