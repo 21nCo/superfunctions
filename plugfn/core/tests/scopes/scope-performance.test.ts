@@ -9,10 +9,12 @@ import { defineScopeGrammar, SCOPE_LIMITS, type ScopeRisk } from '../../src/scop
  * Only the issue's acceptance vectors (10k covered, 10k uncovered and 10k
  * classified items) keep an absolute bound: best of three under 50 ms, about
  * ten times what they take idle, or {@link ACCEPTANCE_LIMIT_MS} on CI, whose
- * shared runners have measured 70 ms for the same work. Either bound still
- * fails the defect these vectors guard against: a matcher that compares every
- * request item with every envelope pattern does 5 x 10^7 comparisons and takes
- * seconds. Every adversarial vector is instead measured
+ * shared runners have measured 70 ms for the same work. A cheap quadratic
+ * matcher (a first-match prefix scan over every envelope glob) can finish 10k
+ * items in under that CI bound, so the covered vector also has a scaling check:
+ * doubling it from 5k to 10k items, measured interleaved, must stay under
+ * {@link SCALING_LIMIT} times the 5k run. Linear work doubles; a quadratic
+ * matcher quadruples, whatever the machine load. Every adversarial vector is instead measured
  * against an equal-size control that is not adversarial, interleaved in the
  * same test, and must stay under {@link RATIO_LIMIT} times it: uniform machine
  * load slows both alike, while each defect these vectors guard against (a
@@ -21,8 +23,14 @@ import { defineScopeGrammar, SCOPE_LIMITS, type ScopeRisk } from '../../src/scop
  */
 const RATIO_LIMIT = 3;
 
-/** The acceptance vectors' absolute bound: 50 ms locally, 250 ms on CI runners (`CI` set). */
-const ACCEPTANCE_LIMIT_MS = process.env.CI ? 250 : 50;
+/** True on CI runners: `CI` set to anything but empty, `false` or `0` (GitHub Actions sets `CI=true`). */
+const onCI = !['', 'false', '0'].includes((process.env.CI ?? '').trim().toLowerCase());
+
+/** The acceptance vectors' absolute bound: 50 ms locally, 250 ms on CI runners. */
+const ACCEPTANCE_LIMIT_MS = onCI ? 250 : 50;
+
+/** Doubling the covered vector may cost at most this many times the half-size run: linear is 2x, quadratic 4x. */
+const SCALING_LIMIT = 3;
 
 // Every timed workload holds exactly 10k requested items, the acceptance bound.
 const n = 10_000;
@@ -83,14 +91,17 @@ describe(`acceptance: 10k items in under ${ACCEPTANCE_LIMIT_MS} ms`, () => {
     dimensions: { ids: { kind: 'exactSet' }, paths: { kind: 'prefixGlobSet' }, ttl: { kind: 'ttlMax' } },
     riskOf: ({ value }) => (String(value).startsWith('w') ? 'write' : 'read'),
   });
-  const ids = Array.from({ length: half }, (_, i) => `id-${i}`);
-  // 10k distinct envelope globs: a matcher that compares every request item
-  // with every envelope pattern does 5 x 10^7 comparisons and cannot meet the bound.
-  const envelopePaths = Array.from({ length: n }, (_, i) => `team-${i}/*`);
-  const requestPaths = Array.from({ length: half - 1 }, (_, i) => (i % 2 ? `team-${n - 1 - 2 * i}/repo` : `team-${n - 1 - 2 * i}/sub*`));
-  // 5k ids + 4,999 paths + 1 ttl = 10k items.
-  const request = { ids, paths: requestPaths, ttl: 60 };
-  const env = { ids: [...ids].reverse(), paths: envelopePaths, ttl: 60 };
+  /** A covered request of `size` items (size/2 ids, size/2 - 1 paths, 1 ttl) and an envelope with `size` globs. */
+  const coveredCase = (size: number) => {
+    const caseIds = Array.from({ length: size / 2 }, (_, i) => `id-${i}`);
+    // `size` distinct envelope globs: a matcher that compares every request
+    // item with every envelope pattern does size^2 / 2 comparisons.
+    const globs = Array.from({ length: size }, (_, i) => `team-${i}/*`);
+    const paths = Array.from({ length: size / 2 - 1 }, (_, i) => (i % 2 ? `team-${size - 1 - 2 * i}/repo` : `team-${size - 1 - 2 * i}/sub*`));
+    return { ids: caseIds, paths, request: { ids: caseIds, paths, ttl: 60 }, env: { ids: [...caseIds].reverse(), paths: globs, ttl: 60 } };
+  };
+  const { ids, paths: requestPaths, request, env } = coveredCase(n);
+  const small = coveredCase(half);
   // 5k ids + 4,999 paths + 1 ttl = 10k items, every one outside the envelope below.
   const uncovered = { ids, paths: requestPaths, ttl: 61 };
   // 10k items whose highest risk is the last id, so every item is classified.
@@ -103,6 +114,15 @@ describe(`acceptance: 10k items in under ${ACCEPTANCE_LIMIT_MS} ms`, () => {
     });
     expect(result).toEqual({ ok: true, violations: [], scope: expect.objectContaining({ ttl: 60 }) });
     expect(elapsed).toBeLessThan(ACCEPTANCE_LIMIT_MS);
+  });
+
+  it(`covers 10k items in under ${SCALING_LIMIT}x the time it covers 5k`, () => {
+    const [smallMs, largeMs] = bestOfThreeEach(
+      () => big.isSubset(small.request, small.env),
+      () => big.isSubset(request, env),
+    );
+    expect(big.isSubset(small.request, small.env).ok).toBe(true);
+    expect(largeMs, `10k ${largeMs!.toFixed(1)} ms vs 5k ${smallMs!.toFixed(1)} ms`).toBeLessThan(smallMs! * SCALING_LIMIT);
   });
 
   it(`reports 10k uncovered items in under ${ACCEPTANCE_LIMIT_MS} ms`, () => {
