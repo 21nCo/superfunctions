@@ -67,8 +67,12 @@ export function tokenEnd(text: string, i: number): number {
  * the caller masks through the element's content (fail closed).
  */
 export function separatorEnd(text: string, start: number, end: number, out?: { element?: boolean }): number {
+  // An element named by the key (<password>, <ns:Password attr="x">), whatever whitespace follows the name: its content follows the start tag.
+  let k = start - 2;
+  while (k >= 0 && k > start - 64 && /[\w.-]/.test(text[k])) k -= 1;
+  const tag = text[start - 1] === "<" || (text[start - 1] === ":" && text[k] === "<");
   // A command-line flag (--password value) or a tab-separated pair (token<TAB>value).
-  if (text[end] === "\t" || (text[start] === "-" && text[end] === " " && /[^\s-]/.test(text[end + 1] ?? ""))) return end + 1;
+  if (!tag && (text[end] === "\t" || (text[start] === "-" && text[end] === " " && /[^\s-]/.test(text[end + 1] ?? "")))) return end + 1;
   let j = end;
   let lines = 0;
   const limit = end + 64;
@@ -91,10 +95,7 @@ export function separatorEnd(text: string, start: number, end: number, out?: { e
     return text[j] === ">" ? j + 1 : j;
   }
   if (/^%3[da]/i.test(text.slice(j, j + 3))) return j + 3;
-  // An element named by the key (<password>, <ns:Password attr="x">): its content follows the start tag.
-  let k = start - 2;
-  while (k >= 0 && k > start - 64 && /[\w.-]/.test(text[k])) k -= 1;
-  if (text[start - 1] === "<" || (text[start - 1] === ":" && text[k] === "<")) {
+  if (tag) {
     // The tag ends at the first > outside a quoted attribute value (attr="a>b"); /> closes an empty element. When a
     // quote spans a > (a quoted attr="a>b", a stray apostrophe, a quote left open in the bound) the end is ambiguous:
     // the value starts after the first > and runs through the element's content (out.element).

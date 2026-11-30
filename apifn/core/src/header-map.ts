@@ -20,10 +20,28 @@ function push(out: Pairs, name: unknown, value: unknown): boolean {
 
 const safeRead = (work: () => boolean): boolean => { try { return work(); } catch { return false; } };
 
+/** The most slots one list is read for (its length read once): past it, the rest is unread (incomplete). */
+export const READ_CAP = 200_000;
+
+/** Own enumerable string keys, each descriptor read on its own: one that throws calls lost and never hides its siblings. */
+export function ownKeys(value: object, lost: () => void): string[] {
+  let all: Array<string | symbol> = [];
+  if (!safeRead(() => ((all = Reflect.ownKeys(value)), true))) lost();
+  const keys: string[] = [];
+  for (const key of all) {
+    let enumerable = false;
+    if (typeof key === "string" && !safeRead(() => ((enumerable = Reflect.getOwnPropertyDescriptor(value, key)?.enumerable === true), true))) lost();
+    if (enumerable) keys.push(key as string);
+  }
+  return keys;
+}
+
 function readInto(headers: object, out: Pairs): boolean {
   let all = true;
   if (Array.isArray(headers)) {
-    for (let i = 0; i < headers.length; i += 1) {
+    const length = headers.length;
+    if (!(length <= READ_CAP)) all = false;
+    for (let i = 0; i < Math.min(length, READ_CAP); i += 1) {
       // A malformed or unreadable pair marks the map incomplete; its readable siblings are still read, so their credentials are known.
       all = safeRead(() => ((pair: unknown) => Array.isArray(pair) && pair.length === 2 && push(out, pair[0], pair[1]))(headers[i])) && all;
     }
@@ -34,7 +52,7 @@ function readInto(headers: object, out: Pairs): boolean {
   // through forEach (Headers, Map), and one without it is unreadable.
   const proto = Object.getPrototypeOf(headers) as object | null;
   if (proto === null || Object.getPrototypeOf(proto) === null) {
-    for (const name of Object.keys(headers)) {
+    for (const name of ownKeys(headers, () => (all = false))) {
       try {
         all = push(out, name, (headers as Record<string, unknown>)[name]) && all;
       } catch {

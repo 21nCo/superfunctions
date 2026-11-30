@@ -1,4 +1,5 @@
-import { createReportBoundary } from "../report-redaction.js";
+import { createReportBoundary, readMembers } from "../report-redaction.js";
+import { safe } from "../redact-syntax.js";
 import type { LogFnClient } from "../types.js";
 
 // Duck-typed interfaces to avoid circular dependency with @apifn/collections
@@ -53,13 +54,17 @@ export interface LogfnRunReporter {
 export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
     // Every callback sanitizes at its own boundary, with one registry seeded from the run's own arguments
     // (environment variables, overrides, redactHeaders, each item's request), so a direct call logs no credential.
-    const boundary = createReportBoundary();
+    let boundary = createReportBoundary();
     // The results as they streamed in: a report without its own results list still gets each request's diagnostics.
     let streamed: unknown[] = [];
+    // Runs open on this reporter: an onStart while one is open joins its registry, and every report until all close
+    // is withheld (only the counts stay), so no run is sanitized against another's credentials alone; the registry goes with the last run.
+    let [open, overlapped] = [0, false];
     return {
         onStart(collection: LogfnCollection, options: LogfnRunOptions) {
             streamed = []; // A raw result never outlives its run, an interrupted one included.
-            const names = boundary.start(collection, options);
+            overlapped ||= open > 0;
+            const names = boundary.start(collection, options, open++ > 0);
             logfn.info("collection_run_start", {
                 collection: names.collection,
                 environment: names.environment,
@@ -74,7 +79,8 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
         },
         onRequestComplete(unsanitized: LogfnRequestResult) {
             streamed.push(unsanitized);
-            const result = boundary.result(unsanitized);
+            // Only validated outcomes (a method token, a status, a number) are streamed: any other text waits for onComplete.
+            const result = boundary.result(unsanitized, true);
             // The streamed record carries only the outcome: a request's name, URL, error and assertions may echo a
             // value a later request reveals as a credential, so they are logged once, in onComplete, against the
             // run's complete registry. A failed or errored request is a warning here; its one error-level event is
@@ -90,9 +96,12 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
             }
         },
         onComplete(unsanitized: LogfnRunReport) {
-            const results = streamed;
+            const [results, incomplete] = [streamed, overlapped];
             streamed = [];
-            const report = boundary.report(withResults(unsanitized, results));
+            const [copy, lost] = withResults(unsanitized, results);
+            const report = boundary.report(copy, lost || incomplete);
+            open = Math.max(0, open - 1);
+            if (open === 0) [boundary, overlapped] = [createReportBoundary(), false];
             // Each request's name, URL and diagnostics, sanitized with the complete registry: one info record for a
             // passed or skipped request, one error-level record for a failed or errored one.
             for (const result of Array.isArray(report.results) ? report.results : []) {
@@ -122,13 +131,13 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
     };
 }
 
-/** The report, or a copy of it holding the streamed results when it carries no results list of its own. */
-function withResults(report: LogfnRunReport, streamed: unknown[]): LogfnRunReport {
-    try {
-        return Array.isArray(report?.results) ? report : { ...report, results: streamed };
-    } catch {
-        return { results: streamed } as unknown as LogfnRunReport;
-    }
+/** A copy of the report's readable members, holding the streamed results when it carries no readable results list of its own; lost when a member could not be read. */
+function withResults(report: LogfnRunReport, streamed: unknown[]): [LogfnRunReport, boolean] {
+    let lost = false;
+    const copy = (readMembers(report, () => (lost = true)) ?? {}) as LogfnRunReport;
+    const array = safe(() => Array.isArray(copy.results), undefined);
+    if (array !== true) [copy.results, lost] = [streamed, lost || array === undefined];
+    return [copy, lost];
 }
 
 export interface CliLoggerOptions {

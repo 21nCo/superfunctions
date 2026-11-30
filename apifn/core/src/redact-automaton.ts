@@ -74,7 +74,8 @@ export function buildAutomaton(values: Map<string, boolean>): Automaton {
 export function spansOf(text: string, automaton: Automaton): Array<[number, number]> {
   const intervals: Array<[number, number]> = [];
   let state = 0;
-  let budget = 4 * text.length + 1_000_000;
+  // The fail walk is amortized over the text; a bounded chain is walked only where a word ends (each value whole-word, at most a run's length).
+  let budget = 32 * text.length + 1_000_000;
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
     let next = automaton.edges.get(state * 65_536 + code);
@@ -85,10 +86,10 @@ export function spansOf(text: string, automaton: Automaton): Array<[number, numb
     }
     state = next ?? 0;
     let start = automaton.long[state] > 0 ? i - automaton.long[state] + 1 : i + 1;
-    for (let node = automaton.bounded[state] > 0 ? state : automaton.boundedLink[state]; node > 0; node = automaton.boundedLink[node]) {
+    for (let node = isWordCode(text.charCodeAt(i + 1)) ? 0 : automaton.bounded[state] > 0 ? state : automaton.boundedLink[state]; node > 0; node = automaton.boundedLink[node]) {
       if ((budget -= 1) < 0) throw new Error("credential scrub budget exceeded");
       const from = i - automaton.bounded[node] + 1;
-      if (from < start && !isWordCode(text.charCodeAt(from - 1)) && !isWordCode(text.charCodeAt(i + 1))) start = from;
+      if (from < start && !isWordCode(text.charCodeAt(from - 1))) start = from;
     }
     if (start > i) continue;
     while (intervals.length > 0 && intervals[intervals.length - 1][1] >= start - 1) {

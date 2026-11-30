@@ -620,11 +620,31 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
       i = h - 1;
     }
   }
-  let path = segments.map((segment, i) => scrubPiece(kept !== undefined && i === keyed ? segment : redactMatrix(segment, ctx, depth), ctx, percentDecode)).join("/");
-  const decoded = percentDecode(path);
-  const scrubbed = ctx.registry.scrub(decoded);
-  if (scrubbed !== decoded) path = scrubbed.split("/").map((piece) => encodePiece(piece, ctx)).join("/");
-  return path;
+  return maskDecoded(ctx.registry.scrub(segments.map((segment, i) => (kept !== undefined && i === keyed ? segment : segmentRef(redactMatrix(segment, ctx, depth), ctx, depth))).join("/")), ctx);
+}
+
+/** A segment whose decoded text holds a query or fragment with a parameter (x%3Faccess_token%3DV) is read as that reference too, whatever was decided before it. */
+function segmentRef(segment: string, ctx: Context, depth: number): string {
+  const decoded = percentDecode(segment);
+  if (!/[?#][^]*=/.test(decoded)) return segment;
+  if (depth >= MAX_NESTING) return (ctx.capture?.unparsed(), mask(ctx, undefined, [decoded, segment]));
+  const read = redactRef(decoded, { ...ctx, registry: (EMPTY ??= new Registry()) }, depth + 1);
+  return read === decoded ? segment : encodePiece(read, ctx);
+}
+
+/** Known values of a path read decoded across its segments, masked in its written text: every unmasked byte (a %2F) stays as written, so it names the same target. */
+function maskDecoded(written: string, ctx: Context): string {
+  const units: Array<[number, number, number, boolean]> = []; // written start, decoded start and end, literal
+  let decoded = "";
+  for (const { 0: unit, index = 0 } of written.matchAll(/(?:%[0-9a-f]{2})+|[^%]+|%/gi)) units.push([index, decoded.length, (decoded += unit[0] === "%" && unit.length > 1 ? percentDecode(unit) : unit).length, unit[0] !== "%" || unit.length === 1]);
+  const spans = ctx.registry instanceof Registry ? ctx.registry.spans(decoded) : ctx.registry.scrub(decoded) === decoded ? [] : [[0, decoded.length] as [number, number]];
+  let u = 0;
+  return applySpans(written, spans.map(([start, end]) => {
+    while (units[u][2] <= start) u += 1;
+    const from = units[u][3] ? units[u][0] + start - units[u][1] : units[u][0];
+    while (units[u][2] < end) u += 1;
+    return [from, units[u][3] ? units[u][0] + end - units[u][1] : (units[u + 1]?.[0] ?? written.length)];
+  }));
 }
 
 /**

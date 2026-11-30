@@ -201,7 +201,7 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
       // stays. A value that opens a quote or bracket, or is an auth scheme before its credential, keeps the fail-closed extent.
       const baseEnd = text[end] === "=" && valueStart === end + 1 && isBaseBodyKey(token) ? baseValueEnd(text, valueStart) : -1;
       // A value that starts with a marker (token=[REDACTED]V, redacted before) is judged by what follows the marker.
-      if (baseEnd > valueStart && !/["'{[(<\\]/.test(text.slice(valueStart, baseEnd).replace(/^(?:\[REDACTED\])+/, "")) && !(KNOWN_AUTH_SCHEMES.has(text.slice(valueStart, baseEnd).toLowerCase()) && /^[ \t]+\S/.test(text.slice(baseEnd, baseEnd + 2)))) {
+      if (baseEnd > valueStart && (text.startsWith(REDACTED, valueStart) || !/["'{[(<\\]/.test(text.slice(valueStart, baseEnd))) && !(KNOWN_AUTH_SCHEMES.has(text.slice(valueStart, baseEnd).toLowerCase()) && /^[ \t]+\S/.test(text.slice(baseEnd, baseEnd + 2)))) {
         spans.push([valueStart, baseEnd]);
         keyCovered = baseEnd;
         continue;

@@ -25,6 +25,7 @@ import {
   type RedactionOptions,
 } from "./redact.js";
 import { isCredentialCookie, isOpaqueValue } from "./redact-keys.js";
+import { READ_CAP, ownKeys } from "./header-map.js";
 
 // ---------------------------------------------------------------------------
 
@@ -106,11 +107,11 @@ const isRecord = (value: unknown): value is Loose => value !== null && typeof va
 /** Defines an own data member (an own __proto__ member stays a member; assignment would set the prototype). */
 const define = (target: object, key: string, value: unknown): void => void Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 
-/** Each own enumerable member of value read once on its own into a plain copy; an unreadable key list or member calls lost. */
-function readMembers(value: unknown, lost: () => void): Loose | undefined {
+/** @internal Shared with the LogFn sink. Each own enumerable member of value read once on its own into a plain copy; an unreadable key, descriptor or member calls lost. */
+export function readMembers(value: unknown, lost: () => void): Loose | undefined {
   if (value === null || typeof value !== "object") return undefined;
   const data: Loose = {};
-  for (const key of safe(() => Object.keys(value), undefined) ?? (lost(), [])) {
+  for (const key of ownKeys(value, lost)) {
     const read = safe(() => ({ item: (value as Loose)[key] }), undefined);
     if (read) define(data, key, read.item);
     else lost();
@@ -123,8 +124,10 @@ function readSlots(value: unknown, lost: () => void): Array<{ item: unknown } | 
   const array = arrayShape(value);
   if (array === undefined) lost();
   if (!array) return undefined;
-  const length = safe(() => (value as unknown[]).length, undefined) ?? (lost(), 0);
-  return Array.from({ length }, (_, i) => safe(() => ({ item: (value as unknown[])[i] }), undefined) ?? void lost());
+  // The length is read once and capped (a list longer than the cap, or with no numeric length, is lost provenance).
+  const length = safe(() => (value as unknown[]).length, undefined);
+  if (typeof length !== "number" || !(length <= READ_CAP)) lost();
+  return Array.from({ length: typeof length === "number" ? Math.min(length, READ_CAP) : 0 }, (_, i) => safe(() => ({ item: (value as unknown[])[i] }), undefined) ?? void lost());
 }
 
 /** A run result copied field by field before anything else reads it; broken is set when any part could not be read. */
@@ -218,14 +221,14 @@ function snapshot(value: unknown, lost: () => void, copies = new Map<object, unk
   const copyOf = (node: unknown): unknown => {
     if (node === null || typeof node !== "object" || copies.has(node)) return node === null || typeof node !== "object" ? node : copies.get(node);
     const array = arrayShape(node);
-    if (array === undefined || copies.size >= 200_000) return lost();
+    if (array === undefined || copies.size >= READ_CAP) return lost();
     pending.push([node, own(node, array ? ([] as unknown as Loose) : {})]);
     return copies.get(node);
   };
   const root = copyOf(value);
   for (let next = pending.pop(); next; next = pending.pop()) {
     const [node, copy] = next;
-    for (const key of safe(() => Object.keys(node), undefined) ?? (lost(), [])) {
+    for (const key of ownKeys(node, lost)) {
       const read = safe(() => ({ item: (node as Loose)[key] }), undefined);
       if (read) define(copy, key, copyOf(read.item));
       else lost();
@@ -428,6 +431,8 @@ export function sanitizeRunReport<T extends object>(report: T, options: Sanitize
   // The summary first: its counts are read before the members can exhaust the snapshot cap (the members' are read above).
   const [summary, snapshotMembers] = [source.summary, members].map((entry) => snapshot(entry, lost, copies));
   for (const entry of [snapshotMembers, summary]) register(entry, ctx, lost, copies);
+  // A result's lost provenance withholds report-level text and its siblings too (a value it held may be echoed there).
+  unread ||= prepared?.some((entry) => entry?.item.broken) === true;
   if (unread) for (const entry of prepared ?? []) if (entry) entry.item.broken = true;
   const out: Loose = unread || !isRecord(snapshotMembers) ? counts(members) : plain(snapshotMembers, counts(members));
   if (isRecord(summary)) out.summary = unread ? counts(summary) : plain(summary, counts(summary));
@@ -561,10 +566,12 @@ export function collectCookieJar(registry: CredentialRegistry, jar: unknown): vo
  * before it is named, so every callback sanitizes what it receives whether or not the runner already did.
  */
 export interface ReportBoundary {
-  start(collection: unknown, options: unknown): { collection: string; environment: string };
+  /** join: another run is open, so its registry is kept and this run's credentials are added to it. */
+  start(collection: unknown, options: unknown, join?: boolean): { collection: string; environment: string };
   item(item: unknown): { name: string; path: string };
-  result<T extends object>(result: T): T;
-  report<T extends object>(report: T): T;
+  /** incomplete: sanitized as with provenanceIncomplete (only validated outcomes stay). */
+  result<T extends object>(result: T, incomplete?: boolean): T;
+  report<T extends object>(report: T, incomplete?: boolean): T;
 }
 
 export function createReportBoundary(): ReportBoundary {
@@ -579,12 +586,14 @@ export function createReportBoundary(): ReportBoundary {
     if (isRecord(values)) safe(() => ctx.registry.collectNamed(values), undefined);
   };
   return {
-    start(collection, raw) {
+    start(collection, raw, join = false) {
       const start = (isRecord(raw) ? raw : {}) as StartOptions;
       const headers = safe(() => (Array.isArray(start.redactHeaders) ? start.redactHeaders.filter((name): name is string => typeof name === "string") : []), []);
-      options = { redactHeaders: headers };
-      ctx = contextOf(options);
-      options.registry = ctx.registry;
+      if (!join) {
+        options = { redactHeaders: headers };
+        ctx = contextOf(options);
+        options.registry = ctx.registry;
+      }
       const environment = start.environment;
       // A named environment is the collection's: its variables are the run's as much as an inline one's.
       const environments = isRecord(collection) && isRecord(collection.environments) ? collection.environments : {};
@@ -609,7 +618,7 @@ export function createReportBoundary(): ReportBoundary {
       collectCollectionItem(ctx.registry, item, resolve);
       return { name: text(source.name), path: text(source.path) };
     },
-    result: (result) => sanitizeRequestResult(result, options),
-    report: (report) => sanitizeRunReport(report, options),
+    result: (result, incomplete) => sanitizeRequestResult(result, incomplete ? { ...options, provenanceIncomplete: true } : options),
+    report: (report, incomplete) => sanitizeRunReport(report, incomplete ? { ...options, provenanceIncomplete: true } : options),
   };
 }
