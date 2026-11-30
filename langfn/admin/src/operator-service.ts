@@ -86,7 +86,12 @@ export interface LangFnTraceReader {
 export interface LangFnTraceWindow { offset: number; limit: number }
 export interface LangFnTracePage { items: LangFnTraceRecord[]; hasMore: boolean }
 
-/** Scope-aware trace store, such as LangFn's `observability.TraceStorage`. */
+/**
+ * Scope-aware trace store, such as LangFn's `observability.TraceStorage`: pass
+ * the store configured as `observability.traceStorage` on the LangFn client.
+ * Both bounded operations are required; a custom store must implement
+ * `findMany` with `limit`/`offset` and `findOne(traceId, { tenantId })`.
+ */
 export interface LangFnTraceSource {
   findMany(query: { tenantId: string; limit: number; offset: number }): Promise<readonly object[]>;
   findOne(traceId: string, scope: { tenantId: string }): Promise<object | null>;
@@ -248,7 +253,10 @@ function requireScope(context: AdminOperationContext): LangFnOperatorScope {
 }
 
 function pageWindow(input: LangFnPageInput) {
-  const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
+  const requested = input.limit ?? 50;
+  if (!Number.isFinite(requested)) throw new AdminError("invalid_argument", "LangFn page limit is invalid.");
+  // Whole rows only, so every emitted cursor is an integer the next request accepts.
+  const limit = Math.min(Math.max(Math.floor(requested), 1), 100);
   const offset = input.cursor === undefined ? 0 : Number(input.cursor);
   if (!Number.isSafeInteger(offset) || offset < 0) {
     throw new AdminError("invalid_argument", "LangFn cursor is invalid.");

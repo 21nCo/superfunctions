@@ -146,6 +146,9 @@ describe("@langfn/admin", () => {
     expect(second.items.map((trace) => trace.id)).toEqual(["trace-998", "trace-997"]);
     expect(second.nextCursor).toBe("3");
     expect((await service.listTraces({ limit: 100, cursor: "990" }, own)).nextCursor).toBeNull();
+    const fractional = await service.listTraces({ limit: 1.5 }, own);
+    expect(fractional).toMatchObject({ items: [{ id: "trace-999" }], nextCursor: "1" });
+    await expect(service.listTraces({ limit: Number.NaN }, own)).rejects.toMatchObject({ code: "invalid_argument" });
 
     table.stats.read = 0;
     expect((await service.getTrace({ id: "trace-3" }, own)).item.id).toBe("trace-3");
