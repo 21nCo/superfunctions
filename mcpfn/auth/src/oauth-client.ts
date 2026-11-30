@@ -234,6 +234,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
    * request named, however the session's registration changed meanwhile.
    */
   private readonly registrations = new Map<string, OAuthClientInformationMixed>();
+  /** Without compare-and-set: the registration each refresh was sent with, by the response the SDK saves. */
+  private readonly rotationClients = new Map<string, OAuthClientInformationMixed>();
   /** Verifiers saved by this instance; each request binds the one its challenge names. */
   private readonly recentVerifiers: string[] = [];
   /** The authorization whose callback this instance validated and has not exchanged yet. */
@@ -367,6 +369,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           async (context) => {
             // Aborted while the exchange was checked: its code is never sent.
             if (signal?.aborted) throw signal.reason;
+            // Without the flow's own provider: the registration the SDK read, by the client it presents.
+            const named = presentedClientId(init!);
+            context.presented ??= named === undefined ? undefined : this.registrations.get(named);
             // A response that arrives after the abort is cancelled unread.
             const sent = send(url, init).then((response) => {
               if (signal?.aborted) response.body?.cancel(signal.reason).catch(() => undefined);
@@ -376,6 +381,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           },
         );
       } else {
+        // A caller that already aborted starts or joins nothing, so nothing is sent for it.
+        if (init?.signal?.aborted) throw init.signal.reason;
         presented = grant.refreshToken;
         // The SDK built the request with the registration it read: the one
         // stored with these tokens (see clientInformation()). It goes out as built.
@@ -393,12 +400,14 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           const started: Promise<CoordinatedResult> = this.coordinatedRefresh(
             grant.refreshToken,
             handed,
+            presentedClientId(init!),
             signal,
             async () => {
               // Every caller left before it was sent: its claim is released.
               if (signal.aborted) throw new RefreshNotSent(signal.reason);
               control.sent = true;
-              return snapshotOf(await send(url, { ...init, signal }), signal);
+              // Bounded by the flight's signal even when the fetch ignores it.
+              return snapshotOf(await untilAborted(send(url, { ...init, signal }), signal), signal);
             },
           );
           this.flightControls.set(started, control);
@@ -824,14 +833,24 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private async coordinatedRefresh(
     refreshToken: string,
     handed: HandedOutRefreshToken | undefined,
+    presenter: string | undefined,
     signal: AbortSignal,
     send: () => Promise<TokenResponseSnapshot>,
   ): Promise<CoordinatedResult> {
     // Without compare-and-set only this instance's refreshes are shared; the
     // SDK saves the response last-writer-wins.
     if (!this.versioned) {
+      const record = await this.readTokenRecord();
+      if (record.tokens && otherClient(record, presenter)) {
+        return this.answerWithCurrent({ version: undefined, issuer: issuerOf(record.tokens) }, record);
+      }
       // A refresh stopped before it was sent rejects with the last caller's reason.
-      return { snapshot: await send().catch((error: unknown) => { throw error instanceof RefreshNotSent ? error.reason : error; }) };
+      const snapshot = await send().catch((error: unknown) => { throw error instanceof RefreshNotSent ? error.reason : error; });
+      const parsed = parseTokenResponse(snapshot);
+      const client = record.tokens?.refresh_token === refreshToken ? record.clientInformation : undefined;
+      // The SDK saves the rotation: with the registration it was sent with.
+      if (parsed && client) remember(this.rotationClients, tokenResponseKey({ refresh_token: refreshToken, ...parsed }), client);
+      return { snapshot };
     }
     let base = handed;
     if (base?.version === undefined) {
@@ -891,7 +910,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           }
           return this.answerWithCurrent(base, settled);
         }
-        const result = await this.refreshUnderClaim(refreshToken, base, claim, send);
+        const result = await this.refreshUnderClaim(refreshToken, base, presenter, claim, send);
         if (result) return result;
       }
       await untilAborted(sleep(delay), signal);
@@ -935,6 +954,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private async refreshUnderClaim(
     refreshToken: string,
     base: HandedOutRefreshToken,
+    presenter: string | undefined,
     claim: McpFnTokenRefreshClaim,
     send: () => Promise<TokenResponseSnapshot>,
   ): Promise<CoordinatedResult | undefined> {
@@ -943,6 +963,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     try {
       const confirmed = await this.store.getTokenRecord!();
       if (confirmed.version !== version) return undefined;
+      // The SDK read its registration before these tokens: another client's
+      // tokens were stored in between. Nothing is sent; they are the answer.
+      if (otherClient(confirmed, presenter)) return this.answerWithCurrent(base, confirmed);
       // Its rotation keeps the registration stored with the tokens it replaces.
       const client = confirmed.clientInformation;
       // A claim acknowledged late may already have lapsed, and another worker
@@ -1331,9 +1354,14 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       const stored = await this.readTokenRecord();
       if (stored.tokens) phase = "token-refresh";
       await this.emit(phase, "started", undefined, { storage: this.store.security });
-      // A refresh keeps the registration stored with the tokens it replaces,
-      // the one the SDK presented (last-writer-wins, like the tokens).
-      const client = stored.tokens ? stored.clientInformation : undefined;
+      // A refresh this provider sent keeps the registration it was sent
+      // with; another save the one stored with the tokens it replaces
+      // (last-writer-wins, like the tokens).
+      const { issuer: _issuer, ...response } = value as OAuthTokens & { issuer?: unknown };
+      const key = tokenResponseKey(response);
+      const rotated = this.rotationClients.get(key);
+      this.rotationClients.delete(key);
+      const client = rotated ?? (stored.tokens ? stored.clientInformation : undefined);
       await this.store.setTokens(value, client ? { clientInformation: client } : undefined);
       await this.emit(phase, "succeeded", undefined, {
         tokenType: value.token_type,
@@ -1607,6 +1635,23 @@ function positiveInteger(value: number, name: string): number {
  * confidential registration is dropped so the client registers again; store
  * pre-registered confidential clients with their `issuer`.
  */
+/** The client_id a token request authenticates as (HTTP Basic or the body), if any. */
+function presentedClientId(init: RequestInit): string | undefined {
+  const basic = /^Basic\s+(\S+)$/i.exec(new Headers(init.headers).get("authorization") ?? "")?.[1];
+  try {
+    if (basic) return atob(basic).split(":")[0];
+  } catch {
+    return undefined;
+  }
+  return init.body instanceof URLSearchParams ? init.body.get("client_id") ?? undefined : undefined;
+}
+
+/** The tokens of `record` are paired with another client than the one a request presents. */
+function otherClient(record: McpFnVersionedTokens, presenter: string | undefined): boolean {
+  const paired = record.clientInformation?.client_id;
+  return presenter !== undefined && paired !== undefined && paired !== presenter;
+}
+
 function usableClientInformation(
   information: OAuthClientInformationMixed | undefined,
 ): OAuthClientInformationMixed | undefined {

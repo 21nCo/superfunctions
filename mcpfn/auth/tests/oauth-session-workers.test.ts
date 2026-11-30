@@ -1828,10 +1828,48 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     // Without compare-and-set the caller gets its own abort reason too.
     const unversioned = worker(sharedSession("encrypted-unversioned")());
     await unversioned.saveTokens(tokenSet("two"));
-    await expect(unversioned.coordinateFetch(fetchFn)(TOKEN_URL, {
+    await expect(unversioned.coordinateFetch(server.fetchFn)(TOKEN_URL, {
       ...refreshRequest("test-refresh-two"),
       signal: AbortSignal.abort(new Error("test caller abort")),
     })).rejects.toThrow("test caller abort");
+    // Nothing was sent for it, whatever the fetch does with an aborted signal.
+    expect(server.presented).toEqual(["test-refresh-one"]);
+  });
+
+  it("stops renewing a sent refresh whose answer never arrives once its last caller left, so another worker authorizes again", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const ttl = 40;
+    const options = { refreshClaimTtlMs: ttl, clock: () => new Date() };
+    const sent: string[] = [];
+    // A fetch that never answers and ignores its abort signal.
+    const stalled: FetchLike = async (_url, init) => {
+      sent.push((init!.body as URLSearchParams).get("refresh_token")!);
+      return new Promise<Response>(() => undefined);
+    };
+    const store = session();
+    let renewals = 0;
+    const counted = override(store, {
+      renewTokenRefresh: (claim, now) => {
+        renewals += 1;
+        return store.renewTokenRefresh!(claim, now);
+      },
+    });
+    const caller = new AbortController();
+    const first = worker(counted, options).coordinateFetch(stalled)(TOKEN_URL, {
+      ...refreshRequest("test-refresh-one"),
+      signal: caller.signal,
+    });
+    await vi.waitFor(() => expect(sent).toEqual(["test-refresh-one"]));
+    caller.abort(new Error("test caller abort"));
+    await expect(first).rejects.toThrow("test caller abort");
+    // One claim lifetime of grace, then renewal stops and the kept dispatched claim lapses.
+    await sleep(ttl * 4);
+    const stopped = renewals;
+    await sleep(ttl * 2);
+    expect(renewals).toBe(stopped);
+    await expect(sdkRefresh(worker(session(), options), server.fetchFn)).resolves.toBe("INVALID_GRANT");
+    expect(server.presented).toEqual([]);
   });
 
   it("commits a rotation whose caller aborted after it was sent, and another worker uses it", async () => {
@@ -3367,7 +3405,12 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
     const sdkCallback = async (
       callback: ReturnType<typeof worker>,
       state: string,
-      options: { name?: string; basic?: boolean; beforeExchange?: () => Promise<void> } = {},
+      options: {
+        name?: string;
+        basic?: boolean;
+        beforeExchange?: () => Promise<void>;
+        duringExchange?: () => Promise<void>;
+      } = {},
     ) => {
       await callback.validateAuthorizationState(state);
       const view = callback.authorizationProvider(state) ?? callback;
@@ -3384,6 +3427,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         presented = basic
           ? atob(basic.slice("Basic ".length))
           : (init!.body as URLSearchParams).get("client_id") ?? undefined;
+        await options.duringExchange?.();
         return json(200, tokenSet(options.name ?? "unsaved"));
       })(TOKEN_URL, { method: "POST", headers, body });
       if (options.name) await view.saveTokens(await response.json() as OAuthTokens);
@@ -3707,6 +3751,69 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         expect((await session().getClientInformation())?.client_id).toBe(change === "cleared" ? undefined : "test-client-b");
       },
     );
+
+    it("stores an unbound flow's exchange with the registration it was sent with, whatever is saved meanwhile", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      await provider.saveClientInformation(client("test-client-a"));
+      // A request naming a client this provider never read binds none: its callback uses the provider.
+      const state = await request(provider, "test-client-unknown", "test-code-verifier-a");
+      const callback = worker(session());
+      await expect(sdkCallback(callback, state, {
+        name: "a",
+        duringExchange: () => worker(session()).saveClientInformation(client("test-client-b")),
+      })).resolves.toBe("test-client-a");
+      await expect(session().getTokenRecord!()).resolves.toMatchObject({ clientInformation: { client_id: "test-client-a" } });
+    });
+
+    /** A sign-in under `clientId` started on one worker and completed through the SDK on another. */
+    const signIn = async (session: () => McpFnOAuthSessionStore, clientId: string, fetchFn: FetchLike) => {
+      const starting = worker(session());
+      await starting.saveClientInformation(client(clientId));
+      const state = await request(starting, clientId, `test-code-verifier-${clientId}`);
+      await expect(sdkFinish(session, state, fetchFn)).resolves.toBe("AUTHORIZED");
+    };
+
+    it("sends no refresh whose registration was read before another client's tokens were stored, and answers with those", async () => {
+      const session = sharedSession(kind);
+      const server = sdkAuthorizationServer(["none"]);
+      await signIn(session, "test-client-a", server.fetchFn);
+      const provider = worker(session());
+      // As the SDK's auth() refreshes: the registration first.
+      const read = await provider.clientInformation();
+      // Another worker completes a sign-in under client B before the tokens are read.
+      await signIn(session, "test-client-b", server.fetchFn);
+      const tokens = await provider.tokens();
+      server.presented.length = 0;
+      const response = await provider.coordinateFetch(server.fetchFn)(TOKEN_URL, {
+        method: "POST",
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens!.refresh_token!, client_id: read!.client_id }),
+      });
+      expect(server.presented).toEqual([]);
+      await expect(response.json()).resolves.toMatchObject({ refresh_token: tokens!.refresh_token });
+      await expect(session().getTokenRecord!()).resolves.toMatchObject({
+        tokens: { refresh_token: tokens!.refresh_token },
+        clientInformation: { client_id: "test-client-b" },
+      });
+    });
+
+    it("keeps each stored refresh token paired with the client that obtained it when a sign-in lands during a refresh", async () => {
+      const session = sharedSession(kind);
+      const server = sdkAuthorizationServer(["none"]);
+      await signIn(session, "test-client-a", server.fetchFn);
+      let landed: Promise<void> | undefined;
+      const during: FetchLike = async (url, init) => {
+        const answer = await server.fetchFn(url, init);
+        if (String(init?.body).includes("grant_type=refresh_token")) {
+          landed ??= signIn(session, "test-client-b", server.fetchFn);
+          await landed;
+        }
+        return answer;
+      };
+      await sdkAuth(worker(session()), during).catch(() => undefined);
+      // Whichever tokens are stored, a fresh worker refreshes them with the client that obtained them.
+      await expect(sdkAuth(worker(session()), server.fetchFn)).resolves.toBe("AUTHORIZED");
+    });
 
     it("lets the SDK choose a confidential flow registration's method from the server's metadata", async () => {
       const session = sharedSession(kind);

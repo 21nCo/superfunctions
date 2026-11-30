@@ -187,10 +187,11 @@ describe("McpFn first-class transports", () => {
 
   it("exchanges a callback's code through the flow's own provider, and only while that callback runs", async () => {
     const presented: string[] = [];
+    // Frozen, as a plain SDK provider may be: its methods are non-configurable.
     const provider: OAuthClientProvider & {
       validateAuthorizationState(state: string | undefined): Promise<void>;
       authorizationProvider(state?: string): OAuthClientProvider | undefined;
-    } = {
+    } = Object.freeze({
       redirectUrl: "https://client.example.com/callback",
       clientMetadata: { redirect_uris: ["https://client.example.com/callback"] },
       clientInformation: async () => ({ client_id: "test-session-client" }),
@@ -204,7 +205,7 @@ describe("McpFn first-class transports", () => {
       authorizationProvider: (state) => state === "test-state-a"
         ? { ...provider, clientInformation: async () => ({ client_id: "test-flow-client" }) }
         : undefined,
-    };
+    });
     const handle = await streamableHttpTarget("https://mcp.example.com/mcp", {
       authProvider: provider,
       fetch: async (_url, init) => {

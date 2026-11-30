@@ -239,14 +239,19 @@ export function streamableHttpTarget(
       // While this target's callback runs, its code exchange goes through the
       // flow's own provider (its registration); other targets sharing the
       // provider, and this one otherwise, use the provider itself.
+      // The delegate has no own properties, so it holds for any provider,
+      // frozen ones included; one without such a view is used as it is.
       let callbackProvider: OAuthClientProvider | undefined;
-      const authProvider = provider && new Proxy(provider, {
-        get: (target, property) => {
-          const source = callbackProvider ?? target;
-          const value: unknown = Reflect.get(source, property);
-          return typeof value === "function" ? value.bind(source) : value;
-        },
-      });
+      const source = () => (callbackProvider ?? provider) as OAuthClientProvider;
+      const authProvider = typeof provider?.authorizationProvider === "function"
+        ? new Proxy({} as OAuthClientProvider, {
+          get: (_target, property) => {
+            const value: unknown = Reflect.get(source(), property);
+            return typeof value === "function" ? value.bind(source()) : value;
+          },
+          has: (_target, property) => Reflect.has(source(), property),
+        })
+        : provider;
       const transport = new StreamableHTTPClientTransport(targetUrl, {
         ...options,
         ...(authProvider ? { authProvider } : {}),
