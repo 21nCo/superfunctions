@@ -206,6 +206,19 @@ def get_schema() -> Dict[str, Any]:
         ],
     }
 
+    refund_claims: Dict[str, Any] = {
+        "modelName": "refundClaims",
+        "fields": {
+            "id": {"type": "string", "required": True, "unique": True},
+            "provider": {"type": "string", "required": True},
+            "providerChargeId": {"type": "string", "required": False},
+            "subscriptionId": {"type": "string", "required": False},
+            "refundId": {"type": "string", "required": True},
+            "createdAt": {"type": "string", "required": True},
+            "updatedAt": {"type": "string", "required": True},
+        },
+    }
+
     subscription_change_requests: Dict[str, Any] = {
         "modelName": "subscriptionChangeRequests",
         "fields": {
@@ -424,6 +437,7 @@ def get_schema() -> Dict[str, Any]:
         webhook_receipts,
         billing_events,
         refunds,
+        refund_claims,
         subscription_change_requests,
         reconciliation_jobs,
         reconciliation_cursors,

@@ -284,6 +284,20 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
     ]
   };
 
+  // One row per (provider, charge), with an id derived from them: it names the one full refund admitted for the charge.
+  const refundClaims: TableSchema = {
+    modelName: 'refundClaims',
+    fields: {
+      id: { type: 'string', required: true, unique: true },
+      provider: { type: 'string', required: true },
+      providerChargeId: { type: 'string', required: false },
+      subscriptionId: { type: 'string', required: false },
+      refundId: { type: 'string', required: true },
+      createdAt: { type: 'string', required: true },
+      updatedAt: { type: 'string', required: true }
+    }
+  };
+
   const subscriptionChangeRequests: TableSchema = {
     modelName: 'subscriptionChangeRequests',
     fields: {
@@ -357,6 +371,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
     webhookReceipts,
     billingEvents,
     refunds,
+    refundClaims,
     subscriptionChangeRequests,
     reconciliationJobs,
     reconciliationCursors,

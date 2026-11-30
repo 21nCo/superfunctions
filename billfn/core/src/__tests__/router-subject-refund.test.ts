@@ -336,6 +336,33 @@ describe('router refunds', () => {
     ]);
   });
 
+  it('refuses a same-key call the host denies while the refund it names is still being sent, without its id', async () => {
+    const authorize = vi.fn<RefundAuthorizer>(() => true);
+    const env = await setup({ auth: { resolveSubject: () => CALLER }, refunds: { authorize } });
+    let answer!: (result: { operationStatus: 'applied'; providerRefundId: string }) => void;
+    env.refundCharge.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        })
+    );
+    const winner = env.call('POST', '/subscriptions/refund', { idempotencyKey: 'in-flight-key' });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+
+    authorize.mockReturnValueOnce(false);
+    const denied = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'in-flight-key' });
+    expect(denied.status).toBe(403);
+    expect(denied.payload.data).toBeUndefined();
+    expect(JSON.stringify(denied.payload)).not.toContain('rfd_');
+
+    const allowed = await env.call('POST', '/subscriptions/refund', { idempotencyKey: 'in-flight-key' });
+    expect(allowed.status).toBe(200);
+    expect(allowed.payload.data.refund.status).toBe('pending');
+    answer({ operationStatus: 'applied', providerRefundId: 'refund_in_flight' });
+    expect((await winner).status).toBe(200);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
   it("answers a same-key call whose subscription the winner's refund canceled with the winner's refund", async () => {
     let releaseLoser!: () => void;
     const loserGate = new Promise<void>((resolve) => {

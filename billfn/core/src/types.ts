@@ -358,10 +358,9 @@ export interface BillFnRefund {
   reason?: string;
   /**
    * `pending` from before dispatch until the provider answers; a provider refund event (`refund.succeeded` or
-   * `refund.failed` on Dodo, `REFUND` on Apple) settles it to `succeeded` or `failed` afterwards. `reserving` marks a
-   * full refund while BillFn checks it does not repeat another one; it is never dispatched or answered in that state.
+   * `refund.failed` on Dodo, `REFUND` on Apple) settles it to `succeeded` or `failed` afterwards.
    */
-  status: 'reserving' | 'pending' | 'succeeded' | 'failed' | 'requires_action';
+  status: 'pending' | 'succeeded' | 'failed' | 'requires_action';
   operationStatus: BillFnRefundOperationStatus;
   clientAction?: BillFnClientAction;
   metadata?: Record<string, unknown>;
@@ -479,7 +478,9 @@ export interface BillFnProviderOperationResult {
  * How far a failed refund dispatch got, set by a provider adapter as `details.refundDispatch` on the error its
  * `refundCharge` throws: `not_sent` (it failed before the refund request left), `refused` (the provider answered
  * that it did not create the refund) or `unknown` (the request may have reached the provider). Without it, BillFn
- * treats a `BILLFN_PROVIDER_ERROR` or a non-BillFn error as `unknown` and any other BillFn error as `not_sent`.
+ * treats a `BILLFN_PROVIDER_ERROR` or a non-BillFn error as `unknown` and any other BillFn error as `not_sent`. The
+ * error may also carry what the adapter learned before it failed, which BillFn keeps on the refund:
+ * `details.providerRefundId` and `details.chargeAmount` (as on `BillFnProviderOperationResult`).
  */
 export type BillFnRefundDispatchPhase = 'not_sent' | 'refused' | 'unknown';
 
@@ -518,7 +519,8 @@ export interface BillFnParsedWebhookEvent {
   billingState?: BillFnVerifiedBillingState;
   /**
    * Set on a refund event: BillFn settles the refund with its provider refund id or, when none has it, the one refund
-   * of the charge still awaiting its outcome that agrees with the event's amount and partiality.
+   * of the charge still awaiting its outcome that agrees with the event's amount. An event with neither an id nor an
+   * amount refunds the whole charge and settles every full refund of it still awaiting its outcome.
    */
   refund?: BillFnParsedRefundSettlement;
   raw: Record<string, unknown>;

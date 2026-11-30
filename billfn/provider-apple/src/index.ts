@@ -12,6 +12,7 @@ import type {
   BillFnProviderAdapter,
   BillFnProviderOperationResult,
   BillFnRefundChargeInput,
+  BillFnRefundDispatchPhase,
   BillFnRestorePurchasesInput,
   BillFnResumeSubscriptionInput,
   BillFnSyncSubscriptionInput,
@@ -601,16 +602,25 @@ async function requestAdvancedCommerce(
   operation: 'cancel' | 'revoke',
   init: RequestInit
 ) {
+  // A revoke refunds: its errors say how far the refund got (`details.refundDispatch`), so BillFn fails the refund
+  // only when the revoke was not sent or Apple refused it.
+  const phased = (phase: BillFnRefundDispatchPhase) => (error: unknown) =>
+    operation === 'revoke' ? withRefundDispatchPhase(error, phase) : error;
   const transactionPath = encodeStoreKitPathSegment(transactionId);
   const advancedCommerce = config.advancedCommerce ?? {};
-  const bundleId = config.bundleIds.length > 1
-    ? (await requestStoreKitForTransaction(fetchImpl, config, `/inApps/v1/transactions/${transactionPath}`))
-        .bundleId
-    : config.bundleIds[0];
-  const hostTokenProvider = advancedCommerce.tokenProvider;
-  const token = hostTokenProvider
-    ? await (bundleId === undefined ? hostTokenProvider() : hostTokenProvider({ bundleId }))
-    : await config.tokenFor(bundleId);
+  let token: string;
+  try {
+    const bundleId = config.bundleIds.length > 1
+      ? (await requestStoreKitForTransaction(fetchImpl, config, `/inApps/v1/transactions/${transactionPath}`))
+          .bundleId
+      : config.bundleIds[0];
+    const hostTokenProvider = advancedCommerce.tokenProvider;
+    token = hostTokenProvider
+      ? await (bundleId === undefined ? hostTokenProvider() : hostTokenProvider({ bundleId }))
+      : await config.tokenFor(bundleId);
+  } catch (error) {
+    throw phased('not_sent')(error);
+  }
   const baseUrl = (advancedCommerce.baseUrl ?? 'https://api.storekit.itunes.apple.com/advancedCommerce/v1').replace(/\/$/, '');
   const { response, raw, bodyTimedOut } = await fetchProviderText(
     fetchImpl,
@@ -624,18 +634,36 @@ async function requestAdvancedCommerce(
       }
     },
     operation
-  );
+  ).catch((error: unknown) => {
+    throw phased('unknown')(error);
+  });
   if (!response.ok) {
-    throw createBillFnError({
-      code: 'BILLFN_PROVIDER_ERROR',
-      message: `Apple Advanced Commerce request failed with status ${response.status}`,
-      details: {
-        status: response.status,
-        body: raw
-      }
-    });
+    // A 4xx answer is Apple refusing the request; a 5xx answer does not say whether Apple applied it.
+    throw phased(response.status >= 500 ? 'unknown' : 'refused')(
+      createBillFnError({
+        code: 'BILLFN_PROVIDER_ERROR',
+        message: `Apple Advanced Commerce request failed with status ${response.status}`,
+        details: {
+          status: response.status,
+          body: raw
+        }
+      })
+    );
   }
   return { data: raw ? (JSON.parse(raw) as Record<string, unknown>) : {}, bodyTimedOut };
+}
+
+/** The error a revoke throws with how far the refund got as `details.refundDispatch`. */
+function withRefundDispatchPhase(error: unknown, phase: BillFnRefundDispatchPhase): Error {
+  const record = typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : {};
+  const code = typeof record.code === 'string' && record.code.startsWith('BILLFN_') ? record.code : 'BILLFN_PROVIDER_ERROR';
+  const details = typeof record.details === 'object' && record.details !== null ? (record.details as Record<string, unknown>) : {};
+  return createBillFnError({
+    code: code as Parameters<typeof createBillFnError>[0]['code'],
+    message: error instanceof Error ? error.message : String(error),
+    details: { ...details, refundDispatch: phase },
+    ...(typeof record.retryable === 'boolean' ? { retryable: record.retryable } : {})
+  });
 }
 
 async function requestJson(fetchImpl: typeof fetch, url: string, token: string, init: RequestInit = {}) {

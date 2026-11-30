@@ -226,4 +226,28 @@ describe('Dodo refund settlement', () => {
     expect(again.ok).toBe(true);
     expect(env.api.refundPosts).toHaveLength(2);
   });
+
+  it("keeps the id of a refund Dodo answered as failed, so its late refund.failed does not free a later full refund's charge", async () => {
+    let posts = 0;
+    const env = await purchased(async () => {
+      posts += 1;
+      if (posts === 1) {
+        return Response.json({ refund_id: 'ref_dodo_refused', payment_id: 'pay_dodo_lifetime', status: 'failed' });
+      }
+      throw new TypeError('fetch failed: connection reset');
+    });
+    await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toMatchObject({ details: { refundDispatch: 'refused' } });
+    await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toMatchObject({ details: { refundDispatch: 'unknown' } });
+
+    const handled = await env.billfn.handleWebhook(
+      dodoWebhook('msg_refused_late', refundWebhook('refund.failed', { refund_id: 'ref_dodo_refused', status: 'failed' }))
+    );
+    expect(handled.ok).toBe(true);
+
+    const rows = await env.refunds();
+    expect(rows.find((row) => row.providerRefundId === 'ref_dodo_refused')).toMatchObject({ status: 'failed' });
+    expect(rows.find((row) => !row.providerRefundId)).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
+    await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+    expect(env.api.refundPosts).toHaveLength(2);
+  });
 });

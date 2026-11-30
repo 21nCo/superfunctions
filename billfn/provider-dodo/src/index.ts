@@ -535,7 +535,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
           Object.assign(refundBody, { items: allocateDodoPartialRefund(input.amount, lineItems, currency), currency });
         }
       } catch (error) {
-        throw withRefundDispatchPhase(error, 'not_sent');
+        throw withRefundDispatchPhase(error, 'not_sent', chargeAmount);
       }
 
       let response: DodoMutationResponse;
@@ -547,23 +547,34 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
         });
       } catch (error) {
         // No answer arrived (a transport failure or the deadline): the request may have reached Dodo.
-        throw withRefundDispatchPhase(error, 'unknown');
+        throw withRefundDispatchPhase(error, 'unknown', chargeAmount);
       }
       if (!response.ok) {
         // A 4xx answer is Dodo refusing the refund; a 5xx or gateway answer does not say whether Dodo created it.
         throw createBillFnError({
           code: 'BILLFN_PROVIDER_ERROR',
           message: `Dodo request failed with status ${response.error.status}`,
-          details: { ...response.error, refundDispatch: response.error.status >= 500 ? 'unknown' : 'refused' }
+          details: {
+            ...response.error,
+            refundDispatch: response.error.status >= 500 ? 'unknown' : 'refused',
+            ...(chargeAmount !== undefined ? { chargeAmount } : {})
+          }
         });
       }
       // Dodo accepted the refund: an unreadable answer still records it, without its id.
       const refund = asPlainRecord(response.data) ?? {};
       if (readString(refund, ['status']) === 'failed') {
+        // The refund's id lets BillFn match its later refund.failed event to it rather than to another refund.
+        const providerRefundId = readString(refund, ['refund_id', 'id']);
         throw createBillFnError({
           code: 'BILLFN_PROVIDER_ERROR',
           message: 'Dodo reported the refund as failed',
-          details: { refundId: readString(refund, ['refund_id']), status: 'failed', refundDispatch: 'refused' }
+          details: {
+            ...(providerRefundId ? { providerRefundId } : {}),
+            status: 'failed',
+            refundDispatch: 'refused',
+            ...(chargeAmount !== undefined ? { chargeAmount } : {})
+          }
         });
       }
 
@@ -1127,16 +1138,18 @@ function readDodoRefundSettlement(
 
 /**
  * The error a refund dispatch throws, saying how far the refund got (`details.refundDispatch`): BillFn marks the
- * refund failed only when it was not sent or was refused. An error that is not BillFn's own becomes a provider error.
+ * refund failed only when it was not sent or was refused. It also carries the charge total read before the failure
+ * (`details.chargeAmount`). An error that is not BillFn's own becomes a provider error.
  */
-function withRefundDispatchPhase(error: unknown, phase: BillFnRefundDispatchPhase): Error {
+function withRefundDispatchPhase(error: unknown, phase: BillFnRefundDispatchPhase, chargeAmount?: number): Error {
   const record = typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : {};
+  const learned = chargeAmount !== undefined ? { chargeAmount } : {};
   const code = record.code;
   if (typeof code === 'string' && code.startsWith('BILLFN_')) {
     return createBillFnError({
       code: code as Parameters<typeof createBillFnError>[0]['code'],
       message: typeof record.message === 'string' ? record.message : undefined,
-      details: { ...(asPlainRecord(record.details) ?? {}), refundDispatch: phase },
+      details: { ...(asPlainRecord(record.details) ?? {}), refundDispatch: phase, ...learned },
       ...(typeof record.retryable === 'boolean' ? { retryable: record.retryable } : {})
     });
   }
@@ -1146,7 +1159,7 @@ function withRefundDispatchPhase(error: unknown, phase: BillFnRefundDispatchPhas
       phase === 'unknown'
         ? `Dodo refund request failed without an answer; whether Dodo refunded is unknown (${describeError(error)})`
         : `Dodo refund failed before it was sent (${describeError(error)})`,
-    details: { refundDispatch: phase },
+    details: { refundDispatch: phase, ...learned },
     retryable: phase !== 'unknown'
   });
 }

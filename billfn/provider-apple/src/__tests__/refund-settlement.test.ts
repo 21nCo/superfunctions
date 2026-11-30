@@ -13,7 +13,13 @@ function encodePayload(payload: Record<string, unknown>): string {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-async function subscribed() {
+interface SubscribedOptions {
+  /** Answers Advanced Commerce revokes; without it Apple refunds through its own support flow. */
+  revoke?: () => Promise<Response>;
+  advancedCommerceToken?: () => Promise<string>;
+}
+
+async function subscribed(options: SubscribedOptions = {}) {
   let appAccountToken = '';
   const transaction = () => ({
     originalTransactionId: 'orig_refund',
@@ -24,6 +30,9 @@ async function subscribed() {
     expiresDate: Date.now() + 29 * DAY_MS
   });
   const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+    if (options.revoke && new URL(String(url)).pathname === '/advancedCommerce/v1/subscription/revoke/txn_refund') {
+      return options.revoke();
+    }
     if (new URL(String(url)).pathname === '/inApps/v1/subscriptions/orig_refund') {
       return Response.json({
         data: [
@@ -67,12 +76,19 @@ async function subscribed() {
         }
       ]
     },
-    // No Advanced Commerce: Apple refunds through its own support flow.
     providers: {
       apple: createAppleProvider({
         fetch: fetchMock,
         tokenProvider: async () => 'test-storekit-token',
-        notificationVerifier: async () => notification
+        notificationVerifier: async () => notification,
+        ...(options.revoke
+          ? {
+              advancedCommerce: {
+                enabled: true,
+                ...(options.advancedCommerceToken ? { tokenProvider: options.advancedCommerceToken } : {})
+              }
+            }
+          : {})
       })
     }
   });
@@ -104,7 +120,9 @@ async function subscribed() {
     return billfn.handleWebhook({ provider: 'apple', headers: new Headers(), rawBody: JSON.stringify({ signedPayload: 'signed' }) });
   };
   const refunds = () => db.findMany<BillFnRefund>({ model: 'refunds', where: [], namespace: 'billfn' });
-  return { billfn, subject, deliver, refunds, verified: verified.data };
+  const revokes = () =>
+    fetchMock.mock.calls.filter(([url]) => String(url).includes('/subscription/revoke/')).length;
+  return { billfn, subject, deliver, refunds, revokes, verified: verified.data };
 }
 
 describe('Apple refund settlement', () => {
@@ -130,5 +148,80 @@ describe('Apple refund settlement', () => {
     ]);
     const retried = await env.billfn.refundCharge({ subject: env.subject, idempotencyKey: 'apple-support-1' });
     expect(retried.ok && retried.data.refund.status).toBe('succeeded');
+  });
+
+  it('settles every refund request Apple left to the customer with the one REFUND of the transaction', async () => {
+    const env = await subscribed();
+    await env.billfn.refundCharge({ subject: env.subject });
+    await env.billfn.refundCharge({ subject: env.subject });
+    expect(await env.refunds()).toEqual([
+      expect.objectContaining({ status: 'requires_action' }),
+      expect.objectContaining({ status: 'requires_action' })
+    ]);
+
+    expect((await env.deliver('notif_refund_once', 'REFUND')).ok).toBe(true);
+
+    const rows = await env.refunds();
+    expect(rows.map((row) => row.status)).toEqual(['succeeded', 'succeeded']);
+    await expect(env.billfn.refundCharge({ subject: env.subject, subscriptionId: env.verified.subscription.id })).rejects.toMatchObject({
+      code: 'BILLFN_CONFLICT',
+      details: { reason: 'charge_fully_refunded' }
+    });
+  });
+
+  it('settles an Advanced Commerce revoke, which Apple names by its request reference, with its REFUND', async () => {
+    const env = await subscribed({ revoke: async () => Response.json({ requestReferenceId: 'apple-request-ref-1' }) });
+    const refunded = await env.billfn.refundCharge({ subject: env.subject });
+    expect(refunded.ok && refunded.data.refund).toMatchObject({ status: 'succeeded', providerRefundId: 'apple-request-ref-1' });
+
+    expect((await env.deliver('notif_refund_revoked', 'REFUND')).ok).toBe(true);
+
+    expect(await env.refunds()).toEqual([
+      expect.objectContaining({
+        status: 'succeeded',
+        providerRefundId: 'apple-request-ref-1',
+        metadata: expect.objectContaining({ billfnSettlement: expect.objectContaining({ providerEventId: 'notif_refund_revoked' }) })
+      })
+    ]);
+  });
+
+  it('fails a revoke Apple refused, so a new refund of the transaction is sent', async () => {
+    const revoke = vi.fn(async () => Response.json({ errorCode: 4000001 }, { status: 400 }));
+    const env = await subscribed({ revoke: () => revoke() });
+    await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+    expect(await env.refunds()).toEqual([
+      expect.objectContaining({ status: 'failed', metadata: { dispatchError: expect.objectContaining({ refundDispatch: 'refused' }) } })
+    ]);
+
+    revoke.mockResolvedValueOnce(Response.json({ requestReferenceId: 'apple-request-ref-2' }));
+    const retried = await env.billfn.refundCharge({ subject: env.subject });
+    expect(retried.ok && retried.data.refund.status).toBe('succeeded');
+    expect(env.revokes()).toBe(2);
+  });
+
+  it('fails a refund whose Advanced Commerce token could not be made, without sending the revoke', async () => {
+    const env = await subscribed({
+      revoke: async () => Response.json({}),
+      advancedCommerceToken: async () => {
+        throw new Error('signing key unavailable');
+      }
+    });
+    await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toBeDefined();
+
+    expect(await env.refunds()).toEqual([
+      expect.objectContaining({ status: 'failed', metadata: { dispatchError: expect.objectContaining({ refundDispatch: 'not_sent' }) } })
+    ]);
+    expect(env.revokes()).toBe(0);
+  });
+
+  it('keeps a refund pending when Apple answers the revoke with a server error, and a retry with its key sends nothing', async () => {
+    const env = await subscribed({ revoke: async () => Response.json({}, { status: 503 }) });
+    await expect(env.billfn.refundCharge({ subject: env.subject, idempotencyKey: 'apple-revoke-503' })).rejects.toBeDefined();
+    expect(await env.refunds()).toEqual([expect.objectContaining({ status: 'pending', operationStatus: 'unknown' })]);
+
+    const retried = await env.billfn.refundCharge({ subject: env.subject, idempotencyKey: 'apple-revoke-503' });
+    expect(retried.ok && retried.data.refund.status).toBe('pending');
+    await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+    expect(env.revokes()).toBe(1);
   });
 });
