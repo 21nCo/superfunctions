@@ -298,3 +298,152 @@ describe("local review round 2: capture before emit", () => {
     expect(time(16000) / Math.max(time(2000), 1)).toBeLessThan(24);
   });
 });
+
+/**
+ * Local review round 3: one invariant per capture family. Whatever any emitted field masks is registered before any field is
+ * emitted, so a sibling result echoing the value shows a marker. Each table runs every form through every position.
+ */
+describe("local review round 3: capture invariants", () => {
+  const V = fake("round", "three", "0003");
+  const sibling = { name: "b", status: "error", error: `echo ${V}`, request: { method: "GET", url: "https://h.example.test/", headers: {} } };
+  const report = (result: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    sanitizeRunReport({ ...extra, results: [result, sibling] } as never) as unknown as { results: Array<Record<string, any>> };
+  const base = () => ({ name: "a", status: "passed", request: { method: "GET", url: "https://h.example.test/", headers: {} as Record<string, string> } });
+  const nestedUrl = `https://safe.example.test/x?access_token=${V}`;
+  const spanning = `https:/safe.example.test/x%3Faccess_token%3D${V}`;
+
+  describe("structured-url-credential-provenance: one nested-URL reading for keyed heads and matrix values", () => {
+    const forms: Array<[string, string]> = [
+      ["keyed head, encoded", `/cb/next=${encodeURIComponent(nestedUrl)}`],
+      ["keyed head, spanning segments", `/cb/next=${spanning}`],
+      ["keyed head, spanning with a later segment", `/cb/next=${spanning}/more`],
+      ["matrix value, encoded", `/cb;next=${encodeURIComponent(nestedUrl)}`],
+      ["matrix value, spanning segments", `/cb;next=${spanning}`],
+      ["matrix value, spanning after //", `/cb;next=https://safe.example.test/x%3Faccess_token%3D${V}`],
+    ];
+    const positions: Array<[string, (url: string) => Record<string, unknown>, (out: Record<string, any>) => unknown]> = [
+      ["request.url", (url) => ({ ...base(), request: { method: "GET", url, headers: {} } }), (out) => out.request.url],
+      ["result url", (url) => ({ ...base(), url }), (out) => out.url],
+      ["redirect hop url", (url) => ({ ...base(), response: { status: 200, headers: {}, body: "", redirects: [{ status: 302, url, location: "/next" }] } }), (out) => out.response.redirects[0].url],
+      ["response Location", (url) => ({ ...base(), response: { status: 302, headers: { location: url }, body: "" } }), (out) => out.response.headers.location],
+    ];
+    const cases = forms.flatMap(([form, path]) => positions.map(([position, build, shown]) => [form, position, path, build, shown] as const));
+
+    it.each(cases)("%s in %s: masked, captured for the sibling, safe parts kept", (_form, _position, path, build, shown) => {
+      const out = report(build(`https://api.example.test${path}`));
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+      expect(String(shown(out.results[0]))).toContain("safe.example.test");
+    });
+
+    it.each(positions)("keeps a spanning URL with nothing to mask as written in %s", (_position, build, shown) => {
+      const url = "https://api.example.test/cb/next=https:/safe.example.test/x/y";
+      expect(shown(report(build(url)).results[0])).toBe(url);
+    });
+
+    it.each([["a;x=https:"], ["next=https%3A"]])("reads a run of %s segments in linear work (path-nested-url-reading-cost)", (segment) => {
+      const time = (n: number) => {
+        const url = `https://api.example.test/${Array.from({ length: n }, () => segment).join("/")}`;
+        let best = Number.POSITIVE_INFINITY;
+        for (let run = 0; run < 3; run += 1) {
+          const started = performance.now();
+          sanitizeRequestResult({ name: "r", status: "error", url, error: `failed ${url}`, request: { method: "GET", url, headers: {} } } as never);
+          best = Math.min(best, performance.now() - started);
+        }
+        return best;
+      };
+      time(250);
+      // Eight times the input: linear work gives about 8.
+      expect(time(4000) / time(500)).toBeLessThan(24);
+    });
+  });
+
+  describe("structured-json-credential-capture: a code exchange in every pair form the walker reads", () => {
+    const grant = "authorization_code";
+    const bodies: Array<[string, string]> = [
+      ["object members", `{"grant_type":"${grant}","code":"${V}"}`],
+      ["[name, value] pairs at the root", `[["grant_type","${grant}"],["code","${V}"]]`],
+      ["{name, value} objects at the root", `[{"name":"grant_type","value":"${grant}"},{"name":"code","value":"${V}"}]`],
+      ["members nested in an object", `{"params":{"grant_type":"${grant}","code":"${V}"}}`],
+      ["a grant_type the parser drops", `{"grant_type":"${grant}","code":"${V}","grant_type":"client_credentials"}`],
+    ];
+    const asText = bodies.map(([label, body]) => [`${label}, as text`, body] as const);
+    const asObject = bodies.slice(0, 4).map(([label, body]) => [`${label}, as a parsed object`, JSON.parse(body) as unknown] as const);
+
+    it.each([...asText, ...asObject])("%s: the code is captured and masked wherever it is echoed", (_label, body) => {
+      const request = { method: "POST", url: "https://idp.example.test/token", headers: { "content-type": "application/json" }, body };
+      const out = report({ ...base(), request });
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+
+    it.each([
+      ["a number", () => Number("9988" + "7766")],
+      ["a bigint", () => BigInt("9988" + "7766")],
+    ])("captures %s leaf inside a masked container in every diagnostic position", (_label, make) => {
+      const leaf = make();
+      const digits = String(leaf);
+      for (const place of ["expected", "actual"] as const) {
+        const out = sanitizeRunReport({ results: [{ ...base(), status: "failed", assertions: [{ passed: false, [place]: { client_secret: [leaf] } }] }, { ...sibling, error: `echo ${digits}` }] } as never) as unknown as { results: Array<Record<string, any>> };
+        expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+      }
+    });
+  });
+
+  describe("report-diagnostic-credential-capture: every member at any depth of the result and the report", () => {
+    const forms: Array<[string, () => unknown]> = [
+      ["a {name, value} object", () => ({ name: "access_token", value: V })],
+      ["a [name, value] pair", () => ["access_token", V]],
+      ["a credential member", () => ({ access_token: V })],
+      ["a deep credential member", () => ({ a: { b: [{ access_token: V }] } })],
+    ];
+    const positions: Array<[string, (node: unknown) => [Record<string, any>, Record<string, unknown>?]]> = [
+      ["a result member", (node) => [{ ...base(), details: node }]],
+      ["request.details", (node) => [{ ...base(), request: { ...base().request, details: node } }]],
+      ["response.details", (node) => [{ ...base(), response: { status: 200, headers: {}, body: "", details: node } }]],
+      ["a redirect hop member", (node) => [{ ...base(), response: { status: 200, headers: {}, body: "", redirects: [{ status: 302, url: "https://h.example.test/", location: "/x", details: node }] } }]],
+      ["a warning", (node) => [{ ...base(), warnings: [node] }]],
+      ["an attempt member", (node) => [{ ...base(), attempts: [{ attempt: 1, details: node }] }]],
+      ["an assertion's expected", (node) => [{ ...base(), status: "failed", assertions: [{ passed: false, expected: node }] }]],
+      ["an assertion member", (node) => [{ ...base(), status: "failed", assertions: [{ passed: false, details: node }] }]],
+      ["report metadata", (node) => [base(), { metadata: node }]],
+      ["summary details", (node) => [base(), { summary: { total: 2, details: node } }]],
+    ];
+    const cases = forms.flatMap(([form, make]) => positions.map(([position, build]) => [form, position, make, build] as const));
+
+    it.each(cases)("%s in %s is registered before any field is emitted", (_form, _position, make, build) => {
+      const [result, extra] = build(make());
+      const out = report(result, extra);
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+
+    it("marks a result with an unreadable node incomplete and still reads the node's siblings", () => {
+      const expected = { name: "access_token", value: V, get broken(): string { throw new Error("unreadable"); } };
+      const out = report({ ...base(), status: "failed", error: "check failed", assertions: [{ passed: false, expected }] });
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+      expect(out.results[0].error).not.toBe("check failed");
+    });
+
+    it("reads every readable pair of a header list after one that throws (header-map-incomplete-sibling-capture)", () => {
+      const bad: unknown[] = ["x", "y"];
+      Object.defineProperty(bad, 1, { get() { throw new Error("unreadable"); } });
+      const out = report({ ...base(), response: { status: 200, headers: [bad, ["authorization", `Bearer ${V}`]], body: "" } });
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+  });
+
+  describe("redirect-resolution-repeated-base-work: the base of a URL header after a hop without its URL", () => {
+    it.each([
+      ["a later hop's own URL re-establishes it", [{ status: 302, location: "http://h2.example.test/b" }, { status: 302, url: "http://h2.example.test/b", location: "/c" }]],
+      ["an absolute Location gives it", [{ status: 302, location: "http://h2.example.test/b" }]],
+      ["no hop gives it: both readings of the scheme", [{ status: 302, location: "/b" }]],
+    ])("%s: the Location's value is captured and the result withheld", (_label, redirects) => {
+      const out = report({ ...base(), response: { status: 200, headers: { location: `http:/access_token=${V}` }, body: "", redirects } });
+      expect(JSON.stringify(out)).not.toContain(V);
+      expect(out.results[0].response.headers.location).toMatch(/withheld/);
+      expect(out.results[1].error).toBe(`echo ${REDACTED}`);
+    });
+  });
+});

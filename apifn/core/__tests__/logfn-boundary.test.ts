@@ -123,4 +123,15 @@ describe("LogFn run state (logfn-run-state-retention)", () => {
     expect(logged(logfn)).not.toContain(V);
     expect(logfn.error).not.toHaveBeenCalled();
   });
+
+  it("releases a run's raw results even when its onComplete throws (logfn-run-state-retention)", () => {
+    const logfn = mockLogFn();
+    const reporter = logfnReporter(logfn as unknown as LogFnClient);
+    reporter.onStart({ info: { name: "A" } } as never, { environment: { name: "a", variables: {} } } as never);
+    reporter.onRequestComplete({ name: "one", method: "GET", url: "https://h.example.test/a", status: "error", error: `echo ${V}`, duration: 1 } as never);
+    const unreadable = { duration: 1, summary: { get total(): number { throw new Error("unreadable report"); } } };
+    expect(() => reporter.onComplete(unreadable as never)).toThrow("unreadable report");
+    reporter.onComplete({ duration: 1, summary: {} } as never);
+    expect(logfn.error).not.toHaveBeenCalled();
+  });
 });

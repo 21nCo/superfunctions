@@ -90,8 +90,10 @@ export function logfnReporter(logfn: LogFnClient): LogfnRunReporter {
             }
         },
         onComplete(unsanitized: LogfnRunReport) {
-            const report = boundary.report(withResults(unsanitized, streamed));
+            // The buffer is released before anything that may throw, so a later run never replays it.
+            const results = streamed;
             streamed = [];
+            const report = boundary.report(withResults(unsanitized, results));
             // Each request's name, URL and diagnostics, sanitized with the complete registry: one info record for a
             // passed or skipped request, one error-level record for a failed or errored one.
             for (const result of Array.isArray(report.results) ? report.results : []) {

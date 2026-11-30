@@ -190,11 +190,7 @@ export function collectableBy(policy: string, value: unknown, oauth: boolean): b
   return typeof value === "string" && value.length >= 8 && isOpaqueValue(value);
 }
 
-/**
- * The name's part of collectable's decision, the same for every value: two names with one policy admit the same
- * values. A configured name (redactHeaders: Code, X-Credential-Count) is a credential whatever its value, before the
- * count and generic code rules; any other is a code, strong or weak name, and a count name (+count) refuses numbers.
- */
+/** The name's part of collectable's decision: configured (whatever the value), else code, strong or weak, +count refusing numbers. */
 export function capturePolicy(key: string, names: ReadonlySet<string>): string {
   if (names.has(key.trim().toLowerCase())) return "configured";
   const policy = lastForm(key) === "code" ? "code" : isStrongName(key, names) ? "strong" : "weak";
@@ -279,13 +275,31 @@ const COOKIE_WORD_END = /(?:sid|sessid|session|sessionid|auth|token|csrf|xsrf|jw
 /** A credential word starting a cookie word (sessionstate, tokenv2, authn), never another word around it (sidebar, author). */
 const COOKIE_WORD_START = /^(?:sess|token|csrf|xsrf|jwt|secret|passw|remember|auth(?!or(?!iz)))/;
 
-/**
- * A text leaf inside a masked credential container that is recorded: token-shaped, or 8+ characters with no space
- * that are not a plain word (test!auth!value, a+b:c), so a container's words (Bearer, never) are not.
- */
+/** A recorded text leaf of a masked container: token-shaped, or 8+ non-space characters that are not a plain word (test!auth!value). */
 export const isLeafShaped = (value: string): boolean =>
   isTokenShaped(value) || (value.length >= 8 && !/\s/.test(value) && /[^A-Za-z]/.test(value) && /[A-Za-z0-9]/.test(value));
 
 /** A value shaped like a token: 8+ token68 characters, not a plain word. */
 export const isTokenShaped = (value: string): boolean =>
   /^[A-Za-z0-9\-._~+/]{8,}=*$/.test(value) && (/[^A-Za-z]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)));
+
+/** A grant_type that exchanges a code (authorization_code, a device_code URN): there a code member is the credential whatever it looks like. */
+export const isCodeExchange = (key: unknown, value: unknown): boolean =>
+  typeof key === "string" && OAUTH_EXCHANGE_KEYS.has(key) && typeof value === "string" && /(?:^|[^A-Za-z0-9])code$/i.test(value.trim());
+
+/** Whether a body names a code grant at any depth in a pair form the JSON walker reads (member, {name, value}, [name, value]); data properties only. */
+export function isExchangeBody(root: unknown): boolean {
+  const pending = [root];
+  const seen = new Set<unknown>();
+  while (pending.length > 0 && seen.size < 100_000) {
+    const node = pending.pop();
+    if (node === null || typeof node !== "object" || seen.has(node)) continue;
+    seen.add(node);
+    const members = Object.entries(Object.getOwnPropertyDescriptors(node)).flatMap(([key, item]) => (item.enumerable && "value" in item ? [[key, item.value as unknown] as const] : []));
+    const slot = (keys: ReadonlySet<string>): unknown => members.find(([key]) => keys.has(key.toLowerCase()))?.[1];
+    const pairs = Array.isArray(node) ? (members.length === 2 ? [[members[0][1], members[1][1]]] : []) : [[slot(NAME_KEYS), slot(VALUE_KEYS)]];
+    if ([...members, ...pairs].some(([key, value]) => isCodeExchange(key, value))) return true;
+    pending.push(...members.map(([, value]) => value));
+  }
+  return false;
+}

@@ -256,7 +256,8 @@ export function safe<T, F>(work: () => T, fallback: F): T | F {
 export function nestedKind(value: string): "url" | "params" | "both" | undefined {
   // An absolute URL (with a scheme the parser accepts) is a URL first; with an = its list reading is added.
   const text = urlText(value);
-  if (schemeOf(text) && safe(() => new URL(value), undefined)) return value.includes("=") ? "both" : "url";
+  // A special scheme alone (https:) never parses: not read, so a run of them costs no parser errors.
+  if (schemeOf(text) && !(BARE_SCHEME.test(text) && SPECIAL_SCHEMES.has(text.toLowerCase())) && safe(() => new URL(value), undefined)) return value.includes("=") ? "both" : "url";
   // Leading C0 controls, spaces, tabs and newlines, which the parser removes, never hide a rooted reference (a space before // and userinfo).
   if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/?#]/.test(text)) return "url";
   if (value.includes("=")) return "params";

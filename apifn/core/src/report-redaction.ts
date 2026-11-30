@@ -49,8 +49,7 @@ export function truncateUtf8(text: string, maxBytes: number): string {
 }
 
 /**
- * A redacted body capped at limit bytes. A body cut in this pass, or before it (wasCut: in an earlier pass, recorded
- * when it was cut, before a later-known value could shrink it, or upstream by the runner), also loses an end that begins a known value: what a cut through a
+ * A redacted body capped at limit bytes. A body cut in this pass or before it (wasCut, or upstream) also loses an end that begins a known value: what a cut through a
  * value left behind. The cap holds after that trim.
  */
 function capBody(text: string, limit: number, registry: CredentialRegistry, wasCut: boolean): { text: string; cut: boolean } {
@@ -183,15 +182,36 @@ function prepare(result: unknown, ctx: Context): Prepared {
     () => response && ctx.registry.collectResponse({ ...response, headers: responseFields, redirects, url: prepared.requestUrl }),
   ].map((work) => safe(() => (work(), true), false));
   prepared.broken = broken || collected.includes(false);
-  // Diagnostics and unknown members are collected item by item as the display walks them (a parsed body, never under
-  // the list's own name: assertions names a credential), before any field is emitted, so a value one masks
-  // ({name: "access_token", value: V}) is masked where another echoes it. Text the collector cannot read fully
-  // does not withhold the exchange.
-  // The URL, request and response were collected structurally above (a URL read as text registers its syntax).
-  const { url: _url, request: _request, response: _response, warnings: _warnings, attempts: _attempts, assertions: _assertions, ...others } = source;
-  const items = [others, ...(["warnings", "attempts", "assertions"] as const).flatMap((key) => prepared.lists[key] ?? [source[key]])];
-  for (const item of items) safe(() => ctx.registry.collectResponse({ body: [item] }), undefined);
+  // Every other field is collected by the emitter itself, run once in collect mode before any field is emitted.
+  emit(prepared, ctx, 0, false, false, true);
   return prepared;
+}
+
+/** Registers what the emitter masks in a plain value ([value]: never under a list's name), from a snapshot; unreadable nodes call lost. */
+function register(item: unknown, ctx: Context, lost: () => void): undefined {
+  if (item !== undefined) safe(() => ctx.registry.collectResponse({ body: [snapshot(item, lost)] }), undefined);
+  return undefined;
+}
+
+/** A plain copy of value (own enumerable members, shared references and cycles kept), without recursion; an unreadable member calls lost. */
+function snapshot(value: unknown, lost: () => void): unknown {
+  const copies = new Map<object, Loose>();
+  const pending: Array<[object, Loose]> = [];
+  const copyOf = (node: unknown): unknown => {
+    if (node === null || typeof node !== "object") return node;
+    if (!copies.has(node)) pending.push([node, copies.set(node, Array.isArray(node) ? ([] as unknown as Loose) : {}).get(node)!]);
+    return copies.size > 100_000 ? lost() : copies.get(node);
+  };
+  const root = copyOf(value);
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const [node, copy] = next;
+    for (const key of safe(() => Object.keys(node), undefined) ?? (lost(), [])) {
+      const read = safe(() => ({ item: (node as Loose)[key] }), undefined);
+      if (read) Object.defineProperty(copy, key, { value: copyOf(read.item), enumerable: true, writable: true, configurable: true });
+      else lost();
+    }
+  }
+  return root;
 }
 
 /** A display map of header fields: repeated Set-Cookie fields joined by a line break, others by a comma; names are own properties. */
@@ -232,14 +252,17 @@ const COUNT_KEYS = new Set(["total", "passed", "failed", "skipped", "errors", "d
  * runner's provenance warnings, and names and paths sanitized against the registry. Every other value (URLs,
  * header values, bodies, errors, assertion text, unknown members, a non-number where a number belongs) is withheld.
  */
-function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = false, wasCut = false): Loose {
-  const { source, request, response, requestHeaders, responseHeaders, requestFields, responseFields, redirects, lists, requestUrl, broken } = prepared;
-  const value = (item: unknown): unknown => field(() => sanitizeValue(item, ctx));
+function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = false, wasCut = false, collect = false): Loose {
+  const { source, request, response, requestHeaders, responseHeaders, requestFields, responseFields, redirects, lists, requestUrl } = prepared;
+  // Collect mode registers each plain value (URLs, headers and bodies were collected structurally).
+  const broken = prepared.broken && !collect;
+  const lost = (): void => void (prepared.broken = true);
+  const value = (item: unknown): unknown => (collect ? register(item, ctx, lost) : field(() => sanitizeValue(item, ctx)));
   const derived = (item: unknown): unknown => (broken && item !== undefined ? WITHHELD : value(item));
   /** A member of an allow-listed type stays; any other value is sanitized, or withheld under incomplete provenance. */
   const kept = (item: unknown, type: string): unknown => (typeof item === type ? item : derived(item));
   const url = (item: unknown, base?: unknown): unknown =>
-    broken && item !== undefined ? WITHHELD : typeof item === "string" ? field(() => urlIn(item, ctx, typeof base === "string" ? base : undefined)) : value(item);
+    broken && item !== undefined ? WITHHELD : typeof item !== "string" ? value(item) : collect ? undefined : field(() => urlIn(item, ctx, typeof base === "string" ? base : undefined));
   /** Withholds every member's value under incomplete provenance (the names stay, scrubbed of known values). */
   const withheld = (item: Loose): Loose => (broken ? Object.fromEntries(Object.keys(item).map((key) => [ctx.registry.scrub(key), WITHHELD])) : item);
   /** The fields of item not named in known, sanitized as JSON (credential members redacted, functions dropped). */
@@ -247,13 +270,13 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
     const extra: Loose = {};
     for (const [key, entry] of Object.entries(item)) if (!known.includes(key)) extra[key] = entry;
     if (broken) return withheld(extra);
-    const out = field(() => walkJson(extra, ctx));
+    const out = value(extra);
     return isRecord(out) ? out : {};
   };
   const record = (item: unknown, build: (entry: Loose) => Loose): unknown => (isRecord(item) ? build(item) : derived(item));
   let cut = false;
   const body = (item: unknown, headers: Record<string, string> | undefined, limit = Number.POSITIVE_INFINITY, size?: unknown): unknown => {
-    if (item === undefined || broken) return item === undefined ? item : WITHHELD;
+    if (item === undefined || broken || collect) return item === undefined || collect ? undefined : WITHHELD;
     if (typeof item !== "string") return value(item);
     const contentType = headerValue(Object.entries(headers ?? {}), "content-type");
     // A body the runner clipped before this boundary (its original size, in bytes, exceeds the text) is a cut body too.
@@ -306,7 +329,7 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
       headers: field(() =>
         broken
           ? Object.fromEntries(Object.keys(requestHeaders ?? {}).map((name) => [ctx.registry.scrub(name), WITHHELD]))
-          : redactHeaderMap(requestFields ?? [], ctx, requestUrl),
+          : collect ? {} : redactHeaderMap(requestFields ?? [], ctx, requestUrl),
       ),
       ...(request.body === undefined ? {} : { body: body(request.body, requestHeaders) }),
     };
@@ -319,7 +342,7 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
       headers: field(() =>
         broken
           ? Object.fromEntries(Object.keys(responseHeaders ?? {}).map((name) => [ctx.registry.scrub(name), WITHHELD]))
-          : redactHeaderMap(responseFields ?? [], ctx, finalUrl(requestUrl, redirects ?? [])),
+          : collect ? {} : redactHeaderMap(responseFields ?? [], ctx, finalUrl(requestUrl, redirects ?? [])),
       ),
       body: body(response.body, responseHeaders, bodyLimit, response.size),
       ...(redirects
@@ -336,6 +359,7 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
           : {}),
     };
   } else if ("response" in source) out.response = derived(source.response);
+  if (collect) return out;
   sanitizedResults.add(out);
   if (cut) cutBodies.add(out);
   return out;
@@ -381,6 +405,7 @@ export function sanitizeRunReport<T extends object>(report: T, options: Sanitize
   };
   const summary = source.summary;
   const members = Object.fromEntries(Object.entries(source).filter(([key]) => key !== "results" && key !== "summary"));
+  for (const entry of [members, summary]) register(entry, ctx, () => prepared?.forEach(({ item }) => (item.broken = true)));
   const out: Loose = plain(members, counts(members));
   if (isRecord(summary)) out.summary = plain(summary, counts(summary));
   else if (summary !== undefined) out.summary = field(() => sanitizeValue(summary, ctx));

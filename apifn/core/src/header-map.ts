@@ -18,12 +18,14 @@ function push(out: Pairs, name: unknown, value: unknown): boolean {
   return true;
 }
 
+const safeRead = (work: () => boolean): boolean => { try { return work(); } catch { return false; } };
+
 function readInto(headers: object, out: Pairs): boolean {
   let all = true;
   if (Array.isArray(headers)) {
-    for (const pair of headers as unknown[]) {
-      // A malformed pair marks the map incomplete; its readable siblings are still read, so their credentials are known.
-      all = (Array.isArray(pair) && pair.length === 2 && push(out, pair[0], pair[1])) && all;
+    for (let i = 0; i < headers.length; i += 1) {
+      // A malformed or unreadable pair marks the map incomplete; its readable siblings are still read, so their credentials are known.
+      all = safeRead(() => ((pair: unknown) => Array.isArray(pair) && pair.length === 2 && push(out, pair[0], pair[1]))(headers[i])) && all;
     }
     return all;
   }
