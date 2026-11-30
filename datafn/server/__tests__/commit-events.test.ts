@@ -31,6 +31,7 @@ import {
   serveCleanup,
 } from "./helpers/commit-events-fixture.js";
 import { DbIdempotencyStore } from "../src/execution/idempotency-db.js";
+import { scopeIdempotencyStore, type MutationResult } from "../src/execution/idempotency.js";
 import { applyRelationDeletePolicies } from "../src/execution/mutation/relations.js";
 
 function pgliteAsPool(pg: PGlite): PostgresPool {
@@ -1984,6 +1985,134 @@ describe.each<[string, () => Promise<Adapter>]>([
         expect(message).toMatch(/delete refused by a relation policy/);
         expect(context!.diagnostics).toEqual(diagnostics);
       }
+    },
+  );
+});
+
+// Messages an earlier release stored with a RELATION_RESTRICTED refusal (it
+// named the restricted row), and the message a replay reports instead.
+const legacyRestrictedReceipts: Array<[string, string, string]> = [
+  [
+    "a declared foreign-key relation",
+    'Cannot delete private-descendant-f; relation "pins" still references it',
+    'Cannot delete the record; relation "pins" still references it',
+  ],
+  [
+    "a declared many-many relation",
+    'Cannot delete private-descendant-f; relation "tags" still references it',
+    'Cannot delete the record; relation "tags" still references it',
+  ],
+  [
+    "a relation the schema does not declare",
+    'Cannot delete x; relation "private-descendant-r" still references it',
+    "Cannot delete the record; a relation still references it",
+  ],
+  [
+    "an id that imitates the message",
+    'Cannot delete private-descendant-f; relation "pins" still references it; relation "private-descendant-r" still references it',
+    "Cannot delete the record; a relation still references it",
+  ],
+  [
+    "an unrecognized message",
+    "Cannot delete private-descendant-f",
+    "Cannot delete the record; a relation still references it",
+  ],
+];
+
+describe.each<[string, () => Promise<Adapter>]>([
+  ["memory", async () => memoryAdapter() as Adapter],
+  ["PostgreSQL (PGlite)", pgliteRestricted],
+])("DATA-54 replay of a relation refusal stored before upgrade (%s)", { timeout: 60_000 }, (_name, makeDb) => {
+  it.each(legacyRestrictedReceipts)(
+    "replays a stored refusal through %s without its id, deduplicated and not run again, on /mutation, REST, /transact and /push",
+    async (_scenario, legacyMessage, expected) => {
+      const db = await makeDb();
+      const logged: Array<[string, Record<string, unknown> | undefined]> = [];
+      const log = (message: string, context?: Record<string, unknown>) => void logged.push([message, context]);
+      const app = await serveCleanup(db, [recordEventsPlugin(["owner", "folder"])], {
+        schema: restrictedSchema,
+        rest: true,
+        logger: { error: log, info: log },
+      });
+      // Nothing restricts the delete now: running it again would delete the
+      // owner, cascade to the folder and enqueue their events.
+      for (const fields of [
+        { resource: "owner", operation: "insert", id: "o1", record: {} },
+        { resource: "folder", operation: "insert", id: "private-descendant-f", record: { ownerId: "o1" } },
+      ]) {
+        const res = await app.send("mutation", app.mutation(fields));
+        expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
+      }
+      logged.length = 0;
+
+      // The receipts an earlier release stored for each request, under the
+      // request's own scope (the default namespace, no actor).
+      const store = scopeIdempotencyStore(new DbIdempotencyStore(db, "datafn"), { namespace: "datafn" });
+      const legacy = (mutationId: string): MutationResult => ({
+        ok: false,
+        mutationId,
+        affectedIds: [],
+        errors: [{ code: "RELATION_RESTRICTED", message: legacyMessage, path: "id", retryable: false }],
+        deduped: false,
+      });
+      const keys: Array<[string, string]> = [
+        ["c", "legacy-mutation"],
+        ["c", "legacy-rest"],
+        ["c", "legacy-transact"],
+        ["c", "legacy-transact-non-atomic"],
+        ["client:push", "legacy-push"],
+      ];
+      for (const [clientId, mutationId] of keys) await store.set(clientId, mutationId, legacy(mutationId));
+
+      const remove = (clientId: string, mutationId: string) => ({ version: 1, clientId, mutationId, resource: "owner", operation: "delete", id: "o1" });
+      // Each route's reply: the error with its terminal flag where the route
+      // reports one, and the deduplication flag where it reports one.
+      type Reply = { status: number; code: unknown; message: unknown; path: unknown; retryable?: unknown; deduped?: unknown };
+      const replays: Array<[string, () => Promise<{ status: number; body: Json }>, (res: { status: number; body: Json }) => Reply]> = [
+        // A single /mutation reports a RELATION_RESTRICTED result as a 409 error (REST, through it, as a 400).
+        ["/mutation", () => app.send("mutation", remove("c", "legacy-mutation")),
+          ({ status, body }) => ({ status, code: body.error.code, message: body.error.message, path: body.error.details.path })],
+        ["REST DELETE", async () => {
+          const res = await app.server.router.handle(
+            new Request("http://localhost/datafn/resources/owner/o1?clientId=c&mutationId=legacy-rest", { method: "DELETE" }),
+          );
+          return { status: res.status, body: (await res.json()) as Json };
+        }, ({ status, body }) => ({ status, code: body.error.code, message: body.error.message, path: body.error.details.path })],
+        ["/transact", () => app.send("transact", { atomic: true, steps: [{ mutation: remove("c", "legacy-transact") }] }),
+          ({ status, body }) => ({ status, ...body.result.results[0].errors[0], deduped: body.result.results[0].deduped })],
+        ["/transact (atomic: false)", () => app.send("transact", { atomic: false, steps: [{ mutation: remove("c", "legacy-transact-non-atomic") }] }),
+          ({ status, body }) => ({ status, ...body.result.results[0].errors[0], deduped: body.result.results[0].deduped })],
+        ["/push", () => app.send("push", { clientId: "client:push", mutations: [remove("client:push", "legacy-push")] }),
+          ({ status, body }) => ({ status, ...body.result.errors[0] })],
+      ];
+      const expectedReplies: Record<string, Reply> = {
+        "/mutation": { status: 409, code: "RELATION_RESTRICTED", message: expected, path: "id" },
+        "REST DELETE": { status: 400, code: "RELATION_RESTRICTED", message: expected, path: "id" },
+        "/transact": { status: 200, code: "RELATION_RESTRICTED", message: expected, path: "id", retryable: false, deduped: true },
+        "/transact (atomic: false)": { status: 200, code: "RELATION_RESTRICTED", message: expected, path: "id", retryable: false, deduped: true },
+        "/push": { status: 400, code: "RELATION_RESTRICTED", message: expected, path: "id", retryable: false },
+      };
+      for (const [route, send, replyOf] of replays) {
+        // Twice: the stored receipt keeps settling the request.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const res = await send();
+          const text = JSON.stringify(res.body);
+          expect(replyOf(res), `${route}: ${text}`).toMatchObject(expectedReplies[route]);
+          expect(text, route).not.toContain("private-descendant");
+          expect(text, route).not.toContain("Cannot delete x");
+        }
+      }
+      // /transact also reports the first error on the step.
+      const step = (await app.send("transact", { atomic: true, steps: [{ mutation: remove("c", "legacy-transact") }] })).body.result.results[0];
+      expect(step.error).toEqual({ code: "RELATION_RESTRICTED", message: expected, path: "id" });
+
+      // Nothing ran again: the rows are kept, with no event and no fresh
+      // refusal, and every stored receipt is unchanged.
+      expect((await db.findMany({ model: "owner", where: [], namespace: "datafn" } as any)).map((row: any) => row.id)).toEqual(["o1"]);
+      expect((await db.findMany({ model: "folder", where: [], namespace: "datafn" } as any)).map((row: any) => row.id)).toEqual(["private-descendant-f"]);
+      expect(await events(db)).toEqual([]);
+      expect(logged.filter(([message]) => /delete refused by a relation policy/.test(message))).toEqual([]);
+      for (const [clientId, mutationId] of keys) expect(await store.get(clientId, mutationId)).toEqual(legacy(mutationId));
     },
   );
 });

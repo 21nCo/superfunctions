@@ -24061,7 +24061,7 @@ DataFn follows [semver](https://semver.org/): until 1.0 minor versions may inclu
 
 **Bug fixes**
 
-- A delete refused by a `restrict` relation (`RELATION_RESTRICTED`) names only the relation: `Cannot delete the record; relation "<relation>" still references it`. It no longer includes a row id, because the restricted row can be a descendant a cascade reached that the caller never named. The server logs the row's identity for operators.
+- A delete refused by a `restrict` relation (`RELATION_RESTRICTED`) names only the relation: `Cannot delete the record; relation "<relation>" still references it`. It no longer includes a row id, because the restricted row can be a descendant a cascade reached that the caller never named. The server logs the row's identity for operators. A retried request answered from a refusal stored by an earlier release gets the same message (or `Cannot delete the record; a relation still references it` when the stored message does not name a relation the schema declares); the stored result is not changed.
 - Private shareable queries resolve principal membership and hierarchy for the current request. Revoking a membership or a hierarchy edge is visible on the next read.
 - Query filters and mutation `if` guards follow the same read policy as `select`, including relation dot-paths and `$any` / `$all` / `$none` filters. A field the caller cannot read is `403`, not a predicate.
 - A transact step is classified once for schema validation, authorization, and execution. A bare mutation whose `id` is not a string is rejected the same way as the wrapped form, and that step does not run.

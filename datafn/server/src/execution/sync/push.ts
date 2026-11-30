@@ -26,6 +26,7 @@ import { canReadEveryField, isPrivateShareableResource, resolveAccessLevel } fro
 import {
   applyInactivePropagation,
   applyRelationDeletePolicies,
+  publicReplayErrors,
   relationRefusalLogDiagnostics,
   collectInactivePropagationSeeds,
   executeRelate,
@@ -1286,7 +1287,9 @@ export async function executePush(
       batchLocalSeen.set(batchKey, true);
       return;
     }
-    errors.push({ mutationId: mut.mutationId, code: stored.errors[0].code, message: stored.errors[0].message, path: stored.errors[0].path || "$", retryable: false });
+    // A refusal stored by an earlier release may name a private row.
+    const [error] = publicReplayErrors(schema, stored.errors);
+    errors.push({ mutationId: mut.mutationId, code: error.code, message: error.message, path: error.path || "$", retryable: false });
     batchLocalSeen.set(batchKey, false);
   }
 

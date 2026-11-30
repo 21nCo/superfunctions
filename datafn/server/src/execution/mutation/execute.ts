@@ -18,6 +18,7 @@ import { findSystemFieldWrite, normalizeRelationFkRecord, resolveCapabilities } 
 import {
   applyInactivePropagation,
   applyRelationDeletePolicies,
+  publicReplayErrors,
   relationRefusalLogDiagnostics,
   collectInactivePropagationSeeds,
   executeRelate,
@@ -1345,6 +1346,8 @@ export async function executeMutation(
     const rev = replayedRevision(cached, mutation);
     return {
       ...replayed,
+      // A refusal stored by an earlier release may name a private row.
+      errors: publicReplayErrors(schema, cached.errors),
       ...(rev !== undefined && issuesRevisions(schema, mutation.resource) ? { rev } : {}),
       deduped: true,
     };

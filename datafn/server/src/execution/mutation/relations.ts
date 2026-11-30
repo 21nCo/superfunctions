@@ -648,7 +648,7 @@ function relationRestricted(relation: string, diagnostics: Record<string, unknow
   const refusal: RelationRefusal = {
     ok: false,
     code: "RELATION_RESTRICTED",
-    message: `Cannot delete the record; relation "${relation}" still references it`,
+    message: relationRestrictedMessage(relation),
     path: "id",
   };
   Object.defineProperty(refusal, "diagnostics", {
@@ -656,6 +656,43 @@ function relationRestricted(relation: string, diagnostics: Record<string, unknow
     enumerable: false,
   });
   return refusal;
+}
+
+function relationRestrictedMessage(relation: string): string {
+  return `Cannot delete the record; relation "${relation}" still references it`;
+}
+
+/** A replayed restrict refusal whose relation is not one of the schema's. */
+const RELATION_RESTRICTED_CONSTANT_MESSAGE = "Cannot delete the record; a relation still references it";
+
+/**
+ * The errors of a stored result, as a replay reports them. A stored
+ * RELATION_RESTRICTED refusal can predate the message above: earlier releases
+ * stored `Cannot delete <id>; relation "<relation>" still references it`, where
+ * the id can be a descendant the caller never named. A replay therefore never
+ * returns a stored refusal's text: it rebuilds the current message, keeping
+ * only a relation name the schema declares (a constant otherwise), with the
+ * same code and path, and terminal. Other errors are returned as stored.
+ * The stored result itself is not changed.
+ */
+export function publicReplayErrors(
+  schema: DatafnSchema,
+  errors: ReadonlyArray<{ code: string; message: string; path: string; retryable: boolean }> | undefined,
+): Array<{ code: string; message: string; path: string; retryable: boolean }> {
+  if (!Array.isArray(errors)) return [];
+  return errors.map((error) => {
+    if (error?.code !== "RELATION_RESTRICTED") return error;
+    const named = /; relation "([^"]*)" still references it$/.exec(String(error.message ?? ""))?.[1];
+    const declared = named !== undefined && (schema.relations ?? []).some((relation) =>
+      [relation.relation, relation.inverse, relation.type].includes(named),
+    );
+    return {
+      code: "RELATION_RESTRICTED",
+      message: declared ? relationRestrictedMessage(named) : RELATION_RESTRICTED_CONSTANT_MESSAGE,
+      path: "id",
+      retryable: false,
+    };
+  });
 }
 
 /** The operator-only details of a relation policy refusal, for a server log entry's context (empty otherwise). */
