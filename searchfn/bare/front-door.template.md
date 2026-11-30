@@ -24,8 +24,9 @@ one from the list under Packages.
 API: anything 0.2 exported that `@searchfn/client` does not export is gone, and the options and methods that remain
 accept only what the client's types declare. The main changes:
 
-- `SearchFn` is now an alias of `InMemorySearchFn`, an in-process engine that keeps nothing in IndexedDB. Its `add`,
-  `search`, `searchDetailed` and `remove` are synchronous, and `destroy()`, `flush()`, `addBulk()`,
+- `SearchFn` is now an alias of `InMemorySearchFn`, an in-process engine that keeps nothing in IndexedDB. All its methods
+  are synchronous (`add`, `search`, `searchDetailed`, `remove`, `getDocument`, `clear`, `exportSnapshot` and
+  `importSnapshot` return plain values, not promises), and `destroy()`, `flush()`, `addBulk()`,
   `addBulkWithRecovery()`, `exportWorkerSnapshot()` and `importWorkerSnapshot()` are gone.
 - 0.2's engine internals and FlexSearch migration helpers are no longer exported: `SearchEngine`, `IndexedDbManager`,
   `Indexer`, `QueryEngine`, `PipelineEngine`, `DocumentStatsManager`, `LruCache`, `StorageError`, `encodePostings`,
