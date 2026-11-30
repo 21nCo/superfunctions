@@ -1817,6 +1817,37 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
     expect(await scan).toHaveLength(2);
   }, 30_000);
 
+  it('never lets unrelated expiries pruned while a POST is pending overflow its watch, so a rejected token keeps its reported expiry', async () => {
+    const pages = (from: number, ids = 5000): RecordedResponse[] =>
+      Array.from({ length: Math.ceil(ids / 50) }, (_, page) => ({
+        status: 200,
+        body: listPage(Array.from({ length: Math.min(50, ids) }, (_, i) => ({ id: cfId(from + page * 50 + i), name })), page + 1, Math.ceil(ids / 50), ids),
+      }));
+    const answer = gate();
+    const denied: RecordedResponse = { status: 403, body: failure(9109, 'Unauthorized to access requested resource') };
+    const { minter, calls, advance } = minterWith([
+      ...pages(0xd00000),
+      ...pages(0xe00000),
+      ...pages(0xf00000, 1),
+      { after: answer.opened, then: { echo: {} } }, // reports the requested 12:10
+      { status: 200, body: listPage([], 1, 1) },
+      denied,
+      denied,
+      denied,
+      denied,
+    ]);
+    const held = [await minter.list({ namePrefix: name }), await minter.list({ namePrefix: name }), await minter.list({ namePrefix: name })];
+    expect(held.map((rows) => rows.length)).toEqual([5000, 5000, 1]);
+    const pending = rejection(minter.mint(request));
+    await vi.waitFor(() => expect(calls.at(-1)!.method).toBe('POST'));
+    advance(pastRequested); // 12:15: the 10,001 listed states and the requested 12:10 have passed
+    await minter.list({ namePrefix: name }); // prunes the listed states while the POST is pending
+    answer.open();
+    const error = await pending;
+    if (error.revokeHandle !== undefined) await minter.revoke(error.revokeHandle as never);
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(0); // past its reported 12:10: no cleanup request
+  }, 30_000);
+
   it('counts only unpinned confirmed deletes toward the cap, so a delete held pinned never evicts a newer one', async () => {
     const ids = Array.from({ length: CAP }, (_, i) => cfId(0x800000 + i));
     const first = gate();
