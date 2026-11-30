@@ -274,7 +274,10 @@ export async function serveCleanup(
     schema?: unknown;
     rest?: boolean;
     /** Receives the server's log entries (the operator logs). */
-    logger?: { error(message: string, context?: Record<string, unknown>): void };
+    logger?: {
+      error(message: string, context?: Record<string, unknown>): void;
+      info?(message: string, context?: Record<string, unknown>): void;
+    };
   } = {},
 ) {
   const tenant = options.tenant;

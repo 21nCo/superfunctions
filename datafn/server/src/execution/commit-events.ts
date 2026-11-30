@@ -120,8 +120,11 @@ export type DatafnCommitEventsErrorCode =
 
 export class DatafnCommitEventsError extends Error {
   readonly code: DatafnCommitEventsErrorCode;
-  /** The underlying failure, when there is one. */
-  readonly cause?: unknown;
+  /**
+   * The underlying failure, when there is one. Not enumerable (as on a
+   * native Error), so serializing the error does not include it.
+   */
+  declare readonly cause?: unknown;
   /**
    * Operator-only details (row ids the caller may not see): written to the
    * server's logs, never to a client response, a client error or an event.
@@ -137,7 +140,9 @@ export class DatafnCommitEventsError extends Error {
     super(message);
     this.name = "DatafnCommitEventsError";
     this.code = code;
-    if (options && "cause" in options) this.cause = options.cause;
+    if (options && "cause" in options) {
+      Object.defineProperty(this, "cause", { value: options.cause, enumerable: false });
+    }
     if (options?.diagnostics) {
       Object.defineProperty(this, "diagnostics", { value: Object.freeze({ ...options.diagnostics }), enumerable: false });
     }
@@ -576,6 +581,8 @@ function forgetFenceRow(db: Adapter, fenceId: string): void {
   FENCE_ROWS_READY.get(adapterIdentity(db))?.delete(fenceId);
 }
 
+const COMMIT_EVENT_PAYLOAD_NOT_JSON = "a commit event payload must be JSON";
+
 function validateEventInput(event: CommitEventInput): { type: string; payload: string } {
   if (!event || typeof event.type !== "string" || event.type.length === 0) {
     invalid("a commit event needs a non-empty type");
@@ -585,9 +592,15 @@ function validateEventInput(event: CommitEventInput): { type: string; payload: s
   try {
     payload = JSON.stringify(event.payload ?? null);
   } catch (error) {
-    invalid(`a commit event payload must be JSON: ${String(error)}`);
+    // What the payload's toJSON or getter threw can name rows the caller may
+    // not see, and this refusal reaches the client: its text goes only to
+    // the cause and the operator-only diagnostics.
+    throw new DatafnCommitEventsError("DATAFN_COMMIT_EVENTS_INVALID", COMMIT_EVENT_PAYLOAD_NOT_JSON, {
+      cause: error,
+      diagnostics: { serializerError: String(error) },
+    });
   }
-  if (payload === undefined) invalid("a commit event payload must be JSON");
+  if (payload === undefined) invalid(COMMIT_EVENT_PAYLOAD_NOT_JSON);
   return { type: event.type, payload };
 }
 
@@ -935,6 +948,40 @@ function eventFor(claimed: ClaimedEvent): DatafnCommitEvent {
   return { ...claimed.event, payload: parseStored(claimed.payload, "payload") };
 }
 
+/**
+ * Throws unless `row`, read back after a claim or authorization update, is
+ * still the event `claimed` holds: the same identity, payload, generation and
+ * attempts, and the state and decision the drainer acts on. A trigger or a
+ * column that rewrote any of them would otherwise let one idempotency key
+ * deliver different events or decisions; on a mismatch nothing is delivered
+ * (an authorization rolls back), and the event is retried with the error
+ * recorded.
+ */
+function assertClaimedRow(row: Record<string, unknown> | null, claimed: ClaimedEvent): void {
+  const { event } = claimed;
+  const expected: Record<string, string> = {
+    namespace: event.namespace,
+    namespace_key: claimed.namespaceKey,
+    type: event.type,
+    resource: event.resource,
+    record_id: event.recordId,
+    created_at: event.createdAt,
+    payload: claimed.payload,
+    state: claimed.state,
+    decision: claimed.decision,
+    generation: String(event.generation),
+    attempts: String(event.attempts),
+  };
+  for (const [column, value] of Object.entries(expected)) {
+    if (!row || String(row[column] ?? "") !== value) {
+      throw new DatafnCommitEventsError(
+        "DATAFN_COMMIT_EVENTS_STORAGE_MISMATCH",
+        `The commit event's stored ${column} changed while it was claimed; it is not delivered`,
+      );
+    }
+  }
+}
+
 function positiveInteger(value: number | undefined, fallback: number, name: string): number {
   if (value === undefined) return fallback;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) invalid(`${name} must be a positive integer`);
@@ -1049,9 +1096,9 @@ export async function drainCommitEvents(
   };
 
   for (const row of await dueEvents()) {
-    let claimed: ClaimedEvent | null;
+    let taken: { claimed: ClaimedEvent; stored: Record<string, unknown> } | null;
     try {
-      claimed = await claim(row);
+      taken = await claim(row);
     } catch (error) {
       // A contested claim can fail (a serialization failure or lock timeout
       // when another drainer updates the row first). Nothing was taken, so
@@ -1063,9 +1110,11 @@ export async function drainCommitEvents(
       });
       continue;
     }
-    if (!claimed) continue;
+    if (!taken) continue;
+    const { claimed } = taken;
     result.claimed += 1;
     try {
+      assertClaimedRow(taken.stored, claimed);
       assertNamespaceKey(claimed);
       if (claimed.state !== "authorized") {
         const outcome = await resolveClaimed(claimed);
@@ -1132,7 +1181,9 @@ export async function drainCommitEvents(
     }
   }
 
-  async function claim(row: Record<string, unknown>): Promise<ClaimedEvent | null> {
+  async function claim(
+    row: Record<string, unknown>,
+  ): Promise<{ claimed: ClaimedEvent; stored: Record<string, unknown> } | null> {
     const id = String(row.id);
     const generation = Number(row.generation ?? 0);
     const attempts = Number(row.attempts ?? 0) + 1;
@@ -1152,22 +1203,29 @@ export async function drainCommitEvents(
       },
     );
     if (claimedCount === 0) return null;
-    return {
-      namespaceKey: String(row.namespace_key ?? ""),
-      state: String(row.state),
-      payload: String(row.payload ?? ""),
-      decision: String(row.decision ?? ""),
+    // The row this claim holds, read back: a later claim has superseded it
+    // when it is gone, and the drain checks it against the scanned row
+    // (assertClaimedRow) before resolving or delivering anything.
+    const stored = await db.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, owned(id, generation + 1));
+    if (!stored) return null;
+    const text = (column: string) => String(row[column] ?? "");
+    const claimed: ClaimedEvent = {
+      namespaceKey: text("namespace_key"),
+      state: text("state"),
+      payload: text("payload"),
+      decision: text("decision"),
       event: {
         id,
-        namespace: String(row.namespace),
-        type: String(row.type),
-        resource: String(row.resource),
-        recordId: String(row.record_id),
-        createdAt: String(row.created_at),
+        namespace: text("namespace"),
+        type: text("type"),
+        resource: text("resource"),
+        recordId: text("record_id"),
+        createdAt: text("created_at"),
         attempts,
         generation: generation + 1,
       },
     };
+    return { claimed, stored };
   }
 
   /**
@@ -1229,7 +1287,11 @@ export async function drainCommitEvents(
         // a decision after this claim read the row: it is final, keep it.
         const current = await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, where);
         if (current && String(current.state) === "authorized") {
-          claimed.decision = String(current.decision ?? "");
+          // Delivered from this row: it must still be the claimed event.
+          const decided = { ...claimed, state: "authorized", decision: String(current.decision ?? "") };
+          assertClaimedRow(current, decided);
+          claimed.state = decided.state;
+          claimed.decision = decided.decision;
           return "authorized";
         }
         const decision = normalizeDecision(await options.resolve(eventFor(claimed), { db: tx }));
@@ -1254,8 +1316,14 @@ export async function drainCommitEvents(
         // replayed only while the state reads "authorized": a state or
         // decision the database stored differently rolls the decision back
         // instead, so the event stays queued and is retried.
-        assertStoredRow(await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, where), authorization);
-        claimed.decision = decision.payload;
+        // The event the resolver checked must also be the one stored, so
+        // every delivery under this key carries the same event.
+        const authorized = await tx.internal.findOne(COMMIT_EVENT_OUTBOX_TABLE, where);
+        assertStoredRow(authorized, authorization);
+        const decided = { ...claimed, ...authorization };
+        assertClaimedRow(authorized, decided);
+        claimed.state = decided.state;
+        claimed.decision = decided.decision;
         return "authorized";
       },
     );

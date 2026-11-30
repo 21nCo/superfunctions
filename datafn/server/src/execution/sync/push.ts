@@ -26,6 +26,7 @@ import { canReadEveryField, isPrivateShareableResource, resolveAccessLevel } fro
 import {
   applyInactivePropagation,
   applyRelationDeletePolicies,
+  relationRefusalLogDiagnostics,
   collectInactivePropagationSeeds,
   executeRelate,
   executeModifyRelation,
@@ -840,6 +841,13 @@ export async function executePush(
           namespace,
         );
         if (!relationPolicyResult.ok) {
+          // The restricted row's identity goes to the server's logs only.
+          logger?.info("Push delete refused by a relation policy", {
+            operation: "delete",
+            resource: mut.resource,
+            code: relationPolicyResult.code,
+            ...relationRefusalLogDiagnostics(relationPolicyResult),
+          });
           return relationPolicyResult;
         }
         await targetDb.delete({ model: mut.resource, where: [{ field: "id", operator: "eq", value: mut.id }], namespace });

@@ -41,6 +41,7 @@ import {
   uploadObject,
 } from "./helpers/commit-events-fixture.js";
 import { DbIdempotencyStore } from "../src/execution/idempotency-db.js";
+import { applyRelationDeletePolicies } from "../src/execution/mutation/relations.js";
 
 function pgliteAsPool(pg: PGlite): PostgresPool {
   const client = {
@@ -2769,5 +2770,356 @@ describe("DATA-54 commit event contract", () => {
     const left = await db.internal.findMany(COMMIT_EVENT_OUTBOX_TABLE, []);
     expect(objectIdsOf(left)).toEqual(["obj-later"]);
     expect(left[0]).toMatchObject({ state: "queued", generation: 1 });
+  });
+});
+
+/**
+ * Owner o1 cascades to its folder; a pin restricts deleting a folder, and so
+ * does a folder's tag (a many-many join row). The caller names only o1, so
+ * the folder and pin are private descendants it never named.
+ */
+const restrictedSchema = {
+  resources: [
+    { name: "owner", version: 1, fields: [] },
+    { name: "folder", version: 1, fields: [{ name: "ownerId", type: "string", required: false, nullable: true }] },
+    { name: "pin", version: 1, fields: [{ name: "folderId", type: "string", required: false, nullable: true }] },
+    { name: "tag", version: 1, fields: [] },
+  ],
+  relations: [
+    { from: "folder", to: "owner", type: "many-one", relation: "owner", fkField: "ownerId", onDelete: { to: "cascade" } },
+    { from: "pin", to: "folder", type: "many-one", relation: "pins", fkField: "folderId", onDelete: { to: "restrict" } },
+    { from: "folder", to: "tag", type: "many-many", relation: "tags", joinTable: "folder_tags", onDelete: { from: "restrict" } },
+  ],
+};
+
+async function pgliteRestricted(): Promise<Adapter> {
+  const pg = new PGlite();
+  const kysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
+  const db = kyselyAdapter({
+    db: kysely,
+    dialect: "postgres",
+    schema: { owner: "owner", folder: "folder", pin: "pin", tag: "tag", folder_tags: "folder_tags" },
+  }) as Adapter;
+  await db.rawSql!.execute(`CREATE TABLE "owner" (id text primary key, "__ns" text)`);
+  await db.rawSql!.execute(`CREATE TABLE "folder" (id text primary key, "__ns" text, "ownerId" text)`);
+  await db.rawSql!.execute(`CREATE TABLE "pin" (id text primary key, "__ns" text, "folderId" text)`);
+  await db.rawSql!.execute(`CREATE TABLE "tag" (id text primary key, "__ns" text)`);
+  await db.rawSql!.execute(`CREATE TABLE "folder_tags" (id text, "__ns" text, "from" text, "to" text, PRIMARY KEY ("__ns", id))`);
+  return db;
+}
+
+const restrictedScenarios: Array<[string, string, Json[], Record<string, unknown>]> = [
+  [
+    "a foreign key",
+    "pins",
+    [{ resource: "pin", operation: "insert", id: "private-descendant-p", record: { folderId: "private-descendant-f" } }],
+    { relation: "pins", id: "private-descendant-f", referencedBy: "pin" },
+  ],
+  [
+    "a many-many join row",
+    "tags",
+    [
+      { resource: "tag", operation: "insert", id: "t1", record: {} },
+      { resource: "folder", operation: "relate", id: "private-descendant-f", relations: { tags: "t1" } },
+    ],
+    { relation: "tags", resource: "folder", id: "private-descendant-f", joinTable: "folder_tags" },
+  ],
+];
+
+describe.each<[string, () => Promise<Adapter>]>([
+  ["memory", async () => memoryAdapter() as Adapter],
+  ["PostgreSQL (PGlite)", pgliteRestricted],
+])("DATA-54 relation refusals of a private descendant (%s)", { timeout: 60_000 }, (_name, makeDb) => {
+  it.each(restrictedScenarios)(
+    "refuses a cascade that reaches a descendant restricted by %s without disclosing its id, logging it for operators only, on /mutation, REST, /transact and /push",
+    async (_scenario, relation, setup, diagnostics) => {
+      const db = await makeDb();
+      const logged: Array<[string, Record<string, unknown> | undefined]> = [];
+      const log = (message: string, context?: Record<string, unknown>) => void logged.push([message, context]);
+      const app = await serveCleanup(db, [recordEventsPlugin(["owner", "folder"])], {
+        schema: restrictedSchema,
+        rest: true,
+        logger: { error: log, info: log },
+      });
+      for (const fields of [
+        { resource: "owner", operation: "insert", id: "o1", record: {} },
+        { resource: "folder", operation: "insert", id: "private-descendant-f", record: { ownerId: "o1" } },
+        ...setup,
+      ]) {
+        const res = await app.send("mutation", app.mutation(fields));
+        expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
+      }
+      logged.length = 0;
+
+      const keyed = () => app.send("mutation", { version: 1, clientId: "c", mutationId: "restricted-1", resource: "owner", operation: "delete", id: "o1" });
+      const refusals: Array<[string, () => Promise<{ status: number; body: Json }>, (body: Json) => Json]> = [
+        ["/mutation", () => app.remove("o1", "owner"), (body) => body.result?.errors?.[0] ?? body.error],
+        ["/mutation (keyed)", keyed, (body) => body.result?.errors?.[0] ?? body.error],
+        ["/mutation (replayed)", keyed, (body) => body.result?.errors?.[0] ?? body.error],
+        ["REST DELETE", async () => {
+          const res = await app.server.router.handle(
+            new Request("http://localhost/datafn/resources/owner/o1?clientId=c&mutationId=rest-restricted-1", { method: "DELETE" }),
+          );
+          return { status: res.status, body: (await res.json()) as Json };
+        }, (body) => body.result?.errors?.[0] ?? body.error],
+        ["/transact", () => app.transact([{ resource: "owner", operation: "delete", id: "o1" }]), (body) => body.result.results[0].errors[0]],
+        ["/transact (atomic: false)", () => app.transact([{ resource: "owner", operation: "delete", id: "o1" }], false), (body) => body.result.results[0].errors[0]],
+        ["/push", () => app.push([{ resource: "owner", operation: "delete", id: "o1" }]), (body) => body.result.errors[0]],
+      ];
+      for (const [route, send, errorOf] of refusals) {
+        const res = await send();
+        const text = JSON.stringify(res.body);
+        expect(String(errorOf(res.body)?.message), `${route}: ${text}`).toBe(`Cannot delete the record; relation "${relation}" still references it`);
+        expect(text, route).toContain("RELATION_RESTRICTED");
+        expect(text, route).not.toContain("private-descendant");
+      }
+
+      // Every refusal kept the rows, with no event.
+      expect((await db.findMany({ model: "owner", where: [], namespace: "datafn" } as any)).map((row: any) => row.id)).toEqual(["o1"]);
+      expect((await db.findMany({ model: "folder", where: [], namespace: "datafn" } as any)).map((row: any) => row.id)).toEqual(["private-descendant-f"]);
+      expect(await events(db)).toEqual([]);
+      // Each fresh refusal's log entry names the restricted row (a replay is
+      // answered from the stored result, without running the delete).
+      const diagnosed = logged.filter(([, context]) => context?.diagnostics !== undefined);
+      expect(diagnosed.length).toBe(refusals.length - 1);
+      for (const [message, context] of diagnosed) {
+        expect(message).toMatch(/delete refused by a relation policy/);
+        expect(context!.diagnostics).toEqual(diagnostics);
+      }
+    },
+  );
+});
+
+describe("DATA-54 relation refusals in the delete's execution backstop", () => {
+  it.each(restrictedScenarios)(
+    "refuses a row %s gained after validation without its id in the message",
+    async (_scenario, relation, setup, diagnostics) => {
+      const db = memoryAdapter() as Adapter;
+      const app = await serveCleanup(db, [], { schema: restrictedSchema });
+      for (const fields of [{ resource: "folder", operation: "insert", id: "private-descendant-f", record: {} }, ...setup]) {
+        const res = await app.send("mutation", app.mutation(fields));
+        expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
+      }
+      // The restricting row appears after validation read the table (a
+      // concurrent write), so only the execution pass finds it.
+      const restricting = relation === "pins" ? "pin" : "folder_tags";
+      let reads = 0;
+      const racing = new Proxy(db as any, {
+        get(target, key) {
+          const value = Reflect.get(target, key, target);
+          if (key === "findMany") {
+            return async (query: { model: string }) =>
+              query.model === restricting && reads++ === 0 ? [] : value.call(target, query);
+          }
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      }) as Adapter;
+      const result = await applyRelationDeletePolicies(racing, restrictedSchema as any, "folder", "private-descendant-f", "datafn");
+      expect(reads).toBe(2);
+      expect(result).toEqual({
+        ok: false,
+        code: "RELATION_RESTRICTED",
+        message: `Cannot delete the record; relation "${relation}" still references it`,
+        path: "id",
+      });
+      expect(JSON.stringify(result)).not.toContain("private-descendant");
+      expect({ ...diagnostics, ...(result as any).diagnostics }).toEqual(diagnostics);
+      expect((result as any).diagnostics.id).toBe("private-descendant-f");
+    },
+  );
+});
+
+describe.each(variants)("DATA-54 commit event payload refusals (%s)", { timeout: 60_000 }, (_name, makeDb) => {
+  it("refuses a payload the hook cannot serialize with a stable message, keeping the serializer's error for operators only, on /mutation, REST, /transact and /push", async () => {
+    const db = await makeDb();
+    const logged: Array<[string, Record<string, unknown> | undefined]> = [];
+    const log = (message: string, context?: Record<string, unknown>) => void logged.push([message, context]);
+    const rejections: unknown[] = [];
+    const plugin = datafnCommitEventsPlugin({
+      resources: ["attachment"],
+      async onDelete(ctx) {
+        // The payload's serializer fails with text naming a row the caller may not see.
+        const payload = { toJSON: () => { throw new Error("cannot serialize private-descendant-x"); } };
+        try {
+          await ctx.enqueueCommitEvent({ type: EVENT_TYPE, payload: payload as never });
+        } catch (error) {
+          rejections.push(error);
+          throw error;
+        }
+      },
+    });
+    const app = await serveCleanup(db, [plugin], { rest: true, logger: { error: log, info: log } });
+    await app.attach("att:1", "obj-1");
+    logged.length = 0;
+
+    const refusals: Array<[string, () => Promise<{ status: number; body: Json }>, (body: Json) => Json]> = [
+      ["/mutation", () => app.remove("att:1"), (body) => body.result.errors[0]],
+      ["REST DELETE", async () => {
+        const res = await app.server.router.handle(
+          new Request("http://localhost/datafn/resources/attachment/att%3A1?clientId=c&mutationId=rest-payload-1", { method: "DELETE" }),
+        );
+        return { status: res.status, body: (await res.json()) as Json };
+      }, (body) => body.result?.errors?.[0] ?? body.error],
+      ["/transact", () => app.transact([{ resource: "attachment", operation: "delete", id: "att:1" }]), (body) => body.error],
+      ["/transact (atomic: false)", () => app.transact([{ resource: "attachment", operation: "delete", id: "att:1" }], false), (body) => body.result.results[0].errors[0]],
+      ["/push", () => app.push([{ resource: "attachment", operation: "delete", id: "att:1" }]), (body) => body.result.errors[0]],
+    ];
+    for (const [route, send, errorOf] of refusals) {
+      const res = await send();
+      const text = JSON.stringify(res.body);
+      const error = errorOf(res.body);
+      expect(String(error?.message), `${route}: ${text}`).toContain("a commit event payload must be JSON");
+      expect(error.retryable ?? error.details?.retryable, `${route}: ${text}`).toBe(false);
+      expect(text, route).not.toContain("private-descendant");
+    }
+
+    // Every refusal rolled back with no event; the hook saw a refusal whose
+    // serializer error is only its cause and diagnostics.
+    expect(await attachmentIds(db)).toEqual(["att:1"]);
+    expect(await events(db)).toEqual([]);
+    expect(rejections).toHaveLength(refusals.length);
+    for (const rejection of rejections) {
+      expect(rejection).toBeInstanceOf(DatafnCommitEventsError);
+      const refusal = rejection as DatafnCommitEventsError;
+      expect(refusal.code).toBe("DATAFN_COMMIT_EVENTS_INVALID");
+      expect(refusal.message).toBe("a commit event payload must be JSON");
+      expect(JSON.stringify(refusal)).not.toContain("private-descendant");
+      expect(JSON.stringify({ ...refusal })).not.toContain("private-descendant");
+      expect(String((refusal.cause as Error).message)).toContain("private-descendant-x");
+      expect(String(refusal.diagnostics?.serializerError)).toContain("private-descendant-x");
+    }
+    const diagnosed = logged.filter(([, context]) => context?.diagnostics !== undefined);
+    expect(diagnosed.length).toBe(refusals.length);
+    for (const [, context] of diagnosed) {
+      expect(String((context!.diagnostics as Json).serializerError)).toContain("private-descendant-x");
+    }
+  });
+});
+
+/**
+ * `db` whose outbox rows a database trigger rewrites whenever a drainer
+ * claims one (the claim's update sets `attempts`): `rewrite` returns the
+ * columns written after the claim's own update, or nothing to leave the row.
+ */
+function rewritingClaims(db: Adapter, rewrite: (row: Record<string, unknown>) => Record<string, unknown> | undefined): Adapter {
+  const internal = new Proxy(db.internal as any, {
+    get(target, method) {
+      const value = Reflect.get(target, method, target);
+      if (typeof value !== "function") return value;
+      if (method !== "update") return value.bind(target);
+      return async (table: string, where: any[], data: Record<string, unknown>, ...rest: any[]) => {
+        const updated = await value.call(target, table, where, data, ...rest);
+        if (table === COMMIT_EVENT_OUTBOX_TABLE && "attempts" in data && updated > 0) {
+          const id = where.find((condition) => condition.field === "id")!.value;
+          const row = await target.findOne(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: id }]);
+          const changes = row ? rewrite(row) : undefined;
+          if (changes) await target.update(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: id }], changes);
+        }
+        return updated;
+      };
+    },
+  });
+  return new Proxy(db as any, {
+    get(target, key) {
+      if (key === "internal") return internal;
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as Adapter;
+}
+
+describe.each(variants)("DATA-54 commit event claims read back the stored row (%s)", { timeout: 60_000 }, (_name, makeDb) => {
+  const outboxRow = async (db: Adapter) => {
+    const rows = await events(db);
+    expect(rows).toHaveLength(1);
+    return rows[0]!;
+  };
+
+  it("does not resolve or deliver a queued event whose payload changed in its claim, and retries it", async () => {
+    const db = await makeDb();
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    const store = new FakeObjectStore(["obj-1", "obj-rewritten"]);
+    const resolved: string[] = [];
+    const resolve = async (event: DatafnCommitEvent, ctx: { db: Adapter }) => {
+      resolved.push(JSON.stringify(event.payload));
+      return resolveByReferences(event, ctx);
+    };
+    let now = Date.now();
+    const rewritten = rewritingClaims(db, () => ({ payload: JSON.stringify({ objectId: "obj-rewritten" }) }));
+
+    const first = await drainCommitEvents(rewritten, { now: () => now, resolve, deliver: deliverTo(store) });
+    expect(first).toMatchObject({ claimed: 1, retried: 1, delivered: 0 });
+    expect(resolved).toEqual([]);
+    expect(store.calls).toEqual([]);
+    expect(await outboxRow(db)).toMatchObject({ state: "queued" });
+    expect(String((await outboxRow(db)).last_error)).toContain("payload changed while it was claimed");
+
+    // The next claim reads the stored row back unchanged, so the event is
+    // resolved and delivered from exactly what is stored.
+    now += 24 * 60 * 60 * 1000;
+    const second = await drainCommitEvents(db, { now: () => now, resolve, deliver: deliverTo(store) });
+    expect(second).toMatchObject({ claimed: 1, delivered: 1 });
+    expect(resolved).toEqual([JSON.stringify({ objectId: "obj-rewritten" })]);
+    expect(store.logicalDeletions).toEqual(["obj-rewritten"]);
+  });
+
+  it("does not deliver an authorized event whose decision changed in its claim", async () => {
+    const db = await makeDb();
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    const store = new FakeObjectStore(["obj-1"]);
+    let now = Date.now();
+    // Authorized, but the first delivery fails before the sink acts.
+    const failing = await drainCommitEvents(db, {
+      now: () => now,
+      resolve: resolveByReferences,
+      deliver: async () => { throw new Error("sink unavailable"); },
+    });
+    expect(failing).toMatchObject({ claimed: 1, retried: 1 });
+    const authorized = await outboxRow(db);
+    expect(authorized.state).toBe("authorized");
+
+    now += 24 * 60 * 60 * 1000;
+    const delivered: unknown[] = [];
+    const deliver = async (event: any, receipt: any) => {
+      delivered.push(event.decision);
+      return deliverTo(store)(event, receipt);
+    };
+    const rewritten = rewritingClaims(db, () => ({ decision: JSON.stringify({ objectId: "obj-other" }) }));
+    expect(await drainCommitEvents(rewritten, { now: () => now, resolve: resolveByReferences, deliver }))
+      .toMatchObject({ claimed: 1, retried: 1, delivered: 0 });
+    expect(delivered).toEqual([]);
+    expect(store.calls).toEqual([]);
+    expect(String((await outboxRow(db)).last_error)).toContain("decision changed while it was claimed");
+  });
+
+  it("rolls back an authorization when the event's stored payload changed while it was resolved, without delivering", async () => {
+    const db = await makeDb();
+    const app = await serveCleanup(db);
+    await app.attach("att:1", "obj-1");
+    expect((await app.remove("att:1")).body.result.ok).toBe(true);
+    const before = await outboxRow(db);
+    const store = new FakeObjectStore(["obj-1"]);
+    const result = await drainCommitEvents(db, {
+      resolve: async (event, ctx) => {
+        const decision = await resolveByReferences(event, ctx);
+        // A trigger rewrites the payload in the decision's transaction.
+        await ctx.db.internal.update(COMMIT_EVENT_OUTBOX_TABLE, [{ field: "id", op: "eq", value: event.id }], {
+          payload: JSON.stringify({ objectId: "obj-rewritten" }),
+        });
+        return decision;
+      },
+      deliver: deliverTo(store),
+    });
+    expect(result).toMatchObject({ claimed: 1, retried: 1, delivered: 0 });
+    expect(store.calls).toEqual([]);
+    // The authorization and the rewrite rolled back together.
+    const after = await outboxRow(db);
+    expect(after).toMatchObject({ state: "queued", payload: before.payload });
+    expect(String(after.decision ?? "")).toBe(String(before.decision ?? ""));
+    expect(String(after.last_error)).toContain("payload changed while it was claimed");
   });
 });

@@ -635,6 +635,35 @@ function joinTablesForDeletedResource(
   );
 }
 
+type RelationRefusal = { ok: false; code: string; message: string; path: string };
+
+/**
+ * A restrict policy's refusal. The restricted row can be a descendant the
+ * caller never named (or may not read), reached through a cascade, so the
+ * message names only the relation; the row's identity is kept in operator-only
+ * diagnostics (not enumerable, so a copy or JSON of the result leaves them
+ * out), which only the server's logs show.
+ */
+function relationRestricted(relation: string, diagnostics: Record<string, unknown>): RelationRefusal {
+  const refusal: RelationRefusal = {
+    ok: false,
+    code: "RELATION_RESTRICTED",
+    message: `Cannot delete the record; relation "${relation}" still references it`,
+    path: "id",
+  };
+  Object.defineProperty(refusal, "diagnostics", {
+    value: Object.freeze({ relation, ...diagnostics }),
+    enumerable: false,
+  });
+  return refusal;
+}
+
+/** The operator-only details of a relation policy refusal, for a server log entry's context (empty otherwise). */
+export function relationRefusalLogDiagnostics(result: unknown): { diagnostics?: Readonly<Record<string, unknown>> } {
+  const diagnostics = (result as { diagnostics?: Readonly<Record<string, unknown>> } | null)?.diagnostics;
+  return diagnostics ? { diagnostics } : {};
+}
+
 async function applyFkDeletePolicy(options: {
   adapter: Adapter;
   schema: DatafnSchema;
@@ -681,12 +710,10 @@ async function applyFkDeletePolicy(options: {
     });
 
     if (rows.length > 0 && policy === "restrict") {
-      return {
-        ok: false,
-        code: "RELATION_RESTRICTED",
-        message: `Cannot delete ${deletedId}; relation "${relation.relation ?? relation.inverse ?? relation.type}" still references it`,
-        path: "id",
-      };
+      return relationRestricted(relation.relation ?? relation.inverse ?? relation.type, {
+        id: deletedId,
+        referencedBy: resource,
+      });
     }
 
     if (policy === "setNull" || policy === "detach") {
@@ -840,12 +867,10 @@ async function validateFkDeletePolicy(options: {
     }
     const rows = await adapter.findMany({ model: resource, where, namespace });
     if (rows.length > 0 && policy === "restrict") {
-      return {
-        ok: false,
-        code: "RELATION_RESTRICTED",
-        message: `Cannot delete ${deletedId}; relation "${relation.relation ?? relation.inverse ?? relation.type}" still references it`,
-        path: "id",
-      };
+      return relationRestricted(relation.relation ?? relation.inverse ?? relation.type, {
+        id: deletedId,
+        referencedBy: resource,
+      });
     }
     if (policy === "cascade") {
       for (const row of rows) {
@@ -905,12 +930,11 @@ async function validateRelationDeletePolicies(
           namespace,
         });
         if (rows.length > 0) {
-          return {
-            ok: false,
-            code: "RELATION_RESTRICTED",
-            message: `Cannot delete ${id}; relation "${relation.relation ?? relation.type}" still references it`,
-            path: "id",
-          };
+          return relationRestricted(relation.relation ?? relation.type, {
+            resource,
+            id,
+            joinTable: tableName,
+          });
         }
       }
     } else if (relation.type === "many-one" && endpointIncludes(relation.to, resource)) {
@@ -1032,12 +1056,11 @@ export async function applyRelationDeletePolicies(
         });
 
         if (rows.length > 0 && policy === "restrict") {
-          return {
-            ok: false,
-            code: "RELATION_RESTRICTED",
-            message: `Cannot delete ${id}; relation "${relation.relation ?? relation.type}" still references it`,
-            path: "id",
-          };
+          return relationRestricted(relation.relation ?? relation.type, {
+            resource,
+            id,
+            joinTable: tableName,
+          });
         }
 
         if (policy === "detach" || policy === "cascade" || policy === "setNull") {
