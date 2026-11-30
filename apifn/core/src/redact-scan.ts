@@ -302,7 +302,7 @@ export function trimUrlToken(token: string): string {
   return token.slice(0, end);
 }
 
-const isNameChar = (c: string): boolean => /[\w.:-]/.test(c);
+const isNameChar = (c: string): boolean => /[\p{L}\p{M}\p{N}\p{Cs}_.:\u00B7-]/u.test(c);
 
 /** Content an element's close is never read inside: a comment, a CDATA section, a processing instruction. */
 const LITERALS: ReadonlyArray<readonly [string, string]> = [

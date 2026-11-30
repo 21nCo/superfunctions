@@ -222,6 +222,7 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
       // </ns:Password>) as one tokenizer reads the start tag and content, nested elements of its name counted, found
       // within 640 characters of the tag; else through the rest of the text (the element's content has no known end:
       // fail closed). Bounded work per tag, and the scan skips what it masked.
+      let closeEnd = 0;
       if (tag.element) {
         // The opening element's qualified name as written (<ns:Password>): only a tag of that exact name nests or closes it.
         let open = start - 1;
@@ -230,7 +231,8 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
         const element = text[open] === "<" ? elementClose(text.slice(open, open + 640), text.slice(open + 1, end)) : undefined;
         valueEnd = element === undefined ? text.length : Math.max(valueStart, open + element.close);
         // Content the tokenizer placed in the element is its value: a keyword-like word in it never widens the mask.
-        if (element !== undefined) covered = Math.max(covered, valueEnd);
+        // Its own close tag is markup, never a key (a prefix past separatorEnd's bound would read as a start tag).
+        if (element !== undefined) [covered, closeEnd] = [Math.max(covered, valueEnd), text.indexOf(">", valueEnd) + 1];
         if (element !== undefined && open + element.tagEnd >= valueStart) {
           // An ambiguous start tag (a quoted > in it): the attribute text after its first > is masked up to the last
           // quote, and the content after the tag's real >, so the output's start tag still reads whole (idempotent).
@@ -239,13 +241,13 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
           const quote = Math.max(text.lastIndexOf('"', tagEnd), text.lastIndexOf("'", tagEnd));
           if (quote > valueStart && text[separator - 1] === ">") spans.push([valueStart, quote]);
           if (valueEnd > tagEnd + 1) spans.push([tagEnd + 1, valueEnd]);
-          keyCovered = Math.max(valueEnd, tagEnd);
+          keyCovered = Math.max(valueEnd, tagEnd, closeEnd);
           continue;
         }
       }
       if (valueEnd > valueStart) spans.push([valueStart, valueEnd]);
       // Keep scanning inside the value for credential names in value position, but not for more keys.
-      keyCovered = valueEnd;
+      keyCovered = Math.max(valueEnd, closeEnd);
       continue;
     }
     if (keyword && separator >= 0) continue;
