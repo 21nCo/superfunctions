@@ -473,10 +473,7 @@ export class UploadManager {
       const status = await this.httpClient.getUploadStatus(uploadSessionId, this.uploadSessionToken, signal);
       this.checkStatusSnapshot(status, prepared.fileId);
       if (legacyReplay && (status.status === "aborted" || status.status === "expired")) {
-        throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads ${status.status}, and the server's replay cannot confirm it`, {
-          uploadSessionId,
-          status: status.status,
-        });
+        throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads ${status.status}, and the server's replay cannot confirm it`, { uploadSessionId, status: status.status });
       }
       if (status.status === "completed" && !legacyReplay) {
         // Completed since the init answered: the same key's replay reports
