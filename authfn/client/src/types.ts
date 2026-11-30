@@ -180,7 +180,12 @@ export interface AuthFnEnvironment {
 
 export interface AuthFnClient {
   createTransportAuth(input?: AuthFnTransportAuthOptions): HttpTransportAuthProvider;
-  getSession(): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
+  /**
+   * `signal` aborts the request; an aborted request, while its bearer token
+   * resolves or before or after the response headers arrived, settles as a
+   * retryable `AUTHFN_NETWORK_ERROR` without waiting further.
+   */
+  getSession(input?: { signal?: AbortSignal }): Promise<AuthFnSessionEnvelope | AuthFnErrorEnvelope>;
   getAccountDetails(): Promise<AuthFnAccountDetailsEnvelope | AuthFnErrorEnvelope>;
   deleteAccount(): Promise<AuthFnDeleteAccountEnvelope | AuthFnErrorEnvelope>;
   signUpWithPassword(input: {

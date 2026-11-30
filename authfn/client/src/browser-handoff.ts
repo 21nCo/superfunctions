@@ -1,4 +1,5 @@
 import { createAuthFnClient } from './client.js';
+import { createIndexedDbRunner } from './indexed-db.js';
 import { isRegionId } from './region-id.js';
 import { repeatsSecret, safeLabel, safeText } from './secret-text.js';
 import type {
@@ -828,58 +829,7 @@ export function createIndexedDbHandoffStore(
   if (typeof databaseName !== 'string' || databaseName.length === 0) {
     throw new TypeError('createIndexedDbHandoffStore databaseName must be a non-empty string');
   }
-  let opening: Promise<IDBDatabase> | null = null;
-  const database = (): Promise<IDBDatabase> => {
-    if (!factory) {
-      return Promise.reject(new Error('IndexedDB is not available'));
-    }
-    opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const request = factory.open(databaseName, 1);
-      request.onupgradeneeded = () => {
-        if (!request.result.objectStoreNames.contains(IDB_OBJECT_STORE)) {
-          request.result.createObjectStore(IDB_OBJECT_STORE);
-        }
-      };
-      request.onsuccess = () => {
-        const db = request.result;
-        const forget = () => {
-          opening = null;
-        };
-        db.onversionchange = () => {
-          db.close();
-          forget();
-        };
-        db.onclose = forget;
-        resolve(db);
-      };
-      request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'));
-      request.onblocked = () => reject(new Error('IndexedDB open is blocked'));
-    }).catch((error: unknown) => {
-      opening = null;
-      throw error;
-    });
-    return opening;
-  };
-  /**
-   * Runs `body` in one transaction and settles once the transaction has
-   * committed, with the value `body` decided, or rejects if it aborts.
-   */
-  const run = async <T>(
-    mode: IDBTransactionMode,
-    body: (records: IDBObjectStore, decide: (value: T) => void) => void
-  ): Promise<T> => {
-    const db = await database();
-    return new Promise<T>((resolve, reject) => {
-      const transaction = db.transaction(IDB_OBJECT_STORE, mode);
-      let decided: T | undefined;
-      transaction.oncomplete = () => resolve(decided as T);
-      transaction.onerror = () => reject(transaction.error ?? new Error('IndexedDB transaction failed'));
-      transaction.onabort = () => reject(transaction.error ?? new Error('IndexedDB transaction aborted'));
-      body(transaction.objectStore(IDB_OBJECT_STORE), (value) => {
-        decided = value;
-      });
-    });
-  };
+  const { run } = createIndexedDbRunner(factory, databaseName, IDB_OBJECT_STORE);
   return {
     // A value that is not a string is passed on as it is, so the handoff
     // removes it as malformed state.
