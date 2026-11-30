@@ -62,7 +62,7 @@ const MAX_LIST_PAGES = 100;
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 /** Distinct token IDs recorded from listings while mint POSTs are pending: two full scans of the largest account `list` reads. */
 const MAX_LISTED_DURING_POSTS = 2 * MAX_LIST_PAGES * LIST_PAGE_SIZE;
-/** How many confirmed deletes (the most recent) the index remembers; an issued handle keeps its own state past that. */
+/** How many confirmed deletes (the most recent) the index keeps; a state an issued handle holds stays reachable past that. */
 const MAX_DELETED_TOKENS = 1000;
 
 /** Where a child token is minted: the parent's account, and the session its name records. */
@@ -373,12 +373,13 @@ function optionalFunction<T>(value: unknown, name: string): T | undefined {
 /**
  * What the minter knows about one token, shared by reference by every handle
  * and pending operation that names it, so a confirmed delete or a later
- * expiry reaches all of them at once. The minter's index keeps one state per
- * ID: it forgets a state only once the token is inactive and no mint, cleanup
- * or revoke is using it, and a handle whose state was forgotten adopts the
- * index's newer state for the same ID. Only a confirmed delete is terminal:
+ * expiry reaches all of them at once. The minter keeps one state per ID: its
+ * index stops keeping a state only once the token is inactive and no mint,
+ * cleanup or revoke is using it, and a state a handle still holds stays
+ * reachable by ID (weakly), so a later report reaches it and no second state
+ * is made beside it. Only a confirmed delete is terminal:
  * no later report raises its expiry, and the index keeps the most recent
- * `MAX_DELETED_TOKENS` of them. A revoke or cleanup that judged the token past
+ * `MAX_DELETED_TOKENS` of them (one a handle holds stays reachable). A revoke or cleanup that judged the token past
  * its expiry holds until a later report raises that expiry (a later or no
  * `expires_on`), which reopens it.
  */
@@ -533,8 +534,10 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   const retryDelay: number = retryDelayOption;
   /** Every handle this minter returned, with the state of its token. */
   const issued = new WeakMap<CloudflareTokenRevokeHandle, TokenState>();
-  /** Token states by ID, so new handles share the state older handles and pending operations hold. */
+  /** Token states the minter keeps by ID (bounded: see `pruneTokens`), so new handles share the state older handles and pending operations hold. */
   const tokens = new Map<string, TokenState>();
+  /** The last state made for each ID, held weakly: while a handle or operation still holds it, `find` returns it, so an ID never has two states. */
+  const reachable = new Map<string, WeakRef<TokenState>>();
   /** How many pending mints, cleanups and revokes use each state: a state in use is never forgotten. */
   const inUse = new Map<TokenState, number>();
   /** How many mint POSTs are pending; while any is, `list` records each ID it sees in `listedDuringPosts`. */
@@ -578,14 +581,21 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
   /** The shared state of a token, its known expiry raised (never lowered, never after a confirmed delete) to `liveUntilMs`. */
   function tokenState(id: string, liveUntilMs: number): TokenState {
-    const known = tokens.get(id);
+    const known = find(id);
     if (known) {
       observe(known, liveUntilMs, false);
+      if (!tokens.has(id)) tokens.set(id, known);
       return known;
     }
     const created: TokenState = { id, liveUntilMs, deleted: false, expired: false };
     tokens.set(id, created);
+    reachable.set(id, new WeakRef(created));
     return created;
+  }
+
+  /** The state for `id`: the one the index keeps, or else one an issued handle or pending operation still holds. */
+  function find(id: string): TokenState | undefined {
+    return tokens.get(id) ?? reachable.get(id)?.deref();
   }
 
   /**
@@ -595,7 +605,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
    * makes the result terminal, and the later expiry (with its judgement) wins.
    */
   function current(token: TokenState): TokenState {
-    const known = tokens.get(token.id);
+    const known = find(token.id);
     if (known === undefined || known === token) return token;
     known.deleted ||= token.deleted;
     observe(known, token.liveUntilMs, token.expired);
@@ -623,31 +633,47 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     } finally {
       const left = inUse.get(token)! - 1;
       if (left > 0) inUse.set(token, left);
-      else inUse.delete(token);
+      else {
+        inUse.delete(token);
+        capDeleted();
+      }
     }
   }
 
   /**
-   * Forgets the states that nothing pending uses of tokens past their latest
-   * reported expiry plus skew (judged expired or not), and of confirmed
-   * deletes beyond the most recent `MAX_DELETED_TOKENS` (the index orders them
-   * by confirmation). An issued handle keeps its own state, so its revoke
-   * still resolves with no request; only a later `list` still naming a
-   * forgotten deleted ID gets a new state. A state with no readable expiry
-   * stays until its delete is confirmed.
+   * Stops keeping the states that nothing pending uses of tokens past their
+   * latest reported expiry plus skew (judged expired or not; a judged one is
+   * kept while a mint POST is pending, since its answer may name that ID), and
+   * of confirmed deletes past the cap (`capDeleted`). A state with no
+   * readable expiry is kept until its delete is confirmed. A state an issued
+   * handle still holds stays reachable through `find`, so a later `list`
+   * reaches it whatever its prefix, and the handle never gets a second state.
    */
   function pruneTokens(): void {
     const nowMs = clock();
-    let deleted = 0;
     for (const [id, token] of tokens) {
-      if (token.deleted) deleted++;
-      else if (!inUse.has(token) && nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS) tokens.delete(id);
+      if (token.deleted || inUse.has(token) || (pendingPosts > 0 && token.expired)) continue;
+      if (nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS) tokens.delete(id);
     }
+    for (const [id, ref] of reachable) if (ref.deref() === undefined) reachable.delete(id);
+    capDeleted();
+  }
+
+  /**
+   * Keeps at most the `MAX_DELETED_TOKENS` most recently confirmed deletes
+   * (the index orders them by confirmation) that nothing pending uses. Runs
+   * whenever an operation finishes; while a mint POST is pending it keeps them
+   * all, so the POST's answer cannot return a token whose delete was confirmed.
+   */
+  function capDeleted(): void {
+    if (pendingPosts > 0) return;
+    let excess = -MAX_DELETED_TOKENS;
+    for (const token of tokens.values()) if (token.deleted) excess++;
     for (const [id, token] of tokens) {
-      if (deleted <= MAX_DELETED_TOKENS) break;
+      if (excess <= 0) break;
       if (token.deleted && !inUse.has(token)) {
         tokens.delete(id);
-        deleted--;
+        excess--;
       }
     }
   }
@@ -1010,7 +1036,11 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
         throw fail('invalid_request', (error as Error).message, parentOnly);
       }
       pruneTokens();
-      return mintToken(body, parseCloudflareTime(body.expires_on));
+      try {
+        return await mintToken(body, parseCloudflareTime(body.expires_on));
+      } finally {
+        capDeleted();
+      }
     },
 
     async revoke(revokeHandle: CloudflareTokenRevokeHandle): Promise<void> {
@@ -1052,7 +1082,7 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       const scanned = await listTokens(parentOnly);
       // The validated scan's expiry reaches every token the minter already tracks, whatever its name, before anything is
       // pruned: it extends that token's handles and pending operations. The prefix only chooses the listings returned.
-      for (const token of scanned) if (tokens.has(token.id)) tokenState(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY);
+      for (const token of scanned) if (find(token.id)) tokenState(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY);
       // A mint whose POST is pending does not track its ID yet: record every ID the scan saw for it to check.
       if (pendingPosts > 0) for (const token of scanned) observeListed(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY);
       pruneTokens();
@@ -1073,5 +1103,15 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       return found;
     },
   };
-  return Object.freeze(minter);
+  const frozen = Object.freeze(minter);
+  keptStates.set(frozen, () => tokens.size);
+  return frozen;
+}
+
+/** Each minter's count of token states it keeps, for `keptTokenStates`. */
+const keptStates = new WeakMap<CloudflareTokenMinter, () => number>();
+
+/** @internal Test-only (not exported by the package): how many token states `minter` keeps in its index. */
+export function keptTokenStates(minter: CloudflareTokenMinter): number | undefined {
+  return keptStates.get(minter)?.();
 }
