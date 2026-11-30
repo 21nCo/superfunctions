@@ -1,0 +1,19 @@
+plugfn/core/turbo.json
+  s_1f38d2836cdad2::t_c174cef274c006 15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bcf0172602e54b6264c6badd79817edadb3b1220",
+  "prompts": {},
+  "sessions": {
+    "s_1f38d2836cdad2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d426a57b-12a8-43ca-8048-4e0f1c086558",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
