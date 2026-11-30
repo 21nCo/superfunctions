@@ -766,7 +766,8 @@ describe('AuthFn canonical runtime', () => {
           identityKeyForIdentifier: (identifier) => identifier,
           identityKeyForUserId: (userId) => userId
         }
-      }
+      },
+      { authFnRoutes: true }
     );
     if (!middleware) throw new Error('gateway guard missing');
     let executions = 0;

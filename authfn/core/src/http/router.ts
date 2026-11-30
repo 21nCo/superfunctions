@@ -37,7 +37,7 @@ export function createAuthFnRouter(
   const rateLimitMiddleware = createAuthFnRateLimitMiddleware(config, hasRouteBodyLimit);
   const multiRegionConfig = getMultiRegionPluginConfig(config);
   const placementMiddleware = multiRegionConfig
-    ? createAuthFnCellPlacementMiddleware(config, multiRegionConfig)
+    ? createAuthFnCellPlacementMiddleware(config, multiRegionConfig, { authFnRoutes: true })
     : null;
   const middleware: Middleware[] = [
     ...(config.observability

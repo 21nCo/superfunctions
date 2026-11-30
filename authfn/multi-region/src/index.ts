@@ -84,6 +84,7 @@ interface AuthFnOwnedDeletionFence {
 export type {
   AuthFnCanonicalGateway,
   AuthFnCanonicalGatewayOptions,
+  AuthFnCellPlacementMiddlewareOptions,
   AuthFnGatewayCell,
   AuthFnGatewayIdentity,
   AuthFnGatewayResourceRoutes,
