@@ -238,6 +238,17 @@ async def _seed_file_and_artifact(db: FakeDB) -> None:
         },
     )
     await db.create(
+        model="fileVersions",
+        data={
+            "versionId": "ver_001",
+            "fileId": "file_001",
+            "storageKey": "org_123/user_123/file_001/ver_001-a.png",
+            "mimeType": "image/png",
+            "size": 3,
+            "createdAt": now,
+        },
+    )
+    await db.create(
         model="fileArtifacts",
         data={
             "artifactId": "art_001",
@@ -1009,6 +1020,190 @@ async def test_write_and_delete_allow_only_a_literal_true_host_answer() -> None:
     assert getattr(deleted.value, "code", "") == "FILEFN_FORBIDDEN"
     assert [row["fileId"] for row in db.tables["files"]] == ["file_001"]
     assert len(db.tables["fileArtifacts"]) == 1
+
+
+def _artifact_read_service(db: FakeDB, storage: Any, standalone: bool) -> Any:
+    if not standalone:
+        return _integrated(db, storage).processing_service
+
+    async def owner_only(file: Any, ctx: Any) -> bool:
+        return file.ownerId == ctx.principalId
+
+    return _standalone_service(db, storage, owner_only)
+
+
+class _SignHookStorage(RecordingSigningStorage):
+    """Runs a change to the database while a signature is being issued."""
+
+    def __init__(self, during_sign: Any, fail: bool) -> None:
+        super().__init__()
+        self.during_sign = during_sign
+        self.fail = fail
+
+    async def sign_download_url(self, key: str, expires_in_seconds: int, target: Optional[str] = None) -> Dict[str, Any]:
+        result = await super().sign_download_url(key, expires_in_seconds, target)
+        self.during_sign()
+        if self.fail:
+            raise RuntimeError("signer unavailable")
+        return result
+
+
+def _delete_parent(db: FakeDB) -> None:
+    db.tables["files"] = []
+
+
+def _replace_parent(db: FakeDB) -> None:
+    db.tables["files"] = [{**db.tables["files"][0], "ownerId": "user_777"}]
+
+
+def _delete_artifact(db: FakeDB) -> None:
+    db.tables["fileArtifacts"] = []
+
+
+def _repoint_artifact(db: FakeDB) -> None:
+    db.tables["fileArtifacts"] = [{**db.tables["fileArtifacts"][0], "storageKey": "org_123/user_777/other.png"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        (_delete_parent, "FILEFN_NOT_FOUND"),
+        (_replace_parent, "FILEFN_FORBIDDEN"),
+        (_delete_artifact, "FILEFN_NOT_FOUND"),
+        (_repoint_artifact, "FILEFN_FORBIDDEN"),
+    ],
+)
+@pytest.mark.parametrize("signer_fails", [False, True])
+@pytest.mark.parametrize("standalone", [False, True])
+@pytest.mark.parametrize("file_id", ["file_001", None])
+async def test_artifact_download_is_refused_when_its_rows_change_while_signing(
+    change: Any, code: str, signer_fails: bool, standalone: bool, file_id: Optional[str]
+) -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    storage = _SignHookStorage(functools.partial(change, db), fail=signer_fails)
+    service = _artifact_read_service(db, storage, standalone)
+    owner = _ctx("user_123")
+
+    # Neither the signed URL nor the proxy fallback is returned.
+    with pytest.raises(Exception) as refused:
+        await service.get_artifact_download_url("art_001", owner, file_id=file_id)
+    assert getattr(refused.value, "code", "") == code
+    assert len(storage.sign_calls) == 1
+
+
+async def _seed_recreated_parent(db: FakeDB, identical: bool) -> None:
+    # Generation 1 of file_001 had ver_001 and art_001. The file was deleted
+    # and recreated under the same id; the art_001 row outlived it.
+    await _seed_file_and_artifact(db)
+    parent = db.tables["files"][0]
+    if identical:
+        # The recreated row has exactly the old values; the old version is gone.
+        db.tables["fileVersions"] = []
+        created = parent["createdAt"]
+    else:
+        # The recreated row is newer; an old version row was left behind too.
+        created = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
+        db.tables["files"] = [{**parent, "currentVersionId": "ver_002", "createdAt": created, "updatedAt": created}]
+    await db.create(
+        model="fileVersions",
+        data={"versionId": "ver_002", "fileId": "file_001", "storageKey": "org_123/user_123/file_001/ver_002-a.png", "mimeType": "image/png", "size": 3, "createdAt": created},
+    )
+    await db.create(
+        model="fileArtifacts",
+        data={**db.tables["fileArtifacts"][0], "artifactId": "art_002", "versionId": "ver_002", "storageKey": "org_123/user_123/file_001/ver_002-a.png.thumb.png", "createdAt": created},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identical", [True, False])
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_artifacts_of_an_earlier_parent_generation_are_never_listed_or_signed(identical: bool, standalone: bool) -> None:
+    db = FakeDB()
+    await _seed_recreated_parent(db, identical)
+    storage = RecordingSigningStorage()
+    service = _artifact_read_service(db, storage, standalone)
+    owner = _ctx("user_123")
+
+    listed = await service.list_artifacts("file_001", owner)
+    assert [row["artifactId"] for row in listed] == ["art_002"]
+    for file_id in ("file_001", None):
+        with pytest.raises(Exception) as stale:
+            await service.get_artifact_download_url("art_001", owner, file_id=file_id)
+        assert getattr(stale.value, "code", "") == "FILEFN_NOT_FOUND"
+    assert storage.sign_calls == []
+
+    # Artifacts of the authorized generation still sign.
+    await service.get_artifact_download_url("art_002", owner)
+    assert storage.sign_calls == ["org_123/user_123/file_001/ver_002-a.png.thumb.png"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_an_artifact_naming_a_version_of_another_file_is_never_listed_or_signed(standalone: bool) -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    now = db.tables["files"][0]["createdAt"]
+    await db.create(
+        model="fileVersions",
+        data={"versionId": "ver_other", "fileId": "file_other", "storageKey": "org_123/user_777/file_other/ver_other.png", "mimeType": "image/png", "size": 3, "createdAt": now},
+    )
+    await db.create(
+        model="fileArtifacts",
+        data={**db.tables["fileArtifacts"][0], "artifactId": "art_other", "versionId": "ver_other", "storageKey": "org_123/user_777/file_other/ver_other.thumb.png"},
+    )
+    storage = RecordingSigningStorage()
+    service = _artifact_read_service(db, storage, standalone)
+    owner = _ctx("user_123")
+
+    assert [row["artifactId"] for row in await service.list_artifacts("file_001", owner)] == ["art_001"]
+    for file_id in ("file_001", None):
+        with pytest.raises(Exception) as foreign:
+            await service.get_artifact_download_url("art_other", owner, file_id=file_id)
+        assert getattr(foreign.value, "code", "") == "FILEFN_NOT_FOUND"
+    assert storage.sign_calls == []
+
+
+class _RecreateOnArtifactLookupDB(FakeDB):
+    """Deletes and recreates the parent for another owner right after the
+    first artifact lookup, leaving the old generation's artifact row behind."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.armed = False
+
+    async def find_one(
+        self,
+        model: str,
+        where: Optional[List[Dict[str, Any]]] = None,
+        namespace: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        found = await super().find_one(model, where, namespace)
+        if model == "fileArtifacts" and self.armed:
+            self.armed = False
+            later = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
+            parent = self.tables["files"][0]
+            self.tables["files"] = [{**parent, "ownerId": "user_999", "currentVersionId": "ver_002", "createdAt": later, "updatedAt": later}]
+            self.tables["fileVersions"] = [{"versionId": "ver_002", "fileId": "file_001", "storageKey": "k", "mimeType": "image/png", "size": 3, "createdAt": later}]
+        return found
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_an_unbound_artifact_download_authorizes_the_parent_before_reading_the_artifact(standalone: bool) -> None:
+    db = _RecreateOnArtifactLookupDB()
+    await _seed_file_and_artifact(db)
+    storage = RecordingSigningStorage()
+    service = _artifact_read_service(db, storage, standalone)
+    db.armed = True
+
+    # The new owner may read the recreated file, but not the artifact of the
+    # generation that existed when the artifact row was first read.
+    with pytest.raises(Exception) as stale:
+        await service.get_artifact_download_url("art_001", _ctx("user_999"))
+    assert getattr(stale.value, "code", "") == "FILEFN_NOT_FOUND"
+    assert storage.sign_calls == []
 
 
 @pytest.mark.asyncio

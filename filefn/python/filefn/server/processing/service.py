@@ -104,6 +104,28 @@ def _supports_processor(processor: Processor, mime_type: str) -> bool:
     return mime_type in processor.supportedMimeTypes
 
 
+def _parse_timestamp(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _is_generation_version(version: Optional[Dict[str, Any]], file: FileRecord) -> bool:
+    # A version belongs to the authorized generation of a file only if it is a
+    # live version of that file id created no earlier than that parent row.
+    # Artifacts of a deleted file that shared the id never match: delete_file
+    # removes its versions, and a recreated file starts later.
+    if not version or version.get("fileId") != file.fileId:
+        return False
+    created = _parse_timestamp(version.get("createdAt"))
+    parent_created = _parse_timestamp(file.createdAt)
+    return created is not None and parent_created is not None and created >= parent_created
+
+
 def _build_processing_idempotency_key(file_id: str, version_id: str, processors: List[Processor]) -> str:
     processor_key = ",".join(sorted(processor.name for processor in processors))
     return f"processing:{file_id}:{version_id}:{processor_key}"
@@ -345,23 +367,10 @@ class ProcessingService:
         if FileRecord(**current) != file:
             raise errors.forbidden()
 
-    async def list_artifacts(self, file_id: str, ctx: FileProviderContext) -> List[Dict[str, Any]]:
-        file = await self._get_readable_file(file_id, ctx)
-        artifacts = await self.db.find_many(
-            model="fileArtifacts",
-            where=[{"field": "fileId", "operator": "eq", "value": file_id}],
-            order_by=[{"field": "createdAt", "direction": "desc"}],
-            namespace=self.namespace,
-        )
-        await self._ensure_parent_unchanged(file)
-        return cast(List[Dict[str, Any]], artifacts)
-
-    async def get_artifact_download_url(
-        self,
-        artifact_id: str,
-        ctx: FileProviderContext,
-        file_id: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    async def _generation_artifact(self, artifact_id: str, file: FileRecord) -> FileArtifactRecord:
+        # Reads the artifact only after its parent was authorized, and only if
+        # it belongs to that parent's generation; otherwise it does not exist
+        # for this caller.
         artifact_data = await self.db.find_one(
             model="fileArtifacts",
             where=[{"field": "artifactId", "operator": "eq", "value": artifact_id}],
@@ -369,15 +378,64 @@ class ProcessingService:
         )
         if not artifact_data:
             raise errors.not_found("Artifact")
-
         artifact = FileArtifactRecord(**artifact_data)
-        if file_id and artifact.fileId != file_id:
+        if artifact.fileId != file.fileId:
             raise errors.not_found("Artifact")
+        version = await self.db.find_one(
+            model="fileVersions",
+            where=[{"field": "versionId", "operator": "eq", "value": artifact.versionId}],
+            namespace=self.namespace,
+        )
+        if not _is_generation_version(version, file):
+            raise errors.not_found("Artifact")
+        return artifact
 
-        file = await self._get_readable_file(artifact.fileId, ctx)
+    async def list_artifacts(self, file_id: str, ctx: FileProviderContext) -> List[Dict[str, Any]]:
+        file = await self._get_readable_file(file_id, ctx)
+        artifacts = await self.db.find_many(
+            model="fileArtifacts",
+            where=[{"field": "fileId", "operator": "eq", "value": file.fileId}],
+            order_by=[{"field": "createdAt", "direction": "desc"}],
+            namespace=self.namespace,
+        )
+        versions = await self.db.find_many(
+            model="fileVersions",
+            where=[{"field": "fileId", "operator": "eq", "value": file.fileId}],
+            namespace=self.namespace,
+        )
+        generation = {version.get("versionId") for version in versions if _is_generation_version(version, file)}
+        await self._ensure_parent_unchanged(file)
+        return [
+            artifact
+            for artifact in cast(List[Dict[str, Any]], artifacts)
+            if artifact.get("fileId") == file.fileId and artifact.get("versionId") in generation
+        ]
+
+    async def get_artifact_download_url(
+        self,
+        artifact_id: str,
+        ctx: FileProviderContext,
+        file_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        parent_id = file_id
+        if not parent_id:
+            # This row only names the parent to authorize. The artifact that is
+            # signed is read again once that parent is authorized.
+            located = await self.db.find_one(
+                model="fileArtifacts",
+                where=[{"field": "artifactId", "operator": "eq", "value": artifact_id}],
+                namespace=self.namespace,
+            )
+            parent_id = located.get("fileId") if located else None
+            if not isinstance(parent_id, str) or not parent_id:
+                raise errors.not_found("Artifact")
+
+        file = await self._get_readable_file(parent_id, ctx)
+        artifact = await self._generation_artifact(artifact_id, file)
         await self._ensure_parent_unchanged(file)
         artifact_storage_target = self._artifact_storage_target(file.policy)
 
+        descriptor: Optional[Dict[str, Any]] = None
         if hasattr(self.storage, "sign_download_url") and get_storage_capabilities(self.storage, artifact_storage_target).get("signedDownloadUrls"):
             try:
                 result = await self.storage.sign_download_url(
@@ -385,11 +443,21 @@ class ProcessingService:
                     expires_in_seconds=900,
                     target=artifact_storage_target,
                 )
-                return {"url": result["url"], "headers": result.get("headers")}
+                descriptor = {"url": result["url"], "headers": result.get("headers")}
             except Exception:
-                pass
+                descriptor = None
 
-        return {"url": f"/proxy/files/{artifact.fileId}/artifacts/{artifact.artifactId}/download"}
+        # Signing awaited the storage provider. Release the URL only while the
+        # signed artifact and its authorized parent are still exactly the rows
+        # that were authorized; these errors are never replaced by the proxy
+        # fallback.
+        if await self._generation_artifact(artifact_id, file) != artifact:
+            raise errors.forbidden()
+        await self._ensure_parent_unchanged(file)
+
+        if descriptor is None:
+            descriptor = {"url": f"/proxy/files/{artifact.fileId}/artifacts/{artifact.artifactId}/download"}
+        return descriptor
 
 
 def create_processing_service(config: ProcessingServiceConfig) -> ProcessingService:

@@ -165,7 +165,7 @@ FileFn is built on a modular architecture:
 - **Core Service (`FileFn`):** Orchestrates all operations.
 - **UploadSessionService:** Manages the lifecycle of multipart uploads.
 - **FileService:** Handles file metadata (indexing, searching) and deletion.
-- **ProcessingService:** Runs background jobs (processors) on new files and serves their artifacts. Artifact reads need a read check: `create_file_fn` passes the file service's `can_read_file`; a standalone `ProcessingServiceConfig` must set `can_read_file` (an async `(file, ctx) -> bool` that decides on the parent `FileRecord` whose artifacts are read), or every artifact read is refused.
+- **ProcessingService:** Runs background jobs (processors) on new files and serves their artifacts. Artifact reads need a read check: `create_file_fn` passes the file service's `can_read_file`; a standalone `ProcessingServiceConfig` must set `can_read_file` (an async `(file, ctx) -> bool` that decides on the parent `FileRecord` whose artifacts are read), or every artifact read is refused. The parent is authorized before its artifact is read, and only artifacts of that parent's generation are listed or signed: an artifact whose `versionId` is not a live version of the same file created no earlier than the parent is treated as not found. A download is checked again after signing, and a parent or artifact that changed meanwhile fails the request instead of returning a URL. A signed artifact URL stays valid for 900 seconds; access revoked after it is issued does not shorten that.
 - **Adapters:** Decouples the logic from specific infrastructure (DB/Storage).
 
 This design allows FileFn to run on your local machine, in a serverless function, or a dedicated container with equal ease.
