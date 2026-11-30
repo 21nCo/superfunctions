@@ -246,6 +246,14 @@ class FileService:
 
         return list(files_by_id.values())
 
+    def _uses_default_read_decision(self) -> bool:
+        authorizer = self.authorizer
+        return (
+            isinstance(authorizer, DefaultAuthorizer)
+            and getattr(type(authorizer), "can_read", None) is DefaultAuthorizer.can_read
+            and "can_read" not in getattr(authorizer, "__dict__", {})
+        )
+
     async def _can_read_file(
         self,
         file: FileRecord,
@@ -304,9 +312,10 @@ class FileService:
             requested = 20
         limit = min(100, max(1, requested))
 
-        # Only the built-in authorizer may use the visibility queries; any other
-        # (including a subclass) lists through the canonical read decision.
-        if type(self.authorizer) is DefaultAuthorizer:
+        # Only the built-in read decision may use the bounded visibility queries;
+        # any other (including a subclass that overrides can_read) lists through
+        # the canonical read decision.
+        if self._uses_default_read_decision():
             source_limit = None if options.get("cursor") else (limit + 1)
             accessible_files = await self._list_accessible_files_default(ctx, source_limit=source_limit)
         else:
@@ -591,19 +600,11 @@ class FileService:
         )
         return {"versions": versions_data}
 
-    async def can_read_file(self, file_id: str, ctx: FileProviderContext) -> bool:
-        """The canonical read decision for a file id: the configured authorizer
-        plus unexpired read grants, exactly as get_file decides. A missing file
-        is never readable."""
-        file_data = await self.db.find_one(
-            model="files",
-            where=[{"field": "fileId", "operator": "eq", "value": file_id}],
-            namespace=self.namespace,
-        )
-        if not file_data:
-            return False
-
-        file = FileRecord(**file_data)
+    async def can_read_file(self, file: FileRecord, ctx: FileProviderContext) -> bool:
+        """The canonical read decision for a loaded file record: the configured
+        authorizer plus unexpired read grants, exactly as get_file decides. It
+        decides on the record it is given, never on a fresh lookup, so a caller
+        acts on the same row that was authorized."""
         readable_grant_file_ids = await self._get_readable_grant_file_ids(ctx)
         return await self._can_read_file(file, ctx, readable_grant_file_ids)
 

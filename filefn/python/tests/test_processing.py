@@ -27,6 +27,7 @@ from filefn.processing.types import (
 )
 from filefn.server import create_event_emitter, create_routed_storage_adapter
 from filefn.server.files.service import DefaultAuthorizer
+from filefn.server.models import FileRecord
 from filefn.server.policies import Policy, create_policy_registry
 from filefn.server.processing.service import (
     ProcessingServiceConfig,
@@ -386,8 +387,8 @@ async def test_artifact_access_authorization_and_proxy_descriptor_shape() -> Non
     await _seed_file_and_artifact(db)
     checks: List[Any] = []
 
-    async def owner_or_user_456(file_id: str, ctx: Any) -> bool:
-        checks.append((file_id, ctx.principalId))
+    async def owner_or_user_456(file: Any, ctx: Any) -> bool:
+        checks.append((file.fileId, ctx.principalId))
         return ctx.principalId in {"user_123", "user_456"}
 
     service = create_processing_service(
@@ -501,13 +502,13 @@ async def test_standalone_artifact_reads_fail_closed_when_the_read_check_cannot_
     db = FakeDB()
     await _seed_file_and_artifact(db)
 
-    async def denies(file_id: str, ctx: Any) -> bool:
+    async def denies(file: Any, ctx: Any) -> bool:
         return False
 
-    async def raises(file_id: str, ctx: Any) -> bool:
+    async def raises(file: Any, ctx: Any) -> bool:
         raise RuntimeError("authorizer unavailable")
 
-    async def answers_not_a_bool(file_id: str, ctx: Any) -> Any:
+    async def answers_not_a_bool(file: Any, ctx: Any) -> Any:
         return "yes"
 
     for check in (denies, raises, answers_not_a_bool):
@@ -521,8 +522,8 @@ async def test_standalone_artifact_reads_of_a_missing_parent_never_reach_the_rea
     await _seed_orphan_artifact(db)
     checks: List[str] = []
 
-    async def allows(file_id: str, ctx: Any) -> bool:
-        checks.append(file_id)
+    async def allows(file: Any, ctx: Any) -> bool:
+        checks.append(file.fileId)
         return True
 
     storage = RecordingSigningStorage()
@@ -543,13 +544,18 @@ async def test_standalone_authorized_artifact_reads_keep_the_list_payload_and_si
     db = FakeDB()
     await _seed_file_and_artifact(db)
     storage = RecordingSigningStorage()
+    checked: List[Any] = []
 
-    async def allows(file_id: str, ctx: Any) -> bool:
+    async def allows(file: Any, ctx: Any) -> bool:
+        checked.append(file)
         return True
 
     service = _standalone_service(db, storage, allows)
     listed = await service.list_artifacts("file_001", _ctx("user_999"))
     assert listed == db.tables["fileArtifacts"]
+    # The check decides on the loaded parent record, not on a bare id.
+    assert isinstance(checked[0], FileRecord)
+    assert checked[0].model_dump() == FileRecord(**db.tables["files"][0]).model_dump()
 
     descriptor = await service.get_artifact_download_url("art_001", _ctx("user_999"), file_id="file_001")
     assert descriptor["url"] == "https://download.local/org_123/user_123/file_001/ver_001-a.png.thumb.png"
@@ -728,6 +734,103 @@ async def test_file_listing_of_a_default_authorizer_subclass_follows_its_read_de
     listed = await fn.file_service.list_files(owner)
     assert listed["files"] == []
     await _assert_artifact_reads_denied(fn.processing_service, storage, owner)
+
+
+class _ReplacingParentDB(FakeDB):
+    """Replaces the parent row right after the next lookup of it, as if the
+    file were deleted and recreated under the same id between two awaits."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.replacement: Optional[Dict[str, Any]] = None
+
+    async def find_one(
+        self,
+        model: str,
+        where: Optional[List[Dict[str, Any]]] = None,
+        namespace: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        found = await super().find_one(model, where, namespace)
+        if model == "files" and found and self.replacement is not None:
+            self.tables["files"] = [dict(self.replacement)]
+            self.replacement = None
+        return found
+
+
+async def _assert_reads_denied_when_the_parent_is_replaced(service: Any, db: _ReplacingParentDB, ctx: Any) -> None:
+    original = dict(db.tables["files"][0])
+    # The recreated row belongs to the caller, the row loaded first does not.
+    replacement = {**original, "ownerId": ctx.principalId, "createdAt": "2026-01-01T00:00:00+00:00"}
+    storage = service.storage
+    for read in (
+        lambda: service.list_artifacts("file_001", ctx),
+        lambda: service.get_artifact_download_url("art_001", ctx, file_id="file_001"),
+        lambda: service.get_artifact_download_url("art_001", ctx),
+    ):
+        db.tables["files"] = [dict(original)]
+        db.replacement = replacement
+        with pytest.raises(Exception) as denied:
+            await read()
+        assert getattr(denied.value, "code", "") == "FILEFN_FORBIDDEN"
+    assert storage.sign_calls == []
+
+
+@pytest.mark.asyncio
+async def test_integrated_artifact_reads_decide_on_the_parent_record_they_sign() -> None:
+    db = _ReplacingParentDB()
+    await _seed_file_and_artifact(db)
+    fn = _integrated(db, RecordingSigningStorage())
+
+    await _assert_reads_denied_when_the_parent_is_replaced(fn.processing_service, db, _ctx("user_999", tenant_id=None))
+
+
+@pytest.mark.asyncio
+async def test_standalone_artifact_reads_decide_on_the_parent_record_they_sign() -> None:
+    db = _ReplacingParentDB()
+    await _seed_file_and_artifact(db)
+
+    async def owner_only(file: Any, ctx: Any) -> bool:
+        return file.ownerId == ctx.principalId
+
+    service = _standalone_service(db, RecordingSigningStorage(), owner_only)
+    await _assert_reads_denied_when_the_parent_is_replaced(service, db, _ctx("user_999", tenant_id=None))
+
+
+class _ListRecordingDB(FakeDB):
+    def __init__(self) -> None:
+        super().__init__()
+        self.file_scans: List[Dict[str, Any]] = []
+
+    async def find_many(
+        self,
+        model: str,
+        where: Optional[List[Dict[str, Any]]] = None,
+        order_by: Optional[List[Dict[str, Any]]] = None,
+        limit: Optional[int] = None,
+        namespace: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        if model == "files":
+            self.file_scans.append({"where": where, "limit": limit})
+        return await super().find_many(model, where, order_by, limit, namespace)
+
+
+class _InheritingDefaultAuthorizer(DefaultAuthorizer):
+    async def can_write(self, file: Any, ctx: Any) -> bool:
+        return False
+
+
+@pytest.mark.asyncio
+async def test_file_listing_of_a_subclass_inheriting_the_default_read_decision_stays_bounded() -> None:
+    db = _ListRecordingDB()
+    await _seed_file_and_artifact(db)
+    fn = _integrated(db, RecordingSigningStorage(), _InheritingDefaultAuthorizer())
+
+    listed = await fn.file_service.list_files(_ctx("user_123"), {"limit": 5})
+    assert [file["fileId"] for file in listed["files"]] == ["file_001"]
+    assert db.file_scans
+    for scan in db.file_scans:
+        assert scan["where"]
+        assert scan["limit"] == 6
 
 
 class _TruthyWriteDeleteAuthorizer(_HostAuthorizer):

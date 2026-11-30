@@ -57,7 +57,9 @@ class FlowFnProvider(Protocol):
     def get_queue(self, name: str) -> Optional[FlowFnQueue]: ...
 
 
-ReadChecker = Callable[[str, FileProviderContext], Awaitable[bool]]
+# Receives the parent file record that the artifact read will use, so the
+# decision covers exactly the row whose artifacts are listed or signed.
+ReadChecker = Callable[[FileRecord, FileProviderContext], Awaitable[bool]]
 
 
 class ProcessingServiceConfig(BaseModel):
@@ -317,7 +319,7 @@ class ProcessingService:
         if self.can_read_file is None:
             raise errors.forbidden()
         try:
-            allowed = await self.can_read_file(file.fileId, ctx)
+            allowed = await self.can_read_file(file, ctx)
         except errors.FileFnError:
             raise
         except Exception as exc:
