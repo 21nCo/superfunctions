@@ -138,10 +138,11 @@ export class TraceStorage {
     userId?: string;
     /**
      * Keyset boundary: return only traces that sort after this one (older, or
-     * equal `createdAt` with a smaller `traceId`). Inserts newer than the
-     * boundary do not shift the page. Cannot be combined with `offset`.
+     * equal `createdAt` with a smaller storage `id`, which defaults to the
+     * traceId). Inserts newer than the boundary do not shift the page. Cannot
+     * be combined with `offset`.
      */
-    before?: { createdAt: number; traceId: string };
+    before?: { createdAt: number; id: string };
   } = {}): Promise<TraceRecord[]> {
     const where: WhereClause[] = scopeWhere(options);
     if (options.model) {
@@ -150,8 +151,8 @@ export class TraceStorage {
     if (options.provider) {
       where.push({ field: "provider", operator: "eq", value: options.provider });
     }
-    // traceId breaks createdAt ties so pages are stable.
-    const orderBy = [{ field: "createdAt", direction: "desc" as const }, { field: "traceId", direction: "desc" as const }];
+    // The unique storage id breaks createdAt ties so pages are stable.
+    const orderBy = [{ field: "createdAt", direction: "desc" as const }, { field: "id", direction: "desc" as const }];
     const { before, limit } = options;
     if (!before) {
       return this.db.findMany<TraceRecord>({ model: this.traceTableName, where, limit, offset: options.offset, orderBy });
@@ -160,7 +161,7 @@ export class TraceStorage {
     // WhereClause has no grouping, so (createdAt = c AND traceId < t) OR (createdAt < c) is read as two bounded queries.
     const ties = await this.db.findMany<TraceRecord>({
       model: this.traceTableName,
-      where: [...where, { field: "createdAt", operator: "eq", value: before.createdAt }, { field: "traceId", operator: "lt", value: before.traceId }],
+      where: [...where, { field: "createdAt", operator: "eq", value: before.createdAt }, { field: "id", operator: "lt", value: before.id }],
       limit,
       orderBy: [orderBy[1]]
     });

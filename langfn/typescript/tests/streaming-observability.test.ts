@@ -306,38 +306,38 @@ describe("streaming and observability", () => {
     await expect(client.feedback({ traceId: "missing", rating: 1 })).rejects.toBeInstanceOf(TraceNotFoundError);
   });
 
-  it("orders trace pages by createdAt with a traceId tie-breaker", async () => {
+  it("orders trace pages by createdAt with a storage id tie-breaker", async () => {
     const findMany = vi.fn(async () => []);
     await new TraceStorage({ findMany } as never).findMany({ tenantId: "tenant", limit: 2, offset: 4 });
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
       limit: 2,
       offset: 4,
-      orderBy: [{ field: "createdAt", direction: "desc" }, { field: "traceId", direction: "desc" }]
+      orderBy: [{ field: "createdAt", direction: "desc" }, { field: "id", direction: "desc" }]
     }));
   });
 
   it("continues trace pages after a keyset boundary with bounded queries", async () => {
-    const tie = { traceId: "b", createdAt: 3 };
-    const older = { traceId: "z", createdAt: 2 };
+    const tie = { id: "b", traceId: "b", createdAt: 3 };
+    const older = { id: "z", traceId: "z", createdAt: 2 };
     const findMany = vi.fn(async (params: { where: Array<{ field: string }> }) =>
-      params.where.some((clause) => clause.field === "traceId") ? [tie] : [older]
+      params.where.some((clause) => clause.field === "id") ? [tie] : [older]
     );
     const storage = new TraceStorage({ findMany } as never);
-    const before = { createdAt: 3, traceId: "c" };
+    const before = { createdAt: 3, id: "c" };
     expect(await storage.findMany({ tenantId: "tenant", limit: 2, before })).toEqual([tie, older]);
     expect(findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
       limit: 2,
       where: [
         { field: "tenantId", operator: "eq", value: "tenant" },
         { field: "createdAt", operator: "eq", value: 3 },
-        { field: "traceId", operator: "lt", value: "c" }
+        { field: "id", operator: "lt", value: "c" }
       ],
-      orderBy: [{ field: "traceId", direction: "desc" }]
+      orderBy: [{ field: "id", direction: "desc" }]
     }));
     expect(findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
       limit: 1,
       where: [{ field: "tenantId", operator: "eq", value: "tenant" }, { field: "createdAt", operator: "lt", value: 3 }],
-      orderBy: [{ field: "createdAt", direction: "desc" }, { field: "traceId", direction: "desc" }]
+      orderBy: [{ field: "createdAt", direction: "desc" }, { field: "id", direction: "desc" }]
     }));
     // A page filled by ties never runs the second query.
     findMany.mockClear();

@@ -227,6 +227,25 @@ describe("@langfn/admin", () => {
     const page1 = await service.listTraces({ limit: 1 }, context("same-project"));
     expect(page1.items[0]?.id).toBe(longId);
     expect((await service.listTraces({ limit: 1, cursor: page1.nextCursor! }, context("same-project"))).items.map((trace) => trace.id)).toEqual(["older"]);
+
+    // Rows sharing a createdAt and traceId stay apart by their unique storage id.
+    const duplicates = new observability.TraceStorage(traceTable() as never);
+    for (const id of ["row-a", "row-b"]) await duplicates.saveTrace({ tenantId: owner, id, traceId: "trace-a", kind: "completion", provider: "mock", model: "mock-1", createdAt: 3 });
+    const twins = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader(duplicates), client: () => ({ complete: vi.fn() }) });
+    const twin1 = await twins.listTraces({ limit: 1 }, context("same-project"));
+    const twin2 = await twins.listTraces({ limit: 1, cursor: twin1.nextCursor! }, context("same-project"));
+    expect([twin1.items.length, twin2.items.length, twin2.nextCursor]).toEqual([1, 1, null]);
+  });
+
+  it("lists and continues after epoch timestamps a SQL adapter returns as bigint", async () => {
+    const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
+    const rows = [2, 1].map((at) => ({ id: `trace-${at}`, traceId: `trace-${at}`, tenantId: langFnTraceOwner(scope).tenantId, createdAt: BigInt(at) }));
+    const findMany = async ({ limit, before }: { limit: number; before?: { createdAt: number } }) =>
+      rows.filter((row) => !before || Number(row.createdAt) < before.createdAt).slice(0, limit);
+    const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader({ findMany, findOne: async () => null }), client: () => ({ complete: vi.fn() }) });
+    const first = await service.listTraces({ limit: 1 }, context("same-project"));
+    expect(first.items[0]).toMatchObject({ id: "trace-2", startedAt: new Date(2).toISOString() });
+    expect((await service.listTraces({ limit: 1, cursor: first.nextCursor! }, context("same-project"))).items.map((trace) => trace.id)).toEqual(["trace-1"]);
   });
 
   it("rejects trace stores and readers that cannot continue a page", async () => {
