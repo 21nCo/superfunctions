@@ -435,6 +435,9 @@ export class UploadManager {
     if (!keyed && initResponse.status !== undefined && initResponse.status !== "pending") {
       throw createClientError(UPLOAD_RESULT_INVALID_ERROR, `An upload/init without a key reported a ${initResponse.status} session`, { uploadSessionId });
     }
+    if (initResponse.status !== "completed" && initResponse.fileId !== undefined && initResponse.fileId !== prepared.fileId) {
+      throw createClientError(UPLOAD_RESULT_INVALID_ERROR, 'The upload session names another file', { uploadSessionId });
+    }
 
     this.session = {
       uploadSessionId,
@@ -452,9 +455,6 @@ export class UploadManager {
     // An idempotent replay reports the session it found.
     if (initResponse.status === "completed") {
       return this.reconcileCompletedSession(initResponse, prepared.fileId, signal);
-    }
-    if (initResponse.fileId !== undefined && initResponse.fileId !== prepared.fileId) {
-      throw createClientError(UPLOAD_RESULT_INVALID_ERROR, 'The upload session names another file', { uploadSessionId });
     }
     if (initResponse.status === "aborted" || initResponse.status === "expired") {
       // A decoded success with a well-formed session confirms the end (and

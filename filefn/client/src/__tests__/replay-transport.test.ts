@@ -927,13 +927,25 @@ describe('client-replay-response-validation-lax: a key the auth headers add make
     expect(requestUrls()).toEqual(['https://api.test/files/upload/init', 'https://api.test/files/upload/ups_1/status']);
   });
 
-  it('still refuses a non-pending init when the auth headers send an empty key', async () => {
+  it.each(['', ' \t '])('still refuses a non-pending init when the auth headers send the empty key %j (Fetch trims it)', async (value) => {
     mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', status: 'in_progress', completionStarted: true, totalParts: 1, chunkSizeBytes: 100 } }));
-    const emptyKey = new UploadManager(createHttpClient({ baseUrl: 'https://api.test/files', getAuthHeaders: async () => ({ 'x-idempotency-key': '' }) }));
+    const emptyKey = new UploadManager(createHttpClient({ baseUrl: 'https://api.test/files', getAuthHeaders: async () => ({ 'x-idempotency-key': value }) }));
 
     const error = await emptyKey.startUpload(unkeyedInput).catch((e: unknown) => e);
 
     expect((error as { code?: string }).code).toBe(UPLOAD_RESULT_INVALID_ERROR);
+    expect(requestUrls()).toEqual(['https://api.test/files/upload/init']);
+  });
+});
+
+describe('client-replay-response-validation-lax: a keyed init naming another file is never adopted', () => {
+  it('leaves the handle without the refused session or its token', async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', uploadSessionToken: 'upls_test-token', status: 'in_progress', fileId: 'file_00000000000000000000000000000002', totalParts: 1, chunkSizeBytes: 100 } }));
+    const handle = createFileFnClient({ baseUrl: 'https://api.test/files' }).uploadFile(replayInput);
+
+    await expect(handle.done()).rejects.toMatchObject({ code: UPLOAD_RESULT_INVALID_ERROR });
+    expect(handle.uploadSessionId).toBeFalsy();
+    expect((handle as { uploadSessionToken?: string }).uploadSessionToken).toBeUndefined();
     expect(requestUrls()).toEqual(['https://api.test/files/upload/init']);
   });
 });

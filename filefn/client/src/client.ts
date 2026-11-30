@@ -613,7 +613,7 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
 
         if (schema) {
           const decoded = await decodeFileFnResult(response, schema);
-          if (decoded.kind === "ok" && isObject(decoded.data) && Object.entries(headers).some(([name, value]) => name.toLowerCase() === "x-idempotency-key" && value !== "")) keyedAnswers.add(decoded.data);
+          if (decoded.kind === "ok" && isObject(decoded.data) && Object.entries(headers).some(([name, value]) => name.toLowerCase() === "x-idempotency-key" && value.trim() !== "")) keyedAnswers.add(decoded.data);
           if (decoded.kind === "ok") return decoded.data;
           throw decoded.error;
         }
