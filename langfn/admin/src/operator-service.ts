@@ -75,13 +75,16 @@ export interface LangFnOperatorStore {
  * only traces owned by that value. `createLangFnTraceReader` does this.
  */
 export interface LangFnTraceReader {
-  /** Read one bounded window of traces, newest first; `hasMore` reports rows past the window. */
-  list(
-    scope: LangFnOperatorScope,
-    window: { offset: number; limit: number },
-  ): Promise<{ items: LangFnTraceRecord[]; hasMore: boolean }>;
+  /**
+   * Read one bounded window of traces, newest first; `hasMore` reports rows past
+   * the window. Readers that return every trace of the scope as an array are
+   * still accepted and are paged in memory by ID.
+   */
+  list(scope: LangFnOperatorScope, window: LangFnTraceWindow): Promise<LangFnTracePage | LangFnTraceRecord[]>;
   get(scope: LangFnOperatorScope, id: string): Promise<LangFnTraceRecord | null>;
 }
+export interface LangFnTraceWindow { offset: number; limit: number }
+export interface LangFnTracePage { items: LangFnTraceRecord[]; hasMore: boolean }
 
 /** Scope-aware trace store, such as LangFn's `observability.TraceStorage`. */
 export interface LangFnTraceSource {
@@ -148,7 +151,12 @@ function ownedView(scope: LangFnOperatorScope, row: object | null): LangFnTraceR
  * Read traces written by admin prompt runs from the trace store configured on
  * the LangFn client. Lists read one window from storage; lookups read one row.
  */
-export function createLangFnTraceReader(source: LangFnTraceSource): LangFnTraceReader {
+export function createLangFnTraceReader(
+  source: LangFnTraceSource,
+): Omit<LangFnTraceReader, "list"> & { list(scope: LangFnOperatorScope, window: LangFnTraceWindow): Promise<LangFnTracePage> } {
+  if (typeof source?.findMany !== "function" || typeof source.findOne !== "function") {
+    throw new TypeError("createLangFnTraceReader requires a trace store with findMany and findOne, such as LangFn's observability.TraceStorage.");
+  }
   return {
     async list(scope, window) {
       const rows = await source.findMany({ ...langFnTraceOwner(scope), limit: window.limit + 1, offset: window.offset });
@@ -397,6 +405,7 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
     async listTraces(input: LangFnPageInput, context: AdminOperationContext) {
       const window = pageWindow(input);
       const result = await options.traces.list(requireScope(context), window);
+      if (Array.isArray(result)) return page(result, input);
       return { items: result.items.slice(0, window.limit), nextCursor: result.hasMore ? String(window.offset + window.limit) : null };
     },
     async getTrace(input: { id: string }, context: AdminOperationContext) {

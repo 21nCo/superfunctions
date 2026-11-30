@@ -150,7 +150,8 @@ export class TraceStorage {
       where,
       limit: options.limit,
       offset: options.offset,
-      orderBy: [{ field: "createdAt", direction: "desc" }]
+      // traceId breaks createdAt ties so limit/offset pages are stable.
+      orderBy: [{ field: "createdAt", direction: "desc" }, { field: "traceId", direction: "desc" }]
     });
   }
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { LangFn } from "../src/client.js";
 import { TraceNotFoundError, ValidationError } from "../src/core/errors.js";
@@ -304,6 +304,16 @@ describe("streaming and observability", () => {
     expect(await storage.listFeedback(second.traceId!)).toHaveLength(1);
 
     await expect(client.feedback({ traceId: "missing", rating: 1 })).rejects.toBeInstanceOf(TraceNotFoundError);
+  });
+
+  it("orders trace pages by createdAt with a traceId tie-breaker", async () => {
+    const findMany = vi.fn(async () => []);
+    await new TraceStorage({ findMany } as never).findMany({ tenantId: "tenant", limit: 2, offset: 4 });
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      limit: 2,
+      offset: 4,
+      orderBy: [{ field: "createdAt", direction: "desc" }, { field: "traceId", direction: "desc" }]
+    }));
   });
 
   it("redacts stored and exported observability payloads and enforces budgets", async () => {

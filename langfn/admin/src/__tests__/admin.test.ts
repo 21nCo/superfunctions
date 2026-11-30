@@ -21,6 +21,7 @@ function legacyContext(projectId: string): AdminOperationContext {
   return { ...context(projectId), scope: { organizationId: "installation", workspaceId: "workspace", projectId } };
 }
 type Where = Array<{ field: string; value: unknown }>;
+type OrderBy = Array<{ field: string; direction: "asc" | "desc" }>;
 /** Minimal database adapter for LangFn's real scope-aware TraceStorage; `stats.read` counts rows it returns. */
 function traceTable() {
   const rows: Record<string, unknown>[] = [];
@@ -31,8 +32,17 @@ function traceTable() {
     stats,
     async create(params: { data: Record<string, unknown> }) { rows.push(structuredClone(params.data)); return params.data; },
     async findOne(params: { where: Where }) { return returned(rows.filter((row) => matches(row, params.where)).slice(0, 1))[0] ?? null; },
-    async findMany(params: { where?: Where; limit?: number; offset?: number }) {
-      const ordered = rows.filter((row) => matches(row, params.where)).sort((left, right) => Number(right.createdAt) - Number(left.createdAt));
+    async findMany(params: { where?: Where; limit?: number; offset?: number; orderBy?: OrderBy }) {
+      const compare = (left: Record<string, unknown>, right: Record<string, unknown>) => {
+        for (const { field, direction } of params.orderBy ?? []) {
+          const [a, b] = direction === "desc" ? [right[field], left[field]] : [left[field], right[field]];
+          if (a !== b) return (typeof a === "number" && typeof b === "number" ? a < b : String(a) < String(b)) ? -1 : 1;
+        }
+        return 0;
+      };
+      // Flip the scan order on every call: like a database, rows with equal sort keys have no fixed order.
+      rows.reverse();
+      const ordered = rows.filter((row) => matches(row, params.where)).sort(compare);
       const offset = params.offset ?? 0;
       return returned(ordered.slice(offset, params.limit === undefined ? undefined : offset + params.limit));
     },
@@ -141,6 +151,33 @@ describe("@langfn/admin", () => {
     expect((await service.getTrace({ id: "trace-3" }, own)).item.id).toBe("trace-3");
     expect(table.stats.read).toBe(1);
     await expect(service.getTrace({ id: "foreign" }, own)).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("pages traces with equal timestamps exactly once", async () => {
+    const storage = new observability.TraceStorage(traceTable() as never);
+    const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
+    const ids = ["a", "b", "c", "d", "e"];
+    for (const traceId of ids) await storage.saveTrace({ ...langFnTraceOwner(scope), traceId, kind: "completion", provider: "mock", model: "mock-1", createdAt: 1 });
+    const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader(storage), client: () => ({ complete: vi.fn() }) });
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const result = await service.listTraces({ limit: 2, cursor }, context("same-project"));
+      seen.push(...result.items.map((trace) => trace.id));
+      cursor = result.nextCursor ?? undefined;
+    } while (cursor);
+    expect(seen).toEqual(["e", "d", "c", "b", "a"]);
+  });
+
+  it("keeps array-returning trace readers working and rejects sources it cannot bound", async () => {
+    const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
+    const trace = (id: string) => ({ id, scope, provider: "mock", model: "mock-1", kind: "completion" as const, status: "succeeded" as const, promptTokens: 0, completionTokens: 0, totalTokens: 0, costTotal: 0, currency: "USD", startedAt: new Date(0).toISOString(), endedAt: null });
+    const legacy = { list: async () => [trace("c"), trace("a"), trace("b")], get: async () => null };
+    const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: legacy, client: () => ({ complete: vi.fn() }) });
+    const first = await service.listTraces({ limit: 2 }, context("same-project"));
+    expect(first.items.map((value) => value.id)).toEqual(["a", "b"]);
+    expect(first.nextCursor).toBe("2");
+    expect(() => createLangFnTraceReader({ getTraces: async () => [] } as never)).toThrow(TypeError);
   });
 
   it("keeps scopes whose identifiers would alias under a joined key apart", async () => {
