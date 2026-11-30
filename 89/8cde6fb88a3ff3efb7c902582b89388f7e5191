@@ -1,0 +1,23 @@
+langfn/docs/content/docs/index.md
+  s_8e7f7cd0f9b3eb::t_17c19e9fd7918e 8
+langfn/docs/content/docs/operations-and-limits.md
+  s_8e7f7cd0f9b3eb::t_049feec94b4e88 6
+langfn/docs/static/llms-full.txt
+  s_8e7f7cd0f9b3eb::t_472f1892b4ca18 169,290
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "898cde6fb88a3ff3efb7c902582b89388f7e5191",
+  "prompts": {},
+  "sessions": {
+    "s_8e7f7cd0f9b3eb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b16eda92-40c8-4d35-bab9-a99dba43ce7b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
