@@ -487,3 +487,37 @@ export function shortPieces(value: string, key?: string): string[] {
   const contents = quoted.flatMap(([, content]) => [content, content.replace(/\\([\s\S])/g, "$1")]);
   return [value, ...tokens.slice(scheme), ...contents].filter((piece) => piece.length === 3);
 }
+
+/**
+ * A path's . and .. segments resolved as the parser resolves them, relative or not: a .. with nothing before it stays
+ * in a relative path (it climbs the base) and is dropped at an absolute root; the result resolves to the same target.
+ */
+export function resolveDots(path: string): string {
+  const absolute = path.startsWith("/");
+  const parts = path.split("/");
+  const out: string[] = [];
+  parts.forEach((segment, i) => {
+    const dots = /^(?:\.|%2e){1,2}$/i.test(segment) ? percentDecode(segment) : undefined;
+    if (dots === undefined) return void out.push(segment);
+    if (dots === "..") {
+      if (out.length > (absolute ? 1 : 0) && out[out.length - 1] !== "..") out.pop();
+      else if (!absolute) out.push("..");
+    }
+    if (i === parts.length - 1) out.push("");
+  });
+  const resolved = out.join("/");
+  // A leading empty segment stays a segment (not root-relative, not an authority): ./ or /. keeps the parser's target.
+  if (resolved.startsWith(absolute ? "//" : "/")) return absolute ? `/.${resolved}` : `./${resolved}`;
+  // A relative result that starts with a space or control character the parser would strip (or is empty) starts with ./, so it stays in the path.
+  return absolute || !/^[\x00-\x20]|^$/.test(resolved) ? resolved : `./${resolved}`;
+}
+
+/** Where the URL scheme and its colon text ends in starts (x;next=https:), read back from the end once (linear); -1 if none. */
+export function schemeStart(text: string): number {
+  if (!text.endsWith(":")) return -1;
+  let k = text.length - 1;
+  while (k > 0 && /[A-Za-z0-9+.-]/.test(text[k - 1])) k -= 1;
+  while (k < text.length - 1 && !/[A-Za-z]/.test(text[k])) k += 1;
+  return k < text.length - 1 ? k : -1;
+}
+

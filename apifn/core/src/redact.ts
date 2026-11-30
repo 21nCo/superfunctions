@@ -31,11 +31,8 @@ const DUMMY_BASE = `https://${STAND_IN_HOST}/`;
 const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
 
 import { redactCookie } from "./redact-cookie.js";
-import { buildAutomaton, isWordCode, spansOf, type Automaton } from "./redact-automaton.js";
-import {
-  isLineBreak,
-  trimUrlToken,
-} from "./redact-scan.js";
+import { buildAutomaton, spansOf, type Automaton } from "./redact-automaton.js";
+import { urlTokens } from "./redact-scan.js";
 import { readHeaderMap } from "./header-map.js";
 import {
   splitParams,
@@ -55,6 +52,8 @@ import {
   isRootedUrl,
   suffixOf,
   isFormBody,
+  resolveDots,
+  schemeStart,
 } from "./redact-syntax.js";
 import { applyEdits, applySpans, keywordSpans, mergeSpans, type UrlRange } from "./redact-text.js";
 import {
@@ -64,6 +63,7 @@ import {
   URL_HEADERS,
   isBaseBodyKey,
   VALUE_KEYS,
+  capturePolicy,
   collectable,
   collectableParam,
   formDecode,
@@ -73,7 +73,6 @@ import {
   isParamName,
   isStrongName,
   isTokenShaped,
-  normalize,
   percentDecode,
 } from "./redact-keys.js";
 
@@ -624,18 +623,19 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
     segments.length = keyed + 1;
   } else {
     // A nested URL a pass already kept (;next=https://Host/x, its userinfo removed) has no cut on a later pass: its
-    // host is still compared without case, as withoutUserinfo and urlIn compare one; the written port stays.
-    // Any run of slashes after the scheme (https:/H, https:///H) gives the authority, as the URL reader takes it.
+    // host is still compared without case, as withoutUserinfo and urlIn compare one; the written port stays. Only a
+    // host the URL parser reads from the scheme on (https:/H, https:///H too) is one: x:/Name is a case-sensitive path.
     for (let i = 0; i + 1 < segments.length; i += 1) {
-      if (!endsWithScheme(segments[i])) continue;
+      const scheme = schemeStart(segments[i]);
+      if (scheme < 0) continue;
       let h = i + 1;
       while (h < segments.length && segments[h] === "") h += 1;
       if (h >= segments.length) break;
+      const parsed = safe(() => new URL([segments[i].slice(scheme), ...segments.slice(i + 1, h + 1)].join("/")).hostname, "");
       const port = /:\d*$/.exec(segments[h])?.[0] ?? "";
       const hostname = segments[h].slice(0, segments[h].length - port.length);
       // As written, decoded, and as the URL parser canonicalizes it (a fullwidth or percent-encoded host).
-      const canonical = safe(() => new URL(`http://${percentDecode(hostname)}/`).hostname, "");
-      const known = hostname.length >= MIN_VALUE_LENGTH - 1 && !MARKERS.includes(hostname) && [hostname, percentDecode(hostname), canonical].some((name) => name !== "" && hostHasKnown(ctx.registry, name.toLowerCase()));
+      const known = parsed !== "" && hostname.length >= MIN_VALUE_LENGTH - 1 && !MARKERS.includes(hostname) && [hostname, percentDecode(hostname), parsed].some((name) => hostHasKnown(ctx.registry, name.toLowerCase()));
       if (known) segments[h] = `${mask(ctx, undefined, [hostname])}${port}`;
       i = h - 1;
     }
@@ -645,18 +645,6 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
   const scrubbed = ctx.registry.scrub(decoded);
   if (scrubbed !== decoded) path = scrubbed.split("/").map((piece) => encodePiece(piece, ctx)).join("/");
   return path;
-}
-
-/** Whether text ends in a URL scheme and its colon (x;next=https:), read back from the end once (linear). */
-function endsWithScheme(text: string): boolean {
-  if (!text.endsWith(":")) return false;
-  let k = text.length - 1;
-  let letter = false;
-  while (k > 0 && /[A-Za-z0-9+.-]/.test(text[k - 1])) {
-    k -= 1;
-    letter ||= /[A-Za-z]/.test(text[k]);
-  }
-  return letter;
 }
 
 /**
@@ -897,30 +885,6 @@ function relativeIn(rest: string, ctx: Context, depth: number, special: boolean)
 }
 
 /**
- * A path's . and .. segments resolved as the parser resolves them, relative or not: a .. with nothing before it stays
- * in a relative path (it climbs the base) and is dropped at an absolute root; the result resolves to the same target.
- */
-function resolveDots(path: string): string {
-  const absolute = path.startsWith("/");
-  const parts = path.split("/");
-  const out: string[] = [];
-  parts.forEach((segment, i) => {
-    const dots = /^(?:\.|%2e){1,2}$/i.test(segment) ? percentDecode(segment) : undefined;
-    if (dots === undefined) return void out.push(segment);
-    if (dots === "..") {
-      if (out.length > (absolute ? 1 : 0) && out[out.length - 1] !== "..") out.pop();
-      else if (!absolute) out.push("..");
-    }
-    if (i === parts.length - 1) out.push("");
-  });
-  const resolved = out.join("/");
-  // A leading empty segment stays a segment (not root-relative, not an authority): ./ or /. keeps the parser's target.
-  if (resolved.startsWith(absolute ? "//" : "/")) return absolute ? `/.${resolved}` : `./${resolved}`;
-  // A relative result that starts with a space or control character the parser would strip (or is empty) starts with ./, so it stays in the path.
-  return absolute || !/^[\x00-\x20]|^$/.test(resolved) ? resolved : `./${resolved}`;
-}
-
-/**
  * Removes userinfo and credential query and fragment parameters from a URL,
  * resolved against base by the WHATWG parser. A URL with nothing to redact is
  * returned as written; otherwise the serialized absolute URL is returned.
@@ -1030,13 +994,13 @@ export function walkJson(root: unknown, ctx: Context): unknown {
    */
   const ownedBy = new Map<object, Set<string>>();
   let ownedCount = 0;
-  // Owners are told apart by capture policy only (a strong name admits every leaf, a code only in an exchange, any
-  // other when opaque), so each object is walked at most a few times for capture, however many owners alias it.
-  // Classified once per owner string (descendants inherit the same string).
+  // Owners are told apart by the capture gate's own policy (capturePolicy: a configured name admits every leaf, an
+  // unconfigured code only in an exchange), so each object is walked at most a few times for capture, however many
+  // owners alias it. Classified once per owner string (descendants inherit the same string).
   const policies = new Map<string, string>();
   const policy = (owner: string): string => {
     let found = policies.get(owner);
-    if (found === undefined) policies.set(owner, (found = isStrongName(owner, ctx.names) ? "strong" : normalize(owner).endsWith("code") ? "code" : "weak"));
+    if (found === undefined) policies.set(owner, (found = capturePolicy(owner, ctx.names)));
     return found;
   };
   const owns = (value: object, owner: string): boolean => ownedBy.get(value)?.has(policy(owner)) ?? false;
@@ -1206,69 +1170,12 @@ function baseKeywordRule(text: string, ctx: Context): string {
   });
 }
 
-const isSchemeCode = (c: number): boolean => (isWordCode(c) && c !== 95) || c === 43 || c === 46 || c === 45;
-const isTokenStop = (c: number): boolean => c === 32 || isLineBreak(c);
-
-/** Pass 3: URL tokens with @ ? or # (from scheme: or a pair of slashes to a space or line break) and their redacted forms. */
+/** Pass 3: URL tokens (urlTokens) and their redacted forms. */
 function urlTokenEdits(text: string, ctx: Context): Array<[number, number, string]> {
-  const edits: Array<[number, number, string]> = [];
-  if (!/[@?#]/.test(text)) return edits;
-  let termAt = -1;
-  let lastAt = -1;
-  let i = 0;
-  while (i < text.length) {
-    const c = text.charCodeAt(i);
-    let prefixEnd = -1;
-    let schemeLess = false;
-    if (((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) && !isSchemeCode(text.charCodeAt(i - 1))) {
-      let j = i + 1;
-      while (j < text.length && isSchemeCode(text.charCodeAt(j))) j += 1;
-      if (text[j] !== ":") {
-        i = j;
-        continue;
-      }
-      prefixEnd = j + 1;
-    } else if ((c === 47 || c === 92) && /^[\\/][\t\r\n]*[\\/]/.test(text.slice(i, i + 8))) {
-      prefixEnd = i + 1;
-      schemeLess = true;
-    } else {
-      i += 1;
-      continue;
-    }
-    // Slashes after the scheme, with tabs and (between two slashes) line breaks, which the parser removes.
-    let authority = prefixEnd;
-    for (let k = prefixEnd; k < text.length && /[\\/\t\r\n]/.test(text[k]); k += 1) {
-      if (/[\\/\t]/.test(text[k]) || (/[\\/]/.test(text[k - 1] ?? "") || schemeLess) && /^[\t\r\n]*[\\/]/.test(text.slice(k, k + 8))) authority = k + 1;
-      else break;
-    }
-    let end = authority;
-    while (end < text.length && !isTokenStop(text.charCodeAt(end))) end += 1;
-    if (termAt < authority) {
-      lastAt = -1;
-      termAt = authority;
-      while (termAt < text.length && !/[/?#\r\n]/.test(text[termAt])) {
-        if (text[termAt] === "@") lastAt = termAt;
-        termAt += 1;
-      }
-    }
-    if (lastAt >= authority && lastAt >= end) {
-      end = lastAt;
-      while (end < text.length && !isTokenStop(text.charCodeAt(end))) end += 1;
-    }
-    const token = trimUrlToken(text.slice(i, end));
-    // An authority that runs to the end of the line, with the next line starting at @, is userinfo cut by a line break.
-    const slashes = schemeLess || /[\\/]/.test(text.slice(prefixEnd, authority));
-    if (slashes && isLineBreak(text.charCodeAt(termAt)) && lastAt < authority && /^[\r\n\t ]*@/.test(text.slice(termAt, termAt + 64))) {
-      edits.push([i, termAt, text.slice(i, authority) + mask(ctx, undefined, () => [text.slice(authority, termAt)])]);
-      i = termAt;
-      continue;
-    }
-    if (/[@?#]/.test(token)) {
-      let replacement = urlIn(token, ctx, schemeLess ? DUMMY_BASE : undefined);
-      if (schemeLess && replacement !== token && replacement.startsWith("https:")) replacement = replacement.slice("https:".length);
-      edits.push([i, i + token.length, replacement]);
-    }
-    i = Math.max(end, i + 1);
-  }
-  return edits;
+  return urlTokens(text).map(({ start, end, schemeLess, cut }): [number, number, string] => {
+    if (cut !== undefined) return [start, end, text.slice(start, cut) + mask(ctx, undefined, () => [text.slice(cut, end)])];
+    const token = text.slice(start, end);
+    const replacement = urlIn(token, ctx, schemeLess ? DUMMY_BASE : undefined);
+    return [start, end, schemeLess && replacement !== token && replacement.startsWith("https:") ? replacement.slice("https:".length) : replacement];
+  });
 }

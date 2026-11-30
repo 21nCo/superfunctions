@@ -176,13 +176,23 @@ const lastForm = (key: string): string => {
  * OAuth exchange or a URL, a weak or header-word-only name's only when token-shaped; any other one whatever its length.
  */
 export function collectable(key: string, value: unknown, names: ReadonlySet<string>, oauth: boolean): boolean {
-  // A configured name (redactHeaders: Code, X-Credential-Count) is a credential whatever its value, before the
-  // count and generic code rules.
-  if (names.has(key.trim().toLowerCase())) return true;
+  const policy = capturePolicy(key, names);
+  if (policy === "configured") return true;
   if (isCount(key, value)) return false;
-  if (lastForm(key) === "code") return oauth;
-  if (isStrongName(key, names)) return true;
+  if (policy.startsWith("code")) return oauth;
+  if (policy.startsWith("strong")) return true;
   return typeof value === "string" && value.length >= 8 && isOpaqueValue(value);
+}
+
+/**
+ * The name's part of collectable's decision, the same for every value: two names with one policy admit the same
+ * values. A configured name (redactHeaders: Code, X-Credential-Count) is a credential whatever its value, before the
+ * count and generic code rules; any other is a code, strong or weak name, and a count name (+count) refuses numbers.
+ */
+export function capturePolicy(key: string, names: ReadonlySet<string>): string {
+  if (names.has(key.trim().toLowerCase())) return "configured";
+  const policy = lastForm(key) === "code" ? "code" : isStrongName(key, names) ? "strong" : "weak";
+  return isCountKey(key) ? `${policy}+count` : policy;
 }
 
 /** A name whose values are credentials whatever they look like: configured or a credential key, never a code or a weak name (key, state). */

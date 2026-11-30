@@ -296,3 +296,129 @@ export function trimUrlToken(token: string): string {
   }
   return token.slice(0, end);
 }
+
+const isNameChar = (c: string): boolean => /[\w.:-]/.test(c);
+
+/**
+ * Where an element's own closing tag starts in the text after its start tag, read by one tokenizer so starts and
+ * closes come from the same reading: a comment or CDATA section is content, a quoted attribute value is read whole
+ * (it may hold > or a close-like sequence), a self-closing tag (<name/>, <name />) does not nest, and only a tag of
+ * the exact name (own) nests or closes it. Undefined (fail closed) when no close is found, a comment, CDATA section
+ * or quote is left open, or an own-name tag is not read whole (an attributed close, a broken start). Linear.
+ */
+export function elementClose(window: string, own: string): number | undefined {
+  let depth = 0;
+  let i = window.indexOf("<");
+  while (i >= 0) {
+    const literal = window.startsWith("<!--", i) ? "-->" : window.startsWith("<![CDATA[", i) ? "]]>" : "";
+    if (literal !== "") {
+      const end = window.indexOf(literal, i + 4);
+      if (end < 0) return undefined;
+      i = window.indexOf("<", end + literal.length);
+      continue;
+    }
+    const closing = window[i + 1] === "/";
+    const nameStart = i + (closing ? 2 : 1);
+    let j = nameStart;
+    while (j < window.length && isNameChar(window[j])) j += 1;
+    if (j === nameStart) {
+      i = window.indexOf("<", i + 1);
+      continue;
+    }
+    // The tag's attributes up to its > (a quoted value whole), stopping at a < outside quotes.
+    let quote = "";
+    let k = j;
+    for (; k < window.length; k += 1) {
+      const c = window[k];
+      if (quote !== "") quote = c === quote ? "" : quote;
+      else if (c === '"' || c === "'") quote = c;
+      else if (c === ">" || c === "<") break;
+    }
+    if (quote !== "") return undefined;
+    const mine = window.slice(nameStart, j) === own;
+    const rest = window.slice(j, k);
+    const whole = window[k] === ">" && (closing ? /^\s*$/.test(rest) : rest === "" || /^[\s/]/.test(rest));
+    if (mine && !whole) return undefined;
+    if (mine && closing) {
+      if (depth === 0) return i;
+      depth -= 1;
+    } else if (mine && !rest.endsWith("/")) depth += 1;
+    i = window.indexOf("<", k);
+  }
+  return undefined;
+}
+
+const isSchemeCode = (c: number): boolean => (isWordCode(c) && c !== 95) || c === 43 || c === 46 || c === 45;
+const isTokenStop = (c: number): boolean => c === 32 || isLineBreak(c);
+
+/**
+ * A URL token found in free text: [start, end) of a token with @ ? or # (from scheme: or a pair of slashes to a
+ * space or line break; schemeLess for the latter), or, with cut set, an authority that runs to the end of the line
+ * with the next line starting at @ (userinfo cut by a line break), whose [cut, end) the caller masks.
+ */
+export interface UrlToken {
+  start: number;
+  end: number;
+  schemeLess: boolean;
+  cut?: number;
+}
+
+/** Pass 3's tokenizer (moved from redact.ts with no behavior change): the URL tokens in text, in order. Linear. */
+export function urlTokens(text: string): UrlToken[] {
+  const edits: UrlToken[] = [];
+  if (!/[@?#]/.test(text)) return edits;
+  let termAt = -1;
+  let lastAt = -1;
+  let i = 0;
+  while (i < text.length) {
+    const c = text.charCodeAt(i);
+    let prefixEnd = -1;
+    let schemeLess = false;
+    if (((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) && !isSchemeCode(text.charCodeAt(i - 1))) {
+      let j = i + 1;
+      while (j < text.length && isSchemeCode(text.charCodeAt(j))) j += 1;
+      if (text[j] !== ":") {
+        i = j;
+        continue;
+      }
+      prefixEnd = j + 1;
+    } else if ((c === 47 || c === 92) && /^[\\/][\t\r\n]*[\\/]/.test(text.slice(i, i + 8))) {
+      prefixEnd = i + 1;
+      schemeLess = true;
+    } else {
+      i += 1;
+      continue;
+    }
+    // Slashes after the scheme, with tabs and (between two slashes) line breaks, which the parser removes.
+    let authority = prefixEnd;
+    for (let k = prefixEnd; k < text.length && /[\\/\t\r\n]/.test(text[k]); k += 1) {
+      if (/[\\/\t]/.test(text[k]) || (/[\\/]/.test(text[k - 1] ?? "") || schemeLess) && /^[\t\r\n]*[\\/]/.test(text.slice(k, k + 8))) authority = k + 1;
+      else break;
+    }
+    let end = authority;
+    while (end < text.length && !isTokenStop(text.charCodeAt(end))) end += 1;
+    if (termAt < authority) {
+      lastAt = -1;
+      termAt = authority;
+      while (termAt < text.length && !/[/?#\r\n]/.test(text[termAt])) {
+        if (text[termAt] === "@") lastAt = termAt;
+        termAt += 1;
+      }
+    }
+    if (lastAt >= authority && lastAt >= end) {
+      end = lastAt;
+      while (end < text.length && !isTokenStop(text.charCodeAt(end))) end += 1;
+    }
+    const token = trimUrlToken(text.slice(i, end));
+    // An authority that runs to the end of the line, with the next line starting at @, is userinfo cut by a line break.
+    const slashes = schemeLess || /[\\/]/.test(text.slice(prefixEnd, authority));
+    if (slashes && isLineBreak(text.charCodeAt(termAt)) && lastAt < authority && /^[\r\n\t ]*@/.test(text.slice(termAt, termAt + 64))) {
+      edits.push({ start: i, end: termAt, schemeLess, cut: authority });
+      i = termAt;
+      continue;
+    }
+    if (/[@?#]/.test(token)) edits.push({ start: i, end: i + token.length, schemeLess });
+    i = Math.max(end, i + 1);
+  }
+  return edits;
+}

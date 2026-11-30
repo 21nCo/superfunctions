@@ -6,6 +6,7 @@ import {
   Budget,
   balancedEnd,
   closerAfter,
+  elementClose,
   escapeLength,
   escapedChar,
   escapedQuoteBefore,
@@ -162,30 +163,11 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
       // nested elements of its name counted, found within 256 characters; else through the rest of the text (the
       // element's content has no known end: fail closed). Bounded work per tag, and the scan skips what it masked.
       if (tag.element) {
-        // A tag inside a CDATA section or a comment is content, not markup; one left open runs to the bound.
         // The opening element's qualified name as written (<ns:Password>): only a tag of that exact name nests or closes it.
         let open = start - 1;
         while (open > 0 && text[open] !== "<" && start - open < 320) open -= 1;
-        const own = text.slice(open + 1, end);
-        const window = text.slice(valueStart, valueStart + 256);
-        const literal: Array<[number, number]> = [];
-        for (const open of window.matchAll(/<!\[CDATA\[|<!--/g)) {
-          const end = window.indexOf(open[0] === "<!--" ? "-->" : "]]>", open.index + open[0].length);
-          literal.push([open.index, end < 0 ? window.length : end]);
-        }
-        const ownAt = (name: string, index: number): boolean => name === own && !literal.some(([from, to]) => index > from && index < to);
-        // Quoted attribute values may hold > or /> (hint="a/>b"). An own-name start tag this does not read as a
-        // whole tag (an open quote) leaves the nesting unknown: no close is trusted (fail closed).
-        const starts = [...window.matchAll(/<([\w.:-]{1,256})/g)].filter(({ 1: name, index }) => ownAt(name, index)).length;
-        // A closing tag is </name> with only whitespace before its >; one carrying attributes is not a close.
-        const tags = [...window.matchAll(/<\/([\w.:-]{1,256})\s*>|<([\w.:-]{1,256})(?:\s(?:"[^"]*"|'[^']*'|[^<>"'])*)?>/g)].filter(({ 1: closing, 2: opening, index }) => ownAt(closing ?? opening, index));
-        let depth = 0;
-        const close = tags.filter(({ 1: closing }) => closing === undefined).length !== starts ? undefined : tags.find(({ 0: whole, 1: closing }) => {
-          if (closing !== undefined && depth === 0) return true;
-          depth += closing !== undefined ? -1 : whole.endsWith("/>") ? 0 : 1;
-          return false;
-        });
-        valueEnd = close ? valueStart + close.index : text.length;
+        const close = elementClose(text.slice(valueStart, valueStart + 256), text.slice(open + 1, end));
+        valueEnd = close === undefined ? text.length : valueStart + close;
       }
       if (valueEnd > valueStart) spans.push([valueStart, valueEnd]);
       // Keep scanning inside the value for credential names in value position, but not for more keys.
