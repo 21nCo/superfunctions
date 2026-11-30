@@ -235,11 +235,13 @@ again (a rotation the holder stores later still replaces the removal). A
 claim made for an older token version never replaces such a claim while its
 token version is still stored, or was removed by a rejection the holder's
 rotation may still replace; that worker answers with the stored tokens
-instead. A request that fails without a usable response (a transport error,
-an unreadable or malformed body, or an error other than `invalid_grant`)
-releases its claim, so another worker may present that refresh token again:
-if the server never received it the retry succeeds, otherwise it ends in the
-same new authorization. The holder's release first waits for its own claim
+instead. A request that gets an answer other than a rotation or `invalid_grant` (a
+malformed body, or another error) releases its claim, so another worker may
+present that refresh token again. A request that fails with no answer once it
+was sent (a transport error, or a body that cannot be read) keeps its
+dispatched claim: the server may have consumed the refresh token, so no
+worker presents it again, and the session needs a new authorization unless a
+late rotation is stored. The holder's release first waits for its own claim
 renewal still in flight (at most until the claim's held-until), so that
 renewal cannot leave the claim in place. If the release still fails (a store
 error), the claim lapses after one claim lifetime; when its request was
@@ -323,13 +325,19 @@ encrypted session also refuses a state whose earlier record is still listed
 cleanup of the earlier flow can never remove the new one. Use a new state for
 each authorization. A saved client registration replaces the session's (last
 writer wins). Each authorization request binds the registration it names to its
-pending authorization, so its callback, validated with
-`validateAuthorizationState()` on any worker, exchanges the code under that
-client however the session's registration changed meanwhile. Refreshes, new
-starts and an SDK `finishAuth()` without a validated state use the session's
-registration. A request naming a client the provider never read
+pending authorization. Its code exchange, sent through `coordinateFetch()` on
+any worker, presents that client (with the client authentication method the
+SDK chose) however the session's registration changed meanwhile, and its
+tokens are stored together with that registration, which becomes the
+session's: later refreshes present the client that obtained the tokens.
+`clientInformation()` always answers the session's registration, also while a
+callback is in progress. An exchange sent without `coordinateFetch()`, or
+when the provider has an `addClientAuthentication` option, uses the client the
+SDK read. A request naming a client the provider never read
 or saved binds none, and its callback uses the session's registration, as one
-started before 0.2.0 does. A clear that retires
+started before 0.2.0 does. On a compare-and-set store the tokens and the
+registration are written in one write; without compare-and-set the tokens are
+written first, then the registration (last writer wins). A clear that retires
 pending authorizations (`"all"`, `"state"` or `"verifier"`) deletes every
 listed record of the retired generations, and a callback, or an exchange
 finished without one, reclaims its own entry. A start lists its record
@@ -410,7 +418,9 @@ remove the tokens in one write. A store that bounds its pending
 authorizations must refuse a new one while it is full of live ones, never
 drop a live one to make room.
 `compareAndSetTokens()` must honour `pendingGeneration` atomically with its
-version check. Removing tokens must write
+version check, and store `clientInformation`, when given, as the session's
+registration in the same write; `getTokenRecord()` returns the registration
+together with the tokens. Removing tokens must write
 a new version, and a removal written with `rejectedVersion` reports it from
 `getTokenRecord()`. Without the pending-authorization operations it keeps one
 pending authorization per session in `setState()`/`setCodeVerifier()`,

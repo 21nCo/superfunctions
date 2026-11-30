@@ -3001,7 +3001,6 @@ describe("refresh claim release racing the holder's renewal (encrypted versioned
 
   it.each([
     ["answers 503", "503", "temporarily_unavailable"],
-    ["throws a transport error", "transport", "THREW"],
   ] as const)(
     "removes the claim when the endpoint %s during a renewal, so another worker may present the refresh token again",
     async (_label, failure, outcome) => {
@@ -3010,7 +3009,7 @@ describe("refresh claim release racing the holder's renewal (encrypted versioned
       const server = racingServer(race, failure);
       const clock = () => new Date();
       const a = worker(race.session(), { clock, refreshClaimTtlMs: 400 });
-      await expect(sdkRefresh(a, server.fetchFn).catch(() => "THREW")).resolves.toBe(outcome);
+      await expect(sdkRefresh(a, server.fetchFn)).resolves.toBe(outcome);
       expect(race.storedClaim()).toBeNull();
 
       const diagnostics: McpFnOAuthClientDiagnostic[] = [];
@@ -3025,6 +3024,27 @@ describe("refresh claim release racing the holder's renewal (encrypted versioned
       await expect(worker(race.session()).tokens()).resolves.toEqual(rotated(2));
     },
   );
+
+  it("keeps the dispatched claim when the request fails with no answer, so no other worker presents the refresh token again", async () => {
+    const race = renewalRaceSession();
+    await worker(race.session()).saveTokens(tokenSet("one"));
+    // The server may have rotated the refresh token before the connection dropped.
+    const server = racingServer(race, "transport");
+    const clock = () => new Date();
+    const a = worker(race.session(), { clock, refreshClaimTtlMs: 200 });
+    await expect(sdkRefresh(a, server.fetchFn).catch(() => "THREW")).resolves.toBe("THREW");
+    expect(race.storedClaim()).toMatchObject({ dispatched: true });
+
+    const diagnostics: McpFnOAuthClientDiagnostic[] = [];
+    const b = worker(race.session(), {
+      clock,
+      refreshClaimTtlMs: 200,
+      diagnostics: (event) => { diagnostics.push(event); },
+    });
+    await expect(sdkRefresh(b, server.fetchFn)).resolves.toBe("INVALID_GRANT");
+    expect(server.presented).toEqual(["test-refresh-one"]);
+    expect(diagnostics.map((event) => event.code)).toContain("MCPFN_OAUTH_REAUTHORIZATION_REQUIRED");
+  });
 
   it("removes the claim after a stored rotation during a renewal, so a refresh of the new version does not wait for it", async () => {
     const race = renewalRaceSession();
@@ -3254,12 +3274,39 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       await provider.redirectToAuthorization(url);
       return state;
     };
-    /** The registration a callback on another worker exchanges the code under. */
-    const callbackClient = async (session: () => McpFnOAuthSessionStore, state: string) => {
-      const callback = worker(session());
+    /**
+     * As the SDK's auth() completes a callback: it reads the session's
+     * registration, then exchanges the code through coordinateFetch() with a
+     * public client's client_id (or HTTP Basic, with `basic`). Resolves the
+     * client the token request presented; with `name`, its tokens are saved.
+     */
+    const sdkCallback = async (
+      callback: ReturnType<typeof worker>,
+      state: string,
+      options: { name?: string; basic?: boolean; beforeExchange?: () => Promise<void> } = {},
+    ) => {
       await callback.validateAuthorizationState(state);
-      return (await callback.clientInformation())?.client_id;
+      const read = await callback.clientInformation();
+      await options.beforeExchange?.();
+      const verifier = await callback.codeVerifier();
+      const headers = new Headers();
+      const body = new URLSearchParams({ grant_type: "authorization_code", code: "test-code", code_verifier: verifier });
+      if (options.basic) headers.set("authorization", `Basic ${btoa(`${read!.client_id}:${read!.client_secret}`)}`);
+      else if (read) body.set("client_id", read.client_id);
+      let presented: string | undefined;
+      const response = await callback.coordinateFetch(async (_url, init) => {
+        const basic = new Headers(init!.headers).get("authorization");
+        presented = basic
+          ? atob(basic.slice("Basic ".length))
+          : (init!.body as URLSearchParams).get("client_id") ?? undefined;
+        return json(200, tokenSet(options.name ?? "unsaved"));
+      })(TOKEN_URL, { method: "POST", headers, body });
+      if (options.name) await callback.saveTokens(await response.json() as OAuthTokens);
+      return presented;
     };
+    /** The registration a callback on another worker exchanges the code under. */
+    const callbackClient = (session: () => McpFnOAuthSessionStore, state: string) =>
+      sdkCallback(worker(session()), state);
 
     it("exchanges each authorization under the registration its request named, across workers", async () => {
       const session = sharedSession(kind);
@@ -3304,8 +3351,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       await worker(session()).saveClientInformation(client("test-client-b"));
       const state = await request(provider, "test-client-a", "test-code-verifier-0");
       const callback = worker(session(), { clock: () => new Date(now) });
-      await callback.validateAuthorizationState(state);
-      await expect(callback.clientInformation()).resolves.toMatchObject({ client_id: "test-client-a" });
+      await expect(sdkCallback(callback, state)).resolves.toBe("test-client-a");
     });
 
     it("keeps every live sign-in's registration when a start refused at the bound registers another", async () => {
@@ -3384,13 +3430,95 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         await request(provider, "test-client-1", "test-code-verifier-1"),
       ];
       for (const index of [1, 0]) {
-        const callback = worker(session());
-        await callback.validateAuthorizationState(states[index]!);
-        await expect(callback.clientInformation()).resolves.toMatchObject({ client_id: `test-client-${index}` });
-        await callback.codeVerifier();
-        await callback.saveTokens(tokenSet(`exchange-${index}`));
+        await expect(sdkCallback(worker(session()), states[index]!, { name: `exchange-${index}` }))
+          .resolves.toBe(`test-client-${index}`);
       }
       await expect(worker(session()).tokens()).resolves.toMatchObject({ access_token: "test-access-exchange-0" });
+      // The session's registration is the one that obtained the tokens it holds.
+      await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
+    });
+
+    /** A token endpoint that binds every refresh token it issues to the client that obtained it. */
+    const clientBoundRefresh = (owner: string) => {
+      const presented: string[] = [];
+      const fetchFn: FetchLike = async (_url, init) => {
+        const form = init!.body as URLSearchParams;
+        const basic = new Headers(init!.headers).get("authorization");
+        const clientId = basic ? atob(basic.slice("Basic ".length)).split(":")[0]! : form.get("client_id")!;
+        presented.push(clientId);
+        return clientId === owner ? json(200, tokenSet("rotated")) : json(400, { error: "invalid_grant" });
+      };
+      return { fetchFn, presented };
+    };
+    /** As the SDK's auth() refreshes: the registration, then the tokens, then the request. */
+    const sdkClientRefresh = async (provider: ReturnType<typeof worker>, fetchFn: FetchLike) => {
+      const read = await provider.clientInformation();
+      const tokens = await provider.tokens();
+      const response = await provider.coordinateFetch(fetchFn)(TOKEN_URL, {
+        method: "POST",
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens!.refresh_token!, client_id: read!.client_id }),
+      });
+      return response.status;
+    };
+
+    it("stores a callback's tokens with the registration that obtained them, so a later refresh presents it", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      await provider.saveClientInformation(client("test-client-a"));
+      const state = await request(provider, "test-client-a", "test-code-verifier-a");
+      // Another start or worker replaces the session's registration before A's callback.
+      await worker(session()).saveClientInformation(client("test-client-b"));
+      await expect(sdkCallback(worker(session()), state, { name: "a" })).resolves.toBe("test-client-a");
+      await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-a" });
+      const endpoint = clientBoundRefresh("test-client-a");
+      await expect(sdkClientRefresh(worker(session()), endpoint.fetchFn)).resolves.toBe(200);
+      expect(endpoint.presented).toEqual(["test-client-a"]);
+    });
+
+    it("presents a confidential flow's own registration with HTTP Basic and stores it with the tokens", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      const secret = (id: string) => [id, "secret"].join("-");
+      await provider.saveClientInformation({ ...client("test-client-a"), client_secret: secret("test-client-a") });
+      const state = await request(provider, "test-client-a", "test-code-verifier-a");
+      await worker(session()).saveClientInformation({ ...client("test-client-b"), client_secret: secret("test-client-b") });
+      await expect(sdkCallback(worker(session()), state, { name: "a", basic: true }))
+        .resolves.toBe(`test-client-a:${secret("test-client-a")}`);
+      await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-a" });
+    });
+
+    it("reads the session's registration on the callback's provider while its exchange is paused", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      await provider.saveClientInformation(client("test-client-a"));
+      const state = await request(provider, "test-client-a", "test-code-verifier-a");
+      await worker(session()).saveClientInformation(client("test-client-b"));
+      let duringCallback: (string | undefined)[] = [];
+      const presented = await sdkCallback(provider, state, {
+        // A refresh's and a new start's reads on the same provider, before the exchange.
+        beforeExchange: async () => {
+          duringCallback = [(await provider.clientInformation())?.client_id, (await provider.clientInformation())?.client_id];
+        },
+      });
+      expect(duringCallback).toEqual(["test-client-b", "test-client-b"]);
+      expect(presented).toBe("test-client-a");
+    });
+
+    it("replaces the registration on a deliberate save with no sign-in in progress, and refreshes with it", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      await provider.saveClientInformation(client("test-client-a"));
+      const state = await request(provider, "test-client-a", "test-code-verifier-a");
+      await sdkCallback(worker(session()), state, { name: "a" });
+      await worker(session()).saveClientInformation(client("test-client-c"));
+      await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-c" });
+      const endpoint = clientBoundRefresh("test-client-c");
+      await expect(sdkClientRefresh(worker(session()), endpoint.fetchFn)).resolves.toBe(200);
+      expect(endpoint.presented).toEqual(["test-client-c"]);
+      await worker(session()).invalidateCredentials("client");
+      await expect(worker(session()).clientInformation()).resolves.toBeUndefined();
+      // Removing the registration keeps the tokens.
+      await expect(worker(session()).tokens()).resolves.toMatchObject({ token_type: "Bearer" });
     });
   },
 );
