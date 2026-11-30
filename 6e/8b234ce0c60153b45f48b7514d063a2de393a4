@@ -1,0 +1,19 @@
+filefn/client/src/upload-manager.ts
+  s_07582946cdc83a::t_c98e4315f81ebc 476
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6e8b234ce0c60153b45f48b7514d063a2de393a4",
+  "prompts": {},
+  "sessions": {
+    "s_07582946cdc83a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "084bd94b-75dc-4309-b97b-209e5b353b98",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
