@@ -156,18 +156,25 @@ jobs:
       - name: Install Rust WASM target
         run: rustup target add wasm32-unknown-unknown
 
-      # Turbo runs nothing, and passes, for a filter that matches no package.
-      - name: Check the filters match packages
+      # Turbo runs nothing, and passes, for a filter that matches no package or only packages without a typecheck or
+      # test script: require at least one typecheck or test task with a command.
+      - name: Check the filters select checks
         if: steps.filters.outputs.from_file == 'true'
         env:
           FILTERS: ${{ steps.filters.outputs.filters }}
         run: |
           set -f
           # shellcheck disable=SC2086 # one word per filter
-          count="$(./node_modules/.bin/turbo ls $FILTERS --output=json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).packages.count))')"
-          echo "packages matched: $count"
+          ./node_modules/.bin/turbo run typecheck test $FILTERS --dry=json > "$RUNNER_TEMP/agent-check-dry.json"
+          count="$(node -e '
+            const { tasks } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            const runnable = tasks.filter((t) => ["typecheck", "test"].includes(t.task) && t.command !== "<NONEXISTENT>");
+            for (const t of runnable) console.error(t.taskId);
+            console.log(runnable.length);
+          ' "$RUNNER_TEMP/agent-check-dry.json")"
+          echo "typecheck and test tasks selected: $count"
           if [ "$count" = "0" ]; then
-            echo "::error::.depot/agent-check.filters matches no package: $FILTERS"
+            echo "::error::.depot/agent-check.filters selects no typecheck or test task: $FILTERS"
             exit 1
           fi
 
