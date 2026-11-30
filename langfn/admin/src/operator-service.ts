@@ -96,7 +96,9 @@ export interface LangFnTracePage { items: LangFnTraceRecord[]; next: LangFnTrace
  * the store configured as `observability.traceStorage` on the LangFn client.
  * Both bounded operations are required; a custom store must implement
  * `findMany` with `limit` and the keyset boundary `before` (rows that sort after
- * it, newest first) and `findOne(traceId, { tenantId })`.
+ * it, newest first) and `findOne(traceId, { tenantId })`. `findMany` must return
+ * only rows of that `tenantId`, each with a numeric `createdAt`; listing fails
+ * closed otherwise.
  */
 export interface LangFnTraceSource {
   findMany(query: { tenantId: string; limit: number; before?: LangFnTraceBoundary }): Promise<readonly object[]>;
@@ -186,15 +188,17 @@ export function createLangFnTraceReader(
       const rows = await source.findMany({ ...langFnTraceOwner(scope), limit: window.limit + 1, ...(after ? { before: after } : {}) });
       const items: LangFnTraceRecord[] = [];
       let last: LangFnTraceBoundary | null = null;
-      for (const row of rows.slice(0, window.limit)) {
+      // Fail closed on rows the source contract excludes instead of skipping them,
+      // so pages never stall or repeat and a cursor only ever carries an owned row.
+      for (const row of rows) {
+        const view = ownedView(scope, row);
+        if (!view) throw new AdminError("internal", "LangFn trace store returned a row outside the requested owner; findMany must filter by tenantId.");
         const position = rowPosition(row);
-        if (position && after && !afterBoundary(position, after)) {
+        if (!position) throw new AdminError("internal", "LangFn trace store returned a row without a numeric createdAt.");
+        if (after && !afterBoundary(position, after)) {
           throw new AdminError("internal", "LangFn trace store ignored the page boundary; findMany must honour `before`.");
         }
-        // Only owned rows with a sort position are listed, and only they anchor the
-        // next page, so a cursor never carries another scope's trace or position.
-        const view = position ? ownedView(scope, row) : null;
-        if (view && position) {
+        if (items.length < window.limit) {
           items.push(view);
           last = position;
         }
