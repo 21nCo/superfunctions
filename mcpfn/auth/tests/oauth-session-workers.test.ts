@@ -1810,7 +1810,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
   });
 
-  it("sends a refresh without the caller's signal, so an aborted caller never leaves a dispatched claim unanswered", async () => {
+  it("releases the claim of a refresh aborted before it was sent, so another worker refreshes normally", async () => {
     const session = await authorized();
     const server = authorizationServer();
     const a = worker(session());
@@ -1818,13 +1818,12 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     // As fetch() does, a request whose signal has aborted is never sent.
     const fetchFn: FetchLike = (url, init) =>
       init?.signal?.aborted ? Promise.reject(init.signal.reason) : server.fetchFn(url, init);
-    const response = await a.coordinateFetch(fetchFn)(TOKEN_URL, {
+    await expect(a.coordinateFetch(fetchFn)(TOKEN_URL, {
       ...refreshRequest(tokens!.refresh_token!),
       signal: AbortSignal.abort(new Error("test caller abort")),
-    });
-    expect(response.status).toBe(200);
+    })).rejects.toThrow("test caller abort");
     await expect(sdkRefresh(worker(session()), server.fetchFn)).resolves.toBe("AUTHORIZED");
-    expect(server.presented).toEqual(["test-refresh-one", "test-refresh-r2"]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
   });
 
   it("shares one refresh between concurrent refreshes on one worker", async () => {
@@ -3477,6 +3476,10 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         method: "POST",
         body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens!.refresh_token!, client_id: read!.client_id }),
       });
+      if (response.ok) {
+        const body = await response.json() as OAuthTokens;
+        await provider.saveTokens({ refresh_token: tokens!.refresh_token, ...body, issuer: ISSUER } as OAuthTokens);
+      }
       return response.status;
     };
 
@@ -3492,7 +3495,33 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-b" });
       const endpoint = clientBoundRefresh("test-client-a");
       await expect(sdkClientRefresh(worker(session()), endpoint.fetchFn)).resolves.toBe(200);
-      expect(endpoint.presented).toEqual(["test-client-a"]);
+      // Its rotation keeps the registration, whoever saves it.
+      await expect(sdkClientRefresh(worker(session()), endpoint.fetchFn)).resolves.toBe(200);
+      expect(endpoint.presented).toEqual(["test-client-a", "test-client-a"]);
+    });
+
+    it("stores an exchange that presents the session's registration with that registration", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      await provider.saveClientInformation(client("test-client-a"));
+      await sdkCallback(worker(session()), await request(provider, "test-client-a", "test-code-verifier-a"), { name: "a" });
+      await provider.saveClientInformation(client("test-client-b"));
+      // A request naming a client this provider never read binds none: its callback presents the session's.
+      const state = await request(provider, "test-client-unknown", "test-code-verifier-b");
+      await expect(sdkCallback(worker(session()), state, { name: "b" })).resolves.toBe("test-client-b");
+      const endpoint = clientBoundRefresh("test-client-b");
+      await expect(sdkClientRefresh(worker(session()), endpoint.fetchFn)).resolves.toBe(200);
+      expect(endpoint.presented).toEqual(["test-client-b"]);
+    });
+
+    it("presents a confidential flow's registration with its own method when the session's client is public", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      const secret = ["test-client-a", "secret"].join("-");
+      await provider.saveClientInformation({ ...client("test-client-a"), client_secret: secret });
+      const state = await request(provider, "test-client-a", "test-code-verifier-a");
+      await worker(session()).saveClientInformation(client("test-client-b"));
+      await expect(sdkCallback(worker(session()), state)).resolves.toBe(`test-client-a:${secret}`);
     });
 
     it("presents a confidential flow's own registration with HTTP Basic and stores it with the tokens", async () => {

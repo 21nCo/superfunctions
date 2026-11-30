@@ -239,8 +239,8 @@ instead. A request that gets an answer other than a rotation or `invalid_grant` 
 malformed body, or another error) releases its claim, so another worker may
 present that refresh token again. A request that fails with no answer once it
 was sent (a transport error, or a body that cannot be read) keeps its
-dispatched claim (a refresh is shared, so it is sent without the caller's
-abort signal): the server may have consumed the refresh token, so no
+dispatched claim (one aborted before it was sent releases it): the server
+may have consumed the refresh token, so no
 worker presents it again, and the session needs a new authorization unless a
 late rotation is stored. The holder's release first waits for its own claim
 renewal still in flight (at most until the claim's held-until), so that
@@ -329,9 +329,11 @@ writer wins). Each authorization request binds the registration it names to its
 pending authorization. Its code exchange, sent through `coordinateFetch()` on
 any worker, presents that client (with the client authentication method the
 SDK chose) however the session's registration changed meanwhile, and its
-tokens are stored together with that registration, in the same write. A
-refresh sent through `coordinateFetch()` presents the registration stored
-with its refresh token, whatever registration is saved later.
+tokens are stored together with the registration the request went out with,
+in the same write, as is a refresh's rotation. A refresh sent through
+`coordinateFetch()` presents the registration stored with its refresh token,
+in that registration's own client authentication method, whatever
+registration is saved later.
 `clientInformation()` always answers the session's registration, also while a
 callback is in progress. A token request is presented with another
 registration only when it belongs to the issuer of the registration the SDK
@@ -420,9 +422,9 @@ authorizations must refuse a new one while it is full of live ones, never
 drop a live one to make room.
 `compareAndSetTokens()` must honour `pendingGeneration` atomically with its
 version check, and store `clientInformation` (the registration that obtained
-the tokens) with the tokens in the same write, keeping the stored one for a
-write of tokens without it and dropping it with a removal; `getTokenRecord()`
-returns it together with the tokens. Removing tokens must write
+the tokens) with the tokens in the same write (a write of tokens without it,
+or a removal, stores none); `getTokenRecord()` returns it together with the
+tokens. Removing tokens must write
 a new version, and a removal written with `rejectedVersion` reports it from
 `getTokenRecord()`. Without the pending-authorization operations it keeps one
 pending authorization per session in `setState()`/`setCodeVerifier()`,

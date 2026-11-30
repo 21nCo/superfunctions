@@ -83,8 +83,7 @@ export interface McpFnTokenWriteOptions {
   pendingGeneration?: string;
   /**
    * The client registration that obtained `value`, stored with it in the
-   * same write. A write of tokens without it keeps the one stored with the
-   * tokens it replaces (a refresh's rotation); a removal drops it.
+   * same write. A write of tokens without it stores none.
    */
   clientInformation?: OAuthClientInformationMixed;
 }
@@ -474,7 +473,7 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
     client?: OAuthClientInformationMixed,
   ): void {
     this.tokenSet = value === undefined ? undefined : structuredClone(value);
-    this.tokenClient = value === undefined ? undefined : client ? structuredClone(client) : this.tokenClient;
+    this.tokenClient = value === undefined || !client ? undefined : structuredClone(client);
     this.tokenWrites += 1;
     this.tokenVersion = String(this.tokenWrites);
     this.rejectedVersion = value === undefined ? rejectedVersion : undefined;
@@ -567,7 +566,7 @@ interface TokenRecordWrite {
   tokenVersion: string | undefined;
   rejectedVersion?: string;
   generation: string;
-  /** The registration that obtained `value`; when omitted, tokens keep the stored one. */
+  /** The registration that obtained `value`. */
   client?: OAuthClientInformationMixed;
 }
 
@@ -711,7 +710,7 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
         ...(next.rejectedVersion !== undefined ? { rejectedVersion: next.rejectedVersion } : {}),
         ...(next.tokenVersion !== undefined ? { tokenVersion: next.tokenVersion } : {}),
         generation: next.generation,
-        ...(next.value === undefined ? {} : { client: next.client ?? current.client }),
+        ...(next.value === undefined || !next.client ? {} : { client: next.client }),
       });
       if (written) return true;
     }
@@ -721,10 +720,9 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     );
   };
   const newTokenVersion = () => generateStateId("mcpfn_tokens");
-  /** Without versioning: tokens with the registration that obtained them, or the stored one. */
+  /** Without versioning: tokens with the registration that obtained them. */
   const writeUnversionedTokens = async (value: OAuthTokens, client?: OAuthClientInformationMixed) => {
-    const kept = client ?? (await read<OAuthTokens>("tokens")).meta.client;
-    await write("tokens", value, undefined, kept ? { client: kept } : {});
+    await write("tokens", value, undefined, client ? { client } : {});
   };
   const currentGeneration = async () => {
     if (versioned) return (await readTokenRecord()).generation;
@@ -1161,6 +1159,7 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
         await updateTokenRecord((current) => ({
           value: removesTokens ? undefined : current.tokens,
           tokenVersion: removesTokens ? newTokenVersion() : current.version,
+          ...(!removesTokens && current.client ? { client: current.client } : {}),
           ...(!removesTokens && current.rejectedVersion !== undefined
             ? { rejectedVersion: current.rejectedVersion }
             : {}),
