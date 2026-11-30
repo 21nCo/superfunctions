@@ -11,18 +11,13 @@ name: JavaScript (Depot CI trial)
 # scripts/ci-vitest-junit.mjs, and depot/test-report-action sends them to Depot's test results (Depot CI signs it in
 # itself: no token, no id-token permission).
 #
-# Turbo's cache: a full run replays nothing, as in ci.yml. It saves .turbo/cache after a green run; set TURBO_REPLAY to
-# "true" (for example in an uncommitted change sent with `depot ci run`) to replay the restored entries the way a pull
-# request run of ci.yml does.
+# It restores no Turbo cache, so every task runs, as in a push run of ci.yml.
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
-
-env:
-  TURBO_REPLAY: "false"
 
 jobs:
   javascript:
@@ -75,20 +70,6 @@ jobs:
       - name: Install Rust WASM target
         run: rustup target add wasm32-unknown-unknown
 
-      - name: Restore Turbo cache
-        id: turbo-cache-restore
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .turbo/cache
-          key: depot-turbo-node22-javascript-${{ hashFiles('package-lock.json') }}-${{ github.sha }}
-          restore-keys: |
-            depot-turbo-node22-javascript-${{ hashFiles('package-lock.json') }}-
-            depot-turbo-node22-javascript-
-
-      - name: Set the restored Turbo cache aside
-        if: env.TURBO_REPLAY != 'true'
-        run: rm -rf .turbo/cache
-
       - name: Build
         run: ./node_modules/.bin/turbo run build
 
@@ -109,11 +90,3 @@ jobs:
 
       - name: Lint
         run: ./node_modules/.bin/turbo run lint
-
-      - name: Save Turbo cache
-        if: success() && steps.turbo-cache-restore.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .turbo/cache
-          key: ${{ steps.turbo-cache-restore.outputs.cache-primary-key }}
