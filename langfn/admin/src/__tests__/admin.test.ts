@@ -20,13 +20,15 @@ function context(projectId: string, workspaceId = "workspace", environmentId?: s
 function legacyContext(projectId: string): AdminOperationContext {
   return { ...context(projectId), scope: { organizationId: "installation", workspaceId: "workspace", projectId } };
 }
-type Where = Array<{ field: string; value: unknown }>;
+type Where = Array<{ field: string; operator?: string; value: unknown }>;
 type OrderBy = Array<{ field: string; direction: "asc" | "desc" }>;
 /** Minimal database adapter for LangFn's real scope-aware TraceStorage; `stats.read` counts rows it returns. */
 function traceTable() {
   const rows: Record<string, unknown>[] = [];
   const stats = { read: 0 };
-  const matches = (row: Record<string, unknown>, where: Where = []) => where.every((clause) => row[clause.field] === clause.value);
+  const below = (left: unknown, right: unknown) => (typeof left === "number" && typeof right === "number" ? left < right : String(left) < String(right));
+  const matches = (row: Record<string, unknown>, where: Where = []) => where.every((clause) =>
+    clause.operator === "lt" ? below(row[clause.field], clause.value) : row[clause.field] === clause.value);
   const returned = <T>(values: T[]) => { stats.read += values.length; return values; };
   return {
     stats,
@@ -36,7 +38,7 @@ function traceTable() {
       const compare = (left: Record<string, unknown>, right: Record<string, unknown>) => {
         for (const { field, direction } of params.orderBy ?? []) {
           const [a, b] = direction === "desc" ? [right[field], left[field]] : [left[field], right[field]];
-          if (a !== b) return (typeof a === "number" && typeof b === "number" ? a < b : String(a) < String(b)) ? -1 : 1;
+          if (a !== b) return below(a, b) ? -1 : 1;
         }
         return 0;
       };
@@ -48,7 +50,7 @@ function traceTable() {
     },
   };
 }
-const emptyTraces: LangFnTraceReader = { list: async () => ({ items: [], hasMore: false }), get: async () => null };
+const emptyTraces: LangFnTraceReader = { list: async () => ({ items: [], next: null }), get: async () => null };
 
 describe("@langfn/admin", () => {
   it("publishes a valid optional exact operator surface", () => {
@@ -116,11 +118,11 @@ describe("@langfn/admin", () => {
       { traceId: "odd-usage", tenantId: owner.tenantId, usage: { prompt_tokens: 1.5, completion_tokens: -1, total_tokens: 3 }, cost: { total: -1 } },
     ];
     const reader = createLangFnTraceReader({
-      findMany: async ({ limit, offset }) => structuredClone(rows.slice(offset, offset + limit)),
+      findMany: async ({ limit }) => structuredClone(rows.slice(0, limit)),
       findOne: async (traceId) => structuredClone(rows.find((row) => row.traceId === traceId) ?? null),
     });
-    const { items: listed, hasMore } = await reader.list(scope, { offset: 0, limit: 10 });
-    expect(hasMore).toBe(false);
+    const { items: listed, next } = await reader.list(scope, { limit: 10, after: null });
+    expect(next).toBeNull();
     expect(listed.map((trace) => trace.id)).toEqual(["own", "odd-usage"]);
     expect(listed[1]).toMatchObject({ promptTokens: 0, completionTokens: 0, totalTokens: 3, costTotal: 0 });
     expect(listed[0]).toMatchObject({ startedAt: new Date(0).toISOString(), endedAt: null, totalTokens: 2 });
@@ -140,15 +142,21 @@ describe("@langfn/admin", () => {
     const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader(storage), client: () => ({ complete: vi.fn() }) });
 
     const first = await service.listTraces({ limit: 1 }, own);
-    expect(first).toMatchObject({ items: [{ id: "trace-999" }], nextCursor: "1" });
+    expect(first).toMatchObject({ items: [{ id: "trace-999" }], nextCursor: expect.any(String) });
     expect(table.stats.read).toBe(2);
+    table.stats.read = 0;
     const second = await service.listTraces({ limit: 2, cursor: first.nextCursor! }, own);
     expect(second.items.map((trace) => trace.id)).toEqual(["trace-998", "trace-997"]);
-    expect(second.nextCursor).toBe("3");
-    expect((await service.listTraces({ limit: 100, cursor: "990" }, own)).nextCursor).toBeNull();
+    expect(table.stats.read).toBeLessThanOrEqual(3);
+    const tail = await service.listTraces({ limit: 100, cursor: "t:10:trace-9" }, own);
+    expect(tail.items.map((trace) => trace.id)).toEqual(["trace-8", "trace-7", "trace-6", "trace-5", "trace-4", "trace-3", "trace-2", "trace-1", "trace-0"]);
+    expect(tail.nextCursor).toBeNull();
     const fractional = await service.listTraces({ limit: 1.5 }, own);
-    expect(fractional).toMatchObject({ items: [{ id: "trace-999" }], nextCursor: "1" });
+    expect(fractional).toMatchObject({ items: [{ id: "trace-999" }], nextCursor: first.nextCursor });
     await expect(service.listTraces({ limit: Number.NaN }, own)).rejects.toMatchObject({ code: "invalid_argument" });
+    for (const cursor of ["1", "t:", "t::trace-1", "t:abc:trace-1", "t:0x10:trace-1", "t:1:", `t:1:${"x".repeat(1024)}`]) {
+      await expect(service.listTraces({ limit: 1, cursor }, own)).rejects.toMatchObject({ code: "invalid_argument" });
+    }
 
     table.stats.read = 0;
     expect((await service.getTrace({ id: "trace-3" }, own)).item.id).toBe("trace-3");
@@ -172,6 +180,33 @@ describe("@langfn/admin", () => {
     expect(seen).toEqual(["e", "d", "c", "b", "a"]);
   });
 
+  it("continues trace pages after the last row read when traces are written between requests", async () => {
+    const storage = new observability.TraceStorage(traceTable() as never);
+    const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
+    const save = (traceId: string, createdAt: number, owner = scope) =>
+      storage.saveTrace({ ...langFnTraceOwner(owner), traceId, kind: "completion", provider: "mock", model: "mock-1", createdAt });
+    // Equal createdAt values straddle the first page boundary.
+    for (const [traceId, createdAt] of [["t1", 1], ["t2", 2], ["t3a", 3], ["t3b", 3], ["t3c", 3], ["t4", 4]] as const) await save(traceId, createdAt);
+    const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader(storage), client: () => ({ complete: vi.fn() }) });
+    const own = context("same-project");
+
+    const first = await service.listTraces({ limit: 3 }, own);
+    expect(first.items.map((trace) => trace.id)).toEqual(["t4", "t3c", "t3b"]);
+    // New runs, including one with the boundary's own timestamp and a larger ID, land before the cursor.
+    await save("t5", 5);
+    await save("t3z", 3);
+    await save("t6", 6);
+    const second = await service.listTraces({ limit: 3, cursor: first.nextCursor! }, own);
+    expect(second.items.map((trace) => trace.id)).toEqual(["t3a", "t2", "t1"]);
+    expect(second.nextCursor).toBeNull();
+
+    // A cursor carries only a position: in another scope it reads that scope's own traces, never this one's.
+    await save("n1", 1, { ...scope, workspaceId: "neighbour" });
+    const neighbour = await service.listTraces({ limit: 3, cursor: first.nextCursor! }, context("same-project", "neighbour"));
+    expect(neighbour).toEqual({ items: [expect.objectContaining({ id: "n1" })], nextCursor: null });
+    expect(await service.listTraces({ limit: 3, cursor: first.nextCursor! }, context("same-project", "workspace", "staging"))).toEqual({ items: [], nextCursor: null });
+  });
+
   it("keeps array-returning trace readers working and rejects sources it cannot bound", async () => {
     const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
     const trace = (id: string) => ({ id, scope, provider: "mock", model: "mock-1", kind: "completion" as const, status: "succeeded" as const, promptTokens: 0, completionTokens: 0, totalTokens: 0, costTotal: 0, currency: "USD", startedAt: new Date(0).toISOString(), endedAt: null });
@@ -180,6 +215,7 @@ describe("@langfn/admin", () => {
     const first = await service.listTraces({ limit: 2 }, context("same-project"));
     expect(first.items.map((value) => value.id)).toEqual(["a", "b"]);
     expect(first.nextCursor).toBe("2");
+    await expect(service.listTraces({ limit: 2, cursor: "t:1:a" }, context("same-project"))).rejects.toMatchObject({ code: "invalid_argument" });
     expect(() => createLangFnTraceReader({ getTraces: async () => [] } as never)).toThrow(TypeError);
   });
 

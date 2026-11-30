@@ -316,6 +316,36 @@ describe("streaming and observability", () => {
     }));
   });
 
+  it("continues trace pages after a keyset boundary with bounded queries", async () => {
+    const tie = { traceId: "b", createdAt: 3 };
+    const older = { traceId: "z", createdAt: 2 };
+    const findMany = vi.fn(async (params: { where: Array<{ field: string }> }) =>
+      params.where.some((clause) => clause.field === "traceId") ? [tie] : [older]
+    );
+    const storage = new TraceStorage({ findMany } as never);
+    const before = { createdAt: 3, traceId: "c" };
+    expect(await storage.findMany({ tenantId: "tenant", limit: 2, before })).toEqual([tie, older]);
+    expect(findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      limit: 2,
+      where: [
+        { field: "tenantId", operator: "eq", value: "tenant" },
+        { field: "createdAt", operator: "eq", value: 3 },
+        { field: "traceId", operator: "lt", value: "c" }
+      ],
+      orderBy: [{ field: "traceId", direction: "desc" }]
+    }));
+    expect(findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      limit: 1,
+      where: [{ field: "tenantId", operator: "eq", value: "tenant" }, { field: "createdAt", operator: "lt", value: 3 }],
+      orderBy: [{ field: "createdAt", direction: "desc" }, { field: "traceId", direction: "desc" }]
+    }));
+    // A page filled by ties never runs the second query.
+    findMany.mockClear();
+    expect(await storage.findMany({ tenantId: "tenant", limit: 1, before })).toEqual([tie]);
+    expect(findMany).toHaveBeenCalledTimes(1);
+    await expect(storage.findMany({ limit: 1, offset: 2, before })).rejects.toBeInstanceOf(TypeError);
+  });
+
   it("redacts stored and exported observability payloads and enforces budgets", async () => {
     const adapter = new InMemoryAdapter();
     const storage = new TraceStorage(adapter as never);

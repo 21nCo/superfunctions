@@ -136,6 +136,12 @@ export class TraceStorage {
     provider?: string;
     tenantId?: string;
     userId?: string;
+    /**
+     * Keyset boundary: return only traces that sort after this one (older, or
+     * equal `createdAt` with a smaller `traceId`). Inserts newer than the
+     * boundary do not shift the page. Cannot be combined with `offset`.
+     */
+    before?: { createdAt: number; traceId: string };
   } = {}): Promise<TraceRecord[]> {
     const where: WhereClause[] = scopeWhere(options);
     if (options.model) {
@@ -144,15 +150,28 @@ export class TraceStorage {
     if (options.provider) {
       where.push({ field: "provider", operator: "eq", value: options.provider });
     }
-
-    return this.db.findMany<TraceRecord>({
+    // traceId breaks createdAt ties so pages are stable.
+    const orderBy = [{ field: "createdAt", direction: "desc" as const }, { field: "traceId", direction: "desc" as const }];
+    const { before, limit } = options;
+    if (!before) {
+      return this.db.findMany<TraceRecord>({ model: this.traceTableName, where, limit, offset: options.offset, orderBy });
+    }
+    if (options.offset) throw new TypeError("TraceStorage.findMany: before cannot be combined with offset.");
+    // WhereClause has no grouping, so (createdAt = c AND traceId < t) OR (createdAt < c) is read as two bounded queries.
+    const ties = await this.db.findMany<TraceRecord>({
       model: this.traceTableName,
-      where,
-      limit: options.limit,
-      offset: options.offset,
-      // traceId breaks createdAt ties so limit/offset pages are stable.
-      orderBy: [{ field: "createdAt", direction: "desc" }, { field: "traceId", direction: "desc" }]
+      where: [...where, { field: "createdAt", operator: "eq", value: before.createdAt }, { field: "traceId", operator: "lt", value: before.traceId }],
+      limit,
+      orderBy: [orderBy[1]]
     });
+    if (limit !== undefined && ties.length >= limit) return ties.slice(0, limit);
+    const older = await this.db.findMany<TraceRecord>({
+      model: this.traceTableName,
+      where: [...where, { field: "createdAt", operator: "lt", value: before.createdAt }],
+      limit: limit === undefined ? undefined : limit - ties.length,
+      orderBy
+    });
+    return [...ties, ...older];
   }
 
   async findOne(traceId: string, scope?: TraceScope): Promise<TraceRecord | null> {
