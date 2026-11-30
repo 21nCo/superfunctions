@@ -687,7 +687,13 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       const recordKind = dodoWebhookRecordKind(type, data);
       const revocation = recordKind === 'other' ? await readDodoRevocationState(type, data) : undefined;
       const billingState = recordKind === 'other' ? revocation?.state : mapDodoWebhookState(recordKind, data);
-      const refund = readDodoRefundSettlement(type, data, readString(payload, ['timestamp']));
+      // The refund's settlement is dated by Dodo's own clock (the signed event time, else the record's creation),
+      // never by the revocation read below.
+      const refund = readDodoRefundSettlement(
+        type,
+        data,
+        readString(payload, ['timestamp', 'created_at']) ?? readString(data, ['created_at']) ?? undefined
+      );
 
       return [
         {
@@ -1107,9 +1113,9 @@ function isDodoRevocationEvent(type: string, data: Record<string, unknown>): 'fu
 
 /**
  * The settlement a `refund.succeeded` or `refund.failed` webhook reports for its refund: its id, amount and
- * partiality, which BillFn matches a refund by, and the signed event time, which orders the refund's settlements
- * (the event's `occurredAt` can be a later local read). A payload whose own status contradicts its type settles
- * nothing.
+ * partiality, which BillFn matches a refund by, and Dodo's time for it, which orders the refund's settlements and
+ * dates it against the refunds BillFn sent (the event's `occurredAt` can be a later local read). A payload whose own
+ * status contradicts its type settles nothing, and BillFn settles nothing by one that names no refund id.
  */
 function readDodoRefundSettlement(
   type: string,

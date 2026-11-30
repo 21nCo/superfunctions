@@ -257,6 +257,28 @@ describe('router refunds', () => {
     expect(env.refundCharge.mock.calls[0][0].currency).toBe('USD');
   });
 
+  it('refuses a repeated full refund naming only a charge whose first refund ended its subscription, after authorizing that target', async () => {
+    const authorize = vi.fn<RefundAuthorizer>(() => true);
+    const env = await setup({ auth: { resolveSubject: () => CALLER }, refunds: { authorize } });
+    const entitlements = await env.billfn.getEntitlements(CALLER);
+    const subscription = entitlements.ok ? entitlements.data.subscription : null;
+    env.refundCharge.mockResolvedValueOnce({
+      operationStatus: 'applied',
+      providerRefundId: 'refund_lifetime',
+      billingState: { subscriptionStatus: 'canceled', checkoutStatus: 'succeeded', autoRenew: false }
+    });
+    const charge = { providerChargeId: subscription?.providerChargeId };
+    expect((await env.call('POST', '/subscriptions/refund', charge)).status).toBe(200);
+
+    const { status, payload } = await env.call('POST', '/subscriptions/refund', charge);
+
+    expect(status).toBe(409);
+    expect(payload.error).toMatchObject({ code: 'BILLFN_CONFLICT', details: { reason: 'charge_fully_refunded' } });
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(authorize.mock.calls[1][0]).toMatchObject({ subscriptionId: subscription?.id, providerChargeId: subscription?.providerChargeId });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
   it('passes the idempotency key through and authorizes a retry with it before answering the stored refund', async () => {
     const authorize = vi.fn<RefundAuthorizer>(() => true);
     const env = await setup({ auth: { resolveSubject: () => CALLER }, refunds: { authorize } });

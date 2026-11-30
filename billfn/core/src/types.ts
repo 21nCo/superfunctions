@@ -492,10 +492,16 @@ export interface BillFnParsedRefundSettlement {
   /** Whether the provider reports the refund as partial (`true`) or of the whole charge (`false`). */
   partial?: boolean;
   /**
-   * When the provider issued the event, which orders the refund's settlements. Without it the event's `occurredAt`
-   * does, so an adapter whose `occurredAt` is not the provider's own time sets this.
+   * When the provider issued the event, on the provider's clock: it orders the refund's settlements (without it the
+   * event's `occurredAt` does), and an event naming a refund id BillFn does not know settles a refund only with it,
+   * and only one admitted no later than this time (allowing 60 seconds of clock skew).
    */
   occurredAt?: string;
+  /**
+   * `'transaction'` when the event reports the whole provider transaction refunded (Apple REFUND): it settles every
+   * full refund of that transaction awaiting its outcome. An event without it and without a refund id settles nothing.
+   */
+  scope?: 'transaction';
 }
 
 export interface BillFnParsedWebhookEvent {

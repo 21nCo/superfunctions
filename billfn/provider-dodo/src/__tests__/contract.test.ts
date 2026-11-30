@@ -1490,6 +1490,18 @@ describe('parseWebhook with recorded Dodo payloads', () => {
 
     expect(event.occurredAt).not.toBe(refund.timestamp);
     expect(Date.parse(event.occurredAt!)).toBeGreaterThanOrEqual(before - 1000);
+    // The refund's settlement keeps Dodo's own time, which dates it against the refunds BillFn sent.
+    expect(event.refund?.occurredAt).toBe(refund.timestamp);
+  });
+
+  it("dates a refund settlement by the payload's created_at, not the revocation read, when it has no timestamp", async () => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+    const { timestamp: _omitted, ...untimed } = refund;
+
+    const event = await parse({ ...untimed, created_at: '2026-11-19T09:00:00Z' }, fetchMock);
+
+    expect(event.refund?.occurredAt).toBe('2026-11-19T09:00:00Z');
+    expect(event.occurredAt).not.toBe('2026-11-19T09:00:00Z');
   });
 
   it('dates a revocation with the configured clock', async () => {

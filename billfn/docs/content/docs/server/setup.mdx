@@ -123,7 +123,10 @@ needs a subject:
 the host decides who may ask for one through `refunds.authorize`. The route
 first parses the body (400 when it is not a JSON object), resolves the subject
 (401 or 400 as above), checks the mode and amount (400, see below) and finds
-the subscription and charge it would refund (404 or 409). Only then does it call `refunds.authorize` with the request, the
+the subscription and charge it would refund (404 or 409): the subscription named
+by `subscriptionId`, otherwise the account's subscription that holds a named
+`providerChargeId` in any status (a full refund may have ended it), otherwise
+the active one. Only then does it call `refunds.authorize` with the request, the
 subject, and the exact target: `billingAccountId`, `subscriptionId`,
 `providerSubscriptionId`, `providerChargeId`, `mode` (default `full`),
 `amount` (minor units of `currency`), `currency` (the subscription's catalog
@@ -152,7 +155,11 @@ const billfn = createBillFn({
 
 If the subscription changes while `refunds.authorize` is deciding (a renewal
 or a cancellation), the refund answers `409 BILLFN_CONFLICT` instead of
-refunding the state that was approved; retry it.
+refunding the state that was approved; retry it. BillFn reads the subscription
+again after the refund is admitted (below) and immediately before calling the
+provider: if it changed in between, the refund is marked `failed` with
+`refundDispatch` `not_sent`, nothing is sent, and the call answers a retryable
+`409 BILLFN_CONFLICT` (`details.reason` `refund_target_changed`).
 
 Every refund, through the router, `billfn.refundCharge()` or the admin
 package, checks its mode and amount before the provider is called: `full`
@@ -225,7 +232,10 @@ with their answers and settlements, and the charge total the provider
 reported. A refund is sent only after the write that admits it to the ledger,
 which decides against everything an answer, a settlement or another admission
 wrote before it, so it does not depend on database transactions. Refund rows
-follow the ledger and are never read to decide.
+follow the ledger and are never read to decide. A charge's ledger starts with
+the refunds stored for it before ledgers existed (rows without
+`dispatchReference`, written by `@billfn/core` before 0.9.0), as answered
+refunds in their stored status.
 
 A full refund answers `409 BILLFN_CONFLICT` without calling the provider when
 the charge's ledger holds a `pending` or `succeeded` full refund
@@ -237,7 +247,8 @@ exactly one is sent; a full refund refused after its row was written is marked
 `total_amount` before a partial refund and BillFn stores it in the ledger
 before the refund is posted (`recordChargeTotal` on the adapter input), so the
 total survives a lost answer; if it cannot be stored the refund is not sent. A
-refund whose admission could not be written is marked `failed` and not sent. A
+refund whose admission could not be written, or was written without the
+database acknowledging it, is marked `failed` and not sent. A
 `pending` refund whose outcome is unknown, including one admitted whose call
 stopped before the provider answered, holds the charge until its provider event
 settles it, and is never sent again. A refund that failed, or that the provider
@@ -249,25 +260,34 @@ no index compares the raw key under a database collation. Partial refunds stay
 allowed while the provider reports a refundable balance.
 
 The provider's refund event settles the stored refund: Dodo's
-`refund.succeeded` and `refund.failed`, and Apple's `REFUND` notification.
-BillFn finds the refund by the provider's refund id. When no refund has that id
-yet (a Dodo event can arrive before the refund's answer), it takes the charge's
-one refund still awaiting its outcome without a provider refund id (`pending`,
-`requires_action`, or `succeeded` from an accepted answer that named no id)
-that agrees with the event's `amount`: a partial refund by its amount, a full
-refund by what the charge's other refunds left of the total the provider
-reported (Dodo may call that refund partial). An event that names a failed
-refund by an id no refund holds never settles a refund whose outcome is
-unknown, so a late failure of another refund cannot release it. Apple's
-`REFUND` names no refund
-and no amount: it refunds the whole transaction, and settles every full refund
-of it still awaiting its outcome, including Advanced Commerce revokes (whose
-provider refund id is Apple's request reference) and repeated requests left to
-the customer, also when the refund was sent against the subscription's
-reference because no charge was stored (`dispatchReference`); an event without
-a refund id or amount that says it is partial settles none of them. An event that names a refund id no row holds, or matches
-no single refund, while a refund of its charge is still waiting for its provider
-answer (up to two minutes after the refund was admitted) is deferred with a
+`refund.succeeded` and `refund.failed`, and Apple's `REFUND` notification. An
+event settles only in the ledger of the provider transaction it names (and in
+the ledger of the refund holding its refund id): a refund lives in the ledger
+of the transaction it was sent against. BillFn finds the refund by the
+provider's refund id. When no refund has that id yet (a Dodo event can arrive
+before the refund's answer, or the answer was lost), it takes the charge's one
+refund that has no provider refund id, is still awaiting its outcome
+(`pending`, `requires_action`, or `succeeded` from an accepted answer that
+named no id), has been answered (or admitted more than two minutes ago), agrees
+with the event's `amount`, and was admitted no later than the provider dates
+the event (Dodo's signed `timestamp`, else the payload's `created_at`, never
+the time BillFn read it), allowing 60 seconds of clock skew. The rule is the
+same for `succeeded` and `failed` events, so a refund whose answer was lost is
+released by its own `refund.failed`. A partial refund agrees by its amount and
+a full refund by what the charge's other refunds left of the total the
+provider reported (Dodo may call that refund partial); a `failed` event agrees
+only by an amount it reports, and a `succeeded` event without one only with a
+full refund it does not call partial. A Dodo event without a refund id settles
+nothing. Apple's `REFUND` names no refund and no amount: the adapter marks it
+as refunding the whole transaction (`scope: "transaction"` on the parsed
+settlement), and it settles every full refund of that transaction still
+awaiting its outcome, including Advanced Commerce revokes (whose provider
+refund id is Apple's request reference), repeated requests left to the
+customer, and a refund sent against the subscription's reference because no
+charge was stored (`dispatchReference`, the original transaction Apple
+revokes, which its `REFUND` names). An event that names a refund id no row
+holds while a refund of its charge is still waiting for its provider answer
+(up to two minutes after the refund was admitted) is deferred with a
 retryable `409 BILLFN_CONFLICT` (`refund_settlement_uncorrelated`): the
 rest of the event, such as its billing state, is applied, its receipt stays
 unprocessed, and the event is applied again once the answer has named its

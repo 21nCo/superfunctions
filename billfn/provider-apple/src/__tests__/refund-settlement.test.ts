@@ -106,14 +106,20 @@ async function subscribed(options: SubscribedOptions = {}) {
   if (!verified.ok) {
     throw new Error('expected a verified subscription');
   }
-  const deliver = async (notificationUUID: string, notificationType: string) => {
+  /** Delivers a notification for the subscription's transaction, or for `transactionId` when given. */
+  const deliver = async (notificationUUID: string, notificationType: string, transactionId?: string) => {
     notification = {
       notificationUUID,
       notificationType,
       signedDate: Date.now(),
       data: {
         environment: 'Production',
-        signedTransactionInfo: encodePayload({ ...transaction(), revocationDate: Date.now(), revocationReason: 0 }),
+        signedTransactionInfo: encodePayload({
+          ...transaction(),
+          ...(transactionId ? { transactionId } : {}),
+          revocationDate: Date.now(),
+          revocationReason: 0
+        }),
         signedRenewalInfo: encodePayload({ autoRenewStatus: 0 })
       }
     };
@@ -176,7 +182,12 @@ describe('Apple refund settlement', () => {
     expect(refunded.ok && refunded.data.refund).toMatchObject({ status: 'requires_action', dispatchReference: 'orig_refund' });
     expect(refunded.ok && refunded.data.refund.providerChargeId).toBeFalsy();
 
-    expect((await env.deliver('notif_refund_subscription', 'REFUND')).ok).toBe(true);
+    // A REFUND of another transaction of the subscription (a renewal) is not the refund of the one revoked.
+    expect((await env.deliver('notif_refund_renewal', 'REFUND', 'txn_refund')).ok).toBe(true);
+    expect(await env.refunds()).toEqual([expect.objectContaining({ status: 'requires_action' })]);
+
+    // Apple's REFUND of the revoked transaction names it.
+    expect((await env.deliver('notif_refund_subscription', 'REFUND', 'orig_refund')).ok).toBe(true);
 
     expect(await env.refunds()).toEqual([
       expect.objectContaining({

@@ -239,7 +239,7 @@ describe('Apple refund notifications', () => {
   it('carries a REFUND as a succeeded refund settlement of its transaction', async () => {
     const [event] = (await notification({ ...renewal('Production'), notificationType: 'REFUND' }))!;
 
-    expect(event).toMatchObject({ providerChargeId: 'txn_1', refund: { outcome: 'succeeded' } });
+    expect(event).toMatchObject({ providerChargeId: 'txn_1', refund: { outcome: 'succeeded', scope: 'transaction' } });
     // Apple names no refund id: BillFn settles the transaction's pending refund.
     expect(event!.refund?.providerRefundId).toBeUndefined();
   });

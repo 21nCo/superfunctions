@@ -1136,8 +1136,9 @@ function mapAppleNotificationEvent(
     providerChargeId: readString(transaction ?? {}, ['transactionId']) ?? undefined,
     priceId: catalogPriceIdFor(transaction) ?? readString(transaction ?? {}, ['productId']) ?? undefined,
     billingState: state,
-    // Apple's REFUND names no refund id: BillFn settles the refunded transaction's pending refund.
-    ...(transaction && notificationType === 'REFUND' ? { refund: { outcome: 'succeeded' as const } } : {}),
+    // Apple's REFUND names no refund id and refunds the whole transaction: BillFn settles that transaction's full
+    // refunds awaiting their outcome.
+    ...(transaction && notificationType === 'REFUND' ? { refund: { outcome: 'succeeded' as const, scope: 'transaction' as const } } : {}),
     raw: notification
   };
 }

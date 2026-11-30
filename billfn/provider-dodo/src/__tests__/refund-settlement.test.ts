@@ -86,10 +86,15 @@ function dodoWebhook(id: string, payload: unknown) {
   };
 }
 
-const refundWebhook = (type: 'refund.succeeded' | 'refund.failed', data: Record<string, unknown>) => ({
+/** A refund webhook Dodo signed at `timestamp`: by default now, after the refund it reports was sent. */
+const refundWebhook = (
+  type: 'refund.succeeded' | 'refund.failed',
+  data: Record<string, unknown>,
+  timestamp: string | null = new Date().toISOString()
+) => ({
   business_id: 'bus_test',
   type,
-  timestamp: '2026-11-30T00:00:00Z',
+  ...(timestamp ? { timestamp } : {}),
   data: { payload_type: 'Refund', payment_id: 'pay_dodo_lifetime', is_partial: false, ...data }
 });
 
@@ -183,7 +188,7 @@ describe('Dodo refund settlement', () => {
     expect(refunded.ok && refunded.data.refund.providerRefundId).toBe('ref_dodo_2');
 
     await env.billfn.handleWebhook(
-      dodoWebhook('msg_refund_failed', refundWebhook('refund.failed', { refund_id: 'ref_dodo_2', status: 'failed' }))
+      dodoWebhook('msg_refund_failed', refundWebhook('refund.failed', { refund_id: 'ref_dodo_2', status: 'failed', amount: lifetimePrice.amount }))
     );
 
     expect((await env.refunds())[0]).toMatchObject({ status: 'failed', providerRefundId: 'ref_dodo_2' });
@@ -198,7 +203,8 @@ describe('Dodo refund settlement', () => {
     const parse = async (id: string, payload: unknown) => (await provider.parseWebhook!(dodoWebhook(id, payload)))[0];
 
     expect(
-      (await parse('msg_1', refundWebhook('refund.failed', { refund_id: 'ref_a', status: 'failed', amount: 9900 })))?.refund
+      (await parse('msg_1', refundWebhook('refund.failed', { refund_id: 'ref_a', status: 'failed', amount: 9900 }, '2026-11-30T00:00:00Z')))
+        ?.refund
     ).toEqual({
       providerRefundId: 'ref_a',
       outcome: 'failed',
@@ -207,6 +213,15 @@ describe('Dodo refund settlement', () => {
       // The signed event time orders the refund's settlements.
       occurredAt: '2026-11-30T00:00:00Z'
     });
+    // Without a signed event time, the refund record's creation time dates it, never the time it was read.
+    expect(
+      (
+        await parse(
+          'msg_1b',
+          refundWebhook('refund.failed', { refund_id: 'ref_c', status: 'failed', created_at: '2026-11-29T08:00:00Z' }, null)
+        )
+      )?.refund
+    ).toMatchObject({ providerRefundId: 'ref_c', occurredAt: '2026-11-29T08:00:00Z' });
     expect((await parse('msg_2', refundWebhook('refund.succeeded', { refund_id: 'ref_b', status: 'failed' })))?.refund).toBeUndefined();
     expect(
       (await parse('msg_3', {
@@ -263,7 +278,7 @@ describe('Dodo refund settlement', () => {
     expect(refunded.ok && refunded.data.refund.providerRefundId).toBeUndefined();
 
     await env.billfn.handleWebhook(
-      dodoWebhook('msg_refund_unread_failed', refundWebhook('refund.failed', { refund_id: 'ref_dodo_unread', status: 'failed' }))
+      dodoWebhook('msg_refund_unread_failed', refundWebhook('refund.failed', { refund_id: 'ref_dodo_unread', status: 'failed', amount: lifetimePrice.amount }))
     );
 
     expect((await env.refunds())[0]).toMatchObject({ status: 'failed', providerRefundId: 'ref_dodo_unread' });
