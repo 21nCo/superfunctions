@@ -80,6 +80,8 @@ async function serve(
   db: Adapter,
   options: {
     rest?: boolean;
+    /** Emits phase timing through the logger's debug entries. */
+    timing?: boolean;
     /** Receives the server's log entries (the operator logs). */
     logger?: {
       error(message: string, context?: Record<string, unknown>): void;
@@ -95,7 +97,7 @@ async function serve(
     authorize: async () => true,
     allowUnknownResources: true,
     ...(options.rest ? { rest: true } : {}),
-    ...(options.logger ? { observability: { logger: options.logger } } : {}),
+    ...(options.logger ? { observability: { logger: options.logger, ...(options.timing ? { timing: true } : {}) } } : {}),
   } as any);
   let seq = 0;
   const send = async (route: string, body: unknown): Promise<{ status: number; body: Json }> => {
@@ -410,7 +412,7 @@ describe.each<[string, () => Promise<Adapter>]>([
 
 // Host loggers that fail at every level, on every entry the refusal's
 // request writes (the refusal's own entry, the route's warning or error
-// entry and request logging).
+// entry, request logging and phase timing).
 const failingEverywhere: Array<[string, () => unknown]> = [
   ["a logger that throws at every level", () => {
     throw new Error("test-logger-failure");
@@ -435,7 +437,7 @@ describe.each<[string, () => Promise<Adapter>]>([
       const db = await makeDb();
       let failing = false;
       const level = () => (failing ? fail() : undefined);
-      const app = await serve(db, { rest: true, logger: { error: level, info: level, warn: level, debug: level } });
+      const app = await serve(db, { rest: true, timing: true, logger: { error: level, info: level, warn: level, debug: level } });
       for (const fields of [
         { resource: "owner", operation: "insert", id: "o1", record: {} },
         { resource: "folder", operation: "insert", id: "private-descendant-f", record: { ownerId: "o1" } },
@@ -501,6 +503,7 @@ describe.each<[string, () => Promise<Adapter>]>([
         "DataFn logger failed to record a REST DELETE failure",
         "DataFn logger failed to record a push rejection",
         "DataFn logger failed to record a request",
+        "DataFn logger failed to record timing",
       ]) {
         expect(reports.some((report) => report.includes(entry)), entry).toBe(true);
       }

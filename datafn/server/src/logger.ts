@@ -49,7 +49,7 @@ export function createDefaultLogger(debug: boolean): DatafnLogger {
  */
 export function logWithoutFailing(
   logger: DatafnLogger | undefined,
-  level: "info" | "warn" | "error",
+  level: "info" | "warn" | "error" | "debug",
   message: string,
   context: Record<string, unknown>,
   fallback: { message: string; context: Record<string, unknown> },
