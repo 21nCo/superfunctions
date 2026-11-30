@@ -1,5 +1,5 @@
 import { createHttpClient, FileFnHttpError } from './client.js';
-import { UploadManager, assertValidExplicitFileId, generateFileId, isValidIdempotencyKey, prepareUploadInput } from './upload-manager.js';
+import { REPLAY_OUTCOME_UNCONFIRMED_ERROR, UploadManager, assertValidExplicitFileId, generateFileId, isValidIdempotencyKey, prepareUploadInput } from './upload-manager.js';
 import type {
   ArtifactDescriptor,
   ClientArtifactKind,
@@ -293,12 +293,10 @@ export function createFileFnClient(config: FileFnClientConfig): FileFnClient {
         store,
         client: {
           uploadFile: async (input) => {
-            const manager = new UploadManager(httpClient);
-            manager.bindAbortSignal(input.signal);
-            // Only 0.4.0 staged a string key the header cannot carry; it went in
-            // the body, which the server ignores, so its replay sends none.
-            const legacyKey = typeof input.idempotencyKey === 'string' && !isValidIdempotencyKey(input.idempotencyKey);
-            return manager.startUpload(legacyKey ? { ...input, idempotencyKey: undefined } : input);
+            // 0.4 sent staged keys in the ignored body: a header-unsafe key, or an unconfirmable pre-0.8 keyed replay, uploads unkeyed.
+            const key = typeof input.idempotencyKey === 'string' && !isValidIdempotencyKey(input.idempotencyKey) ? undefined : input.idempotencyKey;
+            const run = (idempotencyKey?: string) => { const manager = new UploadManager(httpClient); manager.bindAbortSignal(input.signal); return manager.startUpload({ ...input, idempotencyKey }); };
+            return run(key).catch((error) => { if (key === undefined || (error as { code?: unknown })?.code !== REPLAY_OUTCOME_UNCONFIRMED_ERROR) throw error; return run(); });
           }
         }
       });

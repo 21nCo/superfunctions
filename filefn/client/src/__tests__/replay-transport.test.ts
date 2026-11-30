@@ -875,6 +875,29 @@ describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the
     await new OfflineSync({ store, client: { uploadFile } }).syncOne('offline_1');
     expect(uploadFile.mock.calls[0][0].idempotencyKey).toBe(' k ');
   });
+
+  // legacy-keyed-completed-replay-unconfirmed: 0.7.3 replays a keyed init without a status.
+  it.each(['completed', 'aborted'])('uploads a keyed record again without its key when the 0.7.3 replay reads %s, as 0.4.0 did', async (status) => {
+    const { root, files } = memoryRoot(KEY);
+    vi.stubGlobal('navigator', { onLine: true, storage: { getDirectory: async () => root } });
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', uploadMode: 'multipart', chunkSizeBytes: 100, totalParts: 1, expiresAt: '2030-01-01T00:00:00.000Z', warnings: [] } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, status, totalParts: 1, chunkSizeBytes: 100, fileSize: 10, recordedParts: [1] } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_2', totalParts: 1, chunkSizeBytes: 100 } }))
+      .mockResolvedValueOnce(jsonResponse({ url: 'https://storage.test/part1' }))
+      .mockResolvedValueOnce(jsonResponse({}, 200, { ETag: '"etag-1"' }))
+      .mockResolvedValueOnce(jsonResponse({ recorded: true }))
+      .mockResolvedValueOnce(jsonResponse({ fileId: FILE_ID, versionId: 'ver_2' }));
+    const client = createFileFnClient({ baseUrl: 'https://api.test/files', offline: { enabled: true } });
+
+    await client.getPendingLocalDescriptor(FILE_ID);
+
+    await vi.waitFor(() => expect(files.size).toBe(0));
+    expect(requestUrls().slice(0, 3)).toEqual(['https://api.test/files/upload/init', 'https://api.test/files/upload/ups_1/status', 'https://api.test/files/upload/init']);
+    expect(requestHeaders(0).get('x-idempotency-key')).toBe(KEY);
+    expect(requestHeaders(2).has('x-idempotency-key')).toBe(false);
+    expect(mockFetch).toHaveBeenCalledTimes(7);
+  });
 });
 
 describe('client-replay-response-validation-lax: a key the auth headers add makes the init keyed', () => {
