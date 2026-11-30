@@ -152,8 +152,10 @@ changed:
   `Indexer`, `QueryEngine`, `PipelineEngine`, `DocumentStatsManager`, `LruCache`, `StorageError`, `encodePostings`,
   `decodePostings`, `scorePostings`, `FlexSearchIndexAdapter`, `FlexSearchDocumentAdapter`,
   `migrateFlexStoreToSearchFn`, `createDocumentsFromFlexStore`, `createSilentLogger`, `defaultLogger`,
-  `DEFAULT_CHUNK_SIZE`, `DEFAULT_STORAGE_OPTIONS` and `STORE_NAMES`, along with their types. 0.2's search options
-  and result types are replaced by the client's (`SearchParams` and the `InMemorySearchFn` option types).
+  `DEFAULT_CHUNK_SIZE`, `DEFAULT_STORAGE_OPTIONS` and `STORE_NAMES`, along with their types. On `SearchFn`, 0.2's
+  `SearchOptions` and `SearchDetailedOptions` become `InMemorySearchOptions` and `InMemorySearchDetailedOptions`, and
+  `SearchResultItem` becomes `InMemorySearchResultItem`. The client's `search()` takes `SearchParams` and returns
+  document IDs.
 - Snapshots exported by 0.2's `InMemorySearchFn` use the same format and import unchanged. Snapshots of 0.2's
   `SearchFn` and its worker snapshots cannot be imported: `importSnapshot()` clears the instance and then throws on
   them, so rebuild those from your source documents.
