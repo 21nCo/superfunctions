@@ -97,8 +97,9 @@ export interface LangFnTracePage { items: LangFnTraceRecord[]; next: LangFnTrace
  * Both bounded operations are required; a custom store must implement
  * `findMany` with `limit` and the keyset boundary `before` (rows that sort after
  * it, newest first) and `findOne(traceId, { tenantId })`. `findMany` must return
- * only rows of that `tenantId`, each with an epoch `createdAt` (see
- * `langFnTraceEpoch`) and a unique storage key (see `langFnTraceStorageId`),
+ * only rows of that `tenantId`, each with an epoch `createdAt` within
+ * +/-`Number.MAX_SAFE_INTEGER` (see `langFnTraceEpoch`; any other value fails
+ * the listing closed) and a unique storage key (see `langFnTraceStorageId`),
  * after `before`, ordered by `createdAt` desc, then storage key desc. The order
  * of storage keys that share a `createdAt` is the store's own (its database
  * collation) and is trusted. Listing fails closed on a row newer than the
@@ -125,25 +126,19 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 /**
- * Epoch milliseconds of a stored trace `createdAt`, or null. Accepts a finite
- * number (as `TraceStorage.saveTrace` stores it), a bigint (SQLite safe
- * integers) or a decimal string (the default PostgreSQL bigint decoding):
- * integer digits without leading zeros, or another value in canonical number
- * form. An integer must convert to a number exactly; lossy and malformed values
- * are rejected, as they would move the page boundary. Used for trace views,
- * sort positions and cursors alike, so every cursor round-trips.
+ * Epoch milliseconds of a stored trace `createdAt`, or null. Accepts a number
+ * (as `TraceStorage.saveTrace` stores it), a bigint (SQLite safe integers) or a
+ * canonical decimal string, `String(Number(s)) === s` (the default PostgreSQL
+ * bigint decoding), whose value lies within +/-`Number.MAX_SAFE_INTEGER`.
+ * In that domain `String(epoch)` is exactly the value every driver binds, so a
+ * cursor boundary never moves; any other value is rejected. Used for trace
+ * views, sort positions and cursors alike, so every cursor round-trips.
  */
 export function langFnTraceEpoch(value: unknown): number | null {
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  const epoch = typeof value === "bigint" || typeof value === "string" ? Number(value) : Number.NaN;
-  if (!Number.isFinite(epoch)) return null;
-  if (typeof value === "bigint") return BigInt(epoch) === value ? epoch : null;
-  if (/^(0|-?[1-9]\d*)$/.test(value as string)) return BigInt(epoch) === BigInt(value as string) ? epoch : null;
-  return !Number.isInteger(epoch) && String(epoch) === value ? epoch : null;
-}
-/** Text form `langFnTraceEpoch` reads back exactly: integers as exact digits. */
-function epochText(epoch: number): string {
-  return Number.isInteger(epoch) ? BigInt(epoch).toString() : String(epoch);
+  const epoch = typeof value === "number" ? value
+    : typeof value === "bigint" ? Number(value)
+    : typeof value === "string" && String(Number(value)) === value ? Number(value) : Number.NaN;
+  return Math.abs(epoch) <= Number.MAX_SAFE_INTEGER ? epoch : null;
 }
 /** Storage key of a trace row as `TraceStorage` stores, orders and filters it: `id ?? traceId`. */
 export function langFnTraceStorageId(row: object): string | null {
@@ -338,7 +333,7 @@ function pageWindow(input: LangFnPageInput) {
 }
 
 function encodeTraceCursor(boundary: LangFnTraceBoundary): string {
-  return `t:${epochText(boundary.createdAt)}:${boundary.id}`;
+  return `t:${String(boundary.createdAt)}:${boundary.id}`;
 }
 /** Accept only cursors `encodeTraceCursor` emits: `t:<createdAt>:<storage id>`; the id may be empty, as TraceStorage may store it. */
 function decodeTraceCursor(cursor: string): LangFnTraceBoundary {
@@ -505,10 +500,11 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       if (input.cursor !== undefined && !after) throw new AdminError("invalid_argument", "LangFn cursor is invalid.");
       const { next } = result;
       // Emit only cursors the next request accepts.
-      if (next && (langFnTraceEpoch(next.createdAt) === null || typeof next.id !== "string")) {
-        throw new AdminError("internal", "LangFn trace reader returned a page position without an exact createdAt and string id.");
+      const createdAt = next ? langFnTraceEpoch(next.createdAt) : null;
+      if (next && (createdAt === null || typeof next.id !== "string")) {
+        throw new AdminError("internal", "LangFn trace reader returned a page position without a safe epoch createdAt and string id.");
       }
-      return { items: result.items.slice(0, limit), nextCursor: next ? encodeTraceCursor(next) : null };
+      return { items: result.items.slice(0, limit), nextCursor: next ? encodeTraceCursor({ createdAt: createdAt!, id: next.id }) : null };
     },
     async getTrace(input: { id: string }, context: AdminOperationContext) {
       const value = await options.traces.get(requireScope(context), input.id);

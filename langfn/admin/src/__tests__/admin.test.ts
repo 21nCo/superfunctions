@@ -167,7 +167,7 @@ describe("@langfn/admin", () => {
     const fractional = await service.listTraces({ limit: 1.5 }, own);
     expect(fractional).toMatchObject({ items: [{ id: "trace-999" }], nextCursor: first.nextCursor });
     await expect(service.listTraces({ limit: Number.NaN }, own)).rejects.toMatchObject({ code: "invalid_argument" });
-    for (const cursor of ["1", "t:", "t::trace-1", "t:abc:trace-1", "t:0x10:trace-1", "t:Infinity:trace-1", "t:01:trace-1", "t:1e3:trace-1", "t:9007199254740993:trace-1", "t:1"]) {
+    for (const cursor of ["1", "t:", "t::trace-1", "t:abc:trace-1", "t:0x10:trace-1", "t:Infinity:trace-1", "t:01:trace-1", "t:1e3:trace-1", "t:9007199254740993:trace-1", "t:9007199254740992:trace-1", "t:1000000000000000128:trace-1", "t:1152921504606846976:trace-1", "t:1"]) {
       await expect(service.listTraces({ limit: 1, cursor }, own)).rejects.toMatchObject({ code: "invalid_argument" });
     }
 
@@ -256,15 +256,68 @@ describe("@langfn/admin", () => {
     expect((await service.listTraces({ limit: 1, cursor: first.nextCursor! }, context("same-project"))).items.map((trace) => trace.id)).toEqual(["trace-1"]);
   });
 
-  it("normalizes stored epochs and storage keys the way TraceStorage stores them", () => {
-    const big = 2 ** 60;
-    expect([5, BigInt(5), "5", "-5", "1700000000000", 1.5, "1.5", 1e20, BigInt(big), BigInt(big).toString()].map(langFnTraceEpoch)).toEqual([5, 5, 5, -5, 1_700_000_000_000, 1.5, 1.5, 1e20, big, big]);
-    // Integer epochs that a number would round are rejected: the rounded boundary would repeat or skip rows.
-    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, "1000000000000000100", BigInt("1000000000000000100"), "9007199254740993", String(big), BigInt(10) ** BigInt(400), "1e+21", "01", "-0", "1e3", " 5", "", "Infinity", "9007199254740993", null, undefined, new Date(5)]) {
-      expect(langFnTraceEpoch(value)).toBeNull();
+  it("accepts one exactly bindable epoch domain in trace positions and TraceStorage boundaries", async () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    // [stored or bound value, epoch langFnTraceEpoch returns]; TraceStorage takes a boundary only for a number in the same domain.
+    const vectors: Array<[unknown, number | null]> = [
+      [0, 0], [1_700_000_000_000, 1_700_000_000_000], [1.5, 1.5], [max, max], [-max, -max], [BigInt(max), max], [BigInt(-max), -max],
+      [max + 1, null], [2 ** 53, null], [1e18 + 128, null], [BigInt(2) ** BigInt(60), null], [BigInt(max) + BigInt(1), null], [1e20, null],
+      ["1700000000000", 1_700_000_000_000], ["1.5", 1.5], [String(max), max], ["01", null], ["1e3", null], ["", null], ["-0", null], [" 5", null],
+      ["9007199254740992", null], ["1000000000000000128", null], ["1000000000000000100", null], ["Infinity", null],
+      [Number.NaN, null], [Number.POSITIVE_INFINITY, null], [null, null], [undefined, null], [new Date(5), null],
+    ];
+    const storage = new observability.TraceStorage(traceTable() as never);
+    for (const [value, epoch] of vectors) {
+      expect(langFnTraceEpoch(value), String(value)).toBe(epoch);
+      const query = storage.findMany({ limit: 1, before: { createdAt: value as number, id: "x" } });
+      if (typeof value === "number" && epoch !== null) await expect(query).resolves.toEqual([]);
+      else await expect(query, String(value)).rejects.toBeInstanceOf(TypeError);
     }
     expect([{ id: "row", traceId: "trace" }, { id: "", traceId: "trace" }, { traceId: "trace" }, { id: null, traceId: "trace" }, { id: 7, traceId: "trace" }].map(langFnTraceStorageId))
       .toEqual(["row", "", "trace", "trace", null]);
+  });
+
+  it("never skips rows when the driver binds a cursor epoch in shortest form", async () => {
+    const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
+    const tenantId = langFnTraceOwner(scope).tenantId;
+    // PostgreSQL-like bigint column: stored values are exact decimal strings, and a bound number is sent as String(n), as node-postgres does.
+    const exact = (value: unknown) => BigInt(String(value));
+    const pgTable = (rows: Record<string, unknown>[]) => ({
+      async findOne() { return null; },
+      async findMany(params: { where?: Where; limit?: number }) {
+        const matches = (row: Record<string, unknown>) => (params.where ?? []).every((clause) => clause.field === "createdAt"
+          ? (clause.operator === "lt" ? exact(row.createdAt) < exact(clause.value) : exact(row.createdAt) === exact(clause.value))
+          : clause.operator === "lt" ? String(row[clause.field]) < String(clause.value) : row[clause.field] === clause.value);
+        const newest = (left: Record<string, unknown>, right: Record<string, unknown>) => {
+          const at = exact(right.createdAt) - exact(left.createdAt);
+          return at === BigInt(0) ? (String(left.id) < String(right.id) ? 1 : -1) : at > BigInt(0) ? 1 : -1;
+        };
+        return structuredClone(rows.filter(matches).sort(newest).slice(0, params.limit));
+      },
+    });
+    const datasets = [
+      [["a", "1700000000000"], ["b", "1700000000000"], ["c", "1700000000000"], ["d", "1700000000001"], ["e", String(Number.MAX_SAFE_INTEGER)]],
+      [["a", "1000000000000000128"], ["b", "1000000000000000128"], ["c", "1000000000000000128"]],
+      [["a", "1700000000000"], ["b", "1000000000000000128"]],
+    ];
+    for (const dataset of datasets) {
+      const rows = dataset.map(([id, createdAt]) => ({ id, traceId: id, tenantId, kind: "completion", createdAt }));
+      const traces = createLangFnTraceReader(new observability.TraceStorage(pgTable(rows) as never));
+      const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces, client: () => ({ complete: vi.fn() }) });
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      const outcome = await (async () => {
+        do {
+          const result = await service.listTraces({ limit: 1, cursor }, context("same-project"));
+          seen.push(...result.items.map((trace) => trace.id));
+          cursor = result.nextCursor ?? undefined;
+        } while (cursor && seen.length < 10);
+        return "listed";
+      })().catch((error: { code?: string }) => error.code);
+      // Each run either fails closed or returns every row exactly once.
+      if (dataset.some(([, createdAt]) => langFnTraceEpoch(createdAt) === null)) expect(outcome).toBe("internal");
+      else expect([outcome, [...seen].sort()]).toEqual(["listed", rows.map((row) => row.id).sort()]);
+    }
   });
 
   it("lists and continues after epoch timestamps PostgreSQL returns as decimal strings", async () => {
@@ -336,18 +389,21 @@ describe("@langfn/admin", () => {
     expect(seen).toEqual(rows.map((row) => row.id));
   });
 
-  it("lists and continues after fractional and beyond-safe timestamps TraceStorage stored", async () => {
+  it("pages fractional epochs TraceStorage stored and fails closed on epochs beyond the safe range", async () => {
     const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: null };
     const storage = new observability.TraceStorage(traceTable() as never);
-    for (const [traceId, createdAt] of [["fraction", 1.5], ["whole", 1], ["beyond-safe", 2 ** 60]] as const) {
-      await storage.saveTrace({ ...langFnTraceOwner(scope), traceId, kind: "completion", provider: "mock", model: "mock-1", createdAt });
-    }
+    const save = (traceId: string, createdAt: number) => storage.saveTrace({ ...langFnTraceOwner(scope), traceId, kind: "completion", provider: "mock", model: "mock-1", createdAt });
+    await save("fraction", 1.5);
+    await save("whole", 1);
     const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader(storage), client: () => ({ complete: vi.fn() }) });
-    const top = await service.listTraces({ limit: 1 }, context("same-project"));
-    expect(top.nextCursor).toBe("t:1152921504606846976:beyond-safe");
-    const first = await service.listTraces({ limit: 1, cursor: top.nextCursor! }, context("same-project"));
+    const first = await service.listTraces({ limit: 1 }, context("same-project"));
     expect(first).toEqual({ items: [expect.objectContaining({ id: "fraction", startedAt: new Date(1).toISOString() })], nextCursor: "t:1.5:fraction" });
     expect(await service.listTraces({ limit: 1, cursor: first.nextCursor! }, context("same-project"))).toEqual({ items: [expect.objectContaining({ id: "whole" })], nextCursor: null });
+    // Drivers may bind an epoch beyond +/-MAX_SAFE_INTEGER rounded, so a page that reaches one fails closed instead of skipping rows.
+    await save("beyond-safe", 2 ** 60);
+    await expect(service.listTraces({ limit: 1 }, context("same-project"))).rejects.toMatchObject({ code: "internal" });
+    // Cursors issued for safe epochs still continue.
+    expect((await service.listTraces({ limit: 1, cursor: "t:1.5:fraction" }, context("same-project"))).items.map((trace) => trace.id)).toEqual(["whole"]);
   });
 
   it("rejects trace stores and readers that cannot continue a page", async () => {

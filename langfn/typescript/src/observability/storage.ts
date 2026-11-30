@@ -140,7 +140,8 @@ export class TraceStorage {
      * Keyset boundary: return only traces that sort after this one (older, or
      * equal `createdAt` with a smaller storage `id`, which defaults to the
      * traceId). Inserts newer than the boundary do not shift the page. Cannot
-     * be combined with `offset`.
+     * be combined with `offset`. `createdAt` must be a number within
+     * +/-Number.MAX_SAFE_INTEGER, so every driver binds it exactly.
      */
     before?: { createdAt: number; id: string };
   } = {}): Promise<TraceRecord[]> {
@@ -158,8 +159,10 @@ export class TraceStorage {
       return this.db.findMany<TraceRecord>({ model: this.traceTableName, where, limit, offset: options.offset, orderBy });
     }
     if (options.offset) throw new TypeError("TraceStorage.findMany: before cannot be combined with offset.");
-    if (!Number.isFinite(before.createdAt) || typeof before.id !== "string") {
-      throw new TypeError("TraceStorage.findMany: before needs a finite createdAt and a string id.");
+    // Only epochs within +/-MAX_SAFE_INTEGER bind exactly in every driver (shortest-form text equals the value).
+    const { createdAt } = before;
+    if (typeof createdAt !== "number" || !(Math.abs(createdAt) <= Number.MAX_SAFE_INTEGER) || typeof before.id !== "string") {
+      throw new TypeError("TraceStorage.findMany: before needs a createdAt number within +/-Number.MAX_SAFE_INTEGER and a string id.");
     }
     // WhereClause has no grouping, so (createdAt = c AND id < i) OR (createdAt < c) is read as two bounded queries.
     const ties = await this.db.findMany<TraceRecord>({

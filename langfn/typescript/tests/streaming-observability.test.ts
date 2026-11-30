@@ -344,7 +344,7 @@ describe("streaming and observability", () => {
     expect(await storage.findMany({ tenantId: "tenant", limit: 1, before })).toEqual([tie]);
     expect(findMany).toHaveBeenCalledTimes(1);
     await expect(storage.findMany({ limit: 1, offset: 2, before })).rejects.toBeInstanceOf(TypeError);
-    for (const invalid of [{ createdAt: Number.NaN, id: "c" }, { createdAt: Number.POSITIVE_INFINITY, id: "c" }, { createdAt: 3, id: 7 }]) {
+    for (const invalid of [{ createdAt: Number.NaN, id: "c" }, { createdAt: Number.POSITIVE_INFINITY, id: "c" }, { createdAt: Number.MAX_SAFE_INTEGER + 1, id: "c" }, { createdAt: 1e18 + 128, id: "c" }, { createdAt: "3", id: "c" }, { createdAt: BigInt(3), id: "c" }, { createdAt: 3, id: 7 }]) {
       await expect(storage.findMany({ limit: 1, before: invalid as never })).rejects.toBeInstanceOf(TypeError);
     }
   });
