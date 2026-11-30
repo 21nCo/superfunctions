@@ -12,6 +12,7 @@
       ]
     },
     "test": {
+      "env": ["CI"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/config/src/**",
