@@ -39,12 +39,17 @@ accept only what the client's types declare. The main changes:
 - The `mode`, `minScore` and `applyQueryNGrams` search options are gone (an unknown option is ignored at run time). To
   keep a score threshold, filter the detailed results:
   `engine.searchDetailed(query).filter((hit) => hit.score >= minScore)`.
-- Snapshots exported by 0.2's `InMemorySearchFn` use the same format and import unchanged. Snapshots of 0.2's
+- Snapshots exported by 0.2's `InMemorySearchFn` use the same format and import, but they store document IDs as
+  strings, and 0.3 keeps string and numeric IDs apart: after restoring one, look up, remove and update documents by
+  their string IDs (`"7"`, not `7`), or rebuild the index from your source documents to keep numeric IDs. Snapshots of 0.2's
   `SearchFn` and its worker snapshots cannot be imported: `importSnapshot()` clears the instance and then throws on
   them, so rebuild those from your source documents.
 - For an index persisted in IndexedDB, use `createIndexedDbSearchClient()` and the client API (`index`, `search`,
   `remove`, `clear`, `dispose`); the client already depends on the IndexedDB adapter.
 - 0.3 does not migrate an index that 0.2 stored, so index your documents again through the new client.
+
+- `searchfn` is now ESM-only. From CommonJS, load it with `await import("searchfn")` (Node.js versions that support
+  `require()` of ES modules can also `require` it), or require `@searchfn/client` directly.
 
 To stay on the old engine until you migrate, pin it: `npm install searchfn@0.2.0`.
 
