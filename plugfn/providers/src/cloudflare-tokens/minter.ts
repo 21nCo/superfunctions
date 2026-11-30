@@ -728,10 +728,28 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     token.deleted = true;
   }
 
+  /**
+   * Whether `token` is inactive by the minter's clock now. A clock that fails
+   * counts the token live unless its delete was confirmed, so cleanup still
+   * asks Cloudflare.
+   */
+  function inactiveNow(token: TokenState): boolean {
+    try {
+      return inactive(token, clock());
+    } catch {
+      return token.deleted;
+    }
+  }
+
+  /**
+   * Deletes a token for cleanup, retrying a retryable failure. Before each
+   * attempt, including after each retry delay, it stops once the shared state
+   * is inactive: deleted, or past its latest reported expiry plus skew.
+   */
   async function deleteWithRetry(token: TokenState, secrets: readonly string[]): Promise<void> {
-    for (let attempt = 0; attempt < CLEANUP_ATTEMPTS && !token.deleted; attempt++) {
+    for (let attempt = 0; attempt < CLEANUP_ATTEMPTS; attempt++) {
       if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, retryDelay * 2 ** (attempt - 1)));
-      if (token.deleted) return;
+      if (inactiveNow(token)) return;
       try {
         return await deleteToken(token, secrets);
       } catch (error) {
@@ -745,12 +763,16 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
    * fails. `expiresAtMs` is the `expires_on` Cloudflare reported, if readable,
    * for the error's handle. The handle's name is redacted with the answer's
    * secrets, so a value Cloudflare echoed that matches the session ID stays
-   * out of it. The caller pins `token` for the cleanup.
+   * out of it. A token that is inactive (deleted, or past its latest reported
+   * expiry plus skew) gets no DELETE and no handle: `provider_error`. A
+   * failing clock counts the token live. The caller pins `token` for the cleanup.
    */
   async function rejectToken(token: TokenState, name: string, expiresAtMs: number | undefined, problem: string, status: number, secrets: readonly string[]): Promise<never> {
     await deleteWithRetry(token, secrets);
     // A concurrent revoke (of a handle `list` returned) may have confirmed the delete while this cleanup failed.
     if (token.deleted) throw fail('provider_error', `Cloudflare issued a token that ${problem}; it was deleted`, secrets, { status });
+    // Past its latest reported expires_on plus skew, the token is no longer live, as revoke() judges it: no handle is needed.
+    if (inactiveNow(token)) throw fail('provider_error', `Cloudflare issued a token that ${problem}; it is past its expires_on`, secrets, { status });
     throw fail('rejected_credential_not_revoked', `Cloudflare issued a token that ${problem}, and deleting it failed; revoke the revokeHandle`, secrets, {
       status,
       revokeHandle: handle(token, redact(name, secrets), expiresAtMs),
@@ -793,6 +815,8 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
         : answer.record!.success !== true ? 'was not reported as a success'
         : fields!.name !== body.name ? 'has a different name'
         : reported !== expiresOnMs ? 'has a different expires_on'
+        // A list() while the POST was in flight may have reported this ID with a later or no expires_on.
+        : token.liveUntilMs > expiresOnMs ? 'was listed with a later or unknown expires_on'
         : fields!.status !== undefined && fields!.status !== 'active' ? 'is not active'
         : canonicalPolicies(fields!.policies) !== canonicalPolicies(body.policies) ? 'has different policies'
         : clockAfterIssue(expiresOnMs);

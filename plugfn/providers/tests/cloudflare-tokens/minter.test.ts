@@ -1260,3 +1260,73 @@ describe('Cloudflare token minter: terminal deletes, guarded options and clock',
     expect([cause.name, cause.message, cause.stack]).toEqual(['TypeError', 'the request failed', 'TypeError: the request failed']);
   });
 });
+
+describe('Cloudflare token minter: listed expiry during a mint, and cleanup of an expired token', () => {
+  const request = { installation: INSTALLATION, scope: SCOPE, ttl: 600 };
+  const listingOf = (expiresOn: string | null) =>
+    envelope([{ id: TOKEN_ID, name: `plugfn:${SESSION}`, status: 'active', expires_on: expiresOn, policies: [] }], {
+      result_info: { page: 1, per_page: 50, count: 1, total_count: 1, total_pages: 1 },
+    });
+
+  it.each([
+    ['a later', '2026-11-28T13:10:00Z'],
+    ['no', null],
+  ])('rejects and deletes a token a list reported with %s expires_on while its POST was in flight', async (_label, expiresOn) => {
+    const answer = gate();
+    const { minter, calls } = minterWith([
+      { after: answer.opened, then: { echo: {} } },
+      { status: 200, body: listingOf(expiresOn) },
+      { status: 200, body: envelope({ id: TOKEN_ID }) },
+    ]);
+    const pending = rejection(minter.mint(request));
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST']));
+    await minter.list({ namePrefix: 'plugfn:session-1' });
+    answer.open();
+    const error = await pending;
+    expect([error.code, error.revokeHandle]).toEqual(['provider_error', undefined]);
+    expect(error.message).toContain('was listed with a later or unknown expires_on');
+    for (const text of [error.message, String(error.stack), JSON.stringify(error)]) expect(text).not.toContain(childToken());
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE']);
+  });
+
+  it('still mints when a list during the POST reported the requested expires_on', async () => {
+    const answer = gate();
+    const { minter, calls } = minterWith([{ after: answer.opened, then: { echo: {} } }, { status: 200, body: listingOf('2026-11-28T12:10:00Z') }]);
+    const pending = minter.mint(request);
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST']));
+    await minter.list({ namePrefix: 'plugfn:session-1' });
+    answer.open();
+    const minted = await pending;
+    expect([minted.secret, minted.expiresAt.toISOString()]).toEqual([childToken(), '2026-11-28T12:10:00.000Z']);
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET']);
+  });
+
+  it('sends no DELETE for a rejected token whose reported expires_on is already past, and returns no handle', async () => {
+    const { minter, calls } = minterWith([{ echo: { expires_on: '2026-11-28T11:50:00Z' } }]);
+    const error = await rejection(minter.mint(request));
+    expect([error.code, error.revokeHandle]).toEqual(['provider_error', undefined]);
+    expect(error.message).toContain('has a different expires_on; it is past its expires_on');
+    expect(calls.map((c) => c.method)).toEqual(['POST']);
+  });
+
+  it('stops retrying a failed cleanup once the token passes its reported expires_on, and returns no handle', async () => {
+    const first = gate();
+    const failed: RecordedResponse = { status: 500, body: failure(10000, 'internal') };
+    const { minter, calls, advance } = minterWith([{ echo: { name: 'plugfn:other' } }, { after: first.opened, then: failed }, failed, failed]);
+    const pending = rejection(minter.mint(request));
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE']));
+    advance(15 * 60_000 + 1); // past the reported 12:10 plus the five-minute tolerance
+    first.open();
+    const error = await pending;
+    expect([error.code, error.revokeHandle]).toEqual(['provider_error', undefined]);
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE']);
+  });
+
+  it('keeps the not-revoked handle for a rejected token still live whose DELETE is refused', async () => {
+    const { minter, calls } = minterWith([{ echo: { name: 'plugfn:other' } }, { status: 403, body: failure(9109, 'denied') }]);
+    const error = await rejection(minter.mint(request));
+    expect(error.code).toBe('rejected_credential_not_revoked');
+    expect(error.revokeHandle).toBeDefined();
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE']);
+  });
+});
