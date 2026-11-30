@@ -81,14 +81,15 @@ const unquote = (text: string): string => text.trim().replace(/^"|"$/g, "");
 function reportPart(text: string, name: string, spanning: boolean, found: (name: string, value: string) => void): void {
   const eq = text.indexOf("=");
   const rest = text.slice(eq + 1).trim();
-  const values = [rest, unquote(rest)];
+  // Pieces are concatenated, never spread into a call: an input-sized list would pass the argument limit.
+  let values = [rest, unquote(rest)];
   // A quote or backslash inside a value (sid="V\"y", not RFC 6265 syntax): what a reader stopping at either takes.
-  if (/["\\]/.test(unquote(rest))) values.push(...unquote(rest).split(/["\\]+/));
+  if (/["\\]/.test(unquote(rest))) values = values.concat(unquote(rest).split(/["\\]+/));
   if (spanning) {
     // The quote closes where cookieParts closes it (an escaped quote does not), and pieces split at quotes and
     // backslashes too, so a value inside an escaped quote is known whichever way a reader unescapes it.
     const close = /(?<!\\)"/.exec(rest.slice(1))?.index;
-    values.push(rest.startsWith('"') ? rest.slice(1, close === undefined ? undefined : close + 1) : rest, ...rest.split(/[;,=\s"\\]+/).map(unquote));
+    values = values.concat(rest.startsWith('"') ? rest.slice(1, close === undefined ? undefined : close + 1) : rest, rest.split(/[;,=\s"\\]+/).map(unquote));
     for (const piece of rest.split(/[;,\n]/)) {
       const at = piece.indexOf("=");
       if (at > 0) [piece.slice(at + 1), unquote(piece.slice(at + 1))].forEach((value) => found(piece.slice(0, at).trim(), value));

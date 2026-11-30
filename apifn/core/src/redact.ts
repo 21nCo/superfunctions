@@ -52,8 +52,7 @@ import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, applyEdits, applySpan
 import {
   REDACTED,
   NAME_KEYS,
-  isCodeExchange, isExchangeBody, capturePolicy, collectableBy, isLeafShaped,
-  OAUTH_EXCHANGE_KEYS,
+  isCodeGrant, capturePolicy, collectableBy, isLeafShaped,
   URL_HEADERS,
   isBaseBodyKey,
   VALUE_KEYS,
@@ -94,6 +93,8 @@ export interface Capture {
   found(key: string | undefined, values: readonly unknown[], kind?: CaptureKind): void;
   /** Masked text that could not be read or registered (a URL that does not parse, nesting past the cap, a withheld field). */
   unparsed(): void;
+  /** A value a body pass read (a JSON leaf, a form value): a code grant in it makes a request body a code exchange. */
+  leaf?(value: unknown): void;
 }
 
 /**
@@ -229,9 +230,10 @@ class Registry implements CredentialRegistry {
    * in URL syntax inside it passes the same gate under that name (?state=pending in a URL-valued header stays
    * unregistered). A Layer 2 keyword span (prose, fail-closed to the end of a line), and a parameter or header value
    * that fails the gate as a whole (auth: Bearer V under a weak name), keep only their generated-looking pieces. A
-   * span over the value cap cannot be registered whole, so the source is incomplete.
+   * span over the value cap cannot be registered whole, so the source is incomplete. With a request body's scope, the
+   * same pass decides the code exchange: any value it reads holding a code grant, whatever carries it.
    */
-  private collecting(exchange = false): Context {
+  private collecting(oauth?: ExchangeScope, exchange = false): Context {
     const named = (piece: string, name?: string): boolean => name === undefined || !isParamName(name, this.names) || collectableParam(name, piece, this.names);
     const opaque = (piece: string, name?: string): boolean => isOpaqueValue(piece) && named(piece, name);
     return {
@@ -239,7 +241,9 @@ class Registry implements CredentialRegistry {
       registry: (EMPTY ??= new Registry()),
       capture: {
         found: (key, values, kind = "param") => {
-          const passed = this.passes(key, values[0], kind, exchange);
+          // Refused only because no code grant was read yet: decided once the whole body was read (collectAnyBody).
+          if (oauth && !(oauth.grant ||= isCodeGrant(values[0])) && !this.passes(key, values[0], kind, false) && this.passes(key, values[0], kind, true)) return void oauth.deferred.push(() => this.collecting(undefined, oauth.grant).capture!.found(key, values, kind));
+          const passed = this.passes(key, values[0], kind, exchange || oauth?.grant === true);
           if (!passed && kind !== "param") return;
           // Each spelling's pieces one short of the floor (Bearer mac, a quoted abc) are recorded, as whole words.
           for (const value of values) if (passed && kind !== "text" && typeof value === "string" && value.length <= MAX_VALUE_LENGTH) shortPieces(blankMarkers(value), key).forEach((piece) => this.add(piece, MIN_VALUE_LENGTH - 1));
@@ -250,6 +254,7 @@ class Registry implements CredentialRegistry {
             else derivePieces(blankMarkers(value), key, passed && kind !== "text" ? named : opaque).forEach((piece) => this.add(piece));
           }
         },
+        leaf: (value) => void (oauth && (oauth.grant ||= isCodeGrant(value))),
         unparsed: () => {
           this.incompleteSeen = true;
         },
@@ -326,31 +331,26 @@ class Registry implements CredentialRegistry {
 
   /** A text body by redactBodyIn, a parsed one (an object a direct result carries) by walkJson; a function or symbol is unreadable. */
   private collectAnyBody(body: unknown, contentType: string | undefined, request: boolean): void {
-    // A code member is recorded whatever it looks like only from a code exchange: a request body naming a code grant.
-    const exchangeIn = (value: unknown): boolean => request && isExchangeBody(value);
+    // A code is recorded whatever it looks like only from a code exchange: a request body any value of which is a code grant.
+    const oauth: ExchangeScope | undefined = request ? { grant: false, deferred: [] } : undefined;
     if (typeof body === "function" || typeof body === "symbol") this.incompleteSeen = true;
-    else if (body !== null && typeof body === "object") walkJson(body, this.collecting(exchangeIn(body)));
-    if (typeof body !== "string") return;
-    const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
-    if (parsed) {
-      const pair = (key: string) => (NAME_KEYS.has(key.toLowerCase()) ? "name" : VALUE_KEYS.has(key.toLowerCase()) ? "value" : undefined);
-      // A dropped pair member pairs with a grant_type name too: a code grant in any reading makes the body an exchange.
-      const scan = droppedMembers(body, (key) => key.length <= 256 && isParamName(key, this.names, true), pair, (name) => name.length <= 256 && (isParamName(name, this.names) || OAUTH_EXCHANGE_KEYS.has(name)));
-      const oauth = exchangeIn(parsed.value) || scan.dropped.some(exchangeIn);
+    else if (body !== null && typeof body === "object") walkJson(body, this.collecting(oauth));
+    const parsed = typeof body === "string" ? safe(() => ({ value: JSON.parse(body) as unknown }), undefined) : undefined;
+    if (typeof body === "string" && parsed) {
       walkJson(parsed.value, this.collecting(oauth));
       // Members a parser drops (earlier duplicates in one object) are on the wire: each is walked as a kept member is,
       // and a dropped pair member pairs every value with a credential name ({"name":"access_token","value":V,"name":"x"});
       // a credential-named number is recorded as written too (123456e1). Past the body's length, provenance is incomplete.
+      const pair = (key: string) => (NAME_KEYS.has(key.toLowerCase()) ? "name" : VALUE_KEYS.has(key.toLowerCase()) ? "value" : undefined);
+      const scan = droppedMembers(body, (key) => key.length <= 256 && isParamName(key, this.names, true), pair, (name) => name.length <= 256 && isParamName(name, this.names));
       // What the scan found is registered even when it stopped or skipped a member (incomplete).
       if (scan.incomplete) this.incompleteSeen = true;
       for (const member of scan.dropped) walkJson(member, this.collecting(oauth));
       for (const [key, written] of scan.numbers) mask(this.collecting(oauth), key, [JSON.parse(written) as unknown, written], "member");
-      // A number recorded by value (a pair's {"name":"access_token","value":123456e1}, a leaf) is recorded as written too.
-      for (const [written, decoded] of respelledNumbers(body)) if (this.values.has(decoded)) this.add(written);
-    } else {
-      const exchange = request && isFormBody(body, contentType) && splitParams(body).some(([key, value]) => key !== undefined && isCodeExchange(key, value));
-      redactBodyIn(body, this.collecting(exchange), contentType);
-    }
+    } else if (typeof body === "string") redactBodyIn(body, this.collecting(oauth), contentType);
+    for (const settle of oauth?.deferred ?? []) settle();
+    // A number recorded by value (a pair's {"name":"access_token","value":123456e1}, a leaf) is recorded as written too.
+    if (typeof body === "string" && parsed) for (const [written, decoded] of respelledNumbers(body)) if (this.values.has(decoded)) this.add(written);
   }
 
   scrub(text: string): string {
@@ -423,6 +423,9 @@ class Registry implements CredentialRegistry {
 
 /** The empty registry the collecting passes run with, so they see every value as written. */
 let EMPTY: Registry | undefined;
+
+/** One request body's code exchange: whether a code grant was read, and the captures waiting on that decision. */
+type ExchangeScope = { grant: boolean; deferred: Array<() => void> };
 
 export function createCredentialRegistry(redactHeaders: readonly string[] = []): CredentialRegistry {
   return new Registry(redactHeaders);
@@ -499,6 +502,7 @@ function redactParams(raw: string, ctx: Context, depth = 0, split = false): stri
       const value = part.slice(eq + 1);
       // A key is a piece too: a URL with userinfo in it (a fragment URL before ?code=1) loses the userinfo whatever the value.
       const name = formDecode(key);
+      ctx.capture?.leaf?.(formDecode(value));
       // A key the base runner's body rule masked (passcode, totp) is masked in every position, URLs included.
       const credential = value !== "" && value !== REDACTED && (isParamName(name, ctx.names) || isBaseBodyKey(name));
       // A URL or list nested in a credential's value (access_token=/cb?client_secret=V): its own leaves are recorded too.
@@ -656,8 +660,10 @@ function withoutUserinfo(tail: string, nested: URL, ctx: Context, depth: number)
 function keyedCut(segments: string[], ctx: Context): [number, number, number, boolean] | undefined {
   let userinfo = false;
   const credential = (key: string): boolean => key !== "" && (isBaseBodyKey(key) || isParamName(key, ctx.names));
-  // A value that is only a scheme (as the parser reads it: htt%09ps:), or empty before // (scheme-relative), with a segment after it, starts a URL spanning segments under any key.
-  const spans = (value: string, i: number, scheme = urlText(percentDecode(value))): boolean => i + 1 < segments.length && (BARE_SCHEME.test(scheme) || (scheme === "" && segments[i + 1] === ""));
+  // A value that is only a scheme (as the parser reads it: htt%09ps:), or one ending its segment that starts a scheme-relative
+  // URL as the parser reads it with the segments after it (next=//h, next=/%2Fh, next=%5C/h), starts a URL spanning segments under any key.
+  const spans = (value: string, i: number, ends: boolean): boolean =>
+    i + 1 < segments.length && (BARE_SCHEME.test(urlText(percentDecode(value))) || (ends && /^[\\/]{2}/.test(urlText(percentDecode([value, ...segments.slice(i + 1, i + 3)].join("/"))))));
   // A value that is only a scheme (then any empty segments) or empty (then //), which the parser reads (a
   // scheme-relative one against a stand-in) as having userinfo, starts a URL spanning segments under any key: cut.
   const spansUserinfo = (value: string, i: number): boolean => {
@@ -676,10 +682,15 @@ function keyedCut(segments: string[], ctx: Context): [number, number, number, bo
     const segment = segments[i];
     const head = segment.split(";")[0];
     const eq = head.indexOf("=");
-    if (eq >= 0 && head.slice(eq + 1) !== REDACTED && ((eq > 0 && credential(percentDecode(head.slice(0, eq)))) || (userinfo = spansUserinfo(head.slice(eq + 1), i)) || spans(head.slice(eq + 1), i))) return [i, 0, eq, userinfo];
-    const start = segment.lastIndexOf(";") + 1;
-    const last = segment.indexOf("=", start);
-    if (start > 0 && last >= start && ((userinfo = spansUserinfo(segment.slice(last + 1), i)) || spans(segment.slice(last + 1), i))) return [i, start, last, userinfo];
+    if (eq >= 0 && head.slice(eq + 1) !== REDACTED && ((eq > 0 && credential(percentDecode(head.slice(0, eq)))) || (userinfo = spansUserinfo(head.slice(eq + 1), i)) || spans(head.slice(eq + 1), i, head === segment))) return [i, 0, eq, userinfo];
+    // Every matrix value, left to right (;next=https:;session=x//h spans at next): an earlier one only by its scheme.
+    for (let start = segment.indexOf(";") + 1; start > 0; start = segment.indexOf(";", start) + 1) {
+      const close = segment.indexOf(";", start);
+      const last = start + segment.slice(start, close < 0 ? undefined : close).indexOf("=");
+      const value = segment.slice(last + 1, close < 0 ? undefined : close);
+      if (last < start || (close >= 0 && !BARE_SCHEME.test(urlText(percentDecode(value))))) continue;
+      if ((userinfo = spansUserinfo(value, i)) || spans(value, i, close < 0)) return [i, start, last, userinfo];
+    }
   }
   return undefined;
 }
@@ -962,6 +973,7 @@ function setMember(target: Record<string, unknown>, key: string, value: unknown)
 /** @internal Shared with report-redaction.ts. */
 export function walkJson(root: unknown, ctx: Context): unknown {
   const leaf = (value: unknown, key?: string): unknown => {
+    ctx.capture?.leaf?.(value);
     if (key !== undefined) ctx.capture?.found(key, [value], "nested");
     if (typeof value === "string") return redactTextIn(value, ctx);
     if ((typeof value === "number" || typeof value === "bigint") && ctx.registry.has(value)) return mask(ctx, undefined, [value]);

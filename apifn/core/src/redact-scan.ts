@@ -117,9 +117,11 @@ export function separatorEnd(text: string, start: number, end: number, out?: { e
       }
     }
     // Ambiguous: a / before the first > may sit inside the quote (hint="a/>b"), so it does not make the tag empty.
-    if (first >= 0) {
+    // No > in the window while the text goes on: the start tag is not read here, so the value starts at the name and
+    // the caller reads the tag with the element (fail closed, as elementClose does).
+    if (first >= 0 || end + 256 < text.length) {
       if (out) out.element = true;
-      return first + 1;
+      return first >= 0 ? first + 1 : end;
     }
   }
   return -1;

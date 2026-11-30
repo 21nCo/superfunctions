@@ -200,7 +200,8 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
       // first & or whitespace, URL and prose delimiters included (x;token=AbC/dEf9==), so &page=2 or a word after it
       // stays. A value that opens a quote or bracket, or is an auth scheme before its credential, keeps the fail-closed extent.
       const baseEnd = text[end] === "=" && valueStart === end + 1 && isBaseBodyKey(token) ? baseValueEnd(text, valueStart) : -1;
-      if (baseEnd > valueStart && !/["'{[(<\\]/.test(text.slice(valueStart, baseEnd)) && !(KNOWN_AUTH_SCHEMES.has(text.slice(valueStart, baseEnd).toLowerCase()) && /^[ \t]+\S/.test(text.slice(baseEnd, baseEnd + 2)))) {
+      // A value that starts with a marker (token=[REDACTED]V, redacted before) is judged by what follows the marker.
+      if (baseEnd > valueStart && !/["'{[(<\\]/.test(text.slice(valueStart, baseEnd).replace(/^(?:\[REDACTED\])+/, "")) && !(KNOWN_AUTH_SCHEMES.has(text.slice(valueStart, baseEnd).toLowerCase()) && /^[ \t]+\S/.test(text.slice(baseEnd, baseEnd + 2)))) {
         spans.push([valueStart, baseEnd]);
         keyCovered = baseEnd;
         continue;
@@ -223,12 +224,15 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
         // The window starts at the own start tag, so its quoted attributes are read with the content (hint="a> </password>").
         const element = text[open] === "<" ? elementClose(text.slice(open, open + 640), text.slice(open + 1, end)) : undefined;
         valueEnd = element === undefined ? text.length : Math.max(valueStart, open + element.close);
+        // Content the tokenizer placed in the element is its value: a keyword-like word in it never widens the mask.
+        if (element !== undefined) covered = Math.max(covered, valueEnd);
         if (element !== undefined && open + element.tagEnd >= valueStart) {
           // An ambiguous start tag (a quoted > in it): the attribute text after its first > is masked up to the last
           // quote, and the content after the tag's real >, so the output's start tag still reads whole (idempotent).
+          // A start tag longer than separatorEnd's window keeps its attributes (the value started at the name).
           const tagEnd = open + element.tagEnd;
           const quote = Math.max(text.lastIndexOf('"', tagEnd), text.lastIndexOf("'", tagEnd));
-          if (quote > valueStart) spans.push([valueStart, quote]);
+          if (quote > valueStart && text[separator - 1] === ">") spans.push([valueStart, quote]);
           if (valueEnd > tagEnd + 1) spans.push([tagEnd + 1, valueEnd]);
           keyCovered = Math.max(valueEnd, tagEnd);
           continue;

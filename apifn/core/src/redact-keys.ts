@@ -31,8 +31,6 @@ const EXACT_KEYS = new Set([
 ]);
 /** Names redacted as credentials whose values are collected only when token-shaped (they also name plain data). */
 const WEAK_KEYS = new Set(["key", "auth", "sig", "state", "nonce"]);
-/** The request body parameter that makes it an OAuth token-endpoint exchange, where a code member is an authorization code. */
-export const OAUTH_EXCHANGE_KEYS = new Set(["grant_type"]);
 const KEY_SUFFIXES = [
   "accesskey", "apikey", "assertion", "authorization", "backupcode", "codeverifier", "cookie", "credential",
   "credentials", "jwt", "passphrase", "passwd", "password", "privatekey", "recoverycode", "secret", "secretkey",
@@ -283,23 +281,5 @@ export const isLeafShaped = (value: string): boolean =>
 export const isTokenShaped = (value: string): boolean =>
   /^[A-Za-z0-9\-._~+/]{8,}=*$/.test(value) && (/[^A-Za-z]/.test(value) || (/[a-z]/.test(value) && /[A-Z]/.test(value)));
 
-/** A grant_type that exchanges a code (authorization_code, a device_code URN): there a code member is the credential whatever it looks like. */
-export const isCodeExchange = (key: unknown, value: unknown): boolean =>
-  typeof key === "string" && OAUTH_EXCHANGE_KEYS.has(key) && typeof value === "string" && /(?:^|[^A-Za-z0-9])code$/i.test(value.trim());
-
-/** Whether a body names a code grant at any depth in a pair form the JSON walker reads (member, {name, value}, [name, value]); data properties only. */
-export function isExchangeBody(root: unknown): boolean {
-  const [pending, seen] = [[root], new Set<unknown>()];
-  while (pending.length > 0 && seen.size < 100_000) {
-    const node = pending.pop();
-    if (node === null || typeof node !== "object" || seen.has(node)) continue;
-    seen.add(node);
-    const members = Object.entries(Object.getOwnPropertyDescriptors(node)).flatMap(([key, item]) => (item.enumerable && "value" in item ? [[key, item.value as unknown] as const] : []));
-    // Every name alias with every value alias ({name: "x", key: "grant_type", value: ...}): one grant_type name with each value.
-    const slots = (keys: ReadonlySet<string>): unknown[] => members.flatMap(([key, value]) => (keys.has(key.toLowerCase()) ? [value] : []));
-    const pairs = Array.isArray(node) ? (members.length === 2 ? [[members[0][1], members[1][1]]] : []) : slots(NAME_KEYS).filter((name) => OAUTH_EXCHANGE_KEYS.has(name as string)).slice(0, 1).flatMap((name) => slots(VALUE_KEYS).map((value) => [name, value]));
-    if ([...members, ...pairs].some(([key, value]) => isCodeExchange(key, value))) return true;
-    for (const [, value] of members) pending.push(value);
-  }
-  return false;
-}
+/** A code grant value (authorization_code, a device_code URN): a request body holding one is a code exchange, where a code is the credential whatever it looks like. */
+export const isCodeGrant = (value: unknown): boolean => typeof value === "string" && /(?:^|[^A-Za-z0-9])code$/i.test(value.trim());

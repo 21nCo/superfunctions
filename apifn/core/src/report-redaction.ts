@@ -100,7 +100,32 @@ function sanitizeValue(value: unknown, ctx: Context): unknown {
   return value !== null && typeof value === "object" ? walkJson(value, ctx) : value;
 }
 
-const isRecord = (value: unknown): value is Loose => value !== null && typeof value === "object" && !Array.isArray(value);
+/** Array.isArray that never throws: undefined for a node whose shape cannot be read (a revoked proxy). */
+const arrayShape = (value: unknown): boolean | undefined => safe(() => Array.isArray(value), undefined);
+const isRecord = (value: unknown): value is Loose => value !== null && typeof value === "object" && arrayShape(value) === false;
+/** Defines an own data member (an own __proto__ member stays a member; assignment would set the prototype). */
+const define = (target: object, key: string, value: unknown): void => void Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+
+/** Each own enumerable member of value read once on its own into a plain copy; an unreadable key list or member calls lost. */
+function readMembers(value: unknown, lost: () => void): Loose | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const data: Loose = {};
+  for (const key of safe(() => Object.keys(value), undefined) ?? (lost(), [])) {
+    const read = safe(() => ({ item: (value as Loose)[key] }), undefined);
+    if (read) define(data, key, read.item);
+    else lost();
+  }
+  return data;
+}
+
+/** Each slot of a list read on its own (an unreadable one is undefined and calls lost); undefined when value is not a list. */
+function readSlots(value: unknown, lost: () => void): Array<{ item: unknown } | undefined> | undefined {
+  const array = arrayShape(value);
+  if (array === undefined) lost();
+  if (!array) return undefined;
+  const length = safe(() => (value as unknown[]).length, undefined) ?? (lost(), 0);
+  return Array.from({ length }, (_, i) => safe(() => ({ item: (value as unknown[])[i] }), undefined) ?? void lost());
+}
 
 /** A run result copied field by field before anything else reads it; broken is set when any part could not be read. */
 interface Prepared {
@@ -125,23 +150,10 @@ interface Prepared {
  */
 function prepare(result: unknown, ctx: Context): Prepared {
   let broken = false;
-  const read = (value: unknown): Loose | undefined => {
-    if (value === null || typeof value !== "object") return undefined;
-    const data: Loose = {};
-    const keys = safe(() => Object.keys(value), undefined);
-    if (!keys) broken = true;
-    for (const key of keys ?? []) {
-      if (!safe(() => ((data[key] = (value as Loose)[key]), true), false)) broken = true;
-    }
-    return data;
-  };
-  const list = (value: unknown): unknown[] | undefined => {
-    if (!Array.isArray(value)) return undefined;
-    // Each slot is read on its own: an unreadable one never hides its readable siblings from collection.
-    const items = safe(() => Array.from({ length: (value as unknown[]).length }, (_, i) => (safe(() => ({ item: (value as unknown[])[i] }), undefined) ?? { item: void (broken = true) }).item), undefined);
-    if (!items) broken = true;
-    return (items ?? []).map((item) => (isRecord(item) ? (read(item) ?? {}) : item));
-  };
+  const unreadable = (): void => void (broken = true);
+  const read = (value: unknown): Loose | undefined => readMembers(value, unreadable);
+  // Each slot is read on its own: an unreadable one never hides its readable siblings from collection.
+  const list = (value: unknown): unknown[] | undefined => readSlots(value, unreadable)?.map((slot) => slot?.item).map((item) => (isRecord(item) ? (read(item) ?? {}) : item));
   // A header map is read through the API its shape supports; any other shape leaves its credentials unknown.
   const fieldsOf = (value: unknown): Array<[string, string]> | undefined => {
     if (value === null || typeof value !== "object") return undefined;
@@ -202,17 +214,20 @@ function register(item: unknown, ctx: Context, lost: () => void, copies: Map<obj
 function snapshot(value: unknown, lost: () => void, copies = new Map<object, unknown>()): unknown {
   const pending: Array<[object, Loose]> = [];
   const own = (node: object, copy: Loose): Loose => (copies.set(node, copy).set(copy, copy), copy);
+  // A node whose shape cannot be read, or one past the cap, is lost and never scheduled (no member of it is read).
   const copyOf = (node: unknown): unknown => {
-    if (node === null || typeof node !== "object") return node;
-    if (!copies.has(node)) pending.push([node, own(node, Array.isArray(node) ? ([] as unknown as Loose) : {})]);
-    return copies.size > 200_000 ? lost() : copies.get(node);
+    if (node === null || typeof node !== "object" || copies.has(node)) return node === null || typeof node !== "object" ? node : copies.get(node);
+    const array = arrayShape(node);
+    if (array === undefined || copies.size >= 200_000) return lost();
+    pending.push([node, own(node, array ? ([] as unknown as Loose) : {})]);
+    return copies.get(node);
   };
   const root = copyOf(value);
   for (let next = pending.pop(); next; next = pending.pop()) {
     const [node, copy] = next;
     for (const key of safe(() => Object.keys(node), undefined) ?? (lost(), [])) {
       const read = safe(() => ({ item: (node as Loose)[key] }), undefined);
-      if (read) Object.defineProperty(copy, key, { value: copyOf(read.item), enumerable: true, writable: true, configurable: true });
+      if (read) define(copy, key, copyOf(read.item));
       else lost();
     }
   }
@@ -272,7 +287,7 @@ function emit(prepared: Prepared, ctx: Context, bodyLimit: number, resanitize = 
   /** The fields of item not named in known, sanitized as JSON (credential members redacted, functions dropped). */
   const rest = (item: Loose, known: readonly string[]): Loose => {
     const extra: Loose = {};
-    for (const [key, entry] of Object.entries(item)) if (!known.includes(key)) extra[key] = entry;
+    for (const [key, entry] of Object.entries(item)) if (!known.includes(key)) define(extra, key, entry);
     if (broken) return withheld(extra);
     const out = value(extra);
     return isRecord(out) ? out : {};
@@ -390,14 +405,16 @@ export function sanitizeRequestResult<T extends object>(result: T, options: Sani
  */
 export function sanitizeRunReport<T extends object>(report: T, options: SanitizeOptions = {}): T {
   const ctx = contextOf(options);
-  const source = (safe(() => ({ ...(report as Loose) }), undefined) ?? {}) as Loose;
-  const results = safe(() => (Array.isArray(source.results) ? Array.from(source.results as unknown[]) : undefined), []);
-  const prepared = results?.map((result) => ({
-    again: isRecord(result) && sanitizedResults.has(result),
-    wasCut: isRecord(result) && cutBodies.has(result),
-    item: prepare(result, ctx),
-  }));
-  if (options.provenanceIncomplete === true) for (const entry of prepared ?? []) entry.item.broken = true;
+  // Report members and result slots are each read once, on their own, into the snapshot collected and emitted. Any
+  // loss at the report level (an unreadable member or slot, the snapshot cap, a caller's provenanceIncomplete) withholds
+  // every result and report-level text (only the counts stay); readable siblings are still collected.
+  let unread = options.provenanceIncomplete === true;
+  const [lost, copies] = [() => void (unread = true), new Map<object, unknown>()];
+  const source = readMembers(report, lost) ?? {};
+  const results = "results" in source ? readSlots(source.results, lost) : undefined;
+  const prepared = results?.map((slot) =>
+    slot && { again: isRecord(slot.item) && sanitizedResults.has(slot.item), wasCut: isRecord(slot.item) && cutBodies.has(slot.item), item: prepare(slot.item, ctx) },
+  );
   // Every member but the results is sanitized as JSON (names and values, a credential-named member by key), with the
   // run's counts and duration kept as numbers.
   const counts = (entry: unknown): Loose =>
@@ -407,16 +424,15 @@ export function sanitizeRunReport<T extends object>(report: T, options: Sanitize
     const sanitized = field(() => walkJson(extra, ctx));
     return { ...(isRecord(sanitized) ? sanitized : {}), ...keep };
   };
-  // Report members are read once, into the snapshot collected and emitted; any loss there withholds every result once, and report-level text as a result's is (only the counts stay).
-  let unread = false;
-  const [lost, copies] = [() => void (unread = true), new Map<object, unknown>()];
-  const [summary, members] = [source.summary, Object.fromEntries(Object.entries(source).filter(([key]) => key !== "results" && key !== "summary"))].map((entry) => snapshot(entry, lost, copies)) as [unknown, Loose];
-  for (const entry of [members, summary]) register(entry, ctx, lost, copies);
-  if (unread) for (const { item } of prepared ?? []) item.broken = true;
-  const out: Loose = unread ? counts(members) : plain(members, counts(members));
+  const members = Object.fromEntries(Object.entries(source).filter(([key]) => key !== "results" && key !== "summary"));
+  // The summary first: its counts are read before the members can exhaust the snapshot cap (the members' are read above).
+  const [summary, snapshotMembers] = [source.summary, members].map((entry) => snapshot(entry, lost, copies));
+  for (const entry of [snapshotMembers, summary]) register(entry, ctx, lost, copies);
+  if (unread) for (const entry of prepared ?? []) if (entry) entry.item.broken = true;
+  const out: Loose = unread || !isRecord(snapshotMembers) ? counts(members) : plain(snapshotMembers, counts(members));
   if (isRecord(summary)) out.summary = unread ? counts(summary) : plain(summary, counts(summary));
   else if ("summary" in source) out.summary = unread ? WITHHELD : field(() => sanitizeValue(summary, ctx));
-  if (prepared) out.results = prepared.map(({ again, wasCut, item }) => emit(item, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT, options.resanitize === true || again, wasCut));
+  if (prepared) out.results = prepared.map((entry) => (entry ? emit(entry.item, ctx, options.bodyLimit ?? DEFAULT_BODY_LIMIT, options.resanitize === true || entry.again, entry.wasCut) : WITHHELD));
   return out as T;
 }
 
@@ -513,7 +529,7 @@ function collectCollectionItems(registry: CredentialRegistry, items: unknown, re
     if (node === null || typeof node !== "object" || seen.has(node)) continue;
     seen.add(node);
     if (Array.isArray(node)) {
-      safe(() => pending.push(...(node as unknown[]).slice(0, 100_000)), undefined);
+      safe(() => (node as unknown[]).slice(0, 100_000).forEach((item) => pending.push(item)), undefined);
       continue;
     }
     collectCollectionItem(registry, node);
