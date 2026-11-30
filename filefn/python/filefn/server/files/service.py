@@ -1,6 +1,7 @@
 import base64
 import json
 from datetime import datetime, timezone
+from types import MethodType
 from typing import Any, Dict, List, Optional, Protocol, Set, Tuple
 
 from pydantic import BaseModel
@@ -253,8 +254,9 @@ class FileService:
         can_read = getattr(authorizer, "can_read", None)
         return (
             isinstance(authorizer, DefaultAuthorizer)
-            and getattr(can_read, "__func__", None) is DefaultAuthorizer.can_read
-            and getattr(can_read, "__self__", None) is authorizer
+            and type(can_read) is MethodType
+            and can_read.__func__ is DefaultAuthorizer.can_read
+            and can_read.__self__ is authorizer
         )
 
     async def _can_read_file(

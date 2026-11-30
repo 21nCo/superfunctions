@@ -330,6 +330,21 @@ class ProcessingService:
             raise errors.forbidden()
         return file
 
+    async def _ensure_parent_unchanged(self, file: FileRecord) -> None:
+        # Artifact rows are keyed by file id alone and the read decision covered
+        # one snapshot of the parent. Release artifact data only while that exact
+        # snapshot is still the file under its id: a parent deleted, recreated or
+        # changed meanwhile (owner, visibility, version, metadata) is refused.
+        current = await self.db.find_one(
+            model="files",
+            where=[{"field": "fileId", "operator": "eq", "value": file.fileId}],
+            namespace=self.namespace,
+        )
+        if not current:
+            raise errors.not_found("File")
+        if FileRecord(**current) != file:
+            raise errors.forbidden()
+
     async def list_artifacts(self, file_id: str, ctx: FileProviderContext) -> List[Dict[str, Any]]:
         file = await self._get_readable_file(file_id, ctx)
         artifacts = await self.db.find_many(
@@ -338,18 +353,7 @@ class ProcessingService:
             order_by=[{"field": "createdAt", "direction": "desc"}],
             namespace=self.namespace,
         )
-        # Artifact rows are keyed by file id alone, so return them only while the
-        # authorized parent record is still the file under that id: a parent
-        # deleted and recreated meanwhile is a different record.
-        current = await self.db.find_one(
-            model="files",
-            where=[{"field": "fileId", "operator": "eq", "value": file_id}],
-            namespace=self.namespace,
-        )
-        if not current:
-            raise errors.not_found("File")
-        if FileRecord(**current).createdAt != file.createdAt:
-            raise errors.forbidden()
+        await self._ensure_parent_unchanged(file)
         return cast(List[Dict[str, Any]], artifacts)
 
     async def get_artifact_download_url(
@@ -371,6 +375,7 @@ class ProcessingService:
             raise errors.not_found("Artifact")
 
         file = await self._get_readable_file(artifact.fileId, ctx)
+        await self._ensure_parent_unchanged(file)
         artifact_storage_target = self._artifact_storage_target(file.policy)
 
         if hasattr(self.storage, "sign_download_url") and get_storage_capabilities(self.storage, artifact_storage_target).get("signedDownloadUrls"):

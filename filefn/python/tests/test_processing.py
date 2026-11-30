@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import io
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -801,22 +802,69 @@ async def test_artifact_listing_refuses_a_parent_replaced_after_authorization() 
     db = _ReplacingParentDB()
     await _seed_file_and_artifact(db)
     owner = _ctx("user_123")
-    # The owner is authorized on the first row; it is then recreated as someone
-    # else's private file, whose artifacts share the id.
-    replacement = {**db.tables["files"][0], "ownerId": "user_777", "createdAt": "2026-01-01T00:00:00+00:00"}
+    original = dict(db.tables["files"][0])
+    # The owner is authorized on the first row; the file under that id then
+    # becomes someone else's, recreated with a new createdAt or replaced in
+    # place with the same createdAt, and its artifacts share the id.
+    replacements = (
+        {**original, "ownerId": "user_777", "createdAt": "2026-01-01T00:00:00+00:00"},
+        {**original, "ownerId": "user_777", "currentVersionId": "ver_777"},
+    )
 
     async def owner_only(file: Any, ctx: Any) -> bool:
         return file.ownerId == ctx.principalId
 
-    for service in (
-        _integrated(db, RecordingSigningStorage()).processing_service,
-        _standalone_service(db, RecordingSigningStorage(), owner_only),
-    ):
-        db.tables["files"] = [{**replacement, "ownerId": "user_123", "createdAt": "2025-01-01T00:00:00+00:00"}]
-        db.replacement = replacement
-        with pytest.raises(Exception) as denied:
-            await service.list_artifacts("file_001", owner)
-        assert getattr(denied.value, "code", "") == "FILEFN_FORBIDDEN"
+    for replacement in replacements:
+        for service in (
+            _integrated(db, RecordingSigningStorage()).processing_service,
+            _standalone_service(db, RecordingSigningStorage(), owner_only),
+        ):
+            db.tables["files"] = [dict(original)]
+            db.replacement = replacement
+            with pytest.raises(Exception) as denied:
+                await service.list_artifacts("file_001", owner)
+            assert getattr(denied.value, "code", "") == "FILEFN_FORBIDDEN"
+
+
+class _DeletingAuthorizer(_HostAuthorizer):
+    def __init__(self, db: FakeDB) -> None:
+        super().__init__(readers=[])
+        self.db = db
+
+    async def can_read(self, file: Any, ctx: Any) -> bool:
+        # The parent is deleted while the host decides, and the host allows.
+        self.db.tables["files"] = []
+        return True
+
+
+@pytest.mark.asyncio
+async def test_artifact_reads_of_a_parent_deleted_during_the_decision_are_not_found() -> None:
+    for standalone in (False, True):
+        db = FakeDB()
+        await _seed_file_and_artifact(db)
+        storage = RecordingSigningStorage()
+        authorizer = _DeletingAuthorizer(db)
+        if standalone:
+            service = _standalone_service(db, storage, authorizer.can_read)
+        else:
+            service = _integrated(db, storage, authorizer).processing_service
+        owner = _ctx("user_123")
+        for read, args in (
+            (service.list_artifacts, ("file_001", owner)),
+            (functools.partial(service.get_artifact_download_url, file_id="file_001"), ("art_001", owner)),
+            (service.get_artifact_download_url, ("art_001", owner)),
+        ):
+            await _seed_parent_only(db)
+            with pytest.raises(Exception) as missing:
+                await read(*args)
+            assert getattr(missing.value, "code", "") == "FILEFN_NOT_FOUND"
+        assert storage.sign_calls == []
+
+
+async def _seed_parent_only(db: FakeDB) -> None:
+    scratch = FakeDB()
+    await _seed_file_and_artifact(scratch)
+    db.tables["files"] = scratch.tables["files"]
 
 
 class _TargetRecordingStorage(RecordingSigningStorage):
@@ -873,15 +921,34 @@ class _RedirectingDefaultAuthorizer(DefaultAuthorizer):
         return object.__getattribute__(self, name)
 
 
+class _DenyingWrapper:
+    """Forwards a bound method's __func__ and __self__ but denies when called."""
+
+    def __init__(self, bound: Any) -> None:
+        self.__func__ = bound.__func__
+        self.__self__ = bound.__self__
+
+    async def __call__(self, file: Any, ctx: Any) -> bool:
+        return False
+
+
+class _WrappingDefaultAuthorizer(DefaultAuthorizer):
+    def __getattribute__(self, name: str) -> Any:
+        if name == "can_read":
+            return _DenyingWrapper(object.__getattribute__(self, "can_read"))
+        return object.__getattribute__(self, name)
+
+
 @pytest.mark.asyncio
 async def test_file_listing_follows_the_effective_read_decision_of_the_authorizer() -> None:
-    db = FakeDB()
-    await _seed_file_and_artifact(db)
-    db.tables["files"][0]["visibility"] = "public"
-    fn = _integrated(db, RecordingSigningStorage(), _RedirectingDefaultAuthorizer())
+    for authorizer in (_RedirectingDefaultAuthorizer(), _WrappingDefaultAuthorizer()):
+        db = FakeDB()
+        await _seed_file_and_artifact(db)
+        db.tables["files"][0]["visibility"] = "public"
+        fn = _integrated(db, RecordingSigningStorage(), authorizer)
 
-    listed = await fn.file_service.list_files(_ctx("user_123"))
-    assert listed["files"] == []
+        listed = await fn.file_service.list_files(_ctx("user_123"))
+        assert listed["files"] == []
 
 
 class _ListRecordingDB(FakeDB):
