@@ -106,7 +106,7 @@ export type UrlRange = [number, number];
 /** A report marker ([REDACTED], [REDACTED: reason]) followed by & whitespace or the end. */
 const MASKED_VALUE = /^\[REDACTED(?:: [a-z ]{1,50})?\](?=[&\s]|$)/;
 
-export function keywordSpans(text: string, names: ReadonlySet<string>, urls: readonly UrlRange[] = []): Array<[number, number]> {
+export function keywordSpans(text: string, names: ReadonlySet<string>, urls: readonly UrlRange[] = [], elements: UrlRange[] = []): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   let url = 0;
   let startFrom = 0;
@@ -177,6 +177,7 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
     const end = tokenEnd(text, i);
     // A word longer than 256 characters is read by its last 256 (the base masked xxxtoken=V whatever its length).
     const start = end - i > 256 ? end - 256 : i;
+    const word = i;
     i = Math.max(end, i + 1);
     const token = text.slice(start, end);
     const equals = text[end] === "=";
@@ -184,12 +185,13 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
     const nameKey = NAME_KEYS.has(normalize(decodeEscapes(token)));
     const tag: { element?: boolean } = {};
     // A namespace prefix of a credential element's start or end tag (<token:password ...>) is never a key: the tag is the local name's.
-    const local = (keyword || nameKey) && text[end] === ":" && (text[start - 1] === "<" || text.slice(start - 2, start) === "</") ? text.slice(end + 1, tokenEnd(text, end + 1)).slice(-256) : "";
+    const local = (keyword || nameKey) && text[end] === ":" && (text[word - 1] === "<" || text.slice(word - 2, word) === "</") ? text.slice(end + 1, tokenEnd(text, end + 1)).slice(-256) : "";
     const prefix = local !== "" && cached(local, () => isTextKeyword(local, names, false));
     const separator = (keyword || nameKey) && !prefix ? separatorEnd(text, start, end, tag) : -1;
     while (url < urls.length && urls[url][1] <= start) url += 1;
-    // A key inside a URL token is the structured URL pass's (it owns the token's values; a key after the token is still found).
-    if (keyword && separator >= 0 && url < urls.length && urls[url][0] <= start) continue;
+    // A key inside a URL token is the structured URL pass's (it owns the token's values; a key after the token is still found),
+    // except an element's start tag, which takes precedence (<ns:password>a?b</ns:password>; the caller gives the token way).
+    if (keyword && separator >= 0 && !tag.element && url < urls.length && urls[url][0] <= start) continue;
     if (keyword && separator >= 0 && start >= keyCovered) {
       let valueStart = separator;
       while (text[valueStart] === " " || text[valueStart] === "\t") valueStart += 1;
@@ -233,12 +235,14 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
         // Content the tokenizer placed in the element is its value: a keyword-like word in it never widens the mask.
         // Its own close tag is markup, never a key (a prefix past separatorEnd's bound would read as a start tag).
         if (element !== undefined) [covered, closeEnd] = [Math.max(covered, valueEnd), text.indexOf(">", valueEnd) + 1];
+        elements.push([start, Math.max(valueEnd, closeEnd)]);
         if (element !== undefined && open + element.tagEnd >= valueStart) {
           // An ambiguous start tag (a quoted > in it): the attribute text after its first > is masked up to the last
           // quote, and the content after the tag's real >, so the output's start tag still reads whole (idempotent).
           // A start tag longer than separatorEnd's window keeps its attributes (the value started at the name).
           const tagEnd = open + element.tagEnd;
-          const quote = Math.max(text.lastIndexOf('"', tagEnd), text.lastIndexOf("'", tagEnd));
+          const attributes = text.slice(valueStart, tagEnd + 1); // the tag's own window, never the text before it (linear)
+          const quote = valueStart + Math.max(attributes.lastIndexOf('"'), attributes.lastIndexOf("'"));
           if (quote > valueStart && text[separator - 1] === ">") spans.push([valueStart, quote]);
           if (valueEnd > tagEnd + 1) spans.push([tagEnd + 1, valueEnd]);
           keyCovered = Math.max(valueEnd, tagEnd, closeEnd);
@@ -326,11 +330,11 @@ function utf8Units(bytes: number[]): number[] {
  * per decoded character: a UTF-8 sequence of escapes, or a malformed one's maximal subpart): every unmasked byte (a %2F)
  * stays as written, so a path names the same target.
  */
-export function maskDecoded(written: string, spansOf: (decoded: string) => Array<[number, number]>): string {
+export function maskDecoded(written: string, spansOf: (decoded: string) => Array<[number, number]>, form = false): string {
   const units: Array<[number, number, number, boolean]> = []; // written start, decoded start and end, literal
   let decoded = "";
   for (const { 0: run, index = 0 } of written.matchAll(/(?:%[0-9a-f]{2})+|[^%]+|%/gi)) {
-    if (run[0] !== "%" || run.length === 1) units.push([index, decoded.length, (decoded += run).length, true]);
+    if (run[0] !== "%" || run.length === 1) units.push([index, decoded.length, (decoded += form ? run.replace(/\+/g, " ") : run).length, true]);
     else {
       let at = index;
       for (const n of utf8Units(Array.from({ length: run.length / 3 }, (_, k) => Number.parseInt(run.slice(3 * k + 1, 3 * k + 3), 16)))) {
@@ -340,10 +344,12 @@ export function maskDecoded(written: string, spansOf: (decoded: string) => Array
     }
   }
   let u = 0;
-  return applySpans(written, spansOf(decoded).map(([start, end]) => {
+  // The union of the matches as written and decoded (test-auth as written inside test-auth%2Dtoken never hides the longer decoded one).
+  const mapped = decoded === written ? [] : spansOf(decoded).map(([start, end]): [number, number] => {
     while (units[u][2] <= start) u += 1;
     const from = units[u][3] ? units[u][0] + start - units[u][1] : units[u][0];
     while (units[u][2] < end) u += 1;
     return [from, units[u][3] ? units[u][0] + end - units[u][1] : (units[u + 1]?.[0] ?? written.length)];
-  }));
+  });
+  return applySpans(written, [...spansOf(written), ...mapped]);
 }

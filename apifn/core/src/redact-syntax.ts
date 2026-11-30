@@ -609,7 +609,8 @@ export function respelledNumbers(json: string): Array<[string, string]> {
  */
 export function writtenHost(ref: string): string {
   const text = urlText(ref);
-  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]*/.exec(text)?.[0].length ?? (/^[\\/]{2}/.test(text) ? 2 : 0);
+  // A special scheme's authority follows any run of / and \ (///host on an https hop, as the parser skips them).
+  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]*/.exec(text)?.[0].length ?? (/^[\\/]{2,}/.exec(text)?.[0].length ?? 0);
   if (authority === 0) return "";
   let end = authority;
   while (end < text.length && !"/\\?#".includes(text[end])) end += 1;

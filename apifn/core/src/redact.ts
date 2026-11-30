@@ -65,6 +65,7 @@ import {
   isParamName,
   isStrongName,
   percentDecode,
+  credentialNameOf, isCredentialPair, isCredentialMember,
 } from "./redact-keys.js";
 
 /** @internal Shared with report-redaction.ts. */
@@ -111,6 +112,8 @@ export interface Context {
   names: ReadonlySet<string>;
   registry: CredentialRegistry;
   capture?: Capture;
+  /** The run's registry while a nested reading masks with an empty one (hostHasKnown); hostRead: a spanning reading's own host, which the caller masks in place. */
+  hosts?: CredentialRegistry; hostRead?: boolean;
 }
 
 /** @internal Shared with report-redaction.ts. */
@@ -170,7 +173,9 @@ class Registry implements CredentialRegistry {
     // A bare scheme (https:) is URL syntax: scrubbing it would remove every URL's scheme, so it is never a value.
     if (BARE_SCHEME.test(text)) return;
     const encoded = safe(() => encodeURIComponent(text), text);
-    for (const form of [text, JSON.stringify(text).slice(1, -1), encoded, encoded.replace(/%20/g, "+")]) {
+    // A host-like value outside ASCII is also spelled as the parser serializes it in a host (Punycode, xn--).
+    const host = /[^\x00-\x7f]/.test(text) && !/[\s/\\?#@:%[\]]/.test(text) ? safe(() => new URL(`https://${text}/`).hostname, "") : "";
+    for (const form of [text, JSON.stringify(text).slice(1, -1), encoded, encoded.replace(/%20/g, "+"), ...(host.includes("xn--") ? [host] : [])]) {
       const bounded = form.length < 8 || /^\d+$/.test(form) || typeof value !== "string";
       // A spelling first seen bounded (a number) and later as text that needs every match is upgraded; the pending
       // level matches it unbounded, and the union over levels makes the older bounded entry moot.
@@ -345,7 +350,8 @@ class Registry implements CredentialRegistry {
       // and a dropped pair member pairs every value with a credential name ({"name":"access_token","value":V,"name":"x"});
       // a credential-named number is recorded as written too (123456e1). Past the body's length, provenance is incomplete.
       const pair = (key: string) => (NAME_KEYS.has(key.toLowerCase()) ? "name" : VALUE_KEYS.has(key.toLowerCase()) ? "value" : undefined);
-      const scan = droppedMembers(body, (key) => key.length <= 256 && isParamName(key, this.names, true), pair, (name) => name.length <= 256 && isParamName(name, this.names));
+      // Every name is classified with the walker's rule, whatever its length (the walker has no bound either).
+      const scan = droppedMembers(body, (key) => isParamName(key, this.names, true), pair, (name) => isParamName(name, this.names));
       // What the scan found is registered even when it stopped or skipped a member (incomplete).
       if (scan.incomplete) this.incompleteSeen = true;
       for (const member of scan.dropped) walkJson(member, this.collecting(oauth));
@@ -451,16 +457,16 @@ const MAX_NESTING = 3;
 const recordOnly = (ctx: Context): Context => (ctx.capture ? { ...ctx, capture: { found: ctx.capture.found, unparsed: () => undefined } } : ctx);
 const ENCODED_REDACTED = encodeURIComponent(REDACTED);
 /** A piece percent-encoded with its markers kept; one that cannot be encoded (a lone surrogate) is masked. */
+/** A nested reading's context: known values are masked in place by the outer pass, hosts are compared against the run's registry. */
+const nestedCtx = (ctx: Context, hostRead?: boolean): Context => ({ ...ctx, registry: (EMPTY ??= new Registry()), hosts: ctx.hosts ?? ctx.registry, hostRead });
 const encodePiece = (text: string, ctx: Context): string => safe(() => encodeURIComponent(text).split(ENCODED_REDACTED).join(REDACTED), undefined) ?? mask(ctx, undefined, [text]);
 
-/** A URL component piece with every known value scrubbed, matched as written and then in its decoded (canonical) form. */
+/** Known values' ranges in text (a registry not this module's own: the whole text when it scrubs anything). */
+const spansIn = (ctx: Context) => (text: string): Array<[number, number]> => (ctx.registry instanceof Registry ? ctx.registry.spans(text) : ctx.registry.scrub(text) === text ? [] : [[0, text.length]]);
+
+/** A URL component piece with every known value masked: the union of its matches as written and decoded, mapped to written spans (the rest stays as written). */
 function scrubPiece(written: string, ctx: Context, decode: (text: string) => string): string {
-  if (written.length < MIN_VALUE_LENGTH) return written;
-  const scrubbed = ctx.registry.scrub(written);
-  const decoded = decode(scrubbed);
-  if (decoded === scrubbed) return scrubbed;
-  const canonical = ctx.registry.scrub(decoded);
-  return canonical === decoded ? scrubbed : encodePiece(canonical, ctx);
+  return written.length < MIN_VALUE_LENGTH ? written : maskDecoded(written, spansIn(ctx), decode === formDecode);
 }
 
 /**
@@ -588,10 +594,10 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
     const decoded = percentDecode(kept ?? reading);
     const text = urlText(decoded);
     const relative = /^[\\/]{2}/.test(text);
-    const read = urlIn(relative ? `https:${text}` : decoded, { ...ctx, registry: (EMPTY ??= new Registry()) }, undefined, depth + 1).replace(relative ? /^https:/ : /^(?!)/, "");
+    const read = urlIn(relative ? `https:${text}` : decoded, nestedCtx(ctx, true), undefined, depth + 1).replace(relative ? /^https:/ : /^(?!)/, "");
     // Its host as urlIn compares one (without case, decoded, width-folded) whatever spells the slashes: masked in place, or cut whole when the reading changes more.
     const parsed = kept === undefined ? safe(() => new URL(relative ? `https:${text}` : text).hostname, "") : "";
-    const host = parsed.length >= MIN_VALUE_LENGTH - 1 ? spanningHostAt(segments, keyed, eq + 1, rest[0].length - matrix.length, relative, (name) => !MARKERS.includes(name) && [parsed, percentDecode(parsed), name, percentDecode(name), percentDecode(name).normalize("NFKC")].some((item) => hostHasKnown(ctx.registry, item))) : undefined;
+    const host = parsed.length >= MIN_VALUE_LENGTH - 1 ? spanningHostAt(segments, keyed, eq + 1, rest[0].length - matrix.length, relative, (name) => !MARKERS.includes(name) && [parsed, percentDecode(parsed), name, percentDecode(name), percentDecode(name).normalize("NFKC")].some((item) => hostHasKnown(ctx, item))) : undefined;
     if (read !== (relative ? text : decoded)) kept = host === undefined ? encodePiece(read, ctx) : undefined;
     else if (kept === undefined) [cut, segments[host?.[0] ?? keyed]] = [undefined, host ? `${host[1]}${mask(ctx, undefined, [parsed])}${host[2]}` : segments[keyed]];
   }
@@ -624,24 +630,24 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
       const port = /:\d*$/.exec(segments[h])?.[0] ?? "";
       const hostname = segments[h].slice(0, segments[h].length - port.length);
       // As written, decoded, and as the URL parser canonicalizes it (a fullwidth or percent-encoded host).
-      const known = parsed !== "" && hostname.length >= MIN_VALUE_LENGTH - 1 && !MARKERS.includes(hostname) && [hostname, percentDecode(hostname), parsed].some((name) => hostHasKnown(ctx.registry, name.toLowerCase()));
+      const known = parsed !== "" && hostname.length >= MIN_VALUE_LENGTH - 1 && !MARKERS.includes(hostname) && [hostname, percentDecode(hostname), parsed].some((name) => hostHasKnown(ctx, name.toLowerCase()));
       if (known) segments[h] = `${mask(ctx, undefined, [hostname])}${port}`;
       i = h - 1;
     }
   }
-  // Known values read decoded across the segments; a registry without spans masks the whole path.
-  const spans = (decoded: string) => (ctx.registry instanceof Registry ? ctx.registry.spans(decoded) : ctx.registry.scrub(decoded) === decoded ? [] : [[0, decoded.length] as [number, number]]);
-  return maskDecoded(ctx.registry.scrub(segments.map((segment, i) => (kept !== undefined && i === keyed ? segment : segmentRef(redactMatrix(segment, ctx, depth), ctx, depth))).join("/")), spans);
+  // Known values read as written and decoded across the segments (their union); a registry without spans masks the whole path.
+  return maskDecoded(segments.map((segment, i) => (kept !== undefined && i === keyed ? segment : segmentRef(redactMatrix(segment, ctx, depth), ctx, depth))).join("/"), spansIn(ctx));
 }
 
-/** A segment whose decoded text holds a query or fragment with a parameter (x%3Faccess_token%3DV) is read as that reference too, whatever was decided before it. */
+/** A segment whose decoded text holds a query or fragment with a parameter (x%3Faccess_token%3DV), or is an encoded URL with an authority, is read as that reference too, whatever was decided before it. */
 function segmentRef(segment: string, ctx: Context, depth: number): string {
   const decoded = percentDecode(segment);
   const mark = decoded.search(/[?#]/);
-  if (mark < 0 || !decoded.includes("=", mark)) return segment;
+  const relative = decoded !== segment && /^[\\/]{2}/.test(urlText(decoded));
+  if ((mark < 0 || !decoded.includes("=", mark)) && !(decoded !== segment && (relative || /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]{2}/.test(urlText(decoded))))) return segment;
   if (depth >= MAX_NESTING) return (ctx.capture?.unparsed(), mask(ctx, undefined, [decoded, segment]));
-  const read = redactRef(decoded, { ...ctx, registry: (EMPTY ??= new Registry()) }, depth + 1);
-  return read === decoded ? segment : encodePiece(read, ctx);
+  const read = relative ? urlIn(`https:${urlText(decoded)}`, nestedCtx(ctx), undefined, depth + 1).replace(/^https:/, "") : redactRef(decoded, nestedCtx(ctx), depth + 1);
+  return read === (relative ? urlText(decoded) : decoded) ? segment : encodePiece(read, ctx);
 }
 
 /**
@@ -665,7 +671,7 @@ function withoutUserinfo(tail: string, nested: URL, ctx: Context, depth: number)
   // A known value in the parsed host (compared without case, as urlIn does) replaces the host; the written port stays.
   const host = tail.slice(at + 1, end);
   const own = host.replace(/:\d*$/, "");
-  const known = nested.hostname.length >= MIN_VALUE_LENGTH - 1 && [nested.hostname, percentDecode(nested.hostname), own, percentDecode(own).normalize("NFKC")].some((name) => hostHasKnown(ctx.registry, name));
+  const known = nested.hostname.length >= MIN_VALUE_LENGTH - 1 && [nested.hostname, percentDecode(nested.hostname), own, percentDecode(own).normalize("NFKC")].some((name) => hostHasKnown(ctx, name));
   const kept = known ? `${mask(ctx, undefined, [nested.hostname])}${/:\d*$/.exec(host)?.[0] ?? ""}` : host;
   return `${tail.slice(0, authority)}${kept}${redactSegments(tail.slice(end), ctx, depth + 1)}`;
 }
@@ -736,8 +742,9 @@ function redactComponent(raw: string, ctx: Context, depth: number): string {
   return redactParams(redactRef(raw, ctx, depth + 1), recordOnly(ctx), depth, true);
 }
 
-/** Whether a host holds a known value; this module's registry compares without case, as hosts are. */
-function hostHasKnown(registry: CredentialRegistry, host: string): boolean {
+/** Whether a host holds a known value (the run's, in a nested reading); this module's registry compares without case, as hosts are. */
+function hostHasKnown(ctx: Context, host: string): boolean {
+  const registry = ctx.hosts ?? ctx.registry;
   return registry instanceof Registry ? registry.inHost(host) : registry.scrub(host) !== host;
 }
 
@@ -745,6 +752,8 @@ function hostHasKnown(registry: CredentialRegistry, host: string): boolean {
 export function urlIn(ref: string, ctx: Context, base: string | undefined, depth = 0): string {
   // A marker this module emits passes through every later pass unchanged.
   if (MARKERS.includes(ref)) return ref;
+  const hostRead = ctx.hostRead === true;
+  ctx = hostRead ? { ...ctx, hostRead: undefined } : ctx;
   // A base an earlier pass masked (https://[REDACTED]/x) resolves nothing but its scheme: a reference is read against
   // a stand-in of that scheme (a relative one was sanitized against the raw base in that pass and stays relative).
   if (base !== undefined && !safe(() => new URL(base), undefined)) {
@@ -818,7 +827,7 @@ export function urlIn(ref: string, ctx: Context, base: string | undefined, depth
   // The host as written too, decoded and width-folded: the parser's Punycode (xn--) form would expose a registered label.
   const written = url.hostname === "" ? "" : writtenHost(ref);
   const hosts = [url.hostname, percentDecode(url.hostname), written, percentDecode(written), percentDecode(written).normalize("NFKC")];
-  if (url.hostname.length >= MIN_VALUE_LENGTH - 1 && hosts.some((host) => host.length >= MIN_VALUE_LENGTH - 1 && hostHasKnown(ctx.registry, host))) {
+  if (!hostRead && url.hostname.length >= MIN_VALUE_LENGTH - 1 && hosts.some((host) => host.length >= MIN_VALUE_LENGTH - 1 && hostHasKnown(ctx, host))) {
     return ctx.registry.scrub(`${url.protocol}//${mask(ctx, undefined, [url.hostname])}${url.port ? `:${url.port}` : ""}${url.pathname}${suffixOf(url)}`);
   }
   return ctx.registry.scrub(changed ? href : ref);
@@ -966,25 +975,6 @@ export function redactHeaders(headers: Record<string, string>, options: Redactio
   return redactHeaderMap(headers, contextOf(options), options.base);
 }
 
-/** The credential name of a name/value object ({"name": "X-Api-Key", "value": ...} in any member order), if any. */
-function credentialNameOf(record: Record<string, unknown>, names: ReadonlySet<string>): string | undefined {
-  // The strongest alias wins whatever the member order ({name: "code", header: "Authorization"} is an Authorization value).
-  let weak: string | undefined;
-  for (const [key, value] of Object.entries(record)) {
-    if (!NAME_KEYS.has(key.toLowerCase()) || typeof value !== "string" || !isParamName(value, names)) continue;
-    if (isStrongName(value, names)) return value;
-    weak ??= value;
-  }
-  return weak;
-}
-
-/** A [name, value] pair (header lists, form tuples) whose name is a credential name. */
-const isCredentialPair = (items: unknown[], names: ReadonlySet<string>): boolean =>
-  items.length === 2 && typeof items[0] === "string" && isParamName(items[0], names);
-
-const isCredentialMember = (key: string, container: boolean, names: ReadonlySet<string>): boolean =>
-  isParamName(key, names, true) || (container && VALUE_KEYS.has(key.toLowerCase()));
-
 function setMember(target: Record<string, unknown>, key: string, value: unknown): void {
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 }
@@ -1041,6 +1031,10 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       // The name a value is reported under: its member's own credential name, a name/value object's or pair's name, or an enclosing masked member's.
       const owner = credential ? (isArray ? ((source as unknown[])[0] as string) : isParamName(key as string, ctx.names, true) ? (key as string) : named) : inherited;
       const object = value !== null && typeof value === "object";
+      // A masked container's owner covers every leaf whatever weaker name a descendant carries ({"access_token":{"code":V}}): reported under both.
+      const outer = ctx.capture && credential && inherited !== undefined && policy(inherited) !== policy(owner!) ? inherited : undefined;
+      if (outer !== undefined && !object) ctx.capture!.found(outer, [value], "nested");
+      if (outer !== undefined && object && !owns(value, outer)) void (ownedCount >= MAX_JSON_NODES ? ctx.capture!.unparsed() : (own(value, outer), pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth: depth + 1, key: outer })));
       if (credential && (!object || !ctx.capture)) {
         // A configured name (X-Credential-Count) is a credential before the count rule, as collectable reads it.
         next = isCount(String(key), value) && !ctx.names.has(String(key).trim().toLowerCase()) ? value : mask(ctx, owner, [value], "member");
@@ -1119,18 +1113,23 @@ export function redactTextIn(text: string, ctx: Context): string {
   const own = ctx.registry instanceof Registry ? ctx.registry : undefined;
   const masked = (value: string, ranges: Array<[number, number]>): string =>
     applyEdits(value, mergeSpans(ranges).map(([start, end]) => [start, end, mask(ctx, undefined, () => [value.slice(start, end)], "text")]));
-  const plain = (value: string, before = value.length, urls: UrlRange[] = []): Array<[number, number]> =>
-    mergeSpans([...(own?.spans(value) ?? []), ...keywordSpans(value, ctx.names, urls).filter(([start]) => start < before)]);
+  const plain = (value: string, before = value.length, urls: UrlRange[] = [], elements: UrlRange[] = []): Array<[number, number]> =>
+    mergeSpans([...(own?.spans(value) ?? []), ...keywordSpans(value, ctx.names, urls, elements).filter(([start]) => start < before)]);
   const tokens = urlTokenEdits(text, ctx);
   const known = own?.spans(text) ?? [];
-  const spans = plain(text, text.length, tokens.map(([start, end]) => [start, end]));
+  const elements: UrlRange[] = [];
+  const spans = plain(text, text.length, tokens.map(([start, end]) => [start, end]), elements);
   const kept: Array<[number, number]> = [];
   const edits: Array<[number, number, string]> = [];
   let k = 0;
   let r = 0;
   let covered = 0;
+  let e = 0;
   for (const [start, end, replacement] of tokens) {
     while (k < spans.length && spans[k][1] <= start) kept.push(spans[k++]);
+    // An element start tag in the token (<ns:password>a?b</ns:password>) takes precedence: its spans mask it, and a token running past it is masked whole.
+    while (e < elements.length && elements[e][0] < start) e += 1;
+    if (e < elements.length && elements[e][0] < end && (elements[e][1] >= end || kept.push([start, end]) > 0)) continue;
     while (r < known.length && known[r][1] <= end) r += 1;
     if (start < covered || (r < known.length && known[r][0] < end)) {
       covered = Math.max(covered, r < known.length && known[r][0] < end ? known[r][1] : end);

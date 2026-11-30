@@ -283,3 +283,22 @@ export const isTokenShaped = (value: string): boolean =>
 
 /** A code grant value (authorization_code, a device_code URN): a request body holding one is a code exchange, where a code is the credential whatever it looks like. */
 export const isCodeGrant = (value: unknown): boolean => typeof value === "string" && /(?:^|[^A-Za-z0-9])code$/i.test(value.trim());
+
+/** The credential name of a name/value object ({"name": "X-Api-Key", "value": ...} in any member order), if any. */
+export function credentialNameOf(record: Record<string, unknown>, names: ReadonlySet<string>): string | undefined {
+  // The strongest alias wins whatever the member order ({name: "code", header: "Authorization"} is an Authorization value).
+  let weak: string | undefined;
+  for (const [key, value] of Object.entries(record)) {
+    if (!NAME_KEYS.has(key.toLowerCase()) || typeof value !== "string" || !isParamName(value, names)) continue;
+    if (isStrongName(value, names)) return value;
+    weak ??= value;
+  }
+  return weak;
+}
+
+/** A [name, value] pair (header lists, form tuples) whose name is a credential name. */
+export const isCredentialPair = (items: unknown[], names: ReadonlySet<string>): boolean =>
+  items.length === 2 && typeof items[0] === "string" && isParamName(items[0], names);
+
+export const isCredentialMember = (key: string, container: boolean, names: ReadonlySet<string>): boolean =>
+  isParamName(key, names, true) || (container && VALUE_KEYS.has(key.toLowerCase()));
