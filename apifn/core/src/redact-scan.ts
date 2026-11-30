@@ -1,7 +1,7 @@
 /**
  * The Layer 2 scanning helpers of the ApiFn redaction engine (API-41): key tokens and separators, quote masks,
- * bracket balance, line bounds, multipart part ends and URL token trimming. Split from redact.ts, which owns the
- * passes. Every function is linear (bounded lookahead, a shared work budget).
+ * bracket balance, line bounds, multipart part ends, an XML element's own close, and URL tokens and their trimming.
+ * Split from redact.ts, which owns the passes. Every function is linear (bounded lookahead, a shared work budget).
  */
 
 import { isWordCode } from "./redact-automaton.js";
