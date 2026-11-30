@@ -2,7 +2,8 @@ import { AuthFnConfigError, AuthFnError, AuthFnPayloadTooLargeError } from '../c
 
 /** Maximum body size for AuthFn routes that use the router's body limit. */
 export const AUTHFN_MAX_BODY_BYTES = 64 * 1024;
-const AUTHFN_BODY_READ_TIMEOUT_MS = 5_000;
+/** How long the bounded reader waits for a whole request body. */
+export const AUTHFN_BODY_READ_TIMEOUT_MS = 5_000;
 
 /** The released OAuth provider's routes with protocol-specific body readers. */
 export function getOAuthBodyPolicy(path: string) {

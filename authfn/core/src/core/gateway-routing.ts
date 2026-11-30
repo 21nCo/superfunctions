@@ -23,7 +23,12 @@ import {
   toAuthFnError
 } from './errors.js';
 import { jsonError, resolveRequestId } from '../http/envelopes.js';
-import { AUTHFN_MAX_BODY_BYTES, assertAuthRequestBodyLimit, getOAuthBodyPolicy } from '../http/body-limit.js';
+import {
+  AUTHFN_BODY_READ_TIMEOUT_MS,
+  AUTHFN_MAX_BODY_BYTES,
+  assertAuthRequestBodyLimit,
+  getOAuthBodyPolicy
+} from '../http/body-limit.js';
 import { emitAuthEvent, eventRequestId } from './observability.js';
 
 const ASSERTION_HEADER = 'x-authfn-routing-assertion';
@@ -178,6 +183,8 @@ interface RoutingMismatchAssertion {
 }
 
 type SignedRoutingPayload = RoutingAssertion | RoutingMismatchAssertion;
+
+type PlacementCacheMode = 'use' | 'active' | 'bypass';
 
 interface CachedPlacement {
   placement: AuthFnIdentityPlacement;
@@ -402,9 +409,20 @@ export function createAuthFnCanonicalGateway<TTarget>(
     });
   }
 
-  async function loadPlacement(identityKey: string, bypassCache: boolean): Promise<AuthFnIdentityPlacement | null> {
+  /**
+   * `active` trusts only a cached active placement, so any refusal comes from the directory.
+   * `bypass` always reads the directory.
+   */
+  async function loadPlacement(identityKey: string, cacheMode: PlacementCacheMode): Promise<AuthFnIdentityPlacement | null> {
     const cached = cache.get(identityKey);
-    if (!bypassCache && cached && cached.expiresAt > now().getTime()) return cached.placement;
+    if (
+      cacheMode !== 'bypass'
+      && cached
+      && cached.expiresAt > now().getTime()
+      && (cacheMode === 'use' || cached.placement.state === 'active')
+    ) {
+      return cached.placement;
+    }
     let placement: AuthFnIdentityPlacement | null;
     try {
       placement = await options.placementDirectory.get(identityKey);
@@ -419,9 +437,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
   async function resolveOrClaimPlacement(
     identity: AuthFnGatewayIdentity,
     request: Request,
-    bypassCache: boolean
+    cacheMode: PlacementCacheMode
   ): Promise<AuthFnIdentityPlacement> {
-    const existing = await loadPlacement(identity.identityKey, bypassCache);
+    const existing = await loadPlacement(identity.identityKey, cacheMode);
     if (existing) return requireActivePlacement(existing);
     if (!identity.allowInitialPlacement) {
       throw new AuthFnRegionNotFoundError('Identity placement is not active');
@@ -457,13 +475,66 @@ export function createAuthFnCanonicalGateway<TTarget>(
     return requireActivePlacement(placement);
   }
 
-  /** Throws AUTHFN_REGION_NOT_FOUND when the directory no longer has an active placement. */
-  async function recheckResourcePlacement(identity: AuthFnGatewayIdentity, request: Request): Promise<void> {
+  /**
+   * Reads the directory's current placement for a failed resource request, bounded by the
+   * client's abort signal and a deadline. Returns `undefined` when it cannot tell in time.
+   */
+  async function readSettledPlacement(
+    identityKey: string,
+    signal: AbortSignal,
+    deadline: number
+  ): Promise<AuthFnIdentityPlacement | null | undefined> {
+    const remaining = deadline - Date.now();
+    if (signal.aborted || remaining <= 0) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    const interrupted = new Promise<undefined>((resolve) => {
+      onAbort = () => resolve(undefined);
+      signal.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => resolve(undefined), remaining);
+    });
     try {
-      await resolveOrClaimPlacement(identity, request, true);
-    } catch (error) {
-      if (readErrorCode(error) === 'AUTHFN_REGION_NOT_FOUND') throw error;
+      return await Promise.race([
+        loadPlacement(identityKey, 'bypass').catch(() => undefined),
+        interrupted
+      ]);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal.removeEventListener('abort', onAbort);
     }
+  }
+
+  /**
+   * The one exit for a resource request that failed after its identity was resolved (body
+   * refused, cell unresolvable, dispatch failed, or the cell refused the placement before
+   * execution). The response follows the directory, never the gateway cache: no placement or a
+   * tombstone gets the host challenge, a moving or deleting placement gets
+   * AUTHFN_PLACEMENT_MOVING, and an active placement keeps the original error. When the
+   * directory cannot answer before the deadline or the client aborts, the original error
+   * stands. The read never dispatches.
+   */
+  async function settleResourceFailure(
+    ingress: Request,
+    identityKey: string,
+    error: unknown,
+    deadline = Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS
+  ): Promise<Response> {
+    // Nobody reads the client's body after a failure; release it without waiting.
+    cancelBody(ingress.body);
+    const current = await readSettledPlacement(identityKey, ingress.signal, deadline);
+    let settled = error;
+    if (current === null || current?.state === 'tombstoned') {
+      settled = new AuthFnRegionNotFoundError('Identity placement is not active');
+    } else if (current?.state === 'moving' || current?.state === 'deleting') {
+      settled = new AuthFnPlacementMovingError(undefined, { executionStarted: false });
+    }
+    const code = readErrorCode(settled);
+    if (code === 'AUTHFN_REGION_NOT_FOUND' || code === 'AUTHFN_PLACEMENT_MOVING') {
+      await emit(options, ingress, 'authfn.routing.placement_lookup', { errorType: code, outcome: 'rejected' });
+    }
+    // An identity without an active placement looks like an unknown credential.
+    if (code === 'AUTHFN_REGION_NOT_FOUND') return resourceChallenge(ingress);
+    return resourceError(ingress, settled);
   }
 
   async function forward(
@@ -472,8 +543,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
     placement: AuthFnIdentityPlacement,
     attempt: 0 | 1,
     classification: AuthFnRouteClassification,
-    fail: (request: Request, error: unknown) => Promise<Response> | Response,
-    ingress: Request
+    fail: (error: unknown) => Promise<Response> | Response
   ): Promise<Response> {
     let cell: AuthFnGatewayCell<TTarget> | null;
     try {
@@ -487,7 +557,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
         regionId: placement.regionId,
         epoch: placement.epoch
       });
-      return fail(ingress, new AuthFnRoutingCellUnavailableError());
+      return fail(new AuthFnRoutingCellUnavailableError());
     }
     const issuedAt = Math.floor(now().getTime() / 1000);
     const requestId = resolveRequestId(request);
@@ -521,7 +591,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
         regionId: placement.regionId,
         epoch: placement.epoch
       });
-      return fail(ingress, new AuthFnRoutingCellUnavailableError());
+      return fail(new AuthFnRoutingCellUnavailableError());
     }
     await emit(options, request, 'authfn.routing.forwarded', {
       outcome: 'success',
@@ -532,17 +602,15 @@ export function createAuthFnCanonicalGateway<TTarget>(
       attempt
     });
 
-    if (response.headers.has(INACTIVE_HEADER)) {
+    const inactive = response.headers.get(INACTIVE_HEADER);
+    if (inactive !== null) {
       // The cell refused before execution because the identity has no active placement.
       cache.delete(identity.identityKey);
       if (classification.family === 'resource') {
-        await emit(options, request, 'authfn.routing.placement_lookup', {
-          errorType: 'AUTHFN_REGION_NOT_FOUND',
-          outcome: 'rejected'
-        });
         cancelBody(response.body);
-        // The host challenge sees the client's request, as on every other challenge path.
-        return resourceChallenge(ingress);
+        return fail(inactive === 'moving'
+          ? new AuthFnPlacementMovingError(undefined, { executionStarted: false })
+          : new AuthFnRegionNotFoundError('Identity placement is not active'));
       }
     }
     const mismatchToken = response.headers.get(MISMATCH_HEADER);
@@ -571,14 +639,14 @@ export function createAuthFnCanonicalGateway<TTarget>(
           executionStarted: false
         });
         cache.delete(identity.identityKey);
-        const refreshed = await resolveOrClaimPlacement(identity, request, true);
+        const refreshed = await resolveOrClaimPlacement(identity, request, 'bypass');
         await emit(options, request, 'authfn.routing.retry', {
           outcome: 'started',
           regionId: refreshed.regionId,
           epoch: refreshed.epoch,
           attempt: 1
         });
-        return forward(request, identity, refreshed, 1, classification, fail, ingress);
+        return forward(request, identity, refreshed, 1, classification, fail);
       }
     }
     return stripInternalResponseHeaders(response);
@@ -598,7 +666,6 @@ export function createAuthFnCanonicalGateway<TTarget>(
         return jsonError(request, error);
       }
       const classification = resource ?? classifyAuthFnRoute(request, basePath);
-      const fail = resource ? resourceError : jsonError;
       try {
         let resourceIdentity: AuthFnGatewayIdentity | null = null;
         let resourcePlacement: AuthFnIdentityPlacement | null = null;
@@ -619,15 +686,18 @@ export function createAuthFnCanonicalGateway<TTarget>(
           // A resource request never creates identity placement, whatever the resolver returns.
           resourceIdentity = { ...identity, identityKey, allowInitialPlacement: false };
           // Placement is resolved before the body is read, so an identity without an active
-          // placement gets the unknown-credential challenge whatever the body size.
-          resourcePlacement = await resolveOrClaimPlacement(resourceIdentity, request, false);
+          // placement gets the unknown-credential challenge whatever the body size. Only a
+          // cached active placement is trusted; every refusal comes from the directory.
+          resourcePlacement = await resolveOrClaimPlacement(resourceIdentity, request, 'active');
+          const bodyDeadline = Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS;
           try {
             // Resource limits never apply to AuthFn routes; the reader keeps its abort and timeout bounds.
             await assertAuthRequestBodyLimit(request, { maxBytes: resourceMaxBodyBytes });
           } catch (bodyError) {
-            // A cached placement may be stale: recheck it so the size error never stands in for the challenge.
-            await recheckResourcePlacement(resourceIdentity, request);
-            throw bodyError;
+            // The cached placement may be stale, so the directory decides the response within
+            // the body-read bound. A body that timed out or was aborted used the whole bound.
+            const interrupted = bodyError instanceof AuthFnError && bodyError.status === 408;
+            return await settleResourceFailure(request, identityKey, bodyError, interrupted ? 0 : bodyDeadline);
           }
         } else {
           const bodyError = await checkGatewayBody(request, url.pathname, basePath, oauthBodyErrorOperations);
@@ -655,9 +725,14 @@ export function createAuthFnCanonicalGateway<TTarget>(
         const placement = resourcePlacement ?? await resolveOrClaimPlacement(
           normalizedIdentity,
           sanitizedRequest,
-          false
+          'use'
         );
-        return await forward(sanitizedRequest, normalizedIdentity, placement, 0, classification, fail, request);
+        const routedIdentityKey = normalizedIdentity.identityKey;
+        // Failures answer with the client's request; resource failures settle against the directory.
+        const fail = resource
+          ? (error: unknown) => settleResourceFailure(request, routedIdentityKey, error)
+          : (error: unknown) => jsonError(request, error);
+        return await forward(sanitizedRequest, normalizedIdentity, placement, 0, classification, fail);
       } catch (error) {
         const code = readErrorCode(error);
         const eventType = code === 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE'
@@ -677,7 +752,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
         if (resource) cancelBody(request.body);
         // An identity without an active placement looks like an unknown credential.
         if (resource && code === 'AUTHFN_REGION_NOT_FOUND') return resourceChallenge(request);
-        return fail(request, error);
+        return resource ? resourceError(request, error) : jsonError(request, error);
       }
     },
     invalidate(identityKey) {
@@ -818,9 +893,13 @@ export function createAuthFnCellPlacementMiddleware(
         metadata: { errorType: code }
       });
       const response = jsonError(request, error);
-      if (code !== 'AUTHFN_REGION_NOT_FOUND') return response;
+      // Marks a pre-execution placement refusal so the gateway settles it; the gateway strips it.
+      const inactive = code === 'AUTHFN_REGION_NOT_FOUND'
+        ? 'absent'
+        : code === 'AUTHFN_PLACEMENT_MOVING' ? 'moving' : null;
+      if (!inactive) return response;
       const headers = new Headers(response.headers);
-      headers.set(INACTIVE_HEADER, '1');
+      headers.set(INACTIVE_HEADER, inactive);
       return new Response(response.body, { status: response.status, headers });
     }
   };

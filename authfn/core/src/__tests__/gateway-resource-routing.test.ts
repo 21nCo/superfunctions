@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRouter, type Middleware, type Router } from '@superfunctions/http';
 import type { ConditionalKVStoreAdapter } from '@superfunctions/db';
 import {
@@ -44,6 +44,9 @@ interface Harness {
   placementWrites: string[];
   cellCredentials: Map<string, CellCredential>;
   kv: Map<string, string>;
+  /** Fault switches for the gateway's view of the directory and the cells. */
+  faults: { hangDirectoryReads: boolean; cell: 'up' | 'unresolvable' | 'dispatch-throws' };
+  directoryReads: string[];
 }
 
 function challenge(): Response {
@@ -94,8 +97,13 @@ async function createHarness(overrides: Partial<AuthFnGatewayResourceRoutes> = {
     placement('person:grace', 'eu-west-1', 1)
   ]);
   const placementWrites: string[] = [];
+  const directoryReads: string[] = [];
+  const faults: Harness['faults'] = { hangDirectoryReads: false, cell: 'up' };
   const directory: AuthFnIdentityPlacementDirectoryAdapter = {
-    get: (identityKey) => inner.get(identityKey),
+    get: (identityKey) => {
+      directoryReads.push(identityKey);
+      return faults.hangDirectoryReads ? new Promise(() => undefined) : inner.get(identityKey);
+    },
     putIfAbsent: (record) => { placementWrites.push(record.identityKey); return inner.putIfAbsent(record); },
     compareAndSet: (input) => inner.compareAndSet(input)
   };
@@ -118,11 +126,13 @@ async function createHarness(overrides: Partial<AuthFnGatewayResourceRoutes> = {
     resolveIdentity: () => { throw new Error('AuthFn identity resolution must not run for resource routes'); },
     selectInitialRegion: () => 'us-east-1',
     resolveCell: (regionId) => {
+      if (faults.cell === 'unresolvable') return null;
       const target = cells.get(regionId);
       return target ? { regionId, audience: `cell:${regionId}`, target } : null;
     },
     async dispatch(target, request) {
       dispatched.push([...cells].find(([, router]) => router === target)?.[0] ?? 'unknown');
+      if (faults.cell === 'dispatch-throws') throw new Error('cell connection reset');
       return target.handle(request);
     },
     resourceRoutes: {
@@ -138,7 +148,7 @@ async function createHarness(overrides: Partial<AuthFnGatewayResourceRoutes> = {
     },
     ...gatewayOverrides
   });
-  return { gateway, directory: inner, cells, dispatched, executed, placementWrites, cellCredentials, kv };
+  return { gateway, directory: inner, cells, dispatched, executed, placementWrites, cellCredentials, kv, faults, directoryReads };
 }
 
 function createCellMiddleware(regionId: string, directory: AuthFnIdentityPlacementDirectoryAdapter, basePath = '/auth'): Middleware {
@@ -639,5 +649,168 @@ describe('AuthFn gateway resource body limits', () => {
     ['a root AuthFn base path', {}, { basePath: '/' }]
   ])('rejects %s at construction', async (_label, overrides, gatewayOverrides) => {
     await expect(createHarness(overrides, gatewayOverrides)).rejects.toMatchObject({ code: 'AUTHFN_CONFIG_INVALID' });
+  });
+});
+
+describe('AuthFn gateway resource failure settling', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const caches = ['cold', 'warm'] as const;
+  const send = (harness: Harness, credential: string, init: { body?: BodyInit; signal?: AbortSignal } = {}) => {
+    const request = resourceRequest('/mcp/demo', { authorization: `Bearer ${credential}`, body: init.body ?? '{}' });
+    return harness.gateway.handle(init.signal ? new Request(request, { signal: init.signal }) : request);
+  };
+  /** Builds a harness whose gateway cache is warm (a routed request for ada) or cold (no cache). */
+  async function harnessWithCache(cache: 'cold' | 'warm', overrides: Partial<AuthFnGatewayResourceRoutes> = {}) {
+    const harness = await createHarness(overrides, { placementCacheTtlMs: cache === 'warm' ? 60_000 : 0 });
+    if (cache === 'warm') expect((await send(harness, 'test-bearer-ada')).status).toBe(200);
+    return harness;
+  }
+  async function setAdaState(harness: Harness, state: 'tombstoned' | 'moving') {
+    const result = await harness.directory.compareAndSet({
+      identityKey: 'person:ada',
+      expectedEpoch: 1,
+      expectedState: 'active',
+      placement: { ...placement('person:ada', 'us-east-1', 2), state }
+    });
+    expect(result.updated).toBe(true);
+  }
+  const formatError: AuthFnGatewayResourceRoutes['formatError'] = (_request, error) =>
+    Response.json({ error: 'resource_error', code: error.code }, { status: error.status });
+
+  it.each(caches.flatMap((cache) => [
+    [cache, 'unresolvable'] as const,
+    [cache, 'dispatch-throws'] as const
+  ]))('challenges a tombstoned identity like an unknown credential when the former cell is %s-cache %s', async (cache, fault) => {
+    const harness = await harnessWithCache(cache, { formatError });
+    await setAdaState(harness, 'tombstoned');
+    harness.faults.cell = fault;
+    const unknown = await send(harness, 'test-bearer-unknown');
+    const before = harness.dispatched.length;
+    const response = await send(harness, 'test-bearer-ada');
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(unknown.headers.get('www-authenticate'));
+    await expect(response.text()).resolves.toBe(await unknown.text());
+    // Only a warm cache reaches dispatch, once; the settle step only reads the directory.
+    expect(harness.dispatched.length - before).toBe(cache === 'warm' && fault === 'dispatch-throws' ? 1 : 0);
+  });
+
+  it.each(caches.flatMap((cache) => [
+    [cache, 'unresolvable'] as const,
+    [cache, 'dispatch-throws'] as const
+  ]))('keeps the unavailable-cell error for an active identity (%s cache, %s)', async (cache, fault) => {
+    const harness = await harnessWithCache(cache, { formatError });
+    harness.faults.cell = fault;
+    const response = await send(harness, 'test-bearer-ada');
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: 'resource_error', code: 'AUTHFN_ROUTING_CELL_UNAVAILABLE' });
+  });
+
+  it.each(caches)('answers a moving identity the same way with a %s cache, whatever the body size', async (cache) => {
+    const harness = await harnessWithCache(cache, { formatError });
+    await setAdaState(harness, 'moving');
+    const before = harness.dispatched.length;
+    const oversize = await send(harness, 'test-bearer-ada', { body: 'a'.repeat(AUTHFN_MAX_BODY_BYTES + 1) });
+    expect(oversize.status).toBe(503);
+    await expect(oversize.json()).resolves.toEqual({ error: 'resource_error', code: 'AUTHFN_PLACEMENT_MOVING' });
+    expect(harness.dispatched).toHaveLength(before);
+
+    // A small body that reaches the cell gets the same host-formatted error, not the cell envelope.
+    const small = await send(harness, 'test-bearer-ada');
+    expect(small.status).toBe(503);
+    expect(small.headers.get('x-authfn-routing-inactive')).toBeNull();
+    await expect(small.json()).resolves.toEqual({ error: 'resource_error', code: 'AUTHFN_PLACEMENT_MOVING' });
+    expect(harness.executed.filter((region) => region === 'us-east-1')).toHaveLength(cache === 'warm' ? 1 : 0);
+  });
+
+  it('gives the host challenge a released client body on cold, warm-inactive and unknown paths', async () => {
+    const seen: Array<{ bodyUsed: boolean; locked: boolean | undefined }> = [];
+    const recordingChallenge = (request: Request) => {
+      seen.push({ bodyUsed: request.bodyUsed, locked: request.body?.locked });
+      return challenge();
+    };
+    const warm = await harnessWithCache('warm', { challenge: recordingChallenge });
+    const cold = await harnessWithCache('cold', { challenge: recordingChallenge });
+    await setAdaState(warm, 'tombstoned');
+    await setAdaState(cold, 'tombstoned');
+    const responses = [
+      await send(warm, 'test-bearer-ada'),
+      await send(cold, 'test-bearer-ada'),
+      await send(cold, 'test-bearer-unknown')
+    ];
+    expect(warm.dispatched).toEqual(['us-east-1', 'us-east-1']);
+    expect(responses.map((response) => response.status)).toEqual([401, 401, 401]);
+    expect(seen).toHaveLength(3);
+    expect(seen).toEqual([seen[2], seen[2], seen[2]]);
+    expect(seen[2]).toEqual({ bodyUsed: true, locked: false });
+  });
+
+  it('answers an aborted body at once, without waiting for a hanging directory', async () => {
+    const harness = await harnessWithCache('warm');
+    harness.faults.hangDirectoryReads = true;
+    const reads = harness.directoryReads.length;
+    const controller = new AbortController();
+    const body = new ReadableStream<Uint8Array>({
+      pull(stream) {
+        stream.enqueue(new Uint8Array(1024));
+        controller.abort();
+      }
+    });
+    const response = await Promise.race([
+      send(harness, 'test-bearer-ada', { body, signal: controller.signal }),
+      new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 1_000))
+    ]);
+    expect(response).toBeInstanceOf(Response);
+    expect((response as Response).status).toBe(408);
+    expect(harness.directoryReads).toHaveLength(reads);
+    expect(harness.dispatched).toEqual(['us-east-1']);
+  });
+
+  it.each([
+    ['a body that times out', 'timeout'],
+    ['an oversize body', 'oversize']
+  ] as const)('answers %s within the body-read bound when the directory hangs', async (_label, kind) => {
+    const harness = await harnessWithCache('warm');
+    harness.faults.hangDirectoryReads = true;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    let pulled = false;
+    const body = kind === 'timeout'
+      ? new ReadableStream<Uint8Array>({ pull() { pulled = true; return new Promise<void>(() => undefined); } })
+      : 'a'.repeat(AUTHFN_MAX_BODY_BYTES + 1);
+    let settled: Response | undefined;
+    void send(harness, 'test-bearer-ada', { body }).then((response) => { settled = response; });
+    // Let the request reach the body reader (or the settle read) on real macrotasks.
+    for (let turn = 0; turn < 50 && !(kind === 'timeout' ? pulled : harness.directoryReads.length > 1); turn += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(settled).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (let turn = 0; turn < 10 && !settled; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(settled?.status).toBe(kind === 'timeout' ? 408 : 413);
+    // A timed-out body skips the directory; an oversize one reads it once, bounded by the deadline.
+    expect(harness.directoryReads).toHaveLength(kind === 'timeout' ? 1 : 2);
+    expect(harness.dispatched).toEqual(['us-east-1']);
+  });
+
+  it('keeps the unavailable-cell error within the same bound when the directory hangs', async () => {
+    const harness = await harnessWithCache('warm', { formatError });
+    harness.faults.hangDirectoryReads = true;
+    harness.faults.cell = 'unresolvable';
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    let settled: Response | undefined;
+    void send(harness, 'test-bearer-ada').then((response) => { settled = response; });
+    for (let turn = 0; turn < 50 && harness.directoryReads.length < 2; turn += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(harness.directoryReads).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(settled).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (let turn = 0; turn < 10 && !settled; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(settled?.status).toBe(503);
+    await expect(settled!.json()).resolves.toEqual({ error: 'resource_error', code: 'AUTHFN_ROUTING_CELL_UNAVAILABLE' });
   });
 });
