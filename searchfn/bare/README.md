@@ -140,6 +140,19 @@ Available synchronous helpers:
 - `exportSnapshot()`
 - `importSnapshot(...)`
 
+## Upgrading from searchfn 0.2
+
+`searchfn` 0.2 was a standalone, IndexedDB-backed engine. From 0.3 the package is SearchFn's front door, and its API
+changed:
+
+- `SearchFn` is now an alias of `InMemorySearchFn`, an in-process engine that keeps nothing in IndexedDB. It has no
+  `destroy()` or `searchDetailed()`, and its `add`, `search` and `remove` are synchronous.
+- For an index persisted in IndexedDB, use `createIndexedDbSearchClient()` and the client API (`index`, `search`,
+  `remove`, `clear`, `dispose`); the client already depends on the IndexedDB adapter.
+- 0.3 does not migrate an index that 0.2 stored, so index your documents again through the new client.
+
+To stay on the old engine until you migrate, pin it: `npm install searchfn@0.2.0`.
+
 ## Documentation
 
 - [Getting started](https://github.com/21nCo/superfunctions/blob/dev/searchfn/docs/content/docs/getting-started.mdx) and [architecture](https://github.com/21nCo/superfunctions/blob/dev/searchfn/docs/content/docs/architecture.mdx)
