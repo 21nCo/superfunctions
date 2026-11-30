@@ -9,6 +9,7 @@ import {
   recordingExecutor,
   tool,
 } from "./openapi-helpers.js";
+import { expectLinearTiming, onCI } from "./openapi-timing.js";
 
 function convert(name: string, options: Partial<Parameters<typeof fromOpenAPI>[1]> = {}) {
   return fromOpenAPI(fixture(name), { executor: recordingExecutor(), allowMutations: true, ...options });
@@ -1163,40 +1164,47 @@ describe("fromOpenAPI bounded and dialect-aware conversion", () => {
     });
   });
 
+  // Allow for six conversions up to the CI ceiling plus the schema assertions.
   it("decides anchored literal patterns without running them, and stays linear in allOf members", () => {
     const person = { type: "object", properties: { id: { type: "string", readOnly: true }, name: { type: "string" } } };
-    const members = Array.from({ length: 5000 }, (_, index) => ({ properties: { [`p${index}`]: { type: "string" } } }));
-    const started = performance.now();
-    const result = fromOpenAPI(
-      {
-        openapi: "3.1.0",
-        paths: {
-          "/prefix": {
-            post: {
-              operationId: "extensionPattern",
-              requestBody: body({ type: "object", properties: { profile: person }, patternProperties: { "^x-": { type: "string" } } }),
-              responses: ok,
-            },
+    const documentWith = (memberCount: number) => ({
+      openapi: "3.1.0",
+      paths: {
+        "/prefix": {
+          post: {
+            operationId: "extensionPattern",
+            requestBody: body({ type: "object", properties: { profile: person }, patternProperties: { "^x-": { type: "string" } } }),
+            responses: ok,
           },
-          "/exact": {
-            post: {
-              operationId: "exactPattern",
-              requestBody: body({ type: "object", properties: { profile: person }, patternProperties: { "^profile$": { required: ["id"] } } }),
-              responses: ok,
-            },
+        },
+        "/exact": {
+          post: {
+            operationId: "exactPattern",
+            requestBody: body({ type: "object", properties: { profile: person }, patternProperties: { "^profile$": { required: ["id"] } } }),
+            responses: ok,
           },
-          "/wide": {
-            post: {
-              operationId: "wideAllOf",
-              requestBody: body({ allOf: [...members, { properties: { owner: person } }] }),
-              responses: ok,
-            },
+        },
+        "/wide": {
+          post: {
+            operationId: "wideAllOf",
+            requestBody: body({
+              allOf: [
+                ...Array.from({ length: memberCount }, (_, index) => ({ properties: { [`p${index}`]: { type: "string" } } })),
+                { properties: { owner: person } },
+              ],
+            }),
+            responses: ok,
           },
         },
       },
-      options(),
+    });
+    const small = documentWith(2500);
+    const large = documentWith(5000);
+    const result = expectLinearTiming(
+      () => fromOpenAPI(small, options()),
+      () => fromOpenAPI(large, options()),
+      onCI ? 4000 : 2000,
     );
-    expect(performance.now() - started).toBeLessThan(2000);
     expect(skips(result)).toEqual([
       ["exactPattern", "unsupported-access-flag", child('property "profile"', "patternProperties of a schema for the same object")],
     ]);
@@ -1208,7 +1216,7 @@ describe("fromOpenAPI bounded and dialect-aware conversion", () => {
       valid: [{ body: { owner: { name: "n" }, p0: "a" } }],
       invalid: [{ body: { owner: { id: "client-chosen-id" } } }],
     });
-  });
+  }, 30_000);
 
   it("skips an unprojectable output, checking its schema as written first", () => {
     const result = fromOpenAPI(
