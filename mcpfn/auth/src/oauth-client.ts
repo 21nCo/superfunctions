@@ -115,6 +115,8 @@ export const DEFAULT_MCPFN_TOKEN_REFRESH_CLAIM_TTL_MS = 30_000;
 const TokenResponseSchema = OAuthTokensSchema.omit({ issuer: true });
 
 const RECENT_VERIFIER_LIMIT = 8;
+/** Registration reads kept for the saves of overlapping starts: the pending-authorization bound. */
+const REGISTRATION_READ_LIMIT = 64;
 const TOKEN_MEMORY_LIMIT = 32;
 const REFRESH_WAIT_FIRST_DELAY_MS = 10;
 const REFRESH_WAIT_MAX_DELAY_MS = 250;
@@ -207,14 +209,25 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
    * Registrations this instance saved that lost to one a concurrent start
    * stored first, by the `client_id` registered: the authorization request
    * naming one names the stored one instead while the session holds it.
+   * Each is kept until its request is made or a pending authorization would
+   * have expired.
    */
-  private readonly lostRegistrations = new Map<string, string>();
+  private readonly lostRegistrations = new Map<string, { stored: string; until: number }>();
   /**
-   * The registration `clientInformation()` last read (`clientId` undefined
-   * for none). A save does not consume it, so every start that overlaps on
-   * this instance after the same read shares against it; set once read.
+   * The `client_id` each `clientInformation()` read found (undefined for
+   * none), oldest first. Each save takes the latest one left, so starts that
+   * overlap on this instance each share against a read of their own; a save
+   * with none left replaces the stored registration.
    */
-  private lastRegistrationRead?: { clientId: string | undefined };
+  private readonly registrationReads: Array<string | undefined> = [];
+  /**
+   * Registrations this instance stored for a start, or named in an
+   * authorization request, by `client_id`: until when a save after a read of
+   * one, while an earlier read is outstanding, keeps it rather than replacing
+   * it, so a read by another start or callback never lets an overlapping
+   * registration displace the client of a sign-in still in progress.
+   */
+  private readonly heldRegistrations = new Map<string, number>();
   /** Verifiers saved by this instance; each request binds the one its challenge names. */
   private readonly recentVerifiers: string[] = [];
   /** The authorization whose callback this instance validated and has not exchanged yet. */
@@ -363,7 +376,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     const information = await this.store.getClientInformation();
     // Every read counts: the SDK also registers again after a usable one,
     // for example one stamped for another issuer.
-    this.lastRegistrationRead = { clientId: information?.client_id };
+    this.registrationReads.push(information?.client_id);
+    if (this.registrationReads.length > REGISTRATION_READ_LIMIT) this.registrationReads.shift();
     return usableClientInformation(information);
   }
 
@@ -373,17 +387,26 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     });
     try {
       // A registration saved after a read keeps one a concurrent start stored
-      // since that read (it is shared) and replaces the one read; a save on
-      // an instance that never read replaces whatever is stored.
-      const read = this.lastRegistrationRead;
+      // since that read (it is shared) and replaces the one read. While an
+      // earlier read is outstanding (another start may be registering), one
+      // this instance holds for a sign-in is kept too. A save with no read
+      // left replaces whatever is stored.
+      const reads = this.registrationReads.length;
+      const read = this.registrationReads.pop();
+      const overlapping = this.registrationReads.length > 0 && this.isHeld(read);
       let stored = value;
-      if (read && this.store.shareClientInformation) {
-        stored = await this.store.shareClientInformation(value, read.clientId);
+      if (reads > 0 && this.store.shareClientInformation) {
+        stored = await this.store.shareClientInformation(value, overlapping ? undefined : read);
+        if (stored.client_id === value.client_id) this.hold(value.client_id);
       } else {
         await this.store.setClientInformation(value);
       }
       const shared = stored.client_id !== value.client_id;
-      if (shared) remember(this.lostRegistrations, value.client_id, stored.client_id);
+      const until = this.now() + this.pendingTtlMs;
+      for (const [registered, lost] of this.lostRegistrations) {
+        if (lost.until <= this.now()) this.lostRegistrations.delete(registered);
+      }
+      if (shared) this.lostRegistrations.set(value.client_id, { stored: stored.client_id, until });
       else this.lostRegistrations.delete(value.client_id);
       await this.emit("client-registration", "succeeded", undefined, {
         clientId: stored.client_id,
@@ -397,6 +420,20 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       });
       throw error;
     }
+  }
+
+  /** Holds `clientId` for a sign-in this instance is starting, until it would have expired. */
+  private hold(clientId: string | undefined): void {
+    if (clientId === undefined) return;
+    const now = this.now();
+    for (const [held, until] of this.heldRegistrations) {
+      if (until <= now) this.heldRegistrations.delete(held);
+    }
+    this.heldRegistrations.set(clientId, now + this.pendingTtlMs);
+  }
+
+  private isHeld(clientId: string | undefined): boolean {
+    return clientId !== undefined && (this.heldRegistrations.get(clientId) ?? 0) > this.now();
   }
 
   async tokens(): Promise<OAuthTokens | undefined> {
@@ -452,12 +489,15 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     }
     try {
       const client = await this.store.getClientInformation();
-      const winner = this.lostRegistrations.get(authorizationUrl.searchParams.get("client_id") ?? "");
-      if (winner !== undefined && client?.client_id === winner) {
+      const named = authorizationUrl.searchParams.get("client_id") ?? "";
+      const lost = this.lostRegistrations.get(named);
+      this.lostRegistrations.delete(named);
+      if (lost && lost.until > this.now() && client?.client_id === lost.stored) {
         // The request of a start whose registration lost names the one the
         // session holds, which its callback exchanges the code with.
-        authorizationUrl.searchParams.set("client_id", winner);
+        authorizationUrl.searchParams.set("client_id", lost.stored);
       }
+      this.hold(authorizationUrl.searchParams.get("client_id") ?? undefined);
       const registered = "redirect_uris" in (client ?? {}) &&
           Array.isArray((client as { redirect_uris?: unknown }).redirect_uris)
         ? (client as { redirect_uris: string[] }).redirect_uris

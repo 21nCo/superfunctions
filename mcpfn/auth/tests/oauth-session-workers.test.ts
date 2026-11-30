@@ -3240,6 +3240,61 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       await expect(session().getClientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
     });
 
+    it("keeps an overlapping start's registration when another read lands between the saves", async () => {
+      const session = sharedSession(kind);
+      const client = (clientId: string) =>
+        ({ client_id: clientId, redirect_uris: [REDIRECT], issuer: ISSUER }) as OAuthClientInformationFull;
+      const opened: URL[] = [];
+      const provider = worker(session(), { openAuthorization: (url: URL) => { opened.push(url); } });
+      await provider.clientInformation();
+      await provider.clientInformation();
+      await provider.saveClientInformation(client("test-client-0"));
+      // A third start (or a callback) reads the first start's registration before the second saves.
+      await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
+      await provider.saveClientInformation(client("test-client-1"));
+      await expect(session().getClientInformation()).resolves.toMatchObject({ client_id: "test-client-0" });
+      const state = await provider.state();
+      await provider.saveCodeVerifier("test-code-verifier-1");
+      const url = authorizationUrl(state, "test-code-verifier-1");
+      url.searchParams.set("client_id", "test-client-1");
+      await provider.redirectToAuthorization(url);
+      expect(opened[0]?.searchParams.get("client_id")).toBe("test-client-0");
+    });
+
+    it("replaces the registration on a save that follows no read of its own", async () => {
+      const session = sharedSession(kind);
+      const client = (clientId: string) =>
+        ({ client_id: clientId, redirect_uris: [REDIRECT], issuer: ISSUER }) as OAuthClientInformationFull;
+      const provider = worker(session());
+      await provider.clientInformation();
+      await provider.saveClientInformation(client("test-client-0"));
+      await provider.saveClientInformation(client("test-client-1"));
+      await expect(session().getClientInformation()).resolves.toMatchObject({ client_id: "test-client-1" });
+    });
+
+    it("keeps every losing start's handoff up to the bound of pending authorizations", async () => {
+      const session = sharedSession(kind);
+      const opened: URL[] = [];
+      const provider = worker(session(), { openAuthorization: (url: URL) => { opened.push(url); } });
+      const starts = 40;
+      for (let index = 0; index < starts; index += 1) await provider.clientInformation();
+      for (let index = 0; index < starts; index += 1) {
+        await provider.saveClientInformation({
+          client_id: `test-client-${index}`,
+          redirect_uris: [REDIRECT],
+          issuer: ISSUER,
+        } as OAuthClientInformationFull);
+      }
+      const winner = (await session().getClientInformation())!.client_id;
+      const loser = ["test-client-0", "test-client-1"].find((id) => id !== winner)!;
+      const state = await provider.state();
+      await provider.saveCodeVerifier("test-code-verifier-0");
+      const url = authorizationUrl(state, "test-code-verifier-0");
+      url.searchParams.set("client_id", loser);
+      await provider.redirectToAuthorization(url);
+      expect(opened[0]?.searchParams.get("client_id")).toBe(winner);
+    });
+
     it("shares one client registration between overlapping starts on one provider", async () => {
       const session = sharedSession(kind);
       const opened: URL[] = [];

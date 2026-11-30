@@ -278,8 +278,10 @@ describe("McpFn first-class transports", () => {
     let cancelled = false;
     let tokenRequested!: () => void;
     const requested = new Promise<void>((resolve) => { tokenRequested = resolve; });
-    const stalled = await open(async (input) => {
+    let tokenSignal: AbortSignal | undefined;
+    const stalled = await open(async (input, init) => {
       if (!String(input).endsWith("/token")) return new Response("not found", { status: 404 });
+      tokenSignal = init?.signal ?? undefined;
       tokenRequested();
       const body = new ReadableStream<Uint8Array>({
         cancel() { cancelled = true; },
@@ -305,8 +307,9 @@ describe("McpFn first-class transports", () => {
     await stalled.close?.();
     await expect(first).rejects.toMatchObject({ code: "MCPFN_TARGET_CLOSED" });
     await expect(second).rejects.toBeDefined();
-    // The close cancelled the body; a server that sends it anyway is not read.
+    // The close cancelled the body and aborted its request; a server that sends it anyway is not read.
     expect(cancelled).toBe(true);
+    expect(tokenSignal?.aborted).toBe(true);
     finishBody();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(events).toEqual([
@@ -354,6 +357,41 @@ describe("McpFn first-class transports", () => {
       ]);
       expect(settled, `close after ${hops} microtasks`).toBe("MCPFN_TARGET_CLOSED");
     }
+  });
+
+  it("ends a callback whose fetch closes its own target and never settles", async () => {
+    const events: string[] = [];
+    const provider: OAuthClientProvider & { validateAuthorizationState(state: string | undefined): Promise<void> } = {
+      redirectUrl: "https://client.example.com/callback",
+      clientMetadata: { redirect_uris: ["https://client.example.com/callback"] },
+      clientInformation: async () => ({ client_id: "client" }),
+      tokens: async () => undefined,
+      saveTokens: async () => undefined,
+      redirectToAuthorization: async () => undefined,
+      saveCodeVerifier: async () => undefined,
+      codeVerifier: async () => "v".repeat(43),
+      validateAuthorizationState: async (state) => { events.push(`validate:${state}`); },
+    };
+    const context = { requestId: "test", signal: new AbortController().signal, diagnostic: async () => undefined };
+    let close: (() => unknown) | undefined;
+    const closing = await streamableHttpTarget("https://mcp.example.com/mcp", {
+      authProvider: provider,
+      fetch: () => {
+        void close?.();
+        return new Promise<Response>(() => undefined);
+      },
+    }).open(context);
+    close = () => closing.close?.();
+    const other = await streamableHttpTarget("https://mcp.example.com/mcp", {
+      authProvider: provider,
+      fetch: async () => new Response("unavailable", { status: 503 }),
+    }).open(context);
+    const first = closing.finishAuthorization!("code-a", "test-state-a");
+    const second = other.finishAuthorization!("code-b", "test-state-b");
+    await expect(first).rejects.toMatchObject({ code: "MCPFN_TARGET_CLOSED" });
+    await expect(second).rejects.toBeDefined();
+    expect(events).toEqual(["validate:test-state-a", "validate:test-state-b"]);
+    await other.close?.();
   });
 
   it("sends HTTP requests through the auth provider's coordinated fetch", async () => {
