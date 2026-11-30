@@ -268,7 +268,14 @@ const RUN = `${process.pid}-${Date.now()}`;
 export async function serveCleanup(
   db: Adapter,
   plugins: unknown[] = [attachmentCleanupPlugin()],
-  options: { tenant?: string; track?: <T>(work: Promise<T>) => Promise<T>; schema?: unknown; rest?: boolean } = {},
+  options: {
+    tenant?: string;
+    track?: <T>(work: Promise<T>) => Promise<T>;
+    schema?: unknown;
+    rest?: boolean;
+    /** Receives the server's log entries (the operator logs). */
+    logger?: { error(message: string, context?: Record<string, unknown>): void };
+  } = {},
 ) {
   const tenant = options.tenant;
   const track = options.track ?? (<T>(work: Promise<T>) => work);
@@ -280,6 +287,7 @@ export async function serveCleanup(
     plugins,
     ...(tenant ? { namespaceProvider: { getNamespace: () => tenant } } : {}),
     ...(options.rest ? { rest: true } : {}),
+    ...(options.logger ? { observability: { logger: options.logger } } : {}),
   } as any);
   // Unique per server and run, so servers sharing a database (also one kept
   // between runs) never replay each other's mutations.

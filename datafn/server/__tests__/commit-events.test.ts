@@ -16,6 +16,7 @@ import {
   COMMIT_EVENT_FENCE_TABLE,
   COMMIT_EVENT_OUTBOX_TABLE,
   commitEventNamespaceKey,
+  commitEventsCascadeCycle,
   DatafnCommitEventsError,
   datafnCommitEventsPlugin,
   drainCommitEvents,
@@ -1044,13 +1045,13 @@ describe("DATA-54 commit events and database-enforced cascades", { timeout: 60_0
 
       const refused = await replay();
       expect(refused.body.result).toMatchObject({ ok: false, errors: [{ code: "INTERNAL", retryable: false }] });
-      expect(String(refused.body.result.errors[0].message)).toContain('reaches folder f1 again through relation "parent"');
+      expect(String(refused.body.result.errors[0].message)).toContain('reaches a folder row again through relation "parent"');
       const transacted = await app.transact([{ resource: "folder", operation: "delete", id: "f2" }]);
       expect(transacted.body).toMatchObject({ ok: false, error: { code: "INTERNAL", details: { retryable: false } } });
-      expect(String(transacted.body.error.message)).toContain('reaches folder f2 again through relation "parent"');
+      expect(String(transacted.body.error.message)).toContain('reaches a folder row again through relation "parent"');
       const pushed = await app.push([{ resource: "folder", operation: "delete", id: "f1" }]);
       expect(pushed.body.result.errors).toMatchObject([{ code: "MUTATION_FAILED", retryable: false }]);
-      expect(String(pushed.body.result.errors[0].message)).toContain('reaches folder f1 again through relation "parent"');
+      expect(String(pushed.body.result.errors[0].message)).toContain('reaches a folder row again through relation "parent"');
 
       // Every refusal rolled back: the rows are kept, with no event, and
       // none of them is remembered for idempotency.
@@ -1071,6 +1072,107 @@ describe("DATA-54 commit events and database-enforced cascades", { timeout: 60_0
       expect(await deletedRecords(db)).toEqual(["doc:d1", "doc:d2"]);
     },
   );
+
+  /** Owners whose folders DataFn cascades away; folders cascade to their children in the database too. */
+  const ownedFolderSchema = {
+    resources: [
+      { name: "owner", version: 1, fields: [] },
+      {
+        name: "folder",
+        version: 1,
+        fields: [
+          { name: "parentId", type: "string", required: false, nullable: true },
+          { name: "ownerId", type: "string", required: false, nullable: true },
+        ],
+      },
+    ],
+    relations: [
+      { from: "folder", to: "folder", type: "many-one", relation: "parent", fkField: "parentId", onDelete: { to: "cascade" }, integrity: "database" },
+      { from: "folder", to: "owner", type: "many-one", relation: "owner", fkField: "ownerId", onDelete: { to: "cascade" }, integrity: "application" },
+    ],
+  };
+
+  /** PGlite with owner and folder tables, the folder's parent with ON DELETE CASCADE. */
+  async function pgliteOwnedFolders(): Promise<Adapter> {
+    const pg = new PGlite();
+    const kysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
+    const db = kyselyAdapter({ db: kysely, dialect: "postgres", schema: { owner: "owner", folder: "folder" } }) as Adapter;
+    await db.rawSql!.execute(`CREATE TABLE "owner" (id text primary key, "__ns" text)`);
+    await db.rawSql!.execute(
+      `CREATE TABLE "folder" (id text primary key, "__ns" text, "parentId" text REFERENCES "folder"(id) ON DELETE CASCADE, "ownerId" text)`,
+    );
+    return db;
+  }
+
+  it.each<[string, () => Promise<Adapter>]>([
+    ["memory", async () => memoryAdapter() as Adapter],
+    ["PostgreSQL (PGlite) with ON DELETE CASCADE", pgliteOwnedFolders],
+  ])(
+    "refuses a cascade that reaches a cycle of descendants the caller never named without disclosing their ids, logging them for operators only, on /mutation, REST, /transact and /push (%s)",
+    async (_name, makeDb) => {
+      const db = await makeDb();
+      const logged: Array<[string, Record<string, unknown> | undefined]> = [];
+      const logger = { error: (message: string, context?: Record<string, unknown>) => void logged.push([message, context]) };
+      const app = await serveCleanup(db, [recordEventsPlugin(["owner"])], { schema: ownedFolderSchema, rest: true, logger });
+      const write = async (fields: Json) => {
+        const res = await app.send("mutation", app.mutation(fields));
+        expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
+      };
+      // The caller names only owner o1. Its folder private-descendant-a and
+      // that folder's child private-descendant-b reference each other.
+      await write({ resource: "owner", operation: "insert", id: "o1", record: {} });
+      await write({ resource: "folder", operation: "insert", id: "private-descendant-a", record: { ownerId: "o1" } });
+      await write({ resource: "folder", operation: "insert", id: "private-descendant-b", record: { parentId: "private-descendant-a" } });
+      await write({ resource: "folder", operation: "merge", id: "private-descendant-a", record: { parentId: "private-descendant-b" } });
+      logged.length = 0;
+
+      const refusals: Array<[string, () => Promise<{ status: number; body: Json }>, (body: Json) => Json]> = [
+        ["/mutation", () => app.remove("o1", "owner"), (body) => body.result.errors[0]],
+        ["REST DELETE", async () => {
+          const res = await app.server.router.handle(
+            new Request(`http://localhost/datafn/resources/owner/o1?clientId=c&mutationId=rest-cycle-${Math.random().toString(36).slice(2)}`, { method: "DELETE" }),
+          );
+          return { status: res.status, body: (await res.json()) as Json };
+        }, (body) => body.result?.errors?.[0] ?? body.error],
+        ["/transact", () => app.transact([{ resource: "owner", operation: "delete", id: "o1" }]), (body) => body.error],
+        ["/transact (atomic: false)", () => app.transact([{ resource: "owner", operation: "delete", id: "o1" }], false), (body) => body.result.results[0].errors[0]],
+        ["/push", () => app.push([{ resource: "owner", operation: "delete", id: "o1" }]), (body) => body.result.errors[0]],
+      ];
+      for (const [route, send, errorOf] of refusals) {
+        const res = await send();
+        const text = JSON.stringify(res.body);
+        const error = errorOf(res.body);
+        expect(String(error?.message), `${route}: ${text}`).toContain('the cascade reaches a folder row again through relation "parent"');
+        expect(error.retryable ?? error.details?.retryable, `${route}: ${text}`).toBe(false);
+        expect(text, route).not.toContain("private-descendant");
+      }
+
+      // Every refusal rolled back with no event, and each one's log entry
+      // names the row the cycle reached.
+      expect((await db.findMany({ model: "folder", where: [] })).map((row: any) => row.id).sort()).toEqual([
+        "private-descendant-a",
+        "private-descendant-b",
+      ]);
+      expect(await events(db)).toEqual([]);
+      const diagnosed = logged.filter(([, context]) => context?.diagnostics !== undefined);
+      expect(diagnosed.length).toBe(refusals.length);
+      for (const [, context] of diagnosed) {
+        expect(context!.diagnostics).toEqual({ resource: "folder", id: "private-descendant-a", relation: "parent" });
+        expect(String(context!.error)).not.toContain("private-descendant");
+      }
+    },
+  );
+
+  it("keeps a cascade-cycle refusal's row id out of the error's message and serialized form", () => {
+    const refusal = commitEventsCascadeCycle("folder", "private-descendant-a", "parent");
+    expect(refusal).toBeInstanceOf(DatafnCommitEventsError);
+    expect(refusal.code).toBe("DATAFN_COMMIT_EVENTS_INVALID");
+    expect(refusal.message).not.toContain("private-descendant");
+    expect(String(refusal)).not.toContain("private-descendant");
+    expect(JSON.stringify(refusal)).not.toContain("private-descendant");
+    expect(JSON.stringify({ ...refusal })).not.toContain("private-descendant");
+    expect(refusal.diagnostics).toEqual({ resource: "folder", id: "private-descendant-a", relation: "parent" });
+  });
 
   it.each<[string, () => Promise<Adapter>]>([
     ["memory", async () => memoryAdapter() as Adapter],

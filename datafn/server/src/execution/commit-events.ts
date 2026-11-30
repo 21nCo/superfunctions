@@ -122,13 +122,31 @@ export class DatafnCommitEventsError extends Error {
   readonly code: DatafnCommitEventsErrorCode;
   /** The underlying failure, when there is one. */
   readonly cause?: unknown;
+  /**
+   * Operator-only details (row ids the caller may not see): written to the
+   * server's logs, never to a client response, a client error or an event.
+   * Not enumerable, so serializing the error does not include them.
+   */
+  declare readonly diagnostics?: Readonly<Record<string, unknown>>;
 
-  constructor(code: DatafnCommitEventsErrorCode, message: string, options?: { cause?: unknown }) {
+  constructor(
+    code: DatafnCommitEventsErrorCode,
+    message: string,
+    options?: { cause?: unknown; diagnostics?: Record<string, unknown> },
+  ) {
     super(message);
     this.name = "DatafnCommitEventsError";
     this.code = code;
     if (options && "cause" in options) this.cause = options.cause;
+    if (options?.diagnostics) {
+      Object.defineProperty(this, "diagnostics", { value: Object.freeze({ ...options.diagnostics }), enumerable: false });
+    }
   }
+}
+
+/** The operator-only details of a commit-event error, for a server log entry's context (empty otherwise). */
+export function commitEventsLogDiagnostics(error: unknown): { diagnostics?: Readonly<Record<string, unknown>> } {
+  return error instanceof DatafnCommitEventsError && error.diagnostics ? { diagnostics: error.diagnostics } : {};
 }
 
 /** The message a write gets when it could not prepare or take its commit-event fence, or store its event or result. */
@@ -188,13 +206,18 @@ export function hasCommitEvents(db: Adapter): boolean {
  * DataFn reading them). Thrown inside the write's transaction, so nothing it
  * deleted commits; not stored for idempotency, so the same write applies
  * once the cycle is broken.
+ *
+ * The row can be a descendant the caller never named (or may not read), so
+ * the message names only the resource and relation; the row's id is kept in
+ * the error's operator-only diagnostics, which only the server's logs show.
  */
 export function commitEventsCascadeCycle(resource: string, id: string, relation: string): DatafnCommitEventsError {
   return new DatafnCommitEventsError(
     "DATAFN_COMMIT_EVENTS_INVALID",
-    `Cannot delete: the cascade reaches ${resource} ${id} again through relation "${relation}", which the database ` +
+    `Cannot delete: the cascade reaches a ${resource} row again through relation "${relation}", which the database ` +
       `also cascades (integrity "database"), so the database would delete rows without their commit events. ` +
       `Break the reference cycle first`,
+    { diagnostics: { resource, id, relation } },
   );
 }
 

@@ -18,6 +18,7 @@ import {
   COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
   ensureCommitEventTables,
   getDatafnCommitEventsConfig,
+  commitEventsLogDiagnostics,
   isCommitEventsInvalid,
   isCommitEventsUnavailable,
   takeCommitEventFence,
@@ -371,7 +372,7 @@ export async function executeTransaction(
       // the table and engine; after the fix the same request applies.
       if (isCommitEventsInvalid(error)) {
         await reconcilePermissionDirectoryAfterSettlement();
-        logger?.error("Transaction failed", { error: String(error), operation: "transact" });
+        logger?.error("Transaction failed", { error: String(error), operation: "transact", ...commitEventsLogDiagnostics(error) });
         return {
           ok: false,
           error: {

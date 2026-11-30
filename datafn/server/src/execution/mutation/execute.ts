@@ -51,6 +51,7 @@ import {
   DatafnCommitEventsError,
   ensureCommitEventTables,
   getDatafnCommitEventsConfig,
+  commitEventsLogDiagnostics,
   isCommitEventsInvalid,
   isCommitEventsUnavailable,
   supportsCommitEventTransactions,
@@ -1625,6 +1626,7 @@ export async function executeMutation(
           error: String(err),
           operation: mutation.operation,
           resource: mutation.resource,
+          ...commitEventsLogDiagnostics(err),
         });
         txMutationResult = transactionFailure(err);
       }
@@ -1749,6 +1751,7 @@ export async function executeMutation(
           error: String(err),
           operation: mutation.operation,
           resource: mutation.resource,
+          ...commitEventsLogDiagnostics(err),
         });
         txMutationResult = transactionFailure(err);
       }

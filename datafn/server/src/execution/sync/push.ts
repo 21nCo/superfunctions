@@ -59,6 +59,7 @@ import {
   commitEventsUnavailable,
   DatafnCommitEventsError,
   ensureCommitEventTables,
+  commitEventsLogDiagnostics,
   isCommitEventsInvalid,
   isCommitEventsUnavailable,
   takeCommitEventFence,
@@ -1554,7 +1555,7 @@ export async function executePush(
             // the database would finish without events, say) rolled it back.
             // It holds until the data or deployment changes, so it is not
             // retryable as it stands and is not stored for idempotency.
-            logger?.error("Push commit-event refusal", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource });
+            logger?.error("Push commit-event refusal", { error: formatUnknownError(err), operation: "push.transaction", resource: mut.resource, ...commitEventsLogDiagnostics(err) });
             await recordMutationFailure(mut, "MUTATION_FAILED", err.message, `mutations[${mut.mutationId}]`, {
               remember: false,
               retryable: false,
