@@ -76,6 +76,10 @@ class CreateSessionInput(BaseModel):
     idempotencyKey: Optional[str] = None
 
 
+# Marks the stamp given to a files row created before generation stamps, whose
+# unstamped historical versions stay readable (see processing/service.py).
+LEGACY_GENERATION_PREFIX = "gen_legacy_"
+
 MAX_FILE_NAME_LENGTH = 255
 MAX_MIME_TYPE_LENGTH = 1024
 MAX_IDEMPOTENCY_KEY_LENGTH = 255
@@ -1147,12 +1151,10 @@ class UploadSessionService:
                         fence.append({"field": "generationId", "operator": "eq", "value": generation_id})
                     else:
                         # A row from before generation stamps gets one in the same
-                        # fenced update, so this version binds to it as well. It is
-                        # derived from the fence, so every writer that can match this
-                        # update (such as concurrent retries of one completion)
-                        # writes the same stamp and none can overwrite another's.
-                        fenced = f"{file_id}\x00{current.get('currentVersionId')}".encode()
-                        generation_id = f"gen_{hashlib.sha256(fenced).hexdigest()[:24]}"
+                        # update, fenced on it still having none, so this version
+                        # binds to it and no stale writer overwrites a newer stamp.
+                        fence.append({"field": "generationId", "operator": "eq", "value": None})
+                        generation_id = f"{LEGACY_GENERATION_PREFIX}{secrets.token_urlsafe(12)}"
                         changes["generationId"] = generation_id
                     try:
                         updated = await conditional_update(

@@ -15,6 +15,7 @@ from ..events import (
 from ..models import FileProviderContext, FileRecord
 from ..policies import resolve_artifact_storage_target, resolve_storage_target
 from ..routed_storage import get_storage_capabilities
+from ..upload_sessions.service import LEGACY_GENERATION_PREFIX
 
 
 class ProcessorInput(BaseModel):
@@ -127,10 +128,14 @@ def _is_generation_version(version: Optional[Dict[str, Any]], file: FileRecord) 
     if stamp is not None:
         return bool(stamp == file.generationId)
     # An unstamped version (from before generation stamps, or a worker that does
-    # not stamp yet) keeps the legacy rule: the version the parent names as
-    # current, or one created no earlier than the parent; otherwise refused.
+    # not stamp yet) binds as the version the parent names as current. A parent
+    # created with a stamp has no older unstamped versions of its own, so any
+    # other is refused; a parent from before stamps keeps its history: versions
+    # created no earlier than the parent.
     if version.get("versionId") == file.currentVersionId:
         return True
+    if file.generationId is not None and not file.generationId.startswith(LEGACY_GENERATION_PREFIX):
+        return False
     created = _parse_timestamp(version.get("createdAt"))
     parent_created = _parse_timestamp(file.createdAt)
     return created is not None and parent_created is not None and created >= parent_created

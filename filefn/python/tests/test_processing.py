@@ -1192,9 +1192,12 @@ async def test_artifacts_of_the_current_version_published_with_an_earlier_timest
         ("gen_parent", "gen_parent", False, True),
         ("gen_parent", "gen_deleted", False, False),
         ("gen_parent", "gen_deleted", True, False),
-        # An unstamped version keeps the legacy current-version/timestamp rule.
+        # An unstamped version binds as the current version; as a historical
+        # one only under a parent from before stamps.
         ("gen_parent", None, True, True),
-        ("gen_parent", None, False, True),
+        ("gen_parent", None, False, False),
+        ("gen_legacy_parent", None, False, True),
+        (None, None, False, True),
         (None, "gen_deleted", True, False),
     ],
 )

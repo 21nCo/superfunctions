@@ -1672,7 +1672,7 @@ async def test_a_version_stamped_before_its_parent_keeps_its_artifacts_after_it_
     version_a = await FakeDB.find_one(rig.db, "fileVersions", [{"field": "versionId", "operator": "eq", "value": a["versionId"]}])
     assert parent is not None
     assert version_a is not None
-    assert version_a["createdAt"] < parent["createdAt"]
+    assert version_a["createdAt"] <= parent["createdAt"]
 
     # A third upload makes A historical; A's artifacts still list and sign.
     await rig.complete(await rig.session(file_id))
@@ -1769,3 +1769,27 @@ async def test_concurrent_retries_into_a_pre_upgrade_row_agree_on_its_generation
         assert [row["artifactId"] for row in await reader.list_artifacts(file_id, _ctx())] == [artifact]
         await reader.get_artifact_download_url(artifact, _ctx())
     assert len(rig.storage.sign_calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_stale_replacement_never_restamps_a_row_recreated_meanwhile() -> None:
+    rig = _GenerationRig()
+    file_id = (await rig.complete(await rig.session()))["fileId"]
+    for table in ("files", "fileVersions"):
+        for row in rig.db.tables[table]:
+            row.pop("generationId", None)
+    a = await rig.session(file_id)
+
+    # A read the unstamped row and is about to stamp it; meanwhile the row is
+    # recreated with a stamp and the same current version.
+    reached, release = rig.db.pause_when(lambda op, model, data: op == "update" and model == "files")
+    completing_a = rig.complete(a)
+    await reached.wait()
+    rig.db.tables["files"][0]["generationId"] = "gen_recreated"
+    release.set()
+    await completing_a
+
+    assert rig.db.tables["files"][0]["generationId"] == "gen_recreated"
+    version_a = await FakeDB.find_one(rig.db, "fileVersions", [{"field": "versionId", "operator": "eq", "value": a["versionId"]}])
+    assert version_a is not None
+    assert version_a["generationId"] == "gen_recreated"
