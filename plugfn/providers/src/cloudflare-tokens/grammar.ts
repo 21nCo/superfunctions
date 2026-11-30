@@ -126,8 +126,34 @@ function normalizeCloudflareTokenScope(input: CloudflareTokenScope): {
   };
 }
 
+const INVALID_CATALOGUE =
+  'permissionGroups must map 32-character hexadecimal IDs to { access: "read" | "write", resource: "account" | "zone" | "workersScript" }';
+
+/** Errors `readCatalogue` raised itself, with fixed text: anything else a getter or proxy threw is replaced. */
+const fixedCatalogueErrors = new WeakSet<object>();
+
+function catalogueError(message: string): TypeError {
+  const error = new TypeError(message);
+  fixedCatalogueErrors.add(error);
+  return error;
+}
+
+/**
+ * Copies the catalogue. A getter or proxy trap that throws while it is read
+ * becomes the fixed invalid-catalogue `TypeError`, with no cause: what it
+ * threw may hold a secret.
+ */
 function readCatalogue(catalogue: unknown): CloudflarePermissionCatalogue {
-  if (!isRecord(catalogue)) throw new TypeError('permissionGroups must map permission-group IDs to { access, resource }');
+  try {
+    return readCatalogueFields(catalogue);
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && fixedCatalogueErrors.has(error)) throw error;
+    throw new TypeError(INVALID_CATALOGUE);
+  }
+}
+
+function readCatalogueFields(catalogue: unknown): CloudflarePermissionCatalogue {
+  if (!isRecord(catalogue)) throw catalogueError('permissionGroups must map permission-group IDs to { access, resource }');
   const copy: Record<string, CloudflarePermissionGroup> = Object.create(null);
   for (const id of Object.keys(catalogue)) {
     const entry: unknown = catalogue[id];
@@ -135,13 +161,11 @@ function readCatalogue(catalogue: unknown): CloudflarePermissionCatalogue {
     const resource: unknown = isRecord(entry) ? entry.resource : undefined;
     if (!CLOUDFLARE_ID.test(id) || !ACCESS.has(access) || !RESOURCES.has(resource)) {
       // The message never quotes the key: caller input may hold a secret.
-      throw new TypeError(
-        'permissionGroups must map 32-character hexadecimal IDs to { access: "read" | "write", resource: "account" | "zone" | "workersScript" }',
-      );
+      throw catalogueError(INVALID_CATALOGUE);
     }
     copy[id] = Object.freeze({ access, resource } as CloudflarePermissionGroup);
   }
-  if (Object.keys(copy).length === 0) throw new TypeError('permissionGroups must list at least one permission group');
+  if (Object.keys(copy).length === 0) throw catalogueError('permissionGroups must list at least one permission group');
   return Object.freeze(copy);
 }
 

@@ -60,6 +60,8 @@ const LIST_PAGE_SIZE = 50;
 const MAX_LIST_PAGES = 100;
 /** How far Cloudflare's clock may be behind ours: a token is taken to be live this long past its `expires_on`. */
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+/** Distinct token IDs recorded from listings while mint POSTs are pending: two full scans of the largest account `list` reads. */
+const MAX_LISTED_DURING_POSTS = 2 * MAX_LIST_PAGES * LIST_PAGE_SIZE;
 
 /** Where a child token is minted: the parent's account, and the session its name records. */
 export interface CloudflareTokenInstallation {
@@ -372,7 +374,9 @@ function optionalFunction<T>(value: unknown, name: string): T | undefined {
  * expiry reaches all of them at once. The minter's index keeps one state per
  * ID: it forgets a state only once the token is inactive and no mint, cleanup
  * or revoke is using it, and a handle whose state was forgotten adopts the
- * index's newer state for the same ID.
+ * index's newer state for the same ID. A confirmed delete, and a revoke or
+ * cleanup that judged the token past its expiry, are terminal: that state is
+ * never forgotten and no later report raises its expiry.
  */
 interface TokenState {
   readonly id: string;
@@ -380,11 +384,18 @@ interface TokenState {
   liveUntilMs: number;
   /** Whether a Cloudflare 2xx confirmed the delete of this ID. */
   deleted: boolean;
+  /** Whether a revoke or cleanup resolved because the token was past its latest reported expiry plus skew. */
+  expired: boolean;
 }
 
-/** Whether no token can be live: its delete was confirmed, or its latest reported expiry plus skew has passed. */
+/** Whether the token's state is terminal: its delete was confirmed, or a revoke or cleanup judged it expired. */
+function ended(token: TokenState): boolean {
+  return token.deleted || token.expired;
+}
+
+/** Whether no token can be live: its state is terminal, or its latest reported expiry plus skew has passed. */
 function inactive(token: TokenState, nowMs: number): boolean {
-  return token.deleted || nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS;
+  return ended(token) || nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS;
 }
 
 /**
@@ -463,7 +474,11 @@ interface ListedToken {
  * cannot be read is a `TypeError` with fixed text and no cause, and a `now`
  * that throws or answers a non-finite time is a fixed `invalid_configuration`
  * (after the POST, the issued token is deleted and never returned). A
- * confirmed delete is never forgotten.
+ * confirmed delete, and a revoke or cleanup that found the token past its
+ * expiry, are terminal: never forgotten, never extended by a later `list`,
+ * and resolved before `now` is read. A token any `list` (whatever its
+ * prefix) reported with a later or no `expires_on` while its POST was in
+ * flight is rejected, never returned.
  */
 export function createCloudflareTokenMinter(options: CloudflareTokenMinterOptions): CloudflareTokenMinter {
   if (typeof options !== 'object' || options === null) throw new TypeError('Cloudflare token minter: options are required');
@@ -517,6 +532,12 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   const tokens = new Map<string, TokenState>();
   /** How many pending mints, cleanups and revokes use each state: a state in use is never forgotten. */
   const inUse = new Map<TokenState, number>();
+  /** How many mint POSTs are pending; while any is, `list` records each ID it sees in `listedDuringPosts`. */
+  let pendingPosts = 0;
+  /** The latest expiry a list reported per ID while a mint POST was pending; cleared once none is. */
+  const listedDuringPosts = new Map<string, number>();
+  /** Whether `listedDuringPosts` passed its cap since no POST was pending: every pending mint is then rejected. */
+  let listedOverflow = false;
 
   /**
    * The current time from `now`. A `now` that throws or answers a non-finite
@@ -535,14 +556,14 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     return value;
   }
 
-  /** The shared state of a token, its known expiry raised (never lowered) to `liveUntilMs`. */
+  /** The shared state of a token, its known expiry raised (never lowered, and never once terminal) to `liveUntilMs`. */
   function tokenState(id: string, liveUntilMs: number): TokenState {
     const known = tokens.get(id);
     if (known) {
-      known.liveUntilMs = Math.max(known.liveUntilMs, liveUntilMs);
+      if (!ended(known)) known.liveUntilMs = Math.max(known.liveUntilMs, liveUntilMs);
       return known;
     }
-    const created: TokenState = { id, liveUntilMs, deleted: false };
+    const created: TokenState = { id, liveUntilMs, deleted: false, expired: false };
     tokens.set(id, created);
     return created;
   }
@@ -550,14 +571,22 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   /**
    * The state a holder of `token` uses now: the index's state for its ID. A
    * state the index forgot (expired and unused) and a later `list` replaced
-   * passes what it knew to the newer one.
+   * passes what it knew to the newer one; a terminal state on either side
+   * makes the result terminal, with its expiry no longer raised.
    */
   function current(token: TokenState): TokenState {
     const known = tokens.get(token.id);
     if (known === undefined || known === token) return token;
-    known.liveUntilMs = Math.max(known.liveUntilMs, token.liveUntilMs);
     known.deleted ||= token.deleted;
+    known.expired ||= token.expired;
+    if (!ended(known)) known.liveUntilMs = Math.max(known.liveUntilMs, token.liveUntilMs);
     return known;
+  }
+
+  /** Records that a revoke or cleanup judged `token` past its expiry: terminal, and kept in the index so a later `list` reaches it. */
+  function markExpired(token: TokenState): void {
+    token.expired = true;
+    if (!tokens.has(token.id)) tokens.set(token.id, token);
   }
 
   /** Runs `use` with `token` kept in the index, so a `list` meanwhile reaches the state `use` judges by. */
@@ -574,14 +603,31 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
   /**
    * Forgets the states of tokens past their latest reported expiry plus skew
-   * that nothing pending uses. A confirmed delete is terminal and never
-   * forgotten, so a later `list` naming the ID still gets the deleted state;
-   * like a state with no readable expiry, it costs one small entry per
-   * distinct token ID for the minter's life.
+   * that nothing pending uses. A terminal state (a confirmed delete, or a
+   * revoke or cleanup that judged the token expired) is never forgotten, so a
+   * later `list` naming the ID still gets it; like a state with no readable
+   * expiry, it costs one small entry per distinct token ID for the minter's life.
    */
   function pruneTokens(): void {
     const nowMs = clock();
-    for (const [id, token] of tokens) if (!token.deleted && !inUse.has(token) && nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS) tokens.delete(id);
+    for (const [id, token] of tokens) if (!ended(token) && !inUse.has(token) && nowMs >= token.liveUntilMs + MAX_CLOCK_SKEW_MS) tokens.delete(id);
+  }
+
+  /**
+   * Records the latest expiry a validated `list` scan reported for `id` while
+   * a mint POST is pending, whatever the name (none readable counts as
+   * latest). Past the cap the map is dropped and every pending mint treats its
+   * token as listed with no known expiry, so it is rejected, never returned.
+   */
+  function observeListed(id: string, liveUntilMs: number): void {
+    if (listedOverflow) return;
+    const seen = listedDuringPosts.get(id);
+    if (seen === undefined && listedDuringPosts.size >= MAX_LISTED_DURING_POSTS) {
+      listedOverflow = true;
+      listedDuringPosts.clear();
+      return;
+    }
+    listedDuringPosts.set(id, Math.max(seen ?? Number.NEGATIVE_INFINITY, liveUntilMs));
   }
 
   function handle(token: TokenState, name: string, expiresAtMs: number | undefined): CloudflareTokenRevokeHandle {
@@ -730,14 +776,14 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
   /**
    * Whether `token` is inactive by the minter's clock now. A clock that fails
-   * counts the token live unless its delete was confirmed, so cleanup still
+   * counts the token live unless its state is terminal, so cleanup still
    * asks Cloudflare.
    */
   function inactiveNow(token: TokenState): boolean {
     try {
       return inactive(token, clock());
     } catch {
-      return token.deleted;
+      return ended(token);
     }
   }
 
@@ -772,7 +818,10 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     // A concurrent revoke (of a handle `list` returned) may have confirmed the delete while this cleanup failed.
     if (token.deleted) throw fail('provider_error', `Cloudflare issued a token that ${problem}; it was deleted`, secrets, { status });
     // Past its latest reported expires_on plus skew, the token is no longer live, as revoke() judges it: no handle is needed.
-    if (inactiveNow(token)) throw fail('provider_error', `Cloudflare issued a token that ${problem}; it is past its expires_on`, secrets, { status });
+    if (inactiveNow(token)) {
+      markExpired(token);
+      throw fail('provider_error', `Cloudflare issued a token that ${problem}; it is past its expires_on`, secrets, { status });
+    }
     throw fail('rejected_credential_not_revoked', `Cloudflare issued a token that ${problem}, and deleting it failed; revoke the revokeHandle`, secrets, {
       status,
       revokeHandle: handle(token, redact(name, secrets), expiresAtMs),
@@ -792,14 +841,27 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
   /** Sends the POST and judges its answer, read once by `observeAnswer` before any status branch. */
   async function mintToken(body: ReturnType<typeof buildCreateTokenBody>, expiresOnMs: number): Promise<MintedCredential<CloudflareTokenRevokeHandle>> {
-    const sent = await send('POST', `/accounts/${parentAccount}/tokens`, JSON.stringify(body), MINT_REQUEST_TIMEOUT_MS, parentOnly);
-    const answer = await observeAnswer(sent.response, sent.status, apiToken);
+    // While the POST is pending, every validated list scan records what it saw of each ID, whatever the prefix.
+    pendingPosts++;
+    let answer: Awaited<ReturnType<typeof observeAnswer>>;
+    let listed: number | undefined;
+    try {
+      const sent = await send('POST', `/accounts/${parentAccount}/tokens`, JSON.stringify(body), MINT_REQUEST_TIMEOUT_MS, parentOnly);
+      answer = await observeAnswer(sent.response, sent.status, apiToken);
+      listed = listedOverflow ? Number.POSITIVE_INFINITY : answer.tokenId === undefined ? undefined : listedDuringPosts.get(answer.tokenId);
+    } finally {
+      if (--pendingPosts === 0) {
+        listedDuringPosts.clear();
+        listedOverflow = false;
+      }
+    }
     const { status, fields, secrets, detail, tokenId, reportedExpiresAtMs: reported } = answer;
     const ok = status >= 200 && status < 300;
     // A 4xx with no non-empty result object issued nothing: it is Cloudflare's refusal.
     if (status >= 400 && status < 500 && !answer.issuance) throw statusFailure(status, 'creating the token', detail, secrets, true);
-    // The token lives until the expiry Cloudflare reported for it, not the one requested; with none readable, until a confirmed delete.
-    const token = tokenId === undefined ? undefined : tokenState(tokenId, reported ?? Number.POSITIVE_INFINITY);
+    // The token lives until the expiry Cloudflare reported for it, not the one requested; with none readable, until a confirmed
+    // delete. A list during the POST that reported a later or no expires_on raises it, so the problem chain below rejects it.
+    const token = tokenId === undefined ? undefined : tokenState(tokenId, Math.max(reported ?? Number.POSITIVE_INFINITY, listed ?? Number.NEGATIVE_INFINITY));
     if (token === undefined) {
       if (ok) throw fail('mint_outcome_unknown', `Cloudflare answered ${status} without a readable token; a token may exist until its expires_on, and list() finds it by name`, secrets, { status });
       throw statusFailure(status, 'creating the token', detail, secrets);
@@ -817,6 +879,8 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
         : reported !== expiresOnMs ? 'has a different expires_on'
         // A list() while the POST was in flight may have reported this ID with a later or no expires_on.
         : token.liveUntilMs > expiresOnMs ? 'was listed with a later or unknown expires_on'
+        // A revoke of a listed handle for this ID resolved it as expired: it must not come back as a live credential.
+        : token.expired ? 'was already judged past its expires_on'
         : fields!.status !== undefined && fields!.status !== 'active' ? 'is not active'
         : canonicalPolicies(fields!.policies) !== canonicalPolicies(body.policies) ? 'has different policies'
         : clockAfterIssue(expiresOnMs);
@@ -903,18 +967,23 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     async revoke(revokeHandle: CloudflareTokenRevokeHandle): Promise<void> {
       const held = issued.get(revokeHandle);
       if (!held) throw new TypeError('revoke needs a revokeHandle this Cloudflare token minter returned');
-      pruneTokens();
       const token = current(held);
       if (token !== held) issued.set(revokeHandle, token);
-      // A token known deleted or past its expiry needs no request. A failed DELETE is checked again: a concurrent revoke of
-      // another handle for this token may have confirmed the delete meanwhile, a list may have reported a later expiry, or
-      // the token may have expired. The state stays indexed meanwhile, so a list reaches it.
-      if (inactive(token, clock())) return;
+      // A terminal state (a confirmed delete, or an earlier revoke or cleanup that found the token expired) resolves before
+      // the clock is read, so a failing now() cannot turn it into an error.
+      if (ended(token)) return;
+      pruneTokens();
+      // A token past its expiry needs no request, and that judgement is terminal. A failed DELETE is checked again: a
+      // concurrent revoke of another handle for this token may have confirmed the delete meanwhile, a list may have reported
+      // a later expiry, or the token may have expired. The state stays indexed meanwhile, so a list reaches it.
+      if (inactive(token, clock())) return markExpired(token);
       await pinned(token, async () => {
         try {
           await deleteToken(token, parentOnly);
         } catch (error) {
+          if (ended(token)) return;
           if (!inactive(token, clock())) throw error;
+          markExpired(token);
         }
       });
     },
@@ -933,6 +1002,8 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       // The validated scan's expiry reaches every token the minter already tracks, whatever its name, before anything is
       // pruned: it extends that token's handles and pending operations. The prefix only chooses the listings returned.
       for (const token of scanned) if (tokens.has(token.id)) tokenState(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY);
+      // A mint whose POST is pending does not track its ID yet: record every ID the scan saw for it to check.
+      if (pendingPosts > 0) for (const token of scanned) observeListed(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY);
       pruneTokens();
       const found: CloudflareTokenListing[] = [];
       for (const token of scanned) {

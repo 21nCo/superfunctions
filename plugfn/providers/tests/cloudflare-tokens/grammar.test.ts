@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createCloudflareTokenScopeGrammar } from '../../src/cloudflare-tokens/index.js';
-import { ACCOUNT, CATALOGUE, cfId, GROUPS, OTHER_ACCOUNT, PARENT_SCOPE, ZONE_A, ZONE_B } from './helpers.js';
+import { ACCOUNT, CATALOGUE, cfId, GROUPS, OTHER_ACCOUNT, PARENT_SCOPE, PARENT_TOKEN, ZONE_A, ZONE_B } from './helpers.js';
 
 const grammar = createCloudflareTokenScopeGrammar(CATALOGUE);
 
@@ -70,5 +70,29 @@ describe('Cloudflare token scope grammar', () => {
     expect(own.permissionGroups[cfId(1)]).toEqual({ access: 'read', resource: 'zone' });
     expect(Object.isFrozen(own.permissionGroups)).toBe(true);
     expect(own.classifyRisk({ account: ACCOUNT, permissionGroups: [cfId(1)], lifetime: 60 })).toBe('read');
+  });
+});
+
+describe('Cloudflare token scope grammar: an unreadable catalogue', () => {
+  const boom = (): Error => new Error(`boom ${PARENT_TOKEN}`);
+  it.each([
+    ['a catalogue proxy whose keys throw', () => new Proxy({}, { ownKeys: () => { throw boom(); } })],
+    ['an entry whose access getter throws', () => ({ ...CATALOGUE, [GROUPS.accountRead]: { get access(): never { throw boom(); }, resource: 'account' } })],
+    ['an entry whose resource getter throws', () => ({ ...CATALOGUE, [GROUPS.accountRead]: { access: 'read', get resource(): never { throw boom(); } } })],
+  ])('raises the fixed invalid-catalogue TypeError, with no cause, for %s', (_label, catalogue) => {
+    let thrown: unknown;
+    try {
+      createCloudflareTokenScopeGrammar(catalogue() as never);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(TypeError);
+    const error = thrown as TypeError;
+    expect(error.message).toMatch(/^permissionGroups must map 32-character hexadecimal IDs/);
+    expect(error.cause).toBeUndefined();
+    for (const text of [error.message, String(error.stack), JSON.stringify(error)]) {
+      expect(text).not.toContain(PARENT_TOKEN);
+      expect(text).not.toContain('boom');
+    }
   });
 });

@@ -1330,3 +1330,96 @@ describe('Cloudflare token minter: listed expiry during a mint, and cleanup of a
     expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE']);
   });
 });
+
+describe('Cloudflare token minter: expiry is terminal, and listings of any prefix reach a pending mint', () => {
+  const request = { installation: INSTALLATION, scope: SCOPE, ttl: 600 };
+  const pastRequested = 15 * 60_000 + 1; // the requested expires_on (12:10) plus the five-minute tolerance
+  const listingOf = (expiresOn: string | null, name = `plugfn:${SESSION}`) =>
+    envelope([{ id: TOKEN_ID, name, status: 'active', expires_on: expiresOn, policies: [] }], {
+      result_info: { page: 1, per_page: 50, count: 1, total_count: 1, total_pages: 1 },
+    });
+
+  it.each([['no', null], ['a later', '2026-11-28T13:10:00Z']])(
+    'keeps a revoke that resolved by expiry terminal, so a later listing with %s expires_on sends no DELETE for any handle',
+    async (_label, expiresOn) => {
+      const { minter, calls, advance } = minterWith([{ echo: {} }, { status: 200, body: listingOf(expiresOn) }]);
+      const { revokeHandle } = await minter.mint(request);
+      advance(pastRequested);
+      await minter.revoke(revokeHandle); // past 12:10 plus skew: resolves with no request
+      const [listed] = await minter.list({ namePrefix: 'plugfn:' });
+      await minter.revoke(listed!.revokeHandle);
+      await minter.revoke(revokeHandle);
+      expect(calls.map((c) => c.method)).toEqual(['POST', 'GET']);
+    },
+  );
+
+  it.each([['throws', () => { throw new Error(`boom ${PARENT_TOKEN}`); }], ['answers NaN', () => Number.NaN]])(
+    'resolves a second revoke of a confirmed delete with no request when now() %s',
+    async (_label, broken) => {
+      let clock: () => number = () => NOW_MS;
+      const { minter, calls } = minterWith([{ echo: {} }, { status: 200, body: envelope({ id: TOKEN_ID }) }], { now: () => clock() });
+      const { revokeHandle } = await minter.mint(request);
+      await minter.revoke(revokeHandle);
+      clock = broken;
+      await minter.revoke(revokeHandle);
+      expect(calls.map((c) => c.method)).toEqual(['POST', 'DELETE']);
+    },
+  );
+
+  it.each([
+    ['a later', '2026-11-28T13:10:00Z'],
+    ['no', null],
+  ])('rejects a token a list of another prefix reported with %s expires_on while its POST was in flight', async (_label, expiresOn) => {
+    const answer = gate();
+    const { minter, calls } = minterWith([
+      { after: answer.opened, then: { echo: {} } },
+      { status: 200, body: listingOf(expiresOn) },
+      { status: 200, body: envelope({ id: TOKEN_ID }) },
+    ]);
+    const pending = rejection(minter.mint(request));
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST']));
+    expect(await minter.list({ namePrefix: 'plugfn:session-2' })).toEqual([]);
+    answer.open();
+    const error = await pending;
+    expect([error.code, error.revokeHandle]).toEqual(['provider_error', undefined]);
+    expect(error.message).toContain('was listed with a later or unknown expires_on');
+    for (const text of [error.message, String(error.stack), JSON.stringify(error)]) expect(text).not.toContain(childToken());
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE']);
+  });
+
+  it('still mints when a list of another prefix during the POST reported the requested expires_on', async () => {
+    const answer = gate();
+    const { minter, calls } = minterWith([{ after: answer.opened, then: { echo: {} } }, { status: 200, body: listingOf('2026-11-28T12:10:00Z') }]);
+    const pending = minter.mint(request);
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST']));
+    await minter.list({ namePrefix: 'plugfn:session-2' });
+    answer.open();
+    expect((await pending).secret).toBe(childToken());
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET']);
+  });
+
+  it('rejects a pending mint once listings during its POST pass the bound on recorded IDs', async () => {
+    const answer = gate();
+    let next = 0x100000;
+    const fullScan = (): RecordedResponse[] =>
+      Array.from({ length: 100 }, (_, page) => ({
+        status: 200,
+        body: listPage(Array.from({ length: 50 }, () => ({ id: cfId(next++), name: 'plugfn:other' })), page + 1, 100, 5000),
+      }));
+    const { minter, calls } = minterWith([
+      { after: answer.opened, then: { echo: {} } },
+      ...fullScan(),
+      ...fullScan(),
+      { status: 200, body: listPage([{ id: cfId(next++), name: 'plugfn:other' }], 1, 1) },
+      { status: 200, body: envelope({ id: TOKEN_ID }) },
+    ]);
+    const pending = rejection(minter.mint(request));
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST']));
+    for (let scan = 0; scan < 3; scan++) await minter.list({ namePrefix: 'plugfn:session-2' });
+    answer.open();
+    const error = await pending;
+    expect([error.code, error.revokeHandle]).toEqual(['provider_error', undefined]);
+    expect(error.message).toContain('was listed with a later or unknown expires_on');
+    expect(calls.at(-1)!.method).toBe('DELETE');
+  });
+});
