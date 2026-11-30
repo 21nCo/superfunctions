@@ -32,7 +32,7 @@ const ACCEPTANCE_LIMIT_MS = onCI ? 250 : 50;
 /** Doubling the covered vector may cost at most this many times the half-size run: linear is 2x, quadratic 4x. */
 const SCALING_LIMIT = 3;
 
-// Every timed workload holds exactly 10k requested items, the acceptance bound.
+// The acceptance workloads hold exactly 10k requested items; the scaling check also times a 5k control.
 const n = 10_000;
 const half = n / 2;
 
