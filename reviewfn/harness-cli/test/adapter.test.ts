@@ -507,13 +507,29 @@ describe("CliHarnessAdapter model reporting", () => {
     } finally {
       process.off("worker", onWorker);
     }
-    // A deadline that lands before the reporter is handed its text still ends the read within the grace rather than its
-    // own timeout; which captures it delivered by then depends on scheduling, so none are asserted.
-    const early = new AbortController();
-    early.abort(new DOMException("The operation timed out.", "TimeoutError"));
-    const started = Date.now();
-    expect(await matchReporter(`served model: other-model\n${"a".repeat(40)}!`, String.raw`served model: (\S+)|(?:a+)+$`, "fake-model-1", 60_000, early.signal)).toMatchObject({ terminal: "timed_out", reason: expect.stringContaining("deadline") });
-    expect(Date.now() - started).toBeLessThan(1_000);
+  }, 30_000);
+
+  it("still reads the reporter, within its grace, when the panel's slot deadline aborts as the CLI finishes", async () => {
+    const controller = new AbortController();
+    // The panel's deadline aborts with a TimeoutError after the CLI returns and before the reporter is handed its text.
+    let aborted: number | undefined;
+    const runner: CommandRunner = async (command, args, options) => {
+      const result = await runProcessGroup(command, args, { ...options, signal: undefined });
+      if (args.includes("--state")) {
+        aborted = Date.now();
+        controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+      }
+      return result;
+    };
+    const config = configuration(profile({ modelReport: String.raw`stderr-regex:served model: (\S+)|(?:a+)+$`, extra: ["--model-stderr", "other-model", "--stderr", `${"a".repeat(40)}!`] }), "fake-model-1");
+    const output = await new CliHarnessAdapter({ environment: environment(), runner }).run(input(config, { signal: controller.signal }));
+    expect(aborted).toBeDefined();
+    // The reporter still reads the stderr and ends the run at the deadline within its grace, rather than its own 2 s
+    // timeout or the judge's cancellation; which captures a worker delivers within the grace depends on scheduling, so
+    // none are asserted.
+    expect(output.terminal).toBe("timed_out");
+    expect(output.error).toContain("deadline");
+    expect(Date.now() - (aborted ?? 0)).toBeLessThan(1_000);
   }, 30_000);
 
   it("bounds a stderr-regex reporter by the run's own deadline, with no caller signal, keeping its earlier mismatch", async () => {
