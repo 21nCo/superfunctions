@@ -27,6 +27,8 @@ interface StateValidatingOAuthProvider extends OAuthClientProvider {
   invalidatePendingAuthorization?(state?: string): void | Promise<void>;
   /** Coordinates token requests sent through the returned fetch, such as concurrent refreshes. */
   coordinateFetch?(fetch?: FetchLike): FetchLike;
+  /** The provider a validated callback of `state` exchanges its code through, if it has its own. */
+  authorizationProvider?(state?: string): OAuthClientProvider | undefined;
 }
 
 export function transportTarget(
@@ -234,7 +236,22 @@ export function streamableHttpTarget(
           throw error;
         }
       };
-      const transport = new StreamableHTTPClientTransport(targetUrl, { ...options, fetch: fetchUntilClosed });
+      // While this target's callback runs, its code exchange goes through the
+      // flow's own provider (its registration); other targets sharing the
+      // provider, and this one otherwise, use the provider itself.
+      let callbackProvider: OAuthClientProvider | undefined;
+      const authProvider = provider && new Proxy(provider, {
+        get: (target, property) => {
+          const source = callbackProvider ?? target;
+          const value: unknown = Reflect.get(source, property);
+          return typeof value === "function" ? value.bind(source) : value;
+        },
+      });
+      const transport = new StreamableHTTPClientTransport(targetUrl, {
+        ...options,
+        ...(authProvider ? { authProvider } : {}),
+        fetch: fetchUntilClosed,
+      });
       const callbacks = { tail: Promise.resolve() as Promise<unknown> };
       const finish = async (authorizationCode: string, state: string | undefined) => {
         // A callback queued behind another never takes its state once its target closed.
@@ -244,6 +261,7 @@ export function streamableHttpTarget(
         try {
           await provider?.validateAuthorizationState?.(state);
           taken = true;
+          callbackProvider = provider?.authorizationProvider?.(state);
           await transport.finishAuth(authorizationCode);
         } catch (error) {
           // A callback that did not take the authorization (for example a
@@ -251,6 +269,7 @@ export function streamableHttpTarget(
           if (taken) await provider?.invalidatePendingAuthorization?.(state);
           throw error;
         } finally {
+          callbackProvider = undefined;
           callbacksRunning -= 1;
         }
       };

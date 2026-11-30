@@ -584,11 +584,21 @@ again (a rotation the holder stores later still replaces the removal). A
 claim made for an older token version never replaces such a claim while its
 token version is still stored, or was removed by a rejection the holder's
 rotation may still replace; that worker answers with the stored tokens
-instead. A request that fails without a usable response (a transport error,
-an unreadable or malformed body, or an error other than `invalid_grant`)
-releases its claim, so another worker may present that refresh token again:
-if the server never received it the retry succeeds, otherwise it ends in the
-same new authorization. The holder's release first waits for its own claim
+instead. A request that gets an answer other than a rotation or `invalid_grant` (a
+malformed body, or another error) releases its claim, so another worker may
+present that refresh token again. A request that fails with no answer once it
+was sent (a transport error, or a body that cannot be read) keeps its
+dispatched claim: the server may have consumed the refresh token, so no
+worker presents it again, and the session needs a new authorization unless a
+late rotation is stored. Callers on one provider share one refresh request,
+sent with a signal the request owns: a caller's abort rejects only that
+caller's wait, with its own reason. Before the request is sent, it stops
+(releasing its claim, or taking none while it waits on another worker's
+claim) once every caller has aborted; once sent, it is read and its rotation
+stored whoever stopped waiting, and it is aborted, keeping its dispatched
+claim, only one claim lifetime after its last caller left. On a
+last-writer-wins store the SDK saves a rotation, so one whose callers all
+aborted is not stored. The holder's release first waits for its own claim
 renewal still in flight (at most until the claim's held-until), so that
 renewal cannot leave the claim in place. If the release still fails (a store
 error), the claim lapses after one claim lifetime; when its request was

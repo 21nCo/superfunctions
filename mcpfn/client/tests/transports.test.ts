@@ -185,6 +185,48 @@ describe("McpFn first-class transports", () => {
     await b.close?.();
   });
 
+  it("exchanges a callback's code through the flow's own provider, and only while that callback runs", async () => {
+    const presented: string[] = [];
+    const provider: OAuthClientProvider & {
+      validateAuthorizationState(state: string | undefined): Promise<void>;
+      authorizationProvider(state?: string): OAuthClientProvider | undefined;
+    } = {
+      redirectUrl: "https://client.example.com/callback",
+      clientMetadata: { redirect_uris: ["https://client.example.com/callback"] },
+      clientInformation: async () => ({ client_id: "test-session-client" }),
+      tokens: async () => undefined,
+      saveTokens: async () => undefined,
+      redirectToAuthorization: async () => undefined,
+      saveCodeVerifier: async () => undefined,
+      codeVerifier: async () => "v".repeat(43),
+      validateAuthorizationState: async () => undefined,
+      // Only the flow of "test-state-a" bound a registration of its own.
+      authorizationProvider: (state) => state === "test-state-a"
+        ? { ...provider, clientInformation: async () => ({ client_id: "test-flow-client" }) }
+        : undefined,
+    };
+    const handle = await streamableHttpTarget("https://mcp.example.com/mcp", {
+      authProvider: provider,
+      fetch: async (_url, init) => {
+        const grant = init?.body instanceof URLSearchParams ? init.body : undefined;
+        if (!grant?.get("grant_type")) return new Response("not found", { status: 404 });
+        presented.push(grant.get("client_id")!);
+        return new Response(JSON.stringify({ error: "server_error" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    }).open({
+      requestId: "test",
+      signal: new AbortController().signal,
+      diagnostic: async () => undefined,
+    });
+    await expect(handle.finishAuthorization!("test-code-a", "test-state-a")).rejects.toThrow();
+    await expect(handle.finishAuthorization!("test-code-b", "test-state-b")).rejects.toThrow();
+    expect(presented).toEqual(["test-flow-client", "test-session-client"]);
+    await handle.close?.();
+  });
+
   it("ends a stalled callback when its target closes, keeping callbacks on the provider one at a time", async () => {
     const events: string[] = [];
     const provider: OAuthClientProvider & {

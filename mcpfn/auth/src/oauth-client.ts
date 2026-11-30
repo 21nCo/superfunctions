@@ -194,8 +194,23 @@ interface UnsavedFlight {
 interface HandedOutRefreshToken {
   version: string | undefined;
   issuer: unknown;
-  /** The registration stored with these tokens: a refresh presents its refresh token with it. */
-  client?: OAuthClientInformationMixed;
+}
+
+/**
+ * Who still waits for one refresh flight. Its request is sent with `signal`,
+ * which the flight owns: a caller's abort ends only that caller's wait.
+ * Before the request leaves, the flight stops once every caller has left;
+ * after, it is read and committed whoever stopped waiting, and is aborted
+ * only one claim lifetime after the last caller left, so a request that
+ * never answers cannot hold the claim forever.
+ */
+interface RefreshFlightControl {
+  controller: AbortController;
+  waiting: number;
+  sent: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  /** Ends the flight's pre-dispatch life: later callers start a new flight. */
+  stop(): void;
 }
 
 export class McpFnOAuthClientProvider implements OAuthClientProvider {
@@ -219,10 +234,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
    * request named, however the session's registration changed meanwhile.
    */
   private readonly registrations = new Map<string, OAuthClientInformationMixed>();
-  /** Client IDs this instance read for more than one issuer. */
-  private readonly ambiguousClients = new Set<string>();
-  /** Without compare-and-set: the registration each refresh response was obtained with. */
-  private readonly refreshClients = new Map<string, OAuthClientInformationMixed>();
   /** Verifiers saved by this instance; each request binds the one its challenge names. */
   private readonly recentVerifiers: string[] = [];
   /** The authorization whose callback this instance validated and has not exchanged yet. */
@@ -240,6 +251,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   /** Refresh tokens `tokens()` handed out, with the stored version they were last read at. */
   private readonly handedOut = new Map<string, HandedOutRefreshToken>();
   private readonly refreshFlights = new Map<string, Promise<CoordinatedResult>>();
+  private readonly flightControls = new WeakMap<Promise<CoordinatedResult>, RefreshFlightControl>();
   /**
    * On a store without compare-and-set: refresh flights whose rotation was
    * answered but not yet saved, by the token response the SDK will save.
@@ -355,14 +367,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           async (context) => {
             // Aborted while the exchange was checked: its code is never sent.
             if (signal?.aborted) throw signal.reason;
-            // The code is exchanged under the registration its own
-            // authorization request named, whatever the session holds now.
-            const presenting = this.presenting(init!, context.authorization?.clientInformation);
-            // The registration the request goes out with is stored with its tokens.
-            const presented = presenting?.client ?? this.readRegistration(init!);
-            if (presented) context.presented = presented;
             // A response that arrives after the abort is cancelled unread.
-            const sent = send(url, presenting?.init ?? init).then((response) => {
+            const sent = send(url, init).then((response) => {
               if (signal?.aborted) response.body?.cancel(signal.reason).catch(() => undefined);
               return response;
             });
@@ -371,52 +377,140 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         );
       } else {
         presented = grant.refreshToken;
-        const stored = this.handedOut.get(grant.refreshToken);
-        const presenting = this.presenting(init!, stored?.client);
-        // The registration the refresh goes out with: its rotation is stored with it.
-        const client = presenting?.client ?? this.readRegistration(init!);
-        const request = presenting?.init ?? init!;
-        const handed = stored && { ...stored, ...(client ? { client } : {}) };
+        // The SDK built the request with the registration it read: the one
+        // stored with these tokens (see clientInformation()). It goes out as built.
+        const handed = this.handedOut.get(grant.refreshToken);
         const key = handed?.version === undefined ? `token:${grant.refreshToken}` : `version:${handed.version}`;
         let flight = this.refreshFlights.get(key);
         if (!flight) {
-          const started = this.coordinatedRefresh(
+          const control: RefreshFlightControl = {
+            controller: new AbortController(),
+            waiting: 0,
+            sent: false,
+            stop: () => this.releaseFlight(key, started),
+          };
+          const signal = control.controller.signal;
+          const started: Promise<CoordinatedResult> = this.coordinatedRefresh(
             grant.refreshToken,
             handed,
+            signal,
             async () => {
-              // Aborted before it left: nothing was sent, so its claim is released.
-              if (request.signal?.aborted) throw new RefreshNotSent(request.signal.reason);
-              return snapshotOf(await send(url, request), undefined);
+              // Every caller left before it was sent: its claim is released.
+              if (signal.aborted) throw new RefreshNotSent(signal.reason);
+              control.sent = true;
+              return snapshotOf(await send(url, { ...init, signal }), signal);
             },
           );
-          if (!this.versioned && client) {
-            // Without compare-and-set the SDK saves the rotation: with this registration.
-            started.then((settled) => {
-              const parsed = parseTokenResponse(settled.snapshot);
-              if (parsed) remember(this.refreshClients, tokenResponseKey({ refresh_token: grant.refreshToken, ...parsed }), client);
-            }, () => undefined);
-          }
+          this.flightControls.set(started, control);
           this.refreshFlights.set(key, started);
           started.then(
             (settled) => this.settleFlight(key, started, settled, grant.refreshToken),
             () => this.releaseFlight(key, started),
-          );
+          ).finally(() => clearTimeout(control.timer));
           flight = started;
         }
-        result = await flight;
+        result = await this.awaitFlight(flight, init?.signal ?? undefined);
       }
       this.recordResult(result, presented);
       return responseOf(result.snapshot);
     };
   }
 
+  /**
+   * Waits for a refresh flight until it settles or `signal` aborts. An abort
+   * rejects only this caller's wait, with its own reason; the flight stops
+   * only once every caller has left (see `RefreshFlightControl`).
+   */
+  private awaitFlight(flight: Promise<CoordinatedResult>, signal: AbortSignal | undefined): Promise<CoordinatedResult> {
+    const control = this.flightControls.get(flight);
+    if (!control) return flight;
+    clearTimeout(control.timer);
+    control.waiting += 1;
+    if (!signal) return flight;
+    const leave = () => {
+      control.waiting -= 1;
+      if (control.waiting > 0 || control.controller.signal.aborted) return;
+      if (!control.sent) {
+        control.stop();
+        control.controller.abort(signal.reason);
+        return;
+      }
+      control.timer = setTimeout(() => control.controller.abort(signal.reason), this.refreshClaimTtlMs);
+      (control.timer as { unref?: () => void }).unref?.();
+    };
+    if (signal.aborted) {
+      leave();
+      return untilAborted(flight, signal);
+    }
+    signal.addEventListener("abort", leave, { once: true });
+    const waited = untilAborted(flight, signal);
+    void waited.catch(() => undefined).finally(() => signal.removeEventListener("abort", leave));
+    return waited;
+  }
+
+  /**
+   * The registration the SDK presents: the one stored with the session's
+   * tokens when there are tokens and it is stamped for their issuer (or not
+   * stamped), so a refresh presents its refresh token with the client that
+   * obtained it; otherwise the session's registration. A callback exchanges
+   * its code through `authorizationProvider()` instead.
+   */
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
-    // Always the session's registration. A code exchange sent through
-    // coordinateFetch() presents the registration its own authorization
-    // request named, and a refresh the one stored with its tokens.
-    const information = usableClientInformation(await this.store.getClientInformation());
+    const information = await this.currentRegistration();
     if (information) this.rememberRegistration(information);
     return information;
+  }
+
+  private async currentRegistration(): Promise<OAuthClientInformationMixed | undefined> {
+    if (this.store.getTokenRecord) {
+      const { tokens, clientInformation } = await this.store.getTokenRecord();
+      const paired = usableClientInformation(clientInformation);
+      const stamp = (paired as { issuer?: unknown } | undefined)?.issuer;
+      if (tokens && paired && (stamp == null || stamp === issuerOf(tokens))) return paired;
+    }
+    return usableClientInformation(await this.store.getClientInformation());
+  }
+
+  /**
+   * The provider a callback validated with `validateAuthorizationState(state)`
+   * completes its code exchange through: pass it to the SDK's `auth()` (or
+   * as the transport's auth provider) for that exchange. Its
+   * `clientInformation()` answers the registration the flow's authorization
+   * request bound, so the SDK checks its issuer, chooses its client
+   * authentication method and exchanges the code with it, and the tokens are
+   * stored with it, however the session's registration changed meanwhile
+   * (replaced, for another issuer too, or cleared). Everything else is this
+   * provider's. `undefined` when no validated callback of `state` is in
+   * progress or its flow bound no registration: the callback then uses this
+   * provider, and so the session's registration.
+   */
+  authorizationProvider(state?: string): OAuthClientProvider | undefined {
+    const context = this.activeAuthorization;
+    let bound = usableClientInformation(context?.authorization?.clientInformation);
+    if (!context || !bound || (state !== undefined && context.authorization?.state !== state)) return undefined;
+    const clientInformation = async () => {
+      if (this.activeAuthorization !== context) return this.clientInformation();
+      // The exchange stores its tokens with the registration it was sent with.
+      context.presented = bound;
+      return structuredClone(bound);
+    };
+    const saveClientInformation = async (value: OAuthClientInformationMixed) => {
+      // The SDK stamps a registration saved before it recorded issuers: the flow's own.
+      if (this.activeAuthorization === context && value.client_id === bound!.client_id) {
+        bound = value;
+        context.presented = value;
+        return;
+      }
+      await this.saveClientInformation(value);
+    };
+    return new Proxy(this, {
+      get: (target, property) => {
+        if (property === "clientInformation") return clientInformation;
+        if (property === "saveClientInformation") return saveClientInformation;
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
   }
 
   async saveClientInformation(value: OAuthClientInformationMixed): Promise<void> {
@@ -444,20 +538,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     }
   }
 
-  /**
-   * The registration the SDK read for a token request, by the client_id it
-   * presents; none when this instance read that client_id for more than one
-   * issuer, since which one the SDK checked is then unknown.
-   */
-  private readRegistration(init: RequestInit): OAuthClientInformationMixed | undefined {
-    const named = presentedClientId(init);
-    if (named === undefined || this.ambiguousClients.has(named)) return undefined;
-    return this.registrations.get(named);
-  }
-
   private rememberRegistration(value: OAuthClientInformationMixed): void {
-    const known = this.registrations.get(value.client_id) as { issuer?: unknown } | undefined;
-    if (known && known.issuer !== (value as { issuer?: unknown }).issuer) this.ambiguousClients.add(value.client_id);
     this.registrations.delete(value.client_id);
     this.registrations.set(value.client_id, structuredClone(value));
     for (const oldest of this.registrations.keys()) {
@@ -478,7 +559,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       return rest;
     }
     if (tokens?.refresh_token) {
-      this.recordHandOut(tokens.refresh_token, record.version, issuerOf(tokens), record.clientInformation);
+      this.recordHandOut(tokens.refresh_token, record.version, issuerOf(tokens));
     }
     return tokens;
   }
@@ -743,12 +824,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private async coordinatedRefresh(
     refreshToken: string,
     handed: HandedOutRefreshToken | undefined,
+    signal: AbortSignal,
     send: () => Promise<TokenResponseSnapshot>,
   ): Promise<CoordinatedResult> {
     // Without compare-and-set only this instance's refreshes are shared; the
     // SDK saves the response last-writer-wins.
     if (!this.versioned) {
-      // A refresh aborted before it was sent rejects with the caller's reason.
+      // A refresh stopped before it was sent rejects with the last caller's reason.
       return { snapshot: await send().catch((error: unknown) => { throw error instanceof RefreshNotSent ? error.reason : error; }) };
     }
     let base = handed;
@@ -766,6 +848,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     let unansweredSince: number | undefined;
     let delay = REFRESH_WAIT_FIRST_DELAY_MS;
     for (;;) {
+      // Every caller left while it waited: no claim is taken.
+      if (signal.aborted) throw signal.reason;
       const current = await this.store.getTokenRecord!();
       // Removed because a worker outside the claim had this version's refresh
       // token rejected: a refresh of it still under way may restore it.
@@ -810,7 +894,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         const result = await this.refreshUnderClaim(refreshToken, base, claim, send);
         if (result) return result;
       }
-      await sleep(delay);
+      await untilAborted(sleep(delay), signal);
       delay = Math.min(delay * 2, REFRESH_WAIT_MAX_DELAY_MS);
     }
   }
@@ -859,6 +943,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     try {
       const confirmed = await this.store.getTokenRecord!();
       if (confirmed.version !== version) return undefined;
+      // Its rotation keeps the registration stored with the tokens it replaces.
+      const client = confirmed.clientInformation;
       // A claim acknowledged late may already have lapsed, and another worker
       // may have taken it: send only while it is held with a margin to spare.
       if (!lease.usable()) return undefined;
@@ -882,7 +968,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           ...parsed,
           ...(typeof base.issuer === "string" ? { issuer: base.issuer } : {}),
         } as OAuthTokens;
-        if (await this.storeAccepted(next, version, lease, base.client)) return { snapshot, outcome: "stored" };
+        if (await this.storeAccepted(next, version, lease, client)) return { snapshot, outcome: "stored" };
         // The session changed while the request was outstanding (sign-out or
         // a new authorization): its tokens win over this response.
         return this.answerWithCurrent(base, await this.store.getTokenRecord!());
@@ -1048,7 +1134,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       return notHeldResult("The OAuth session no longer holds the tokens this refresh started from");
     }
     if (current.tokens.refresh_token) {
-      this.recordHandOut(current.tokens.refresh_token, current.version, issuer, current.clientInformation);
+      this.recordHandOut(current.tokens.refresh_token, current.version, issuer);
     }
     const { issuer: _issuer, ...response } = current.tokens as OAuthTokens & { issuer?: string };
     return {
@@ -1164,31 +1250,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     refreshToken: string,
     version: string | undefined,
     issuer: unknown,
-    client?: OAuthClientInformationMixed,
   ): void {
-    remember(this.handedOut, refreshToken, { version, issuer, ...(client ? { client } : {}) });
-  }
-
-  /**
-   * A token request presenting `client` (an exchange's flow registration, or
-   * the one stored with a refresh token) where the SDK put the registration
-   * it read, and the registration it then presents. `undefined` when it
-   * cannot: the application authenticates the client itself, the SDK's
-   * registration is unknown, or `client` belongs to another issuer than the
-   * one the SDK checked the registration it read against.
-   */
-  private presenting(
-    init: RequestInit,
-    stored: OAuthClientInformationMixed | undefined,
-  ): { init: RequestInit; client: OAuthClientInformationMixed } | undefined {
-    const client = usableClientInformation(stored);
-    const read = this.readRegistration(init);
-    if (!client || !read || this.addClientAuthentication) return undefined;
-    if ((read as { issuer?: unknown }).issuer !== (client as { issuer?: unknown }).issuer) return undefined;
-    // The same client: the request goes as the SDK built it, with what it read.
-    if (read.client_id === client.client_id) return { init, client: read };
-    const request = presentingClient(init, client);
-    return request ? { init: request, client } : undefined;
+    remember(this.handedOut, refreshToken, { version, issuer });
   }
 
   /**
@@ -1265,11 +1328,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private async saveDirectly(value: OAuthTokens): Promise<void> {
     let phase: "token-exchange" | "token-refresh" = "token-exchange";
     try {
-      if (await this.store.getTokens()) phase = "token-refresh";
+      const stored = await this.readTokenRecord();
+      if (stored.tokens) phase = "token-refresh";
       await this.emit(phase, "started", undefined, { storage: this.store.security });
-      // A refresh this provider sent is stored with the registration it presented.
-      const { issuer: _issuer, ...response } = value as OAuthTokens & { issuer?: unknown };
-      const client = this.refreshClients.get(tokenResponseKey(response));
+      // A refresh keeps the registration stored with the tokens it replaces,
+      // the one the SDK presented (last-writer-wins, like the tokens).
+      const client = stored.tokens ? stored.clientInformation : undefined;
       await this.store.setTokens(value, client ? { clientInformation: client } : undefined);
       await this.emit(phase, "succeeded", undefined, {
         tokenType: value.token_type,
@@ -1303,8 +1367,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private async writeExchangeTokens(tokens: OAuthTokens, context: ExchangeContext): Promise<void> {
     const current = () => this.isExchangeCurrent(context);
     // Stored with the registration the exchange presented, in the same
-    // write, so their refreshes present the client that obtained them.
-    const client = context.presented;
+    // write, so their refreshes present the client that obtained them: the
+    // flow's own through authorizationProvider(), else the one the SDK read.
+    const client = context.presented ?? await this.currentRegistration();
     if (!this.versioned) {
       if (!await current()) throw invalidatedAuthorization("before its tokens were stored");
       await this.store.setTokens(tokens, client ? { clientInformation: client } : undefined);
@@ -1542,52 +1607,6 @@ function positiveInteger(value: number, name: string): number {
  * confidential registration is dropped so the client registers again; store
  * pre-registered confidential clients with their `issuer`.
  */
-/**
- * `init` authenticating as `client` in the way the SDK authenticated it
- * (HTTP Basic, `client_secret` in the body, or a public client's
- * `client_id`). `undefined` when it cannot: no client authentication it
- * recognises, or a method `client` has no secret for.
- */
-function presentingClient(init: RequestInit, client: OAuthClientInformationMixed): RequestInit | undefined {
-  if (!(init.body instanceof URLSearchParams)) return undefined;
-  const headers = new Headers(init.headers);
-  const body = new URLSearchParams(init.body);
-  if (presentedClientId(init) === undefined) return undefined;
-  // `client`'s own method, as the SDK selects it: the one it registered,
-  // else HTTP Basic (or the body, where the SDK used it) with a secret.
-  const secret = client.client_secret;
-  const registered = (client as { token_endpoint_auth_method?: unknown }).token_endpoint_auth_method;
-  const method = registered === "client_secret_basic" || registered === "client_secret_post" || registered === "none"
-    ? registered
-    : secret ? (body.has("client_secret") ? "client_secret_post" : "client_secret_basic") : "none";
-  if (method !== "none" && !secret) return undefined;
-  headers.delete("authorization");
-  body.delete("client_secret");
-  body.delete("client_id");
-  if (method === "client_secret_basic") {
-    headers.set("authorization", `Basic ${btoa(`${client.client_id}:${secret}`)}`);
-  } else {
-    body.set("client_id", client.client_id);
-    if (method === "client_secret_post") body.set("client_secret", secret!);
-  }
-  return { ...init, headers, body };
-}
-
-function basicCredentials(init: RequestInit): string | undefined {
-  return /^Basic\s+(\S+)$/i.exec(new Headers(init.headers).get("authorization") ?? "")?.[1];
-}
-
-/** The client_id a token request authenticates as (HTTP Basic or the body), if any. */
-function presentedClientId(init: RequestInit): string | undefined {
-  const basic = basicCredentials(init);
-  try {
-    if (basic) return atob(basic).split(":")[0];
-  } catch {
-    return undefined;
-  }
-  return init.body instanceof URLSearchParams ? init.body.get("client_id") ?? undefined : undefined;
-}
-
 function usableClientInformation(
   information: OAuthClientInformationMixed | undefined,
 ): OAuthClientInformationMixed | undefined {

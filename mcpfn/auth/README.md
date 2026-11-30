@@ -239,10 +239,17 @@ instead. A request that gets an answer other than a rotation or `invalid_grant` 
 malformed body, or another error) releases its claim, so another worker may
 present that refresh token again. A request that fails with no answer once it
 was sent (a transport error, or a body that cannot be read) keeps its
-dispatched claim (one aborted before it was sent releases it): the server
-may have consumed the refresh token, so no
+dispatched claim: the server may have consumed the refresh token, so no
 worker presents it again, and the session needs a new authorization unless a
-late rotation is stored. The holder's release first waits for its own claim
+late rotation is stored. Callers on one provider share one refresh request,
+sent with a signal the request owns: a caller's abort rejects only that
+caller's wait, with its own reason. Before the request is sent, it stops
+(releasing its claim, or taking none while it waits on another worker's
+claim) once every caller has aborted; once sent, it is read and its rotation
+stored whoever stopped waiting, and it is aborted, keeping its dispatched
+claim, only one claim lifetime after its last caller left. On a
+last-writer-wins store the SDK saves a rotation, so one whose callers all
+aborted is not stored. The holder's release first waits for its own claim
 renewal still in flight (at most until the claim's held-until), so that
 renewal cannot leave the claim in place. If the release still fails (a store
 error), the claim lapses after one claim lifetime; when its request was
@@ -326,21 +333,25 @@ encrypted session also refuses a state whose earlier record is still listed
 cleanup of the earlier flow can never remove the new one. Use a new state for
 each authorization. A saved client registration replaces the session's (last
 writer wins). Each authorization request binds the registration it names to its
-pending authorization. Its code exchange, sent through `coordinateFetch()` on
-any worker, presents that client (with the client authentication method the
-SDK chose) however the session's registration changed meanwhile, and its
-tokens are stored together with the registration the request went out with,
-in the same write, as is a refresh's rotation. A refresh sent through
-`coordinateFetch()` presents the registration stored with its refresh token,
-in that registration's own client authentication method, whatever
-registration is saved later.
-`clientInformation()` always answers the session's registration, also while a
-callback is in progress. A token request is presented with another
-registration only when it belongs to the issuer of the registration the SDK
-read; otherwise, without `coordinateFetch()`, or when the provider has an
-`addClientAuthentication` option, it uses the client the SDK read. A request naming a client the provider never read
-or saved binds none, and its callback uses the session's registration, as one
-started before 0.2.0 does. A clear that retires
+pending authorization. A callback validated with
+`validateAuthorizationState(state)` completes its code exchange through
+`authorizationProvider(state)`, a view of the provider whose
+`clientInformation()` answers that bound registration: the SDK checks its
+issuer, chooses its client authentication method from the server's metadata
+and exchanges the code with it on any worker, however the session's
+registration changed meanwhile (replaced, also for another issuer, or
+cleared), and the tokens are stored together with it in the same write.
+`@mcpfn/client` targets use it automatically; with the SDK directly, pass it
+to `auth()` for the callback. Outside such a callback, `clientInformation()`
+answers the registration stored with the session's tokens (when it is
+stamped for their issuer or not stamped), so a refresh presents its refresh
+token with the client that obtained it and its rotation keeps that
+registration; without tokens it answers the session's registration. Token
+requests go out as the SDK built them. A request naming a client the
+provider never read or saved binds none, and its callback, like one
+completed with the SDK's `finishAuth()` on the provider itself, uses the
+registration `clientInformation()` answers, as one started before 0.2.0 does.
+A clear that retires
 pending authorizations (`"all"`, `"state"` or `"verifier"`) deletes every
 listed record of the retired generations, and a callback, or an exchange
 finished without one, reclaims its own entry. A start lists its record
