@@ -568,12 +568,13 @@ describe('client-replay-response-validation-lax: a status read naming another fi
   });
 });
 
-describe('client-keyed-replay-legacy-statusless-init: a keyed init without a status (server 0.7.3)', () => {
-  // The 0.7.3 replay of an existing session: no status, no token.
+describe('client-keyed-replay-legacy-statusless-init: a keyed init without a status (servers before 0.8)', () => {
+  // The pre-0.8 (0.7.3) replay of an existing session: no status, no token.
   const legacyReplay = { uploadSessionId: 'ups_1', uploadMode: 'multipart', chunkSizeBytes: 5, totalParts: 2, expiresAt: '2030-01-01T00:00:00.000Z', warnings: [] };
 
-  // legacy-keyed-completed-replay-unconfirmed: 0.7.3 completeSession returns a completed session's recorded result.
-  it('finishes a session that reads completed with a completion naming this session and reads the recorded version back: no part signed, no second init', async () => {
+  // legacy-keyed-completed-replay-unconfirmed: a session-binding server's completion names the completed session
+  // (stock 0.7.3 /complete returns only {fileId, versionId}, refused below).
+  it('finishes a session that reads completed when a session-binding server\'s completion names this session, and reads the recorded version back: no part signed, no second init', async () => {
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: legacyReplay }))
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, status: 'completed', totalParts: 2, chunkSizeBytes: 5, fileSize: 10, recordedParts: [1, 2], uploadedParts: [1, 2] } }))
@@ -613,6 +614,19 @@ describe('client-keyed-replay-legacy-statusless-init: a keyed init without a sta
 
     expect((error as { code?: string }).code).toBe(UPLOAD_RESULT_INVALID_ERROR);
     expect(requestUrls()).toEqual(['https://api.test/files/upload/init', 'https://api.test/files/upload/ups_1/status']);
+  });
+
+  it('accepts two part aliases that list the same 10,000 parts in different orders', async () => {
+    const recordedParts = Array.from({ length: 10_000 }, (_, i) => i + 1);
+    const uploadedParts = [...recordedParts].reverse();
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { ...legacyReplay, chunkSizeBytes: 1, totalParts: 10_000 } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, status: 'completed', totalParts: 10_000, recordedParts, uploadedParts } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, versionId: 'ver_1' } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { fileId: FILE_ID, versionId: 'ver_1' } }));
+
+    await expect(manager().startUpload(replayInput)).resolves.toEqual({ fileId: FILE_ID, versionId: 'ver_1' });
+    expect(requestUrls()).toHaveLength(4);
   });
 
   // 0.7.3 completeSession returns the stored IDs unchecked, or the file's current version for an old row.
@@ -994,8 +1008,9 @@ describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the
     expect(uploadFile.mock.calls[0][0].idempotencyKey).toBe(' k ');
   });
 
-  // legacy-keyed-completed-replay-unconfirmed: 0.7.3 replays a keyed init without a status.
-  it('settles a keyed record whose 0.7.3 replay reads completed with its read-back recorded result, uploading nothing again', async () => {
+  // legacy-keyed-completed-replay-unconfirmed: a statusless keyed replay on a session-binding server
+  // (its completion names the session; stock 0.7.3 /complete does not, and is refused below).
+  it('settles a keyed record whose statusless replay reads completed when a session-binding server\'s completion names the session, with its read-back recorded result, uploading nothing again', async () => {
     const { root, files } = memoryRoot(KEY);
     vi.stubGlobal('navigator', { onLine: true, storage: { getDirectory: async () => root } });
     mockFetch
@@ -1087,7 +1102,7 @@ describe('client-replay-response-validation-lax: a key the auth headers add make
     ]);
   });
 
-  it.each([KEY, '\u00a0'])('reads the status of a statusless (0.7.3) replay of the auth key %j before any part: a completed session is finished by a completion naming it', async (value) => {
+  it.each([KEY, '\u00a0'])('reads the status of a statusless replay of the auth key %j before any part: on a session-binding server, a completed session is finished by a completion naming it', async (value) => {
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', uploadMode: 'multipart', chunkSizeBytes: 5, totalParts: 2, expiresAt: '2030-01-01T00:00:00.000Z' } }))
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, status: 'completed', totalParts: 2, chunkSizeBytes: 5, fileSize: 10, recordedParts: [1, 2] } }))

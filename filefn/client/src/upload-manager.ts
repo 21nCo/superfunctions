@@ -473,16 +473,7 @@ export class UploadManager {
       const status = await this.httpClient.getUploadStatus(uploadSessionId, this.uploadSessionToken, signal);
       this.checkStatusSnapshot(status, prepared.fileId);
       if (legacyReplay && status.status !== "pending" && status.status !== "in_progress") {
-        if (status.status !== "completed") throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads ${status.status}, and the server's replay cannot confirm it`, { uploadSessionId, status: status.status });
-        const unconfirmed = () => createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads completed, and its completion does not bind a version of this file to it`, { uploadSessionId, status: "completed" });
-        const recorded = await this.httpClient.completeUpload(uploadSessionId, this.uploadSessionToken, signal).catch((error: unknown) => {
-          // A malformed or foreign result, or 0.7.x's 409 for a completed row with no version left, binds nothing.
-          const code = (error as { code?: unknown })?.code;
-          throw code === UPLOAD_RESULT_INVALID_ERROR || (error instanceof FileFnHttpError && error.status === 409 && code === "FILEFN_UPLOAD_ALREADY_COMPLETED") ? Object.assign(unconfirmed(), { cause: error }) : error;
-        });
-        // 0.7.x may answer with the file's current version: only a completion naming this session and file binds its version to it.
-        if ((recorded as { uploadSessionId?: string }).uploadSessionId !== uploadSessionId || recorded.fileId !== prepared.fileId) throw unconfirmed();
-        return this.reconcileCompletedSession({ ...initResponse, fileId: recorded.fileId, versionId: recorded.versionId, versionConfirmed: false }, prepared.fileId, signal);
+        return this.settleLegacyCompletedReplay(initResponse, status.status, prepared.fileId, signal);
       }
       if (status.status === "completed") {
         // Completed since the init answered: the same key's replay reports
@@ -535,6 +526,31 @@ export class UploadManager {
     }
 
     return result;
+  }
+
+  /**
+   * A keyed init answered without a status (servers before 0.8) whose session
+   * reads ended: only a completed one whose completion names this session and
+   * file, and whose version reads back, settles. No part is signed and no
+   * second init is sent.
+   */
+  private async settleLegacyCompletedReplay(
+    initResponse: InitUploadResponse,
+    sessionStatus: string,
+    expectedFileId: string,
+    signal: AbortSignal,
+  ): Promise<UploadResult> {
+    const uploadSessionId = initResponse.uploadSessionId;
+    if (sessionStatus !== "completed") throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads ${sessionStatus}, and the server's replay cannot confirm it`, { uploadSessionId, status: sessionStatus });
+    const unconfirmed = () => createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key reads completed, and its completion does not bind a version of this file to it`, { uploadSessionId, status: "completed" });
+    const recorded = await this.httpClient.completeUpload(uploadSessionId, this.uploadSessionToken, signal).catch((error: unknown) => {
+      // A malformed or foreign result, or 0.7.x's 409 for a completed row with no version left, binds nothing.
+      const code = (error as { code?: unknown })?.code;
+      throw code === UPLOAD_RESULT_INVALID_ERROR || (error instanceof FileFnHttpError && error.status === 409 && code === "FILEFN_UPLOAD_ALREADY_COMPLETED") ? Object.assign(unconfirmed(), { cause: error }) : error;
+    });
+    // 0.7.x may answer with the file's current version: only a completion naming this session and file binds its version to it.
+    if ((recorded as { uploadSessionId?: string }).uploadSessionId !== uploadSessionId || recorded.fileId !== expectedFileId) throw unconfirmed();
+    return this.reconcileCompletedSession({ ...initResponse, fileId: recorded.fileId, versionId: recorded.versionId, versionConfirmed: false }, expectedFileId, signal);
   }
 
   /**
@@ -702,6 +718,7 @@ export class UploadManager {
   private checkStatusSnapshot(status: UploadStatusResponse, expectedFileId?: string): void {
     const s = this.session!;
     const parts = status.recordedParts || status.uploadedParts || [];
+    const partSet = new Set(parts);
     const other = status.recordedParts && status.uploadedParts ? status.uploadedParts : parts;
     const differs = (value: unknown, expected: unknown) => value !== undefined && value !== expected;
     if (
@@ -710,9 +727,9 @@ export class UploadManager {
       differs(status.totalParts, s.totalParts) ||
       differs(status.fileSize, s.fileSize) ||
       (s.totalParts > 1 && differs(status.chunkSizeBytes, s.chunkSizeBytes)) ||
-      new Set(parts).size !== parts.length ||
+      partSet.size !== parts.length ||
       !parts.every((part) => Number.isInteger(part) && part >= 1 && part <= s.totalParts) ||
-      new Set(other).size !== other.length || other.length !== parts.length || !other.every((part) => parts.includes(part))
+      new Set(other).size !== other.length || other.length !== parts.length || !other.every((part) => partSet.has(part))
     ) {
       throw createClientError(UPLOAD_RESULT_INVALID_ERROR, 'The upload status does not describe this session', {
         uploadSessionId: s.uploadSessionId,
