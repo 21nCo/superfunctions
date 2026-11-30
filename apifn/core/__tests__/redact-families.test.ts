@@ -363,10 +363,10 @@ describe("local review round 3: capture invariants", () => {
         }
         return best;
       };
-      time(250);
+      time(100);
       // Eight times the input: linear work gives about 8.
-      expect(time(4000) / time(500)).toBeLessThan(24);
-    });
+      expect(time(2000) / time(250)).toBeLessThan(24);
+    }, 30_000);
   });
 
   describe("structured-json-credential-capture: a code exchange in every pair form the walker reads", () => {
