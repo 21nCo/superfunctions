@@ -4592,8 +4592,9 @@ async function confirmFullRefundClaim(deps: ServiceDeps, refund: BillFnRefund) {
 
 /**
  * Writes the refund as `pending` before dispatch, so a retry with its key finds it. A full refund is first checked
- * against the charge's refunds and takes the charge's full refund claim (`claimFullRefund`). A key another call holds
- * answers that call's refund.
+ * against the charge's refunds and takes the charge's full refund claim (`claimFullRefund`); once its row is written
+ * and the claim confirmed, it is checked again, and a refund either check stops is failed and never sent. A key
+ * another call holds answers that call's refund.
  */
 async function reserveRefundRecord(
   deps: ServiceDeps,
@@ -4630,12 +4631,22 @@ async function reserveRefundRecord(
     return { refund };
   }
   let confirmed: boolean;
+  let repeated: string | null = null;
   try {
     confirmed = await confirmFullRefundClaim(deps, refund);
+    // The charge's refunds are read again once the claim is confirmed, so a full refund a settlement made succeeded
+    // but has not yet moved the claim back to, or a partial refund that completed after the first check and covers
+    // the charge, still stops this one.
+    repeated = confirmed ? findRepeatedFullRefund(await findChargeRefunds(deps, refund), refund) : null;
   } catch (error) {
     // Nothing was sent: the refund is failed rather than left pending, holding the charge with no dispatch to settle.
     await recordRefundDispatchFailure(deps, refund, error, 'not_sent');
     throw error;
+  }
+  if (repeated) {
+    const conflict = repeatedFullRefundError(repeated);
+    await recordRefundDispatchFailure(deps, refund, conflict, 'not_sent');
+    throw conflict;
   }
   if (!confirmed) {
     const lost = createBillFnError({

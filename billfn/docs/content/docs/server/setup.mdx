@@ -228,8 +228,11 @@ request), or a minute after it was taken when its refund was never written. A
 full refund confirms the claim after writing its row and before it is sent; one
 whose claim was taken over meanwhile is marked `failed` and answers a retryable
 `409 BILLFN_CONFLICT` (`full_refund_claim_lost`) without reaching the provider.
-A full refund whose claim could not be confirmed (a storage error) is marked
-`failed` and is not sent. When a provider event or answer later makes a
+Once the claim is confirmed, the charge's refunds are checked again, so a full
+refund that became `succeeded` or partial refunds that came to cover the charge
+meanwhile still answer `409` and mark the refund `failed` without sending it.
+A full refund whose claim or recheck could not be read (a storage error) is
+marked `failed` and is not sent. When a provider event or answer later makes a
 failed or customer-held full refund `pending` or `succeeded`, the claim moves
 back to it, so a full refund that took it over meanwhile is not sent. A claim
 names only a refund of its own charge: when an idempotency key names a refund

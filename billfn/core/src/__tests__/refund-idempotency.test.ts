@@ -49,7 +49,8 @@ type DbArgs = { model: string; data?: Record<string, any>; where?: Array<{ field
 interface StoreHooks {
   beforeCreate?: (args: DbArgs) => Promise<void> | void;
   afterCreate?: (args: DbArgs) => Promise<void> | void;
-  afterFindOne?: (args: DbArgs, found: unknown) => void;
+  afterFindOne?: (args: DbArgs, found: unknown) => Promise<void> | void;
+  afterFindMany?: (args: DbArgs) => Promise<void> | void;
   beforeUpdateMany?: (args: DbArgs) => Promise<void> | void;
 }
 
@@ -73,7 +74,14 @@ function hookedStore(hooks: StoreHooks) {
       if (property === 'findOne') {
         return async (args: DbArgs) => {
           const found = await method(args);
-          hooks.afterFindOne?.(args, found);
+          await hooks.afterFindOne?.(args, found);
+          return found;
+        };
+      }
+      if (property === 'findMany') {
+        return async (args: DbArgs) => {
+          const found = await method(args);
+          await hooks.afterFindMany?.(args);
           return found;
         };
       }
@@ -627,6 +635,93 @@ describe('repeated full refunds', () => {
     expect(former).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_former' });
     expect(rows.find((row) => row.idempotencyKey === 'takeover')).toMatchObject({ status: 'failed' });
     expect(await env.rows<{ refundId: string }>('refundClaims')).toEqual([expect.objectContaining({ refundId: former!.id })]);
+  });
+
+  it('does not send a full refund once its former holder settles as succeeded and before the claim moves back to it', async () => {
+    const env = await setup();
+    env.refundCharge.mockResolvedValueOnce({ operationStatus: 'requires_action' });
+    const asked = await env.billfn.refundCharge({ subject: SUBJECT, idempotencyKey: 'asked' });
+    expect(asked.ok && asked.data.refund.status).toBe('requires_action');
+    let settling: Promise<void> | undefined;
+    let release!: () => void;
+    env.hooks.beforeCreate = async (args) => {
+      if (args.model === 'refunds' && args.data?.idempotencyKey === 'takeover') {
+        // The takeover moved the claim from the holder it read as left to the customer. The holder's refund now settles
+        // as succeeded, and that settlement pauses after writing the row, before it reads the claim to move it back.
+        env.hooks.beforeCreate = undefined;
+        const paused = new Promise<void>((reached) => {
+          env.hooks.afterFindOne = async (read) => {
+            if (read.model === 'refundClaims') {
+              env.hooks.afterFindOne = undefined;
+              reached();
+              await new Promise<void>((resolve) => {
+                release = resolve;
+              });
+            }
+          };
+        });
+        settling = env.deliver([refundEvent('evt_asked_ok', env.charge, { outcome: 'succeeded' })]);
+        await paused;
+      }
+    };
+
+    await expect(env.billfn.refundCharge({ subject: SUBJECT, idempotencyKey: 'takeover' })).rejects.toMatchObject({
+      code: 'BILLFN_CONFLICT',
+      details: { reason: 'charge_fully_refunded' }
+    });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    release();
+    await settling;
+    const rows = await env.refunds();
+    const held = rows.find((row) => row.idempotencyKey === 'asked');
+    expect(held).toMatchObject({ status: 'succeeded' });
+    expect(rows.find((row) => row.idempotencyKey === 'takeover')).toMatchObject({
+      status: 'failed',
+      metadata: { dispatchError: { refundDispatch: 'not_sent' } }
+    });
+    expect(await env.rows<{ refundId: string }>('refundClaims')).toEqual([expect.objectContaining({ refundId: held!.id })]);
+  });
+
+  it('does not send a full refund once a partial refund that covers the charge completes after its first check', async () => {
+    const env = await setup();
+    env.refundCharge.mockResolvedValueOnce({ operationStatus: 'applied', providerRefundId: 'ref_cover', chargeAmount: 1200 });
+    env.hooks.afterFindMany = async (args) => {
+      if (args.model === 'refunds') {
+        // The full refund has read the charge's refunds; a partial refund of the whole charge completes now.
+        env.hooks.afterFindMany = undefined;
+        const covering = await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 1200 });
+        expect(covering.ok && covering.data.refund).toMatchObject({ status: 'succeeded', chargeAmount: 1200 });
+      }
+    };
+
+    await expect(env.billfn.refundCharge({ subject: SUBJECT, idempotencyKey: 'whole' })).rejects.toMatchObject({
+      code: 'BILLFN_CONFLICT',
+      details: { reason: 'partial_refunds_cover_charge' }
+    });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    expect((await env.refunds()).find((row) => row.idempotencyKey === 'whole')).toMatchObject({
+      status: 'failed',
+      metadata: { dispatchError: { refundDispatch: 'not_sent' } }
+    });
+  });
+
+  it('marks a full refund failed and not sent when reading the charge again after its claim fails', async () => {
+    const env = await setup();
+    let reads = 0;
+    env.hooks.afterFindMany = (args) => {
+      if (args.model === 'refunds' && (reads += 1) === 2) {
+        env.hooks.afterFindMany = undefined;
+        throw new Error('refund store unavailable');
+      }
+    };
+
+    await expect(env.billfn.refundCharge({ subject: SUBJECT, idempotencyKey: 'recheck-fails' })).rejects.toThrow(
+      'refund store unavailable'
+    );
+    expect(env.refundCharge).not.toHaveBeenCalled();
+    expect(await env.refunds()).toEqual([
+      expect.objectContaining({ status: 'failed', metadata: { dispatchError: expect.objectContaining({ refundDispatch: 'not_sent' }) } })
+    ]);
   });
 
   it('refuses a full refund once a partial refund that timed out is settled for the whole charge it reported', async () => {
