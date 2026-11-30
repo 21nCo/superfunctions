@@ -681,8 +681,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
       if (inactive === 'absent' || inactive === 'moving') cache.delete(identity.identityKey);
       if (classification.family === 'resource') {
         cancelBody(response.body);
-        // A replayed nonce means this signed request was delivered before and may have run.
-        return inactive === 'replayed'
+        // An unclaimed nonce (replayed, or the replay store failed) means this signed request
+        // may have been delivered and run before.
+        return inactive === 'unclaimed'
           ? fail(new AuthFnRoutingCellUnavailableError(), true)
           : fail(cellRefusalError(inactive));
       }
@@ -909,25 +910,31 @@ async function checkGatewayBody(
 
 export interface AuthFnCellPlacementMiddlewareOptions {
   /**
-   * Set only when the middleware guards AuthFn's own route handlers (AuthFn's router does).
-   * Then an unsigned request on an AuthFn global route (discovery, region lookup) skips the
-   * routing checks. Without it every request needs a verified routing assertion, so a host
-   * resource handler never runs without a verified routing identity, whatever its path.
+   * Which unsigned requests on an AuthFn global path (discovery, region lookup) skip the
+   * routing checks.
+   * - `'authfn'` (default): all of them, for middleware in front of AuthFn route handlers only.
+   * - `'none'`: none. Use it in front of a host's resource handlers, so they never run without
+   *   a verified routing identity, whatever their path.
+   * - a function: only those it accepts. AuthFn's router accepts only requests matched to its
+   *   own handlers, never a route a host adds to it.
    */
-  authFnRoutes?: boolean;
+  unsignedGlobalRoutes?: 'authfn' | 'none' | ((request: Request) => boolean);
 }
 
 /**
- * Runs before rate limiting and every AuthFn route handler in a regional cell (with
- * `authFnRoutes`), or before a host's resource handlers there (the default).
+ * Runs before rate limiting and every AuthFn route handler in a regional cell. In front of a
+ * host's resource handlers, pass `{ unsignedGlobalRoutes: 'none' }`.
  */
 export function createAuthFnCellPlacementMiddleware(
   config: Pick<AuthFnRuntimeConfig, 'basePath' | 'observability'>,
   pluginConfig: MultiRegionPluginRuntimeConfig,
-  { authFnRoutes = false }: AuthFnCellPlacementMiddlewareOptions = {}
+  { unsignedGlobalRoutes = 'authfn' }: AuthFnCellPlacementMiddlewareOptions = {}
 ): Middleware | null {
+  const exempt = typeof unsignedGlobalRoutes === 'function'
+    ? unsignedGlobalRoutes
+    : () => unsignedGlobalRoutes !== 'none';
   const isUnroutedGlobalRequest = (request: Request) =>
-    authFnRoutes && isUnroutedAuthFnGlobalRequest(request, config.basePath);
+    isUnroutedAuthFnGlobalRequest(request, config.basePath) && exempt(request);
   const routing = pluginConfig.routing;
   if (routing?.mode !== 'gateway') return null;
   const directory = routing.placementDirectory;
@@ -951,10 +958,10 @@ export function createAuthFnCellPlacementMiddleware(
   return async (request, _context, next) => {
     if (isUnroutedGlobalRequest(request)) return next();
     // Set once the assertion is verified and its nonce claimed; every later refusal is marked
-    // as pre-execution until a handler is called, after which nothing is marked. A replayed
-    // nonce is marked as a possibly executed delivery instead.
+    // as pre-execution until a handler is called, after which nothing is marked. A nonce that
+    // could not be claimed (replayed, or the store failed) is marked as possibly executed.
     let verified = false;
-    let replayed = false;
+    let unclaimed = false;
     let handlerStarted = false;
     try {
       const token = request.headers.get(ASSERTION_HEADER);
@@ -962,10 +969,11 @@ export function createAuthFnCellPlacementMiddleware(
       const assertion = verifyPayload(token, cell.keyring, () => new Date(), skew);
       if (assertion.kind !== 'request') throw new AuthFnRoutingAssertionInvalidError();
       await validateRequestAssertion(assertion, request, cell.audience);
+      unclaimed = true;
       if (!await cell.replayStore.claim(assertion.nonce, assertion.expiresAt + skew)) {
-        replayed = true;
         throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion was replayed');
       }
+      unclaimed = false;
       verified = true;
       let placement: AuthFnIdentityPlacement | null;
       try {
@@ -1031,11 +1039,11 @@ export function createAuthFnCellPlacementMiddleware(
         metadata: { errorType: code }
       });
       const response = jsonError(request, error);
-      if (!(verified || replayed) || handlerStarted) return response;
+      if (!(verified || unclaimed) || handlerStarted) return response;
       // Marks a refusal of a verified request, made before any handler ran, so the gateway
-      // settles it against the directory, or a replay, which the gateway never reports as
-      // unexecuted. The gateway strips the marker.
-      const inactive = replayed ? 'replayed' : code === 'AUTHFN_REGION_NOT_FOUND'
+      // settles it against the directory, or an unclaimed nonce, which the gateway never
+      // reports as unexecuted. The gateway strips the marker.
+      const inactive = unclaimed ? 'unclaimed' : code === 'AUTHFN_REGION_NOT_FOUND'
         ? 'absent'
         : code === 'AUTHFN_PLACEMENT_MOVING'
           ? 'moving'

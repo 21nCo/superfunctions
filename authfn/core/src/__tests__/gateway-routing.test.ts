@@ -20,6 +20,8 @@ import type {
 } from '../plugin-types.js';
 import { authFnMultiRegionEnvironment } from '../core/regions.js';
 import { AUTHFN_MAX_BODY_BYTES } from '../http/body-limit.js';
+import { createAuthFnRouter } from '../http/router.js';
+import type { AuthFnRuntimeConfig } from '../types.js';
 
 const keyring: AuthFnRoutingKeyring = {
   active: {
@@ -766,8 +768,7 @@ describe('AuthFn canonical runtime', () => {
           identityKeyForIdentifier: (identifier) => identifier,
           identityKeyForUserId: (userId) => userId
         }
-      },
-      { authFnRoutes: true }
+      }
     );
     if (!middleware) throw new Error('gateway guard missing');
     let executions = 0;
@@ -801,6 +802,48 @@ describe('AuthFn canonical runtime', () => {
       error: { code: 'AUTHFN_ROUTING_CELL_UNAVAILABLE', retryable: false }
     });
     expect(executions).toBe(1);
+  });
+
+  it('exempts only AuthFn-registered global routes in the AuthFn router, never a route a host adds', async () => {
+    const config = {
+      basePath: '/auth',
+      plugins: [{ name: 'multiRegion' }],
+      environment: authFnMultiRegionEnvironment({
+        routing: {
+          mode: 'gateway',
+          publicAuthority: 'https://account.example.com',
+          placementDirectory: createInMemoryAuthFnPlacementDirectory(),
+          identityKeyForIdentifier: (identifier) => identifier,
+          identityKeyForUserId: (userId) => userId,
+          cell: {
+            regionId: 'eu-west-1',
+            audience: 'cell:eu-west-1',
+            keyring,
+            replayStore: createInMemoryAuthFnRoutingReplayStore()
+          }
+        }
+      })
+    } as unknown as AuthFnRuntimeConfig;
+    const router = createAuthFnRouter(config, {}, [
+      { method: 'GET', path: '/.well-known/authfn-test', handler: () => Response.json({ authfn: true }) }
+    ]);
+    let hostRuns = 0;
+    router.addRoute({
+      method: 'GET',
+      path: '/.well-known/host-resource',
+      handler: () => {
+        hostRuns += 1;
+        return Response.json({ host: true });
+      }
+    });
+
+    const own = await router.handle(new Request('https://eu.internal.example.com/auth/.well-known/authfn-test'));
+    expect(own.status).toBe(200);
+    await expect(own.json()).resolves.toEqual({ authfn: true });
+    const host = await router.handle(new Request('https://eu.internal.example.com/auth/.well-known/host-resource'));
+    expect(host.status).toBe(401);
+    await expect(host.json()).resolves.toMatchObject({ error: { code: 'AUTHFN_ROUTING_ASSERTION_INVALID' } });
+    expect(hostRuns).toBe(0);
   });
 
   it('keeps issuer, base URL, cookies, and OAuth canonical while retaining private cell region', async () => {

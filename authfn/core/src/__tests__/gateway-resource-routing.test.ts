@@ -188,7 +188,8 @@ function createCellMiddleware(
   regionId: string,
   directory: AuthFnIdentityPlacementDirectoryAdapter,
   basePath = '/auth',
-  options: AuthFnCellPlacementMiddlewareOptions = {}
+  // These cells guard host resource handlers.
+  options: AuthFnCellPlacementMiddlewareOptions = { unsignedGlobalRoutes: 'none' }
 ): Middleware {
   const middleware = createAuthFnCellPlacementMiddleware({ basePath }, {
     routing: {
@@ -526,7 +527,7 @@ describe('AuthFn gateway bearer resource routing', () => {
     expect(verified).toEqual(['person:ada']);
 
     // AuthFn's own global routes stay reachable without an assertion.
-    const authFnRoutes = createCellMiddleware('us-east-1', harness.directory, '/v1', { authFnRoutes: true });
+    const authFnRoutes = createCellMiddleware('us-east-1', harness.directory, '/v1', { unsignedGlobalRoutes: 'authfn' });
     const global = await authFnRoutes(resourceRequest('/v1/environment'), {}, async () => Response.json({ global: true }));
     expect(global.status).toBe(200);
     await expect(global.json()).resolves.toEqual({ global: true });
@@ -958,7 +959,7 @@ describe('AuthFn gateway resource failure settling', () => {
     // A replay is marked as a delivery that may have run, never as a pre-execution refusal.
     const replayed = await cell.handle(routed!);
     expect(replayed.status).toBe(401);
-    expect(replayed.headers.get('x-authfn-routing-inactive')).toBe('replayed');
+    expect(replayed.headers.get('x-authfn-routing-inactive')).toBe('unclaimed');
   });
 
   it.each(['moving', 'tombstoned'] as const)(
@@ -1010,7 +1011,7 @@ describe('AuthFn gateway resource failure settling', () => {
     }
   );
 
-  it('leaves a replay-store failure unmarked', async () => {
+  it('never reports a request as unexecuted when the replay store cannot claim its nonce', async () => {
     const directory = createInMemoryAuthFnPlacementDirectory([placement('person:ada', 'us-east-1', 1)]);
     const middleware = createAuthFnCellPlacementMiddleware({ basePath: '/auth' }, {
       routing: {
@@ -1026,8 +1027,9 @@ describe('AuthFn gateway resource failure settling', () => {
           replayStore: { claim: () => Promise.reject(new Error('replay store down')) }
         }
       }
-    })!;
-    let routed: Request | undefined;
+    }, { unsignedGlobalRoutes: 'none' })!;
+    let ran = false;
+    let marker: string | null = null;
     const gateway = createAuthFnCanonicalGateway<Middleware>({
       publicAuthority: AUTHORITY,
       placementDirectory: directory,
@@ -1035,17 +1037,31 @@ describe('AuthFn gateway resource failure settling', () => {
       resolveIdentity: () => ({ identityKey: 'person:ada' }),
       selectInitialRegion: () => 'us-east-1',
       resolveCell: (regionId) => ({ regionId, audience: `cell:${regionId}`, target: middleware }),
-      async dispatch(_target, request) {
-        routed = request.clone();
-        return new Response(null, { status: 204 });
+      async dispatch(target, request) {
+        // The identity is tombstoned after routing, so a directory settlement would challenge.
+        const tombstoned = await directory.compareAndSet({
+          identityKey: 'person:ada',
+          expectedEpoch: 1,
+          expectedState: 'active',
+          placement: { ...placement('person:ada', 'us-east-1', 2), state: 'tombstoned' }
+        });
+        expect(tombstoned.updated).toBe(true);
+        const response = await target(request, {} as never, async () => { ran = true; return new Response(null); });
+        marker = response.headers.get('x-authfn-routing-inactive');
+        return response;
       },
       resourceRoutes: { classify: () => 'api', resolveIdentity: () => ({ identityKey: 'person:ada' }), challenge }
     });
-    expect((await gateway.handle(resourceRequest('/v1/demo/items'))).status).toBe(204);
-    let ran = false;
-    const refused = await middleware(routed!, {}, async () => { ran = true; return new Response(null); });
+    // An earlier delivery may have run, so the failure is neither retryable nor a challenge.
+    const response = await gateway.handle(resourceRequest('/v1/demo/items'));
     expect(ran).toBe(false);
-    expect(refused.headers.get('x-authfn-routing-inactive')).toBeNull();
+    expect(marker).toBe('unclaimed');
+    expect(response.status).toBe(503);
+    expect(response.headers.get('www-authenticate')).toBeNull();
+    expect(response.headers.get('x-authfn-routing-inactive')).toBeNull();
+    const body = await response.json();
+    expect(body).toMatchObject({ error: { code: 'AUTHFN_ROUTING_CELL_UNAVAILABLE', retryable: false } });
+    expect(JSON.stringify(body)).not.toContain('executionStarted');
   });
 
   it.each(['aborted', 'deadline'] as const)(

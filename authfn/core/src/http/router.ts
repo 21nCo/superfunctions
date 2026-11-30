@@ -36,8 +36,16 @@ export function createAuthFnRouter(
   }
   const rateLimitMiddleware = createAuthFnRateLimitMiddleware(config, hasRouteBodyLimit);
   const multiRegionConfig = getMultiRegionPluginConfig(config);
+  const routes = [...createBaseRoutes(config, _hooks), ...pluginRoutes];
+  const ownRoutes = new Set<Route>(routes);
   const placementMiddleware = multiRegionConfig
-    ? createAuthFnCellPlacementMiddleware(config, multiRegionConfig, { authFnRoutes: true })
+    ? createAuthFnCellPlacementMiddleware(config, multiRegionConfig, {
+        // Only AuthFn's own handlers; a route a host adds later still needs a routing assertion.
+        unsignedGlobalRoutes: (request) => {
+          const route = router.match(request.method, new URL(request.url).pathname)?.route;
+          return route !== undefined && ownRoutes.has(route);
+        }
+      })
     : null;
   const middleware: Middleware[] = [
     ...(config.observability
@@ -62,7 +70,7 @@ export function createAuthFnRouter(
   const router = createRouter({
     basePath: config.basePath ?? '/auth',
     middleware: middleware.length > 0 ? middleware : undefined,
-    routes: [...createBaseRoutes(config, _hooks), ...pluginRoutes],
+    routes,
     onError: async (thrown, request) => {
       const error = isAuthFnErrorWithCookies(thrown) ? thrown.original : thrown;
       const metadata = sanitizeErrorMetadata(describeRouteError(error, request));
