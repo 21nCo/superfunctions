@@ -1,0 +1,134 @@
+name: Agent check (Depot CI trial)
+
+# Runs an agent's heavy checks (build of the selection's dependencies, typecheck and tests) in a Depot CI sandbox
+# instead of on the agent's machine. Start it from a checkout, with no push:
+#
+#   depot ci run --workflow .depot/workflows/agent-check.yml
+#
+# `depot ci run` uploads the checkout's uncommitted changes as a patch, which Depot CI applies after actions/checkout.
+# As tried (depot CLI 2.103), the patch carries changes to tracked files and untracked files under .depot/, but not
+# other untracked files (a new test file, say) or ignored ones: run `git add -N <file>` (intent to add; nothing is
+# staged) on new files first so they travel. The job commits the patch, then selects packages the way a pull request
+# run of ci.yml does (scripts/ci-plan.mjs in affected mode, against the merge base with dev): the changed packages and
+# their dependents.
+#
+# To check given packages instead, write their Turbo filters, one per line, to .depot/agent-check.filters (for example
+# `--filter=@datafn/core`). The file must stay untracked and not ignored, so the patch carries it; the job leaves it
+# out of its commit. Delete it afterwards and never commit it.
+#
+# It runs only when started by hand, never on pushes or pull requests, and the job guard skips every pull_request run
+# whose head is another repository, so a fork's pull request can never start it.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Agent check
+    if: >-
+      github.repository == '21nCo/superfunctions' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    # 4 vCPU, 16 GB: a trial check of two packages took 190 s here against 155 s on 8 vCPU, for half the minutes.
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 45
+    env:
+      TURBO_CACHE: local:rw
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      # setup-node's own npm cache can't reach Depot CI's cache service (it warns and skips caching); actions/cache can.
+      - name: Cache npm downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: depot-npm-node22-${{ hashFiles('package-lock.json') }}
+          restore-keys: depot-npm-node22-
+
+      # The plan diffs commits only, so the uploaded changes become one local commit first.
+      - name: Commit the uploaded changes
+        run: |
+          git add -A -- . ':(exclude).depot/agent-check.filters'
+          if ! git diff --cached --quiet; then
+            git -c user.name=agent-check -c user.email=agent-check@localhost commit -q -m "agent-check: uploaded changes"
+          fi
+          git show --stat --format='%H %s' HEAD | head -40
+
+      - name: Select packages
+        id: select
+        env:
+          CI_PLAN_MODE: affected
+        run: |
+          if [ -s .depot/agent-check.filters ]; then
+            # Plain Turbo filters only (no spaces, quotes or shell characters): the steps below split them as words.
+            if grep -vE '^(--filter=[A-Za-z0-9@/._!^*{}-]+)?$' .depot/agent-check.filters; then
+              echo "::error::.depot/agent-check.filters: each line must be one --filter=<selector> (lines above)"
+              exit 1
+            fi
+            filters="$(grep -E '^--filter=' .depot/agent-check.filters | tr '\n' ' ')"
+            echo "filters from .depot/agent-check.filters: $filters"
+            {
+              echo "filters=$filters"
+              echo "typecheck_filters=$filters"
+              echo "has_test=true"
+              echo "has_typecheck=true"
+            } >> "$GITHUB_OUTPUT"
+          else
+            out="$RUNNER_TEMP/plan.out"
+            GITHUB_OUTPUT="$out" node scripts/ci-plan.mjs
+            get() { grep -m1 "^$1=" "$out" | cut -d= -f2-; }
+            {
+              echo "filters=$(get js_test_filters)"
+              echo "typecheck_filters=$(get js_typecheck_filters)"
+              echo "has_test=$(get has_js_test)"
+              echo "has_typecheck=$(get has_js_typecheck)"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build trusted native bindings
+        run: |
+          npm rebuild esbuild
+          npm rebuild better-sqlite3
+          node scripts/ci-install-rollup-native.mjs
+
+      - name: Install Rust WASM target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Typecheck
+        if: steps.select.outputs.has_typecheck == 'true'
+        env:
+          FILTERS: ${{ steps.select.outputs.typecheck_filters }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086 # one word per filter
+          ./node_modules/.bin/turbo run typecheck $FILTERS
+
+      - name: Test
+        if: steps.select.outputs.has_test == 'true'
+        env:
+          NODE_OPTIONS: --import=${{ github.workspace }}/scripts/ci-vitest-junit.mjs
+          FILTERS: ${{ steps.select.outputs.filters }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086 # one word per filter
+          ./node_modules/.bin/turbo run test --concurrency=4 $FILTERS
+
+      - name: Report test results to Depot
+        if: ${{ !cancelled() && steps.select.outputs.has_test == 'true' }}
+        continue-on-error: true
+        uses: depot/test-report-action@2ad5779840a9c63e884fa26f11d019768a27a941 # v1.0.1
+        with:
+          path: test-results/vitest-junit/
