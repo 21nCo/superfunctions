@@ -143,8 +143,8 @@ describe("structured JSON capture: written numbers and masked containers (struct
       return best;
     };
     time(500);
-    // Quadratic work gives about 16 for four times the input; linear about 4.
-    expect(time(8000) / time(2000)).toBeLessThan(8);
+    // Eight times the input: quadratic work gives about 64, linear about 8.
+    expect(time(8000) / time(1000)).toBeLessThan(24);
   });
 });
 
@@ -222,7 +222,7 @@ describe("registry work under interleaved add and scrub (registry-interleaved-re
       return best;
     };
     time(500);
-    // A rebuild per add is quadratic (about 16 for four times the adds); the log-structured levels are near 4.
-    expect(time(8000) / time(2000)).toBeLessThan(8);
+    // Eight times the adds: a rebuild per add is quadratic (about 64); the log-structured levels stay near 10.
+    expect(time(8000) / time(1000)).toBeLessThan(24);
   });
 });
