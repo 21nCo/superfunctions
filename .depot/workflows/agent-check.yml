@@ -1,6 +1,6 @@
 name: Agent check (Depot CI trial)
 
-# Runs an agent's heavy checks (build of the selection's dependencies, typecheck and tests) in a Depot CI sandbox
+# Runs an agent's heavy checks (build, typecheck and tests of the selected packages) in a Depot CI sandbox
 # instead of on the agent's machine. Start it from a checkout, with no push:
 #
 #   depot ci run --workflow .depot/workflows/agent-check.yml
@@ -77,12 +77,16 @@ jobs:
             echo "::error::.depot/agent-check.filters: each line must be one --filter=<selector> (lines above)"
             exit 1
           fi
-          filters="$(grep -E '^--filter=' .depot/agent-check.filters | tr '\n' ' ')"
+          filters="$(grep -E '^--filter=' .depot/agent-check.filters | tr '\n' ' ' || true)"
+          if [ -z "${filters// /}" ]; then
+            echo "::error::.depot/agent-check.filters has no --filter= line; delete it to check the affected packages"
+            exit 1
+          fi
           echo "filters from .depot/agent-check.filters: $filters"
           { echo "from_file=true"; echo "filters=$filters"; } >> "$GITHUB_OUTPUT"
 
-      # Without a filters file: ci.yml's pull request selection. The JavaScript job's typecheck and test selections
-      # (none for a change to McpFn alone, as in ci.yml) and the DevFn tests job's selection.
+      # Without a filters file: ci.yml's pull request selection, the JavaScript job's and the DevFn tests job's. Unlike
+      # ci.yml, a change to McpFn alone also runs the JavaScript selection here (ci.yml checks it in its McpFn jobs).
       - name: Plan the affected packages
         id: plan
         if: steps.filters.outputs.from_file != 'true'
@@ -95,12 +99,12 @@ jobs:
         env:
           FROM_FILE: ${{ steps.filters.outputs.from_file }}
           FILE_FILTERS: ${{ steps.filters.outputs.filters }}
-          RUN_JS: ${{ steps.plan.outputs.run_js == 'true' && steps.plan.outputs.mcpfn_only != 'true' }}
+          RUN_JS: ${{ steps.plan.outputs.run_js }}
           HAS_TYPECHECK: ${{ steps.plan.outputs.has_js_typecheck }}
           HAS_TEST: ${{ steps.plan.outputs.has_js_test }}
           TYPECHECK_FILTERS: ${{ steps.plan.outputs.js_typecheck_filters }}
           TEST_FILTERS: ${{ steps.plan.outputs.js_test_filters }}
-          RUN_DEVFN: ${{ steps.plan.outputs.run_devfn == 'true' && steps.plan.outputs.mcpfn_only != 'true' }}
+          RUN_DEVFN: ${{ steps.plan.outputs.run_devfn }}
           DEVFN_FILTERS: ${{ steps.plan.outputs.devfn_test_filters }}
         run: |
           if [ "$FROM_FILE" = "true" ]; then
@@ -137,6 +141,16 @@ jobs:
 
       - name: Install Rust WASM target
         run: rustup target add wasm32-unknown-unknown
+
+      # The selected packages and their dependencies, as ci.yml's Build step: some tests read their own package's build.
+      - name: Build
+        if: steps.select.outputs.typecheck == 'true' || steps.select.outputs.test == 'true'
+        env:
+          FILTERS: ${{ steps.select.outputs.typecheck_filters }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086 # one word per filter
+          ./node_modules/.bin/turbo run build $FILTERS
 
       - name: Typecheck
         if: steps.select.outputs.typecheck == 'true'
