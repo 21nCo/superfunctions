@@ -487,7 +487,7 @@ export interface HttpClientOptions {
 }
 
 const keyedAnswers = new WeakSet<object>();
-export const initWasKeyed = (response: object): boolean => keyedAnswers.has(response); // its request sent x-idempotency-key (the caller's or an auth header's)
+export const initWasKeyed = (response: object): boolean => keyedAnswers.has(response); // its request sent a non-empty x-idempotency-key (the caller's or an auth header's) once Fetch strips tab, LF, CR and space
 
 export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpClientOptions = {}): HttpClient {
   const retryOptions = resolveRetryOptions(config.retryOptions);
@@ -613,7 +613,7 @@ export function createHttpClient(config: FileFnClientConfig, httpOptions: HttpCl
 
         if (schema) {
           const decoded = await decodeFileFnResult(response, schema);
-          if (decoded.kind === "ok" && isObject(decoded.data) && Object.entries(headers).some(([name, value]) => name.toLowerCase() === "x-idempotency-key" && value.trim() !== "")) keyedAnswers.add(decoded.data);
+          if (decoded.kind === "ok" && isObject(decoded.data) && Object.entries(headers).some(([name, value]) => name.toLowerCase() === "x-idempotency-key" && /[^\t\n\r ]/.test(value))) keyedAnswers.add(decoded.data);
           if (decoded.kind === "ok") return decoded.data;
           throw decoded.error;
         }

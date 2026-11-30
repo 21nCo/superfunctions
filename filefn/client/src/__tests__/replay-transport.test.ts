@@ -878,8 +878,8 @@ describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the
 });
 
 describe('client-replay-response-validation-lax: a key the auth headers add makes the init keyed', () => {
-  const hookManager = (name = 'x-idempotency-key') =>
-    new UploadManager(createHttpClient({ baseUrl: 'https://api.test/files', getAuthHeaders: async () => ({ [name]: KEY }) }));
+  const hookManager = (name = 'x-idempotency-key', value = KEY) =>
+    new UploadManager(createHttpClient({ baseUrl: 'https://api.test/files', getAuthHeaders: async () => ({ [name]: value }) }));
 
   it.each(['x-idempotency-key', 'X-Idempotency-Key'])('finishes a completionStarted replay of a %s auth header without signing a part', async (name) => {
     mockFetch
@@ -893,7 +893,8 @@ describe('client-replay-response-validation-lax: a key the auth headers add make
     expect(requestUrls()).toEqual(['https://api.test/files/upload/init', 'https://api.test/files/upload/ups_1/complete']);
   });
 
-  it('reads the status of an in-progress replay and sends only the missing parts', async () => {
+  // U+00A0 is not HTTP whitespace: Fetch sends it, so the init is keyed on the wire.
+  it.each([KEY, '\u00a0'])('reads the status of an in-progress replay of the auth key %j and sends only the missing parts', async (value) => {
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', status: 'in_progress', totalParts: 2, chunkSizeBytes: 5 } }))
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: { status: 'in_progress', recordedParts: [1], totalParts: 2, chunkSizeBytes: 5, fileSize: 10 } }))
@@ -902,7 +903,7 @@ describe('client-replay-response-validation-lax: a key the auth headers add make
       .mockResolvedValueOnce(jsonResponse({ recorded: true }))
       .mockResolvedValueOnce(jsonResponse({ fileId: FILE_ID, versionId: 'ver_1' }));
 
-    const result = await hookManager().startUpload(unkeyedInput);
+    const result = await hookManager(undefined, value).startUpload(unkeyedInput);
 
     expect(result).toEqual({ fileId: FILE_ID, versionId: 'ver_1' });
     expect(requestUrls()).toEqual([
@@ -915,19 +916,19 @@ describe('client-replay-response-validation-lax: a key the auth headers add make
     ]);
   });
 
-  it('reads the status of a statusless (0.7.3) replay before any part: a completed session stays unconfirmed', async () => {
+  it.each([KEY, '\u00a0'])('reads the status of a statusless (0.7.3) replay of the auth key %j before any part: a completed session stays unconfirmed', async (value) => {
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', uploadMode: 'multipart', chunkSizeBytes: 5, totalParts: 2, expiresAt: '2030-01-01T00:00:00.000Z' } }))
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, status: 'completed', totalParts: 2, chunkSizeBytes: 5, fileSize: 10, recordedParts: [1, 2] } }));
 
-    const error = await hookManager().startUpload(unkeyedInput).catch((e: unknown) => e);
+    const error = await hookManager(undefined, value).startUpload(unkeyedInput).catch((e: unknown) => e);
 
     expect((error as { code?: string }).code).toBe(REPLAY_OUTCOME_UNCONFIRMED_ERROR);
     expect(isConfirmedSessionEnd(error)).toBe(false);
     expect(requestUrls()).toEqual(['https://api.test/files/upload/init', 'https://api.test/files/upload/ups_1/status']);
   });
 
-  it.each(['', ' \t '])('still refuses a non-pending init when the auth headers send the empty key %j (Fetch trims it)', async (value) => {
+  it.each(['', ' ', '\t', ' \t '])('still refuses a non-pending init when the auth headers send the empty key %j (Fetch trims it)', async (value) => {
     mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', status: 'in_progress', completionStarted: true, totalParts: 1, chunkSizeBytes: 100 } }));
     const emptyKey = new UploadManager(createHttpClient({ baseUrl: 'https://api.test/files', getAuthHeaders: async () => ({ 'x-idempotency-key': value }) }));
 
@@ -946,6 +947,18 @@ describe('client-replay-response-validation-lax: a keyed init naming another fil
     await expect(handle.done()).rejects.toMatchObject({ code: UPLOAD_RESULT_INVALID_ERROR });
     expect(handle.uploadSessionId).toBeFalsy();
     expect((handle as { uploadSessionToken?: string }).uploadSessionToken).toBeUndefined();
+    expect(requestUrls()).toEqual(['https://api.test/files/upload/init']);
+  });
+
+  it('refuses a completed init of an auth-header key naming another file before the handle or the manager adopts it', async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', uploadSessionToken: 'upls_test-token', status: 'completed', fileId: 'file_00000000000000000000000000000002', versionId: 'ver_1', versionConfirmed: true, totalParts: 1, chunkSizeBytes: 100 } }));
+    const manager = new UploadManager(createHttpClient({ baseUrl: 'https://api.test/files', getAuthHeaders: async () => ({ 'x-idempotency-key': KEY }) }));
+    const handle = manager.createHandle(unkeyedInput, (h) => manager.startUpload(unkeyedInput, h));
+
+    await expect(handle.done()).rejects.toMatchObject({ code: 'FILEFN_CLIENT_FILE_ID_MISMATCH' });
+    expect(handle.uploadSessionId).toBeFalsy();
+    expect(handle.uploadSessionToken).toBeUndefined();
+    expect((manager as unknown as { session: unknown }).session).toBeNull();
     expect(requestUrls()).toEqual(['https://api.test/files/upload/init']);
   });
 });

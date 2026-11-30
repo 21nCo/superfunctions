@@ -435,8 +435,8 @@ export class UploadManager {
     if (!keyed && initResponse.status !== undefined && initResponse.status !== "pending") {
       throw createClientError(UPLOAD_RESULT_INVALID_ERROR, `An upload/init without a key reported a ${initResponse.status} session`, { uploadSessionId });
     }
-    if (initResponse.status !== "completed" && initResponse.fileId !== undefined && initResponse.fileId !== prepared.fileId) {
-      throw createClientError(UPLOAD_RESULT_INVALID_ERROR, 'The upload session names another file', { uploadSessionId });
+    if (initResponse.fileId !== undefined && initResponse.fileId !== prepared.fileId) { // checked for every status before anything is adopted
+      throw createClientError(initResponse.status === "completed" ? FILE_ID_MISMATCH_ERROR : UPLOAD_RESULT_INVALID_ERROR, 'The upload session names another file', { uploadSessionId, expectedFileId: prepared.fileId, actualFileId: initResponse.fileId });
     }
 
     this.session = {
