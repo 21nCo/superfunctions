@@ -1,0 +1,23 @@
+plugfn/core/README.md
+  s_87b8b542a38d13::t_e78beda72e5551 238
+plugfn/providers/src/cloudflare-tokens/minter.ts
+  s_87b8b542a38d13::t_d7c12e0ce00d06 65-66,379-383,391,395,481-484,564-579,583,594-595,601,605,631-637,641-652,723-726,745-750,819-823,1021-1022,1025
+plugfn/providers/tests/cloudflare-tokens/minter.test.ts
+  s_87b8b542a38d13::t_cb61060d7189ac 1334,1343,1345,1352-1353,1357-1387,1484-1552
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6c66de6a39b5badf0853f582456fcfc8129b2c89",
+  "prompts": {},
+  "sessions": {
+    "s_87b8b542a38d13": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dd170bba-3cc0-4f79-ab85-9a4f85ade2af",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

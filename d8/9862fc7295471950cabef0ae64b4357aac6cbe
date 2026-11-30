@@ -1,0 +1,51 @@
+clifn/create/src/create.ts
+  s_d9eb13673e2604::t_5df61ba40a482b 17,183-188,195-197,200-204,209-217,219,229-233,258-259,305-306
+clifn/create/tests/name.test.ts
+  s_d9eb13673e2604::t_1f734fbf1c0f3f 1,5,33-35,40,43-44,49-56,68-85,97-100
+clifn/create/README.md
+  s_d32d25bc986127::t_ba7840c9a22ba3 46,48
+clifn/create/src/name.ts
+  s_b6bb5ef83ef602::t_12ce80675b6091 10,13-22,25,49,79-80,108-110
+clifn/create/src/template.ts
+  s_d32d25bc986127::t_d3472deb8f289c 11,22-29,33,35-42,45-48,50-51
+clifn/create/template/.github/workflows/ci.yml
+  s_b6bb5ef83ef602::t_484e2da4a982fe 23
+clifn/create/template/README.md
+  s_d32d25bc986127::t_b8a4f1c2f74329 16,53
+clifn/create/tests/create.test.ts
+  s_d32d25bc986127::t_fd73a0d68929a9 102-111,345
+clifn/create/tests/template.test.ts
+  s_b6bb5ef83ef602::t_f0b593f11006bb 78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d89862fc7295471950cabef0ae64b4357aac6cbe",
+  "prompts": {},
+  "sessions": {
+    "s_b6bb5ef83ef602": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22784-2a54-7181-b3c9-83d6cbb62f3b",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_d32d25bc986127": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22799-c2ed-7872-945c-430490233d66",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    },
+    "s_d9eb13673e2604": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d25ef7ef-bd36-4c55-b523-d8b7274d479b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+apifn/cli/__tests__/mcp-command.test.ts
+  s_bf0544926f22ca::t_f718fc592430ca 1433-1448
+apifn/cli/src/commands/mcp.ts
+  s_bf0544926f22ca::t_573491d5de13a6 802-804,901-902,904-905,953,955,962,971
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "834a938862b58d52504a178e02505296429c66cf",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

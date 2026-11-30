@@ -1,0 +1,29 @@
+plugfn/core/README.md
+  s_233d11e8c99fe5::t_1319ec779d23f9 236,238
+plugfn/providers/src/cloudflare-tokens/grammar.ts
+  s_233d11e8c99fe5::t_830987aea464eb 114-115,137,139
+plugfn/providers/src/cloudflare-tokens/minter.ts
+  s_233d11e8c99fe5::t_5d5bded3e45854 6,127-147,258,260-265,371-377,394-401,410-422,425-436,438,440-446,448,457-458,462,469-482,484-485,490,495,505,514,521,524,526,529,533,545-547,558-560,564,580,588,592-593,600-608,627-628,630-631,636,639-640,658,668,673,675,678,681,684,687,689-690,695,701,704,714,754-755,762
+plugfn/providers/tests/cloudflare-tokens/helpers.ts
+  s_233d11e8c99fe5::t_b3e4a44c89e033 58-59,65-74,86,91-105
+plugfn/providers/tests/cloudflare-tokens/minter.test.ts
+  s_233d11e8c99fe5::t_2530c985ae6439 17,552-691
+plugfn/providers/src/cloudflare-tokens/policies.ts
+  s_233d11e8c99fe5::t_9bf65fdeb7776b 73,101
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d4e605d3dc2ceb7a87306301adea81e0796d8f12",
+  "prompts": {},
+  "sessions": {
+    "s_233d11e8c99fe5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22838-82b5-7b50-b7e3-9a0c46a52173",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

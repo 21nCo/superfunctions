@@ -1,0 +1,57 @@
+.github/workflows/ci.yml
+  s_b7546bb15c0313::t_0ee3d6ea45d417 535-538
+AGENTS.md
+  s_b7546bb15c0313::t_7c75cfeea6fb3c 63
+README.md
+  s_b7546bb15c0313::t_beadc97afa8df3 264-277
+billfn/bare/README.md
+  s_b7546bb15c0313::t_10ab2391246d6d 1-2
+billfn/bare/README.template.md
+  s_b7546bb15c0313::t_2b8e317ad1f406 1-56
+filefn/bare/README.md
+  s_b7546bb15c0313::t_98ef6cc8960e3c 1-2
+filefn/bare/README.template.md
+  s_b7546bb15c0313::t_4dafdd9053e903 1-49
+mailfn/facade/README.md
+  s_b7546bb15c0313::t_539f508da3abff 1-2
+mailfn/facade/README.template.md
+  s_b7546bb15c0313::t_6577bd75556bb8 1-49
+memoryfn/bare/README.md
+  s_b7546bb15c0313::t_788e5b01bc69ca 1-2
+memoryfn/bare/README.template.md
+  s_b7546bb15c0313::t_a7159d7abd4439 1-49
+package.json
+  s_b7546bb15c0313::t_ac2a7f40b9e5e5 66
+packages/superfunctions/README.md
+  s_b7546bb15c0313::t_a375eeefa8c16d 1-2
+packages/superfunctions/README.template.md
+  s_b7546bb15c0313::t_6bd0015954076f 1-72
+plugfn/bare/README.md
+  s_b7546bb15c0313::t_85544e174d961f 1-2
+plugfn/bare/README.template.md
+  s_b7546bb15c0313::t_1fec433ca84109 1-67
+reviewfn/bare/README.md
+  s_b7546bb15c0313::t_176823bfa0ddb1 1-2
+reviewfn/bare/README.template.md
+  s_b7546bb15c0313::t_9913d64c3e8aa5 1-57
+scripts/bare-readme.mjs
+  s_b7546bb15c0313::t_87090a12bfb653 1-332
+scripts/bare-readme.test.mjs
+  s_b7546bb15c0313::t_0c6393bb9dc04f 1-314
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c4434373264c86c7b34eb33995096aa3384739d7",
+  "prompts": {},
+  "sessions": {
+    "s_b7546bb15c0313": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1896e3e0-cbe7-4fb2-b40a-dbb9a6bdc4e0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+catchfn/typescript/test/errors.test.ts
+  s_233d11e8c99fe5::t_5394a19c4fbd6a 304-313
+catchfn/typescript/src/utils/stack.ts
+  s_233d11e8c99fe5::t_5394a19c4fbd6a 27-28,30-31,45-47,54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ac62616534e25af05e547c495ace8df9e1aecb8f",
+  "prompts": {},
+  "sessions": {
+    "s_233d11e8c99fe5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22838-82b5-7b50-b7e3-9a0c46a52173",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

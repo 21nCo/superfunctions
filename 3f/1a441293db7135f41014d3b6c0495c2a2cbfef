@@ -1,0 +1,32 @@
+langfn/docs/static/llms-full.txt
+  s_59469fa8305d98::t_f19ad1b9c92471 16,169
+  s_59469fa8305d98::t_452d195c2469da 290,318,418-419,421-422,425
+langfn/docs/content/docs/getting-started.md
+  s_59469fa8305d98::t_d8321d26633d79 6
+langfn/docs/content/docs/index.md
+  s_59469fa8305d98::t_bbc6576d0ace30 8
+langfn/COMPATIBILITY.md
+  s_59469fa8305d98::t_1dd223644d9173 3
+langfn/docs/content/docs/operations-and-limits.md
+  s_59469fa8305d98::t_eda149c39104f0 6
+langfn/docs/content/docs/reference/compatibility.md
+  s_59469fa8305d98::t_9581e392fba5b3 6
+langfn/docs/content/docs/reference/typescript.md
+  s_59469fa8305d98::t_d61c1a7c1f1ecc 12-13,15-16,19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3f1a441293db7135f41014d3b6c0495c2a2cbfef",
+  "prompts": {},
+  "sessions": {
+    "s_59469fa8305d98": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a8658564-8084-40fe-bb2d-001a0623c407",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

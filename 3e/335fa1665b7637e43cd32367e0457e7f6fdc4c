@@ -1,0 +1,31 @@
+langfn/admin/src/operator-service.ts
+  s_4870aa8655f766::t_53f4675cafcc8e 81-83,139-145,350-356,359,381,513-516,522
+langfn/admin/src/__tests__/admin.test.ts
+  s_b9bb01dc9943fe::t_7f46f0ccd93e7d 267,373-382,439-442,482,486,488
+langfn/typescript/src/observability/storage.ts
+  s_b9bb01dc9943fe::t_1a38bf7896a478 164
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3e335fa1665b7637e43cd32367e0457e7f6fdc4c",
+  "prompts": {},
+  "sessions": {
+    "s_4870aa8655f766": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22b13-1da6-7b42-b8d4-151255508dec",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_b9bb01dc9943fe": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8ca2e38b-5eaf-486f-9a04-35f0aa310a54",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
