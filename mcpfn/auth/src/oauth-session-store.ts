@@ -413,7 +413,7 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
   ): Promise<McpFnPendingAuthorizationBinding> {
     const value = this.currentPending(state);
     if (!value) return "missing";
-    if (value.codeVerifier) return value.codeVerifier === codeVerifier ? "bound" : "conflict";
+    if (value.codeVerifier) return sameBinding(value, codeVerifier, clientInformation) ? "bound" : "conflict";
     value.codeVerifier = codeVerifier;
     if (clientInformation) value.clientInformation = structuredClone(clientInformation);
     return "bound";
@@ -1025,7 +1025,7 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const { part, stored, generation, value } = await readPending(state);
         if (!value) return "missing";
-        if (value.codeVerifier) return value.codeVerifier === codeVerifier ? "bound" : "conflict";
+        if (value.codeVerifier) return sameBinding(value, codeVerifier, clientInformation) ? "bound" : "conflict";
         const bound = await write(part, { ...value, codeVerifier, ...(clientInformation ? { clientInformation } : {}) }, {
           ...(versioned ? { expectedVersion: stored.version! } : {}),
           ...retention(value),
@@ -1304,4 +1304,14 @@ function asPendingAuthorization(
 function isClientInformation(value: unknown): value is OAuthClientInformationMixed {
   return Boolean(value) && typeof value === "object" &&
     typeof (value as { client_id?: unknown }).client_id === "string";
+}
+
+/** A repeated binding is the first one only when it names the same verifier and client. */
+function sameBinding(
+  value: McpFnPendingAuthorization,
+  codeVerifier: string,
+  clientInformation: OAuthClientInformationMixed | undefined,
+): boolean {
+  return value.codeVerifier === codeVerifier &&
+    value.clientInformation?.client_id === clientInformation?.client_id;
 }

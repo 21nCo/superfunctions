@@ -344,7 +344,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         const signal = init?.signal ?? undefined;
         result = await this.coordinatedExchange(
           grant.codeVerifier,
-          async () => snapshotOf(await untilAborted(send(url, init), signal), signal),
+          async () => {
+            // Aborted while the exchange was checked: its code is never sent.
+            if (signal?.aborted) throw signal.reason;
+            return snapshotOf(await untilAborted(send(url, init), signal), signal);
+          },
         );
       } else {
         presented = grant.refreshToken;
@@ -372,9 +376,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
-    // A validated callback exchanges its code under the registration its
-    // authorization request named.
-    const bound = usableClientInformation(this.activeAuthorization?.authorization?.clientInformation);
+    // A callback exchanges its code under the registration its authorization
+    // request named: the one it validated, or (the SDK's own finishAuth) the
+    // one this instance started, whose verifier codeVerifier() hands out.
+    const bound = usableClientInformation((await this.exchangeAuthorization())?.clientInformation);
     if (bound) return structuredClone(bound);
     const information = usableClientInformation(await this.store.getClientInformation());
     if (information) this.rememberRegistration(information);
@@ -389,6 +394,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       // A save replaces the session's registration. A sign-in in progress
       // does not depend on it: its request bound the registration it named.
       await this.store.setClientInformation(value);
+      // A replacement supersedes what this instance remembered for its client_id.
+      this.registrations.delete(value.client_id);
       const usable = usableClientInformation(value);
       if (usable) this.rememberRegistration(usable);
       await this.emit("client-registration", "succeeded", undefined, {
@@ -402,6 +409,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       });
       throw error;
     }
+  }
+
+  private async exchangeAuthorization(): Promise<McpFnPendingAuthorization | undefined> {
+    if (this.activeAuthorization) return this.activeAuthorization.authorization;
+    if (!this.perFlow || !this.lastIssuedState) return undefined;
+    const pending = await this.store.getPendingAuthorization!(this.lastIssuedState);
+    return pending && this.now() < pending.expiresAt ? pending : undefined;
   }
 
   private rememberRegistration(value: OAuthClientInformationMixed): void {
@@ -588,6 +602,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       this.clearEpoch += 1;
       this.lastIssuedState = undefined;
     }
+    // A cleared registration is never bound to a later request from memory.
+    if (scope === "all" || scope === "client") this.registrations.clear();
     return this.store.clear(scope);
   }
 
@@ -1347,7 +1363,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     if (binding === "missing") throw unknownRequestState();
     if (binding === "conflict" && pkce) {
       throw Object.assign(
-        new Error("This MCP authorization is already bound to another PKCE challenge"),
+        new Error("This MCP authorization is already bound to another PKCE challenge or client registration"),
         { code: "MCPFN_PKCE_VERIFIER_CONFLICT" },
       );
     }

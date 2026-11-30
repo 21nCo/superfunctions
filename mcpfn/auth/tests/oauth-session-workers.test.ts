@@ -1237,6 +1237,36 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       await new Promise((resolve) => setTimeout(resolve, 10));
       await expect(worker(session()).tokens()).resolves.toBeUndefined();
     });
+
+    it("sends no code when its request aborts while the exchange is checked", async () => {
+      const session = sharedSession(kind);
+      const { state } = await startedFlow(session, "test-code-verifier-a");
+      const store = session();
+      const completing = worker(store);
+      await completing.validateAuthorizationState(state);
+      await expect(completing.codeVerifier()).resolves.toBe("test-code-verifier-a");
+      let checking!: () => void;
+      let release!: () => void;
+      const reached = new Promise<void>((resolve) => { checking = resolve; });
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const generation = store.getPendingAuthorizationGeneration!.bind(store);
+      store.getPendingAuthorizationGeneration = async () => {
+        checking();
+        await gate;
+        return generation();
+      };
+      const endpoint = tokenEndpoint();
+      const request = new AbortController();
+      const exchange = completing.coordinateFetch(endpoint.fetchFn)(TOKEN_URL, {
+        ...exchangeRequest("test-code-verifier-a"),
+        signal: request.signal,
+      });
+      await reached;
+      request.abort(Object.assign(new Error("test request abort"), { code: "TEST_REQUEST_ABORT" }));
+      release();
+      await expect(exchange).rejects.toMatchObject({ code: "TEST_REQUEST_ABORT" });
+      expect(endpoint.sent).toBe(0);
+    });
   },
 );
 
@@ -3264,6 +3294,41 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       const callback = worker(session());
       await callback.validateAuthorizationState(state);
       await expect(callback.clientInformation()).resolves.toBeUndefined();
+    });
+
+    it("exchanges the SDK's own finishAuth under the registration bound with its verifier", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      await provider.saveClientInformation(client("test-client-a"));
+      await request(provider, "test-client-a", "test-code-verifier-a");
+      await worker(session()).saveClientInformation(client("test-client-b"));
+      // No callback was validated: the flow this instance started supplies both.
+      await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: "test-client-a" });
+      await expect(provider.codeVerifier()).resolves.toBe("test-code-verifier-a");
+    });
+
+    it("refuses a repeated request for a flow that names another registration", async () => {
+      const session = sharedSession(kind);
+      const opened: URL[] = [];
+      const provider = worker(session(), { openAuthorization: (url: URL) => { opened.push(url); } });
+      await provider.saveClientInformation(client("test-client-a"));
+      const state = await request(provider, "test-client-a", "test-code-verifier-0");
+      await provider.saveClientInformation(client("test-client-b"));
+      await provider.saveCodeVerifier("test-code-verifier-0");
+      const again = authorizationUrl(state, "test-code-verifier-0");
+      again.searchParams.set("client_id", "test-client-b");
+      await expect(provider.redirectToAuthorization(again)).rejects.toMatchObject({ code: "MCPFN_PKCE_VERIFIER_CONFLICT" });
+      expect(opened).toHaveLength(1);
+      await expect(callbackClient(session, state)).resolves.toBe("test-client-a");
+    });
+
+    it("binds no registration a clear removed, even one this provider remembers", async () => {
+      const session = sharedSession(kind);
+      const provider = worker(session());
+      await provider.saveClientInformation(client("test-client-a"));
+      await provider.invalidateCredentials("all");
+      const state = await request(provider, "test-client-a", "test-code-verifier-0");
+      await expect(session().getPendingAuthorization!(state)).resolves.not.toHaveProperty("clientInformation");
     });
 
     it("completes overlapping starts on one provider each under its own registration", async () => {
