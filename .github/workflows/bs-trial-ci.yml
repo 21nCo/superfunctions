@@ -1,0 +1,269 @@
+name: CI (Blacksmith trial)
+
+on:
+  push:
+    branches: [blacksmith-quota-runs]
+    paths: [".github/blacksmith-trials/item211.json"]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels its older run. Every other run (a push to dev/next/main, the nightly run, a
+# manual run) gets a group of its own and always finishes: the release CI gate needs a successful full push run on the
+# exact release commit.
+
+jobs:
+  plan:
+    name: Plan
+    if: github.repository == '21nCo/superfunctions'
+    runs-on: ubuntu-latest
+    outputs:
+      plan_mode: ${{ steps.plan.outputs.plan_mode }}
+      base_ref: ${{ steps.plan.outputs.base_ref }}
+      changed_files_count: ${{ steps.plan.outputs.changed_files_count }}
+      run_js: ${{ steps.plan.outputs.run_js }}
+      full_js: ${{ steps.plan.outputs.full_js }}
+      has_js_build: ${{ steps.plan.outputs.has_js_build }}
+      has_js_test: ${{ steps.plan.outputs.has_js_test }}
+      has_js_lint: ${{ steps.plan.outputs.has_js_lint }}
+      has_js_typecheck: ${{ steps.plan.outputs.has_js_typecheck }}
+      js_build_filters: ${{ steps.plan.outputs.js_build_filters }}
+      js_test_filters: ${{ steps.plan.outputs.js_test_filters }}
+      js_lint_filters: ${{ steps.plan.outputs.js_lint_filters }}
+      js_typecheck_filters: ${{ steps.plan.outputs.js_typecheck_filters }}
+      run_devfn: ${{ steps.plan.outputs.run_devfn }}
+      devfn_test_filters: ${{ steps.plan.outputs.devfn_test_filters }}
+      run_python: ${{ steps.plan.outputs.run_python }}
+      full_python: ${{ steps.plan.outputs.full_python }}
+      python_matrix: ${{ steps.plan.outputs.python_matrix }}
+      run_mcpfn: ${{ steps.plan.outputs.run_mcpfn }}
+      mcpfn_only: ${{ steps.plan.outputs.mcpfn_only }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+
+      - name: Refresh common target branches
+        run: |
+          git fetch --no-tags --depth=1 origin dev || true
+          git fetch --no-tags --depth=1 origin next || true
+          git fetch --no-tags --depth=1 origin main || true
+
+      - name: Verify CI planner
+        run: node --test scripts/ci-plan.test.mjs
+
+      - name: Verify workflow action pins
+        run: node --test scripts/workflow-pins.test.mjs
+
+      # The standalone-script list (SFNS-307) must match turbo.json's global inputs and no package may use a script on
+      # it. These checks need no Turbo, so every pull request runs them, whatever the plan selects. The file's Turbo
+      # task-hash tests need an installed Turbo and run with `node --test scripts/turbo-cache-config.test.mjs`.
+      - name: Verify standalone script list
+        run: |
+          node --test --test-name-pattern="^standalone list: " scripts/turbo-cache-config.test.mjs
+
+      - name: Verify Turbo cache merge
+        run: node --test scripts/turbo-cache-merge.test.mjs
+
+      - name: Verify the Vitest JUnit preload
+        run: node --test scripts/ci-vitest-junit.test.mjs
+
+      # Every file a cacheable Turbo task reads from outside its package must be in that task's Turbo hash (SFNS-311).
+      # The guard asks Turbo, and this job installs no workspace dependencies, so it installs only the locked Turbo.
+      - name: Install Turbo
+        run: |
+          turbo_version="$(node -p "require('./package-lock.json').packages['node_modules/turbo'].version")"
+          npm install --no-save --no-package-lock --no-audit --no-fund --prefix "$RUNNER_TEMP/turbo" "turbo@${turbo_version}"
+          echo "TURBO_BIN=$RUNNER_TEMP/turbo/node_modules/turbo/bin/turbo" >> "$GITHUB_ENV"
+
+      - name: Verify Turbo task inputs
+        run: |
+          node --test scripts/turbo-inputs-guard.test.mjs
+          node scripts/turbo-inputs-guard.mjs
+
+      - name: Verify UIFn docs CLI resolution
+        run: node --test scripts/uifn-docs-cli-resolution.test.mjs
+
+      - name: Verify UIFn registry KMS signer
+        run: node --test scripts/sign-uifn-registry-kms.test.mjs
+
+      - name: Nested package-lock.json files are not tracked
+        run: |
+          node --test scripts/verify-package-lockfiles.test.mjs
+          node scripts/verify-package-lockfiles.mjs
+
+      # Ownership manifests (SFNS-122) with public semantics: superfunctions.owners.json must list every top-level path,
+      # root file, release slug and Python project, and every workflow outside the shared list carries the repository
+      # guard (SFNS-123). This job is guarded, so it never runs on 21nCo/super-functions.next; next runs
+      # `node scripts/verify-owners.mjs --repo next` from its own CI (live next check deferred to SFNS-160).
+      - name: Ownership manifest matches the tree
+        env:
+          OWNERS_REPO: public
+        run: |
+          node --test scripts/owners.test.mjs scripts/verify-owners.test.mjs
+          node scripts/verify-owners.mjs --repo "$OWNERS_REPO"
+
+      # The dev-push notifier (SFNS-126): trigger, repository guard, environment, token permissions and payload.
+      - name: Verify next sync notifier workflow
+        run: node --test scripts/notify-next-sync-workflow.test.mjs
+
+      # Pull requests build, typecheck and test only the packages they change plus their dependents; pushes to
+      # dev/next/main (which the release CI gate reads), the nightly run and manual runs plan every job.
+      - name: Build CI plan
+        id: plan
+        env:
+          CI_PLAN_MODE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
+        run: node scripts/ci-plan.mjs
+
+  # uifn-version-bump-retarget.yml reruns this job when a PR is edited, which is how a PR retargeted to dev gets it.
+  devfn:
+    name: DevFn tests
+    needs: plan
+    if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_devfn == 'true' && needs.plan.outputs.mcpfn_only != 'true')
+    runs-on: blacksmith-4vcpu-ubuntu-2404 # trial; was ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build trusted esbuild native binding
+        run: npm rebuild esbuild
+
+      - name: Build trusted SQLite native binding
+        run: npm rebuild better-sqlite3
+
+      - name: Ensure Rollup native package
+        run: node scripts/ci-install-rollup-native.mjs
+
+      - name: Install Rust WASM target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Show plan
+        run: |
+          echo "base: ${{ needs.plan.outputs.base_ref }}"
+          echo "full js: ${{ needs.plan.outputs.full_js }}"
+          echo "devfn test filters: ${{ needs.plan.outputs.devfn_test_filters }}"
+
+      # Turbo's task cache, as in the JavaScript job (SFNS-312). DevFn's own tasks are uncacheable (turbo.json).
+      - name: Turbo cache key
+        id: turbo-cache-key
+        run: echo "prefix=turbo-${RUNNER_OS}-node$(node -p 'process.versions.node.split(".")[0]')-${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Turbo cache
+        id: turbo-cache-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo/cache
+          key: ${{ steps.turbo-cache-key.outputs.prefix }}-${{ hashFiles('package-lock.json') }}-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.turbo-cache-key.outputs.prefix }}-${{ hashFiles('package-lock.json') }}-${{ github.sha }}-
+            ${{ steps.turbo-cache-key.outputs.prefix }}-${{ hashFiles('package-lock.json') }}-
+            ${{ steps.turbo-cache-key.outputs.prefix }}-
+
+      - name: Set the restored Turbo cache aside
+        if: github.event_name != 'pull_request'
+        run: |
+          if [ -d .turbo/cache ]; then
+            mv .turbo/cache "$RUNNER_TEMP/turbo-cache-aside"
+          fi
+
+      - name: Record the Turbo task hashes and the restored cache
+        id: turbo-cache-prepare
+        continue-on-error: true
+        run: |
+          ./node_modules/.bin/turbo run test --dry=json > "$RUNNER_TEMP/turbo-dry-run.json"
+          node scripts/turbo-cache-merge.mjs --record prepare --baseline --steps-dir "$RUNNER_TEMP/turbo-steps"
+
+      - name: Test
+        run: |
+          status=0
+          ./node_modules/.bin/turbo run test --concurrency=1 --summarize ${{ needs.plan.outputs.devfn_test_filters }} || status=$?
+          node scripts/turbo-cache-merge.mjs --record test --steps-dir "$RUNNER_TEMP/turbo-steps" || true
+          exit "$status"
+
+      - name: Merge and prune the Turbo cache
+        id: turbo-cache-merge
+        continue-on-error: true
+        if: >-
+          ${{ steps.turbo-cache-prepare.outcome == 'success' &&
+          (success() || (github.event_name == 'pull_request' && !cancelled())) }}
+        run: |
+          aside=()
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            aside=(--aside-dir "$RUNNER_TEMP/turbo-cache-aside")
+          fi
+          node scripts/turbo-cache-merge.mjs --merge --steps-dir "$RUNNER_TEMP/turbo-steps" --cache-dir .turbo/cache \
+            --dry-run "$RUNNER_TEMP/turbo-dry-run.json" "${aside[@]}"
+
+      - name: Save Turbo cache
+        continue-on-error: true
+        if: >-
+          ${{ !cancelled() && steps.turbo-cache-merge.outcome == 'success' &&
+          steps.turbo-cache-restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo/cache
+          key: ${{ steps.turbo-cache-restore.outputs.cache-primary-key }}
+
+  mcpfn:
+    name: McpFn release gate
+    needs: plan
+    if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_mcpfn == 'true')
+    runs-on: blacksmith-4vcpu-ubuntu-2404 # trial; was ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build trusted esbuild native binding
+        run: npm rebuild esbuild
+
+      - name: Build trusted SQLite native binding
+        run: npm rebuild better-sqlite3
+
+      - name: Ensure Rollup native package
+        run: node scripts/ci-install-rollup-native.mjs
+
+      - name: Install Chromium for McpFn auth tests
+        run: ./node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Run McpFn release gate
+        run: npm run gate:mcpfn-release
+        env:
+          MCPFN_ARTIFACT_DIR: artifacts/mcpfn
+
+      - name: Upload McpFn regression artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mcpfn-regression-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/mcpfn
+          if-no-files-found: warn
+          retention-days: 14
+
