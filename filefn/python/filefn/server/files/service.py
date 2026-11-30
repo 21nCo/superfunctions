@@ -66,7 +66,9 @@ class FileService:
         self.events = config.events
         self.logger = config.logger
         self.quota = config.quota
-        self.authorizer = config.authorizer or DefaultAuthorizer()
+        # Only an absent authorizer falls back to the defaults: a configured one
+        # is never replaced, even when the object itself is falsy.
+        self.authorizer = config.authorizer if config.authorizer is not None else DefaultAuthorizer()
         self.namespace = config.namespace
         self.signed_url_ttl_seconds = config.signed_url_ttl_seconds
 
@@ -250,7 +252,9 @@ class FileService:
         ctx: FileProviderContext,
         readable_grant_file_ids: Optional[Set[str]] = None,
     ) -> bool:
-        if await self.authorizer.can_read(file, ctx):
+        # Only a literal True from the authorizer allows; any other answer falls
+        # through to the unexpired read grants.
+        if await self.authorizer.can_read(file, ctx) is True:
             return True
         return file.fileId in (readable_grant_file_ids or set())
 

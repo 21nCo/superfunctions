@@ -647,6 +647,66 @@ async def test_integrated_artifact_reads_of_a_missing_parent_are_not_found() -> 
     )
 
 
+class _TruthyAnswerAuthorizer(_HostAuthorizer):
+    async def can_read(self, file: Any, ctx: Any) -> Any:
+        # A malformed host answer: truthy, but not a literal True.
+        return "yes"
+
+
+@pytest.mark.asyncio
+async def test_integrated_reads_allow_only_a_literal_true_host_answer() -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    storage = RecordingSigningStorage()
+    fn = _integrated(db, storage, _TruthyAnswerAuthorizer(readers=[]))
+    stranger = _ctx("user_999", tenant_id=None)
+
+    await _assert_artifact_reads_denied(fn.processing_service, storage, stranger)
+    with pytest.raises(Exception) as parent:
+        await fn.file_service.get_file("file_001", stranger)
+    assert getattr(parent.value, "code", "") == "FILEFN_FORBIDDEN"
+
+    # An unexpired read grant stays a separate basis for access.
+    await db.create(
+        model="filePermissions",
+        data={
+            "permissionId": "perm_valid",
+            "fileId": "file_001",
+            "userId": "user_999",
+            "tenantId": None,
+            "canRead": True,
+            "expiresAt": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+        },
+    )
+    assert len(await fn.list_artifacts({"fileId": "file_001"}, stranger)) == 1
+    await fn.get_artifact_download_url({"artifactId": "art_001"}, stranger)
+    assert len(storage.sign_calls) == 1
+
+
+class _FalsyHostAuthorizer(_HostAuthorizer):
+    def __len__(self) -> int:
+        return 0
+
+
+@pytest.mark.asyncio
+async def test_integrated_reads_keep_a_falsy_configured_authorizer() -> None:
+    db = FakeDB()
+    await _seed_file_and_artifact(db)
+    db.tables["files"][0]["visibility"] = "public"
+    storage = RecordingSigningStorage()
+    authorizer = _FalsyHostAuthorizer(readers=[])
+    assert not authorizer
+    fn = _integrated(db, storage, authorizer)
+    owner = _ctx("user_123")
+
+    # The defaults would admit the owner of a public file; the configured host refuses.
+    assert fn.file_service.authorizer is authorizer
+    await _assert_artifact_reads_denied(fn.processing_service, storage, owner)
+    with pytest.raises(Exception) as parent:
+        await fn.file_service.get_file("file_001", owner)
+    assert getattr(parent.value, "code", "") == "FILEFN_FORBIDDEN"
+
+
 @pytest.mark.asyncio
 async def test_processing_events_preserve_request_id() -> None:
     db = FakeDB()

@@ -134,7 +134,7 @@ The `FileFnConfig` model accepts the following parameters:
 | `namespace` | `str` | Table prefix for database (default: `'filefn'`). |
 | `policies` | `List[Policy]` | Custom storage/access policies. |
 | `processing` | `Dict` | Configuration for file processing (thumbnails, etc.). |
-| `authorizer` | `Authorizer` | Optional custom authorization logic. Its read decision (with read grants) also decides who may list and download a file's artifacts. |
+| `authorizer` | `Authorizer` | Optional custom authorization logic. Its read decision (with read grants) also decides who may list and download a file's artifacts. Only a literal `True` from `can_read` allows; the defaults apply only when it is `None`. |
 | `quota` | `QuotaProvider` | Optional quota management provider. |
 | `signed_url_ttl_seconds` | `int` | TTL for generated signed URLs (default: `900`). |
 | `upload_session_ttl_seconds` | `int` | TTL for pending upload sessions (default: `86400`). |
