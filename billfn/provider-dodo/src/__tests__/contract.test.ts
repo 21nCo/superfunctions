@@ -884,12 +884,35 @@ describe('refundCharge -> POST /refunds', () => {
       'POST /refunds': recorded.createRefund.response
     });
 
-    const partial = await provider(api.fetchMock).refundCharge?.(refundInput({ mode: 'custom', amount: 600 }));
-    const full = await provider(api.fetchMock).refundCharge?.(refundInput());
+    const totals: Array<{ total: number; callsBefore: number }> = [];
+    const recordChargeTotal = async (total: number) => {
+      totals.push({ total, callsBefore: api.calls.length });
+    };
+    await provider(api.fetchMock).refundCharge?.({ ...refundInput({ mode: 'custom', amount: 600 }), recordChargeTotal });
+    await provider(api.fetchMock).refundCharge?.({ ...refundInput(), recordChargeTotal });
 
-    expect(partial?.chargeAmount).toBe((recorded.getSubscriptionPayment.response as { total_amount: number }).total_amount);
-    // A full refund does not read the payment, so it reports no total.
-    expect(full?.chargeAmount).toBeUndefined();
+    // Recorded once the payment was read and before the refund was posted; a full refund does not read the payment.
+    expect(totals).toEqual([
+      { total: (recorded.getSubscriptionPayment.response as { total_amount: number }).total_amount, callsBefore: 1 }
+    ]);
+  });
+
+  it('sends no refund when BillFn cannot record the payment total', async () => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      [`GET /payments/${PAYMENT_ID}/line-items`]: recorded.getPaymentLineItems.response,
+      'POST /refunds': recorded.createRefund.response
+    });
+
+    await expect(
+      provider(api.fetchMock).refundCharge?.({
+        ...refundInput({ mode: 'custom', amount: 600 }),
+        recordChargeTotal: async () => {
+          throw new Error('ledger store unavailable');
+        }
+      })
+    ).rejects.toMatchObject({ details: { refundDispatch: 'not_sent' } });
+    expect(paths(api.calls)).toEqual([`GET /payments/${PAYMENT_ID}`]);
   });
 
   it('refuses a partial amount in another currency than the payment before creating a refund', async () => {

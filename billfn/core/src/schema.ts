@@ -264,10 +264,10 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       providerChargeId: { type: 'string', required: false },
       providerRefundId: { type: 'string', required: false },
       idempotencyKey: { type: 'string', required: false },
+      dispatchReference: { type: 'string', required: false },
       mode: { type: 'string', required: true },
       amount: { type: 'number', required: false },
       currency: { type: 'string', required: false },
-      chargeAmount: { type: 'number', required: false },
       reason: { type: 'string', required: false },
       status: { type: 'string', required: true },
       operationStatus: { type: 'string', required: true },
@@ -279,20 +279,21 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
     indexes: [
       { name: 'refunds_subscription_idx', fields: ['subscriptionId', 'updatedAt'] },
       { name: 'refunds_provider_charge_idx', fields: ['provider', 'providerChargeId'] },
-      { name: 'refunds_provider_refund_idx', fields: ['provider', 'providerRefundId'], unique: true },
-      { name: 'refunds_idempotency_idx', fields: ['billingAccountId', 'idempotencyKey'], unique: true }
+      { name: 'refunds_provider_refund_idx', fields: ['provider', 'providerRefundId'], unique: true }
     ]
   };
 
-  // One row per (provider, charge), with an id derived from them: it names the one full refund admitted for the charge.
-  const refundClaims: TableSchema = {
-    modelName: 'refundClaims',
+  // One record per (provider, charge reference), with an id derived from them: every decision about the charge's
+  // refunds is a conditional write on its revision (see the refunds section of the server setup docs).
+  const refundLedgers: TableSchema = {
+    modelName: 'refundLedgers',
     fields: {
       id: { type: 'string', required: true, unique: true },
       provider: { type: 'string', required: true },
-      providerChargeId: { type: 'string', required: false },
-      subscriptionId: { type: 'string', required: false },
-      refundId: { type: 'string', required: true },
+      reference: { type: 'string', required: true },
+      chargeTotal: { type: 'number', required: false },
+      entries: { type: 'json', required: true },
+      revision: { type: 'number', required: true },
       createdAt: { type: 'string', required: true },
       updatedAt: { type: 'string', required: true }
     }
@@ -371,7 +372,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
     webhookReceipts,
     billingEvents,
     refunds,
-    refundClaims,
+    refundLedgers,
     subscriptionChangeRequests,
     reconciliationJobs,
     reconciliationCursors,

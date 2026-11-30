@@ -18,7 +18,7 @@ description: The normalized BillFn persistence model in the current TypeScript c
 | `webhookReceipts` | Dedupe and audit trail for provider webhook deliveries |
 | `billingEvents` | Internal normalized billing event stream |
 | `refunds` | Normalized refund and revoke operations |
-| `refundClaims` | One row per provider and charge naming the one full refund admitted for it |
+| `refundLedgers` | One record per provider and charge reference ordering every decision about the charge's refunds |
 | `subscriptionChangeRequests` | Subscription change intent and fallback tracking |
 | `reconciliationJobs` | Operational replay and sync jobs |
 | `reconciliationCursors` | Provider backfill cursors |
@@ -65,7 +65,7 @@ The Python SDK mirrors schema version `7`. Both helpers expose the same seventee
 
 ### Schema 6 to 7 (`@billfn/core` 0.9.0)
 
-Version `7` adds three optional fields to `refunds`: `idempotencyKey` (string), `chargeAmount` (number, the charge total in minor units a provider reported while refunding) and `clientAction` (json, the provider's client action, returned again when a retry answers the stored refund), and one unique index, `refunds_idempotency_idx` on `billingAccountId, idempotencyKey`. It also adds the `refundClaims` table (`id`, `provider`, `providerChargeId`, `subscriptionId`, `refundId`, `createdAt`, `updatedAt`): one row per provider and charge, with an id derived from them, naming the one full refund admitted for the charge. Create them before deploying `@billfn/core` 0.9.0: every `refundCharge` writes the refund (with `status: "pending"`) before calling the provider, and a full refund first takes its charge's claim, and a keyed refund's id is derived from its billing account and key, so its unique `id` holds one refund per key even on adapters that do not create the index. Rows without a key leave `idempotencyKey` null, which the unique index does not constrain on Postgres, MySQL or SQLite (D1). No backfill is needed. The migration is additive, so rolling back to 0.8.x leaves the fields and index unused; refunds written as `pending` by 0.9.0 whose dispatch never answered stay `pending`.
+Version `7` adds three optional fields to `refunds`: `idempotencyKey` (string), `dispatchReference` (string, the provider reference the refund was sent against: the charge, or the subscription's provider reference without one) and `clientAction` (json, the provider's client action, returned again when a retry answers the stored refund). It also adds the `refundLedgers` table (`id`, `provider`, `reference`, `chargeTotal`, `entries` json, `revision` number, `createdAt`, `updatedAt`): one record per provider and charge reference, with an id derived from them, whose `revision` fences every change to the charge's refunds. Create them before deploying `@billfn/core` 0.9.0: every `refundCharge` writes the refund (with `status: "pending"`) before calling the provider and is sent only after its charge's ledger admits it. A keyed refund's id is derived from its billing account and key, so its unique `id` holds one refund per key on every adapter; no index is placed on the raw key, whose comparison would follow the database collation. No backfill is needed. The migration is additive, so rolling back to 0.8.x leaves the fields and table unused; refunds written as `pending` by 0.9.0 whose dispatch never answered stay `pending`.
 
 ### Schema 5 to 6 (`@billfn/core` 0.6.0)
 

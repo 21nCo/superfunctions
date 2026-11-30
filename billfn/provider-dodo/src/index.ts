@@ -513,7 +513,6 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
         payment_id: paymentId,
         reason: input.reason
       };
-      let chargeAmount: number | undefined;
       // Everything before POST /refunds only reads and checks: a failure there sent no refund.
       try {
         if ((input.mode === 'custom' || input.mode === 'prorated_remaining_period') && input.amount !== undefined) {
@@ -524,8 +523,11 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
           const markers = await readDodoRefundMarkers(payment, (subscriptionId) => get('subscriptions', subscriptionId));
           const currency = assertDodoRefundCurrency(input, payment, markers);
           // The payment's total, in the paid currency the refund amount was just shown to be in, lets BillFn refuse a
-          // full refund once partial refunds have returned all of it.
-          chargeAmount = readDodoChargeAmount(payment);
+          // full refund once partial refunds have returned all of it. BillFn records it before the refund is sent.
+          const chargeTotal = readDodoChargeAmount(payment);
+          if (chargeTotal !== undefined) {
+            await input.recordChargeTotal?.(chargeTotal);
+          }
           // Dodo refunds part of a payment only through its line items, each up to its refundable amount, read in
           // the paid currency (without it Dodo answers in the settlement currency).
           const lineItems = await requestJson(fetchImpl, dodoUrl(baseUrl, ['payments', paymentId, 'line-items'], { currency }), {
@@ -535,7 +537,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
           Object.assign(refundBody, { items: allocateDodoPartialRefund(input.amount, lineItems, currency), currency });
         }
       } catch (error) {
-        throw withRefundDispatchPhase(error, 'not_sent', chargeAmount);
+        throw withRefundDispatchPhase(error, 'not_sent');
       }
 
       let response: DodoMutationResponse;
@@ -547,7 +549,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
         });
       } catch (error) {
         // No answer arrived (a transport failure or the deadline): the request may have reached Dodo.
-        throw withRefundDispatchPhase(error, 'unknown', chargeAmount);
+        throw withRefundDispatchPhase(error, 'unknown');
       }
       if (!response.ok) {
         // A 4xx answer is Dodo refusing the refund; a 5xx or gateway answer does not say whether Dodo created it.
@@ -556,8 +558,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
           message: `Dodo request failed with status ${response.error.status}`,
           details: {
             ...response.error,
-            refundDispatch: response.error.status >= 500 ? 'unknown' : 'refused',
-            ...(chargeAmount !== undefined ? { chargeAmount } : {})
+            refundDispatch: response.error.status >= 500 ? 'unknown' : 'refused'
           }
         });
       }
@@ -572,8 +573,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
           details: {
             ...(providerRefundId ? { providerRefundId } : {}),
             status: 'failed',
-            refundDispatch: 'refused',
-            ...(chargeAmount !== undefined ? { chargeAmount } : {})
+            refundDispatch: 'refused'
           }
         });
       }
@@ -582,7 +582,6 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       return {
         operationStatus: 'applied',
         providerRefundId: readString(refund, ['refund_id', 'id']),
-        ...(chargeAmount !== undefined ? { chargeAmount } : {}),
         raw: committedRaw(response)
       } satisfies BillFnProviderOperationResult;
     },
@@ -1138,18 +1137,16 @@ function readDodoRefundSettlement(
 
 /**
  * The error a refund dispatch throws, saying how far the refund got (`details.refundDispatch`): BillFn marks the
- * refund failed only when it was not sent or was refused. It also carries the charge total read before the failure
- * (`details.chargeAmount`). An error that is not BillFn's own becomes a provider error.
+ * refund failed only when it was not sent or was refused. An error that is not BillFn's own becomes a provider error.
  */
-function withRefundDispatchPhase(error: unknown, phase: BillFnRefundDispatchPhase, chargeAmount?: number): Error {
+function withRefundDispatchPhase(error: unknown, phase: BillFnRefundDispatchPhase): Error {
   const record = typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : {};
-  const learned = chargeAmount !== undefined ? { chargeAmount } : {};
   const code = record.code;
   if (typeof code === 'string' && code.startsWith('BILLFN_')) {
     return createBillFnError({
       code: code as Parameters<typeof createBillFnError>[0]['code'],
       message: typeof record.message === 'string' ? record.message : undefined,
-      details: { ...(asPlainRecord(record.details) ?? {}), refundDispatch: phase, ...learned },
+      details: { ...(asPlainRecord(record.details) ?? {}), refundDispatch: phase },
       ...(typeof record.retryable === 'boolean' ? { retryable: record.retryable } : {})
     });
   }
@@ -1159,7 +1156,7 @@ function withRefundDispatchPhase(error: unknown, phase: BillFnRefundDispatchPhas
       phase === 'unknown'
         ? `Dodo refund request failed without an answer; whether Dodo refunded is unknown (${describeError(error)})`
         : `Dodo refund failed before it was sent (${describeError(error)})`,
-    details: { refundDispatch: phase, ...learned },
+    details: { refundDispatch: phase },
     retryable: phase !== 'unknown'
   });
 }

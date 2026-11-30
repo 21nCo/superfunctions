@@ -197,10 +197,13 @@ refund (after a timeout or a lost response, for example).
   failure or deadline after it was sent, or a `5xx` or gateway answer), the
   refund stays `pending` with `operationStatus: "unknown"` and the call fails
   with the provider's error; a retry with the key answers the pending refund
-  and never sends another. Either way the refund keeps what the adapter
-  learned before it failed: the provider refund id of a refund the provider
-  reported as failed, and the charge total it read (`details.providerRefundId`
-  and `details.chargeAmount` on the error).
+  and never sends another. Either way the refund keeps the provider refund id
+  of a refund the provider reported as failed (`details.providerRefundId` on
+  the error).
+- A refund whose call stopped after writing it and before it was admitted for
+  sending (below) is answered as `pending` for a minute; after that, a retry
+  with its key records it as never sent and answers it `failed`
+  (`refundDispatch` `not_sent`), and the stopped call can no longer send it.
 - Without a key, every call is a new refund, as before.
 
 A provider adapter says how far a failed refund got as `details.refundDispatch`
@@ -214,32 +217,36 @@ make its Advanced Commerce token as `not_sent`, a `4xx` answer to the revoke as
 after a `BILLFN_PROVIDER_ERROR` or an error that is not BillFn's, and marks it
 `failed` after any other BillFn error.
 
+Every decision about a charge's refunds is one conditional write on its
+refund ledger: one `refundLedgers` record per provider and charge reference
+(the charge, or the subscription's provider reference when the charge has
+none), with an id derived from them. It lists the refunds admitted for sending
+with their answers and settlements, and the charge total the provider
+reported. A refund is sent only after the write that admits it to the ledger,
+which decides against everything an answer, a settlement or another admission
+wrote before it, so it does not depend on database transactions. Refund rows
+follow the ledger and are never read to decide.
+
 A full refund answers `409 BILLFN_CONFLICT` without calling the provider when
-the charge already has a `pending` or `succeeded` full refund
-(`details.reason` `charge_fully_refunded`), when another full refund of the
-charge is being recorded (`full_refund_in_progress`, retryable), or when its `pending` and `succeeded` partial refunds add up to the
-charge total the provider reported while refunding
-(`partial_refunds_cover_charge`; Dodo reports the payment's `total_amount`
-with a partial refund). A full refund first takes the charge's claim, one
-`refundClaims` record per provider and charge: of concurrent full refunds of one
-charge exactly one takes it and is sent. The claim passes to a later full
-refund once its refund failed or was left to the customer (an Apple refund
-request), or a minute after it was taken when its refund was never written. A
-full refund confirms the claim after writing its row and before it is sent; one
-whose claim was taken over meanwhile is marked `failed` and answers a retryable
-`409 BILLFN_CONFLICT` (`full_refund_claim_lost`) without reaching the provider.
-Once the claim is confirmed, the charge's refunds are checked again, so a full
-refund that became `succeeded` or partial refunds that came to cover the charge
-meanwhile still answer `409` and mark the refund `failed` without sending it.
-A full refund whose claim or recheck could not be read (a storage error) is
-marked `failed` and is not sent. When a provider event or answer later makes a
-failed or customer-held full refund `pending` or `succeeded`, the claim moves
-back to it, so a full refund that took it over meanwhile is not sent. A claim
-names only a refund of its own charge: when an idempotency key names a refund
-of another charge, the call answers `409` and leaves this charge free. A
-`pending` full refund whose outcome is unknown holds the charge until its
-provider event settles it. Partial refunds stay allowed
-while the provider reports a refundable balance.
+the charge's ledger holds a `pending` or `succeeded` full refund
+(`details.reason` `charge_fully_refunded`), or `pending` and `succeeded`
+partial refunds that add up to the charge total
+(`partial_refunds_cover_charge`). Of concurrent full refunds of one charge
+exactly one is sent; a full refund refused after its row was written is marked
+`failed` with `refundDispatch` `not_sent`. The Dodo adapter reads the payment's
+`total_amount` before a partial refund and BillFn stores it in the ledger
+before the refund is posted (`recordChargeTotal` on the adapter input), so the
+total survives a lost answer; if it cannot be stored the refund is not sent. A
+refund whose admission could not be written is marked `failed` and not sent. A
+`pending` refund whose outcome is unknown, including one admitted whose call
+stopped before the provider answered, holds the charge until its provider event
+settles it, and is never sent again. A refund that failed, or that the provider
+left to the customer (an Apple refund request), does not hold it. When an
+idempotency key names a refund of another charge, the call answers `409`
+(`idempotency_key_reused`) and leaves this charge free. Keys are compared
+exactly: a keyed refund's id is derived from its billing account and key, and
+no index compares the raw key under a database collation. Partial refunds stay
+allowed while the provider reports a refundable balance.
 
 The provider's refund event settles the stored refund: Dodo's
 `refund.succeeded` and `refund.failed`, and Apple's `REFUND` notification.
@@ -249,14 +256,18 @@ one refund still awaiting its outcome without a provider refund id (`pending`,
 `requires_action`, or `succeeded` from an accepted answer that named no id)
 that agrees with the event's `amount`: a partial refund by its amount, a full
 refund by what the charge's other refunds left of the total the provider
-reported (Dodo may call that refund partial). Apple's `REFUND` names no refund
+reported (Dodo may call that refund partial). An event that names a failed
+refund by an id no refund holds never settles a refund whose outcome is
+unknown, so a late failure of another refund cannot release it. Apple's
+`REFUND` names no refund
 and no amount: it refunds the whole transaction, and settles every full refund
 of it still awaiting its outcome, including Advanced Commerce revokes (whose
 provider refund id is Apple's request reference) and repeated requests left to
-the customer; an event without a refund id or amount that says it is partial
-settles none of them. An event that names a refund id no row holds, or matches
+the customer, also when the refund was sent against the subscription's
+reference because no charge was stored (`dispatchReference`); an event without
+a refund id or amount that says it is partial settles none of them. An event that names a refund id no row holds, or matches
 no single refund, while a refund of its charge is still waiting for its provider
-answer (up to two minutes after the refund was written) is deferred with a
+answer (up to two minutes after the refund was admitted) is deferred with a
 retryable `409 BILLFN_CONFLICT` (`refund_settlement_uncorrelated`): the
 rest of the event, such as its billing state, is applied, its receipt stays
 unprocessed, and the event is applied again once the answer has named its
@@ -271,8 +282,9 @@ accepts a refund as `pending` and BillFn records an accepted refund as
 the event. If the refund's own answer later names another provider refund id
 than the event did, the event was another refund's: the answer replaces its
 settlement. A redelivery, or an event the provider issued before the one that
-settled the refund (Dodo's signed `timestamp`), changes nothing, also when the
-two arrive at once. A refund that failed this way no longer holds the charge,
+settled the refund (Dodo's signed `timestamp`), changes nothing in the
+ledger, also when the two arrive at once; a redelivery still writes the
+settlement onto every refund row it named whose earlier write was lost. A refund that failed this way no longer holds the charge,
 so it can be refunded again.
 
 Prorated refund settlement is unchanged: BillFn records the amount the caller

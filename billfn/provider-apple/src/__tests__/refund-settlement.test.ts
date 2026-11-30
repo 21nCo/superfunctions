@@ -122,7 +122,7 @@ async function subscribed(options: SubscribedOptions = {}) {
   const refunds = () => db.findMany<BillFnRefund>({ model: 'refunds', where: [], namespace: 'billfn' });
   const revokes = () =>
     fetchMock.mock.calls.filter(([url]) => String(url).includes('/subscription/revoke/')).length;
-  return { billfn, subject, deliver, refunds, revokes, verified: verified.data };
+  return { billfn, db, subject, deliver, refunds, revokes, verified: verified.data };
 }
 
 describe('Apple refund settlement', () => {
@@ -163,6 +163,27 @@ describe('Apple refund settlement', () => {
 
     const rows = await env.refunds();
     expect(rows.map((row) => row.status)).toEqual(['succeeded', 'succeeded']);
+    await expect(env.billfn.refundCharge({ subject: env.subject, subscriptionId: env.verified.subscription.id })).rejects.toMatchObject({
+      code: 'BILLFN_CONFLICT',
+      details: { reason: 'charge_fully_refunded' }
+    });
+  });
+
+  it('settles a refund sent against the subscription reference of a subscription with no stored charge with its REFUND', async () => {
+    const env = await subscribed();
+    await env.db.updateMany({ model: 'subscriptions', where: [], data: { providerChargeId: null }, namespace: 'billfn' });
+    const refunded = await env.billfn.refundCharge({ subject: env.subject });
+    expect(refunded.ok && refunded.data.refund).toMatchObject({ status: 'requires_action', dispatchReference: 'orig_refund' });
+    expect(refunded.ok && refunded.data.refund.providerChargeId).toBeFalsy();
+
+    expect((await env.deliver('notif_refund_subscription', 'REFUND')).ok).toBe(true);
+
+    expect(await env.refunds()).toEqual([
+      expect.objectContaining({
+        status: 'succeeded',
+        metadata: expect.objectContaining({ billfnSettlement: expect.objectContaining({ providerEventId: 'notif_refund_subscription' }) })
+      })
+    ]);
     await expect(env.billfn.refundCharge({ subject: env.subject, subscriptionId: env.verified.subscription.id })).rejects.toMatchObject({
       code: 'BILLFN_CONFLICT',
       details: { reason: 'charge_fully_refunded' }

@@ -16,7 +16,7 @@ def test_schema_exposes_expected_version_and_tables() -> None:
         "webhookReceipts",
         "billingEvents",
         "refunds",
-        "refundClaims",
+        "refundLedgers",
         "subscriptionChangeRequests",
         "reconciliationJobs",
         "reconciliationCursors",

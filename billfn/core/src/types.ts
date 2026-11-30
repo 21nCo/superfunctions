@@ -350,11 +350,14 @@ export interface BillFnRefund {
   providerRefundId?: string;
   /** The caller's idempotency key, unique within the billing account. */
   idempotencyKey?: string;
+  /**
+   * The provider reference the refund was sent against: `providerChargeId`, or the subscription's
+   * `providerSubscriptionId` when the charge has none. A provider refund event is matched to the refund by it.
+   */
+  dispatchReference?: string;
   mode: BillFnRefundMode;
   amount?: number;
   currency?: string;
-  /** The charge's total in minor units of `currency`, when the provider reported it while refunding. */
-  chargeAmount?: number;
   reason?: string;
   /**
    * `pending` from before dispatch until the provider answers; a provider refund event (`refund.succeeded` or
@@ -466,11 +469,6 @@ export interface BillFnProviderOperationResult {
   billingState?: BillFnVerifiedBillingState | null;
   clientAction?: BillFnClientAction;
   providerRefundId?: string;
-  /**
-   * For a refund: the charge's total in minor units of the refund currency, when the provider read it. BillFn
-   * refuses a full refund once the charge's stored partial refunds add up to it.
-   */
-  chargeAmount?: number;
   raw?: Record<string, unknown>;
 }
 
@@ -479,8 +477,8 @@ export interface BillFnProviderOperationResult {
  * `refundCharge` throws: `not_sent` (it failed before the refund request left), `refused` (the provider answered
  * that it did not create the refund) or `unknown` (the request may have reached the provider). Without it, BillFn
  * treats a `BILLFN_PROVIDER_ERROR` or a non-BillFn error as `unknown` and any other BillFn error as `not_sent`. The
- * error may also carry what the adapter learned before it failed, which BillFn keeps on the refund:
- * `details.providerRefundId` and `details.chargeAmount` (as on `BillFnProviderOperationResult`).
+ * error may also carry the provider refund id the provider named while refusing it (`details.providerRefundId`),
+ * which BillFn keeps on the refund.
  */
 export type BillFnRefundDispatchPhase = 'not_sent' | 'refused' | 'unknown';
 
@@ -593,6 +591,12 @@ export interface BillFnRefundChargeInput {
    */
   currency?: string;
   reason?: string;
+  /**
+   * Records the charge's total, in minor units of `currency`, once the adapter has read it from the provider. Await
+   * it before sending the refund, and treat its error as a failure before sending: BillFn refuses a full refund once
+   * the charge's partial refunds add up to the total, so it must be stored even if the refund's answer is lost.
+   */
+  recordChargeTotal?: (amount: number) => Promise<void>;
 }
 
 export interface BillFnRestorePurchasesInput {

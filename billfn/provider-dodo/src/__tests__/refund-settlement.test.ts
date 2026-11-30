@@ -37,6 +37,8 @@ function createDodoApi(answerRefund: RefundAnswer) {
         subscription_id: null,
         subscription_ids: [],
         product_cart: [{ product_id: item!.product_id, quantity: 1 }],
+        currency: 'USD',
+        total_amount: lifetimePrice.amount,
         refunds: [],
         disputes: [],
         metadata: body.metadata
@@ -45,6 +47,13 @@ function createDodoApi(answerRefund: RefundAnswer) {
     }
     if (path === '/checkouts/cks_dodo_lifetime' && payment) {
       return Response.json({ id: 'cks_dodo_lifetime', created_at: '2026-11-10T00:00:00Z', payment_id: 'pay_dodo_lifetime', payment_status: 'succeeded' });
+    }
+    if (path === '/payments/pay_dodo_lifetime/line-items' && payment) {
+      return Response.json({
+        currency: 'USD',
+        partial_refund_allowed: true,
+        items: [{ items_id: lifetimePrice.providerProductId, amount: lifetimePrice.amount, refundable_amount: lifetimePrice.amount }]
+      });
     }
     if (path === '/payments/pay_dodo_lifetime' && payment) {
       if (reads.fail) {
@@ -58,7 +67,11 @@ function createDodoApi(answerRefund: RefundAnswer) {
     }
     return Response.json({ message: 'not found' }, { status: 404 });
   }) as typeof fetch;
-  return { fetchMock, refundPosts, reads };
+  /** Lists a refund on the payment, as Dodo does once it created the refund. */
+  const listRefund = (refund: Record<string, unknown>) => {
+    (payment!.refunds as unknown[]).push(refund);
+  };
+  return { fetchMock, refundPosts, reads, listRefund };
 }
 
 /** A Dodo webhook delivery signed as Standard Webhooks specifies. */
@@ -127,6 +140,38 @@ describe('Dodo refund settlement', () => {
     await expect(
       env.billfn.refundCharge({ subject: env.subject, subscriptionId: settled!.subscriptionId })
     ).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+    expect(env.api.refundPosts).toHaveLength(1);
+  });
+
+  it('keeps the payment total read before a partial refund whose answer was lost, refusing a full refund once partials cover it', async () => {
+    const env = await purchased(async () => {
+      throw new TypeError('fetch failed: connection reset');
+    });
+
+    await expect(
+      env.billfn.refundCharge({ subject: env.subject, mode: 'custom', amount: lifetimePrice.amount, idempotencyKey: 'whole-amount' })
+    ).rejects.toBeDefined();
+    const [pending] = await env.refunds();
+    expect(pending).toMatchObject({ status: 'pending', operationStatus: 'unknown', amount: lifetimePrice.amount });
+    // Partial refunds that may cover the payment refuse a full refund already, before any settlement.
+    await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toMatchObject({
+      code: 'BILLFN_CONFLICT',
+      details: { reason: 'partial_refunds_cover_charge' }
+    });
+
+    env.api.listRefund({ refund_id: 'ref_dodo_whole', amount: lifetimePrice.amount, currency: 'USD', status: 'succeeded', is_partial: true });
+    const handled = await env.billfn.handleWebhook(
+      dodoWebhook(
+        'msg_partial_ok',
+        refundWebhook('refund.succeeded', { refund_id: 'ref_dodo_whole', status: 'succeeded', amount: lifetimePrice.amount, is_partial: true })
+      )
+    );
+    expect(handled.ok).toBe(true);
+    expect((await env.refunds())[0]).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_dodo_whole' });
+    await expect(env.billfn.refundCharge({ subject: env.subject, subscriptionId: pending!.subscriptionId })).rejects.toMatchObject({
+      code: 'BILLFN_CONFLICT',
+      details: { reason: 'partial_refunds_cover_charge' }
+    });
     expect(env.api.refundPosts).toHaveLength(1);
   });
 
