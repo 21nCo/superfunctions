@@ -703,7 +703,9 @@ describe('client-replay-response-validation-lax: a response that does not identi
     ['completed', { fileId: FILE_ID, versionId: 'ver_1' }],
     ['aborted', {}],
     ['expired', {}],
-  ])('refuses an unkeyed init that reports a %s session: no version adopted, no end confirmed', async (status, extra) => {
+    ['in_progress', { completionStarted: true }],
+    ['in_progress', {}],
+  ])('refuses an unkeyed init that reports a %s session %j: nothing adopted, signed or completed', async (status, extra) => {
     mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', status, totalParts: 1, chunkSizeBytes: 100, ...extra } }));
 
     const error = await manager().startUpload(unkeyedInput).catch((e: unknown) => e);
@@ -769,6 +771,17 @@ describe('client-legacy-expiry-wire-contract: a timed-out session on server 0.7.
     expect(requestUrls().at(-1)).toBe(refusedUrl);
   });
 
+  it('relabels only the decoded 410 refusal: the same code on another status stays as it is', async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: legacyReplay }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, data: { uploadSessionId: 'ups_1', fileId: FILE_ID, status: 'pending', totalParts: 2, chunkSizeBytes: 5, fileSize: 10, recordedParts: [] } }))
+      .mockResolvedValueOnce(jsonResponse({ ok: false, error: { code: 'FILEFN_UPLOAD_EXPIRED', message: 'expired' } }, 400));
+
+    const error = await manager().startUpload(replayInput).catch((e: unknown) => e);
+
+    expect((error as { code?: string }).code).toBe('FILEFN_UPLOAD_EXPIRED');
+  });
+
   it('keeps the refusal as it is for an unkeyed upload', async () => {
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ ok: true, data: { ...legacyReplay, totalParts: 1, chunkSizeBytes: 100 } }))
@@ -800,7 +813,7 @@ describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the
     });
     const uploadDir = { getFileHandle: async (name: string) => file(name), removeEntry: async (name: string) => void files.delete(name) };
     const recordsDir = { getDirectoryHandle: async () => uploadDir, removeEntry: async () => void files.clear() };
-    return { getDirectoryHandle: async () => recordsDir };
+    return { root: { getDirectoryHandle: async () => recordsDir }, files };
   }
   const staged = (idempotencyKey: string) => ({
     uploadSessionId: 'offline_1',
@@ -816,7 +829,8 @@ describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the
   });
 
   it.each([' k ', 'schlüssel'])('replays the record %j without the key, as 0.4.0 did (the server ignored a body key)', async (key) => {
-    const store = new OPFSStore({ getRoot: async () => memoryRoot(staged(key)) });
+    const { root } = memoryRoot(staged(key));
+    const store = new OPFSStore({ getRoot: async () => root });
     const pending = await store.getPendingUpload('offline_1');
     expect(pending?.idempotencyKey).toBeUndefined();
 
@@ -832,8 +846,23 @@ describe('legacy-staged-idempotency-key-revalidated: a key 0.4.0 staged that the
     expect(requestHeaders(0).has('x-idempotency-key')).toBe(false);
   });
 
+  it('keeps the stored key through a failed replay and its retry count', async () => {
+    const { root, files } = memoryRoot(staged(' k '));
+    const store = new OPFSStore({ getRoot: async () => root });
+    mockFetch.mockResolvedValueOnce(jsonResponse({ ok: false, error: { code: 'FILEFN_UNAVAILABLE' } }, 400));
+    const sync = new OfflineSync({ store, client: { uploadFile: (input) => manager().startUpload(input) } });
+
+    await expect(sync.syncOne('offline_1')).rejects.toThrow();
+
+    expect(JSON.parse(files.get('metadata.json') as string)).toMatchObject({ idempotencyKey: ' k ', retryCount: 1 });
+    const reread = await store.getPendingUpload('offline_1');
+    expect(reread?.retryCount).toBe(1);
+    expect(reread?.idempotencyKey).toBeUndefined();
+  });
+
   it('keeps a stored key the header carries exactly', async () => {
-    const store = new OPFSStore({ getRoot: async () => memoryRoot(staged(KEY)) });
+    const { root } = memoryRoot(staged(KEY));
+    const store = new OPFSStore({ getRoot: async () => root });
 
     expect((await store.getPendingUpload('offline_1'))?.idempotencyKey).toBe(KEY);
   });

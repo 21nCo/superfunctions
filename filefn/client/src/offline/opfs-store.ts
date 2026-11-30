@@ -228,10 +228,11 @@ export class OPFSStore {
       const dataFile = await dataFileHandle.getFile();
       const fileData = await dataFile.arrayBuffer();
 
-      return {
-        ...metadata,
-        fileData,
-      };
+      // Only 0.4.0 staged a key that cannot travel in x-idempotency-key; its
+      // replay sent it in the body, which the server ignores, so the replay
+      // record omits it (the stored metadata keeps it).
+      const { idempotencyKey, ...rest } = metadata;
+      return { ...rest, ...(isValidIdempotencyKey(idempotencyKey) ? { idempotencyKey } : {}), fileData };
     } catch (error) {
       // Directory doesn't exist
       return null;
@@ -423,13 +424,10 @@ export class OPFSStore {
     const metaFileHandle = await uploadDir.getFileHandle('metadata.json');
     const metaFile = await metaFileHandle.getFile();
     const metaText = await metaFile.text();
-    const { metadataVersion, idempotencyKey, ...metadata } = JSON.parse(metaText);
+    const { metadataVersion, ...metadata } = JSON.parse(metaText);
     const stored = { fileId: metadata.fileId, metadataVersion };
     return {
       ...metadata,
-      // Only 0.4.0 staged a key that cannot travel in x-idempotency-key; its
-      // replay sent it in the body, which the server ignores, so it reads as absent.
-      ...(isValidIdempotencyKey(idempotencyKey) ? { idempotencyKey } : {}),
       fileId: resolveStoredFileId(stored, uploadSessionId),
       retryCount: isMigratedLegacyRecord(stored, uploadSessionId) ? 0 : metadata.retryCount,
       localSource: metadata.localSource || deriveFallbackLocalSource(metadata),

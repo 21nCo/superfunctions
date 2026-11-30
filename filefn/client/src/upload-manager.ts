@@ -1,4 +1,4 @@
-import { isWellFormedId, type HttpClient } from "./client.js";
+import { FileFnHttpError, isWellFormedId, type HttpClient } from "./client.js";
 import type {
   InitUploadResponse,
   PendingLocalDescriptor,
@@ -445,9 +445,8 @@ export class UploadManager {
     }
 
     // Only a keyed init can name a session it did not just create: an unkeyed
-    // one that reports a decided session does not identify this upload.
-    const terminal = initResponse.status === "completed" || initResponse.status === "aborted" || initResponse.status === "expired";
-    if (terminal && prepared.idempotencyKey === undefined) {
+    // one that reports any state but a fresh one does not identify this upload.
+    if (prepared.idempotencyKey === undefined && initResponse.status !== undefined && initResponse.status !== "pending") {
       throw createClientError(UPLOAD_RESULT_INVALID_ERROR, `An upload/init without a key reported a ${initResponse.status} session`, { uploadSessionId });
     }
     // An idempotent replay reports the session it found.
@@ -508,8 +507,8 @@ export class UploadManager {
     } catch (error) {
       // A server before 0.8 reads a timed-out session as pending and refuses
       // its parts or completion as expired; its replay cannot confirm that end.
-      if (legacyReplay && (error as { code?: unknown } | null)?.code === UPLOAD_EXPIRED_REFUSAL) {
-        throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, `Upload session ${uploadSessionId} of this key was refused as expired, and the server's replay cannot confirm it`, {
+      if (legacyReplay && error instanceof FileFnHttpError && error.status === 410 && error.code === UPLOAD_EXPIRED_REFUSAL) {
+        throw createClientError(REPLAY_OUTCOME_UNCONFIRMED_ERROR, "This key's upload session was refused as expired, and the server's replay cannot confirm it", {
           uploadSessionId,
           status: "expired",
         });
