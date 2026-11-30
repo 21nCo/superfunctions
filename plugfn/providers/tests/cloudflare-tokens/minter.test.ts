@@ -1634,6 +1634,90 @@ describe('Cloudflare token minter: one state per ID while a handle holds it, and
     expect(error.message).toContain('was already judged past its expires_on');
     expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'GET']);
   });
+
+  it('keeps an expiry judged while a POST is pending when its answer reports a later expires_on than the listing did', async () => {
+    const answer = gate();
+    const { minter, calls, advance } = minterWith([
+      { after: answer.opened, then: { echo: {} } }, // reports the requested 12:10
+      { status: 200, body: listingOf('2026-11-28T12:01:00Z') },
+    ]);
+    const pending = rejection(minter.mint(request));
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST']));
+    const [row] = await minter.list({ namePrefix: 'plugfn:' });
+    advance(7 * 60_000); // 12:07: past 12:01 plus the tolerance, before 12:10
+    await minter.revoke(row!.revokeHandle); // judged expired: no request
+    answer.open();
+    const error = await pending;
+    expect([error.code, error.revokeHandle]).toEqual(['provider_error', undefined]);
+    expect(error.message).toContain('was already judged past its expires_on');
+    for (const text of [error.message, String(error.stack), JSON.stringify(error)]) expect(text).not.toContain(childToken());
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET']);
+  });
+
+  it('judges a POST answer before releasing its watch, so a judged expiry forgotten and collected just after the answer stays judged', async () => {
+    // A WeakRef whose targets the test drops, standing in for a collection at an exact point between two microtasks.
+    let collected = false;
+    class DroppableRef<T extends object> {
+      constructor(private readonly target: T) {}
+      deref(): T | undefined {
+        return collected ? undefined : this.target;
+      }
+    }
+    vi.stubGlobal('WeakRef', DroppableRef);
+    try {
+      for (let ticks = 0; ticks < 40; ticks++) {
+        collected = false;
+        const answer = gate();
+        const { minter, calls, advance } = minterWith([
+          { after: answer.opened, then: { echo: {} } },
+          { status: 200, body: listingOf('2026-11-28T12:10:00Z') },
+          { echo: { id: cfId(0x700000 + ticks) } },
+        ]);
+        const pending = minter.mint(request).then(() => 'minted', (e: unknown) => (e as CredentialMinterError).code);
+        await vi.waitFor(() => expect(calls).toHaveLength(1));
+        advance(pastRequested);
+        await minter.revoke((await minter.list({ namePrefix: 'plugfn:' }))[0]!.revokeHandle); // judged expired: no request
+        answer.open();
+        for (let i = 0; i < ticks; i++) await Promise.resolve();
+        const other = minter.mint(request); // its pruning stops keeping the judged state
+        collected = true;
+        advance(-pastRequested + 5 * 60_000); // the clock is corrected to 12:05
+        expect([ticks, await pending]).toEqual([ticks, 'provider_error']);
+        await other;
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('counts only unpinned confirmed deletes toward the cap, so a delete held pinned never evicts a newer one', async () => {
+    const ids = Array.from({ length: CAP }, (_, i) => cfId(0x800000 + i));
+    const first = gate();
+    const second = gate();
+    const { minter, calls } = minterWith([
+      { echo: {} },
+      { status: 200, body: listingOf('2026-11-28T12:10:00Z') },
+      { after: first.opened, then: { status: 200, body: envelope({ id: TOKEN_ID }) } },
+      { after: second.opened, then: { status: 404, body: failure(1003, 'Token not found') } },
+      ...ids.flatMap((id): RecordedResponse[] => [{ echo: { id } }, { status: 200, body: envelope({ id }) }]),
+      { status: 200, body: listPage([{ id: ids[0]!, name }], 1, 1) },
+    ]);
+    const minted = await minter.mint(request);
+    const [row] = await minter.list({ namePrefix: 'plugfn:' });
+    const revoking = minter.revoke(minted.revokeHandle);
+    const holding = minter.revoke(row!.revokeHandle); // a second DELETE for the same token keeps its state pinned
+    await vi.waitFor(() => expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'DELETE', 'DELETE']));
+    first.open();
+    await revoking; // confirmed, still pinned by the second revoke
+    for (const _id of ids) await minter.revoke((await minter.mint(request)).revokeHandle);
+    second.open();
+    await holding;
+    expect(keptTokenStates(minter)).toBe(CAP); // the newest CAP confirmed deletes
+    await settleAndCollect(); // no dropped handle keeps an evicted state reachable
+    const [stale] = await minter.list({ namePrefix: 'plugfn:' }); // names the oldest of them
+    await minter.revoke(stale!.revokeHandle);
+    expect(calls).toHaveLength(4 + 2 * CAP + 1);
+  }, 30_000);
 });
 
 describe('Cloudflare token minter: lists without total_pages', () => {

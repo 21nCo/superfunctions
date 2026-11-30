@@ -391,6 +391,8 @@ interface TokenState {
   deleted: boolean;
   /** Whether a revoke or cleanup resolved because the token was past its latest reported expiry plus skew; a later expiry clears it. */
   expired: boolean;
+  /** When that judgement was made, in the minter's order of judgements: a POST answer sent before it never clears it. */
+  judgedAt: number;
 }
 
 /** A pending POST or scan, holding the ended states the index stopped keeping while it ran, by ID; `overflow` once there were too many. */
@@ -554,6 +556,8 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   const listedDuringPosts = new Map<string, number>();
   /** Whether `listedDuringPosts` passed its cap since no POST was pending: every pending mint is then rejected. */
   let listedOverflow = false;
+  /** How many expiry judgements were made: a mint records it before its POST, whose answer never clears a later one. */
+  let judgements = 0;
 
   /**
    * The current time from `now`. A `now` that throws or answers a non-finite
@@ -574,29 +578,35 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
   /**
    * Takes a report that the token lives until `liveUntilMs` (and whether that
-   * expiry was already judged passed) into `token`. A confirmed delete never
-   * changes. A later expiry replaces the known one and its judgement, so newer
-   * evidence of liveness reopens an inferred expiry; the same expiry keeps
-   * either side's judgement; an earlier one changes nothing.
+   * expiry was already judged passed), read after `since` judgements, into
+   * `token`. A confirmed delete never changes, nor does an expiry judged after
+   * that (a POST answer read before a revoke judged it): only newer evidence
+   * reopens it. Otherwise a later expiry replaces the known one
+   * and its judgement; the same expiry keeps either side's judgement; an
+   * earlier one changes nothing.
    */
-  function observe(token: TokenState, liveUntilMs: number, expired: boolean): void {
-    if (token.deleted) return;
+  function observe(token: TokenState, liveUntilMs: number, expired: boolean, since: number): void {
+    if (token.deleted || (token.expired && token.judgedAt > since)) return;
     if (liveUntilMs > token.liveUntilMs) {
       token.liveUntilMs = liveUntilMs;
       token.expired = expired;
     } else if (liveUntilMs === token.liveUntilMs) token.expired ||= expired;
   }
 
-  /** The shared state of a token, its known expiry raised (never lowered, never after a confirmed delete) to `liveUntilMs`. */
-  function tokenState(id: string, liveUntilMs: number): TokenState {
+  /**
+   * The shared state of a token, its known expiry raised (as `observe` allows)
+   * to `liveUntilMs`. A scan's report may reopen any judged expiry (a DELETE
+   * then follows); a POST answer passes the judgements made before it was sent.
+   */
+  function tokenState(id: string, liveUntilMs: number, since = Number.POSITIVE_INFINITY): TokenState {
     const known = find(id);
     if (known) {
-      observe(known, liveUntilMs, false);
+      observe(known, liveUntilMs, false, since);
       // A confirmed delete a handle still holds stays reachable without the index, so it never pushes the index past its cap.
       if (!known.deleted && !tokens.has(id)) tokens.set(id, known);
       return known;
     }
-    const created: TokenState = { id, liveUntilMs, deleted: false, expired: false };
+    const created: TokenState = { id, liveUntilMs, deleted: false, expired: false, judgedAt: 0 };
     tokens.set(id, created);
     reachable.set(id, new WeakRef(created));
     return created;
@@ -617,13 +627,15 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     const known = find(token.id);
     if (known === undefined || known === token) return token;
     known.deleted ||= token.deleted;
-    observe(known, token.liveUntilMs, token.expired);
+    observe(known, token.liveUntilMs, token.expired, Number.POSITIVE_INFINITY);
+    if (known.expired && token.expired) known.judgedAt = Math.max(known.judgedAt, token.judgedAt);
     return known;
   }
 
   /** Records that a revoke or cleanup judged `token` past its expiry, kept in the index so a later `list` reaches it (and may reopen it). */
   function markExpired(token: TokenState): void {
     token.expired = true;
+    token.judgedAt = ++judgements;
     if (!tokens.has(token.id)) tokens.set(token.id, token);
   }
 
@@ -669,12 +681,13 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
 
   /**
    * Keeps at most the `MAX_DELETED_TOKENS` most recently confirmed deletes
-   * (the index orders them by confirmation) that nothing pending uses. Runs
-   * whenever a revoke or cleanup finishes, and before each mint, revoke and list.
+   * (the index orders them by confirmation) that nothing pending uses; one in
+   * use is not counted, so it never pushes a newer delete out. Runs whenever
+   * a revoke or cleanup finishes, and before each mint, revoke and list.
    */
   function capDeleted(): void {
     let excess = -MAX_DELETED_TOKENS;
-    for (const token of tokens.values()) if (token.deleted) excess++;
+    for (const token of tokens.values()) if (token.deleted && !inUse.has(token)) excess++;
     for (const [id, token] of tokens) {
       if (excess <= 0) break;
       if (token.deleted && !inUse.has(token)) {
@@ -703,12 +716,16 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
     }
   }
 
-  /** Runs one POST or scan with a watch, holding each ended state forgotten meanwhile for `recall`. */
-  async function watched<T>(run: () => Promise<T>): Promise<{ result: T; watch: Watch }> {
+  /**
+   * Runs one POST or scan with a watch, holding each ended state forgotten
+   * meanwhile for `recall`, and judges its answer with `settle` before the
+   * watch is released, so nothing forgotten in between escapes it.
+   */
+  async function watched<T, R>(run: () => Promise<T>, settle: (result: T, watch: Watch) => R): Promise<R> {
     const watch: Watch = { forgotten: new Map(), overflow: false };
     watches.add(watch);
     try {
-      return { result: await run(), watch };
+      return settle(await run(), watch);
     } finally {
       watches.delete(watch);
     }
@@ -966,29 +983,35 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
   async function mintToken(body: ReturnType<typeof buildCreateTokenBody>, expiresOnMs: number): Promise<MintedCredential<CloudflareTokenRevokeHandle>> {
     // While the POST is pending, every validated list scan records what it saw of each ID, whatever the prefix.
     pendingPosts++;
+    const since = judgements;
     let answer: Awaited<ReturnType<typeof observeAnswer>>;
-    let listed: number | undefined;
+    let issuedState: TokenState | undefined;
     try {
-      const { result, watch } = await watched(async () => {
-        const sent = await send('POST', `/accounts/${parentAccount}/tokens`, JSON.stringify(body), MINT_REQUEST_TIMEOUT_MS, parentOnly);
-        return observeAnswer(sent.response, sent.status, apiToken);
-      });
-      answer = result;
-      if (answer.tokenId !== undefined) recall(watch, answer.tokenId);
-      listed = listedOverflow || watch.overflow ? Number.POSITIVE_INFINITY : answer.tokenId === undefined ? undefined : listedDuringPosts.get(answer.tokenId);
+      ({ answer, issuedState } = await watched(
+        async () => {
+          const sent = await send('POST', `/accounts/${parentAccount}/tokens`, JSON.stringify(body), MINT_REQUEST_TIMEOUT_MS, parentOnly);
+          return observeAnswer(sent.response, sent.status, apiToken);
+        },
+        (result, watch) => {
+          const { tokenId, status, issuance, reportedExpiresAtMs: reported } = result;
+          // A 4xx with no non-empty result object issued nothing: it is Cloudflare's refusal (thrown below).
+          if (tokenId === undefined || (status >= 400 && status < 500 && !issuance)) return { answer: result, issuedState: undefined };
+          recall(watch, tokenId);
+          const listed = listedOverflow || watch.overflow ? Number.POSITIVE_INFINITY : listedDuringPosts.get(tokenId);
+          // The token lives until the expiry Cloudflare reported for it, not the one requested; with none readable, until a confirmed
+          // delete. A list during the POST that reported a later or no expires_on raises it, so the problem chain below rejects it.
+          return { answer: result, issuedState: tokenState(tokenId, Math.max(reported ?? Number.POSITIVE_INFINITY, listed ?? Number.NEGATIVE_INFINITY), since) };
+        },
+      ));
     } finally {
       if (--pendingPosts === 0) {
         listedDuringPosts.clear();
         listedOverflow = false;
       }
     }
-    const { status, fields, secrets, detail, tokenId, reportedExpiresAtMs: reported } = answer;
+    const { status, fields, secrets, detail, reportedExpiresAtMs: reported } = answer;
     const ok = status >= 200 && status < 300;
-    // A 4xx with no non-empty result object issued nothing: it is Cloudflare's refusal.
     if (status >= 400 && status < 500 && !answer.issuance) throw statusFailure(status, 'creating the token', detail, secrets, true);
-    // The token lives until the expiry Cloudflare reported for it, not the one requested; with none readable, until a confirmed
-    // delete. A list during the POST that reported a later or no expires_on raises it, so the problem chain below rejects it.
-    const issuedState = tokenId === undefined ? undefined : tokenState(tokenId, Math.max(reported ?? Number.POSITIVE_INFINITY, listed ?? Number.NEGATIVE_INFINITY));
     if (issuedState === undefined) {
       if (ok) throw fail('mint_outcome_unknown', `Cloudflare answered ${status} without a readable token; a token may exist until its expires_on, and list() finds it by name`, secrets, { status });
       throw statusFailure(status, 'creating the token', detail, secrets);
@@ -1127,31 +1150,33 @@ export function createCloudflareTokenMinter(options: CloudflareTokenMinterOption
       if (typeof prefix !== 'string' || !prefix.startsWith(namePrefix)) {
         throw fail('invalid_request', `list needs a namePrefix that starts with ${JSON.stringify(namePrefix)}`, parentOnly);
       }
-      const { result: scanned, watch } = await watched(() => listTokens(parentOnly));
-      // A delete confirmed (or an expiry judged) while the scan ran, and then forgotten, still reaches its rows; past the bound, fail.
-      if (watch.overflow) throw fail('provider_error', 'The token list changed while it was read (too many tokens ended meanwhile)', parentOnly, { status: 200, retryable: true });
-      for (const token of scanned) recall(watch, token.id);
-      // The validated scan's expiry reaches every token the minter already tracks, whatever its name, before anything is
-      // pruned: it extends that token's handles and pending operations. The prefix only chooses the listings returned.
-      for (const token of scanned) if (find(token.id)) tokenState(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY);
-      // A mint whose POST is pending does not track its ID yet: record every ID the scan saw for it to check.
-      if (pendingPosts > 0) for (const token of scanned) observeListed(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY);
-      pruneTokens();
-      const found: CloudflareTokenListing[] = [];
-      for (const token of scanned) {
-        const liveUntilMs = token.expiresAtMs ?? Number.POSITIVE_INFINITY;
-        if (!token.name.startsWith(prefix)) continue;
-        // The prefix matches the raw name; a name holding the parent token or a run shaped like a token is shown redacted.
-        const name = redact(token.name, parentOnly);
-        found.push(Object.freeze({
-          id: token.id,
-          name,
-          status: typeof token.status === 'string' && LISTED_STATUSES.has(token.status) ? token.status : 'unknown',
-          expiresAt: token.expiresAtMs === undefined ? undefined : new Date(token.expiresAtMs),
-          revokeHandle: handle(tokenState(token.id, liveUntilMs), name, token.expiresAtMs),
-        }));
-      }
-      return found;
+      // The rows are judged before the watch is released, so a state forgotten in between still reaches them.
+      return watched(() => listTokens(parentOnly), (scanned, watch) => {
+        // A delete confirmed (or an expiry judged) while the scan ran, and then forgotten, still reaches its rows; past the bound, fail.
+        if (watch.overflow) throw fail('provider_error', 'The token list changed while it was read (too many tokens ended meanwhile)', parentOnly, { status: 200, retryable: true });
+        for (const token of scanned) recall(watch, token.id);
+        // The validated scan's expiry reaches every token the minter already tracks, whatever its name, before anything is
+        // pruned: it extends that token's handles and pending operations. The prefix only chooses the listings returned.
+        for (const token of scanned) if (find(token.id)) tokenState(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY);
+        // A mint whose POST is pending does not track its ID yet: record every ID the scan saw for it to check.
+        if (pendingPosts > 0) for (const token of scanned) observeListed(token.id, token.expiresAtMs ?? Number.POSITIVE_INFINITY);
+        pruneTokens();
+        const found: CloudflareTokenListing[] = [];
+        for (const token of scanned) {
+          const liveUntilMs = token.expiresAtMs ?? Number.POSITIVE_INFINITY;
+          if (!token.name.startsWith(prefix)) continue;
+          // The prefix matches the raw name; a name holding the parent token or a run shaped like a token is shown redacted.
+          const name = redact(token.name, parentOnly);
+          found.push(Object.freeze({
+            id: token.id,
+            name,
+            status: typeof token.status === 'string' && LISTED_STATUSES.has(token.status) ? token.status : 'unknown',
+            expiresAt: token.expiresAtMs === undefined ? undefined : new Date(token.expiresAtMs),
+            revokeHandle: handle(tokenState(token.id, liveUntilMs), name, token.expiresAtMs),
+          }));
+        }
+        return found;
+      });
     },
   };
   const frozen = Object.freeze(minter);
