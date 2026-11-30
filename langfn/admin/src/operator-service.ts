@@ -1,4 +1,4 @@
-import type { CompletionResponse, LangFn, ProviderName, TraceQuery } from "langfn";
+import type { CompletionResponse, LangFn, ProviderName } from "langfn";
 import { AdminError, adminScopeRootId, type AdminOperationContext } from "@superfunctions/admin";
 
 export interface LangFnOperatorScope {
@@ -75,8 +75,18 @@ export interface LangFnOperatorStore {
  * only traces owned by that value. `createLangFnTraceReader` does this.
  */
 export interface LangFnTraceReader {
-  list(scope: LangFnOperatorScope): Promise<LangFnTraceRecord[]>;
+  /** Read one bounded window of traces, newest first; `hasMore` reports rows past the window. */
+  list(
+    scope: LangFnOperatorScope,
+    window: { offset: number; limit: number },
+  ): Promise<{ items: LangFnTraceRecord[]; hasMore: boolean }>;
   get(scope: LangFnOperatorScope, id: string): Promise<LangFnTraceRecord | null>;
+}
+
+/** Scope-aware trace store, such as LangFn's `observability.TraceStorage`. */
+export interface LangFnTraceSource {
+  findMany(query: { tenantId: string; limit: number; offset: number }): Promise<readonly object[]>;
+  findOne(traceId: string, scope: { tenantId: string }): Promise<object | null>;
 }
 
 /**
@@ -127,24 +137,38 @@ function traceView(scope: LangFnOperatorScope, trace: Record<string, unknown>): 
   };
 }
 
-/** Read traces written by admin prompt runs through a LangFn client's scope-aware trace store. */
-export function createLangFnTraceReader(
-  source: { getTraces(query: TraceQuery): Promise<Record<string, unknown>[]> },
-): LangFnTraceReader {
-  const list = async (scope: LangFnOperatorScope) => {
-    const owner = langFnTraceOwner(scope);
-    // Fail closed: project only rows whose stored owner is this exact scope.
-    return (await source.getTraces(owner))
-      .filter((trace) => trace.tenantId === owner.tenantId)
-      .map((trace) => traceView(scope, trace))
-      .filter((trace): trace is LangFnTraceRecord => trace !== null);
-  };
+/** Fail closed: project a row only when its stored owner is this exact scope. */
+function ownedView(scope: LangFnOperatorScope, row: object | null): LangFnTraceRecord | null {
+  if (!row) return null;
+  const trace = row as Record<string, unknown>;
+  return trace.tenantId === langFnTraceOwner(scope).tenantId ? traceView(scope, trace) : null;
+}
+
+/**
+ * Read traces written by admin prompt runs from the trace store configured on
+ * the LangFn client. Lists read one window from storage; lookups read one row.
+ */
+export function createLangFnTraceReader(source: LangFnTraceSource): LangFnTraceReader {
   return {
-    list,
+    async list(scope, window) {
+      const rows = await source.findMany({ ...langFnTraceOwner(scope), limit: window.limit + 1, offset: window.offset });
+      return {
+        items: rows.slice(0, window.limit)
+          .map((row) => ownedView(scope, row))
+          .filter((trace): trace is LangFnTraceRecord => trace !== null),
+        hasMore: rows.length > window.limit,
+      };
+    },
     async get(scope, id) {
-      return (await list(scope)).find((trace) => trace.id === id) ?? null;
+      const view = ownedView(scope, await source.findOne(id, langFnTraceOwner(scope)));
+      return view?.id === id ? view : null;
     },
   };
+}
+
+function isScope(value: LangFnOperatorScope, scope: LangFnOperatorScope): boolean {
+  return value.installationId === scope.installationId && value.workspaceId === scope.workspaceId
+    && value.projectId === scope.projectId && (value.environmentId ?? null) === scope.environmentId;
 }
 
 /** Explicit in-memory implementation for tests and local development. */
@@ -153,10 +177,10 @@ export class MemoryLangFnOperatorStore implements LangFnOperatorStore {
   private readonly prompts = new Map<string, LangFnPromptRecord>();
 
   private key(scope: LangFnOperatorScope, id: string): string {
-    return `${scope.installationId}\0${scope.workspaceId}\0${scope.projectId}\0${scope.environmentId ?? ""}\0${id}`;
+    return JSON.stringify([scope.installationId, scope.workspaceId, scope.projectId, scope.environmentId ?? null, id]);
   }
   private sameScope(left: LangFnOperatorScope, right: LangFnOperatorScope): boolean {
-    return this.key(left, "") === this.key(right, "");
+    return isScope(left, { ...right, environmentId: right.environmentId ?? null });
   }
 
   async listProfiles(scope: LangFnOperatorScope): Promise<LangFnProfileRecord[]> {
@@ -215,12 +239,17 @@ function requireScope(context: AdminOperationContext): LangFnOperatorScope {
   return { installationId, workspaceId, projectId, environmentId: environmentId ?? null };
 }
 
-function page<T extends { id: string }>(items: T[], input: LangFnPageInput) {
+function pageWindow(input: LangFnPageInput) {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
   const offset = input.cursor === undefined ? 0 : Number(input.cursor);
   if (!Number.isSafeInteger(offset) || offset < 0) {
     throw new AdminError("invalid_argument", "LangFn cursor is invalid.");
   }
+  return { offset, limit };
+}
+
+function page<T extends { id: string }>(items: T[], input: LangFnPageInput) {
+  const { offset, limit } = pageWindow(input);
   const ordered = [...items].sort((left, right) => left.id.localeCompare(right.id));
   const values = ordered.slice(offset, offset + limit);
   const next = offset + values.length;
@@ -346,8 +375,9 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
         options.store.getPrompt(scope, input.promptId),
         options.store.getProfile(scope, input.profileId),
       ]);
-      if (!prompt) throw new AdminError("not_found", "LangFn prompt was not found.");
-      if (!profile) throw new AdminError("not_found", "LangFn model profile was not found.");
+      // A run must only use records of the requested scope; it stamps traces with that scope's owner.
+      if (!prompt || !isScope(prompt.scope, scope)) throw new AdminError("not_found", "LangFn prompt was not found.");
+      if (!profile || !isScope(profile.scope, scope)) throw new AdminError("not_found", "LangFn model profile was not found.");
       if (!profile.enabled) throw new AdminError("precondition_failed", "LangFn model profile is disabled.");
       const rendered = renderPrompt(prompt.template, input.variables ?? {});
       const response = await (await options.client(profile, context)).complete(rendered, {
@@ -365,7 +395,9 @@ export function createLangFnOperatorService(options: LangFnOperatorServiceOption
       };
     },
     async listTraces(input: LangFnPageInput, context: AdminOperationContext) {
-      return page(await options.traces.list(requireScope(context)), input);
+      const window = pageWindow(input);
+      const result = await options.traces.list(requireScope(context), window);
+      return { items: result.items.slice(0, window.limit), nextCursor: result.hasMore ? String(window.offset + window.limit) : null };
     },
     async getTrace(input: { id: string }, context: AdminOperationContext) {
       const value = await options.traces.get(requireScope(context), input.id);

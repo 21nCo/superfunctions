@@ -10,8 +10,8 @@ import {
   langFnTraceOwner,
   MemoryLangFnOperatorStore,
   type LangFnOperatorScope,
+  type LangFnOperatorStore,
   type LangFnTraceReader,
-  type LangFnTraceRecord,
 } from "../index.js";
 
 function context(projectId: string, workspaceId = "workspace", environmentId?: string): AdminOperationContext {
@@ -20,20 +20,25 @@ function context(projectId: string, workspaceId = "workspace", environmentId?: s
 function legacyContext(projectId: string): AdminOperationContext {
   return { ...context(projectId), scope: { organizationId: "installation", workspaceId: "workspace", projectId } };
 }
-/** Minimal database adapter for LangFn's real scope-aware TraceStorage (eq filters only). */
+type Where = Array<{ field: string; value: unknown }>;
+/** Minimal database adapter for LangFn's real scope-aware TraceStorage; `stats.read` counts rows it returns. */
 function traceTable() {
   const rows: Record<string, unknown>[] = [];
-  const matches = (row: Record<string, unknown>, where: Array<{ field: string; value: unknown }> = []) =>
-    where.every((clause) => row[clause.field] === clause.value);
+  const stats = { read: 0 };
+  const matches = (row: Record<string, unknown>, where: Where = []) => where.every((clause) => row[clause.field] === clause.value);
+  const returned = <T>(values: T[]) => { stats.read += values.length; return values; };
   return {
+    stats,
     async create(params: { data: Record<string, unknown> }) { rows.push(structuredClone(params.data)); return params.data; },
-    async findOne(params: { where: Array<{ field: string; value: unknown }> }) { return rows.find((row) => matches(row, params.where)) ?? null; },
-    async findMany(params: { where?: Array<{ field: string; value: unknown }> }) { return rows.filter((row) => matches(row, params.where)); },
+    async findOne(params: { where: Where }) { return returned(rows.filter((row) => matches(row, params.where)).slice(0, 1))[0] ?? null; },
+    async findMany(params: { where?: Where; limit?: number; offset?: number }) {
+      const ordered = rows.filter((row) => matches(row, params.where)).sort((left, right) => Number(right.createdAt) - Number(left.createdAt));
+      const offset = params.offset ?? 0;
+      return returned(ordered.slice(offset, params.limit === undefined ? undefined : offset + params.limit));
+    },
   };
 }
-function scopeKey(scope: LangFnOperatorScope): string {
-  return `${scope.installationId}/${scope.workspaceId}/${scope.projectId}/${scope.environmentId ?? ""}`;
-}
+const emptyTraces: LangFnTraceReader = { list: async () => ({ items: [], hasMore: false }), get: async () => null };
 
 describe("@langfn/admin", () => {
   it("publishes a valid optional exact operator surface", () => {
@@ -44,13 +49,8 @@ describe("@langfn/admin", () => {
   });
 
   it("runs through LangFn, paginates, and isolates the complete scope", async () => {
-    const traces = new Map<string, LangFnTraceRecord[]>();
-    const traceReader: LangFnTraceReader = {
-      async list(scope) { return structuredClone(traces.get(scopeKey(scope)) ?? []); },
-      async get(scope, id) { return structuredClone((traces.get(scopeKey(scope)) ?? []).find((trace) => trace.id === id) ?? null); },
-    };
     const client = new LangFn({ model: new models.MockChatModel({ responses: ["Hello Ada"], usage: { prompt_tokens: 4, completion_tokens: 2 } }) });
-    const adapter = createLangFnAdminAdapter(createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: traceReader, client: async () => client, createId: () => "invocation-1" }));
+    const adapter = createLangFnAdminAdapter(createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: emptyTraces, client: async () => client, createId: () => "invocation-1" }));
 
     expect(Object.keys(adapter.handlers)).toHaveLength(11);
     await adapter.execute("langfn.profiles.upsert", { id: "primary", name: "Primary", provider: "mock", model: "mock-1" }, context("same-project"));
@@ -72,11 +72,12 @@ describe("@langfn/admin", () => {
   });
 
   it("lists and fetches a prompt run trace only in the scope that produced it", async () => {
+    const traceStorage = new observability.TraceStorage(traceTable() as never);
     const client = new LangFn({
       model: new models.MockChatModel({ responses: ["Hello Ada"], usage: { prompt_tokens: 4, completion_tokens: 2 } }),
-      observability: { enabled: true, traceStorage: new observability.TraceStorage(traceTable() as never) },
+      observability: { enabled: true, traceStorage },
     });
-    const adapter = createLangFnAdminAdapter(createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader(client), client: async () => client }));
+    const adapter = createLangFnAdminAdapter(createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader(traceStorage), client: async () => client }));
     const own = context("same-project", "workspace", "staging");
     await adapter.execute("langfn.profiles.upsert", { id: "primary", name: "Primary", provider: "mock", model: "mock-1" }, own);
     await adapter.execute("langfn.prompts.upsert", { id: "welcome", name: "Welcome", template: "Welcome {{name}}" }, own);
@@ -104,8 +105,12 @@ describe("@langfn/admin", () => {
       { traceId: "unowned" },
       { traceId: "odd-usage", tenantId: owner.tenantId, usage: { prompt_tokens: 1.5, completion_tokens: -1, total_tokens: 3 }, cost: { total: -1 } },
     ];
-    const reader = createLangFnTraceReader({ getTraces: async () => structuredClone(rows) });
-    const listed = await reader.list(scope);
+    const reader = createLangFnTraceReader({
+      findMany: async ({ limit, offset }) => structuredClone(rows.slice(offset, offset + limit)),
+      findOne: async (traceId) => structuredClone(rows.find((row) => row.traceId === traceId) ?? null),
+    });
+    const { items: listed, hasMore } = await reader.list(scope, { offset: 0, limit: 10 });
+    expect(hasMore).toBe(false);
     expect(listed.map((trace) => trace.id)).toEqual(["own", "odd-usage"]);
     expect(listed[1]).toMatchObject({ promptTokens: 0, completionTokens: 0, totalTokens: 3, costTotal: 0 });
     expect(listed[0]).toMatchObject({ startedAt: new Date(0).toISOString(), endedAt: null, totalTokens: 2 });
@@ -113,9 +118,69 @@ describe("@langfn/admin", () => {
     expect(await reader.get(scope, "unowned")).toBeNull();
   });
 
+  it("pages traces and fetches one by ID without reading the scope's full history", async () => {
+    const table = traceTable();
+    const storage = new observability.TraceStorage(table as never);
+    const scope: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "same-project", environmentId: "staging" };
+    const own = context("same-project", "workspace", "staging");
+    for (let index = 0; index < 1000; index += 1) {
+      await storage.saveTrace({ ...langFnTraceOwner(scope), traceId: `trace-${index}`, kind: "completion", provider: "mock", model: "mock-1", createdAt: index + 1 });
+    }
+    await storage.saveTrace({ ...langFnTraceOwner({ ...scope, workspaceId: "other" }), traceId: "foreign", kind: "completion", provider: "mock", model: "mock-1", createdAt: 5000 });
+    const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: createLangFnTraceReader(storage), client: () => ({ complete: vi.fn() }) });
+
+    const first = await service.listTraces({ limit: 1 }, own);
+    expect(first).toMatchObject({ items: [{ id: "trace-999" }], nextCursor: "1" });
+    expect(table.stats.read).toBe(2);
+    const second = await service.listTraces({ limit: 2, cursor: first.nextCursor! }, own);
+    expect(second.items.map((trace) => trace.id)).toEqual(["trace-998", "trace-997"]);
+    expect(second.nextCursor).toBe("3");
+    expect((await service.listTraces({ limit: 100, cursor: "990" }, own)).nextCursor).toBeNull();
+
+    table.stats.read = 0;
+    expect((await service.getTrace({ id: "trace-3" }, own)).item.id).toBe("trace-3");
+    expect(table.stats.read).toBe(1);
+    await expect(service.getTrace({ id: "foreign" }, own)).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("keeps scopes whose identifiers would alias under a joined key apart", async () => {
+    const complete = vi.fn();
+    const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: emptyTraces, client: () => ({ complete }) });
+    const owner = context("p", "a\0b");
+    const aliased = context("b\0p", "a");
+    await service.upsertProfile({ id: "primary", name: "Primary", provider: "mock", model: "mock-1" }, owner);
+    await service.upsertPrompt({ id: "welcome", name: "Welcome", template: "Hi" }, owner);
+    await expect(service.getPrompt({ id: "welcome" }, aliased)).rejects.toMatchObject({ code: "not_found" });
+    await expect(service.getProfile({ id: "primary" }, aliased)).rejects.toMatchObject({ code: "not_found" });
+    expect((await service.listPrompts({}, aliased)).items).toEqual([]);
+    await expect(service.runPrompt({ promptId: "welcome", profileId: "primary" }, aliased)).rejects.toMatchObject({ code: "not_found" });
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it("refuses to run a prompt or profile a store returns from another scope", async () => {
+    const complete = vi.fn();
+    const memory = new MemoryLangFnOperatorStore();
+    const setup = createLangFnOperatorService({ store: memory, traces: emptyTraces, client: () => ({ complete }) });
+    for (const projectId of ["other-project", "same-project"]) {
+      await setup.upsertProfile({ id: "primary", name: "Primary", provider: "mock", model: "mock-1" }, context(projectId));
+      await setup.upsertPrompt({ id: "welcome", name: "Welcome", template: "Hi" }, context(projectId));
+    }
+    const foreign: LangFnOperatorScope = { installationId: "installation", workspaceId: "workspace", projectId: "other-project", environmentId: null };
+    for (const leak of ["prompt", "profile"] as const) {
+      // A host store that ignores the requested scope for one record type.
+      const store: LangFnOperatorStore = Object.assign(Object.create(memory) as MemoryLangFnOperatorStore, {
+        getPrompt: (scope: LangFnOperatorScope, id: string) => memory.getPrompt(leak === "prompt" ? foreign : scope, id),
+        getProfile: (scope: LangFnOperatorScope, id: string) => memory.getProfile(leak === "profile" ? foreign : scope, id),
+      });
+      const leaky = createLangFnOperatorService({ store, traces: emptyTraces, client: () => ({ complete }) });
+      await expect(leaky.runPrompt({ promptId: "welcome", profileId: "primary" }, context("same-project"))).rejects.toMatchObject({ code: "not_found" });
+    }
+    expect(complete).not.toHaveBeenCalled();
+  });
+
   it("lists missing prompt variables in sorted order", async () => {
     const complete = vi.fn();
-    const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: { list: async () => [], get: async () => null }, client: () => ({ complete }) });
+    const service = createLangFnOperatorService({ store: new MemoryLangFnOperatorStore(), traces: emptyTraces, client: () => ({ complete }) });
     await service.upsertProfile({ id: "primary", name: "Primary", provider: "mock", model: "mock-1" }, context("same-project"));
     await service.upsertPrompt({ id: "letter", name: "Letter", template: "{{zeta}} {{alpha}} {{Mid}} {{beta}}" }, context("same-project"));
     await expect(service.runPrompt({ promptId: "letter", profileId: "primary", variables: { beta: "b" } }, context("same-project")))
