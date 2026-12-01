@@ -119,11 +119,11 @@ async function pull(server: DatafnServer<Ctx>, actor: string, namespace: string,
   return { changes, nextCursor: json.result.nextCursor === null ? cursor : String(json.result.nextCursor) };
 }
 
-async function cloneNotes(server: DatafnServer<Ctx>) {
+async function cloneNotes(server: DatafnServer<Ctx>, namespace = "user:alice") {
   const response = await server.router.handle(
     new Request("http://localhost/datafn/clone", {
       method: "POST",
-      headers: { "content-type": "application/json", "x-actor": "alice", "x-ns": "user:alice" },
+      headers: { "content-type": "application/json", "x-actor": "alice", "x-ns": namespace },
       body: JSON.stringify({ clientId: "client-alice", tables: ["notes"] }),
     }),
     {} as Ctx,
@@ -183,6 +183,8 @@ describe("DATA-98 eraseNamespace and syncing clients", () => {
       const refused = await cloneNotes(server);
       expect(refused.ok).toBe(false);
       expect(refused.error?.code).toBe("CONFLICT");
+      // A namespace whose name extends the erased one's is not affected.
+      expect((await cloneNotes(server, "user:alice:start")).ok).toBe(true);
 
       const retry = await server.eraseNamespace("user:alice");
 
@@ -229,6 +231,53 @@ describe("DATA-98 eraseNamespace and syncing clients", () => {
       const again = await cloneNotes(server);
       expect(again.ok).toBe(true);
       expect(again.result.data.notes).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("lets no call delete rows once another call took its erase over and finished it", async () => {
+    const inner = memoryAdapter();
+    let gate: Promise<void> | undefined;
+    let reached!: () => void;
+    // The first call pauses before it reads the notes to tombstone them.
+    const database = new Proxy(inner, {
+      get(target, property, receiver) {
+        if (property !== "findMany") return Reflect.get(target, property, receiver);
+        return async (params: Parameters<Adapter["findMany"]>[0]) => {
+          const wait = params.model === "notes" ? gate : undefined;
+          if (wait) {
+            gate = undefined;
+            reached();
+            await wait;
+          }
+          return target.findMany(params);
+        };
+      },
+    }) as Adapter;
+    const { server } = await setup({}, database);
+    try {
+      await mutate(server, "alice", "user:alice", { operation: "insert", id: "note_a", record: { title: "a" } });
+      let release!: () => void;
+      gate = new Promise((resolve) => { release = resolve; });
+      const paused = new Promise<void>((resolve) => { reached = resolve; });
+      const first = server.eraseNamespace("user:alice");
+      await paused;
+      // Another call takes the erase over and finishes it; then a note is written.
+      await server.eraseNamespace("user:alice");
+      await mutate(server, "alice", "user:alice", { operation: "insert", id: "note_late", record: { title: "late" } });
+      release();
+
+      // The first call tombstones the new note but keeps it: it no longer owns the erase.
+      await expect(first).rejects.toThrow("DATAFN_NAMESPACE_ERASE_SUPERSEDED");
+      const clone = await cloneNotes(server);
+      expect(clone.ok).toBe(true);
+      expect(clone.result.data.notes.map((row: { id: string }) => row.id)).toEqual(["note_late"]);
+
+      // The next erase sends the clone a delete above its cursor.
+      await server.eraseNamespace("user:alice");
+      const after = await pull(server, "alice", "user:alice", String(clone.result.cursors.notes));
+      expect(after.changes.filter((change) => change.op === "delete").map((change) => change.id)).toContain("note_late");
     } finally {
       await server.close();
     }

@@ -1277,7 +1277,46 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     }
   });
 
-  it("resumes the payload scrub of a schema with more join keys than one statement binds from where it stopped", async () => {
+  it("tombstones on retry a join edge whose id equals that of an edge an earlier attempt tombstoned", async () => {
+    const joinSchema = {
+      resources: ["a", "b"].map((name) => ({ name, version: 1, idPrefix: name, fields: [{ name: "title", type: "string", required: false }] })),
+      relations: [{ from: "a", to: "b", type: "many-many", relation: "links", inverse: "linkedBy" }],
+    } as unknown as DatafnSchema;
+    const table = getRelationJoinTableName(joinSchema.relations![0]!, "a");
+    const inner = memoryAdapter();
+    await inner.initialize();
+    let failJoinDelete = true;
+    const database = new Proxy(inner, {
+      get(target, property, receiver) {
+        if (property !== "deleteMany") return Reflect.get(target, property, receiver);
+        return async (params: Parameters<Adapter["deleteMany"]>[0]) => {
+          if (failJoinDelete && params.model === table) {
+            failJoinDelete = false;
+            throw new Error("connection lost");
+          }
+          return target.deleteMany(params);
+        };
+      },
+    }) as Adapter;
+    const server = await serverFor(joinSchema, database);
+    try {
+      // Both edges have the change id `a:1:b:2:b:3`.
+      await inner.create({ model: table, data: { from: "a:1", to: "b:2:b:3", __ns: ALICE } });
+      await expect(server.eraseNamespace(ALICE)).rejects.toThrow("connection lost");
+      await inner.create({ model: table, data: { from: "a:1:b:2", to: "b:3", __ns: ALICE } });
+
+      const retry = await server.eraseNamespace(ALICE);
+
+      expect(retry.tombstones).toBe(1);
+      const edges = (await inner.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: ALICE }]))
+        .map((change) => change.record).sort();
+      expect(edges).toEqual([JSON.stringify({ from: "a:1", to: "b:2:b:3" }), JSON.stringify({ from: "a:1:b:2", to: "b:3" })]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("resumes the payload scrub of a schema with more join keys than one statement binds from where it stopped, tied sequences included", async () => {
     const relations = Array.from({ length: 100 }, (_, index) =>
       ({ from: "a", to: "b", type: "many-many", relation: `r${index}`, inverse: `i${index}` }));
     const joinSchema = {
@@ -1286,7 +1325,7 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     } as unknown as DatafnSchema;
     const memory = memoryAdapter();
     await memory.initialize();
-    let failScrub = 2;
+    let failScrub = 3;
     const reads: Array<unknown> = [];
     const internal = new Proxy(memory.internal, {
       get(target, property, receiver) {
@@ -1315,10 +1354,12 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     const server = await serverFor(joinSchema, database);
     try {
       await ensureInternalTable(memory, "__datafn_changes");
-      for (let seq = 1; seq <= 50; seq += 1) {
+      // 25 changes share sequence 1 (more than a page), then 2..26.
+      for (let index = 1; index <= 50; index += 1) {
+        const seq = Math.max(1, index - 24);
         await memory.internal.create("__datafn_changes", {
-          id: `rec-${seq}`, namespace: ALICE, server_seq: seq, resource: "a", record_id: `a:${seq}`, op: "delete",
-          record: JSON.stringify({ id: `a:${seq}`, title: "last state" }), created_at: "2026-12-01T00:00:00.000Z",
+          id: `rec-${String(index).padStart(2, "0")}`, namespace: ALICE, server_seq: seq, resource: "a", record_id: `a:${index}`, op: "delete",
+          record: JSON.stringify({ id: `a:${index}`, title: "last state" }), created_at: "2026-12-01T00:00:00.000Z",
         });
       }
       await expect(server.eraseNamespace(ALICE)).rejects.toThrow("connection lost");
@@ -1326,8 +1367,8 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
 
       await server.eraseNamespace(ALICE);
 
-      // The retry starts after the page the first call finished.
-      expect(reads[0]).toBe(20);
+      // The retry starts after the tie the first call finished.
+      expect(reads[0]).toBe(1);
       const kept = await memory.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: ALICE }]);
       expect(kept).toHaveLength(50);
       expect(kept.every((change) => change.record == null)).toBe(true);
