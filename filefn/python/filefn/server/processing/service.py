@@ -508,15 +508,18 @@ class ProcessingService:
             # database, policy or storage work and before any processor runs,
             # including one that never reads: the limit does not depend on the
             # file's record, so a failing lookup cannot turn this deterministic
-            # refusal into a retryable error.
+            # refusal into a retryable error. The result is built before the
+            # event, whose listeners run synchronously and could otherwise
+            # change what the result reads.
             declared = ProcessingLimitError("bytes", max_bytes, input.size)
-            self._emit_refused(ctx, file_id, version_id)
-            return {
+            refused_result: Dict[str, Any] = {
                 "artifactsCreated": 0,
                 "errors": [],
                 "rejections": [f"{processor.name}: {declared}" for processor in applicable_processors],
                 "retryable": False,
             }
+            self._emit_refused(ctx, file_id, version_id)
+            return refused_result
 
         file_data = await self.db.find_one(
             model="files",

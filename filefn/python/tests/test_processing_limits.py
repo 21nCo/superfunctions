@@ -1727,6 +1727,49 @@ async def test_a_queued_job_declared_over_the_limit_fails_with_the_limit_code_de
     assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", INPUT_TOO_LARGE_ERROR)]
 
 
+class ConfiguredNameProcessor:
+    """Reads its name from host configuration that a listener can change."""
+
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, config: Dict[str, Any]) -> None:
+        self.config = config
+
+    @property
+    def name(self) -> str:
+        return str(self.config["name"])
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        raise AssertionError("a declared over-limit job runs no processor")
+
+
+def _service_whose_failed_listener_clears_the_name() -> Any:
+    config: Dict[str, Any] = {"name": "configured"}
+    service = _service(ChunkedStorage([b"a" * 11]), [ConfiguredNameProcessor(config)], max_file_bytes=10)
+    service.events.on("processing.failed", lambda event: config.clear())
+    return service
+
+
+@pytest.mark.asyncio
+async def test_a_declared_refusal_is_built_before_a_failed_listener_changes_processor_names() -> None:
+    service = _service_whose_failed_listener_clears_the_name()
+
+    result = await service.run_processing(_input(11), _ctx())
+
+    assert result["retryable"] is False and result["errors"] == []
+    assert result["rejections"] == [f"configured: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the bytes limit (11 > 10)"]
+    assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", INPUT_TOO_LARGE_ERROR)]
+
+
+@pytest.mark.asyncio
+async def test_a_queued_declared_refusal_emits_one_failure_when_a_listener_changes_processor_names() -> None:
+    service = _service_whose_failed_listener_clears_the_name()
+
+    await service._safe_run_processing(_input(11), _ctx())
+
+    assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", INPUT_TOO_LARGE_ERROR)]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failing", ["db", "policy"])
 async def test_a_job_within_the_declared_limit_still_surfaces_a_failing_file_lookup(failing: str) -> None:
