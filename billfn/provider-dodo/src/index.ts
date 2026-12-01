@@ -54,6 +54,7 @@ export interface DodoProviderConfig {
 
 const DODO_CHECKOUT_SESSION_METADATA_KEY = 'billfn_checkout_session_id';
 const DODO_BILLING_ACCOUNT_METADATA_KEY = 'billfn_billing_account_id';
+const DODO_REFUND_METADATA_KEY = 'billfn_refund_id';
 const DODO_PRODUCT_METADATA_KEY = 'billfn_product_id';
 const DODO_PRICE_METADATA_KEY = 'billfn_price_id';
 /** Dodo payment identifiers; 0.7.0 recorded one as a checkout's provider checkout id. */
@@ -552,7 +553,11 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       }
       const refundBody: Record<string, unknown> = {
         payment_id: paymentId,
-        reason: input.reason
+        reason: input.reason,
+        // Dodo stores it with the refund and returns it in the refund's webhooks, which then name the BillFn refund.
+        ...(input.refundId
+          ? { metadata: { [DODO_REFUND_METADATA_KEY]: input.refundId, [DODO_BILLING_ACCOUNT_METADATA_KEY]: input.billingAccount.id } }
+          : {})
       };
       // Everything before POST /refunds only reads and checks: a failure there sent no refund.
       try {
@@ -1152,8 +1157,9 @@ function isDodoRevocationEvent(type: string, data: Record<string, unknown>): 'fu
 /**
  * The settlement a `refund.succeeded` or `refund.failed` webhook reports for its refund: its id, amount and
  * partiality, which BillFn matches a refund by, and Dodo's time for it, which orders the refund's settlements and
- * dates it against the refunds BillFn sent (the event's `occurredAt` can be a later local read). A payload whose own
- * status contradicts its type settles nothing, and BillFn settles nothing by one that names no refund id.
+ * dates it against the refunds BillFn sent (the event's `occurredAt` can be a later local read), and the BillFn refund
+ * and billing account BillFn stored in the refund's metadata when it sent it. A payload whose own status contradicts
+ * its type settles nothing, and BillFn settles nothing by one that names neither a refund id nor a BillFn refund.
  */
 function readDodoRefundSettlement(
   type: string,
@@ -1169,10 +1175,14 @@ function readDodoRefundSettlement(
     return undefined;
   }
   const providerRefundId = readString(data, ['refund_id']);
+  const metadata = asPlainRecord(data.metadata);
+  const billfnRefundId = metadata ? readString(metadata, [DODO_REFUND_METADATA_KEY]) : undefined;
+  const billfnBillingAccountId = metadata ? readString(metadata, [DODO_BILLING_ACCOUNT_METADATA_KEY]) : undefined;
   const { amount, is_partial: partial } = data;
   return {
     outcome,
     ...(providerRefundId ? { providerRefundId } : {}),
+    ...(billfnRefundId ? { billfnRefundId, ...(billfnBillingAccountId ? { billfnBillingAccountId } : {}) } : {}),
     ...(typeof amount === 'number' && Number.isSafeInteger(amount) && amount >= 0 ? { amount } : {}),
     ...(typeof partial === 'boolean' ? { partial } : {}),
     ...(signedAt ? { occurredAt: signedAt } : {})

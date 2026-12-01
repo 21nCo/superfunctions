@@ -252,6 +252,16 @@ describe('Apple refund settlement', () => {
     }],
     ['an Advanced Commerce item that is an array', {
       fields: { advancedCommerceInfo: { items: [[{ price: 12_000, refunds: [{ refundType: 'FULL' }] }]] } }
+    }],
+    ['a REFUND_FULL revocation type beside a revoked seat quantity below the seat count', {
+      fields: { ...seats(1), revocationType: 'REFUND_FULL', revocationPercentage: 100_000 }
+    }],
+    ['a SEATS subtype with REFUND_FULL and no revoked seat quantity', {
+      subtype: 'SEATS',
+      fields: { quantity: 3, multiSeatInfo: { priceTiers: [] }, revocationType: 'REFUND_FULL' }
+    }],
+    ['a REFUND_FULL revocation type beside a multiSeatInfo array', {
+      fields: { quantity: 3, multiSeatInfo: [], revocationType: 'REFUND_FULL' }
     }]
   ])('leaves a full refund awaiting its outcome when Apple REFUND carries no percentage but %s', async (_label, extra) => {
     const env = await subscribed();
@@ -271,6 +281,14 @@ describe('Apple refund settlement', () => {
   it.each([
     ['a SEATS refund of every seat', { subtype: 'SEATS', fields: seats(3) }],
     ['a REFUND_FULL revocation type', { fields: { revocationType: 'REFUND_FULL', revocationPercentage: 100_000 } }],
+    // Revoking every seat without the SEATS subtype is reported by the transaction's revocation fields, not a seat count.
+    ['every seat revoked by REFUND_FULL and 100000', {
+      fields: { quantity: 3, multiSeatInfo: { priceTiers: [] }, revocationType: 'REFUND_FULL', revocationPercentage: 100_000 }
+    }],
+    ['every seat revoked by REFUND_FULL alone', { fields: { quantity: 3, multiSeatInfo: { priceTiers: [] }, revocationType: 'REFUND_FULL' } }],
+    ['every seat revoked by a revocation percentage of 100000 alone', {
+      fields: { quantity: 3, multiSeatInfo: { priceTiers: [] }, revocationPercentage: 100_000 }
+    }],
     ['a full Advanced Commerce refund', { fields: advancedCommerce([{ refundType: 'FULL', refundAmount: 12_000 }]) }],
     ['a full Advanced Commerce refund with its date and reason', {
       fields: advancedCommerce([

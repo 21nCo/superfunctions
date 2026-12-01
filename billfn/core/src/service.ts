@@ -805,6 +805,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     providerEventId?: string;
     cursor?: string;
     payload?: Record<string, unknown>;
+    deferredHistoryRetry?: BillFnReconciliationJob['deferredHistoryRetry'];
   }) {
     const timestamp = toIsoString(deps.now());
     const job: BillFnReconciliationJob = {
@@ -818,6 +819,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       cursor: input.cursor,
       attempts: 0,
       payload: input.payload,
+      ...(input.deferredHistoryRetry ? { deferredHistoryRetry: input.deferredHistoryRetry } : {}),
       createdAt: timestamp,
       updatedAt: timestamp
     };
@@ -830,7 +832,10 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   }
 
   async function enqueueReconciliationJobInternal(
-    input: BillFnEnqueueReconciliationJobRequest & { jobId?: string },
+    input: BillFnEnqueueReconciliationJobRequest & {
+      jobId?: string;
+      deferredHistoryRetry?: BillFnReconciliationJob['deferredHistoryRetry'];
+    },
     options?: { delayMs?: number }
   ) {
     const job = await createReconciliationJobRecord(input);
@@ -854,35 +859,57 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   }
 
   /**
-   * Without a queue nothing runs the job a history backfill recorded for an event it deferred, so every backfill runs
-   * those still waiting first, whatever its cursor: one whose settlement is still deferred, or whose receipt another
-   * runner holds, fails and waits for the next.
+   * The jobs a history backfill recorded for events whose refund settlement it deferred, least recently tried first
+   * (one that fails, or that a runner holds, moves behind the others), read by their own index. Without a queue nothing
+   * else runs them, so every backfill runs them first, whatever its cursor: one still deferred, or whose receipt another
+   * runner holds, fails and waits for the next, until its last attempt. With a queue, a backfill puts those recorded
+   * while there was none on it.
    */
   async function runDeferredHistoryRetries(provider: BillingProviderName, assertLease: ReconciliationLeaseGuard) {
-    if (deps.queue) {
-      return;
-    }
-    const waiting = await deps.db.findMany<BillFnReconciliationJob>({
+    const retries = await deps.db.findMany<BillFnReconciliationJob>({
       model: TABLES.reconciliationJobs,
       where: [
-        { field: 'kind', operator: 'eq', value: 'webhook-event' },
+        deps.queue
+          ? { field: 'deferredHistoryRetry', operator: 'eq', value: 'unqueued' }
+          : { field: 'deferredHistoryRetry', operator: 'in', value: ['queued', 'unqueued'] },
         { field: 'provider', operator: 'eq', value: provider },
         // A running one whose runner was interrupted is claimed again once its lease expires.
         { field: 'status', operator: 'in', value: ['pending', 'failed', 'running'] }
       ],
+      orderBy: [{ field: 'updatedAt', direction: 'asc' }],
+      limit: DEFERRED_HISTORY_RETRY_LIMIT,
       namespace: deps.namespace
     });
-    const retries = waiting
-      .filter((retry) => retry.payload?.[DEFERRED_HISTORY_RETRY] === true)
-      // Least recently tried first: one that fails, or that a runner holds, moves behind the others.
-      .sort((a, b) => compareCodeUnits(a.updatedAt, b.updatedAt))
-      .slice(0, DEFERRED_HISTORY_RETRY_LIMIT);
     for (const retry of retries) {
       await assertLease();
+      if (deps.queue) {
+        // Queued before it is marked: a backfill that stops in between queues it again, and the job runs once.
+        await deps.queue.enqueue(RECONCILIATION_QUEUE, jobToQueuePayload(retry));
+        await setDeferredHistoryRetry(retry, 'queued');
+        continue;
+      }
+      if (retry.attempts >= REFUND_SETTLEMENT_MAX_QUEUE_ATTEMPTS) {
+        // As a queue dead-letters it: the event stays unprocessed and its refund unsettled, for an operator.
+        await setDeferredHistoryRetry(retry, 'exhausted');
+        deps.metrics.track('refund.settlement.unmatched', { provider, jobId: retry.id, reason: 'deferred_retry_exhausted' });
+        continue;
+      }
       await runReconciliationJobInternal(retry.id).catch(() =>
         deps.metrics.track('reconciliation.event.skipped', { provider, jobId: retry.id, reason: 'deferred_retry_pending' })
       );
     }
+  }
+
+  async function setDeferredHistoryRetry(job: BillFnReconciliationJob, value: 'queued' | 'exhausted') {
+    await deps.db.updateMany({
+      model: TABLES.reconciliationJobs,
+      where: [
+        { field: 'id', operator: 'eq', value: job.id },
+        { field: 'deferredHistoryRetry', operator: 'eq', value: job.deferredHistoryRetry }
+      ],
+      data: { deferredHistoryRetry: value },
+      namespace: deps.namespace
+    });
   }
 
   /** `onLeaseRenewed` runs after every renewal of the job's processing lease. */
@@ -953,7 +980,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           // A history event whose refund settlement was deferred is retried as its own webhook event job, under the
           // queue's attempt bound for deferred settlements, whatever the history cursor does.
           enqueueReconciliationJobInternal(
-            { kind: 'webhook-event', provider, providerEventId, payload: { [DEFERRED_HISTORY_RETRY]: true } },
+            { kind: 'webhook-event', provider, providerEventId, deferredHistoryRetry: deps.queue ? 'queued' : 'unqueued' },
             { delayMs: REFUND_SETTLEMENT_RETRY_MS }
           ),
         (provider) => runDeferredHistoryRetries(provider, assertLease)
@@ -1445,7 +1472,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
             amount,
             currency,
             reason,
-            recordChargeTotal: (total) => recordRefundChargeTotal(deps, ledgerKey, reservation.refund, total)
+            recordChargeTotal: (total) => recordRefundChargeTotal(deps, ledgerKey, reservation.refund, total),
+            refundId: reservation.refund.id
           });
         } catch (error) {
           await recordRefundDispatchFailure(deps, ledgerKey, reservation.refund, error);
@@ -2203,7 +2231,7 @@ async function processReconciliationJob(
         currentOwnerId: job.kind === 'webhook-event' ? job.id : undefined
       });
       if (!claimedReceipt) {
-        if (!deps.queue && job.payload?.[DEFERRED_HISTORY_RETRY] === true) {
+        if (!deps.queue && job.deferredHistoryRetry) {
           // Its owner may be interrupted: the retry fails and the next backfill runs it again.
           throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'Webhook receipt is held by another runner', retryable: true });
         }
@@ -4518,8 +4546,8 @@ interface RefundLedgerEntry {
   /**
    * For a full refund: the ids of the charge's other refunds in the ledger when it was admitted, replaced by those in it
    * when it read the charge total just before it was sent, and (once, by its answer or failure) by those in it when its
-   * dispatch ended. Only these, admitted no later than the provider dates the event, could have reached the provider before it
-   * ran the full refund, so only they decide what it may have refunded when its event names no refund BillFn knows
+   * dispatch ended. Only these could have reached the provider before it ran the full refund, so only their settled
+   * outcomes decide what it refunded when its event names neither a refund id BillFn knows nor a BillFn refund
    * (`agreesWithRefundSettlement`).
    */
   predecessorIds?: string[];
@@ -4533,9 +4561,7 @@ interface RefundLedgerKey {
 
 /** How long a refund row may wait to be admitted for dispatch before a keyed call records it as never sent. */
 const REFUND_ADMISSION_BOUND_MS = 60_000;
-/** Marks the webhook event job a history backfill records for an event whose refund settlement it deferred. */
-const DEFERRED_HISTORY_RETRY = 'deferredHistoryRetry';
-/** How many of those jobs a backfill without a queue runs before reading its page. */
+/** How many jobs a backfill runs (or, with a queue, queues) for history events whose refund settlement was deferred. */
 const DEFERRED_HISTORY_RETRY_LIMIT = 20;
 const REFUND_LEDGER_WRITE_ATTEMPTS = 8;
 
@@ -5393,6 +5419,10 @@ async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProvide
   }
   // Settlements are ordered by the provider's own time only: the event's time may be when BillFn read it.
   const occurredAt = settlement.occurredAt;
+  if (settlement.billfnRefundId && !(await namesOwnRefund(deps, provider, settlement))) {
+    deps.metrics.track('refund.settlement.unmatched', { provider, providerEventId: event.providerEventId });
+    return;
+  }
   const ledgers = await findSettlementLedgers(deps, provider, event, settlement);
   const now = deps.now().getTime();
   const results = ledgers.map((ledger) => ({ ledger, result: correlateRefundSettlement(ledger, event, settlement, now) }));
@@ -5445,6 +5475,22 @@ async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProvide
   for (const refundId of settled) {
     await syncRefundRow(deps, key, refundId);
   }
+}
+
+/**
+ * Whether the BillFn refund a provider refund record names (`billfnRefundId`) is a refund of this provider and, when
+ * the record names one, of its billing account. Its charge is checked by the ledger it is found in.
+ */
+async function namesOwnRefund(deps: ServiceDeps, provider: BillingProviderName, settlement: BillFnParsedRefundSettlement) {
+  const refund = await deps.db.findOne<BillFnRefund>({
+    model: TABLES.refunds,
+    where: [{ field: 'id', operator: 'eq', value: settlement.billfnRefundId! }],
+    namespace: deps.namespace
+  });
+  return (
+    refund?.provider === provider &&
+    (settlement.billfnBillingAccountId === undefined || refund.billingAccountId === settlement.billfnBillingAccountId)
+  );
 }
 
 /**
@@ -5562,7 +5608,10 @@ async function settleRefundOrDefer(deps: ServiceDeps, provider: BillingProviderN
 const REFUND_EVENT_CLOCK_SKEW_MS = 60_000;
 
 /**
- * The refunds of a ledger a verified refund event settles: the one holding the event's provider refund id. An event
+ * The refunds of a ledger a verified refund event settles: the one holding the event's provider refund id, or else the
+ * BillFn refund the provider's refund record names (`billfnRefundId`) when it is in this charge's ledger and holds no
+ * other provider refund id (otherwise the event settles nothing; a record naming another refund than the one holding
+ * its provider refund id settles nothing either). An event
  * the adapter says covers the whole transaction (`scope: 'transaction'`, Apple REFUND) settles every full refund
  * awaiting its outcome; another event without a refund id settles nothing. An event naming a refund id no entry holds
  * settles, for succeeded and failed alike, an entry only when it is the ledger's single unsettled refund without a
@@ -5580,8 +5629,13 @@ function correlateRefundSettlement(
   now: number
 ): string[] | 'defer' | 'unmatched' | 'ambiguous' {
   const byId = settlement.providerRefundId ? findLedgerRefundById(ledger, settlement.providerRefundId) : undefined;
+  const named = settlement.billfnRefundId;
   if (byId) {
-    return [byId];
+    return named && named !== byId ? 'unmatched' : [byId];
+  }
+  if (named) {
+    const entry = ledger.entries[named];
+    return entry && (!entry.providerRefundId || !settlement.providerRefundId) ? [named] : 'unmatched';
   }
   const entries = Object.entries(ledger.entries);
   if (!settlement.providerRefundId) {
@@ -5615,7 +5669,7 @@ function correlateRefundSettlement(
     eventTime !== null &&
     eventTime >= (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS &&
     agreesWithRefundSettlement(ledger, id, entry, settlement, eventTime);
-  // A remainder too costly to decide is retried rather than dropped.
+  // A full refund whose remainder waits on another refund's settlement is retried rather than dropped.
   if (agrees === 'undecided') {
     return 'defer';
   }
@@ -5628,14 +5682,7 @@ function correlateRefundSettlement(
  * one the provider refused without creating it (`refused` without `providerRefundCreated`).
  */
 function mayBeUnnamedProviderRefund(entry: RefundLedgerEntry) {
-  const dispatchError = asRecord(entry.dispatchError);
-  const phase = dispatchError?.refundDispatch;
-  return (
-    !entry.settlement &&
-    !entry.providerRefundId &&
-    phase !== 'not_sent' &&
-    (phase !== 'refused' || dispatchError?.providerRefundCreated === true)
-  );
+  return !entry.settlement && !entry.providerRefundId && reachedProvider(entry);
 }
 
 /** A dispatched refund whose outcome no provider event has settled yet: pending, waiting on the customer, or answered. */
@@ -5644,14 +5691,14 @@ function awaitsRefundSettlement(entry: RefundLedgerEntry) {
 }
 
 /**
- * Whether a refund could be the one a refund event naming an unknown refund id reports. A partial refund agrees only by
- * the event's amount; an event without an amount, succeeded or failed alike, agrees only with a full refund it does not
- * call partial. A full refund agrees with what the charge total the provider reported less some of the charge's other
- * partial refunds leaves: those that could have been at the provider before it ran it (`fullRefundPredecessors`),
- * whichever of them the provider had refunded or still held then. The answer depends on neither the order in which
- * their own events arrive nor when they arrive; one admitted after the full refund's dispatch ended never counts.
- * Without a reported charge total, an event the provider calls partial is not a full refund's. `undecided` when the
- * search would exceed `REFUND_REMAINDER_LIMIT`.
+ * Whether a refund could be the one a refund event naming an unknown refund id (and no BillFn refund) reports. A
+ * partial refund agrees only by the event's amount; an event without an amount, succeeded or failed alike, agrees only
+ * with a full refund it does not call partial. A full refund agrees with one amount only: the charge total the provider
+ * reported less the partial refunds that could have reached the provider before it ran the full refund
+ * (`predecessorIds`, admitted no later than the event's provider time plus `REFUND_EVENT_CLOCK_SKEW_MS`) and that it
+ * settled succeeded; one it settled failed is not subtracted. While any of them has no
+ * settlement the answer is `undecided`, and the event is retried until their own events settle them. Without a reported
+ * charge total, an event the provider calls partial is not a full refund's.
  */
 function agreesWithRefundSettlement(
   ledger: RefundLedger,
@@ -5671,76 +5718,46 @@ function agreesWithRefundSettlement(
   if (total === undefined) {
     return settlement.partial !== true;
   }
-  return addsUpTo(fullRefundPredecessors(ledger, refundId, entry, eventTime), total - settlement.amount);
-}
-
-/** How much work a full refund's remainder search may do before its event is retried instead. */
-const REFUND_REMAINDER_LIMIT = 50_000_000;
-const REFUND_REMAINDER_STEPS = 1_000_000;
-
-/** Whether some of `amounts` (positive integers) add up to `target`; `undecided` when that is too costly to search. */
-function addsUpTo(amounts: number[], target: number): boolean | 'undecided' {
-  if (target <= 0) {
-    return target === 0;
-  }
-  const sorted = amounts.filter((amount) => amount <= target).sort((a, b) => b - a);
-  const rest = sorted.map((_, index) => sorted.slice(index).reduce((sum, amount) => sum + amount, 0));
-  if ((rest[0] ?? 0) <= target) {
-    return rest[0] === target;
-  }
-  // A depth-first search over the largest amounts first, bounded by what the rest can still add.
-  let steps = 0;
-  const search = (index: number, left: number): boolean | 'undecided' => {
-    if (left === 0) {
-      return true;
+  let refunded = 0;
+  for (const id of entry.predecessorIds ?? Object.keys(ledger.entries).filter((other) => other !== refundId)) {
+    const other = ledger.entries[id];
+    if (!other || other.mode === 'full' || typeof other.amount !== 'number' || !reachedProvider(other)) {
+      continue;
     }
-    if (index === sorted.length || (rest[index] ?? 0) < left) {
-      return false;
+    // One admitted later than the provider dates the event (allowing for clock skew) came after it.
+    if ((Date.parse(other.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS > eventTime) {
+      continue;
     }
-    if ((steps += 1) > REFUND_REMAINDER_STEPS) {
+    const outcome = settledOutcome(other);
+    if (!outcome) {
       return 'undecided';
     }
-    const taken = left >= sorted[index]! ? search(index + 1, left - sorted[index]!) : false;
-    return taken === false ? search(index + 1, left) : taken;
-  };
-  const found = search(0, target);
-  if (found !== 'undecided') {
-    return found;
+    refunded += outcome === 'succeeded' ? other.amount : 0;
   }
-  if (!Number.isSafeInteger(target) || amounts.length * target > REFUND_REMAINDER_LIMIT) {
-    return 'undecided';
-  }
-  const reachable = new Uint8Array(target + 1);
-  reachable[0] = 1;
-  for (const amount of amounts) {
-    for (let sum = target - amount; sum >= 0; sum -= 1) {
-      if (reachable[sum]) {
-        reachable[sum + amount] = 1;
-      }
-    }
-  }
-  return reachable[target] === 1;
+  return settlement.amount === total - refunded;
+}
+
+/** Whether a refund may exist at the provider: not recorded as never sent, nor refused without being created. */
+function reachedProvider(entry: RefundLedgerEntry) {
+  const dispatchError = asRecord(entry.dispatchError);
+  return (
+    dispatchError?.refundDispatch !== 'not_sent' &&
+    (dispatchError?.refundDispatch !== 'refused' || dispatchError.providerRefundCreated === true)
+  );
 }
 
 /**
- * The charge's partial refunds that could have reached the provider before it ran a full refund: those in the ledger
- * when it was last recorded (`predecessorIds`: at its admission, its charge-total read or its first answer; every
- * refund for one stored without them) that were admitted no later than the provider dates the event. A refund recorded
- * as never sent, or refused without being created, did not reach it.
+ * A refund's outcome at the provider as far as BillFn knows it: its settlement, a dispatch that failed, or what a
+ * refund stored before ledgers existed records; none while the provider has not settled it.
  */
-function fullRefundPredecessors(ledger: RefundLedger, refundId: string, entry: RefundLedgerEntry, eventTime: number) {
-  const ids = entry.predecessorIds ?? Object.keys(ledger.entries).filter((id) => id !== refundId);
-  return ids.flatMap((id) => {
-    const other = ledger.entries[id];
-    if (!other || (Date.parse(other.sentAt) || 0) > eventTime) {
-      return [];
-    }
-    const dispatchError = asRecord(other.dispatchError);
-    const reached =
-      dispatchError?.refundDispatch !== 'not_sent' &&
-      (dispatchError?.refundDispatch !== 'refused' || dispatchError.providerRefundCreated === true);
-    return other.mode !== 'full' && typeof other.amount === 'number' && other.amount > 0 && reached ? [other.amount] : [];
-  });
+function settledOutcome(entry: RefundLedgerEntry): 'succeeded' | 'failed' | undefined {
+  if (entry.settlement) {
+    return entry.settlement.outcome;
+  }
+  if (entry.status === 'failed' || (entry.legacy && entry.status === 'succeeded')) {
+    return entry.status;
+  }
+  return undefined;
 }
 
 async function createSubscriptionChangeRequestRecord(
@@ -7460,6 +7477,8 @@ function readRefundSettlement(value: unknown): BillFnParsedRefundSettlement | un
   }
   const providerRefundId = readString(record, 'providerRefundId');
   const occurredAt = readString(record, 'occurredAt');
+  const billfnRefundId = readString(record, 'billfnRefundId');
+  const billfnBillingAccountId = readString(record, 'billfnBillingAccountId');
   const { amount, partial } = record;
   return {
     outcome,
@@ -7467,7 +7486,9 @@ function readRefundSettlement(value: unknown): BillFnParsedRefundSettlement | un
     ...(typeof amount === 'number' && Number.isSafeInteger(amount) && amount >= 0 ? { amount } : {}),
     ...(typeof partial === 'boolean' ? { partial } : {}),
     ...(occurredAt ? { occurredAt } : {}),
-    ...(record.scope === 'transaction' ? { scope: 'transaction' as const } : {})
+    ...(record.scope === 'transaction' ? { scope: 'transaction' as const } : {}),
+    ...(billfnRefundId ? { billfnRefundId } : {}),
+    ...(billfnBillingAccountId ? { billfnBillingAccountId } : {})
   };
 }
 

@@ -153,6 +153,28 @@ describe('Dodo refund settlement', () => {
     expect(env.api.refundPosts).toHaveLength(1);
   });
 
+  it('names the BillFn refund in the refund metadata it sends, and settles it by the refund.succeeded that carries it back', async () => {
+    const env = await purchased(async () => {
+      throw new TypeError('fetch failed: connection reset');
+    });
+    await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toBeDefined();
+    const [pending] = await env.refunds();
+    const [body] = env.api.refundPosts as Array<{ metadata?: Record<string, unknown> }>;
+    expect(body?.metadata).toEqual({ billfn_refund_id: pending!.id, billfn_billing_account_id: pending!.billingAccountId });
+
+    // An amount no remainder explains: only the metadata names the refund.
+    const handled = await env.billfn.handleWebhook(
+      dodoWebhook(
+        'msg_refund_marked',
+        refundWebhook('refund.succeeded', { refund_id: 'ref_dodo_marked', status: 'succeeded', amount: 1234, metadata: body!.metadata })
+      )
+    );
+    expect(handled.ok).toBe(true);
+
+    expect((await env.refunds())[0]).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_dodo_marked' });
+    expect(env.api.refundPosts).toHaveLength(1);
+  });
+
   it('keeps the payment total read before a partial refund whose answer was lost, refusing a full refund once partials cover it', async () => {
     const env = await purchased(async () => {
       throw new TypeError('fetch failed: connection reset');
@@ -228,6 +250,17 @@ describe('Dodo refund settlement', () => {
     )?.refund;
     expect(undated).toMatchObject({ providerRefundId: 'ref_c', outcome: 'failed' });
     expect(undated).not.toHaveProperty('occurredAt');
+    const metadata = { billfn_refund_id: 'rfd_1', billfn_billing_account_id: 'acct_1' };
+    expect((await parse('msg_1c', refundWebhook('refund.failed', { refund_id: 'ref_d', metadata })))?.refund).toMatchObject({
+      billfnRefundId: 'rfd_1',
+      billfnBillingAccountId: 'acct_1'
+    });
+    // Only a string names a BillFn refund.
+    const unnamed = (
+      await parse('msg_1d', refundWebhook('refund.failed', { refund_id: 'ref_e', metadata: { billfn_refund_id: 7 } }))
+    )?.refund;
+    expect(unnamed).toMatchObject({ providerRefundId: 'ref_e' });
+    expect(unnamed).not.toHaveProperty('billfnRefundId');
     expect((await parse('msg_2', refundWebhook('refund.succeeded', { refund_id: 'ref_b', status: 'failed' })))?.refund).toBeUndefined();
     expect(
       (await parse('msg_3', {

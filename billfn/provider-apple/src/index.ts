@@ -1155,7 +1155,9 @@ const WHOLE_TRANSACTION_REVOCATION_PERCENTAGE = 100_000;
  * other value, shape (an array or null where a record is expected) or unknown key means the refund is not shown whole.
  * - subtype (as signed, before it is read as a string): absent, or SEATS with proof that every seat was revoked (any
  *   other value, including null, an empty string or an array, is not whole);
- * - `multiSeatInfo` (required for SEATS): a record whose `revokedSeatQuantity` equals the transaction's `quantity`;
+ * - `multiSeatInfo` (required for SEATS): a record whose `revokedSeatQuantity` equals the transaction's `quantity`, or,
+ *   without a subtype, a record with no `revokedSeatQuantity` when `revocationType` is REFUND_FULL or
+ *   `revocationPercentage` is 100000 (Apple reports revoking every seat by the transaction's revocation fields);
  * - `revocationType`: REFUND_FULL; `revocationPercentage`: exactly 100000;
  * - `advancedCommerceInfo`: a record whose `items` are records, each with refund records carrying only the keys of
  *   Apple's AdvancedCommerceRefund (App Store Server API: refundAmount, refundDate, refundReason, refundType) and no
@@ -1168,8 +1170,14 @@ function refundsWholeTransaction(transaction: Record<string, unknown>, subtype: 
     return false;
   }
   if (subtype === 'SEATS' || transaction.multiSeatInfo !== undefined) {
-    const revoked = asPlainRecord(transaction.multiSeatInfo)?.revokedSeatQuantity;
-    if (!isPositiveInteger(revoked) || revoked !== transaction.quantity) {
+    const seats = asPlainRecord(transaction.multiSeatInfo);
+    const revoked = seats?.revokedSeatQuantity;
+    // Revoking every seat without the SEATS subtype is reported by the transaction's own revocation fields instead.
+    const revokedByTransaction =
+      subtype === undefined &&
+      revoked === undefined &&
+      (transaction.revocationType === 'REFUND_FULL' || transaction.revocationPercentage === WHOLE_TRANSACTION_REVOCATION_PERCENTAGE);
+    if (!seats || (!revokedByTransaction && (!isPositiveInteger(revoked) || revoked !== transaction.quantity))) {
       return false;
     }
   }

@@ -303,7 +303,14 @@ The provider's refund event settles the stored refund: Dodo's
 event settles only in the ledger of the provider transaction it names (and in
 the ledger of the refund holding its refund id): a refund lives in the ledger
 of the transaction it was sent against. BillFn finds the refund by the
-provider's refund id. When no refund has that id yet (a Dodo event can arrive
+provider's refund id, or else by the BillFn refund the provider's refund
+record names: Dodo's `POST /refunds` carries `metadata.billfn_refund_id` and
+`metadata.billfn_billing_account_id`, and Dodo returns that metadata in the
+refund's webhooks. Such an event settles that refund only when it is in the
+ledger of the event's charge, belongs to the named billing account and
+provider, and holds no other provider refund id; otherwise it settles nothing,
+never another refund. When no refund has the id and the event names no BillFn
+refund (a Dodo event can arrive
 before the refund's answer, or the answer was lost), it takes the charge's
 refund only when exactly one of its refunds has no provider refund id, has
 not been settled by an event, and may have reached the provider (with two or
@@ -320,13 +327,16 @@ the event (Dodo's signed `timestamp`, else the event payload's `created_at`,
 never the refund record's creation time or the time BillFn read it), allowing 60 seconds of clock skew. The rule is the
 same for `succeeded` and `failed` events, so a refund whose answer was lost is
 released by its own `refund.failed`. A partial refund agrees by its amount and
-a full refund by what the total the provider reported less some of the
-charge's other partial refunds leaves, counting only those in the ledger when
-the full refund's dispatch ended (or, if its answer was never recorded, when it
-read the charge total just before it was sent) and admitted no later than the
-provider dates the event, so a partial refund that failed before the provider
-ran the full refund, or whose event arrives later, does not change the result,
-and one admitted after it never counts; Dodo may call that refund partial. An
+a full refund by one amount only: the total the provider reported less the
+charge's other partial refunds that settled `succeeded`, counting only those in
+the ledger when the full refund's dispatch ended (or, if its answer was never
+recorded, when it read the charge total just before it was sent) and admitted
+no later than the provider dates the event, allowing 60 seconds of clock skew.
+A partial refund that settled `failed` is not subtracted, and while one has no
+settlement yet the event is deferred as below until its own event settles it
+(a queue retries it 12 times, a backfill without a queue 12 attempts, before
+leaving the full refund pending for an operator). Dodo may call that refund
+partial. An
 event without an amount, `succeeded` or `failed` alike, agrees only with a full
 refund it does not call partial. A Dodo event without a refund id settles
 nothing. Apple's `REFUND` names no refund and no amount, so the adapter marks
@@ -334,7 +344,10 @@ it as refunding the whole transaction (`scope: "transaction"` on the parsed
 settlement) only when Apple's signed data proves full coverage. The check is an
 allowlist that fails closed: the subtype must be absent or `SEATS`; a `SEATS`
 refund, or any `multiSeatInfo`, must be an object whose `revokedSeatQuantity`
-equals the transaction's `quantity`; a `revocationType` must be `REFUND_FULL`;
+equals the transaction's `quantity` (without a subtype, an object with no
+`revokedSeatQuantity` also counts when `revocationType` is `REFUND_FULL` or
+`revocationPercentage` is 100000, which is how Apple reports every seat
+revoked); a `revocationType` must be `REFUND_FULL`;
 a `revocationPercentage` must be 100000 (100%); and an `advancedCommerceInfo`
 must be an object whose items each carry refund objects with only Apple's
 `AdvancedCommerceRefund` keys `refundAmount`, `refundDate`, `refundReason` and
@@ -358,10 +371,14 @@ refund. Inline, the provider delivers it again; with a queue, the worker
 delivers its job again every 15 seconds; a notification history backfill goes
 on past it and records a `webhook-event` reconciliation job for its receipt,
 queued 15 seconds later, which the worker retries like any deferred event.
-Without a queue nothing else runs that job, so every notification history
-backfill first runs the jobs it recorded that are still waiting (least
-recently tried first, 20 at a time, including one whose runner was interrupted
-or whose receipt another runner held) and its cursor moves on as usual. After that window an event matching one refund settles it, and
+The job is marked by its `deferredHistoryRetry` field (`queued` or
+`unqueued`), read through its own index. Without a queue nothing else runs it,
+so every notification history backfill first runs the marked jobs still
+waiting (least recently tried first, 20 at a time, including one whose runner
+was interrupted or whose receipt another runner held; after 12 attempts a job
+is marked `exhausted` and recorded as `refund.settlement.unmatched`) and its
+cursor moves on as usual. Once a queue is configured, a backfill puts the jobs
+recorded without one on the queue. After that window an event matching one refund settles it, and
 one matching none or several changes nothing and is recorded as the
 `refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. The
 event's outcome replaces the status the provider's first answer gave (Dodo

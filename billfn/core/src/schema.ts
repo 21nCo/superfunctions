@@ -337,12 +337,17 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       attempts: { type: 'number', required: true },
       error: { type: 'string', required: false },
       payload: { type: 'json', required: false },
+      deferredHistoryRetry: { type: 'string', required: false },
       createdAt: { type: 'string', required: true },
       updatedAt: { type: 'string', required: true },
       completedAt: { type: 'string', required: false }
     },
     indexes: [
       { name: 'reconciliation_jobs_kind_status_idx', fields: ['kind', 'status', 'updatedAt'] },
+      {
+        name: 'reconciliation_jobs_deferred_history_retry_idx',
+        fields: ['deferredHistoryRetry', 'provider', 'status', 'updatedAt']
+      },
       { name: 'reconciliation_jobs_subscription_idx', fields: ['subscriptionId', 'updatedAt'] },
       { name: 'reconciliation_jobs_account_idx', fields: ['billingAccountId', 'updatedAt'] }
     ]

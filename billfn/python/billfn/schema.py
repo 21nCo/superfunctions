@@ -256,6 +256,7 @@ def get_schema() -> Dict[str, Any]:
             "attempts": {"type": "number", "required": True},
             "error": {"type": "string", "required": False},
             "payload": {"type": "json", "required": False},
+            "deferredHistoryRetry": {"type": "string", "required": False},
             "createdAt": {"type": "string", "required": True},
             "updatedAt": {"type": "string", "required": True},
             "completedAt": {"type": "string", "required": False},
@@ -264,6 +265,10 @@ def get_schema() -> Dict[str, Any]:
             {
                 "name": "reconciliation_jobs_kind_status_idx",
                 "fields": ["kind", "status", "updatedAt"],
+            },
+            {
+                "name": "reconciliation_jobs_deferred_history_retry_idx",
+                "fields": ["deferredHistoryRetry", "provider", "status", "updatedAt"],
             },
             {
                 "name": "reconciliation_jobs_subscription_idx",

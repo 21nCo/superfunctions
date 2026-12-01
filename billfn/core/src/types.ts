@@ -402,6 +402,12 @@ export interface BillFnReconciliationJob {
   attempts: number;
   error?: string;
   payload?: Record<string, unknown>;
+  /**
+   * Set on the webhook event job a history backfill records for an event whose refund settlement it deferred:
+   * `queued` once it is on the queue, `unqueued` while only a backfill without a queue runs it (a backfill with a queue
+   * moves it onto the queue), `exhausted` after its last attempt.
+   */
+  deferredHistoryRetry?: 'queued' | 'unqueued' | 'exhausted';
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
@@ -508,6 +514,15 @@ export interface BillFnParsedRefundSettlement {
    * full refund of that transaction awaiting its outcome. An event without it and without a refund id settles nothing.
    */
   scope?: 'transaction';
+  /**
+   * The BillFn refund the provider's refund carries in its signed record (`BillFnRefundChargeInput.refundId`, stored
+   * by an adapter that can, such as in Dodo refund metadata): BillFn settles that refund, and only when it is a refund
+   * of the event's provider, charge and (with `billfnBillingAccountId`) billing account that holds no other provider
+   * refund id. A refund the event does not fit is not settled, and no other refund is settled in its place.
+   */
+  billfnRefundId?: string;
+  /** The billing account the provider's refund record carries with `billfnRefundId`. */
+  billfnBillingAccountId?: string;
 }
 
 export interface BillFnParsedWebhookEvent {
@@ -609,6 +624,12 @@ export interface BillFnRefundChargeInput {
    * the charge's partial refunds add up to the total, so it must be stored even if the refund's answer is lost.
    */
   recordChargeTotal?: (amount: number) => Promise<void>;
+  /**
+   * The BillFn refund this dispatch sends. An adapter that can store it with the provider's refund returns it in that
+   * refund's events (`BillFnParsedRefundSettlement.billfnRefundId`), so an event names its refund even when the
+   * dispatch answer that would have named it was lost.
+   */
+  refundId?: string;
 }
 
 /** The provider refund `BillFnProviderAdapter.getRefund` reads. */
