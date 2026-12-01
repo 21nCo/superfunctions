@@ -73,8 +73,6 @@ const PAGE_SIZE = 500;
 /** The erased namespace's idempotency rows hold its erase plan (see persistPlan). */
 const IDEMPOTENCY_TABLE = "__datafn_idempotency";
 const ERASE_PLAN_MARKER = "datafn.namespace-erase.plan";
-/** The idempotency row holding how far a resource's tombstoning got (see tombstoneResource). */
-const ERASE_PROGRESS_MARKER = "datafn.namespace-erase.progress";
 /** Keeps a plan row and a revocation change well below a 64 KiB text column. */
 const PLAN_GRANTS_PER_PART = 25;
 
@@ -666,12 +664,6 @@ export async function eraseDatafnNamespace(
     const selfReferences = plan.leavesFirst.filter((entry) => entry.resource === resource).map((entry) => entry.field);
     add(resource, await deleteResourceRows(input, resource, selfReferences));
   }
-  // The tombstoning progress rows are this erase's own, not the namespace's.
-  await ensureInternalTable(db, IDEMPOTENCY_TABLE);
-  await db.internal.delete(IDEMPOTENCY_TABLE, [
-    { field: "namespace", op: "eq", value: namespace },
-    { field: "mutation_id", op: "eq", value: ERASE_PROGRESS_MARKER },
-  ]);
 
   // 6. Change log (payload rows go; delete changes stay, payload-free, as the
   // clients' tombstones unless tombstones are off), revisions, idempotency and
@@ -1025,12 +1017,24 @@ async function scrubDeleteChanges(input: NamespaceEraseInput): Promise<void> {
   const { db, namespace } = input;
   const joinKeys = [...resolveJoinStoreResources(input.schema.relations ?? []).keys()]
     .filter((key) => !input.schema.resources.some((resource) => resource.name === key));
-  // One NOT IN list of the schema's join store keys, a few per relation.
-  await db.internal.update(CHANGES_TABLE, [
-    { field: "namespace", op: "eq", value: namespace },
-    { field: "op", op: "eq", value: "delete" },
-    ...(joinKeys.length > 0 ? [{ field: "resource", op: "not_in" as const, value: joinKeys }] : []),
-  ], { record: null });
+  if (joinKeys.length <= READ_CHUNK) {
+    await db.internal.update(CHANGES_TABLE, [
+      { field: "namespace", op: "eq", value: namespace },
+      { field: "op", op: "eq", value: "delete" },
+      ...(joinKeys.length > 0 ? [{ field: "resource", op: "not_in" as const, value: joinKeys }] : []),
+    ], { record: null });
+  } else {
+    // Too many join keys for one statement's binds (D1): change by change,
+    // skipping those already stripped, so a retry continues.
+    const joinKeySet = new Set(joinKeys);
+    for (const change of await db.internal.findMany(CHANGES_TABLE, [
+      { field: "namespace", op: "eq", value: namespace },
+      { field: "op", op: "eq", value: "delete" },
+    ])) {
+      if (change.record == null || joinKeySet.has(String(change.resource))) continue;
+      await db.internal.update(CHANGES_TABLE, [{ field: "id", op: "eq", value: change.id }], { record: null });
+    }
+  }
   if (joinKeys.length === 0) return;
   const joinDeletes: Record<string, unknown>[] = [];
   for (const chunk of inChunks(joinKeys)) {
@@ -1062,12 +1066,10 @@ async function scrubDeleteChanges(input: NamespaceEraseInput): Promise<void> {
  * Tombstones and de-indexes a resource's rows page by page. Only the reads
  * treat an absent table as empty; search and change-log failures propagate.
  *
- * The last id done is kept in the erased namespace's idempotency rows after
- * each page (removed once the resource rows are gone), so a retry after an
- * interruption, such as a Workers invocation's query budget running out,
- * resumes after it instead of starting over. A row written below that id
- * between the calls is missed, as one written below the cursor during a
- * single call is.
+ * A row whose latest change is already a delete was tombstoned (and
+ * de-indexed) by an earlier, interrupted call and is skipped, so a retry,
+ * such as after a Workers invocation's query budget ran out, writes only
+ * what is left; a row written or changed since gets its tombstone.
  */
 async function tombstoneResource(
   input: NamespaceEraseInput,
@@ -1077,11 +1079,8 @@ async function tombstoneResource(
   const { db, namespace, searchProvider } = input;
   let tombstones = 0;
   if (!writeTombstones && !searchProvider) return 0;
-  await ensureInternalTable(db, IDEMPOTENCY_TABLE);
-  const progressId = `${ERASE_PROGRESS_MARKER}:${JSON.stringify([namespace, model, writeTombstones])}`;
-  const progress = [{ field: "id", op: "eq" as const, value: progressId }];
-  const saved = await db.internal.findOne(IDEMPOTENCY_TABLE, progress);
-  let after = typeof saved?.result === "string" ? saved.result : undefined;
+  if (writeTombstones) await ensureInternalTable(db, CHANGES_TABLE);
+  let after: string | undefined;
   for (;;) {
     const rows = await whenTableExists(db, model, namespace, () => db.findMany<Record<string, unknown>>({
       model,
@@ -1092,7 +1091,9 @@ async function tombstoneResource(
       limit: PAGE_SIZE,
     }), null);
     if (rows === null) return tombstones;
-    const ids = rows.map((row) => row.id).filter((id): id is string => typeof id === "string");
+    const read = rows.map((row) => row.id).filter((id): id is string => typeof id === "string");
+    const done = writeTombstones ? await tombstonedEarlier(input, model, read) : new Set<string>();
+    const ids = read.filter((id) => !done.has(id));
     if (ids.length > 0 && searchProvider) {
       await searchProvider.updateIndices({
         resource: model,
@@ -1108,19 +1109,27 @@ async function tombstoneResource(
       await input.recordDeletes(namespace, ids.map((id) => ({ resource: model, id, record: null })));
       tombstones += ids.length;
     }
-    if (ids.length === 0) return tombstones;
-    after = ids[ids.length - 1];
-    await db.internal.delete(IDEMPOTENCY_TABLE, progress);
-    await db.internal.create(IDEMPOTENCY_TABLE, {
-      id: progressId,
-      namespace,
-      client_id: null,
-      mutation_id: ERASE_PROGRESS_MARKER,
-      result: after,
-      created_at: new Date().toISOString(),
-    });
-    if (rows.length < PAGE_SIZE) return tombstones;
+    if (rows.length < PAGE_SIZE || read.length === 0) return tombstones;
+    after = read[read.length - 1];
   }
+}
+
+/** The `ids` of `model` whose latest change in the namespace is a delete. */
+async function tombstonedEarlier(input: NamespaceEraseInput, model: string, ids: readonly string[]): Promise<Set<string>> {
+  const latest = new Map<string, { seq: number; op: unknown }>();
+  for (const chunk of inChunks(ids)) {
+    for (const change of await input.db.internal.findMany(CHANGES_TABLE, [
+      { field: "namespace", op: "eq", value: input.namespace },
+      { field: "resource", op: "eq", value: model },
+      { field: "record_id", op: "in", value: chunk },
+    ])) {
+      const id = String(change.record_id);
+      const seq = Number(change.server_seq);
+      const current = latest.get(id);
+      if (current === undefined || seq > current.seq) latest.set(id, { seq, op: change.op });
+    }
+  }
+  return new Set([...latest].filter(([, change]) => change.op === "delete").map(([id]) => id));
 }
 
 /**
