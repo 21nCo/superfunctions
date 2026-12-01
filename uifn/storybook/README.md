@@ -33,4 +33,4 @@ npm run build
 npm run build:workbenches
 ```
 
-Run `npm --workspace @uifn/storybook run typecheck`, `test`, and `build` for the complete package gate. Its result remains provisional until the separately signed external compatibility gate is complete.
+Run `npm --workspace @uifn/registry run build` first (storybook imports the `@uifn/registry` package, whose workspace link resolves to its built `dist`), then `npm --workspace @uifn/storybook run typecheck`, `test`, and `build` for the complete package gate. Its result remains provisional until the separately signed external compatibility gate is complete.
