@@ -1,6 +1,6 @@
 {
   "name": "@uifn/storybook",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Storybook preset and compatibility surface for uifn",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
