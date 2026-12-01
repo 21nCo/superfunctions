@@ -2258,10 +2258,25 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
 
       // A redelivered message of a job marked spent before its dead-lettering was interrupted: dead-lettered without
       // running. Its job record is returned, not null, which would read as an empty queue.
-      const spent =
+      const webhookJobId =
         (claimed.payload.type === 'webhook-event' || claimed.payload.type === 'webhook-replay') && claimed.payload.jobId
-          ? await exhaustedWebhookRetry(claimed.payload.jobId)
-          : null;
+          ? claimed.payload.jobId
+          : undefined;
+      const spent = webhookJobId
+        ? await exhaustedWebhookRetry(webhookJobId).catch(async (lookupError: unknown) => {
+            // At the delivery cap a failed lookup does not keep the message alive either; the job and its receipt are
+            // left as they are, for an operator.
+            if (claimed.attempt >= WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS) {
+              const reason = (lookupError instanceof Error && lookupError.message) || 'webhook retry lookup failed';
+              await queue.fail(claimed.id, { deadLetter: true, reason, ...fence }).catch((queueError: unknown) => {
+                if (!isQueueLeaseLost(queueError)) {
+                  throw queueError;
+                }
+              });
+            }
+            throw lookupError;
+          })
+        : null;
       if (spent) {
         await queue.fail(claimed.id, { deadLetter: true, reason: 'Webhook event retry is exhausted', ...fence });
         return spent;
@@ -4838,12 +4853,14 @@ async function readRefundLedgerOrLegacy(deps: ServiceDeps, key: RefundLedgerKey)
  * reading and deciding again when another write came first. `change` returns false to leave the ledger as it is; an
  * error it throws is the caller's answer. Correctness rests on this single-record write alone, not on transactions.
  * `change` is also given the clock read before this pass read the ledger (`readAt`): the ledger holds everything
- * written by then, so a decision that judges time by it never misses a write that landed during the read.
+ * written by then, so a decision that judges time by it never misses a write that landed during the read. With
+ * `confirmUnchanged`, a pass that writes nothing ends only if the ledger's revision is still the one it read.
  */
 async function updateRefundLedger(
   deps: ServiceDeps,
   key: RefundLedgerKey,
-  change: (ledger: RefundLedger, readAt: number) => boolean
+  change: (ledger: RefundLedger, readAt: number) => boolean,
+  options: { confirmUnchanged?: boolean } = {}
 ): Promise<RefundLedger> {
   for (let attempt = 0; attempt < REFUND_LEDGER_WRITE_ATTEMPTS; attempt += 1) {
     const readAt = deps.now().getTime();
@@ -4855,6 +4872,10 @@ async function updateRefundLedger(
     const next: RefundLedger = current ? structuredClone(current) : { ...key, entries: {}, revision: 0, createdAt: now, updatedAt: now };
     const folded = foldLegacyRefundEntries(next, legacy);
     if (!change(next, readAt) && !folded) {
+      // `confirmUnchanged`: a decision to write nothing stands only on the revision it read; otherwise it is made again.
+      if (options.confirmUnchanged && ((await readRefundLedger(deps, key.id))?.revision ?? 0) !== (current?.revision ?? 0)) {
+        continue;
+      }
       return current ?? next;
     }
     next.revision = (current?.revision ?? 0) + 1;
@@ -5562,21 +5583,38 @@ async function settleRefundFromEvent(
   // The decision clock is read before the ledgers, so the snapshot holds every answer recorded by then: a refund whose
   // answer lands after the read still awaited it at this reading, and defers the event (retried on a fresh read) rather
   // than leaving a terminal ambiguous or unmatched decision made without it.
-  const now = deps.now().getTime();
-  const ledgers = await findSettlementLedgers(deps, provider, event, settlement);
-  const results = ledgers.map((ledger) => ({
-    ledger,
-    result: correlateRefundSettlement(ledger, event, settlement, now, receivedAt)
-  }));
-  // A ledger holding the event's refund id is the event's; otherwise the first that names refunds for it.
-  const chosen =
-    results.find(({ ledger }) => settlement.providerRefundId && findLedgerRefundById(ledger, settlement.providerRefundId)) ??
-    results.find(({ result }) => Array.isArray(result));
-  if (!chosen) {
-    if (results.some(({ result }) => result === 'defer')) {
+  let chosen: { ledger: RefundLedger; result: ReturnType<typeof correlateRefundSettlement> } | undefined;
+  let results: Array<NonNullable<typeof chosen>> = [];
+  for (let pass = 0; ; pass += 1) {
+    const now = deps.now().getTime();
+    const ledgers = await findSettlementLedgers(deps, provider, event, settlement);
+    results = ledgers.map((ledger) => ({
+      ledger,
+      result: correlateRefundSettlement(ledger, event, settlement, now, receivedAt)
+    }));
+    // A ledger holding the event's refund id is the event's; otherwise the first that names refunds for it.
+    chosen =
+      results.find(({ ledger }) => settlement.providerRefundId && findLedgerRefundById(ledger, settlement.providerRefundId)) ??
+      results.find(({ result }) => Array.isArray(result));
+    if (!chosen && results.some(({ result }) => result === 'defer')) {
       deps.metrics.track('refund.settlement.deferred', { provider, providerEventId: event.providerEventId });
       throw refundSettlementDeferred(settlement, receivedAt, now);
     }
+    // A terminal ambiguous or unmatched decision writes nothing, so it stands only on ledgers no write changed since
+    // they were read (such as an answer naming the event's refund); otherwise it is made again on a fresh read.
+    if (chosen || settlementLedgerRevisions(await findSettlementLedgers(deps, provider, event, settlement)) === settlementLedgerRevisions(ledgers)) {
+      break;
+    }
+    if (pass + 1 >= REFUND_LEDGER_WRITE_ATTEMPTS) {
+      throw createBillFnError({
+        code: 'BILLFN_CONFLICT',
+        message: "The charge's refunds kept changing while this refund event was decided; retry",
+        details: { reason: 'refund_ledger_contended' },
+        retryable: true
+      });
+    }
+  }
+  if (!chosen) {
     deps.metrics.track(results.some(({ result }) => result === 'ambiguous') ? 'refund.settlement.ambiguous' : 'refund.settlement.unmatched', {
       provider,
       providerEventId: event.providerEventId
@@ -5612,13 +5650,18 @@ async function settleRefundFromEvent(
       changed = true;
     }
     return changed;
-  });
+  }, { confirmUnchanged: true });
   if (changed) {
     deps.metrics.track('refund.settled', { provider, outcome: settlement.outcome });
   }
   for (const refundId of settled) {
     await syncRefundRow(deps, key, refundId);
   }
+}
+
+/** The ledgers a refund event decision read, by id and revision, to tell whether any changed since. */
+function settlementLedgerRevisions(ledgers: RefundLedger[]) {
+  return ledgers.map((ledger) => `${ledger.id}@${ledger.revision}`).join(',');
 }
 
 /**

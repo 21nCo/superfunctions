@@ -407,14 +407,15 @@ the job, or the delivery's run lost its claim and recorded no failure, the job
 is left to that run and is not marked `exhausted` (only the run whose failure
 spent it marks it). A history retry it held goes back to `unqueued`, so the
 next backfill queues it again until its event is decided or its bound spent.
-The message ends even if those job writes fail; its event then stays
+The message ends even if those job reads or writes fail; its event then stays
 unprocessed for an operator.
 A job's retry budget and that mark are kept by BillFn: the payload of a job
 enqueued through the API cannot set them. After that window an event matching one refund settles it, and
 one matching none or several changes nothing (each pass, including the one that
 settles a chosen refund, decides on a ledger read after the clock reading that
 judges the windows, so an answer recorded meanwhile defers the event again
-rather than leaving it undecided) and is recorded as the
+rather than leaving it undecided, and is made again on a fresh read when the
+ledger changed since it was read) and is recorded as the
 `refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. The
 event's outcome replaces the status the provider's first answer gave (Dodo
 accepts a refund as `pending` and BillFn records an accepted refund as
