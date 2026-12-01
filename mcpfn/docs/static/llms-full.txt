@@ -584,13 +584,15 @@ again (a rotation the holder stores later still replaces the removal). A
 claim made for an older token version never replaces such a claim while its
 token version is still stored, or was removed by a rejection the holder's
 rotation may still replace; that worker answers with the stored tokens
-instead. A request that gets an answer other than a rotation or `invalid_grant` (a
-malformed body, or another error) releases its claim, so another worker may
-present that refresh token again. A request that fails with no answer once it
-was sent (a transport error, or a body that cannot be read) keeps its
-dispatched claim: the server may have consumed the refresh token, so no
-worker presents it again, and the session needs a new authorization unless a
-late rotation is stored. Callers on one provider share one refresh request,
+instead. Only a well-formed OAuth error from the token endpoint (status 400,
+or 401 for client authentication, with a valid error body; `invalid_grant`
+included) releases a sent request's claim, so another worker may present
+that refresh token again. Any other answer (a malformed body, a redirect the
+fetch did not follow, or a gateway or proxy error, with a JSON body or not)
+and a request that fails with no answer once it was sent (a transport error,
+or a body that cannot be read) keep its dispatched claim: the server may have
+consumed the refresh token, so no worker presents it again, and the session
+needs a new authorization unless a late rotation is stored. Callers on one provider share one refresh request,
 sent with a signal the request owns: a caller's abort rejects only that
 caller's wait, with its own reason. Before the request is sent, it stops
 (releasing its claim, or taking none while it waits on another worker's

@@ -235,13 +235,15 @@ again (a rotation the holder stores later still replaces the removal). A
 claim made for an older token version never replaces such a claim while its
 token version is still stored, or was removed by a rejection the holder's
 rotation may still replace; that worker answers with the stored tokens
-instead. A request that gets an answer other than a rotation or `invalid_grant` (a
-malformed body, or another error) releases its claim, so another worker may
-present that refresh token again. A request that fails with no answer once it
-was sent (a transport error, or a body that cannot be read) keeps its
-dispatched claim: the server may have consumed the refresh token, so no
-worker presents it again, and the session needs a new authorization unless a
-late rotation is stored. Callers on one provider share one refresh request,
+instead. Only a well-formed OAuth error from the token endpoint (status 400,
+or 401 for client authentication, with a valid error body; `invalid_grant`
+included) releases a sent request's claim, so another worker may present
+that refresh token again. Any other answer (a malformed body, a redirect the
+fetch did not follow, or a gateway or proxy error, with a JSON body or not)
+and a request that fails with no answer once it was sent (a transport error,
+or a body that cannot be read) keep its dispatched claim: the server may have
+consumed the refresh token, so no worker presents it again, and the session
+needs a new authorization unless a late rotation is stored. Callers on one provider share one refresh request,
 sent with a signal the request owns: a caller's abort rejects only that
 caller's wait, with its own reason. Before the request is sent, it stops
 (releasing its claim, or taking none while it waits on another worker's
@@ -340,24 +342,19 @@ pending authorization. A callback validated with
 issuer, chooses its client authentication method from the server's metadata
 and exchanges the code with it on any worker, however the session's
 registration changed meanwhile (replaced, also for another issuer, or
-cleared), and the tokens are stored together with it in the same write.
+cleared).
 `@mcpfn/client` targets use it automatically, for the callback's exchange
 only; with the SDK directly, a validated callback must pass it to `auth()`
 (or the transport's `finishAuth()`) for that exchange. A code exchange that
 presents another client than the registration its flow bound (the SDK's
 `finishAuth()` on the provider itself after the session's registration
 changed, say) is never sent: it fails with `MCPFN_OAUTH_FLOW_CLIENT_MISMATCH`.
-Outside such a callback, `clientInformation()` answers the registration
-stored with the session's tokens (when it is stamped for their issuer or not
-stamped, and the session's registration is not stamped for another issuer),
-so a refresh presents its refresh token with the client that obtained it and
-its rotation keeps that registration; otherwise it answers the session's
-registration, so a sign-in with another authorization server uses the
-registration saved for it. Tokens saved directly with `saveTokens()` are
-stored without a registration, and `invalidateCredentials("client")` (the
-store's `clear("client")`) removes the registration stored with the tokens
-too (without versioning by rewriting the token record, last writer wins like
-every token write there): their refreshes present the session's registration. Token requests go
+Outside such a callback, `clientInformation()` answers the session's
+registration: starts and refreshes present it, and tokens are stored without
+a registration. Tokens obtained under a registration the session no longer
+holds are refreshed with the session's registration, which the authorization
+server may refuse (`invalid_grant`), and the session then authorizes again.
+Token requests go
 out as the SDK built them. A request naming a client the provider never read
 or saved binds none, and its callback uses the registration
 `clientInformation()` answers, as one started before 0.2.0 does.
@@ -442,10 +439,7 @@ remove the tokens in one write. A store that bounds its pending
 authorizations must refuse a new one while it is full of live ones, never
 drop a live one to make room.
 `compareAndSetTokens()` must honour `pendingGeneration` atomically with its
-version check, and store `clientInformation` (the registration that obtained
-the tokens) with the tokens in the same write (a write of tokens without it,
-or a removal, stores none); `getTokenRecord()` returns it together with the
-tokens. Removing tokens must write
+version check. Removing tokens must write
 a new version, and a removal written with `rejectedVersion` reports it from
 `getTokenRecord()`. Without the pending-authorization operations it keeps one
 pending authorization per session in `setState()`/`setCodeVerifier()`,

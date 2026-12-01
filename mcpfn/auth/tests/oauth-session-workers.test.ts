@@ -2416,15 +2416,20 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
 
   it.each([
     ["a success", 200, { access_token: "test-access-malformed", refresh_token: 5, expires_in: "soon" }],
-    ["an error", 502, { error: "bad_gateway", error_description: 42 }],
-    ["an invalid_grant", 502, { error: "invalid_grant", error_description: 42 }],
-  ] as const)("keeps the dispatched claim after %s it cannot read, so no other worker presents the refresh token again", async (_label, status, answer) => {
+    ["an error", 400, { error: "invalid_request", error_description: 42 }],
+    ["an invalid_grant", 400, { error: "invalid_grant", error_description: 42 }],
+    ["a gateway's JSON error", 502, { error: "bad_gateway" }],
+    ["a gateway's JSON invalid_grant", 503, { error: "invalid_grant", error_description: "upstream" }],
+    ["a redirect the fetch did not follow", 307, null],
+  ] as const)("keeps the dispatched claim after %s, so no other worker presents the refresh token again", async (_label, status, answer) => {
     const session = await authorized();
     const server = authorizationServer();
     // The server rotates the refresh token, but its answer cannot be read as tokens or an OAuth error.
     const unreadable: FetchLike = async (url, init) => {
       await server.fetchFn(url, init);
-      return json(status, answer);
+      return answer === null
+        ? new Response(null, { status, headers: { location: TOKEN_URL } })
+        : json(status, answer);
     };
     let ticks = 0;
     const options = { refreshClaimTtlMs: 40, clock: () => new Date(START + 5 * ticks++) };
@@ -2434,16 +2439,44 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     expect(server.presented).toEqual(["test-refresh-one"]);
   });
 
-  it("releases the claim after a redirect, which the SDK follows with the same grant", async () => {
+  it("keeps the dispatched claim on an unfollowed redirect, and the claim is dispatched for another holder", async () => {
+    const session = await authorized();
+    const store = session();
+    const redirecting: FetchLike = async () => new Response(null, { status: 307, headers: { location: TOKEN_URL } });
+    const first = await worker(store).coordinateFetch(redirecting)(TOKEN_URL, refreshRequest("test-refresh-one"));
+    expect(first.status).toBe(307);
+    // Long after the claim expired, another holder still may not present the refresh token.
+    const { version } = await store.getTokenRecord!();
+    const now = Date.now() + 600_000;
+    await expect(store.claimTokenRefresh!({ holder: "test-other-holder", tokenVersion: version!, expiresAt: now + 30_000 }, now))
+      .resolves.toBe("dispatched");
+  });
+
+  it("stores the rotation a fetch-followed redirect answers, and no other worker presents the grant", async () => {
     const session = await authorized();
     const server = authorizationServer();
-    let ticks = 0;
-    const options = { refreshClaimTtlMs: 40, clock: () => new Date(START + 5 * ticks++) };
-    const redirecting: FetchLike = async () => new Response(null, { status: 307, headers: { location: TOKEN_URL } });
-    const first = await worker(session(), options).coordinateFetch(redirecting)(TOKEN_URL, refreshRequest("test-refresh-one"));
-    expect(first.status).toBe(307);
-    await expect(sdkRefresh(worker(session(), options), server.fetchFn)).resolves.toBe("AUTHORIZED");
-    expect(server.presented).toEqual(["test-refresh-one"]);
+    // The fetch follows a 307 to the token endpoint, as fetch() does by default.
+    let hops = 0;
+    const following: FetchLike = async (url, init) => {
+      hops += 1;
+      return server.fetchFn(url, init);
+    };
+    await expect(sdkRefresh(worker(session()), following)).resolves.toBe("AUTHORIZED");
+    expect(hops).toBe(1);
+    await expect(sdkRefresh(worker(session()), server.fetchFn)).resolves.toBe("AUTHORIZED");
+    expect(server.presented).toEqual(["test-refresh-one", rotated(2).refresh_token]);
+  });
+
+  it("releases the claim after a well-formed invalid_grant, so a later worker's claim is not refused as dispatched", async () => {
+    const session = await authorized();
+    const store = session();
+    const rejecting: FetchLike = async () => json(400, { error: "invalid_grant" });
+    const first = await worker(store).coordinateFetch(rejecting)(TOKEN_URL, refreshRequest("test-refresh-one"));
+    expect(first.status).toBe(400);
+    const { version } = await store.getTokenRecord!();
+    const now = Date.now() + 600_000;
+    await expect(store.claimTokenRefresh!({ holder: "test-other-holder", tokenVersion: version!, expiresAt: now + 30_000 }, now))
+      .resolves.toBe(true);
   });
 
   it("releases a claim acknowledged after its last caller left, without renewing it or sending, so another worker refreshes", async () => {
@@ -3202,7 +3235,7 @@ function renewalRaceSession() {
 
 describe("refresh claim release racing the holder's renewal (encrypted versioned store)", () => {
   /** Answers the first refresh once the renewal is paused, then rotates. */
-  function racingServer(race: ReturnType<typeof renewalRaceSession>, first: "503" | "transport" | "rotate") {
+  function racingServer(race: ReturnType<typeof renewalRaceSession>, first: "400" | "transport" | "rotate") {
     let issued = 1;
     const presented: string[] = [];
     const fetchFn: FetchLike = async (_url, init) => {
@@ -3211,7 +3244,7 @@ describe("refresh claim release racing the holder's renewal (encrypted versioned
         await race.renewalPaused;
         // Lets a release that does not wait for the renewal race it.
         setTimeout(() => { void race.resume(); }, 30);
-        if (first === "503") return json(503, { error: "temporarily_unavailable" });
+        if (first === "400") return json(400, { error: "invalid_request" });
         if (first === "transport") throw new TypeError("test transport failure");
       }
       issued += 1;
@@ -3225,7 +3258,7 @@ describe("refresh claim release racing the holder's renewal (encrypted versioned
   }
 
   it.each([
-    ["answers 503", "503", "temporarily_unavailable"],
+    ["answers a well-formed OAuth error", "400", "invalid_request"],
   ] as const)(
     "removes the claim when the endpoint %s during a renewal, so another worker may present the refresh token again",
     async (_label, failure, outcome) => {
@@ -3667,13 +3700,11 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
           .resolves.toBe(`test-client-${index}`);
       }
       await expect(worker(session()).tokens()).resolves.toMatchObject({ access_token: "test-access-exchange-0" });
-      // Its refresh presents the client that obtained the tokens the session holds.
-      const endpoint = clientBoundRefresh("test-client-0");
-      await expect(sdkClientRefresh(worker(session()), endpoint.fetchFn)).resolves.toBe(200);
-      expect(endpoint.presented).toEqual(["test-client-0"]);
+      // Refreshes present the session's registration.
+      await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-1" });
     });
 
-    /** A token endpoint that binds every refresh token it issues to the client that obtained it. */
+    /** A token endpoint that accepts refreshes only from `owner`, recording the client each presents. */
     const clientBoundRefresh = (owner: string) => {
       const presented: string[] = [];
       const fetchFn: FetchLike = async (_url, init) => {
@@ -3700,7 +3731,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       return response.status;
     };
 
-    it("stores a callback's tokens with the registration that obtained them, so a later refresh presents it", async () => {
+    it("completes a callback under its flow's registration, and later refreshes present the session's registration", async () => {
       const session = sharedSession(kind);
       const provider = worker(session());
       await provider.saveClientInformation(client("test-client-a"));
@@ -3708,17 +3739,16 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       // Another start or worker replaces the session's registration before A's callback.
       await worker(session()).saveClientInformation(client("test-client-b"));
       await expect(sdkCallback(worker(session()), state, { name: "a" })).resolves.toBe("test-client-a");
-      // The session's registration is unchanged; the tokens keep the one that obtained them.
-      await expect(session().getClientInformation()).resolves.toMatchObject({ client_id: "test-client-b" });
-      await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-a" });
-      const endpoint = clientBoundRefresh("test-client-a");
+      // The tokens are stored without a registration; the session's is answered while they are held.
+      await expect(session().getTokenRecord!()).resolves.not.toHaveProperty("clientInformation");
+      await expect(worker(session()).tokens()).resolves.toMatchObject({ access_token: "test-access-a" });
+      await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-b" });
+      const endpoint = clientBoundRefresh("test-client-b");
       await expect(sdkClientRefresh(worker(session()), endpoint.fetchFn)).resolves.toBe(200);
-      // Its rotation keeps the registration, whoever saves it.
-      await expect(sdkClientRefresh(worker(session()), endpoint.fetchFn)).resolves.toBe(200);
-      expect(endpoint.presented).toEqual(["test-client-a", "test-client-a"]);
+      expect(endpoint.presented).toEqual(["test-client-b"]);
     });
 
-    it("stores an exchange that presents the session's registration with that registration", async () => {
+    it("exchanges a code whose request named an unknown client under the session's registration", async () => {
       const session = sharedSession(kind);
       const provider = worker(session());
       await provider.saveClientInformation(client("test-client-b"));
@@ -3730,7 +3760,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       expect(endpoint.presented).toEqual(["test-client-b"]);
     });
 
-    it("presents a confidential flow's own registration with HTTP Basic and stores it with the tokens", async () => {
+    it("presents a confidential flow's own registration with HTTP Basic", async () => {
       const session = sharedSession(kind);
       const provider = worker(session());
       const secret = (id: string) => [id, "secret"].join("-");
@@ -3758,7 +3788,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       expect(presented).toBe("test-client-a");
     });
 
-    it("replaces the registration on a later save, and still refreshes with the client that obtained the tokens", async () => {
+    it("refreshes with the registration saved after the sign-in", async () => {
       const session = sharedSession(kind);
       const provider = worker(session());
       await provider.saveClientInformation(client("test-client-a"));
@@ -3766,9 +3796,9 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       await sdkCallback(worker(session()), state, { name: "a" });
       await worker(session()).saveClientInformation(client("test-client-c"));
       await expect(session().getClientInformation()).resolves.toMatchObject({ client_id: "test-client-c" });
-      const endpoint = clientBoundRefresh("test-client-a");
+      const endpoint = clientBoundRefresh("test-client-c");
       await expect(sdkClientRefresh(worker(session()), endpoint.fetchFn)).resolves.toBe(200);
-      expect(endpoint.presented).toEqual(["test-client-a"]);
+      expect(endpoint.presented).toEqual(["test-client-c"]);
     });
 
     const MCP_SERVER = "https://mcp.example.com/mcp";
@@ -3834,7 +3864,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
     };
 
     it.each(["replaced with another issuer's", "cleared"])(
-      "completes a callback through the SDK's auth() under its flow's registration after the session's was %s, and refreshes with it",
+      "completes a callback through the SDK's auth() under its flow's registration after the session's was %s",
       async (change) => {
         const session = sharedSession(kind);
         const server = sdkAuthorizationServer(["none"]);
@@ -3842,22 +3872,14 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         if (change === "cleared") await worker(session()).invalidateCredentials("client");
         else await worker(session()).saveClientInformation({ ...client("test-client-b"), issuer: OTHER_ISSUER });
         await expect(sdkFinish(session, state, server.fetchFn)).resolves.toBe("AUTHORIZED");
-        await expect(session().getTokenRecord!()).resolves.toMatchObject({ clientInformation: { client_id: "test-client-a" } });
-        if (change === "cleared") {
-          // A refresh on a fresh worker presents the registration stored with the tokens.
-          await expect(sdkAuth(worker(session()), server.fetchFn)).resolves.toBe("AUTHORIZED");
-          expect(server.presented).toEqual(["test-client-a none", "test-client-a none"]);
-        } else {
-          // A registration saved for another issuer is the one a start there presents.
-          await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-b" });
-          expect(server.presented).toEqual(["test-client-a none"]);
-        }
+        await expect(session().getTokenRecord!()).resolves.toMatchObject({ tokens: { access_token: "test-access-1" } });
+        expect(server.presented).toEqual(["test-client-a none"]);
         // The session's registration stays as the other worker left it.
         expect((await session().getClientInformation())?.client_id).toBe(change === "cleared" ? undefined : "test-client-b");
       },
     );
 
-    it("stores an unbound flow's exchange with the registration it was sent with, whatever is saved meanwhile", async () => {
+    it("exchanges an unbound flow's code under the registration it read, whatever is saved meanwhile", async () => {
       const session = sharedSession(kind);
       const provider = worker(session());
       await provider.saveClientInformation(client("test-client-a"));
@@ -3868,7 +3890,6 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         name: "a",
         duringExchange: () => worker(session()).saveClientInformation(client("test-client-b")),
       })).resolves.toBe("test-client-a");
-      await expect(session().getTokenRecord!()).resolves.toMatchObject({ clientInformation: { client_id: "test-client-a" } });
     });
 
     /** A sign-in under `clientId` started on one worker and completed through the SDK on another. */
@@ -3879,62 +3900,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       await expect(sdkFinish(session, state, fetchFn)).resolves.toBe("AUTHORIZED");
     };
 
-    it("sends no refresh whose registration was read before another client's tokens were stored, and answers with those", async () => {
-      const session = sharedSession(kind);
-      const server = sdkAuthorizationServer(["none"]);
-      await signIn(session, "test-client-a", server.fetchFn);
-      const provider = worker(session());
-      // As the SDK's auth() refreshes: the registration first.
-      const read = await provider.clientInformation();
-      // Another worker completes a sign-in under client B before the tokens are read.
-      await signIn(session, "test-client-b", server.fetchFn);
-      const tokens = await provider.tokens();
-      server.presented.length = 0;
-      const response = await provider.coordinateFetch(server.fetchFn)(TOKEN_URL, {
-        method: "POST",
-        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens!.refresh_token!, client_id: read!.client_id }),
-      });
-      expect(server.presented).toEqual([]);
-      await expect(response.json()).resolves.toMatchObject({ refresh_token: tokens!.refresh_token });
-      await expect(session().getTokenRecord!()).resolves.toMatchObject({
-        tokens: { refresh_token: tokens!.refresh_token },
-        clientInformation: { client_id: "test-client-b" },
-      });
-    });
-
-    it("keeps each stored refresh token paired with the client that obtained it when a sign-in lands during a refresh", async () => {
-      const session = sharedSession(kind);
-      const server = sdkAuthorizationServer(["none"]);
-      await signIn(session, "test-client-a", server.fetchFn);
-      let landed: Promise<void> | undefined;
-      const during: FetchLike = async (url, init) => {
-        const answer = await server.fetchFn(url, init);
-        if (String(init?.body).includes("grant_type=refresh_token")) {
-          landed ??= signIn(session, "test-client-b", server.fetchFn);
-          await landed;
-        }
-        return answer;
-      };
-      await sdkAuth(worker(session()), during).catch(() => undefined);
-      // Whichever tokens are stored, a fresh worker refreshes them with the client that obtained them.
-      await expect(sdkAuth(worker(session()), server.fetchFn)).resolves.toBe("AUTHORIZED");
-    });
-
-    it("stores the rotation of tokens saved without a registration with the client that refreshed them", async () => {
-      const session = sharedSession(kind);
-      await worker(session()).saveClientInformation(client("test-client-a"));
-      await worker(session()).saveTokens(tokenSet("saved"));
-      const endpoint = clientBoundRefresh("test-client-a");
-      // Another worker replaces the session's registration while the refresh is outstanding.
-      const during: FetchLike = async (url, init) => {
-        await worker(session()).saveClientInformation(client("test-client-b"));
-        return endpoint.fetchFn(url, init);
-      };
-      await expect(sdkClientRefresh(worker(session()), during)).resolves.toBe(200);
-      await expect(session().getTokenRecord!()).resolves.toMatchObject({ clientInformation: { client_id: "test-client-a" } });
-    });
-
-    it("starts a sign-in with another issuer under the registration saved for it, and refreshes paired tokens under a session for their issuer", async () => {
+    it("starts a sign-in with another issuer under the registration saved for it, with tokens of the first held", async () => {
       const session = sharedSession(kind);
       const server = sdkAuthorizationServer(["none"]);
       await signIn(session, "test-client-a", server.fetchFn);
@@ -3945,11 +3911,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       await starting.saveClientInformation({ ...client("test-client-b"), issuer: OTHER_ISSUER });
       await expect(sdkAuth(starting, other.fetchFn)).resolves.toBe("REDIRECT");
       expect(opened!.searchParams.get("client_id")).toBe("test-client-b");
-      // A session registration for the tokens' issuer: their refresh presents the client that obtained them.
-      await worker(session()).saveClientInformation(client("test-client-c"));
-      server.presented.length = 0;
-      await expect(sdkAuth(worker(session()), server.fetchFn)).resolves.toBe("AUTHORIZED");
-      expect(server.presented).toEqual(["test-client-a none"]);
+      expect(other.presented).toEqual([]);
     });
 
     it("never sends a flow's code under another client from a callback outside its view, and completes it through the view", async () => {
@@ -3993,7 +3955,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       });
       expect(sent).toHaveLength(1);
       await view.saveTokens(await response.json() as OAuthTokens);
-      await expect(session().getTokenRecord!()).resolves.toMatchObject({ clientInformation: { client_id: "test-client-a" } });
+      await expect(worker(session()).tokens()).resolves.toMatchObject({ access_token: "test-access-a" });
     });
 
     it("refreshes tokens saved directly over another client's with the session's registration after a restart", async () => {
@@ -4010,7 +3972,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
     });
 
     it.skipIf(kind !== "encrypted-unversioned")(
-      "stores a last-writer-wins rotation with the registration it was sent with when another sign-in lands meanwhile",
+      "stores no registration with a rotation every joined caller saves, nor with a later save of equal tokens",
       async () => {
         const session = sharedSession(kind);
         const server = sdkAuthorizationServer(["none"]);
@@ -4018,40 +3980,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         const provider = worker(session());
         const read = await provider.clientInformation();
         const tokens = await provider.tokens();
-        // Replaced before the refresh is sent, then another client signs in while it is outstanding.
-        await worker(session()).saveTokens(tokenSet("c"));
-        const during: FetchLike = async (url, init) => {
-          const answer = await server.fetchFn(url, init);
-          await signIn(session, "test-client-b", server.fetchFn);
-          // The refreshing provider replaces the registration it was sent with.
-          await provider.saveClientInformation({ ...client("test-client-a"), client_secret: ["test", "replacement"].join("-") });
-          return answer;
-        };
-        const response = await provider.coordinateFetch(during)(TOKEN_URL, {
-          method: "POST",
-          body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens!.refresh_token!, client_id: read!.client_id }),
-        });
-        const rotation = await response.json() as OAuthTokens;
-        await provider.saveTokens({ ...rotation, issuer: ISSUER } as OAuthTokens);
-        const record = await session().getTokenRecord!();
-        expect(record).toMatchObject({
-          tokens: { refresh_token: rotation.refresh_token },
-          clientInformation: { client_id: "test-client-a" },
-        });
-        expect(record.clientInformation).not.toHaveProperty("client_secret");
-      },
-    );
-
-    it.skipIf(kind !== "encrypted-unversioned")(
-      "keeps a shared rotation's registration when each caller that joined the refresh saves it",
-      async () => {
-        const session = sharedSession(kind);
-        const server = sdkAuthorizationServer(["none"]);
-        await signIn(session, "test-client-a", server.fetchFn);
-        const provider = worker(session());
-        const read = await provider.clientInformation();
-        const tokens = await provider.tokens();
-        await provider.saveClientInformation({ ...client("test-client-b"), issuer: OTHER_ISSUER });
+        await provider.saveClientInformation(client("test-client-b"));
         const refresh = () => provider.coordinateFetch(server.fetchFn)(TOKEN_URL, {
           method: "POST",
           body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens!.refresh_token!, client_id: read!.client_id }),
@@ -4059,40 +3988,64 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         server.presented.length = 0;
         const [first, second] = await Promise.all([refresh(), refresh()]);
         expect(server.presented).toEqual(["test-client-a none"]);
-        await provider.saveTokens({ ...await first.json() as OAuthTokens, issuer: ISSUER } as OAuthTokens);
+        const rotation = { ...await first.json() as OAuthTokens, issuer: ISSUER } as OAuthTokens;
+        await provider.saveTokens(rotation);
         await provider.saveTokens({ ...await second.json() as OAuthTokens, issuer: ISSUER } as OAuthTokens);
-        await expect(session().getTokenRecord!()).resolves.toMatchObject({ clientInformation: { client_id: "test-client-a" } });
+        await expect(session().getTokenRecord!()).resolves.not.toHaveProperty("clientInformation");
+        // An independent save of equal tokens on another worker inherits nothing either.
+        await worker(session()).saveTokens(rotation);
+        await expect(session().getTokenRecord!()).resolves.not.toHaveProperty("clientInformation");
+        await expect(worker(session()).clientInformation()).resolves.toMatchObject({ client_id: "test-client-b" });
       },
     );
 
-    it.skipIf(kind !== "encrypted-unversioned")("forgets the registrations of earlier rotations on a client clear", async () => {
-      const session = sharedSession(kind);
-      const server = sdkAuthorizationServer(["none"]);
-      await signIn(session, "test-client-a", server.fetchFn);
-      const provider = worker(session());
-      await expect(sdkAuth(provider, server.fetchFn)).resolves.toBe("AUTHORIZED");
-      const rotation = await provider.tokens();
-      await expect(session().getTokenRecord!()).resolves.toMatchObject({ clientInformation: { client_id: "test-client-a" } });
-      await provider.invalidateCredentials("client");
-      await provider.saveClientInformation(client("test-client-b"));
-      // A later save of the same token fields is not that rotation.
-      await provider.saveTokens(rotation!);
-      await expect(session().getTokenRecord!()).resolves.not.toHaveProperty("clientInformation");
-    });
-
-    it("removes the registration stored with the tokens on a client clear, so a refresh presents the new registration", async () => {
+    it("keeps the tokens on a client clear, and a refresh presents the registration saved next", async () => {
       const session = sharedSession(kind);
       const server = sdkAuthorizationServer(["none"]);
       await signIn(session, "test-client-a", server.fetchFn);
       await worker(session()).invalidateCredentials("client");
       const record = await session().getTokenRecord!();
       expect(record.tokens).toMatchObject({ token_type: "Bearer" });
-      expect(record).not.toHaveProperty("clientInformation");
       await worker(session()).saveClientInformation(client("test-client-b"));
       server.presented.length = 0;
       await sdkAuth(worker(session()), server.fetchFn).catch(() => undefined);
       expect(server.presented).toEqual(["test-client-b none"]);
     });
+
+    it.skipIf(kind !== "encrypted-unversioned").each(["a sign-out", "a rotation"])(
+      "never writes tokens back on a client clear that %s on another worker interleaves",
+      async (other) => {
+        const backend = recordStore(false);
+        let armed = false;
+        let paused!: () => void;
+        const pausedRead = new Promise<void>((resolve) => { paused = resolve; });
+        let resume!: () => void;
+        const resumed = new Promise<void>((resolve) => { resume = resolve; });
+        const store: McpFnEncryptedSessionRecordStore = {
+          ...backend.store,
+          // While armed, a read returns only after the other worker's write:
+          // the clear's own read of the tokens, if it makes one, is then stale.
+          async get(key) {
+            const value = await backend.store.get(key);
+            if (armed) { armed = false; paused(); await resumed; }
+            return value;
+          },
+        };
+        const session = () => createEncryptedMcpFnOAuthSessionStore({ namespace: "session-1", keyRef: "test-key-ref", cipher, store });
+        const server = sdkAuthorizationServer(["none"]);
+        await signIn(session, "test-client-a", server.fetchFn);
+        armed = true;
+        const clearing = session().clear("client");
+        await Promise.race([pausedRead, clearing]);
+        armed = false;
+        if (other === "a sign-out") await worker(session()).invalidateCredentials("tokens");
+        else await worker(session()).saveTokens(rotated(7));
+        resume();
+        await clearing;
+        await expect(worker(session()).tokens()).resolves.toEqual(other === "a sign-out" ? undefined : rotated(7));
+        await expect(session().getClientInformation()).resolves.toBeUndefined();
+      },
+    );
 
     it("lets the SDK choose a confidential flow registration's method from the server's metadata", async () => {
       const session = sharedSession(kind);
@@ -4101,8 +4054,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       const state = await sdkStart(session, { ...client("test-client-a"), client_secret: secret }, server.fetchFn);
       await worker(session()).saveClientInformation(client("test-client-b"));
       await expect(sdkFinish(session, state, server.fetchFn)).resolves.toBe("AUTHORIZED");
-      await expect(sdkAuth(worker(session()), server.fetchFn)).resolves.toBe("AUTHORIZED");
-      expect(server.presented).toEqual(["test-client-a client_secret_post", "test-client-a client_secret_post"]);
+      expect(server.presented).toEqual(["test-client-a client_secret_post"]);
     });
   },
 );
