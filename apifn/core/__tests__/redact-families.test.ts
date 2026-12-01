@@ -4,7 +4,7 @@
  * host the URL parser reads. Fake values are assembled at runtime, so no committed literal has a detector's shape.
  */
 import { describe, expect, it } from "vitest";
-import { REDACTED, createCredentialRegistry, redactHeaders, redactText, redactUrl } from "../src/index.js";
+import { REDACTED, createCredentialRegistry, redactBody, redactHeaders, redactText, redactUrl } from "../src/index.js";
 import { WITHHELD, contextOf, finalUrl, headerValue, readHeaderMap, redactBodyIn, redactHeaderMap, redactTextIn, urlIn, walkJson, type RedactionOptions } from "../src/redact.js";
 
 type CredentialRegistry = ReturnType<typeof createCredentialRegistry>;
@@ -2279,8 +2279,9 @@ describe("local review round 16: ledger cells", () => {
 
     it.each(shapes)("%s: 4x the input takes well under 16x the time", (_, shape) => {
       for (const n of [500, 2_000]) redactUrl(shape(n));
-      const [small, large] = [time(() => redactUrl(shape(4_000))), time(() => redactUrl(shape(16_000)))];
-      expect(large / Math.max(small, 1)).toBeLessThan(10);
+      // Best of three each, so one pause of a loaded suite is not read as quadratic work.
+      const best = (n: number) => Math.min(...[0, 1, 2].map(() => time(() => redactUrl(shape(n)))));
+      expect(best(16_000) / Math.max(best(4_000), 1)).toBeLessThan(10);
     });
 
     it("fails closed past the bound without capturing as complete", () => {
@@ -2323,6 +2324,111 @@ describe("local review round 16: ledger cells", () => {
       expect(redactText(text, { registry: registryOf(V) })).toBe(text);
       const registry = createCredentialRegistry();
       expect(() => registry.collectResponse({ status: 200, headers: { "content-type": "text/plain" }, body: text })).not.toThrow();
+    });
+  });
+});
+
+describe("local review round 17: ledger cells", () => {
+  const registryOf = (...values: string[]) => {
+    const registry = createCredentialRegistry();
+    for (const value of values) registry.add(value);
+    return registry;
+  };
+  const decoded = (text: string): string => {
+    let out = text;
+    for (let k = 0; k < 3; k += 1) out = ((value) => { try { return decodeURIComponent(value.replace(/\+/g, " ")); } catch { return value; } })(out);
+    return out.normalize("NFKC").toLowerCase();
+  };
+
+  describe("url-registry-raw-decoded-span-union: every carrier reads a dot-relative reference as redactUrl does", () => {
+    const H = fake("hidden");
+    const D = ["test-left", "..", "test-right"].join("/");
+    const S = ["test-left", "test-right"].join("/");
+    const spellings: Array<[string, string, string]> = [
+      ["%2D escapes", H, H.replace(/-/g, "%2D")],
+      ["mixed-case escapes", H, H.replace("-", "%2d").replace("-", "%2D")],
+      ["a %2F inside", S, S.replace("/", "%2F")],
+      ["a %2e%2E dot segment", D, D.replace("..", "%2e%2E")],
+    ];
+    const references = ["../", "./", "/", "//h.example.test/", "https://h.example.test/"];
+    const suffixes: Array<[string, string]> = [["", ""], ["/sfx-keep", "sfx-keep"], ["?r=keep1", "keep1"]];
+    const form = { contentType: "application/x-www-form-urlencoded" };
+    const carriers: Array<[string, (value: string, registry: ReturnType<typeof registryOf>) => string | undefined]> = [
+      ["text", (v, registry) => redactText(`see ${v} done`, { registry })],
+      ["a JSON leaf", (v, registry) => redactBody(JSON.stringify({ next: v }), { contentType: "application/json", registry })],
+      ["an encoded form value", (v, registry) => redactBody(`next=${encodeURIComponent(v)}&x=1`, { ...form, registry })],
+      ["a raw form value", (v, registry) => redactBody(`next=${v}&x=1`, { ...form, registry })],
+      ["a matrix value", (v, registry) => redactUrl(`https://e.test/p;next=${encodeURIComponent(v)};m=1/z`, { registry })],
+      ["a keyed value", (v, registry) => redactUrl(`https://e.test/p/next=${encodeURIComponent(v)}`, { registry })],
+      ["redactUrl", (v, registry) => redactUrl(v, { registry, base: "https://e.test/a/b/c" })],
+    ];
+    const rows = references.flatMap((reference) =>
+      spellings.flatMap(([spelling, known, written]) => suffixes.flatMap(([suffix, keep]) => carriers.map(([carrier, run]) => [`${carrier}: ${reference} + ${spelling} + ${JSON.stringify(suffix)}`, `${reference}${written}${suffix}`, known, keep, run] as const))),
+    );
+
+    it.each(rows)("%s: no part of the value is emitted and the suffix stays", (_, value, known, keep, run) => {
+      const out = decoded(run(value, registryOf(known)) ?? "");
+      for (const part of ["hidden", "left", "right"]) expect(out).not.toContain(part);
+      if (keep !== "") expect(out).toContain(keep);
+    });
+  });
+
+  describe("path-nested-url-reading-cost: work is linear for every candidate kind, credential-named or not", () => {
+    const sibling = fake("sibling");
+    const time = (work: () => void): number => {
+      const start = performance.now();
+      work();
+      return performance.now() - start;
+    };
+    const values: Array<[string, (k: number) => string, string]> = [
+      ["https%3A", () => "https%3A", "/b/c"],
+      ["demo<i>%3A", (k) => `demo${k}%3A`, "/b/c"],
+      ["c:", () => "c:", "/b/c"],
+      ["empty then //", () => "", "//o.example.test/b"],
+    ];
+    const rows = ["access_token", "token", "x"].flatMap((name) => values.map(([label, value, tail]) => [`;${name}=${label}`, (n: number) => `https://h.example.test/a${Array.from({ length: n }, (_, k) => `;${name}=${value(k)}`).join("")};client_secret=${sibling}${tail}`] as const));
+
+    it.each(rows)("%s: 4x the input takes well under 16x the time", (_, shape) => {
+      for (const n of [500, 1_000]) redactUrl(shape(n));
+      const best = (n: number) => Math.min(...[0, 1, 2].map(() => time(() => redactUrl(shape(n)))));
+      expect(best(16_000) / Math.max(best(4_000), 1)).toBeLessThan(8);
+    });
+
+    it.each(rows)("%s: the readable sibling after the run is masked and captured", (_, shape) => {
+      const ref = shape(200);
+      expect(redactUrl(ref)).not.toContain(sibling);
+      const registry = createCredentialRegistry();
+      // A run nested past the reading bound fails closed (the collection throws) after everything readable was collected.
+      try {
+        registry.collectRequest({ url: ref });
+      } catch {
+        // Fail closed: still checked below.
+      }
+      expect(registry.scrub(`echo ${sibling}`)).toBe(`echo ${REDACTED}`);
+    });
+  });
+
+  describe("redirect-target-encoded-segment-rewrite: a known host's mask ends where the recognized host ends, whichever view recognized it", () => {
+    const base = "https://e.test/a/b/c";
+    const registry = () => registryOf("hidden.example.test");
+    const spellings: Array<[string, string]> = [["written", "hidden"], ["%68", "%68idden"], ["%2568", "%2568idden"], ["full-width %25EF%25BD%2588", "%25EF%25BD%2588idden"], ["uppercase", "HIDDEN"], ["%48 uppercase", "%48IDDEN"]];
+    const carriers: Array<[string, (ref: string) => string, (ref: string) => string]> = [
+      ["a Location on /a/b/c", (v) => `../x;next=${v}`, (ref) => redactHeaders({ location: ref }, { base, registry: registry() }).location as string],
+      ["redactUrl", (v) => `https://e.test/a/x;next=${v}`, (ref) => redactUrl(ref, { registry: registry() })],
+    ];
+    const segments = (ref: string) => new URL(ref, base).pathname.split("/");
+    const rows = spellings.flatMap(([spelling, host]) => [";mode=keep", ":00443;mode=keep", ""].flatMap((suffix) => carriers.map(([carrier, wrap, run]) => [`${carrier}: ${spelling} host + ${JSON.stringify(suffix)}`, wrap(`https://${host}.example.test${suffix}/p%3ftoken%3d${fake("query")}?r=a%2fb`), suffix, run] as const)));
+
+    it.each(rows)("%s: the outer matrix field, the port spelling and the segments stay; host and nested query are masked", (_, ref, suffix, run) => {
+      const out = run(ref);
+      if (suffix.includes(";mode=keep")) expect(out).toContain(";mode=keep");
+      if (suffix.includes(":00443")) expect(out).toContain(":00443");
+      expect(decoded(out)).not.toContain("idden");
+      expect(decoded(out)).not.toContain(fake("query"));
+      const [before, after] = [segments(ref), segments(out)];
+      expect(after).toHaveLength(before.length);
+      after.forEach((segment, k) => segment.includes("REDACTED") || expect(segment).toBe(before[k]));
+      expect(run(out)).toBe(out);
     });
   });
 });
