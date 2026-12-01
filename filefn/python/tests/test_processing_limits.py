@@ -699,6 +699,14 @@ def test_numbers_too_long_to_read_never_raise() -> None:
     assert count_pdf_pages(_classic_pdf([(100, objstm)])) is None
 
 
+def _count_or_refusal(data: bytes) -> Any:
+    """The page count, None, or the limit a work-budget refusal names."""
+    try:
+        return count_pdf_pages(data)
+    except ProcessingLimitError as exc:
+        return exc.limit
+
+
 def test_page_counting_work_is_linear_on_adversarial_input() -> None:
     size = 4 * 1024 * 1024
     inputs = [
@@ -709,9 +717,11 @@ def test_page_counting_work_is_linear_on_adversarial_input() -> None:
         b"%PDF-1.4\n" + b"<<" * (size // 2),
     ]
     started = time.monotonic()
-    results = [count_pdf_pages(data) for data in inputs]
+    results = [_count_or_refusal(data) for data in inputs]
 
-    assert results == [None] * len(inputs)
+    # Millions of nested string openers spend the token budget, so that PDF is
+    # over a limit; the others are structurally unreadable.
+    assert results == [None, None, None, "pdf-tokens", None]
     # A quadratic scan takes hours on these; a linear one takes about a second.
     assert time.monotonic() - started < 15
 
@@ -748,6 +758,20 @@ def _object_stream(number: int, content: bytes, first: int, flate: bool) -> Any:
     )
 
 
+async def _service_pdf_job(document: bytes) -> Any:
+    storage = ChunkedStorage([document])
+    service = _service(storage, [create_pdf_preview_processor()])
+    result = await service.run_processing(_input(len(document), "application/pdf"), _ctx())
+    return storage, service, result
+
+
+def _assert_terminal_pdf_refusal(storage: ChunkedStorage, service: Any, result: Any) -> None:
+    assert storage.put_calls == []
+    assert result["rejections"] == [f"pdf-preview: {INPUT_TOO_LARGE_ERROR}"]
+    assert result["errors"] == [] and result["retryable"] is False
+    assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", INPUT_TOO_LARGE_ERROR)]
+
+
 @pytest.mark.asyncio
 async def test_unfiltered_object_streams_are_charged_to_the_object_stream_budget(
     monkeypatch: pytest.MonkeyPatch, render_spy: List[Any]
@@ -762,25 +786,67 @@ async def test_unfiltered_object_streams_are_charged_to_the_object_stream_budget
     catalog = header + b"<< /Type /Catalog /Pages 2 0 R >>"
     bomb = _object_stream(101, b"2 0 " + b" " * (8 * 1024 * 1024), 4, flate=True)
 
-    # A stored stream within the budget leaves the rest of it to inflation.
+    # A stored stream within the budget leaves the rest of it to inflation, and
+    # inflating past what is left is over the shared limit.
     small = _object_stream(100, catalog, len(header), flate=False)
-    assert count_pdf_pages(_classic_pdf(_tree(1)[1:] + [small, bomb])) is None
+    shared = _classic_pdf(_tree(1)[1:] + [small, bomb])
+    assert _count_or_refusal(shared) == "pdf-object-streams"
     assert spy.caps == [budget - len(catalog) + 1]
+    assert max(spy.outputs) <= budget - len(catalog) + 1
 
-    # One bigger than the whole budget ends the count before anything else is read.
+    # One bigger than the whole budget is refused before anything else is read.
     spy.caps.clear()
     unfiltered = _object_stream(100, catalog + b" " * (budget * 2), len(header), flate=False)
     document = _classic_pdf(_tree(1)[1:] + [unfiltered, bomb])
-    assert count_pdf_pages(document) is None
+    assert _count_or_refusal(document) == "pdf-object-streams"
     assert spy.caps == []
 
-    storage = ChunkedStorage([document])
-    service = _service(storage, [create_pdf_preview_processor()])
-    result = await service.run_processing(_input(len(document), "application/pdf"), _ctx())
-
+    # Through the service, every budget exhaustion is a terminal refusal.
+    for data in (document, shared):
+        _assert_terminal_pdf_refusal(*await _service_pdf_job(data))
     assert render_spy == []
-    assert result["errors"] == [] and result["retryable"] is False
-    assert {key.rsplit("-", 1)[-1] for key in storage.put_calls} == {"small.png", "medium.png", "large.png"}
+
+
+@pytest.mark.asyncio
+async def test_a_flate_object_stream_past_the_budget_is_a_terminal_refusal(render_spy: List[Any]) -> None:
+    # A small file: a one-page tree, and an object stream that inflates past
+    # the whole 16 MiB budget.
+    inflating = _object_stream(100, b"2 0 " + b" " * (17 * 1024 * 1024), 4, flate=True)
+    document = _classic_pdf(_tree(1) + [inflating])
+    assert len(document) < 64 * 1024
+    assert _count_or_refusal(document) == "pdf-object-streams"
+    _assert_terminal_pdf_refusal(*await _service_pdf_job(document))
+    assert render_spy == []
+
+
+@pytest.mark.asyncio
+async def test_a_pdf_past_the_token_budget_is_a_terminal_refusal(
+    monkeypatch: pytest.MonkeyPatch, render_spy: List[Any]
+) -> None:
+    import filefn.processing.limits as limits
+
+    monkeypatch.setattr(limits, "_PDF_TOKEN_BUDGET", 400)
+    tree = _tree(2)
+    within = _classic_pdf(tree)
+    assert count_pdf_pages(within) == 2
+    padded = _classic_pdf(tree + [(90, b"[ " + b"0 " * 400 + b"]")])
+    assert _count_or_refusal(padded) == "pdf-tokens"
+    _assert_terminal_pdf_refusal(*await _service_pdf_job(padded))
+    assert render_spy == []
+
+
+@pytest.mark.asyncio
+async def test_a_structurally_unreadable_pdf_within_budget_keeps_its_placeholder(render_spy: List[Any]) -> None:
+    for broken in (
+        _classic_pdf(_tree(1)[1:]),  # no catalog
+        _classic_pdf([(1, b"<< /Type /Catalog /Pages 2 0 R >>"), (2, b"<< /Type /Pages /Count 1 /Kids [ 2 0 R ] >>")]),
+        _classic_pdf([(1, b"<< /Type /Catalog /Pages 2 0 R /Deep " + b"[" * 64 + b"]" * 64 + b" >>")] + _tree(1)[1:]),
+    ):
+        assert count_pdf_pages(broken) is None
+        storage, service, result = await _service_pdf_job(broken)
+        assert result["rejections"] == [] and result["errors"] == []
+        assert {key.rsplit("-", 1)[-1] for key in storage.put_calls} == {"small.png", "medium.png", "large.png"}
+    assert render_spy == []
 
 
 def _peak_allocation(data: bytes) -> int:
@@ -908,10 +974,14 @@ async def test_a_refusal_survives_an_interrupted_stream_close() -> None:
     assert result["errors"] == [] and result["retryable"] is False
 
 
+# Set as the fake opener's n_frames to leave the attribute out entirely.
+_NO_PAGE_COUNT = object()
+
+
 @pytest.fixture
 def pdf_opener(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
     """Registers a stand-in PDF decoder with Pillow, as a host would."""
-    state: Dict[str, Any] = {"opened": [], "size": (40, 60)}
+    state: Dict[str, Any] = {"opened": [], "loaded": [], "size": (40, 60)}
 
     class FakePdfImageFile(ImageFile.ImageFile):
         format = "PDF"
@@ -923,9 +993,12 @@ def pdf_opener(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
             state["opened"].append(True)
             self._mode = "RGB"
             self._size = state["size"]
-            self.n_frames = state.get("n_frames", 1)
+            frames = state.get("n_frames", 1)
+            if frames is not _NO_PAGE_COUNT:
+                self.n_frames = frames
 
         def load(self) -> Any:
+            state["loaded"].append(True)
             if self._im is None:
                 self.im = Image.new("RGB", self.size, (200, 10, 10)).im
             return Image.Image.load(self)
@@ -1058,3 +1131,222 @@ async def test_a_gif_canvas_over_the_ceiling_is_refused_before_pillow_opens_it(
     Image.new("P", (8, 8)).save(small, format="GIF")
     control = await run(small.getvalue())
     assert control.success is True and opened == [True]
+
+
+# --- Round 4: decoder page count fails closed, GIF bomb threshold, groups -------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reported", [_NO_PAGE_COUNT, None, "101", 2.0, True, 0])
+async def test_a_pdf_decoder_without_an_integer_page_count_never_rasterizes(
+    pdf_opener: Dict[str, Any], reported: Any
+) -> None:
+    pdf_opener["n_frames"] = reported
+    result = await _pdf_preview(_pillow_pdf(1))
+
+    assert result.success is True and len(pdf_opener["opened"]) == 3
+    assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
+    assert pdf_opener["loaded"] == []
+
+
+def _embedded_endstream_pdf(pages: int) -> bytes:
+    """A valid PDF whose stream (with an indirect /Length) carries a decoy page tree.
+
+    A reader that honors /Length skips the decoy; a text scan that stops at the
+    first "endstream" reads it as a later one-page revision of object 2.
+    """
+    decoy = b"endstream\nendobj\n2 0 obj\n<< /Type /Pages /Count 1 /Kids [ 10 0 R ] >>\nendobj\n"
+    stream = (50, b"<< /Length 51 0 R >>\nstream\n" + decoy + b"\nendstream")
+    return _classic_pdf(_tree(pages) + [stream, (51, b"%d" % len(decoy))])
+
+
+@pytest.mark.asyncio
+async def test_a_pdf_the_preflight_undercounts_is_refused_by_the_decoder_count(
+    pdf_opener: Dict[str, Any], render_spy: List[Any]
+) -> None:
+    document = _embedded_endstream_pdf(101)
+    assert count_pdf_pages(document) == 1
+    pdf_opener["n_frames"] = 101
+    storage, service, result = await _service_pdf_job(document)
+
+    _assert_terminal_pdf_refusal(storage, service, result)
+    assert len(pdf_opener["opened"]) == 1 and pdf_opener["loaded"] == []
+
+    # The decoder's count within the ceiling still renders the page.
+    pdf_opener["n_frames"] = 100
+    pdf_opener["opened"].clear()
+    control = await _pdf_preview(_embedded_endstream_pdf(100))
+    assert control.success is True and len(pdf_opener["loaded"]) == 3
+    assert {artifact.metadata["renderMode"] for artifact in control.artifacts} == {"page-rasterized"}
+
+
+_DECOY_FRAME = b"\x2c" + struct.pack("<HHHHB", 0, 0, 1, 1, 0) + b"\x02\x02\x44\x01\x00"
+
+
+def _gif_behind_a_skipped_decoy(extension: bytes, frame: Any) -> bytes:
+    """A GIF whose extension ends in a way that makes Pillow skip a decoy 1x1 frame.
+
+    Pillow 13 reads one more sub-block after an empty first one (and after an
+    empty NETSCAPE loop block), so it reads the decoy's 0x2C introducer as a
+    44-byte sub-block and goes on to the real, large frame behind it.
+    """
+    skipped = _DECOY_FRAME[1:].ljust(44, b"\x00")
+    return (
+        b"GIF89a"
+        + struct.pack("<HHBBB", 1, 1, 0, 0, 0)
+        + extension
+        + b"\x2c"
+        + skipped
+        + b"\x00"
+        + b"\x21\xf9\x04\x08\x00\x00\x00\x00"  # graphic control: restore to background
+        + b"\x2c"
+        + struct.pack("<HHHHB", 0, 0, frame[0], frame[1], 0)
+        + b"\x02\x02\x44\x01\x00\x3b"
+    )
+
+
+_DECOY_EXTENSIONS = {
+    "empty-first-sub-block": b"\x21\x01\x00",
+    "empty-netscape-loop-block": b"\x21\xff\x0bNETSCAPE2.0\x00",
+}
+
+
+@pytest.fixture
+def canvas_fill_spy(monkeypatch: pytest.MonkeyPatch) -> List[Any]:
+    """Records every canvas Pillow fills (the GIF disposal canvas among them)."""
+    sizes: List[Any] = []
+    original = Image.core.fill
+
+    def fill(mode: str, size: Any, *args: Any) -> Any:
+        sizes.append(tuple(size))
+        return original(mode, size, *args)
+
+    monkeypatch.setattr(Image.core, "fill", fill)
+    return sizes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run", [_thumbnail, _transform])
+@pytest.mark.parametrize("extension", sorted(_DECOY_EXTENSIONS))
+@pytest.mark.parametrize("host_limit", ["default", None])
+@pytest.mark.parametrize("walk", ["walk", "no-walk"])
+async def test_a_gif_frame_pillow_reaches_past_a_decoy_is_refused_before_its_canvas_is_filled(
+    run: Any,
+    extension: str,
+    host_limit: Any,
+    walk: str,
+    canvas_fill_spy: List[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import filefn.processing.limits as limits
+
+    if host_limit is None:
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", None)
+    expected_limit = Image.MAX_IMAGE_PIXELS
+    if walk == "no-walk":
+        # Pillow's own bomb check must hold even where the header walk misreads.
+        monkeypatch.setattr(limits, "_check_gif_header", lambda source, maximum: None)
+    data = _gif_behind_a_skipped_decoy(_DECOY_EXTENSIONS[extension], (13_000, 13_000))
+    with Image.open(io.BytesIO(_gif_behind_a_skipped_decoy(_DECOY_EXTENSIONS[extension], (2, 3)))) as probe:
+        assert probe.size == (2, 3)  # Pillow does reach the frame behind the decoy
+
+    canvas_fill_spy.clear()
+    result = await run(data)
+
+    assert (result.success, result.error, result.artifacts) == (False, INPUT_TOO_LARGE_ERROR, [])
+    assert all(width * height <= MAX_INPUT_PIXELS for width, height in canvas_fill_spy)
+    assert Image.MAX_IMAGE_PIXELS == expected_limit
+
+
+@pytest.mark.parametrize("host_limit", ["default", None, 30_000_000])
+def test_pillows_bomb_threshold_is_tightened_only_while_opening_and_always_restored(
+    host_limit: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from filefn.processing.limits import open_image_within_limits
+
+    if host_limit != "default":
+        monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", host_limit)
+    before = Image.MAX_IMAGE_PIXELS
+    seen: List[Any] = []
+    original = Image._decompression_bomb_check
+
+    def spy(size: Any, **kwargs: Any) -> None:
+        seen.append(Image.MAX_IMAGE_PIXELS)
+        original(size, **kwargs)
+
+    monkeypatch.setattr(Image, "_decompression_bomb_check", spy)
+
+    if host_limit == 30_000_000:
+        # A stricter host threshold is kept, so it refuses below the ceiling.
+        with pytest.raises(ProcessingLimitError):
+            open_image_within_limits(io.BytesIO(_png_header_only(10_000, 10_000)))
+    else:
+        with open_image_within_limits(io.BytesIO(_png_header_only(10_000, 10_000))) as exact:
+            assert exact.size == (10_000, 10_000)
+    assert Image.MAX_IMAGE_PIXELS == before
+    with pytest.raises(ProcessingLimitError):
+        open_image_within_limits(io.BytesIO(_png_header_only(10_001, 10_000)))
+    assert Image.MAX_IMAGE_PIXELS == before
+    # The FileFn ceiling, or the host's stricter threshold, was in force.
+    assert set(seen) == {min(MAX_INPUT_PIXELS // 2, before or MAX_INPUT_PIXELS)}
+
+
+class TaskGroupProcessor:
+    """Fails inside an asyncio.TaskGroup, so its failure is an exception group."""
+
+    name = "grouped"
+    supportedMimeTypes = ["*/*"]
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        async def refuse() -> None:
+            raise ProcessingLimitError("pages", 100, 101)
+
+        async with asyncio.TaskGroup() as group:
+            group.create_task(refuse())
+        raise AssertionError("the task group should have failed")
+
+
+class GroupProcessor:
+    """Raises a given exception group, nested inside a wrapping exception."""
+
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, name: str, group: BaseException) -> None:
+        self.name = name
+        self.group = group
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        raise RuntimeError("processor failed") from self.group
+
+
+def _refusal() -> ProcessingLimitError:
+    return ProcessingLimitError("pages", 100, 101)
+
+
+@pytest.mark.asyncio
+async def test_a_group_of_only_limit_refusals_is_a_terminal_rejection() -> None:
+    # A nested group whose every leaf is, or was raised from, a refusal.
+    wrapped = RuntimeError("wrapped")
+    wrapped.__cause__ = _refusal()
+    nested = ExceptionGroup("outer", [_refusal(), ExceptionGroup("inner", [wrapped])])
+    storage = ChunkedStorage([b"a"])
+    service = _service(storage, [TaskGroupProcessor(), GroupProcessor("nested", nested)])
+
+    result = await service.run_processing(_input(1), _ctx())
+
+    refusal = f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the pages limit (101 > 100)"
+    assert storage.put_calls == [] and result["errors"] == []
+    assert result["rejections"] == [f"grouped: {refusal}", f"nested: {refusal}"]
+    assert result["retryable"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_group_holding_another_failure_stays_retryable() -> None:
+    mixed = ExceptionGroup("mixed", [_refusal(), ExceptionGroup("inner", [ConnectionError("storage unavailable")])])
+    storage = ChunkedStorage([b"a"])
+    service = _service(storage, [GroupProcessor("mixed", mixed)])
+
+    result = await service.run_processing(_input(1), _ctx())
+
+    assert result["rejections"] == [] and len(result["errors"]) == 1
+    assert result["retryable"] is True

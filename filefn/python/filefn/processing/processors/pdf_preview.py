@@ -47,7 +47,8 @@ class PdfPreviewProcessor:
 
         try:
             pdf_data = await get_data()
-            # Counted before anything is rendered: a PDF over the page ceiling is
+            # Counted before anything is rendered: a PDF over the page ceiling,
+            # or one that needs more counting work than its budgets allow, is
             # refused, and one whose pages cannot be counted is never rasterized.
             pages = count_pdf_pages(pdf_data)
             if pages is not None and pages > self.max_pages:
@@ -96,11 +97,14 @@ class PdfPreviewProcessor:
                 # Only a host-registered PDF opener renders the page, never an
                 # image loader, and its result is held to the pixel ceiling.
                 with open_image_within_limits(f, formats=PDF_FORMATS) as opened_image:
-                    # The decoder's own page count is the final word: whatever
-                    # the preflight counted, a document it reports as over the
-                    # ceiling is refused before any page is loaded.
+                    # The decoder's own page count is the final word, and it
+                    # must be known: a document it reports as over the ceiling
+                    # is refused, and one it gives no page count for is not
+                    # rendered, before any page is loaded.
                     decoded_pages = getattr(opened_image, 'n_frames', None)
-                    if type(decoded_pages) is int and decoded_pages > self.max_pages:
+                    if type(decoded_pages) is not int or decoded_pages < 1:
+                        return self._generate_placeholder_preview(pdf_data, size), 'placeholder'
+                    if decoded_pages > self.max_pages:
                         raise ProcessingLimitError('pages', self.max_pages, decoded_pages)
                     img = opened_image.copy()
                     img.thumbnail((size.width, size.height), Image.Resampling.LANCZOS)

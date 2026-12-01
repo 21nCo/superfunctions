@@ -162,16 +162,47 @@ async def _close_stream(stream: Any) -> None:
         pass
 
 
+# How far _limit_error_in looks: exceptions along one cause/context chain,
+# nested exception groups, and exceptions examined in all.
+_LIMIT_CHAIN_DEPTH = 32
+_LIMIT_GROUP_DEPTH = 8
+_LIMIT_EXAMINED = 256
+
+
 def _limit_error_in(exc: BaseException) -> Optional[ProcessingLimitError]:
-    # The limit refusal an exception is, or was raised from or while handling.
-    seen: Set[int] = set()
-    current: Optional[BaseException] = exc
-    while current is not None and id(current) not in seen and len(seen) < 32:
-        if isinstance(current, ProcessingLimitError):
-            return current
-        seen.add(id(current))
-        current = current.__cause__ or current.__context__
-    return None
+    """The limit refusal an exception is, or was raised from or while handling.
+
+    An exception group (such as an asyncio.TaskGroup failure) is a refusal only
+    when every exception in it is one: a group that also holds any other
+    failure stays a failure that may pass on another attempt.
+    """
+    examined = 0
+
+    def find(error: BaseException, group_depth: int) -> Optional[ProcessingLimitError]:
+        nonlocal examined
+        seen: Set[int] = set()
+        current: Optional[BaseException] = error
+        while current is not None and id(current) not in seen and len(seen) < _LIMIT_CHAIN_DEPTH:
+            examined += 1
+            if examined > _LIMIT_EXAMINED:
+                return None
+            if isinstance(current, ProcessingLimitError):
+                return current
+            if isinstance(current, BaseExceptionGroup):
+                if group_depth >= _LIMIT_GROUP_DEPTH:
+                    return None
+                found: Optional[ProcessingLimitError] = None
+                for member in current.exceptions:
+                    limit = find(member, group_depth + 1)
+                    if limit is None:
+                        return None
+                    found = found or limit
+                return found
+            seen.add(id(current))
+            current = current.__cause__ or current.__context__
+        return None
+
+    return find(exc, 0)
 
 
 def _build_processing_idempotency_key(file_id: str, version_id: str, processors: List[Processor]) -> str:

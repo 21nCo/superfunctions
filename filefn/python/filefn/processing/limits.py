@@ -6,6 +6,7 @@ and never asks for a retry.
 """
 
 import re
+import threading
 import warnings
 import zlib
 from array import array
@@ -30,12 +31,13 @@ IMAGE_FORMATS: Tuple[str, ...] = ("PNG", "JPEG", "WEBP", "GIF", "TIFF")
 # Pillow under this format ID. Never the image loaders above.
 PDF_FORMATS: Tuple[str, ...] = ("PDF",)
 
-# Object streams are inflated only to find the objects they hold; past this
-# many inflated bytes the page count is unknown and no rasterization is tried.
+# Object streams are read only to find the objects they hold. A PDF whose
+# object streams hold more than this many bytes (inflated or stored) is refused
+# as over a limit, before anything is rasterized.
 _PDF_OBJECT_STREAM_BUDGET = 16 * 1024 * 1024
-# Page counting reads object syntax token by token and skips stream bodies.
-# Past this many tokens the count is unknown: well-formed documents keep their
-# content in streams and stay far below it.
+# Page counting reads object syntax token by token and skips stream bodies. A
+# PDF that needs more tokens is refused as over a limit: well-formed documents
+# keep their content in streams and stay far below it.
 _PDF_TOKEN_BUDGET = 4_000_000
 # Longest integer the counter reads as a number; a longer digit run is
 # treated as an unknown value.
@@ -43,6 +45,8 @@ _PDF_MAX_INT_DIGITS = 18
 # Most GIF blocks and data sub-blocks read to find the first frame's size
 # before the file is treated as unreadable.
 _GIF_MAX_BLOCKS = 1_000_000
+# Serializes the temporary change to Pillow's process-wide bomb threshold.
+_PIXEL_LIMIT_LOCK = threading.Lock()
 
 
 class ProcessingLimitError(Exception):
@@ -97,39 +101,64 @@ def _check_webp_header(source: Any, maximum: int) -> None:
     ensure_pixels_within(size, maximum)
 
 
+def _gif_data(source: Any) -> Optional[bytes]:
+    # One GIF data sub-block, read as Pillow's GifImageFile.data() reads it.
+    size = source.read(1)
+    if size and size[0]:
+        return bytes(source.read(size[0]))
+    return None
+
+
 def _gif_canvas_size(source: Any) -> Tuple[int, int]:
     # The canvas a GIF's first frame needs: the logical screen, grown to the
-    # first image descriptor's extent as Pillow grows it. Read without decoding.
+    # first image descriptor's extent. Read without decoding, consuming blocks
+    # exactly as Pillow 13's GifImageFile._seek does for the first frame.
     screen = source.read(13)
     if len(screen) < 13:
         raise ValueError("unreadable GIF header")
     width, height = int.from_bytes(screen[6:8], "little"), int.from_bytes(screen[8:10], "little")
     if screen[10] & 0x80:  # a global color table
         source.seek(3 << ((screen[10] & 7) + 1), 1)
-    in_extension = False
-    for _ in range(_GIF_MAX_BLOCKS):
-        if in_extension:  # the extension's data sub-blocks, up to an empty one
-            size = source.read(1)
-            in_extension = bool(size) and size != b"\x00"
-            if in_extension:
-                source.seek(size[0], 1)
-            continue
+    reads = 0
+
+    def data() -> Optional[bytes]:
+        nonlocal reads
+        reads += 1
+        if reads > _GIF_MAX_BLOCKS:
+            raise ValueError("unreadable GIF header")
+        return _gif_data(source)
+
+    while True:
         introducer = source.read(1)
+        if introducer in (b"", b"\x3b"):  # the end of the data, or the trailer
+            return width, height
         if introducer == b"\x2c":  # the first image descriptor
-            descriptor = source.read(8)
-            if len(descriptor) < 8:
+            descriptor = source.read(9)
+            if len(descriptor) < 9:
                 raise ValueError("unreadable GIF image descriptor")
             left, top, frame_width, frame_height = (
                 int.from_bytes(descriptor[index : index + 2], "little") for index in range(0, 8, 2)
             )
             return max(width, left + frame_width), max(height, top + frame_height)
-        if introducer in (b"", b"\x3b"):  # the end of the data, or the trailer
-            return width, height
-        if introducer != b"\x21":  # Pillow skips any other byte, and so does this walk
+        if introducer != b"\x21":  # any other byte is skipped, as Pillow skips it
+            reads += 1
+            if reads > _GIF_MAX_BLOCKS:
+                raise ValueError("unreadable GIF header")
             continue
-        source.seek(1, 1)  # the extension label
-        in_extension = True
-    raise ValueError("unreadable GIF header")
+        label = source.read(1)
+        if not label:
+            raise ValueError("unreadable GIF extension")
+        block = data()
+        if label == b"\xfe":  # a comment: its sub-blocks, up to an empty one
+            while block:
+                block = data()
+            continue
+        if label == b"\xff" and block is not None and block.startswith(b"NETSCAPE2.0"):
+            data()  # the loop sub-block, read even when it is empty
+        # Every other extension: further sub-blocks up to an empty one, even
+        # after an empty first sub-block, as Pillow reads them.
+        while data():
+            pass
 
 
 def _check_gif_header(source: Any, maximum: int) -> None:
@@ -154,9 +183,12 @@ def open_image_within_limits(
     """Opens an image lazily (header only) and refuses one over the pixel ceiling.
 
     `source` is a seekable binary file. Only the loaders in `formats` are
-    tried. Pillow's own decompression-bomb refusal is reported as the same
-    limit, and its bomb warning never decides the outcome (even where warnings
-    are errors), so an oversized image is never treated as a decoder failure.
+    tried. While Pillow opens the file, its own decompression-bomb check is set
+    to refuse any canvas over `maximum` (or the host's stricter threshold), so a
+    loader that sizes a canvas while opening (GIF frames) is refused before it
+    fills one. That refusal is reported as the same limit, and the bomb warning
+    never decides the outcome (even where warnings are errors), so an oversized
+    image is never treated as a decoder failure.
     """
     from PIL import Image
 
@@ -164,12 +196,24 @@ def open_image_within_limits(
         _check_webp_header(source, maximum)
     if "GIF" in formats:
         _check_gif_header(source, maximum)
+    # Pillow refuses a canvas over twice MAX_IMAGE_PIXELS, so half the FileFn
+    # ceiling refuses exactly the canvases over it (for an odd ceiling, one
+    # pixel more, which the size check below still refuses). The threshold is
+    # process-wide: it is changed under a lock, always restored, and only ever
+    # tightens what the host set.
+    ours = (maximum + 1) // 2
     try:
-        with warnings.catch_warnings():
-            # The FileFn ceiling below decides; Pillow's lower warning threshold
-            # must not turn a within-limit image into a failure.
-            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
-            image = Image.open(source, formats=list(formats))
+        with _PIXEL_LIMIT_LOCK:
+            host_limit = Image.MAX_IMAGE_PIXELS
+            Image.MAX_IMAGE_PIXELS = ours if host_limit is None else min(host_limit, ours)
+            try:
+                with warnings.catch_warnings():
+                    # The FileFn ceiling decides; Pillow's lower warning
+                    # threshold must not turn a within-limit image into a failure.
+                    warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                    image = Image.open(source, formats=list(formats))
+            finally:
+                Image.MAX_IMAGE_PIXELS = host_limit
     except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise ProcessingLimitError("pixels", maximum) from exc
     try:
@@ -228,6 +272,15 @@ class _Ref(int):
 
 class _Indeterminate(Exception):
     """The page count cannot be known from this document."""
+
+
+class _WorkLimit(Exception):
+    """Counting this document's pages needs more work than a budget allows."""
+
+    def __init__(self, limit: str, maximum: int):
+        super().__init__(limit)
+        self.limit = limit
+        self.maximum = maximum
 
 
 # A value the counter does not keep: a string, a keyword, a nested container,
@@ -372,7 +425,7 @@ class _PdfScan:
     def spend(self) -> None:
         self.tokens -= 1
         if self.tokens < 0:
-            raise _Indeterminate()
+            raise _WorkLimit("pdf-tokens", _PDF_TOKEN_BUDGET)
 
     def _finish(self, number: Optional[int], value: Any) -> None:
         if number is None:
@@ -442,7 +495,7 @@ class _PdfScan:
                         if isinstance(root, _Ref):
                             self.roots[int(root)] = None
                             if len(self.roots) > _PDF_MAX_ROOTS:
-                                raise _Indeterminate()
+                                raise _WorkLimit("pdf-catalogs", _PDF_MAX_ROOTS)
                     trailer = False
                     continue
                 top = stack[-1]  # the closed value belongs to the enclosing container
@@ -521,23 +574,24 @@ class _PdfScan:
         if b"DecodeParms" in dictionary:
             raise _Indeterminate()
         # Every object stream, stored or inflated, is charged to one budget
-        # before it is copied or parsed; past it the count is unknown.
+        # before it is copied or parsed; a document past it is over a limit.
+        over_budget = _WorkLimit("pdf-object-streams", _PDF_OBJECT_STREAM_BUDGET)
         if filters is None:
             if stop - start > self.object_stream_budget:
-                raise _Indeterminate()
+                raise over_budget
             self.object_stream_budget -= stop - start
             content = buf[start:stop]
         elif filters == b"FlateDecode":
             # Never inflate without a positive output cap: a zero cap means
             # "unlimited" to zlib, and a negative one raises.
             if self.object_stream_budget <= 0:
-                raise _Indeterminate()
+                raise over_budget
             try:
                 content = zlib.decompressobj().decompress(memoryview(buf)[start:stop], self.object_stream_budget + 1)
             except (zlib.error, ValueError):
                 raise _Indeterminate() from None
             if len(content) > self.object_stream_budget:
-                raise _Indeterminate()
+                raise over_budget
             self.object_stream_budget -= len(content)
         else:
             raise _Indeterminate()
@@ -623,17 +677,26 @@ class _PdfScan:
 def count_pdf_pages(data: bytes) -> Optional[int]:
     """Counts a PDF's pages without rendering it, or returns None when unsure.
 
+    Raises ProcessingLimitError when counting needs more work than its budgets
+    allow (object-stream bytes, syntax tokens, or catalogs named): the same
+    document is refused the same way every time, so it is over a limit, not
+    merely uncountable.
+
     The count is the largest page tree of any catalog a trailer or
     cross-reference stream names (in any revision), using the latest revision of each object (including
     objects inside object streams, and /Kids held in array objects) and the
     larger of the tree's leaves and its declared `/Count`. Strings, comments
     and stream bodies are skipped, and escaped names are decoded. Time and
-    memory are bounded and linear in the input, and this never raises: None
-    means the count is unknown and the caller must not rasterize.
+    memory are bounded and linear in the input, and nothing else is raised:
+    None means the structure is unknown (no catalog, a cycle, a missing node,
+    nesting too deep, unreadable syntax) and the caller must not rasterize.
     """
     scan = _PdfScan()
     try:
         scan.parse(data, 0, len(data))
         return scan.page_count()
+    except _WorkLimit as exc:
+        work_limit = exc
     except Exception:  # _Indeterminate, or anything a malformed document provokes
         return None
+    raise ProcessingLimitError(work_limit.limit, work_limit.maximum)
