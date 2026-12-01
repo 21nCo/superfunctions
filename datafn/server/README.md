@@ -838,7 +838,21 @@ Behavior:
 
 - Idempotent: each step deletes by predicate, so a call after a partial
   failure completes the erase, and a later call returns `total: 0`. Records
-  are tombstoned before they are deleted, and a retry keeps the tombstones.
+  are tombstoned before they are deleted, and a retry keeps the tombstones:
+  it writes one only for a record still there whose latest change since the
+  erase began is not a delete, so each call (such as a Workers invocation
+  with a fixed query budget) makes durable progress, and it reads only the
+  changes written since the erase began.
+- From before the first tombstone until the erase finishes, a clone of the
+  namespace is refused with `CONFLICT` (reason `namespace_erase_running`),
+  and so is a clone during which an erase ran: it would hold a tombstoned
+  record past its tombstone. An interrupted erase keeps refusing clones until
+  a retry completes; pulls keep working and return the deletes. The erase
+  state lives in reserved `__datafn_meta` rows (`id` `erase:<namespace>`,
+  `namespace` NULL), outside idempotency retention; the generation row stays
+  after the erase, like the sequence counter.
+- The payload scrub of retained delete changes saves its position after each
+  page, so a retry continues it.
 - Public links and grants go first, so an interrupted erase stops serving
   them before it reaches the records. Every record is tombstoned before any
   is deleted. Join rows go before records, and a record that references

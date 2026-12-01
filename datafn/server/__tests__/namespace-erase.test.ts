@@ -11,7 +11,7 @@ import BetterSqlite3 from "better-sqlite3";
 import { Kysely, PostgresDialect, SqliteDialect, type PostgresPool, type PostgresPoolClient, type PostgresQueryResult } from "kysely";
 import { createMemoryIndexedDirectoryStore, kyselyAdapter, memoryAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
-import { resolveJoinStoreResources, type DatafnSchema } from "@datafn/core";
+import { getRelationJoinTableName, resolveJoinStoreResources, type DatafnSchema } from "@datafn/core";
 import { describe, expect, it, vi } from "vitest";
 import {
   createDatafnPublicLinksPlugin,
@@ -188,6 +188,55 @@ async function readNote(server: DatafnServer<Ctx>, token: string, id: string) {
   }, { "x-datafn-public-link-token": token });
 }
 
+/**
+ * The memory adapter with a per-attempt budget of change rows written, as a
+ * Workers invocation's query limit: `reset` starts the next attempt.
+ */
+function changeWriteBudget(limit: number) {
+  const inner = memoryAdapter();
+  let written = 0;
+  const charge = (rows: number) => {
+    written += rows;
+    if (written > limit) throw new Error("too many queries");
+  };
+  const internal = new Proxy(inner.internal, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver);
+      if (property === "create") {
+        return async (table: string, data: Record<string, unknown>) => {
+          if (table === "__datafn_changes") charge(1);
+          return target.create(table, data);
+        };
+      }
+      if (property === "createMany" && typeof value === "function") {
+        return async (table: string, data: Record<string, unknown>[]) => {
+          if (table === "__datafn_changes") charge(data.length);
+          return target.createMany!(table, data);
+        };
+      }
+      return value;
+    },
+  });
+  const database = new Proxy(inner, {
+    get(target, property, receiver) {
+      return property === "internal" ? internal : Reflect.get(target, property, receiver);
+    },
+  }) as Adapter;
+  return { inner, database, reset: () => { written = 0; } };
+}
+
+/** Calls `erase` as separate attempts until one completes; returns how many ran. */
+async function attemptsUntilErased(erase: () => Promise<unknown>, reset: () => void, most = 4): Promise<number> {
+  for (let attempt = 1; attempt <= most; attempt += 1) {
+    reset();
+    if (await erase().then(() => true, (error: Error) => {
+      expect(error.message).toBe("too many queries");
+      return false;
+    })) return attempt;
+  }
+  return Infinity;
+}
+
 describe("DATA-98 eraseNamespace", () => {
   it("removes every row of one namespace and the grants it holds, and leaves the other namespace untouched", async () => {
     const { server, database, directory, events } = await setup();
@@ -265,10 +314,13 @@ describe("DATA-98 eraseNamespace", () => {
       expect(bobRead.status).toBe(200);
       expect(bobRead.body.result.data).toMatchObject([{ id: "note:bob", title: "bob note" }]);
 
-      // Idempotent: a second call finds nothing and changes nothing.
+      // Idempotent: a second call finds nothing and changes nothing but the
+      // erase generation, which clones compare (see namespace-erase-state.ts).
       const again = await server.eraseNamespace(ALICE);
       expect(again).toMatchObject({ total: 0, tombstones: 0 });
-      expect(await dump(database)).toEqual(after);
+      const generation = ({ table, row }: { table: string; row: Row }) => table === "__datafn_meta" && row.id === `erase:${ALICE}`;
+      expect((await dump(database)).filter((entry) => !generation(entry))).toEqual(after.filter((entry) => !generation(entry)));
+      expect((await dump(database)).find(generation)?.row).toMatchObject({ namespace: null, next_server_seq: 4 });
     } finally {
       await server.close();
     }
@@ -345,7 +397,7 @@ describe("DATA-98 eraseNamespace", () => {
     }
   });
 
-  it("publishes no second delete change on retry after every row was tombstoned and the delete failed", async () => {
+  it("publishes no second delete change on retry after every row was tombstoned, reading only changes since the erase began", async () => {
     const { inner, database, state } = interruptible();
     const { server } = await setup(database);
     try {
@@ -353,15 +405,68 @@ describe("DATA-98 eraseNamespace", () => {
       for (const id of ids) await inner.create({ model: "note", data: { id, __ns: ALICE, title: "t" } });
       state.failOn = (params) => params.model === "note" && params.namespace === ALICE;
       await expect(server.eraseNamespace(ALICE)).rejects.toThrow("connection lost");
+      const reads = vi.spyOn(inner.internal, "findMany");
 
       const retry = await server.eraseNamespace(ALICE);
 
       expect(retry).toMatchObject({ tombstones: 0, deleted: { note: 620 } });
+      // Each per-record change lookup is bounded below by the erase's start, not the whole history.
+      const lookups = reads.mock.calls.filter(([table, where]) =>
+        table === "__datafn_changes" && where.some((clause) => clause.field === "record_id"));
+      expect(lookups.length).toBeGreaterThan(0);
+      expect(lookups.every(([, where]) => where.some((clause) => clause.field === "server_seq" && clause.op === "gt"))).toBe(true);
       const changes = await inner.internal.findMany("__datafn_changes", [
         { field: "namespace", op: "eq", value: ALICE },
         { field: "resource", op: "eq", value: "note" },
       ]);
       expect(changes.map((change) => change.record_id).sort()).toEqual(ids);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("completes under a change-write budget that resets to the same limit on every attempt", async () => {
+    // Each attempt (a Workers invocation) may write at most 600 change rows.
+    const { inner, database, reset } = changeWriteBudget(600);
+    const { server } = await setup(database);
+    try {
+      const ids = Array.from({ length: 620 }, (_, index) => `note:${String(index).padStart(4, "0")}`);
+      for (const id of ids) await inner.create({ model: "note", data: { id, __ns: ALICE, title: "t" } });
+      expect(await attemptsUntilErased(() => server.eraseNamespace(ALICE), reset)).toBe(2);
+      expect(await inner.findMany({ model: "note", where: [], namespace: ALICE })).toEqual([]);
+      const deletes = await inner.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: ALICE }]);
+      expect(new Set(deletes.map((change) => change.record_id)).size).toBe(620);
+      expect(deletes).toHaveLength(620);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the erase state where idempotency retention and client mutation ids cannot reach it", async () => {
+    const { inner, database, state } = interruptible();
+    const { server } = await setup(database);
+    try {
+      await seed(server, "alice");
+      await seed(server, "bob");
+      state.failOn = (params) => params.model === "note" && params.namespace === ALICE;
+      await expect(server.eraseNamespace(ALICE)).rejects.toThrow("connection lost");
+      // Retention prunes every idempotency row; a client of bob reuses the old marker's id.
+      await inner.internal.delete("__datafn_idempotency", [{ field: "namespace", op: "ne", value: "" }]);
+      await inner.internal.create("__datafn_idempotency", {
+        id: "legacy", namespace: BOB, client_id: null, mutation_id: "datafn.namespace-erase.running", result: "{}", created_at: "2026-12-01T00:00:00.000Z",
+      });
+      const clone = (actor: string) => post(server, "/datafn/clone", { clientId: `client-${actor}`, tables: ["note"] }, { "x-actor": actor });
+
+      expect((await clone("alice")).body.error?.code).toBe("CONFLICT");
+      expect((await clone("bob")).body.ok).toBe(true);
+      // Bob's sequence row is still the one his writes use.
+      const pushed = await post(server, "/datafn/push", { clientId: "client-bob", mutations: [
+        { version: 1, clientId: "client-bob", mutationId: "bob-late", resource: "task", operation: "insert", id: "task:late", record: { title: "late" } },
+      ] }, { "x-actor": "bob" });
+      expect(pushed.body.ok, JSON.stringify(pushed.body)).toBe(true);
+
+      expect((await server.eraseNamespace(ALICE)).tombstones).toBe(0);
+      expect((await clone("alice")).body.ok).toBe(true);
     } finally {
       await server.close();
     }
@@ -1142,6 +1247,90 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
       const records = Object.fromEntries(kept.map((row) => [row.id, row.record]));
       expect(records["join-1"]).toBe(JSON.stringify({ from: "a:1", to: "b:1" }));
       expect(records["rec-1"] ?? null).toBeNull();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("tombstones join rows on retry only where an earlier attempt did not, under a fixed change-write budget", async () => {
+    const joinSchema = {
+      resources: ["a", "b"].map((name) => ({ name, version: 1, idPrefix: name, fields: [{ name: "title", type: "string", required: false }] })),
+      relations: [{ from: "a", to: "b", type: "many-many", relation: "links", inverse: "linkedBy" }],
+    } as unknown as DatafnSchema;
+    const { inner, database, reset } = changeWriteBudget(600);
+    await inner.initialize();
+    const server = await serverFor(joinSchema, database);
+    try {
+      const table = getRelationJoinTableName(joinSchema.relations![0]!, "a");
+      for (let index = 0; index < 620; index += 1) {
+        await inner.create({ model: table, data: { from: `a:${index}`, to: "b:1", __ns: ALICE } });
+      }
+
+      expect(await attemptsUntilErased(() => server.eraseNamespace(ALICE), reset)).toBe(2);
+
+      expect(await inner.findMany({ model: table, where: [], namespace: ALICE })).toEqual([]);
+      const deletes = await inner.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: ALICE }]);
+      expect(deletes).toHaveLength(620);
+      expect(new Set(deletes.map((change) => change.record_id)).size).toBe(620);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("resumes the payload scrub of a schema with more join keys than one statement binds from where it stopped", async () => {
+    const relations = Array.from({ length: 100 }, (_, index) =>
+      ({ from: "a", to: "b", type: "many-many", relation: `r${index}`, inverse: `i${index}` }));
+    const joinSchema = {
+      resources: ["a", "b"].map((name) => ({ name, version: 1, idPrefix: name, fields: [{ name: "title", type: "string", required: false }] })),
+      relations,
+    } as unknown as DatafnSchema;
+    const memory = memoryAdapter();
+    await memory.initialize();
+    let failScrub = 2;
+    const reads: Array<unknown> = [];
+    const internal = new Proxy(memory.internal, {
+      get(target, property, receiver) {
+        if (property === "update") {
+          return async (table: string, where: Array<{ field: string; op: string }>, data: Record<string, unknown>) => {
+            if (table === "__datafn_changes" && where.some((clause) => clause.field === "id" && clause.op === "in") && --failScrub === 0) {
+              throw new Error("connection lost");
+            }
+            return target.update(table, where as never, data);
+          };
+        }
+        if (property === "findMany") {
+          return async (table: string, where: Array<{ field: string; value: unknown }>, opts?: object) => {
+            if (table === "__datafn_changes" && where.some((clause) => clause.field === "op")) {
+              reads.push(where.find((clause) => clause.field === "server_seq")?.value);
+            }
+            return target.findMany(table, where as never, opts as never);
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const database = new Proxy(memory, {
+      get: (target, property, receiver) => (property === "internal" ? internal : Reflect.get(target, property, receiver)),
+    }) as Adapter;
+    const server = await serverFor(joinSchema, database);
+    try {
+      await ensureInternalTable(memory, "__datafn_changes");
+      for (let seq = 1; seq <= 50; seq += 1) {
+        await memory.internal.create("__datafn_changes", {
+          id: `rec-${seq}`, namespace: ALICE, server_seq: seq, resource: "a", record_id: `a:${seq}`, op: "delete",
+          record: JSON.stringify({ id: `a:${seq}`, title: "last state" }), created_at: "2026-12-01T00:00:00.000Z",
+        });
+      }
+      await expect(server.eraseNamespace(ALICE)).rejects.toThrow("connection lost");
+      reads.length = 0;
+
+      await server.eraseNamespace(ALICE);
+
+      // The retry starts after the page the first call finished.
+      expect(reads[0]).toBe(20);
+      const kept = await memory.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: ALICE }]);
+      expect(kept).toHaveLength(50);
+      expect(kept.every((change) => change.record == null)).toBe(true);
     } finally {
       await server.close();
     }

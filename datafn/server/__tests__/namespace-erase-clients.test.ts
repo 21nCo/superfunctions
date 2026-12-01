@@ -119,6 +119,18 @@ async function pull(server: DatafnServer<Ctx>, actor: string, namespace: string,
   return { changes, nextCursor: json.result.nextCursor === null ? cursor : String(json.result.nextCursor) };
 }
 
+async function cloneNotes(server: DatafnServer<Ctx>) {
+  const response = await server.router.handle(
+    new Request("http://localhost/datafn/clone", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-actor": "alice", "x-ns": "user:alice" },
+      body: JSON.stringify({ clientId: "client-alice", tables: ["notes"] }),
+    }),
+    {} as Ctx,
+  );
+  return (await response.json()) as { ok: boolean; result: Record<string, any>; error?: { code: string } };
+}
+
 describe("DATA-98 eraseNamespace and syncing clients", () => {
   it("sends every device that still syncs the erased namespace a delete for each record, a grantee's included", async () => {
     const { server } = await setup();
@@ -139,6 +151,84 @@ describe("DATA-98 eraseNamespace and syncing clients", () => {
         expect.arrayContaining([expect.objectContaining({ resource: "notes", id: "note_shared", op: "delete" })]),
       );
       expect(Number(after.nextCursor)).toBeGreaterThan(Number(before.nextCursor));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses a clone between an interrupted erase and its retry, and a device synced before it gets every delete", async () => {
+    const inner = memoryAdapter();
+    let failNoteDelete = true;
+    // The first call tombstones every note, then loses its connection deleting them.
+    const database = new Proxy(inner, {
+      get(target, property, receiver) {
+        if (property !== "deleteMany") return Reflect.get(target, property, receiver);
+        return async (params: Parameters<Adapter["deleteMany"]>[0]) => {
+          if (failNoteDelete && params.model === "notes" && params.namespace === "user:alice") {
+            failNoteDelete = false;
+            throw new Error("connection lost");
+          }
+          return target.deleteMany(params);
+        };
+      },
+    }) as Adapter;
+    const { server } = await setup({}, database);
+    try {
+      for (const id of ["note_a", "note_b"]) {
+        await mutate(server, "alice", "user:alice", { operation: "insert", id, record: { title: id } });
+      }
+      const synced = await pull(server, "alice", "user:alice", "0");
+      await expect(server.eraseNamespace("user:alice")).rejects.toThrow("connection lost");
+      // The rows are still there, but a clone would hold them past their tombstones.
+      const refused = await cloneNotes(server);
+      expect(refused.ok).toBe(false);
+      expect(refused.error?.code).toBe("CONFLICT");
+
+      const retry = await server.eraseNamespace("user:alice");
+
+      expect(retry.tombstones).toBe(0);
+      const after = await pull(server, "alice", "user:alice", synced.nextCursor);
+      expect(after.changes.filter((change) => change.op === "delete").map((change) => change.id).sort())
+        .toEqual(["note_a", "note_b"]);
+      const clone = await cloneNotes(server);
+      expect(clone.ok).toBe(true);
+      expect(clone.result.data.notes).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses a clone whose rows were read before an erase that began and finished during the clone", async () => {
+    const inner = memoryAdapter();
+    let eraseOnRead: (() => Promise<unknown>) | undefined;
+    // A whole erase runs right after the clone reads the rows, before it replies.
+    const database = new Proxy(inner, {
+      get(target, property, receiver) {
+        if (property !== "findMany") return Reflect.get(target, property, receiver);
+        return async (params: Parameters<Adapter["findMany"]>[0]) => {
+          const rows = await target.findMany(params);
+          const erase = params.model === "notes" ? eraseOnRead : undefined;
+          eraseOnRead = undefined;
+          if (erase) await erase();
+          return rows;
+        };
+      },
+    }) as Adapter;
+    const { server } = await setup({}, database);
+    try {
+      await mutate(server, "alice", "user:alice", { operation: "insert", id: "note_a", record: { title: "a" } });
+      let erased: { total: number } | undefined;
+      eraseOnRead = async () => {
+        erased = await server.eraseNamespace("user:alice");
+      };
+      const clone = await cloneNotes(server);
+      expect(erased?.total).toBeGreaterThan(0);
+      expect(clone.ok).toBe(false);
+      expect(clone.error?.code).toBe("CONFLICT");
+      // Once the erase has finished, a new clone is served (and empty).
+      const again = await cloneNotes(server);
+      expect(again.ok).toBe(true);
+      expect(again.result.data.notes).toEqual([]);
     } finally {
       await server.close();
     }
