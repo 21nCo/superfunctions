@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import { writeFile } from 'node:fs/promises';
 import { render } from 'solid-js/web';
 import { afterEach, describe, expect, it } from 'vitest';
