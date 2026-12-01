@@ -389,9 +389,10 @@ describe("DATA-98 eraseNamespace", () => {
 
       const retry = await server.eraseNamespace(ALICE);
 
-      const notePages = updateIndices.mock.calls.filter(([call]) => call.resource === "note");
-      expect(notePages.map(([call]) => call.records.map((record) => record.id)))
-        .toEqual([[late], ids.slice(500)]);
+      // Every row still there is de-indexed again; only the tombstones are not repeated.
+      const deindexed = updateIndices.mock.calls.filter(([call]) => call.resource === "note")
+        .flatMap(([call]) => call.records.map((record) => record.id));
+      expect(deindexed).toEqual([...ids, late].sort());
       expect(retry.tombstones).toBe(121);
       expect(retry.deleted.note).toBe(621);
       const changes = await database.internal.findMany("__datafn_changes", [

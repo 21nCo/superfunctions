@@ -768,11 +768,11 @@ async function planRevocations(
     for (let frontier = [...principals]; frontier.length > 0;) {
       const edges: Record<string, unknown>[] = [];
       for (const chunk of inChunks(frontier)) {
-        edges.push(...await read(PRINCIPAL_HIERARCHY_TABLE, namespace, () => db.findMany<Record<string, unknown>>({
+        for (const edge of await read(PRINCIPAL_HIERARCHY_TABLE, namespace, () => db.findMany<Record<string, unknown>>({
           model: PRINCIPAL_HIERARCHY_TABLE,
           where: [{ field: "parentPrincipalId", operator: "in", value: chunk }],
           namespace,
-        }), []));
+        }), [])) edges.push(edge);
       }
       frontier = [...new Set(edges.map((edge) => edge.principalId)
         .filter((child): child is string => typeof child === "string" && !below.has(child)))];
@@ -780,11 +780,11 @@ async function planRevocations(
     }
     const members: Record<string, unknown>[] = [];
     for (const chunk of inChunks([...below])) {
-      members.push(...await read(PRINCIPAL_MEMBERSHIPS_TABLE, namespace, () => db.findMany<Record<string, unknown>>({
+      for (const member of await read(PRINCIPAL_MEMBERSHIPS_TABLE, namespace, () => db.findMany<Record<string, unknown>>({
         model: PRINCIPAL_MEMBERSHIPS_TABLE,
         where: [{ field: "principalId", operator: "in", value: chunk }],
         namespace,
-      }), []));
+      }), [])) members.push(member);
     }
     const candidates = new Set([...actors, ...members.map((row) => row.actorId)
       .filter((actorId): actorId is string => typeof actorId === "string")]);
@@ -892,10 +892,10 @@ async function eraseHeldRows(
   for (const [table, field, values] of specs) {
     const rows: Record<string, unknown>[] = [];
     for (const chunk of inChunks(values)) {
-      rows.push(...await whenTableExists(crossNamespaceDb, table, undefined, () => crossNamespaceDb.findMany<Record<string, unknown>>({
+      for (const row of await whenTableExists(crossNamespaceDb, table, undefined, () => crossNamespaceDb.findMany<Record<string, unknown>>({
         model: table,
         where: [{ field, operator: "in", value: chunk }],
-      }), []));
+      }), [])) rows.push(row);
     }
     for (const row of rows) {
       const rowNamespace = row[namespaceColumn];
@@ -1038,11 +1038,11 @@ async function scrubDeleteChanges(input: NamespaceEraseInput): Promise<void> {
   if (joinKeys.length === 0) return;
   const joinDeletes: Record<string, unknown>[] = [];
   for (const chunk of inChunks(joinKeys)) {
-    joinDeletes.push(...await db.internal.findMany(CHANGES_TABLE, [
+    for (const change of await db.internal.findMany(CHANGES_TABLE, [
       { field: "namespace", op: "eq", value: namespace },
       { field: "op", op: "eq", value: "delete" },
       { field: "resource", op: "in", value: chunk },
-    ]));
+    ])) joinDeletes.push(change);
   }
   for (const change of joinDeletes) {
     if (change.record == null) continue;
@@ -1066,10 +1066,12 @@ async function scrubDeleteChanges(input: NamespaceEraseInput): Promise<void> {
  * Tombstones and de-indexes a resource's rows page by page. Only the reads
  * treat an absent table as empty; search and change-log failures propagate.
  *
- * A row whose latest change is already a delete was tombstoned (and
- * de-indexed) by an earlier, interrupted call and is skipped, so a retry,
- * such as after a Workers invocation's query budget ran out, writes only
- * what is left; a row written or changed since gets its tombstone.
+ * A row whose latest change is already a delete was tombstoned by an
+ * earlier, interrupted call and gets no second one, so a retry, such as
+ * after a Workers invocation's query budget ran out, writes only what is
+ * left; a row written or changed since gets its tombstone. Every row still
+ * there is de-indexed again: another instance may have run the earlier call
+ * without this search provider.
  */
 async function tombstoneResource(
   input: NamespaceEraseInput,
@@ -1092,12 +1094,10 @@ async function tombstoneResource(
     }), null);
     if (rows === null) return tombstones;
     const read = rows.map((row) => row.id).filter((id): id is string => typeof id === "string");
-    const done = writeTombstones ? await tombstonedEarlier(input, model, read) : new Set<string>();
-    const ids = read.filter((id) => !done.has(id));
-    if (ids.length > 0 && searchProvider) {
+    if (read.length > 0 && searchProvider) {
       await searchProvider.updateIndices({
         resource: model,
-        records: ids.map((id) => ({
+        records: read.map((id) => ({
           id,
           __ns: namespace,
           ...(input.searchRegionId ? { __region: input.searchRegionId } : {}),
@@ -1105,6 +1105,8 @@ async function tombstoneResource(
         operation: "delete",
       });
     }
+    const done = writeTombstones ? await tombstonedEarlier(input, model, read) : new Set<string>();
+    const ids = read.filter((id) => !done.has(id));
     if (ids.length > 0 && writeTombstones) {
       await input.recordDeletes(namespace, ids.map((id) => ({ resource: model, id, record: null })));
       tombstones += ids.length;
