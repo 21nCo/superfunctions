@@ -373,8 +373,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
             const bound = usableClientInformation(context.authorization?.clientInformation);
             // A code bound to its flow's registration never goes out under
             // another client: a callback not run through
-            // authorizationProvider(state) fails instead.
-            if (bound && named !== bound.client_id) throw flowClientMismatch(named, bound.client_id);
+            // authorizationProvider(state) fails instead. (A request that
+            // names no client, authenticated by an addClientAuthentication
+            // hook, is the flow's own.)
+            if (bound && named !== undefined && named !== bound.client_id) throw flowClientMismatch(named, bound.client_id);
             // Without the flow's own provider: the registration the SDK read, by the client it presents.
             context.presented ??= bound ?? (named === undefined ? undefined : this.registrations.get(named));
             // A response that arrives after the abort is cancelled unread.
@@ -855,13 +857,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         // Answered only with tokens of the issuer this refresh started from.
         return this.answerWithCurrent({ version: undefined, issuer: handed?.issuer }, record);
       }
+      // Captured before it is sent: the registration stored with the tokens
+      // it rotates, else the one the SDK presented them with.
+      const sentWith = this.presentedRegistration(presenter);
+      const client = record.tokens?.refresh_token === refreshToken ? record.clientInformation ?? sentWith : sentWith;
       // A refresh stopped before it was sent rejects with the last caller's reason.
       const snapshot = await send().catch((error: unknown) => { throw error instanceof RefreshNotSent ? error.reason : error; });
       const parsed = parseTokenResponse(snapshot);
-      // Captured when it is sent: the registration stored with the tokens it
-      // rotates, else the one the SDK presented them with.
-      const sentWith = this.presentedRegistration(presenter);
-      const client = record.tokens?.refresh_token === refreshToken ? record.clientInformation ?? sentWith : sentWith;
       // The SDK saves the rotation: with the registration it was sent with.
       if (parsed && client) remember(this.rotationClients, tokenResponseKey({ refresh_token: refreshToken, ...parsed }), client);
       return { snapshot };
@@ -1021,18 +1023,17 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         // a new authorization): its tokens win over this response.
         return this.answerWithCurrent(base, await this.store.getTokenRecord!());
       }
-      const error = oauthErrorOf(snapshot);
-      if (error === "invalid_grant") {
+      if (oauthErrorOf(snapshot) === "invalid_grant") {
         const after = await this.store.getTokenRecord!();
         if (after.version !== version && after.tokens) return this.answerWithCurrent(base, after);
         return { snapshot, rejection: { kind: "refresh", version } };
       }
       // Any other answer leaves the stored tokens unchanged; the SDK reports
-      // it. Only a definite OAuth error releases the claim: after one that
-      // is not (a malformed success, say), the server may have consumed the
-      // refresh token, so the dispatched claim is kept and no worker
-      // presents it again.
-      if (error === undefined) lease.keep();
+      // it. Only a well-formed OAuth error releases the claim: after any
+      // other (a malformed success or error body, say), the server may have
+      // consumed the refresh token, so the dispatched claim is kept and no
+      // worker presents it again.
+      if (!definiteOAuthError(snapshot)) lease.keep();
       return { snapshot };
     } finally {
       signal.removeEventListener("abort", stop);
@@ -1401,8 +1402,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       // inherit the registration of the tokens they replace.
       const { issuer: _issuer, ...response } = value as OAuthTokens & { issuer?: unknown };
       const key = tokenResponseKey(response);
+      // Kept (bounded) for every caller that joined the refresh and saves it too.
       const client = this.rotationClients.get(key);
-      this.rotationClients.delete(key);
       await this.store.setTokens(value, client ? { clientInformation: client } : undefined);
       await this.emit(phase, "succeeded", undefined, {
         tokenType: value.token_type,
@@ -1906,6 +1907,13 @@ function oauthErrorOf(snapshot: TokenResponseSnapshot): string | undefined {
   if (snapshot.status >= 200 && snapshot.status <= 299) return undefined;
   const value = parseBody(snapshot)?.error;
   return typeof value === "string" ? value : undefined;
+}
+
+/** A well-formed OAuth error response, as the SDK parses one: the server refused the request. */
+function definiteOAuthError(snapshot: TokenResponseSnapshot): boolean {
+  if (oauthErrorOf(snapshot) === undefined) return false;
+  const body = parseBody(snapshot)!;
+  return [body.error_description, body.error_uri].every((value) => value === undefined || typeof value === "string");
 }
 
 function oauthErrorSnapshot(error: string, description: string): TokenResponseSnapshot {

@@ -4029,6 +4029,29 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       },
     );
 
+    it.skipIf(kind !== "encrypted-unversioned")(
+      "keeps a shared rotation's registration when each caller that joined the refresh saves it",
+      async () => {
+        const session = sharedSession(kind);
+        const server = sdkAuthorizationServer(["none"]);
+        await signIn(session, "test-client-a", server.fetchFn);
+        const provider = worker(session());
+        const read = await provider.clientInformation();
+        const tokens = await provider.tokens();
+        await provider.saveClientInformation({ ...client("test-client-b"), issuer: OTHER_ISSUER });
+        const refresh = () => provider.coordinateFetch(server.fetchFn)(TOKEN_URL, {
+          method: "POST",
+          body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens!.refresh_token!, client_id: read!.client_id }),
+        });
+        server.presented.length = 0;
+        const [first, second] = await Promise.all([refresh(), refresh()]);
+        expect(server.presented).toEqual(["test-client-a none"]);
+        await provider.saveTokens({ ...await first.json() as OAuthTokens, issuer: ISSUER } as OAuthTokens);
+        await provider.saveTokens({ ...await second.json() as OAuthTokens, issuer: ISSUER } as OAuthTokens);
+        await expect(session().getTokenRecord!()).resolves.toMatchObject({ clientInformation: { client_id: "test-client-a" } });
+      },
+    );
+
     it("removes the registration stored with the tokens on a client clear, so a refresh presents the new registration", async () => {
       const session = sharedSession(kind);
       const server = sdkAuthorizationServer(["none"]);
