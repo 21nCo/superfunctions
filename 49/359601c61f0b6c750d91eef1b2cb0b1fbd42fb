@@ -1,0 +1,19 @@
+apifn/core/__tests__/redact-families.test.ts
+  s_8a7ef95132b68d::t_da2ab09a1ba1b4 2954-3004
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "49359601c61f0b6c750d91eef1b2cb0b1fbd42fb",
+  "prompts": {},
+  "sessions": {
+    "s_8a7ef95132b68d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_8a7ef95132b68d",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
