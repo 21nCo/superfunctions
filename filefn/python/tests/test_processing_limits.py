@@ -2707,3 +2707,122 @@ async def test_a_contradicted_hybrid_entry_never_reaches_the_decoder(pdf_opener:
         result = await _pdf_preview(_hybrid_conflict("decoy", stream_entry))
         assert result.success is True and pdf_opener["opened"] == [] and pdf_opener["loaded"] == []
         assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
+
+
+# --- Round 12: publication stores detached metadata against the job's own identity
+
+
+class LimitOnItemsDict(dict):
+    """Nested metadata that hits a limit when its entries are read."""
+
+    def items(self) -> Any:
+        _pixel_check()
+        return super().items()
+
+
+class LimitOnIterList(list):
+    def __iter__(self) -> Any:
+        _pixel_check()
+        return super().__iter__()
+
+
+def _metadata_artifact(name: str, metadata: Any) -> SimpleNamespace:
+    return SimpleNamespace(kind=name, data=b"m", mimeType="application/json", storageKey=f"{SOURCE_KEY}.{name}", metadata=metadata)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [LimitOnItemsDict(a=1), LimitOnIterList([1])], ids=["dict", "list"])
+@pytest.mark.parametrize("nested_first", [True, False])
+async def test_a_refusal_raised_while_nested_metadata_is_read_is_terminal(nested: Any, nested_first: bool) -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    returned = SimpleNamespace(success=True, artifacts=[_metadata_artifact("nested", {"outer": nested})], error=None)
+    processors: List[Any] = [CatchingProcessor("nested", returned), DecodingProcessor()]
+    service = _service(storage, processors if nested_first else processors[::-1])
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert [r.split(":")[0] for r in result["rejections"]] == ["nested"]
+    assert result["errors"] == []
+    _assert_refused_job_published_nothing(storage, service, result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [object(), float("nan"), {1: "int key"}], ids=["object", "nan", "int-key"])
+async def test_metadata_that_is_not_plain_json_fails_only_its_processor(bad: Any) -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    returned = SimpleNamespace(success=True, artifacts=[_metadata_artifact("bad", {"outer": [bad]})], error=None)
+    service = _service(storage, [CatchingProcessor("bad", returned), DecodingProcessor()])
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert [e.split(":")[0] for e in result["errors"]] == ["bad"]
+    assert result["rejections"] == [] and result["retryable"] is True
+    assert storage.put_calls == [f"{SOURCE_KEY}.decoder"] and result["artifactsCreated"] == 1
+
+
+class _Text(str):
+    pass
+
+
+class _Number(int):
+    pass
+
+
+@pytest.mark.asyncio
+async def test_plain_nested_metadata_is_published_as_returned() -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    metadata = {"size": {"w": 3, "h": 4.5}, "ops": ["resize", _Text("crop")], "pair": (1, _Number(2)), "on": True, "none": None}
+    returned = SimpleNamespace(success=True, artifacts=[_metadata_artifact("plain", metadata)], error=None)
+    service = _service(storage, [CatchingProcessor("plain", returned)])
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert result["errors"] == [] and result["artifactsCreated"] == 1
+    [row] = service.db.rows["fileArtifacts"]
+    assert row["metadata"] == {"size": {"w": 3, "h": 4.5}, "ops": ["resize", "crop"], "pair": [1, 2], "on": True, "none": None}
+    assert type(row["metadata"]["ops"][1]) is str and type(row["metadata"]["pair"][1]) is int
+
+
+class TamperingProcessor:
+    """Runs after another processor and changes that processor's metadata and
+    its own input, as a misbehaving processor could."""
+
+    name = "tampering"
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, earlier_metadata: Dict[str, Any]) -> None:
+        self.earlier_metadata = earlier_metadata
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        self.earlier_metadata["nested"]["page"] = 999
+        self.earlier_metadata["nested"]["ops"].append("injected")
+        input.fileId = "file_other"
+        input.versionId = "ver_other"
+        input.storageKey = "tenant-b/other-source.bin"
+        await get_data()
+        return ProcessorResult(success=True, artifacts=[])
+
+
+@pytest.mark.asyncio
+async def test_a_later_processor_cannot_change_what_an_earlier_one_publishes() -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    opened: List[str] = []
+    original_open = storage.open_download_stream
+
+    async def recording_open(key: str, target: Optional[str] = None) -> Any:
+        opened.append(key)
+        return await original_open(key, target)
+
+    storage.open_download_stream = recording_open  # type: ignore[method-assign]
+    metadata: Dict[str, Any] = {"nested": {"page": 1, "ops": ["resize"]}}
+    returned = SimpleNamespace(success=True, artifacts=[_metadata_artifact("earlier", metadata)], error=None)
+    service = _service(storage, [CatchingProcessor("earlier", returned), TamperingProcessor(metadata)])
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert result["errors"] == [] and result["artifactsCreated"] == 1
+    [row] = service.db.rows["fileArtifacts"]
+    assert (row["fileId"], row["versionId"]) == ("file_1", "ver_1")
+    assert row["metadata"] == {"nested": {"page": 1, "ops": ["resize"]}}
+    assert opened == [SOURCE_KEY]
+    assert [(e.type, e.fileId, e.versionId) for e in service.seen_events] == [("processing.completed", "file_1", "ver_1")]

@@ -1,4 +1,5 @@
 import asyncio
+import math
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Set, Tuple, cast
@@ -231,6 +232,46 @@ def _independent_failures(exc: BaseException) -> List[BaseException]:
     return found
 
 
+_METADATA_DEPTH = 32
+
+
+def _plain_metadata(value: Any, depth: int = 0) -> Any:
+    """A detached copy of artifact metadata made only of exact JSON values: a
+    dict with str keys, list, str, int, float (finite), bool and None.
+
+    Publication stores this copy, so nothing a processor returned is serialized
+    (or changed by a later processor) after the processor's refusal scope has
+    closed. A value of any other type is a TypeError, and metadata nested
+    deeper than _METADATA_DEPTH a ValueError.
+    """
+    if value is None or type(value) is bool:
+        return value
+    if depth > _METADATA_DEPTH:
+        raise ValueError(f"artifact metadata is nested deeper than {_METADATA_DEPTH} levels")
+    if isinstance(value, str):
+        return str.__str__(value)
+    if isinstance(value, int):
+        return int.__int__(value)
+    if isinstance(value, float):
+        number = float.__float__(value)
+        if not math.isfinite(number):
+            raise ValueError(f"artifact metadata holds the non-finite number {number!r}")
+        return number
+    if isinstance(value, dict):
+        copied: Dict[str, Any] = {}
+        for key, item in list(value.items()):
+            if not isinstance(key, str):
+                raise TypeError(f"artifact metadata key of type {type(key).__name__} is not a string")
+            plain_key = str.__str__(key)
+            if plain_key in copied:
+                raise ValueError(f"artifact metadata repeats the key {plain_key!r}")
+            copied[plain_key] = _plain_metadata(item, depth + 1)
+        return copied
+    if isinstance(value, (list, tuple)):
+        return [_plain_metadata(item, depth + 1) for item in list(value)]
+    raise TypeError(f"artifact metadata value of type {type(value).__name__} is not JSON")
+
+
 def _result_status(result: Any) -> Tuple[bool, Optional[str], List[Any]]:
     """Whether a processor's result succeeded, its error text if it failed, and
     the artifacts it holds to publish.
@@ -241,7 +282,9 @@ def _result_status(result: Any) -> Tuple[bool, Optional[str], List[Any]]:
     nothing a processor returned is evaluated for the first time (and no
     non-bytes data is handed to storage) while it is published. Validation
     keeps a bytes subclass, so its size is read and its data copied into exact
-    bytes here, and publication (len, put_object) runs no processor code.
+    bytes here, and its metadata copied into plain JSON values, so publication
+    (len, put_object, the artifact row) runs no processor code and stores what
+    the processor returned even if a later processor changes its own objects.
     """
     if result.success:
         snapshots = []
@@ -254,6 +297,8 @@ def _result_status(result: Any) -> Tuple[bool, Optional[str], List[Any]]:
                 snapshot.data = memoryview(snapshot.data).tobytes()
                 if len(snapshot.data) != size:
                     raise ValueError(f"artifact {snapshot.kind!r} reports {size} bytes of data but holds {len(snapshot.data)}")
+            if snapshot.metadata is not None:
+                snapshot.metadata = _plain_metadata(snapshot.metadata)
             snapshots.append(snapshot)
         return True, None, snapshots
     error = result.error
@@ -431,7 +476,10 @@ class ProcessingService:
             malformed: Optional[Exception] = None
             with recording_refusals() as recorder:
                 try:
-                    result = await processor.process(input, get_data)
+                    # Each processor gets its own copy of the input: the job's
+                    # identity (read again for the source, publication and the
+                    # job's events) is never handed to a processor to change.
+                    result = await processor.process(input.model_copy(deep=True), get_data)
                 except Exception as exc:
                     failure = exc
                     if isinstance(exc, ProcessingLimitError):
