@@ -1,6 +1,7 @@
 import base64
 import json
 from datetime import datetime, timezone
+from types import MethodType
 from typing import Any, Dict, List, Optional, Protocol, Set, Tuple
 
 from pydantic import BaseModel
@@ -66,7 +67,9 @@ class FileService:
         self.events = config.events
         self.logger = config.logger
         self.quota = config.quota
-        self.authorizer = config.authorizer or DefaultAuthorizer()
+        # Only an absent authorizer falls back to the defaults: a configured one
+        # is never replaced, even when the object itself is falsy.
+        self.authorizer = config.authorizer if config.authorizer is not None else DefaultAuthorizer()
         self.namespace = config.namespace
         self.signed_url_ttl_seconds = config.signed_url_ttl_seconds
 
@@ -244,13 +247,27 @@ class FileService:
 
         return list(files_by_id.values())
 
+    def _uses_default_read_decision(self) -> bool:
+        # Judge the read decision the authorizer actually answers with (the bound
+        # method instance lookup returns), not its class attributes.
+        authorizer = self.authorizer
+        can_read = getattr(authorizer, "can_read", None)
+        return (
+            isinstance(authorizer, DefaultAuthorizer)
+            and type(can_read) is MethodType
+            and can_read.__func__ is DefaultAuthorizer.can_read
+            and can_read.__self__ is authorizer
+        )
+
     async def _can_read_file(
         self,
         file: FileRecord,
         ctx: FileProviderContext,
         readable_grant_file_ids: Optional[Set[str]] = None,
     ) -> bool:
-        if await self.authorizer.can_read(file, ctx):
+        # Only a literal True from the authorizer allows; any other answer falls
+        # through to the unexpired read grants.
+        if await self.authorizer.can_read(file, ctx) is True:
             return True
         return file.fileId in (readable_grant_file_ids or set())
 
@@ -300,7 +317,10 @@ class FileService:
             requested = 20
         limit = min(100, max(1, requested))
 
-        if isinstance(self.authorizer, DefaultAuthorizer):
+        # Only the built-in read decision may use the bounded visibility queries;
+        # any other (including a subclass that overrides can_read) lists through
+        # the canonical read decision.
+        if self._uses_default_read_decision():
             source_limit = None if options.get("cursor") else (limit + 1)
             accessible_files = await self._list_accessible_files_default(ctx, source_limit=source_limit)
         else:
@@ -396,7 +416,7 @@ class FileService:
     async def delete_file(self, file_id: str, ctx: FileProviderContext) -> None:
         file = await self._get_file_record(file_id)
 
-        if not await self.authorizer.can_delete(file, ctx):
+        if await self.authorizer.can_delete(file, ctx) is not True:
             raise errors.forbidden()
 
         versions_data = await self.db.find_many(
@@ -585,6 +605,14 @@ class FileService:
         )
         return {"versions": versions_data}
 
+    async def can_read_file(self, file: FileRecord, ctx: FileProviderContext) -> bool:
+        """The canonical read decision for a loaded file record: the configured
+        authorizer plus unexpired read grants, exactly as get_file decides. It
+        decides on the record it is given, never on a fresh lookup, so a caller
+        acts on the same row that was authorized."""
+        readable_grant_file_ids = await self._get_readable_grant_file_ids(ctx)
+        return await self._can_read_file(file, ctx, readable_grant_file_ids)
+
     async def can_write_file(self, file_id: str, ctx: FileProviderContext) -> bool:
         file_data = await self.db.find_one(
             model="files",
@@ -596,7 +624,7 @@ class FileService:
             return True
 
         file = FileRecord(**file_data)
-        return await self.authorizer.can_write(file, ctx)
+        return await self.authorizer.can_write(file, ctx) is True
 
     async def get_version(self, file_id: str, version_id: str, ctx: FileProviderContext) -> FileVersionRecord:
         await self.get_file(file_id, ctx)
