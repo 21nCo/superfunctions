@@ -3706,6 +3706,37 @@ describe("deferred settlement retries end by their event's settleBy, which later
     expect(env.refundCharge).toHaveBeenCalledTimes(3);
   });
 
+  it('does not mark a retry spent by a run whose failure a later run on the same clock reading replaced, and retries its message', async () => {
+    const { env, queue, run, dispatch, set } = await lostAnswerWithEvent(true, null);
+    await unreadableReceiptTimes(env);
+    set(15); await run(); // first deferral: settleBy t+210
+    set(90); await dispatch(200, 2);
+    set(195); await dispatch(100, 3);
+    for (const s of [30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, 195]) { set(s); await run(); }
+    const [before] = await deferredRetries(env);
+    const message = { type: 'webhook-event' as const, jobId: before!.id, provider: 'dodo' as const, providerEventId: 'evt_a_failed' };
+    const other = createBillFnReconciliationWorker(env.billfnConfig);
+    // Once the deciding run recorded its failure and read it to judge it, a by-ID run fails it again at the same time.
+    let armed = true;
+    env.hooks.afterFindOne = async (args, found) => {
+      const job = found as BillFnReconciliationJob | null;
+      if (armed && args.model === 'reconciliationJobs' && job?.status === 'failed' && job.attempts === before!.attempts + 1) {
+        armed = false;
+        await expect(other.run(message)).rejects.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated' } });
+      }
+    };
+    set(210); await run();
+    env.hooks.afterFindOne = undefined;
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'failed', deferredHistoryRetry: 'queued', attempts: before!.attempts + 2 });
+
+    // Its message is retried and meets the later run's outcome.
+    set(225); await run();
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'failed', deferredHistoryRetry: 'exhausted', attempts: before!.attempts + 3 });
+    set(225 + 40 * 60);
+    expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    expect(env.refundCharge).toHaveBeenCalledTimes(3);
+  });
+
   it('never claims a retry marked exhausted without a queue: a backfill, worker.run and the by-ID route leave it as marked', async () => {
     const { env, run, dispatch, set } = await lostAnswerWithEvent(false, null);
     await unreadableReceiptTimes(env);

@@ -905,23 +905,31 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * retry budget (on its job record, `webhookRetryExhausted`) is spent, or `force`d by the queue's delivery backstop. A
    * spent job is marked `exhausted` (`deferredHistoryRetry`, one write) before its message is dead-lettered, so no
    * backfill runs it again and a redelivery is dead-lettered without running (`exhaustedWebhookRetry`). The mark is
-   * written only on the failed record it judged, and moves its `updatedAt`, which the claim of a run fences on
-   * (`runReconciliationJobInternal`), so a job is either claimed again or marked spent, never both. When a run claimed
-   * it first, its own failure is judged instead.
+   * written only on the failed record of the run whose failure it judged (`failedRunAttempts`), and moves its
+   * `updatedAt`, which the claim of a run fences on (`runReconciliationJobInternal`), so a job is either claimed again
+   * or marked spent, never both. When another run claimed it first, it is reported spent only once that is recorded;
+   * otherwise its message is retried and meets the newer run's outcome.
    */
   async function exhaustWebhookRetry(jobId: string, error: unknown, force: boolean) {
     const job = await getReconciliationJobRecord(deps, jobId);
-    if (!job || job.status !== 'failed' || (!force && !webhookRetryExhausted(job, error))) {
-      return force;
-    }
-    if (job.deferredHistoryRetry === 'exhausted') {
+    if (job?.deferredHistoryRetry === 'exhausted') {
       return true;
+    }
+    if (!job || job.status !== 'failed') {
+      // Nothing to mark: a backstop drops a message whose job is gone or done, and retries one that runs again.
+      return force && job?.status !== 'pending' && job?.status !== 'running';
+    }
+    const attempt = failedRunAttempts.get(error as object);
+    if (!force && ((attempt !== undefined && attempt !== job.attempts) || !webhookRetryExhausted(job, error))) {
+      // A later run's failure, with its own budget, is not judged by this one's: the message is retried and meets it.
+      return false;
     }
     const marked = await deps.db.updateMany({
       model: TABLES.reconciliationJobs,
       where: [
         { field: 'id', operator: 'eq', value: job.id },
         { field: 'status', operator: 'eq', value: 'failed' },
+        { field: 'attempts', operator: 'eq', value: job.attempts },
         { field: 'updatedAt', operator: 'eq', value: job.updatedAt }
       ],
       data: {
@@ -935,7 +943,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       deps.metrics.track('refund.settlement.unmatched', { provider: job.provider, jobId, reason: 'deferred_retry_exhausted' });
       return true;
     }
-    return force || (await exhaustedWebhookRetry(jobId)) !== null;
+    // Another run claimed it first: spent only if that is now recorded, otherwise the message is retried.
+    return (await exhaustedWebhookRetry(jobId)) !== null;
   }
 
   /** The job record of a webhook event or replay job already marked spent (`exhaustWebhookRetry`); otherwise null. */
@@ -1084,6 +1093,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           },
           namespace: deps.namespace
         });
+        if (failed === 1 && typeof error === 'object' && error !== null) {
+          failedRunAttempts.set(error, attempts);
+        }
       } finally {
         if (
           failed === 1 &&
@@ -5727,6 +5739,8 @@ function webhookRetryPayload(job: BillFnReconciliationJob, error: unknown, at: s
   return undefined;
 }
 const refundSettlementDeferrals = new WeakSet<object>();
+/** The attempt whose failure a reconciliation job run recorded, by the error it failed with. */
+const failedRunAttempts = new WeakMap<object, number>();
 
 /** A refund whose dispatch may still answer: pending, unanswered and admitted within the answer window. */
 function awaitsRefundAnswer(entry: RefundLedgerEntry, now: number) {
