@@ -583,7 +583,9 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
           details: {
             ...(providerRefundId ? { providerRefundId } : {}),
             status: 'failed',
-            refundDispatch: 'refused'
+            refundDispatch: 'refused',
+            // Unlike a 4xx answer, Dodo created this refund: its own refund.failed event may still arrive.
+            providerRefundCreated: true
           }
         });
       }

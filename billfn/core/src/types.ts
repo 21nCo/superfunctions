@@ -480,7 +480,9 @@ export interface BillFnProviderOperationResult {
  * that it did not create the refund) or `unknown` (the request may have reached the provider). Without it, BillFn
  * treats a `BILLFN_PROVIDER_ERROR` or a non-BillFn error as `unknown` and any other BillFn error as `not_sent`. The
  * error may also carry the provider refund id the provider named while refusing it (`details.providerRefundId`),
- * which BillFn keeps on the refund.
+ * which BillFn keeps on the refund. A `refused` error whose provider still created the refund, which then failed,
+ * sets `details.providerRefundCreated: true`, so that refund's own later event can settle it; without that, BillFn
+ * takes a refused refund as never created at the provider.
  */
 export type BillFnRefundDispatchPhase = 'not_sent' | 'refused' | 'unknown';
 

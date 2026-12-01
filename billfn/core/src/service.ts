@@ -4992,7 +4992,10 @@ async function recordRefundDispatchFailure(deps: ServiceDeps, key: RefundLedgerK
   if (phase === 'unknown') {
     deps.metrics.track('refund.outcome_unknown', { provider: refund.provider });
   }
-  const providerRefundId = readString(asRecord(asRecord(error)?.details) ?? {}, 'providerRefundId');
+  const details = asRecord(asRecord(error)?.details) ?? {};
+  const providerRefundId = readString(details, 'providerRefundId');
+  // A refusal in which the provider still created the refund (it failed) leaves a refund its own event may report.
+  const providerRefundCreated = phase === 'refused' && details.providerRefundCreated === true;
   try {
     await updateRefundLedger(deps, key, (ledger) => {
       const entry = ledger.entries[refund.id];
@@ -5000,7 +5003,11 @@ async function recordRefundDispatchFailure(deps: ServiceDeps, key: RefundLedgerK
         return false;
       }
       entry.answered = true;
-      entry.dispatchError = { ...describeDispatchError(error), refundDispatch: phase };
+      entry.dispatchError = {
+        ...describeDispatchError(error),
+        refundDispatch: phase,
+        ...(providerRefundCreated ? { providerRefundCreated: true } : {})
+      };
       if (providerRefundId && !entry.providerRefundId) {
         entry.providerRefundId = providerRefundId;
       }
@@ -5425,10 +5432,18 @@ function correlateRefundSettlement(
 
 /**
  * A refund an unknown-id event may report: no provider event settled it, BillFn does not know its provider refund id,
- * and it may have reached the provider (it was not recorded as never sent), whatever its status.
+ * and it may exist at the provider, whatever its status. A refund recorded as never sent does not, and neither does
+ * one the provider refused without creating it (`refused` without `providerRefundCreated`).
  */
 function mayBeUnnamedProviderRefund(entry: RefundLedgerEntry) {
-  return !entry.settlement && !entry.providerRefundId && asRecord(entry.dispatchError)?.refundDispatch !== 'not_sent';
+  const dispatchError = asRecord(entry.dispatchError);
+  const phase = dispatchError?.refundDispatch;
+  return (
+    !entry.settlement &&
+    !entry.providerRefundId &&
+    phase !== 'not_sent' &&
+    (phase !== 'refused' || dispatchError?.providerRefundCreated === true)
+  );
 }
 
 /** A dispatched refund whose outcome no provider event has settled yet: pending, waiting on the customer, or answered. */

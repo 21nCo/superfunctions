@@ -256,10 +256,13 @@ describe('Dodo refund settlement', () => {
 
   it('fails a refund Dodo refuses with a 4xx, and one whose payment read failed before anything was sent', async () => {
     const refused = await purchased(async () => Response.json({ message: 'payment not refundable' }, { status: 422 }));
-    await expect(refused.billfn.refundCharge({ subject: refused.subject, idempotencyKey: 'refused' })).rejects.toMatchObject({
-      details: { status: 422, refundDispatch: 'refused' }
-    });
-    expect((await refused.refunds())[0]).toMatchObject({ status: 'failed' });
+    const rejection = await refused.billfn.refundCharge({ subject: refused.subject, idempotencyKey: 'refused' }).catch((error) => error);
+    expect(rejection).toMatchObject({ details: { status: 422, refundDispatch: 'refused' } });
+    // Dodo created no refund for a 4xx answer, so the refusal does not say it did.
+    expect(rejection.details.providerRefundCreated).toBeUndefined();
+    const [refusedRow] = await refused.refunds();
+    expect(refusedRow).toMatchObject({ status: 'failed', metadata: { dispatchError: { refundDispatch: 'refused' } } });
+    expect((refusedRow?.metadata as { dispatchError?: Record<string, unknown> }).dispatchError?.providerRefundCreated).toBeUndefined();
 
     const unread = await purchased(async () => Response.json({ refund_id: 'ref_never', status: 'succeeded' }));
     unread.api.reads.fail = true;
@@ -270,6 +273,19 @@ describe('Dodo refund settlement', () => {
     const retried = await unread.billfn.refundCharge({ subject: unread.subject, mode: 'custom', amount: 1000, idempotencyKey: 'read-failed' });
     expect(retried.ok && retried.data.refund.status).toBe('failed');
     expect(unread.api.refundPosts).toHaveLength(0);
+  });
+
+  it('marks a refund Dodo answered as failed without an id as one Dodo created', async () => {
+    const env = await purchased(async () => Response.json({ payment_id: 'pay_dodo_lifetime', status: 'failed' }));
+    await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toMatchObject({
+      code: 'BILLFN_PROVIDER_ERROR',
+      details: { status: 'failed', refundDispatch: 'refused', providerRefundCreated: true }
+    });
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'failed',
+      metadata: { dispatchError: { refundDispatch: 'refused', providerRefundCreated: true } }
+    });
+    expect(env.api.refundPosts).toHaveLength(1);
   });
 
   it('settles a refund Dodo accepted with an unreadable answer from its refund.failed webhook, which frees the charge', async () => {

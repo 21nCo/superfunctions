@@ -222,7 +222,8 @@ A provider adapter says how far a failed refund got as `details.refundDispatch`
 on the error its `refundCharge` throws (`BillFnRefundDispatchPhase`:
 `not_sent`, `refused` or `unknown`). The Dodo adapter marks a failure before
 `POST /refunds` as `not_sent`, a `4xx` answer or a refund Dodo reports as
-`failed` as `refused`, and everything else after the request left as
+`failed` as `refused` (the latter with `details.providerRefundCreated: true`,
+since Dodo created that refund), and everything else after the request left as
 `unknown`. The Apple adapter marks a failure to find the transaction's app or
 make its Advanced Commerce token as `not_sent`, a `4xx` answer to the revoke as
 `refused`, and a `5xx` answer, transport failure or deadline as `unknown`. For an adapter that does not say, BillFn keeps a refund `pending`
@@ -286,9 +287,11 @@ refund only when exactly one of its refunds has no provider refund id, has
 not been settled by an event, and may have reached the provider (with two or
 more, whatever their amounts or statuses, the event is ambiguous and settles
 nothing). That counts every refund not recorded as never sent (`refundDispatch`
-`not_sent`): `pending`, `requires_action`, `succeeded` from an accepted answer
-that named no id, and `failed` from an answer that named no id, whose own late
-event could be the one arriving. That refund must also have been answered (or admitted more than
+`not_sent`) or refused without being created (`refused` without
+`providerRefundCreated`, such as a Dodo `4xx` or an Apple revoke refusal):
+`pending`, `requires_action`, `succeeded` from an accepted answer that named no
+id, and `failed` from an answer that reported a created refund as failed
+without naming it, whose own late event could be the one arriving. That refund must also have been answered (or admitted more than
 two minutes ago), agree with the event's `amount`, and have been admitted no
 later than the provider dates
 the event (Dodo's signed `timestamp`, else the event payload's `created_at`,

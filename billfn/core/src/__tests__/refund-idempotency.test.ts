@@ -205,6 +205,15 @@ function refused() {
   return createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'refused', details: { refundDispatch: 'refused' } });
 }
 
+/** A refusal in which the provider created the refund and reported it failed (Dodo's 2xx answer with status failed). */
+function refusedAfterCreate() {
+  return createBillFnError({
+    code: 'BILLFN_PROVIDER_ERROR',
+    message: 'refused',
+    details: { refundDispatch: 'refused', providerRefundCreated: true }
+  });
+}
+
 function refundEvent(
   providerEventId: string,
   providerChargeId: string,
@@ -1707,8 +1716,8 @@ describe('a refund that names only its charge', () => {
 describe('refund events naming an unknown id when another refund could be theirs', () => {
   it('keeps a lost-answer full refund pending when a refund the provider refused without naming it could be the event', async () => {
     const env = await setup();
-    // Full refund A: the provider's answer refuses it without naming its refund.
-    env.refundCharge.mockRejectedValueOnce(refused());
+    // Full refund A: the provider created it, then its answer reported it failed without naming it.
+    env.refundCharge.mockRejectedValueOnce(refusedAfterCreate());
     await expect(env.billfn.refundCharge({ subject: SUBJECT, idempotencyKey: 'a' })).rejects.toMatchObject({
       details: { refundDispatch: 'refused' }
     });
@@ -1726,6 +1735,27 @@ describe('refund events naming an unknown id when another refund could be theirs
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
+  it('settles a lost-answer full refund by its own failed event when an earlier refund was refused without being created', async () => {
+    const env = await setup();
+    // Full refund A: the provider rejected the request (a 4xx answer) and created no refund.
+    env.refundCharge.mockRejectedValueOnce(refused());
+    await expect(env.billfn.refundCharge({ subject: SUBJECT, idempotencyKey: 'a' })).rejects.toMatchObject({
+      details: { refundDispatch: 'refused' }
+    });
+    // Full refund B: sent, its answer lost.
+    env.refundCharge.mockRejectedValueOnce(unknownOutcome());
+    await expect(env.billfn.refundCharge({ subject: SUBJECT, idempotencyKey: 'b' })).rejects.toBeDefined();
+
+    // B's own failure names an id BillFn never learned; A never existed at the provider, so only B can be it.
+    await env.deliver([refundEvent('evt_b_failed', env.charge, { providerRefundId: 'ref_b', outcome: 'failed', amount: 1200 })]);
+
+    const rows = await env.refunds();
+    expect(rows.find((row) => row.idempotencyKey === 'b')).toMatchObject({ status: 'failed', providerRefundId: 'ref_b' });
+    const again = await env.billfn.refundCharge({ subject: SUBJECT });
+    expect(again.ok && again.data.refund.status).toBe('succeeded');
+    expect(env.refundCharge).toHaveBeenCalledTimes(3);
+  });
+
   it('releases a lost-answer full refund by a failed event that reports no amount, and a fresh full refund is sent once', async () => {
     const env = await setup();
     env.refundCharge.mockRejectedValueOnce(unknownOutcome());
@@ -1741,7 +1771,7 @@ describe('refund events naming an unknown id when another refund could be theirs
 
   it('keeps a lost-answer full refund pending for a failed event without an amount while another refund could be it', async () => {
     const env = await setup();
-    env.refundCharge.mockRejectedValueOnce(refused());
+    env.refundCharge.mockRejectedValueOnce(refusedAfterCreate());
     await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
     env.refundCharge.mockRejectedValueOnce(unknownOutcome());
     await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
