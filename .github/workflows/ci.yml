@@ -220,6 +220,9 @@ jobs:
       # Latchkey only (the nightly run): its image keeps rustup and cargo outside ~/.rustup and ~/.cargo (RUSTUP_HOME,
       # CARGO_HOME), and Turbo's strict env mode drops those variables, so cargo inside a Turbo task finds no toolchain.
       # Link the default homes to them, and pick a default toolchain only when the image has none.
+      # The WASM target is added here as well, in the environment a Turbo task sees (RUSTUP_HOME, CARGO_HOME and
+      # RUSTUP_TOOLCHAIN removed), so it lands on the toolchain the tasks' cargo uses; the next step adds it with those
+      # variables still set.
       - name: Make the Rust toolchain visible to Turbo tasks
         if: github.event_name == 'schedule'
         run: |
