@@ -231,16 +231,17 @@ def _independent_failures(exc: BaseException) -> List[BaseException]:
     return found
 
 
-def _result_status(result: Any) -> Tuple[bool, Optional[str]]:
-    """Whether a processor's result succeeded, and its error text if it failed.
+def _result_status(result: Any) -> Tuple[bool, Optional[str], List[Any]]:
+    """Whether a processor's result succeeded, its error text if it failed, and
+    the artifacts it holds to publish.
 
     Raises for a result that cannot be read as a ProcessorResult; the caller
     lists that as the processor's failure.
     """
     if result.success:
-        return True, None
+        return True, None, list(result.artifacts)
     error = result.error
-    return False, str(error) if error else None
+    return False, str(error) if error else None, []
 
 
 def _build_processing_idempotency_key(file_id: str, version_id: str, processors: List[Processor]) -> str:
@@ -394,7 +395,7 @@ class ProcessingService:
         artifacts_created = 0
         # Every processor runs before anything is published: once the job has
         # found its input over a limit, no processor's output is stored.
-        outputs: List[Tuple[Processor, ProcessorResult]] = []
+        outputs: List[Tuple[Processor, List[Any]]] = []
 
         if input.size > max_bytes:
             # A declared size over the limit refuses the job before storage is
@@ -408,7 +409,10 @@ class ProcessingService:
             failure: Optional[Exception] = None
             # Every limit check records its refusal with the processor running
             # where it is detected, so a refusal counts however the processor
-            # then wraps, groups, replaces or swallows it.
+            # then wraps, groups, replaces or swallows it, or raises while its
+            # result is read.
+            status: Optional[Tuple[bool, Optional[str], List[Any]]] = None
+            malformed: Optional[Exception] = None
             with recording_refusals() as recorder:
                 try:
                     result = await processor.process(input, get_data)
@@ -417,15 +421,15 @@ class ProcessingService:
                     if isinstance(exc, ProcessingLimitError):
                         # Raised as is, even if created where no recorder was.
                         record_refusal(exc)
-            status: Optional[Tuple[bool, Optional[str]]] = None
-            malformed: Optional[Exception] = None
-            if failure is None:
-                try:
-                    status = _result_status(result)
-                except Exception as exc:
-                    # A malformed result fails this processor alone, unless a
-                    # refusal was recorded, which decides whatever was returned.
-                    malformed = exc
+                if failure is None:
+                    try:
+                        status = _result_status(result)
+                    except Exception as exc:
+                        # A malformed result fails this processor alone, unless a
+                        # refusal was recorded, which decides whatever was returned.
+                        malformed = exc
+                        if isinstance(exc, ProcessingLimitError):
+                            record_refusal(exc)
             reported_too_large = status is not None and status[1] == INPUT_TOO_LARGE_ERROR
             if recorder.refusal is not None or reported_too_large:
                 rejections.append(f"{processor.name}: {INPUT_TOO_LARGE_ERROR if reported_too_large else recorder.refusal}")
@@ -435,19 +439,19 @@ class ProcessingService:
             if status is None:
                 processing_errors.append(f"{processor.name}: {str(failure if failure is not None else malformed)}")
                 continue
-            succeeded, error = status
+            succeeded, error, artifacts = status
             if error:
                 processing_errors.append(f"{processor.name}: {error}")
             if succeeded:
-                outputs.append((processor, cast(ProcessorResult, result)))
+                outputs.append((processor, artifacts))
 
         # A refused source is refused for every processor, including one that
         # never read it.
         refused = bool(rejections) or source_rejection is not None
         if not refused:
-            for processor, result in outputs:
+            for processor, artifacts in outputs:
                 try:
-                    for artifact in result.artifacts:
+                    for artifact in artifacts:
                         await self._publish_artifact(input, artifact, artifact_storage_target)
                         artifacts_created += 1
                 except Exception as exc:

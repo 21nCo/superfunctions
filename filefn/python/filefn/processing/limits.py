@@ -673,7 +673,7 @@ class _PdfDocument:
         self.sections: List[Union[_TableSection, _StreamSection]] = []
         self.root: Optional[int] = None
         self.objects: Dict[int, Optional[_PdfObject]] = {}
-        self.object_streams: Dict[int, Dict[int, Optional[_PdfObject]]] = {}
+        self.object_streams: Dict[int, Tuple[bytes, "array[int]", "array[int]"]] = {}
         self.integers: Dict[int, int] = {}
         self.tokens = _PDF_TOKEN_BUDGET
         # Decoded stream bytes (object and cross-reference streams), inflated
@@ -864,10 +864,7 @@ class _PdfDocument:
             value, _ = self._indirect(number, first)
             node = _pdf_object(value)
         elif kind == 2:
-            held = self._object_stream(first)
-            if number not in held:
-                raise _Indeterminate()
-            node = held[number]
+            node = self._held_object(first, number)
         else:
             raise _Indeterminate()  # a free entry: the object does not exist
         self.objects[number] = node
@@ -905,7 +902,9 @@ class _PdfDocument:
         self.stream_budget -= len(content)
         return _unpredict(content, parms, self.spend)
 
-    def _object_stream(self, number: int) -> Dict[int, Optional[_PdfObject]]:
+    def _object_stream(self, number: int) -> Tuple[bytes, "array[int]", "array[int]"]:
+        # Decoded content and header (numbers and offsets, as compact arrays);
+        # objects are parsed only when the page walk asks for them.
         if number in self.object_streams:
             return self.object_streams[number]
         kind, offset, _ = self._entry(number)
@@ -920,12 +919,9 @@ class _PdfDocument:
         content = self._decode(dictionary, span)
         if first > len(content):
             raise _Indeterminate()
-        held: Dict[int, Optional[_PdfObject]] = {}
-        # The header is read one pair at a time. Offsets increase (ISO 32000
-        # 7.5.7), so each object runs to the next one's offset and nothing but
-        # the previous pair is held.
-        body = len(content)
-        previous: Optional[Tuple[int, int]] = None
+        # A number past 32 bits is never looked up (ISO 32000 caps them at 8,388,607).
+        numbers, offsets = array("i"), array("i")
+        previous = first
         at = 0
         while True:
             self.spend()
@@ -937,28 +933,34 @@ class _PdfDocument:
             number_token, offset_token = match.group(1, 2)
             if max(len(number_token), len(offset_token)) > _PDF_MAX_INT_DIGITS:
                 raise _Indeterminate()
-            entry = (int(number_token), first + int(offset_token))
-            if entry[1] > body or (previous is not None and entry[1] < previous[1]):
+            # Offsets increase (ISO 32000 7.5.7), so each object runs to the next one's.
+            position = first + int(offset_token)
+            if position > len(content) or position < previous:
                 raise _Indeterminate()
-            if previous is not None:
-                self._held_object(held, content, previous, entry[1])
-            previous = entry
+            previous = position
+            numbers.append(held if (held := int(number_token)) < 2**31 else -1)
+            offsets.append(position)
         space = _HEADER_SPACE.match(content, at, first)
         if space is None or space.end() != first:
             raise _Indeterminate()
-        if previous is not None:
-            self._held_object(held, content, previous, body)
-        self.object_streams[number] = held
-        return held
+        self.object_streams[number] = (content, numbers, offsets)
+        return content, numbers, offsets
 
-    def _held_object(self, held: Dict[int, Optional[_PdfObject]], content: bytes, entry: Tuple[int, int], stop: int) -> None:
-        if entry[0] in held:
-            return
+    def _held_object(self, stream: int, number: int) -> Optional[_PdfObject]:
+        content, numbers, offsets = self._object_stream(stream)
+        # The first entry with this number counts; the search is charged per entry.
         try:
-            value, _ = self._read_value(content, entry[1], stop)
+            index = numbers.index(number)
+        except ValueError:
+            self.charge(len(numbers))
+            raise _Indeterminate() from None
+        self.charge(index + 1)
+        stop = offsets[index + 1] if index + 1 < len(offsets) else len(content)
+        try:
+            value, _ = self._read_value(content, offsets[index], stop)
         except _Indeterminate:
-            value = None  # an object the page tree may not need
-        held[entry[0]] = _pdf_object(value)
+            return None  # an unreadable object is no page-tree node
+        return _pdf_object(value)
 
     # -- cross-reference sections ----------------------------------------------
 

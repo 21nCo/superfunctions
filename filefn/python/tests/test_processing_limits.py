@@ -965,8 +965,9 @@ def test_object_stream_headers_are_read_without_materializing_them() -> None:
         held = (header + b"<< /Type /Page >>", len(header), [1], b"/FlateDecode" if flate else b"", b"")
         document = _xref_stream_pdf(streams={100: held})
         # Bounded by the decoded stream itself (zlib holds its output blocks
-        # once while inflating), not by a list of its millions of tokens.
-        assert _peak_allocation(document) < (4 if flate else 2) * len(header)
+        # once while inflating) and 8 bytes of kept header per pair, at most
+        # twice the header, not by a list of its millions of tokens.
+        assert _peak_allocation(document) < (5 if flate else 3) * len(header)
 
 
 def test_deeply_nested_containers_are_not_followed() -> None:
@@ -2266,3 +2267,79 @@ async def test_a_job_run_inside_a_processor_cannot_refuse_that_processors_job() 
     assert storage.put_calls == [f"{SOURCE_KEY}.nesting"]
     assert [event.type for event in service.seen_events] == ["processing.failed", "processing.completed"]
     assert limits._REFUSALS.get() is None
+
+
+def _padded_object_stream_pdf(padding: int, padding_body: bytes, real: List[Any]) -> bytes:
+    """One object stream whose header lists `padding` distinct numbers before
+    the page-tree objects in `real`, each padding entry `padding_body` long."""
+    body = padding_body * padding
+    pairs = [b"%d %d" % (100_000 + index, index * len(padding_body)) for index in range(padding)]
+    for number, text in real:
+        pairs.append(b"%d %d" % (number, len(body)))
+        body += text + b"\n"
+    header = b" ".join(pairs) + b" "
+    held = [number for number, _ in real]
+    return _xref_stream_pdf(streams={10: (header + body, len(header), held, b"/FlateDecode", b"")})
+
+
+_REAL_TREE = [
+    (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+    (2, b"<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>"),
+    (3, b"<< /Type /Page /Parent 2 0 R >>"),
+]
+
+
+@pytest.mark.parametrize("padding,padding_body", [(1_400_000, b""), (900_000, b"[]")])
+def test_object_stream_bookkeeping_does_not_grow_with_its_entry_count(padding: int, padding_body: bytes) -> None:
+    document = _padded_object_stream_pdf(padding, padding_body, _REAL_TREE)
+    started = time.monotonic()
+    # The page tree is found past every padding entry, and the entries the
+    # walk never asks for are never parsed or kept as objects.
+    assert _count_or_refusal(document) == 1
+    assert time.monotonic() - started < 5
+    count, peak = _count_with_peak(document)  # tracing slows the count, so it is timed apart
+    assert count == 1
+    assert peak < 64 * 1024 * 1024
+
+
+def test_a_normal_object_stream_counts_and_a_duplicate_number_keeps_its_first_entry() -> None:
+    assert _count_or_refusal(_object_stream_pdf(3, 3)) == 3
+    two_pages = [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, b"<< /Type /Pages /Count 2 /Kids [ 3 0 R 4 0 R ] >>"),
+        (3, b"<< /Type /Page >>"),
+        (4, b"<< /Type /Page >>"),
+    ]
+    later = (2, b"<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>")
+    content, first, held = _held(two_pages + [later])
+    document = _xref_stream_pdf(streams={10: (content, first, held[:4], b"/FlateDecode", b"")})
+    assert _count_or_refusal(document) == 2
+    content, first, held = _held([later] + two_pages)
+    document = _xref_stream_pdf(streams={10: (content, first, [2, 1, 3, 4], b"/FlateDecode", b"")})
+    assert _count_or_refusal(document) == 1
+
+
+class LazyRefusalResult:
+    """A result whose `success` hits a limit only when it is read."""
+
+    artifacts: List[Any] = []
+    error = None
+
+    @property
+    def success(self) -> bool:
+        _pixel_check()
+        return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lazy_first", [True, False])
+async def test_a_refusal_raised_while_a_result_is_read_is_terminal(lazy_first: bool) -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    processors: List[Any] = [CatchingProcessor("lazy", LazyRefusalResult()), DecodingProcessor()]
+    service = _service(storage, processors if lazy_first else processors[::-1])
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert [r.split(":")[0] for r in result["rejections"]] == ["lazy"]
+    assert result["errors"] == []
+    _assert_refused_job_published_nothing(storage, service, result)
