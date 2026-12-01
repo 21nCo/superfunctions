@@ -14,6 +14,9 @@ const STATE = "test-state";
  * An absolute URL with userinfo, joined at runtime so no committed literal has
  * a complete scheme, user, password and host shape (owner fixture rule 2026-11-18).
  */
+// Joined at runtime so no committed literal reads as URL userinfo.
+const AT = "@";
+
 function withUserinfo(scheme: string, user: string, password: string, rest: string): string {
   return [scheme, [user, password].join(":"), "@", rest].join("");
 }
@@ -552,12 +555,19 @@ describe("code and camelCase credential keys", () => {
 });
 
 describe("URL parse paths mask no less than free text", () => {
-  it("reads a URL followed by whitespace or a control as free text", () => {
-    for (const separator of ["\n", " ", "\t", "\r\n"]) {
+  it("masks the text a URL parser glues onto a URL after whitespace", () => {
+    for (const [separator, glued] of [["\n", ""], [" ", "%20"], ["\t", ""], ["\r\n", ""]]) {
       expect(redactOAuthValue(`https://app.test/cb${separator}code=${CODE} statusCode=500`)).toBe(
-        `https://app.test/cb${separator}code=[REDACTED] statusCode=500`,
+        `https://app.test/cb${glued}code=[REDACTED]%20statusCode=500`,
       );
     }
+    expect(redactOAuthValue(`https://app.test/cb?code=${CODE}&view=ok\n`)).toBe(
+      "https://app.test/cb?code=%5BREDACTED%5D&view=ok",
+    );
+    // The parser reads everything after `#` as the fragment and drops it.
+    expect(redactOAuthValue("https://app.test/cb#foo=test-left-1a-state = test-right")).toBe(
+      "https://app.test/cb",
+    );
     const redirect = encodeURIComponent(`https://h.test/cb\ntoken=${LINK}`);
     expect(redactOAuthValue(`https://app.test/cb?redirect=${redirect}`)).toBe(
       "https://app.test/cb?redirect=https%3A%2F%2Fh.test%2Fcb%0Atoken%3D%5BREDACTED%5D",
@@ -601,6 +611,89 @@ describe("URL parse paths mask no less than free text", () => {
     );
     expect(redactOAuthValue(`authorization: Basic ${LINK} https://h.test/x test-right\nstatusCode=500`))
       .toBe("authorization: [REDACTED]\nstatusCode=500");
+  });
+
+  it("masks an authorization scheme's parameters after a URL whose fragment named it", () => {
+    expect(redactOAuthValue('see https://app.test/#authorization=Digest username="test-user", response="test-proof"'))
+      .toBe("see https://app.test/ [REDACTED]");
+    expect(redactOAuthValue(
+      "see https://app.test/#proxy-authorization=AWS4-HMAC-SHA256 Credential=test-user/x, Signature=test-proof\nstatusCode=500",
+    )).toBe("see https://app.test/ [REDACTED]\nstatusCode=500");
+  });
+
+  it("removes userinfo with whitespace in its password from a whole URL", () => {
+    for (const password of ["test-left test-right", "test-left\ttest-right"]) {
+      const url = withUserinfo("https://", "test-user", password, "host.test/");
+      expect(redactOAuthValue(url)).toBe("https://host.test/");
+      expect(redactOAuthValue(`https://app.test/cb?redirect=${encodeURIComponent(url)}`)).toBe(
+        "https://app.test/cb?redirect=https%3A%2F%2Fhost.test%2F",
+      );
+      expect(redactOAuthValue(`${url}cb code=${CODE} statusCode=500`)).toBe(
+        "https://host.test/cb%20code=[REDACTED]%20statusCode=500",
+      );
+    }
+  });
+
+  it("keeps a credential key run inside a longer quoted parameter key masked", () => {
+    expect(redactOAuthValue('/cb?status+state="test-left&test-right"&view=ok')).toBe(
+      '/cb?status+state="[REDACTED]"&view=ok',
+    );
+    const redirect = encodeURIComponent('/cb?status+state="test-left&test-right"&view=ok');
+    expect(redactOAuthValue(`https://app.test/cb?redirect=${redirect}`)).toBe(
+      "https://app.test/cb?redirect=%2Fcb%3Fstatus%2Bstate%3D%22%5BREDACTED%5D%22%26view%3Dok",
+    );
+  });
+
+  it("masks a quoted credential under an escaped key in an embedded URL", () => {
+    for (const value of [
+      'https://app.test/cb?%74oken="test-left&test-right"&view=ok ',
+      'see https://app.test/cb?%74oken="test-left&test-right"&view=ok',
+    ]) {
+      const redacted = redactOAuthValue(value) as string;
+      expect(redacted).not.toContain("test-left");
+      expect(redacted).not.toContain("test-right");
+      expect(redacted).toContain("&view=ok");
+    }
+  });
+
+  it("removes the whole userinfo and keeps public parameters around glued text", () => {
+    expect(redactOAuthValue(withUserinfo("https://", "test-user", "test-left token=test-right", "host.test/")))
+      .toBe("https://host.test/");
+    expect(redactOAuthValue(`https://app.test/cb?\ncode=${CODE}&view=ok`)).toBe(
+      "https://app.test/cb?code=[REDACTED]&view=ok",
+    );
+    const next = withUserinfo("https://", "test-user", "123&test-right", "host.test/");
+    expect(redactOAuthValue(`/cb?next=${next}&view=ok`)).toBe("/cb?next=https://host.test/&view=ok");
+  });
+
+  it("masks an authorization scheme named before another fragment parameter", () => {
+    expect(redactOAuthValue('see https://app.test/#authorization=Digest&view=ok username="test-user", response="test-proof"'))
+      .toBe("see https://app.test/ [REDACTED]");
+  });
+
+  it("masks a quoted credential after whitespace and in a URL object", () => {
+    const redacted = redactOAuthValue('see https://app.test/cb?%74oken= "test-left&test-right"&view=ok') as string;
+    expect(redacted).not.toMatch(/test-left|test-right/);
+    expect(redacted).toContain("&view=ok");
+    expect(redactOAuthValue(new URL('https://app.test/cb?%74oken="test-left&test-right"&view=ok'))).toBe(
+      "https://app.test/cb?%74oken=%5BREDACTED%5D&view=ok",
+    );
+  });
+
+  it("keeps the redirect host and an outer parameter holding an @", () => {
+    const query = "next=https://host.test&email=test-user@example.test&view=ok";
+    for (const value of [
+      `https://app.test/cb?${query}`,
+      `see https://app.test/cb?${query}`,
+      `https://app.test/cb?next=https://[::1]&email=test-user${AT}example.test&view=ok`,
+      `https://app.test/cb?next=https://host.test:8443&email=test-user${AT}example.test&view=ok`,
+    ]) {
+      expect(redactOAuthValue(value)).toBe(value);
+    }
+    expect(redactOAuthValue(new URL(`https://app.test/cb?${query}`))).toBe(`https://app.test/cb?${query}`);
+    expect(redactOAuthValue(`/cb?${query}`)).toBe(
+      "/cb?next=https://host.test/&email=test-user@example.test&view=ok",
+    );
   });
 });
 
@@ -732,6 +825,14 @@ describe("linear-time redaction", () => {
       `https://app.test/cb?${"next=https://a&b@".repeat(Math.floor(ONE_MB / 17))}`,
       `/cb?${'%74oken="a&'.repeat(Math.floor(ONE_MB / 11))}`,
       `/cb?x=${"%".repeat(ONE_MB)}a="b`,
+      `see ${"https://h.test/#authorization=Digest a ".repeat(Math.floor(ONE_MB / 40))}`,
+      `/cb?${`next=${withUserinfo("https://", "a", "1&b", "")}`.repeat(Math.floor(ONE_MB / 19))}`,
+      `/cb?${`next=${withUserinfo("https://", "a", "1&b=", "")}`.repeat(Math.floor(ONE_MB / 20))}`,
+      `https://app.test/cb?${`next=https://[::1]&e=a${AT}`.repeat(Math.floor(ONE_MB / 23))}`,
+      `https://app.test/cb?${"\ntoken= 'a&b".repeat(Math.floor(ONE_MB / 12))}`,
+      `https://app.test/cb?${"next=https://a:".repeat(Math.floor(ONE_MB / 15))}`,
+      `https://h.test/${"\u0001x@".repeat(Math.floor(ONE_MB / 3))}`,
+      `see https://h.test/ ${'a+token="x&'.repeat(Math.floor(ONE_MB / 11))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);

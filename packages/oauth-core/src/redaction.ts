@@ -37,13 +37,24 @@ const EMBEDDED_URL = /(^|[^a-z0-9+.-])([a-z0-9+.-]+:\/{1,2}[^\s<>"']+)/gi;
 // or `-` (findSchemeStart): `demo-https:/b@c` and `1https:/b@c` have no
 // authority, while `2.https:/b@c` has one. Each run of scheme characters is
 // tried once, the prefix holds no letter, and the scan stops at the next `/`,
-// `?`, `#` or whitespace, so it stays linear. Replace with
-// `stripEmbeddedUserinfo`.
+// `?`, `#` or whitespace, so it stays linear. A raw `&` stays in the userinfo
+// only inside a password, after a `:` outside an IPv6 literal that does not
+// read as a port before an outer `&key=` (`:8443&email=`), so
+// `next=https://host.test&email=a@b.test` keeps its host and its outer
+// `email` parameter. Replace with `stripEmbeddedUserinfo`.
 const SCHEME_START = /(?:^|[+.-])[a-z]/i;
 const EMBEDDED_USERINFO =
-  /(^|[^a-z0-9+.-])([0-9+.-]*[+.-])?(?:(https?|wss?|ftp):\/+|([a-z][a-z0-9+.-]*):\/\/)[^/?#\s]*@/gi;
+  /(^|[^a-z0-9+.-])([0-9+.-]*[+.-])?(?:(https?|wss?|ftp):\/+|([a-z][a-z0-9+.-]*):\/\/)[^/?#\s&:[]*(?::(?![0-9]*&[^/?#\s@=]*=)[^/?#\s]*)?@/gi;
 const AUTHORIZATION_CREDENTIAL_LINE =
   /(\b(?:proxy[-_])?authorization\b["']?\s*[=:]\s*)[^\r\n]*/gi;
+const AUTHORIZATION_KEY = /^(?:proxy[-_])?authorization$/i;
+// HTTP authentication schemes whose credentials follow the scheme name.
+const AUTHORIZATION_SCHEME =
+  /^(?:basic|bearer|digest|dpop|gnap|hoba|mutual|negotiate|ntlm|oauth|privatetoken|scram-sha-1|scram-sha-256|vapid|concealed|aws4-hmac-sha256|hawk|mac|token)$/i;
+const LINE_BREAK = /[\r\n]/g;
+// Schemes the URL parser gives an authority after any run of slashes.
+const SPECIAL_SCHEMES = new Set(["ftp", "file", "http", "https", "ws", "wss"]);
+const ENCODED_QUOTE = /%2[27]/g;
 const ASSIGNMENT_KEY = /(^|[^a-z0-9_-])([a-z0-9_-]+)["']?\s*[=:]/gi;
 const TRAILING_ASSIGNMENT = /([a-z0-9_-]+)["']?\s*[=:]/iy;
 // A credential value: a quoted string, or unquoted text that ends where a run
@@ -72,9 +83,9 @@ const PERCENT_ESCAPE_RUN = /(?:%[0-9a-f]{2})+/gi;
 const FORM_PARAMETER = /^[^=?/#\s]+=/;
 const RELATIVE_URL_REFERENCE = /^\.{0,2}\/(?!\/)\S*$/;
 const LONE_SURROGATE = /[\uD800-\uDFFF]/;
-// ASCII whitespace and C0 controls, which the URL parser strips or encodes.
-// eslint-disable-next-line no-control-regex
-const URL_REWRITTEN_CHARACTER = /[\u0000-\u0020]/;
+// Whitespace, which the URL parser removes (tab, line breaks) or encodes
+// (spaces), gluing the text after it onto the URL.
+const URL_WHITESPACE = /\s/;
 // Characters that end a raw URL parameter key when walking back over it.
 const PARAMETER_KEY_DELIMITERS = "&?#=:/;\"' \t\r\n";
 
@@ -318,7 +329,9 @@ function redactError(
 }
 
 function redactUrl(url: URL, maxLength: number, redactionMarker: string): string {
-  return truncate(redactUrlValue(url, redactionMarker, 0), maxLength);
+  // Its href takes the whole-URL path, so a quoted credential is masked whole.
+  const redacted = redactWholeUrl(url.href, redactionMarker, 0) ?? redactUrlValue(url, redactionMarker, 0);
+  return truncate(redacted, maxLength);
 }
 
 function redactString(
@@ -362,10 +375,12 @@ function findSchemeStart(candidate: string): number {
 }
 
 function redactFreeText(value: string, redactionMarker: string, depth: number): string {
-  const text = value;
-  if (!text.includes(":/")) {
-    return redactAssignments(redactAuthorizationLines(text, redactionMarker), redactionMarker);
+  if (!value.includes(":/")) {
+    return redactAssignments(redactAuthorizationLines(value, redactionMarker), redactionMarker);
   }
+  // An embedded URL ends at a quote, so a quoted credential in its query
+  // (`?%74oken="a&b"`) is masked whole first, as in a whole URL.
+  const text = maskQuotedCredentials(value, redactionMarker);
   const urlSpans: UrlSpan[] = [];
   let redacted = "";
   let cursor = 0;
@@ -533,7 +548,12 @@ function findContinuedCredential(
     }
     const credential = matchCredentialValue(text, urlStart + valueStart);
     if (credential === undefined) continue;
-    const valueEnd = credential.end;
+    // An authorization value that is only its scheme in the URL
+    // (`#authorization=Digest username="…"`) carries its parameters after the
+    // URL, so it runs to the line end as an authorization line does.
+    const valueEnd = isAuthorizationSchemeOnly(text, match[2], urlStart + valueStart, credential)
+      ? lineEnd(text, urlEnd)
+      : credential.end;
     if (valueEnd > end) end = valueEnd;
     // A value that reaches the URL's end covers every later key in it.
     if (valueEnd >= urlEnd) break;
@@ -543,6 +563,26 @@ function findContinuedCredential(
   if (continuation.trim() === "") return undefined;
   const whitespace = /^\s*/.exec(continuation)?.[0] ?? "";
   return { start: urlEnd, end, whitespace, quote: "" };
+}
+
+/** Whether an authorization key's value is a bare HTTP authentication scheme. */
+function isAuthorizationSchemeOnly(
+  text: string,
+  key: string,
+  valueStart: number,
+  credential: { end: number; whitespace: string; quote: string },
+): boolean {
+  if (credential.quote !== "" || !AUTHORIZATION_KEY.test(key)) return false;
+  // In a fragment or query the value ends at `&` (`#authorization=Digest&a=b`).
+  const value = text.slice(valueStart + credential.whitespace.length, credential.end);
+  const ampersand = value.indexOf("&");
+  return AUTHORIZATION_SCHEME.test(ampersand === -1 ? value : value.slice(0, ampersand));
+}
+
+/** The index of the line break at or after `start`, or the text length. */
+function lineEnd(text: string, start: number): number {
+  LINE_BREAK.lastIndex = start;
+  return LINE_BREAK.exec(text)?.index ?? text.length;
 }
 
 function redactAuthorizationLines(value: string, redactionMarker: string): string {
@@ -695,18 +735,80 @@ function maybeRedactUrl(
   depth: number,
 ): string | undefined {
   const scheme = /^([a-z][a-z0-9+.-]*):\//i.exec(value)?.[1];
-  // `token:/…` is a credential assignment, not a URL. The URL parser removes
-  // tabs and line breaks and encodes spaces, which would glue the text after
-  // them (`/cb\ncode=…`) onto the path, so such a value is free text.
-  if (scheme === undefined || isSecretKey(scheme) || URL_REWRITTEN_CHARACTER.test(value)) {
+  // `token:/…` is a credential assignment, not a URL.
+  if (scheme === undefined || isSecretKey(scheme)) return undefined;
+  if (!URL_WHITESPACE.test(value)) return redactWholeUrl(value, redactionMarker, depth);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
     return undefined;
   }
-  // The query and fragment get the passes a relative reference gets before
-  // they are split at `&`, while their quotes are not yet percent-encoded.
-  const queryIndex = value.indexOf("?");
-  const prepared = queryIndex === -1
+  // The URL parser glues the text after whitespace onto the URL (`/cb\ncode=…`
+  // becomes the path `/cbcode=…`). Its userinfo is removed first, as the
+  // parser reads it, then that text gets the masking of free text, split at
+  // `&` inside the query as the parameter pass splits it. The result is read
+  // as the URL the parser sees, which still removes its fragment.
+  const text = url.username === "" && url.password === ""
     ? value
-    : `${value.slice(0, queryIndex + 1)}${maskQuotedCredentials(value.slice(queryIndex + 1), redactionMarker)}`;
+    : stripLeadingUserinfo(value, scheme) ?? value;
+  const index = URL_WHITESPACE.exec(text)?.index ?? text.length;
+  const head = text.slice(0, index);
+  const tail = text.slice(index);
+  const maskedTail = head.includes("?") && !head.includes("#")
+    ? maskQuotedCredentials(tail, redactionMarker)
+      .split("&")
+      .map((part) => maskGluedText(part, redactionMarker))
+      .join("&")
+    : maskGluedText(tail, redactionMarker);
+  return redactWholeUrl(head + maskedTail, redactionMarker, depth);
+}
+
+function maskGluedText(text: string, redactionMarker: string): string {
+  return redactAssignments(redactAuthorizationLines(text, redactionMarker), redactionMarker);
+}
+
+/**
+ * `value` without the userinfo in its leading authority, through the last
+ * `@` before `/`, `?` or `#` (and `\` for a special scheme), as the URL
+ * parser reads it, or undefined when there is none.
+ */
+function stripLeadingUserinfo(value: string, scheme: string): string | undefined {
+  const special = SPECIAL_SCHEMES.has(scheme.toLowerCase());
+  let authorityStart = scheme.length + 1;
+  if (special) {
+    while (authorityStart < value.length && "/\\".includes(value[authorityStart])) authorityStart += 1;
+  } else if (value.startsWith("//", authorityStart)) {
+    authorityStart += 2;
+  } else {
+    return undefined;
+  }
+  const delimiters = special ? "/\\?#" : "/?#";
+  let authorityEnd = authorityStart;
+  while (authorityEnd < value.length && !delimiters.includes(value[authorityEnd])) authorityEnd += 1;
+  const at = value.lastIndexOf("@", authorityEnd - 1);
+  if (at < authorityStart) return undefined;
+  return `${value.slice(0, authorityStart)}${value.slice(at + 1)}`;
+}
+
+function redactWholeUrl(
+  value: string,
+  redactionMarker: string,
+  depth: number,
+): string | undefined {
+  // The query and fragment get the passes a relative reference gets before
+  // they are split at `&`. An encoded quote (a `URL`'s href) is read as the
+  // quote it decodes to, within the decoding budget.
+  const queryIndex = value.indexOf("?");
+  let prepared = value;
+  if (queryIndex !== -1) {
+    const rawQuery = value.slice(queryIndex + 1);
+    const query = depth < MAX_DECODE_LAYERS
+      ? rawQuery.replace(ENCODED_QUOTE, (escape) => (escape === "%22" ? '"' : "'"))
+      : rawQuery;
+    const masked = maskQuotedCredentials(query, redactionMarker);
+    if (masked !== query) prepared = `${value.slice(0, queryIndex + 1)}${masked}`;
+  }
   let url: URL;
   try {
     url = new URL(prepared);
@@ -878,14 +980,23 @@ function maskQuotedCredentials(value: string, redactionMarker: string): string {
   for (let match = ASSIGNMENT_KEY.exec(value); match !== null; match = ASSIGNMENT_KEY.exec(value)) {
     const valueStart = match.index + match[0].length;
     ASSIGNMENT_KEY.lastIndex = valueStart - 1;
-    const quote = value.charAt(valueStart);
+    let quoteIndex = valueStart;
+    while (value[quoteIndex] === " " || value[quoteIndex] === "\t") quoteIndex += 1;
+    const quote = value.charAt(quoteIndex);
     if (quote !== '"' && quote !== "'") continue;
     const keyStart = match.index + match[1].length;
     const keyEnd = keyStart + match[2].length;
-    if (!isParameterSecretKey(value.slice(parameterKeyStart(value, keyStart), keyEnd))) continue;
+    // The key run itself (`status+state` holds `state`) or the whole escaped
+    // parameter key (`%74oken`) can name the credential.
+    if (
+      !isAssignmentSecretKey(match[2]) &&
+      !isParameterSecretKey(value.slice(parameterKeyStart(value, keyStart), keyEnd))
+    ) {
+      continue;
+    }
     const credential = matchCredentialValue(value, valueStart);
     if (credential === undefined) continue;
-    masked += `${value.slice(cursor, valueStart)}${quote}${redactionMarker}${quote}`;
+    masked += `${value.slice(cursor, quoteIndex)}${quote}${redactionMarker}${quote}`;
     cursor = credential.end;
     ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
   }
