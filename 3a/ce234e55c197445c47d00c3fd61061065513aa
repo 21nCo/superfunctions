@@ -1,0 +1,19 @@
+.github/workflows/codeql.yml
+  s_2bae930c36a545::t_4a18411776e039 20-23,25,62-63,69,74,78,87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3ace234e55c197445c47d00c3fd61061065513aa",
+  "prompts": {},
+  "sessions": {
+    "s_2bae930c36a545": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dcfce0d7-5119-492b-90c5-94a93d678e28",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
