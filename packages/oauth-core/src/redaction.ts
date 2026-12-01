@@ -1166,14 +1166,9 @@ function maskQuotedCredentials(
     const laterKey = close !== -1 && (quote.length === 3 || mode !== "text")
       ? findLaterCredentialKey(value, quoteIndex + quote.length, close, depth)
       : -1;
-    // In text, text glued to an encoded closing quote is part of the value,
-    // as it is for a raw quote.
-    const encodedEnd = close !== -1 && mode === "text" && /[a-z0-9_%=:-]/i.test(value.charAt(close))
-      ? gluedValueEnd(value, close)
-      : close;
     const end = laterKey !== -1
       ? laterKey - 1
-      : quote.length === 3 ? (close === -1 ? ~encodedClose : encodedEnd) : matchCredentialValue(value, quoteIndex)?.end;
+      : quote.length === 3 ? (close === -1 ? ~encodedClose : close) : matchCredentialValue(value, quoteIndex)?.end;
     if (end === undefined) continue;
     masked += `${value.slice(cursor, quoteIndex)}${quote}${redactionMarker}${quote}`;
     cursor = end;

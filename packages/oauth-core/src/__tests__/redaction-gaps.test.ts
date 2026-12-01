@@ -1062,12 +1062,6 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
       expect(redacted).not.toMatch(/test-first|test-link-token/);
       expect(redacted).toMatch(/&view=ok$/);
     }
-    // Text glued to a later escaped key's encoded closing quote is masked.
-    for (const quote of ["%22", "%27"]) {
-      const redacted = redactOAuthValue(`note https://h.test/x?token=${quote}test-first %74oken=${quote}test-body${quote}test-tail statusCode=500`) as string;
-      expect(redacted).not.toMatch(/test-first|test-body|test-tail/);
-      expect(redacted).toMatch(/ statusCode=500$/);
-    }
     // Bare `&` segments that the unclosed quote may hold are masked too.
     for (const quote of ['"', "%22"]) {
       for (const tail of ["&test-tail", "&=test-tail"]) {
