@@ -3480,6 +3480,17 @@ describe("PR #553 review round 2: admitted slots only, one naming rule, native H
       expect(JSON.stringify(redactJsonValue({ list: make() }))).not.toContain(hidden);
     });
 
+    it("an own array index that is not enumerable is still read: a credential pair is masked and captured", () => {
+      const make = (): unknown[] => Object.defineProperty(["client_secret", other], 0, { enumerable: false });
+      expect(redactJsonValue(make())).toEqual(["client_secret", REDACTED]);
+      expect(redactJsonValue({ nested: [make()] })).toEqual({ nested: [["client_secret", REDACTED]] });
+      for (const collect of ["collectRequest", "collectResponse"] as const) {
+        const registry = createCredentialRegistry();
+        registry[collect]({ url: "https://h.example.test/", body: [make()] } as never);
+        expect(registry.scrub(`echo ${other}`)).toBe(`echo ${REDACTED}`);
+      }
+    });
+
     it("a slot whose descriptor read throws after admission is lost on its own: readable siblings are still masked and captured", () => {
       const make = (): Loose => {
         const reads = new Map<PropertyKey, number>();
@@ -3607,6 +3618,28 @@ describe("PR #553 review round 2: admitted slots only, one naming rule, native H
       const out = redactBody(body, { contentType: "text/plain; profile=application/x-www-form-urlencoded" });
       expect(out).toBe(redactBody(body, { contentType: "text/plain" }));
       expect(out).not.toContain(hidden);
+    });
+
+    const formBody = `a=1&next=${encodeURIComponent(`https://test-user:${hidden}@h.example.test/x`)}&ok=1`;
+    const form = "application/x-www-form-urlencoded";
+    it("two form Content-Type fields joined by a native Headers still select the form pass, which removes and captures the userinfo", () => {
+      const out = redactBody(formBody, { contentType: `${form}, ${form}` })!;
+      expect(out).not.toContain(hidden);
+      expect(out).toMatch(/^a=1&next=.*&ok=1$/);
+      for (const collect of ["collectRequest", "collectResponse"] as const) {
+        const registry = createCredentialRegistry();
+        registry[collect]({ url: "https://h.example.test/", status: 200, headers: new Headers([["content-type", form], ["content-type", form]]), body: formBody } as never);
+        expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
+      }
+    });
+
+    it("a list mixing the form type with another type is ambiguous: the body is withheld and capture is incomplete", () => {
+      for (const contentType of [`text/plain, ${form}`, `${form}; charset=utf-8, application/json`]) {
+        expect(redactBody(formBody, { contentType })).not.toContain(hidden);
+        expect(redactBody(formBody, { contentType })).not.toContain("ok=1");
+        const registry = createCredentialRegistry();
+        expect(() => registry.collectRequest({ url: "https://h.example.test/", headers: { "content-type": contentType }, body: formBody } as never)).toThrow(/could not be read completely/);
+      }
     });
 
     it("a form body with a charset parameter still splits by key", () => {

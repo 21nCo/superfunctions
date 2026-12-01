@@ -290,8 +290,10 @@ export function suffixOf(url: URL): string {
   return search + hash;
 }
 
-export function isFormBody(body: string, contentType: string | undefined): boolean {
-  if (contentType !== undefined) return contentType.split(";")[0].trim().toLowerCase() === "application/x-www-form-urlencoded";
+/** Each listed media type (a joined header lists several), parameters aside: all form is a form body, none is not, a mix is ambiguous (undefined). */
+export function isFormBody(body: string, contentType: string | undefined): boolean | undefined {
+  const forms = contentType?.split(",").map((type) => type.split(";")[0].trim().toLowerCase() === "application/x-www-form-urlencoded");
+  if (forms !== undefined) return forms.every(Boolean) || (forms.some(Boolean) ? undefined : false);
   return /^[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*$/.test(body);
 }
 
@@ -656,15 +658,13 @@ export function sameShape(value: object, shape: Shape, now = safe(() => shapeOf(
   return Array.isArray(now) && Array.isArray(shape) ? now.length === shape.length && now.every((key, i) => key === shape[i]) : now === shape;
 }
 
-/** The admitted slots, each read only while it is still an own enumerable member: a lost slot or a throwing membership check calls lost (an array keeps its position, undefined), never an inherited value; a throwing getter still ends the walk. */
+/** The admitted slots, each read only while it is still an own index or own enumerable key: a lost slot or a throwing membership check calls lost (an array keeps its position, undefined), never an inherited value; a throwing getter still ends the walk. */
 export function entriesOf(value: object, shape: Shape, lost: () => void): Array<[string | number, unknown]> {
-  const read = (key: string | number): Array<[string | number, unknown]> => { let own = false; try { own = Object.prototype.propertyIsEnumerable.call(value, key); if (!own && (typeof key === "string" || key in value)) lost(); } catch { lost(); } return own ? [[key, (value as Record<string | number, unknown>)[key]]] : typeof key === "number" ? [[key, undefined]] : []; };
+  const read = (key: string | number): Array<[string | number, unknown]> => { let own = false; try { own = typeof key === "number" ? Object.hasOwn(value, key) : Object.prototype.propertyIsEnumerable.call(value, key); if (!own && (typeof key === "string" || key in value)) lost(); } catch { lost(); } return own ? [[key, (value as Record<string | number, unknown>)[key]]] : typeof key === "number" ? [[key, undefined]] : []; };
   return (typeof shape === "number" ? Array.from({ length: shape }, (_, i) => i) : shape).flatMap(read);
 }
 
-/**
- * A member's output name: a key the registry leaves as written keeps it; a masked key its masked text or, when a written key or an earlier name holds that, "<masked> (n)" scrubbed again, n from one rising count per walk (each tried once).
- */
+/** A member's output name: a key the registry leaves as written keeps it; a masked key its masked text or, when a written key or an earlier name holds that, "<masked> (n)" scrubbed again, n from one rising count per walk (each tried once). */
 export function memberName(key: string, scrub: (text: string) => string, keys: ReadonlySet<string>, used: { names: Set<string>; n: number }): string {
   let name = scrub(key);
   for (const masked = name; masked !== key && (keys.has(name) || used.names.has(name)); ) name = scrub(`${masked} (${(used.n += 1)})`);

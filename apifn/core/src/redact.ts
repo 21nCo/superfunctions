@@ -1052,7 +1052,8 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
     const out = refused ? undefined : JSON.stringify(walkJson(parsed.value, ctx), scan.dropped.length > 0 ? scrubbed : undefined, 2);
     return out ?? mask(ctx, undefined, [body]);
   }
-  if (isFormBody(body, contentType)) return emit(body, readTop(body, ctx, (view, l) => redactParams(view, l)));
+  const form = isFormBody(body, contentType);
+  if (form !== false) return form ? emit(body, readTop(body, ctx, (view, l) => redactParams(view, l))) : (ctx.capture?.unparsed(), mask(ctx, undefined, [body]));
   return redactTextIn(body, ctx);
 }
 
