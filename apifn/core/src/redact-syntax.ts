@@ -634,18 +634,51 @@ export function setMember(target: Record<string, unknown>, key: string, value: u
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
-/** A container's width, read without enumerating it: an array's declared length (a sparse one holds no slots), an object's own enumerable string keys. */
-export function widthOf(value: object): number {
-  return Array.isArray(value) ? value.length : Object.keys(value).length;
+/** A container's shape, read once and never its slots: an array's declared length (a sparse one holds none), an object's own enumerable string keys. */
+export type Shape = number | string[];
+const shapeOf = (value: object): Shape => (Array.isArray(value) ? value.length : Object.keys(value));
+
+/**
+ * One walk's slot budget. A container is admitted with its shape, read once, and its width reserved; one past the
+ * budget is rejected and remembered, so a shared one is never measured again.
+ */
+export class SlotBudget {
+  private used = 0;
+  private readonly rejected = new Set<object>();
+  constructor(private readonly limit: number) {}
+
+  admit(value: object): Shape | undefined {
+    if (this.rejected.has(value)) return undefined;
+    const shape = shapeOf(value);
+    const width = typeof shape === "number" ? shape : shape.length;
+    if (this.used + width > this.limit) return void this.rejected.add(value);
+    this.used += width;
+    return shape;
+  }
+}
+
+/** Whether a container still has its admitted shape (one length or key read, no getter run). */
+export function sameShape(value: object, shape: Shape): boolean {
+  const now = shapeOf(value);
+  return typeof now === "number" || typeof shape === "number" ? now === shape : now.length === shape.length && now.every((key, i) => key === shape[i]);
+}
+
+/** The admitted slots with their values: indices below the admitted length, or the admitted keys. Nothing else is read. */
+export function entriesOf(value: object, shape: Shape): Array<[string | number, unknown]> {
+  return typeof shape === "number" ? Array.from({ length: shape }, (_, i) => [i, (value as unknown[])[i]]) : shape.map((key) => [key, (value as Record<string, unknown>)[key]]);
 }
 
 /**
- * Writes a member under key or, when an earlier member already holds that key (two keys masked to the same text), under
- * "key (2)", "key (3)", ...: no member is dropped and the suffix shows only a count. taken keeps each key's last suffix,
- * so every container is written in linear time.
+ * The name a member is written under. A key the registry leaves as written keeps it (a container's keys are distinct).
+ * A masked key takes its masked text or, when that is one of the container's keys or already given, "<masked> (2)",
+ * "<masked> (3)", ... scrubbed again: no member is dropped, no written key loses its value, and no name holds a registry
+ * match. used keeps the names given and each masked text's last count, so a container is named in linear time.
  */
-export function putMember(target: Record<string, unknown>, key: string, value: unknown, taken: Map<string, number>): void {
-  let name = key;
-  for (let n = taken.get(key) ?? 1; Object.hasOwn(target, name); taken.set(key, n)) name = `${key} (${(n += 1)})`;
-  setMember(target, name, value);
+export function memberName(key: string, scrub: (text: string) => string, keys: ReadonlySet<string>, used: Map<string, number>): string {
+  const masked = scrub(key);
+  if (masked === key) return key;
+  let name = masked;
+  for (let n = used.get(masked) ?? 1; keys.has(name) || used.has(name); used.set(masked, n)) name = scrub(`${masked} (${(n += 1)})`);
+  used.set(name, 1);
+  return name;
 }

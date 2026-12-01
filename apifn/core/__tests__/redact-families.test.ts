@@ -3249,6 +3249,54 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
       expect(JSON.stringify(out)).not.toContain(hidden);
     });
 
+    // Delta review of the round-1 fix: one shape read per admission, values only from admitted slots, a rejected container measured once.
+    const lengths = (reads: number[], list: unknown[]): unknown[] => {
+      let read = 0;
+      return new Proxy(list, { get: (target, key, receiver) => (key === "length" ? reads[Math.min((read += 1) - 1, reads.length - 1)] : Reflect.get(target, key, receiver)) });
+    };
+    it.each([
+      ["2, 2, then 1", [2, 2, 1]],
+      ["2, then 1", [2, 1]],
+      ["2, then 3", [2, 3]],
+    ] as const)("an array whose length reads %s: its admitted slots are read, the credential in them is captured", (_reads, reads) => {
+      const registry = createCredentialRegistry();
+      try {
+        registry.collectResponse({ body: [{ list: lengths([...reads], [1, { client_secret: hidden }]) }] } as never);
+      } catch {
+        // A changed shape makes the collection incomplete (it throws by contract after collecting).
+      }
+      expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
+    });
+
+    it.each([2, 3])("an object whose key %i-th read adds a getter: the getter is never run", (from) => {
+      let reads = 0;
+      let ran = 0;
+      const target: Loose = { a: 1 };
+      Object.defineProperty(target, "extra", { get: () => ((ran += 1), hidden), enumerable: false, configurable: true });
+      const shifting = new Proxy(target, {
+        ownKeys: () => ((reads += 1) >= from ? ["a", "extra"] : ["a"]),
+        getOwnPropertyDescriptor: (t, key) => (key === "extra" ? { get: () => ((ran += 1), hidden), enumerable: true, configurable: true } : Reflect.getOwnPropertyDescriptor(t, key)),
+      });
+      const { out, unparsed } = walked({ shifting });
+      expect(ran).toBe(0);
+      expect(JSON.stringify(out)).not.toContain(hidden);
+      if (from === 2) expect(unparsed).toBeGreaterThan(0);
+    });
+
+    it.each([
+      ["an array", (shared: object) => [shared, shared, shared]],
+      ["an object", (shared: object) => ({ a: shared, b: shared, c: shared })],
+      ["credential members (capture walks)", (shared: object) => ({ client_secret: shared, access_token: shared, other: shared })],
+    ] as const)("a container past the budget referenced three times from %s is measured once", (_where, wrap) => {
+      const wide: Record<string, number> = {};
+      for (let i = 0; i <= 1_000_000; i += 1) wide[`k${i}`] = i;
+      let measured = 0;
+      const shared = new Proxy(wide, { ownKeys: (t) => ((measured += 1), Reflect.ownKeys(t)) });
+      const { unparsed } = walked(wrap(shared));
+      expect(measured).toBe(1);
+      expect(unparsed).toBeGreaterThan(0);
+    }, 60_000);
+
     it("guard: dense containers within the budget are walked whole, capture complete", () => {
       const { out, unparsed } = walked({ list: Array.from({ length: 1000 }, (_, i) => i), nested: { a: [1, { b: 2 }] } });
       expect((out as Loose).list).toHaveLength(1000);
@@ -3293,6 +3341,10 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
       ["a cross-realm Map", () => runInNewContext(`new Map([["x-a", "1"], ["authorization", "Bearer " + v]])`, { v: hidden })],
       ["a Map whose own forEach misreports", () => Object.assign(new Map([["x-a", "1"], ["authorization", `Bearer ${hidden}`]]), { forEach: (visit: (value: string, name: string) => void) => visit("2", "x-a") })],
       ["a Headers", () => new Headers([["x-a", "1"], ["authorization", `Bearer ${hidden}`]])],
+      ...(["get", "append", "forEach"] as const).map((member) => [
+        `a Map whose own ${member} accessor throws`,
+        () => Object.defineProperty(new Map([["x-a", "1"], ["authorization", `Bearer ${hidden}`]]), member, { get: () => { throw new Error("unreadable member"); } }),
+      ] as const),
     ] as const)("%s is read complete through its brand's forEach", (_shape, make) => {
       const map = readHeaderMap(make());
       expect(map.complete).toBe(true);
@@ -3300,21 +3352,35 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
       const out = redactHeaders(make() as never) as Loose;
       expect(out["x-a"]).toBe("1");
       expect(JSON.stringify(out)).not.toContain(hidden);
+      for (const collect of ["collectRequest", "collectResponse"] as const) {
+        const registry = createCredentialRegistry();
+        registry[collect]({ url: "https://h.example.test/", headers: make() } as never);
+        expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
+      }
     });
   });
 
   describe("json-redaction-masked-key-collision: keys masked to the same text are all kept", () => {
+    const suffix = `${REDACTED} (2)`;
+    // Each row: its members in input order; written holds the untouched keys, whose values must stay under their own names.
     it.each([
-      ["two masked keys", () => ({ [hidden]: "safe-one", [other]: "safe-two" }), ["safe-one", "safe-two"]],
-      ["two masked keys and a written key equal to the first suffix", () => ({ [hidden]: "safe-one", [other]: "safe-two", [`${REDACTED} (2)`]: "safe-three" }), ["safe-one", "safe-two", "safe-three"]],
-      ["a written marker key, then a masked one", () => ({ [REDACTED]: "safe-one", [hidden]: "safe-two" }), ["safe-one", "safe-two"]],
-    ] as const)("%s: every member survives under a distinct key that reveals nothing", (_case, make, values) => {
-      const registry = registryOf(hidden, other);
-      for (const out of [redactJsonValue(make(), { registry }) as Loose, JSON.parse(redactBody(JSON.stringify(make()), { contentType: "application/json", registry })!) as Loose]) {
-        expect(Object.values(out).sort()).toEqual([...values].sort());
-        expect(Object.keys(out)).toHaveLength(values.length);
-        expect(JSON.stringify(out)).not.toContain(hidden);
-        expect(JSON.stringify(out)).not.toContain(other);
+      ["two masked keys", [[hidden, "safe-one"], [other, "safe-two"]], {}],
+      ["two masked keys, then a written key equal to the first suffix", [[hidden, "safe-one"], [other, "safe-two"], [suffix, "safe-three"]], { [suffix]: "safe-three" }],
+      ["a written key equal to the first suffix, then two masked keys", [[suffix, "safe-three"], [hidden, "safe-one"], [other, "safe-two"]], { [suffix]: "safe-three" }],
+      ["a masked key, the written suffix key, a masked key", [[hidden, "safe-one"], [suffix, "safe-three"], [other, "safe-two"]], { [suffix]: "safe-three" }],
+      ["a masked key, then a written marker key", [[hidden, "safe-one"], [REDACTED, "safe-two"]], { [REDACTED]: "safe-two" }],
+      ["a written marker key, then a masked one", [[REDACTED, "safe-two"], [hidden, "safe-one"]], { [REDACTED]: "safe-two" }],
+    ] as const)("%s: every member survives, each written key keeps its value, no name reveals a registered value", (_case, members, written) => {
+      const make = (): Loose => Object.fromEntries(members);
+      for (const extra of [[], [" (2)"]]) {
+        const registry = registryOf(hidden, other, ...extra);
+        for (const out of [redactJsonValue(make(), { registry }) as Loose, JSON.parse(redactBody(JSON.stringify(make()), { contentType: "application/json", registry })!) as Loose]) {
+          expect(Object.values(out).sort()).toEqual(members.map(([, value]) => value).sort());
+          expect(Object.keys(out)).toHaveLength(members.length);
+          // A written key holding a registered value is itself masked, so only the others keep their names.
+          for (const [key, value] of Object.entries(written)) if (!extra.some((part) => key.includes(part))) expect(out[key]).toBe(value);
+          for (const value of [hidden, other, ...extra]) expect(Object.keys(out).join("\n")).not.toContain(value);
+        }
       }
     });
 

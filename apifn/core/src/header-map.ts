@@ -71,16 +71,21 @@ function readInto(headers: object, out: Pairs): boolean {
     }
     return all;
   }
+  const visit = (value: unknown, name: unknown): void => {
+    all = push(out, name, value) && all;
+  };
+  // A Map is iterated through the intrinsic forEach; none of its own (overridable) members is read.
   const isMap = safeRead(() => {
     Map.prototype.has.call(headers, "");
     return true;
   });
+  if (isMap) {
+    Map.prototype.forEach.call(headers, visit);
+    return all;
+  }
   const { forEach, get, append } = headers as Record<string, unknown>;
-  const headersLike = typeof forEach === "function" && typeof get === "function" && typeof append === "function";
-  if (!isMap && !headersLike) return false;
-  (isMap ? Map.prototype.forEach : (forEach as Map<unknown, unknown>["forEach"])).call(headers, (value: unknown, name: unknown) => {
-    all = push(out, name, value) && all;
-  });
+  if (typeof forEach !== "function" || typeof get !== "function" || typeof append !== "function") return false;
+  forEach.call(headers, visit);
   return all;
 }
 
