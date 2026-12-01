@@ -370,7 +370,7 @@ function redactFreeText(value: string, redactionMarker: string, depth: number): 
   // An embedded URL ends at a quote, so a quoted credential in its query
   // (`?%74oken="a&b"`) is masked whole first, as in a whole URL. Embedded
   // userinfo is removed before that, so a quote inside it cannot hide its `@`.
-  const text = maskQuotedCredentials(stripEmbeddedUserinfo(value, redactionMarker), redactionMarker, depth);
+  const text = maskQuotedCredentials(stripEmbeddedUserinfo(value, depth), redactionMarker, depth);
   const urlSpans: UrlSpan[] = [];
   let redacted = "";
   let cursor = 0;
@@ -801,7 +801,7 @@ function redactWholeUrl(
   // byte keeps its spelling. A marker in a host (`h.test;token="…"`) can break
   // the parse, so then the authority is kept as written (redactUrlValue masks
   // its host assignments) and only the rest is pre-masked.
-  const stripped = stripEmbeddedUserinfo(value, redactionMarker);
+  const stripped = stripEmbeddedUserinfo(value, depth, true);
   const prepared = maskQuotedCredentials(stripped, redactionMarker, depth, true);
   const authority = URL_AUTHORITY.exec(stripped)?.[0].length ?? 0;
   const url = parseUrl(prepared) ??
@@ -831,7 +831,7 @@ function redactUrlValue(url: URL, redactionMarker: string, depth: number): strin
   if (path !== copy.pathname) copy.pathname = path;
   // Embedded userinfo is removed before the `&` split, as in a relative URL.
   const unsplit = copy.search.slice(1);
-  const stripped = stripEmbeddedUserinfo(unsplit, redactionMarker);
+  const stripped = stripEmbeddedUserinfo(unsplit, depth, true);
   if (stripped !== unsplit) copy.search = stripped;
   if (copy.search && depth >= MAX_DECODE_LAYERS) {
     // Parsing this query would decode a third layer: scan it as raw text.
@@ -899,7 +899,7 @@ function redactRawParameters(parameters: string, redactionMarker: string): strin
     .split("&")
     .map((parameter) => {
       const text = redactAssignments(
-        redactAuthorizationLines(stripEmbeddedUserinfo(parameter, redactionMarker), redactionMarker),
+        redactAuthorizationLines(stripEmbeddedUserinfo(parameter, MAX_DECODE_LAYERS), redactionMarker),
         redactionMarker,
       );
       const valueStart = text.indexOf("=") + 1;
@@ -913,13 +913,13 @@ function redactRawParameters(parameters: string, redactionMarker: string): strin
 }
 
 /**
- * Removes embedded URL userinfo, writing the authority as `scheme://`, and
- * masks the credential parameter values in the authority that `findUserinfo`
- * names. The scheme starts as in free text (`findSchemeStart`); a special
- * scheme takes one or more slashes, any other exactly `//`. Each authority
- * ends before the next scheme's slash, so the scan is linear.
+ * Removes embedded URL userinfo, writing the authority as `scheme://`. The
+ * scheme starts as in free text (`findSchemeStart`); a special scheme takes one
+ * or more slashes, any other exactly `//`. `findUserinfoEnd` chooses the end.
+ * The scan resumes after it, and each authority ends before the next scheme's
+ * slash, so the scan is linear.
  */
-function stripEmbeddedUserinfo(value: string, redactionMarker: string): string {
+function stripEmbeddedUserinfo(value: string, depth: number, wholeUrl = false): string {
   if (!value.includes("@")) return value;
   let stripped = "";
   let cursor = 0;
@@ -936,76 +936,72 @@ function stripEmbeddedUserinfo(value: string, redactionMarker: string): string {
     // any other scheme's authority follows exactly `//`.
     if (schemeStart < cursor || /^file$/i.test(scheme) || (!special && !value.startsWith("//", slashStart))) continue;
     const authorityStart = special ? match.index + match[0].length : slashStart + 2;
-    const userinfo = findUserinfo(value, authorityStart, special ? "/\\?#" : "/?#");
-    if (userinfo.end !== -1) {
-      stripped += `${value.slice(cursor, schemeStart)}${scheme}://`;
-      cursor = userinfo.end;
-    }
-    for (const [maskStart, maskEnd] of userinfo.masks) {
-      if (maskStart < cursor) continue;
-      stripped += `${value.slice(cursor, maskStart)}${redactionMarker}`;
-      cursor = maskEnd;
-    }
+    const delimiters = special ? "/\\?#" : "/?#";
+    const userinfoEnd = findUserinfoEnd(value, authorityStart, delimiters, depth, wholeUrl);
+    if (userinfoEnd === -1) continue;
+    stripped += `${value.slice(cursor, schemeStart)}${scheme}://`;
+    cursor = userinfoEnd;
   }
   return stripped + value.slice(cursor);
 }
 
 /**
- * Reads an embedded authority, which runs to `delimiters` or whitespace, both
- * as the URL parser does (userinfo through its last `@`) and as outer
- * parameters split at `&key=` or `;key=`, so that no reading reveals a
- * credential. Returns the index after the userinfo to remove, or -1, and the
- * value spans to mask:
- * - a credential parameter whose value holds an `@` (`&code=a@b`) is masked,
- *   so the parser cannot read its tail as the host;
- * - with a `:` before the last `@`, the text before it may be a password, so
- *   the userinfo runs through that `@` (`user:123&abc=…@host`, fail closed),
- *   or up to the masked parameter that holds it (`user:pw&code=a@b`);
- * - otherwise the userinfo has no password, so it ends at the last `@` before
- *   the first parameter and `&email=a@b` stays a parameter.
+ * Where the userinfo to remove from an embedded authority ends, or -1. The
+ * authority runs to `delimiters` or whitespace. The URL parser takes the
+ * userinfo through its last `@`, so that much is always removed: fail closed.
+ * The same bytes can also be outer parameters split at `&key=` or `;key=`, so
+ * when that `@` is inside a parameter's value, its tail is not kept as the
+ * host either, and the userinfo runs to the parameter's end, unless:
+ * - the value is a quoted credential, which runs to its closing quote;
+ * - the value is public and a `:` comes before the `@`, so the text before it
+ *   may be a password (`test-user:123&abc=…@host`) and the host is kept.
  */
-function findUserinfo(
+function findUserinfoEnd(
   value: string,
   start: number,
   delimiters: string,
-): { end: number; masks: Array<[number, number]> } {
-  const masks: Array<[number, number]> = [];
+  depth: number,
+  wholeUrl: boolean,
+): number {
   let firstColon = -1;
   let lastAt = -1;
-  let maskedSegmentOfLastAt = -1;
-  let atBeforeParameter = -1;
-  // The current parameter: its `&` or `;`, and where its value starts when
-  // its key names a credential, else -1.
-  let segmentStart = start;
+  // The parameter holding the last `@`: its credential value start (-1 when
+  // public or before any parameter) and the index where it ends.
+  let parameterOfAt = false;
+  let secretValueOfAt = -1;
+  let parameterEnd = -1;
+  let inParameter = false;
   let secretValueStart = -1;
-  let segmentHasAt = false;
   let index = start;
   for (; index < value.length; index += 1) {
     const character = value[index];
     if (delimiters.includes(character) || /\s/.test(character)) break;
     if (character === "@") {
       lastAt = index;
-      maskedSegmentOfLastAt = secretValueStart === -1 ? -1 : segmentStart;
-      segmentHasAt = true;
-      if (segmentStart === start) atBeforeParameter = index;
+      parameterOfAt = inParameter;
+      secretValueOfAt = secretValueStart;
+      parameterEnd = -1;
     } else if (character === ":") {
       if (firstColon === -1) firstColon = index;
     } else if (character === "&" || character === ";") {
       const key = readParameterKey(value, index + 1, delimiters);
       if (key === undefined) continue;
-      if (secretValueStart !== -1 && segmentHasAt) masks.push([secretValueStart, index]);
-      segmentStart = index;
-      secretValueStart = isParameterSecretKey(key) ? index + key.length + 2 : -1;
-      segmentHasAt = false;
+      if (lastAt !== -1 && parameterEnd === -1) parameterEnd = index;
+      inParameter = true;
+      const secret = isAssignmentSecretKey(key) ||
+        (depth < MAX_DECODE_LAYERS && isSecretKey(decodeFormComponent(key)));
+      secretValueStart = secret ? index + key.length + 2 : -1;
     }
   }
-  if (secretValueStart !== -1 && segmentHasAt) masks.push([secretValueStart, index]);
-  if (lastAt === -1) return { end: -1, masks };
-  const passwordEnd = maskedSegmentOfLastAt === -1 ? lastAt : maskedSegmentOfLastAt;
-  if (firstColon !== -1 && firstColon < passwordEnd) {
-    return { end: maskedSegmentOfLastAt === -1 ? lastAt + 1 : maskedSegmentOfLastAt, masks };
+  if (lastAt === -1) return -1;
+  if (!parameterOfAt) return lastAt + 1;
+  const end = parameterEnd === -1 ? index : parameterEnd;
+  if (secretValueOfAt !== -1) {
+    const opening = findQuoteOpening(value, secretValueOfAt, depth);
+    const quotedEnd = opening === undefined ? undefined : findQuotedEnd(value, opening, wholeUrl);
+    return quotedEnd !== undefined && quotedEnd > lastAt ? Math.max(quotedEnd, end) : end;
   }
-  return { end: atBeforeParameter === -1 ? -1 : atBeforeParameter + 1, masks };
+  return firstColon !== -1 && firstColon < lastAt ? lastAt + 1 : end;
 }
 
 /** The parameter key that starts at `start` and ends at a `=`, if any. */
@@ -1037,7 +1033,7 @@ function redactRelativeUrl(
   depth: number,
 ): string {
   // Embedded userinfo is removed before the query or fragment is split at `&`.
-  const value = maskQuotedCredentials(stripEmbeddedUserinfo(reference, redactionMarker), redactionMarker, depth);
+  const value = maskQuotedCredentials(stripEmbeddedUserinfo(reference, depth), redactionMarker, depth);
   const hashIndex = value.indexOf("#");
   let redacted = redactPathAndQuery(
     hashIndex === -1 ? value : value.slice(0, hashIndex),
@@ -1076,11 +1072,9 @@ function maskQuotedCredentials(
   for (let match = ASSIGNMENT_KEY.exec(value); match !== null; match = ASSIGNMENT_KEY.exec(value)) {
     const valueStart = match.index + match[0].length;
     ASSIGNMENT_KEY.lastIndex = valueStart - 1;
-    const padding = encoded ? QUOTE_PADDING : RAW_QUOTE_PADDING;
-    padding.lastIndex = valueStart;
-    const quoteIndex = valueStart + (padding.exec(value)?.[0].length ?? 0);
-    const quote = ['"', "'", "%22", "%27"].find((opening) => value.startsWith(opening, quoteIndex));
-    if (quote === undefined || (quote.length === 3 && !encoded)) continue;
+    const opening = findQuoteOpening(value, valueStart, depth);
+    if (opening === undefined) continue;
+    const { quoteIndex, quote } = opening;
     const keyStart = match.index + match[1].length;
     const keyEnd = keyStart + match[2].length;
     // The key run itself (`status+state` holds `state`) or the whole escaped
@@ -1091,18 +1085,41 @@ function maskQuotedCredentials(
     ) {
       continue;
     }
-    let end: number | undefined;
-    if (quote.length === 1) {
-      end = matchCredentialValue(value, quoteIndex)?.end;
-    } else {
-      end = findEncodedQuotedEnd(value, quoteIndex + 3, quote, wholeUrl);
-    }
+    const end = findQuotedEnd(value, opening, wholeUrl);
     if (end === undefined) continue;
     masked += `${value.slice(cursor, quoteIndex)}${quote}${redactionMarker}${quote}`;
     cursor = end;
     ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
   }
   return masked + value.slice(cursor);
+}
+
+/**
+ * The quote that opens the value at `valueStart`, after its padding, or
+ * undefined. Below the decode budget `%22` and `%27` open one too.
+ */
+function findQuoteOpening(
+  value: string,
+  valueStart: number,
+  depth: number,
+): { quoteIndex: number; quote: string } | undefined {
+  const encoded = depth < MAX_DECODE_LAYERS;
+  const padding = encoded ? QUOTE_PADDING : RAW_QUOTE_PADDING;
+  padding.lastIndex = valueStart;
+  const quoteIndex = valueStart + (padding.exec(value)?.[0].length ?? 0);
+  const quote = ['"', "'", "%22", "%27"].find((opening) => value.startsWith(opening, quoteIndex));
+  return quote === undefined || (quote.length === 3 && !encoded) ? undefined : { quoteIndex, quote };
+}
+
+/** The end of the quoted value that `opening` starts, or undefined. */
+function findQuotedEnd(
+  value: string,
+  { quoteIndex, quote }: { quoteIndex: number; quote: string },
+  wholeUrl: boolean,
+): number | undefined {
+  return quote.length === 1
+    ? matchCredentialValue(value, quoteIndex)?.end
+    : findEncodedQuotedEnd(value, quoteIndex + 3, quote, wholeUrl);
 }
 
 /**

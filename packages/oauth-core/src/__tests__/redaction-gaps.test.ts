@@ -686,14 +686,15 @@ describe("URL parse paths mask no less than free text", () => {
     }
   });
 
-  it("keeps a public parameter holding an @ after an authority without a password", () => {
-    // Userinfo without a `:` has no password, so `&email=` is read as an
-    // outer parameter and its domain does not become the host.
+  it("removes an embedded authority through its last @ without making a parameter's tail the host", () => {
+    // The parser reads `host.test&email=test-user` as userinfo, so it goes
+    // (fail closed). The `@` is inside the `email` value, so the domain after
+    // it is that value's tail, not a host, and goes with it.
     const query = `next=https://host.test&email=test-user${AT}example.test&view=ok`;
     for (const value of [`https://app.test/cb?${query}`, new URL(`https://app.test/cb?${query}`)]) {
-      expect(redactOAuthValue(value)).toBe(`https://app.test/cb?${query}`);
+      expect(redactOAuthValue(value)).toBe("https://app.test/cb?next=https://&view=ok");
     }
-    expect(redactOAuthValue(`/cb?${query}`)).toBe(`/cb?next=https://host.test/&email=test-user${AT}example.test&view=ok`);
+    expect(redactOAuthValue(`/cb?${query}`)).toBe("/cb?next=https://&view=ok");
     // Without an `@`, an IPv6 host and a host:port before `&key=` are kept.
     for (const value of [
       "https://app.test/cb?next=https://[::1]:8443&view=ok&email=test-user",
@@ -854,13 +855,19 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
     `see https://app.test/cb?${query}`,
   ];
 
-  it("masks a credential parameter whose value holds an @ after an embedded host", () => {
+  it("removes a credential parameter whose value holds an @ with the embedded userinfo", () => {
     for (const key of ["code", "token", "oauthCode"]) {
       for (const value of paths(`next=https://host.test&${key}=test-left${AT}test-right&view=ok`)) {
-        const redacted = redactOAuthValue(value) as string;
-        expect(redacted).not.toMatch(/test-left|test-right/);
-        expect(redacted).toMatch(new RegExp(`next=https://host\\.test/?&${key}=(?:\\[REDACTED\\]|%5BREDACTED%5D)&view=ok$`));
+        expect(redactOAuthValue(value)).toMatch(/next=https:\/\/&view=ok$/);
       }
+    }
+    for (const value of paths(`next=https://host.test&code=%22test-left${AT}test-right&next=test-tail%22&view=ok`)) {
+      expect(redactOAuthValue(value)).toMatch(/next=https:\/\/&view=ok$/);
+    }
+    // A custom marker is never placed inside an authority the parser reads.
+    for (const redactionMarker of ["MASK#END", "MASK&END"]) {
+      expect(redactOAuthValue(`https://app.test/cb?next=https://host.test&code=test-left${AT}test-right&view=ok`, { redactionMarker }))
+        .toBe("https://app.test/cb?next=https://&view=ok");
     }
   });
 
@@ -897,11 +904,13 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
       `https://host.test&%63ode=test-left${AT}test-right/x`,
       `see https://host.test&%63ode=test-left${AT}test-right/x`,
       `https://${authority}&token=test-left${AT}test-right/x`,
+      `https://test-user&code=test-private${AT}host.test/x`,
+      `/cb?next=https://test-user&view=test-private${AT}host.test/x`,
       `see https://${authority}/x`,
       `/cb?redirect=${encodeURIComponent(`https://${authority}&view=ok`)}`,
       `https://app.test/cb?redirect=${encodeURIComponent(encodeURIComponent(`https://${authority}`))}`,
     ]) {
-      expect(redactOAuthValue(value)).not.toMatch(/test-left|test-right/);
+      expect(redactOAuthValue(value)).not.toMatch(/test-left|test-right|test-user|test-private/);
     }
   });
 
@@ -1077,6 +1086,8 @@ describe("linear-time redaction", () => {
       `/cb?next=https://h${`&code=a${AT}`.repeat(Math.floor(ONE_MB / 8))}`,
       `https://app.test/cb?next=https://h${`&code=a${AT}`.repeat(Math.floor(ONE_MB / 8))}`,
       `see https://h:p${`&a=b;code=a${AT}`.repeat(Math.floor(ONE_MB / 12))}`,
+      `/cb?${`next=https://h&code=%22a${AT}`.repeat(Math.floor(ONE_MB / 21))}`,
+      `see ${`https://h&code="a${AT} `.repeat(Math.floor(ONE_MB / 18))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);
