@@ -38,13 +38,14 @@ const EMBEDDED_URL = /(^|[^a-z0-9+.-])([a-z0-9+.-]+:\/{1,2}[^\s<>"']+)/gi;
 // authority, while `2.https:/b@c` has one. Each run of scheme characters is
 // tried once, the prefix holds no letter, and the scan stops at the next `/`,
 // `?`, `#` or whitespace, so it stays linear. A raw `&` stays in the userinfo
-// only inside a password, after a `:` outside an IPv6 literal that does not
+// only where no outer `&key=` parameter starts: in a username before its
+// `:`, or in a password after a `:` outside an IPv6 literal that does not
 // read as a port before an outer `&key=` (`:8443&email=`), so
 // `next=https://host.test&email=a@b.test` keeps its host and its outer
 // `email` parameter. Replace with `stripEmbeddedUserinfo`.
 const SCHEME_START = /(?:^|[+.-])[a-z]/i;
 const EMBEDDED_USERINFO =
-  /(^|[^a-z0-9+.-])([0-9+.-]*[+.-])?(?:(https?|wss?|ftp):\/+|([a-z][a-z0-9+.-]*):\/\/)[^/?#\s&:[]*(?::(?![0-9]*&[^/?#\s@=]*=)[^/?#\s]*)?@/gi;
+  /(^|[^a-z0-9+.-])([0-9+.-]*[+.-])?(?:(https?|wss?|ftp):\/+|([a-z][a-z0-9+.-]*):\/\/)[^/?#\s&:[]*(?:&[^/?#\s&:[=]*)*(?::(?![0-9]*&[^/?#\s@=]*=)[^/?#\s]*)?@/gi;
 const AUTHORIZATION_CREDENTIAL_LINE =
   /(\b(?:proxy[-_])?authorization\b["']?\s*[=:]\s*)[^\r\n]*/gi;
 const AUTHORIZATION_KEY = /^(?:proxy[-_])?authorization$/i;
@@ -54,7 +55,7 @@ const AUTHORIZATION_SCHEME =
 const LINE_BREAK = /[\r\n]/g;
 // Schemes the URL parser gives an authority after any run of slashes.
 const SPECIAL_SCHEMES = new Set(["ftp", "file", "http", "https", "ws", "wss"]);
-const ENCODED_QUOTE = /%2[27]/g;
+const ENCODED_QUOTE = /%2[027]|\+/g;
 const ASSIGNMENT_KEY = /(^|[^a-z0-9_-])([a-z0-9_-]+)["']?\s*[=:]/gi;
 const TRAILING_ASSIGNMENT = /([a-z0-9_-]+)["']?\s*[=:]/iy;
 // A credential value: a quoted string, or unquoted text that ends where a run
@@ -576,7 +577,7 @@ function isAuthorizationSchemeOnly(
   // In a fragment or query the value ends at `&` (`#authorization=Digest&a=b`).
   const value = text.slice(valueStart + credential.whitespace.length, credential.end);
   const ampersand = value.indexOf("&");
-  return AUTHORIZATION_SCHEME.test(ampersand === -1 ? value : value.slice(0, ampersand));
+  return AUTHORIZATION_SCHEME.test(decodeFormComponent(ampersand === -1 ? value : value.slice(0, ampersand)));
 }
 
 /** The index of the line break at or after `start`, or the text length. */
@@ -797,14 +798,15 @@ function redactWholeUrl(
   depth: number,
 ): string | undefined {
   // The query and fragment get the passes a relative reference gets before
-  // they are split at `&`. An encoded quote (a `URL`'s href) is read as the
-  // quote it decodes to, within the decoding budget.
+  // they are split at `&`. An encoded quote or space (`%22`, `%20`, `+`, as in
+  // a `URL`'s href) is read as the character it decodes to, within the
+  // decoding budget.
   const queryIndex = value.indexOf("?");
   let prepared = value;
   if (queryIndex !== -1) {
     const rawQuery = value.slice(queryIndex + 1);
     const query = depth < MAX_DECODE_LAYERS
-      ? rawQuery.replace(ENCODED_QUOTE, (escape) => (escape === "%22" ? '"' : "'"))
+      ? rawQuery.replace(ENCODED_QUOTE, (escape) => ({ "%20": " ", "+": " ", "%22": '"' })[escape] ?? "'")
       : rawQuery;
     const masked = maskQuotedCredentials(query, redactionMarker);
     if (masked !== query) prepared = `${value.slice(0, queryIndex + 1)}${masked}`;

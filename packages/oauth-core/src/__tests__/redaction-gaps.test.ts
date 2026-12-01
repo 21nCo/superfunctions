@@ -662,22 +662,28 @@ describe("URL parse paths mask no less than free text", () => {
     expect(redactOAuthValue(`https://app.test/cb?\ncode=${CODE}&view=ok`)).toBe(
       "https://app.test/cb?code=[REDACTED]&view=ok",
     );
-    const next = withUserinfo("https://", "test-user", "123&test-right", "host.test/");
-    expect(redactOAuthValue(`/cb?next=${next}&view=ok`)).toBe("/cb?next=https://host.test/&view=ok");
+    for (const [user, password] of [["test-user", "123&test-right"], ["test-left&test-right", "test-password"]]) {
+      const next = withUserinfo("https://", user, password, "host.test/");
+      expect(redactOAuthValue(`/cb?next=${next}&view=ok`)).toBe("/cb?next=https://host.test/&view=ok");
+    }
   });
 
   it("masks an authorization scheme named before another fragment parameter", () => {
-    expect(redactOAuthValue('see https://app.test/#authorization=Digest&view=ok username="test-user", response="test-proof"'))
-      .toBe("see https://app.test/ [REDACTED]");
+    for (const scheme of ["Digest&view=ok", "%44igest"]) {
+      expect(redactOAuthValue(`see https://app.test/#authorization=${scheme} username="test-user", response="test-proof"`))
+        .toBe("see https://app.test/ [REDACTED]");
+    }
   });
 
   it("masks a quoted credential after whitespace and in a URL object", () => {
     const redacted = redactOAuthValue('see https://app.test/cb?%74oken= "test-left&test-right"&view=ok') as string;
     expect(redacted).not.toMatch(/test-left|test-right/);
     expect(redacted).toContain("&view=ok");
-    expect(redactOAuthValue(new URL('https://app.test/cb?%74oken="test-left&test-right"&view=ok'))).toBe(
-      "https://app.test/cb?%74oken=%5BREDACTED%5D&view=ok",
-    );
+    for (const quoted of ['"test-left&test-right"', '%20%22test-left&test-right%22', '+"test-left&test-right"']) {
+      expect(redactOAuthValue(new URL(`https://app.test/cb?%74oken=${quoted}&view=ok`))).toBe(
+        "https://app.test/cb?%74oken=%5BREDACTED%5D&view=ok",
+      );
+    }
   });
 
   it("keeps the redirect host and an outer parameter holding an @", () => {
