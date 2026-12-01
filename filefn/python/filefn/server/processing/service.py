@@ -11,6 +11,7 @@ from ...processing.limits import (
     ProcessingLimitError,
     record_refusal,
     recording_refusals,
+    refusals_isolated,
 )
 from .. import errors
 from ..events import (
@@ -230,6 +231,18 @@ def _independent_failures(exc: BaseException) -> List[BaseException]:
     return found
 
 
+def _result_status(result: Any) -> Tuple[bool, Optional[str]]:
+    """Whether a processor's result succeeded, and its error text if it failed.
+
+    Raises for a result that cannot be read as a ProcessorResult; the caller
+    lists that as the processor's failure.
+    """
+    if result.success:
+        return True, None
+    error = result.error
+    return False, str(error) if error else None
+
+
 def _build_processing_idempotency_key(file_id: str, version_id: str, processors: List[Processor]) -> str:
     processor_key = ",".join(sorted(processor.name for processor in processors))
     return f"processing:{file_id}:{version_id}:{processor_key}"
@@ -321,6 +334,12 @@ class ProcessingService:
             )
 
     async def run_processing(self, input: ProcessorInput, ctx: FileProviderContext) -> Dict[str, Any]:
+        # The job's refusals are its own: a job started from inside another
+        # job's processor neither records into nor reads that processor's recorder.
+        with refusals_isolated():
+            return await self._run_job(input, ctx)
+
+    async def _run_job(self, input: ProcessorInput, ctx: FileProviderContext) -> Dict[str, Any]:
         applicable_processors = [p for p in self.processors if _supports_processor(p, input.mimeType)]
         if not applicable_processors:
             return {"artifactsCreated": 0, "errors": [], "rejections": [], "retryable": False}
@@ -398,20 +417,29 @@ class ProcessingService:
                     if isinstance(exc, ProcessingLimitError):
                         # Raised as is, even if created where no recorder was.
                         record_refusal(exc)
-            reported_too_large = result is not None and not result.success and result.error == INPUT_TOO_LARGE_ERROR
+            status: Optional[Tuple[bool, Optional[str]]] = None
+            malformed: Optional[Exception] = None
+            if failure is None:
+                try:
+                    status = _result_status(result)
+                except Exception as exc:
+                    # A malformed result fails this processor alone, unless a
+                    # refusal was recorded, which decides whatever was returned.
+                    malformed = exc
+            reported_too_large = status is not None and status[1] == INPUT_TOO_LARGE_ERROR
             if recorder.refusal is not None or reported_too_large:
                 rejections.append(f"{processor.name}: {INPUT_TOO_LARGE_ERROR if reported_too_large else recorder.refusal}")
                 if failure is not None:
                     processing_errors.extend(f"{processor.name}: {other}" for other in _independent_failures(failure))
                 continue
-            if result is None:
-                processing_errors.append(f"{processor.name}: {str(failure)}")
+            if status is None:
+                processing_errors.append(f"{processor.name}: {str(failure if failure is not None else malformed)}")
                 continue
-            if not result.success:
-                if result.error:
-                    processing_errors.append(f"{processor.name}: {result.error}")
-                continue
-            outputs.append((processor, result))
+            succeeded, error = status
+            if error:
+                processing_errors.append(f"{processor.name}: {error}")
+            if succeeded:
+                outputs.append((processor, cast(ProcessorResult, result)))
 
         # A refused source is refused for every processor, including one that
         # never read it.

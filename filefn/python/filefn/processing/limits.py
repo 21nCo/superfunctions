@@ -52,6 +52,11 @@ _PDF_SCAN_FACTOR = 2
 # Cross-reference subsections (and cross-reference stream /Index ranges) that
 # locate at least one object, kept across all sections. Empty ones are dropped.
 _PDF_MAX_XREF_SUBSECTIONS = 1 << 17
+# A name or word token longer than this stays opaque: it is never copied out
+# of the source or unescaped. Every key and keyword the counter compares is far
+# shorter, and a PDF name is at most 127 bytes (ISO 32000-1 C.2), or 381 bytes
+# written with #xx escapes.
+_PDF_MAX_TOKEN = 384
 
 
 class RefusalRecorder:
@@ -93,6 +98,20 @@ def recording_refusals() -> Iterator[RefusalRecorder]:
     installed = _REFUSALS.set(recorder)
     try:
         yield recorder
+    finally:
+        _REFUSALS.reset(installed)
+
+
+@contextmanager
+def refusals_isolated() -> Iterator[None]:
+    """Hides the caller's recorder for one processing job.
+
+    A job run from inside another job's processor records its refusals only
+    with its own processors, never with the processor that started it.
+    """
+    installed = _REFUSALS.set(None)
+    try:
+        yield
     finally:
         _REFUSALS.reset(installed)
 
@@ -334,6 +353,11 @@ _STRUCTURE_KEYWORDS = frozenset((b"obj", b"endobj", b"stream", b"endstream", b"x
 
 class _Name(bytes):
     """A PDF name, with #-escapes decoded."""
+
+
+# The value of every over-long name: a name, so it keeps its place as a key,
+# but never one the counter compares.
+_OPAQUE_NAME = _Name(b"#opaque")
 
 
 class _Ref(int):
@@ -690,11 +714,16 @@ class _PdfDocument:
                 raise _Indeterminate()
             self.charge(match.end() - pos)
             pos = match.end()
-            name, delimiter, word = match.group(1, 2, 3)
-            if name is None and delimiter is None and word is None and buf[match.start()] in b"\x00\t\n\f\r %":
+            kind = match.lastindex
+            if kind is None and buf[match.start()] in b"\x00\t\n\f\r %":
                 continue  # whitespace or a comment
+            short = pos - match.start() <= _PDF_MAX_TOKEN
+            name = match.group(1) if kind == 1 and short else None
+            delimiter = match.group(2) if kind == 2 else None
+            # An over-long word is no number, null, R or keyword the counter reads.
+            word = match.group(3) if kind == 3 and short else None
             top = stack[-1] if stack else None
-            item: Any = _OTHER
+            item: Any = _OPAQUE_NAME if kind == 1 and not short else _OTHER
             if name is not None:
                 item = _name(name)
             elif delimiter == b"(":
@@ -751,9 +780,9 @@ class _PdfDocument:
                 break
             self.charge(match.end() - pos)
             pos = match.end()
-            if match.group(3) is not None:
-                return match.group(3), pos
-            if match.group(1) is None and match.group(2) is None and buf[match.start()] in b"\x00\t\n\f\r %":
+            if match.lastindex == 3:
+                return (match.group(3) if pos - match.start() <= _PDF_MAX_TOKEN else b""), pos
+            if match.lastindex is None and buf[match.start()] in b"\x00\t\n\f\r %":
                 continue
             break
         return None, pos
@@ -847,6 +876,10 @@ class _PdfDocument:
     def _decode(self, dictionary: Dict[bytes, Any], span: Tuple[int, int]) -> bytes:
         # A stream body, decoded within the shared stream budget.
         start, stop = span
+        # The encoded span is examined (and, past a Flate stream's end, copied
+        # by zlib) whatever it decodes to, so overlapping stream bodies cannot
+        # reread a shared tail without limit.
+        self.charge(stop - start)
         filters = _single(dictionary.get(b"Filter"))
         parms = _single(dictionary.get(b"DecodeParms"))
         over_budget = _WorkLimit("pdf-object-streams", _PDF_OBJECT_STREAM_BUDGET)

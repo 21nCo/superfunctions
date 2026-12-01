@@ -2090,3 +2090,179 @@ def test_kept_cross_reference_subsections_are_bounded(monkeypatch: pytest.Monkey
     assert count_pdf_pages(document) == 1
     revised = _append_revision(document, [(10, b"<< /Type /Page >>"), (20, b"<< /Type /Page >>")])
     assert _count_or_refusal(revised) == "pdf-xref-subsections"
+
+
+# --- Round 7: encoded spans, long names, malformed results, nested jobs --------
+
+
+def _patch_lengths(out: bytes, starts: List[int], end: int) -> bytes:
+    """Fills each zero-padded /Length so its stream body runs to `end`."""
+    buf = bytearray(out)
+    for at in starts:
+        after = at + len(b"0000000000 >>\nstream\n")
+        buf[at : at + 10] = b"%010d" % (end - after)
+    return bytes(buf)
+
+
+def _object_streams_sharing_a_tail(streams: int, tail: int) -> bytes:
+    """Each page in its own object stream; every stream body runs on, past its
+    compressed data and the later streams, to one shared endstream."""
+    out = b"%PDF-1.5\n"
+    entries: Dict[int, Any] = {}
+    kids = b" ".join(b"%d 0 R" % (200 + index) for index in range(streams))
+    for number, body in [(1, b"<< /Type /Catalog /Pages 2 0 R >>"), (2, b"<< /Type /Pages /Count %d /Kids [ %s ] >>" % (streams, kids))]:
+        entries[number] = (1, len(out), 0)
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    starts = []
+    for index in range(streams):
+        content, first, _ = _held([(200 + index, b"<< /Type /Page /Parent 2 0 R >>")])
+        entries[100 + index] = (1, len(out), 0)
+        entries[200 + index] = (2, 100 + index, 0)
+        out += b"%d 0 obj\n<< /Type /ObjStm /N 1 /First %d /Filter /FlateDecode /Length " % (100 + index, first)
+        starts.append(len(out))
+        out += b"0000000000 >>\nstream\n" + zlib.compress(content)
+    out += b" " * tail
+    out = _patch_lengths(out, starts, len(out)) + b"\nendstream\nendobj\n"
+    xref_number = max(entries) + 1
+    rows = zlib.compress(b"".join(struct.pack(">BIH", *entries.get(n, (0, 0, 0))) for n in range(xref_number)))
+    xref_at = len(out)
+    return (
+        out
+        + b"%d 0 obj\n<< /Type /XRef /Size %d /W [ 1 4 2 ] /Root 1 0 R /Filter /FlateDecode /Length %d >>\nstream\n"
+        % (xref_number, xref_number, len(rows))
+        + rows
+        + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % xref_at
+    )
+
+
+def _xref_streams_sharing_a_tail(sections: int, tail: int) -> bytes:
+    """A /Prev chain of cross-reference streams whose bodies all run to one shared endstream."""
+    out = b"%PDF-1.5\n"
+    offsets: Dict[int, int] = {}
+    for number, body in _tree(1):
+        offsets[number] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    rows = zlib.compress(b"".join(struct.pack(">BIH", 1 if n in offsets else 0, offsets.get(n, 0), 0) for n in range(11)))
+    starts: List[int] = []
+    previous: Optional[int] = None
+    for index in range(sections):
+        section_at = len(out)
+        prev = b"/Prev %d " % previous if previous is not None else b""
+        out += b"%d 0 obj\n<< /Type /XRef /Size 11 /W [ 1 4 2 ] /Root 1 0 R %s/Filter /FlateDecode /Length " % (20 + index, prev)
+        starts.append(len(out))
+        out += b"0000000000 >>\nstream\n" + rows
+        previous = section_at
+    out += b" " * tail
+    return _patch_lengths(out, starts, len(out)) + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % previous
+
+
+def test_stream_bodies_sharing_one_long_tail_are_charged_for_every_encoded_byte() -> None:
+    tail = 4 * 1024 * 1024
+    # Controls: without the shared tail, the same documents are counted.
+    assert _count_or_refusal(_object_streams_sharing_a_tail(50, 0)) == 50
+    assert _count_or_refusal(_xref_streams_sharing_a_tail(50, 0)) == 1
+
+    started = time.monotonic()
+    # zlib copies everything past a Flate stream's end, so each decode reads
+    # the shared tail again: the encoded spans, not the decoded bytes, run out
+    # the work budget.
+    assert _count_or_refusal(_object_streams_sharing_a_tail(50, tail)) == "pdf-work"
+    assert _count_or_refusal(_xref_streams_sharing_a_tail(50, tail)) == "pdf-work"
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.asyncio
+async def test_object_streams_sharing_one_long_tail_are_a_terminal_refusal_in_the_service(render_spy: List[Any]) -> None:
+    started = time.monotonic()
+    storage, service, result = await _service_pdf_job(_object_streams_sharing_a_tail(50, 4 * 1024 * 1024))
+
+    assert time.monotonic() - started < 5
+    assert render_spy == []
+    _assert_terminal_pdf_refusal(storage, service, result)
+
+
+def test_a_huge_escaped_name_is_neither_copied_nor_unescaped() -> None:
+    huge = b"/" + b"#41" * (16 * 1024 * 1024)  # 48 MiB
+    tree = _tree(1)
+    document = _classic_pdf([(1, b"<< %s 1 /Type /Catalog /Pages 2 0 R >>" % huge)] + tree[1:])
+    started = time.monotonic()
+    count, peak = _count_with_peak(document)
+
+    # The over-long name keeps its place as a key, so the catalog still reads.
+    assert count == 1
+    assert time.monotonic() - started < 5
+    assert peak < 64 * 1024 * 1024
+    # A name of ordinary length is still unescaped.
+    escaped = [(1, b"<< /Ty#70e /Catalog /Pag#65s 2 0 R >>")] + _tree(3)[1:]
+    assert _count_or_refusal(_classic_pdf(escaped)) == 3
+
+
+class CatchingProcessor:
+    """Reads the source, catches its refusal, and returns `returned`."""
+
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, name: str, returned: Any) -> None:
+        self.name = name
+        self.returned = returned
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> Any:
+        try:
+            await get_data()
+        except ProcessingLimitError:
+            pass
+        return self.returned
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_decides_the_outcome_whatever_malformed_result_follows_it() -> None:
+    storage = ChunkedStorage([b"a" * 11])
+    service = _service(storage, [CatchingProcessor("catching", {"success": True}), DecodingProcessor("decoder", swallow=True)], max_file_bytes=10)
+
+    result = await service.run_processing(_input(5), _ctx())
+
+    assert [r.split(":")[0] for r in result["rejections"]] == ["catching", "decoder"]
+    assert result["errors"] == []
+    _assert_refused_job_published_nothing(storage, service, result)
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_result_without_a_refusal_fails_only_its_processor() -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    decoder = DecodingProcessor()
+    service = _service(storage, [CatchingProcessor("malformed", {"success": True}), CatchingProcessor("empty", None), decoder])
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert [e.split(":")[0] for e in result["errors"]] == ["malformed", "empty"]
+    assert result["rejections"] == [] and result["retryable"] is True
+    assert storage.put_calls == [f"{SOURCE_KEY}.decoder"] and result["artifactsCreated"] == 1
+    assert [event.type for event in service.seen_events] == ["processing.completed"]
+
+
+@pytest.mark.asyncio
+async def test_a_job_run_inside_a_processor_cannot_refuse_that_processors_job() -> None:
+    from filefn.processing import limits
+
+    inner_results: List[Any] = []
+
+    class NestingProcessor:
+        name = "nesting"
+        supportedMimeTypes = ["*/*"]
+
+        async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+            await get_data()
+            # Another file, declared over the limit, refused before any read.
+            inner_results.append(await service.run_processing(_input(11), _ctx()))
+            return _artifact(self.name, input)
+
+    storage = ChunkedStorage([b"a" * 4])
+    service = _service(storage, [NestingProcessor()], max_file_bytes=10)
+
+    outer = await service.run_processing(_input(4), _ctx())
+
+    assert inner_results[0]["retryable"] is False and len(inner_results[0]["rejections"]) == 1
+    assert outer == {"artifactsCreated": 1, "errors": [], "rejections": [], "retryable": False}
+    assert storage.put_calls == [f"{SOURCE_KEY}.nesting"]
+    assert [event.type for event in service.seen_events] == ["processing.failed", "processing.completed"]
+    assert limits._REFUSALS.get() is None
