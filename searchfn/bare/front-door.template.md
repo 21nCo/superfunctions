@@ -37,8 +37,8 @@ accept only what the client's types declare. The main changes:
   `SearchResultItem` becomes `InMemorySearchResultItem`. The client's `search()` takes `SearchParams` and returns
   document IDs.
 - The `mode`, `minScore` and `applyQueryNGrams` search options are gone (an unknown option is ignored at run time). To
-  keep a score threshold, filter the detailed results:
-  `engine.searchDetailed(query).filter((hit) => hit.score >= minScore)`.
+  keep a score threshold, filter the detailed results, passing a `limit` large enough to cover them (it defaults
+  to 10): `engine.searchDetailed(query, { limit: 1000 }).filter((hit) => hit.score >= minScore)`.
 - Snapshots exported by 0.2's `InMemorySearchFn` use the same format and import, but they store document IDs as
   strings, and 0.3 keeps string and numeric IDs apart: after restoring one, look up, remove and update documents by
   their string IDs (`"7"`, not `7`), or rebuild the index from your source documents to keep numeric IDs. Snapshots of 0.2's
