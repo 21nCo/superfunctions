@@ -8,6 +8,7 @@ and never asks for a retry.
 import re
 import warnings
 import zlib
+from array import array
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 # The processing source is read into memory whole; larger sources are refused
@@ -25,6 +26,9 @@ INPUT_TOO_LARGE_ERROR = "FILEFN_PROCESSING_INPUT_TOO_LARGE"
 # the formats behind the image processors' supported MIME types. Loaders such
 # as ICO, which decode while opening, are never reached.
 IMAGE_FORMATS: Tuple[str, ...] = ("PNG", "JPEG", "WEBP", "GIF", "TIFF")
+# The only loader a PDF preview may use: a PDF opener the host registered with
+# Pillow under this format ID. Never the image loaders above.
+PDF_FORMATS: Tuple[str, ...] = ("PDF",)
 
 # Object streams are inflated only to find the objects they hold; past this
 # many inflated bytes the page count is unknown and no rasterization is tried.
@@ -36,6 +40,9 @@ _PDF_TOKEN_BUDGET = 4_000_000
 # Longest integer the counter reads as a number; a longer digit run is
 # treated as an unknown value.
 _PDF_MAX_INT_DIGITS = 18
+# Most GIF blocks and data sub-blocks read to find the first frame's size
+# before the file is treated as unreadable.
+_GIF_MAX_BLOCKS = 1_000_000
 
 
 class ProcessingLimitError(Exception):
@@ -90,6 +97,53 @@ def _check_webp_header(source: Any, maximum: int) -> None:
     ensure_pixels_within(size, maximum)
 
 
+def _gif_canvas_size(source: Any) -> Tuple[int, int]:
+    # The canvas a GIF's first frame needs: the logical screen, grown to the
+    # first image descriptor's extent as Pillow grows it. Read without decoding.
+    screen = source.read(13)
+    if len(screen) < 13:
+        raise ValueError("unreadable GIF header")
+    width, height = int.from_bytes(screen[6:8], "little"), int.from_bytes(screen[8:10], "little")
+    if screen[10] & 0x80:  # a global color table
+        source.seek(3 << ((screen[10] & 7) + 1), 1)
+    in_extension = False
+    for _ in range(_GIF_MAX_BLOCKS):
+        if in_extension:  # the extension's data sub-blocks, up to an empty one
+            size = source.read(1)
+            in_extension = bool(size) and size != b"\x00"
+            if in_extension:
+                source.seek(size[0], 1)
+            continue
+        introducer = source.read(1)
+        if introducer == b"\x2c":  # the first image descriptor
+            descriptor = source.read(8)
+            if len(descriptor) < 8:
+                raise ValueError("unreadable GIF image descriptor")
+            left, top, frame_width, frame_height = (
+                int.from_bytes(descriptor[index : index + 2], "little") for index in range(0, 8, 2)
+            )
+            return max(width, left + frame_width), max(height, top + frame_height)
+        if introducer != b"\x21":  # the trailer, the end of the data, or not a GIF block
+            return width, height
+        source.seek(1, 1)  # the extension label
+        in_extension = True
+    raise ValueError("unreadable GIF header")
+
+
+def _check_gif_header(source: Any, maximum: int) -> None:
+    # Pillow's GIF loader allocates the first frame's disposal canvas while
+    # opening, so the FileFn ceiling is applied to that canvas first.
+    start = source.tell()
+    try:
+        if source.read(6) not in (b"GIF87a", b"GIF89a"):
+            return
+        source.seek(start)
+        size = _gif_canvas_size(source)
+    finally:
+        source.seek(start)
+    ensure_pixels_within(size, maximum)
+
+
 def open_image_within_limits(
     source: Any,
     maximum: int = MAX_INPUT_PIXELS,
@@ -106,6 +160,8 @@ def open_image_within_limits(
 
     if "WEBP" in formats:
         _check_webp_header(source, maximum)
+    if "GIF" in formats:
+        _check_gif_header(source, maximum)
     try:
         with warnings.catch_warnings():
             # The FileFn ceiling below decides; Pillow's lower warning threshold
@@ -127,7 +183,10 @@ def open_image_within_limits(
 # A single forward pass over PDF object syntax. Every pattern below is anchored
 # at the current position and made of single character-class runs, so each byte
 # is examined a bounded number of times: the work is linear in the input, and
-# the token budget caps it further.
+# the token budget caps it further. Memory is bounded as well: only the few
+# dictionary entries a page count reads are kept, arrays only as compact lists
+# of object numbers, containers nest at most _PDF_MAX_DEPTH deep, and object
+# streams are read within one shared byte budget.
 
 _REGULAR = rb"[^\x00\t\n\f\r ()<>\[\]{}/%]"
 _TOKEN = re.compile(
@@ -141,7 +200,18 @@ _TOKEN = re.compile(
 )
 _STRING_SPECIAL = re.compile(rb"[()\\]")
 _NAME_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
+# One "object-number offset" pair of an object stream's header, and the
+# whitespace that may end the header.
+_HEADER_PAIR = re.compile(rb"[\x00\t\n\f\r ]*([0-9]+)[\x00\t\n\f\r ]+([0-9]+)")
+_HEADER_SPACE = re.compile(rb"[\x00\t\n\f\r ]*")
 _END_STREAM = b"endstream"
+# Deepest container nesting the counter follows; a document nested deeper is
+# not one it can count.
+_PDF_MAX_DEPTH = 64
+# The only dictionary entries a page count reads; every other value is dropped.
+_KEPT_KEYS = frozenset((b"Type", b"Count", b"Kids", b"Pages", b"Root", b"Length", b"First", b"Filter", b"DecodeParms"))
+# The entries whose array values are read (as object numbers, or one name).
+_ARRAY_KEYS = frozenset((b"Kids", b"Filter"))
 
 
 class _Name(bytes):
@@ -156,21 +226,123 @@ class _Indeterminate(Exception):
     """The page count cannot be known from this document."""
 
 
-class _PdfObject:
-    __slots__ = ("type", "count", "kids", "pages")
+# A value the counter does not keep: a string, a keyword, a nested container,
+# or an array that is neither a list of references nor a single name.
+_OTHER = object()
 
-    def __init__(self, entries: Optional[Dict[bytes, Any]]):
-        entries = entries or {}
-        kind = entries.get(b"Type")
-        self.type = bytes(kind) if isinstance(kind, _Name) else None
-        count = entries.get(b"Count")
-        self.count = count if type(count) is int else None
-        kids = entries.get(b"Kids")
-        self.kids: Optional[List[int]] = None
-        if isinstance(kids, list) and all(isinstance(kid, _Ref) for kid in kids):
-            self.kids = [int(kid) for kid in kids]
-        pages = entries.get(b"Pages")
-        self.pages = int(pages) if isinstance(pages, _Ref) else None
+
+class _Container:
+    """An open dictionary or array whose value the counter keeps."""
+
+    __slots__ = ("is_dict", "entries", "key", "ints", "refs", "size", "name")
+
+    def __init__(self, is_dict: bool):
+        self.is_dict = is_dict
+        self.entries: Dict[bytes, Any] = {}
+        self.key: Optional[bytes] = None
+        # Up to two integers that may start an "n g R" reference.
+        self.ints: List[int] = []
+        # An array's references, dropped at its first item that is not one.
+        self.refs: Optional["array[int]"] = None if is_dict else array("q")
+        self.size = 0
+        self.name: Optional[_Name] = None
+
+    def _commit(self, item: Any) -> None:
+        if self.is_dict:
+            if self.key is None:
+                if isinstance(item, _Name):
+                    self.key = bytes(item)
+            else:
+                if self.key in _KEPT_KEYS:
+                    self.entries[self.key] = item
+                self.key = None
+            return
+        self.size += 1
+        if self.refs is not None:
+            if isinstance(item, _Ref):
+                self.refs.append(item)
+            else:
+                self.refs = None
+        if self.size == 1 and isinstance(item, _Name):
+            self.name = item
+
+    def flush(self) -> None:
+        for held in self.ints:
+            self._commit(held)
+        self.ints.clear()
+
+    def add(self, item: Any) -> None:
+        if type(item) is int:
+            self.ints.append(item)
+            if len(self.ints) > 2:
+                self._commit(self.ints.pop(0))
+            return
+        self.flush()
+        self._commit(item)
+
+    def reference(self) -> None:
+        if len(self.ints) == 2:
+            number = self.ints[0]
+            self.ints.clear()
+            self._commit(_Ref(number))
+        else:
+            self.add(_OTHER)
+
+    def close(self) -> Any:
+        self.flush()
+        if self.is_dict:
+            return self.entries
+        if self.refs is not None:
+            return self.refs
+        if self.size == 1 and self.name is not None:
+            return (self.name,)
+        return _OTHER
+
+
+class _PdfObject:
+    __slots__ = ("type", "count", "kids", "kids_ref", "pages", "refs")
+
+    def __init__(self, kind: Optional[bytes] = None, refs: Optional["array[int]"] = None):
+        self.type = kind
+        self.count: Optional[int] = None
+        self.kids: Optional["array[int]"] = None
+        self.kids_ref: Optional[int] = None
+        self.pages: Optional[int] = None
+        # An array object's references (a page-tree node's /Kids held indirectly).
+        self.refs = refs
+
+
+# Every page leaf is the same to the counter.
+_PAGE = _PdfObject(b"Page")
+
+
+def _pdf_object(value: Any) -> Optional[_PdfObject]:
+    # What the page count needs of an object's value, or None when it needs nothing.
+    if isinstance(value, array):
+        return _PdfObject(refs=value)
+    if not isinstance(value, dict):
+        return None
+    kind = value.get(b"Type")
+    if not isinstance(kind, _Name):
+        return None
+    if kind == b"Page":
+        return _PAGE
+    if kind == b"Catalog":
+        catalog = _PdfObject(b"Catalog")
+        pages = value.get(b"Pages")
+        catalog.pages = int(pages) if isinstance(pages, _Ref) else None
+        return catalog
+    if kind == b"Pages":
+        node = _PdfObject(b"Pages")
+        count = value.get(b"Count")
+        node.count = count if type(count) is int else None
+        kids = value.get(b"Kids")
+        if isinstance(kids, array):
+            node.kids = kids
+        elif isinstance(kids, _Ref):
+            node.kids_ref = int(kids)
+        return node
+    return None
 
 
 def _name(token: bytes) -> _Name:
@@ -180,47 +352,45 @@ def _name(token: bytes) -> _Name:
     return _Name(raw)
 
 
-def _entries(items: List[Any]) -> Dict[bytes, Any]:
-    entries: Dict[bytes, Any] = {}
-    for index in range(0, len(items) - 1, 2):
-        key = items[index]
-        if isinstance(key, _Name):
-            entries[bytes(key)] = items[index + 1]
-    return entries
-
-
 class _PdfScan:
-    """Collects the latest revision of each object and the document root."""
+    """Collects the latest revision of each page-tree object and the document root."""
 
     def __init__(self) -> None:
+        # Only objects the page tree can use; a later revision that is not one
+        # removes the earlier revision.
         self.objects: Dict[int, _PdfObject] = {}
         self.root: Optional[int] = None
         self.tokens = _PDF_TOKEN_BUDGET
-        self.inflate_budget = _PDF_OBJECT_STREAM_BUDGET
+        # Object-stream bytes read, inflated or stored unfiltered.
+        self.object_stream_budget = _PDF_OBJECT_STREAM_BUDGET
 
     def spend(self) -> None:
         self.tokens -= 1
         if self.tokens < 0:
             raise _Indeterminate()
 
+    def _finish(self, number: Optional[int], value: Any) -> None:
+        if number is None:
+            return
+        node = _pdf_object(value)
+        if node is None:
+            self.objects.pop(number, None)
+        else:
+            self.objects[number] = node
+
     def parse(self, buf: bytes, start: int, end: int, inner_number: Optional[int] = None) -> None:
         """Parses objects in buf[start:end]; inner_number names a compressed object."""
-        # Open containers: [is_dict, items or None]. Items are kept only for the
-        # two outer levels, which hold an object's dictionary and its arrays.
-        stack: List[List[Any]] = []
-        recent: List[Any] = [None, None]
+        # Open containers: a _Container when its value is kept, otherwise only
+        # whether it is a dictionary.
+        stack: List[Any] = []
+        # The last two tokens, as integers where they are ones ("n g obj").
+        before_last: Optional[int] = None
+        last: Optional[int] = None
         number = inner_number
-        value: Optional[Dict[bytes, Any]] = None
+        value: Any = None
+        top_level = inner_number is None
+        trailer = False
         pos = start
-
-        def push(item: Any) -> None:
-            recent[0], recent[1] = recent[1], item
-            if stack and stack[-1][1] is not None:
-                stack[-1][1].append(item)
-
-        def finish() -> None:
-            if number is not None:
-                self.objects[number] = _PdfObject(value)
 
         while pos < end:
             self.spend()
@@ -229,53 +399,69 @@ class _PdfScan:
                 raise _Indeterminate()
             pos = match.end()
             name, delimiter, word = match.group(1, 2, 3)
+            if name is None and delimiter is None and word is None and buf[match.start()] in b"\x00\t\n\f\r %":
+                continue  # whitespace or a comment
+            integer: Optional[int] = None
+            if word is not None and word.isdigit():
+                integer = int(word) if len(word) <= _PDF_MAX_INT_DIGITS else None
+            pair = (before_last, last)
+            before_last, last = last, integer
+            item: Any = _OTHER
+            top = stack[-1] if stack else None
             if name is not None:
-                push(_name(name))
+                item = _name(name)
             elif delimiter == b"(":
                 pos = self._skip_string(buf, pos, end)
-                push(None)
             elif delimiter in (b"<<", b"["):
-                stack.append([delimiter == b"<<", [] if len(stack) < 2 else None])
-            elif delimiter in (b">>", b"]"):
-                if not stack or stack[-1][0] != (delimiter == b">>"):
+                if len(stack) >= _PDF_MAX_DEPTH:
+                    raise _Indeterminate()
+                is_dict = delimiter == b"<<"
+                keep = top is None
+                if isinstance(top, _Container):
+                    top.flush()
+                    keep = top.is_dict and not is_dict and top.key in _ARRAY_KEYS
+                stack.append(_Container(is_dict) if keep else is_dict)
+                continue
+            elif delimiter is not None:  # ">>" or "]"
+                is_dict = delimiter == b">>"
+                if top is None or (top.is_dict if isinstance(top, _Container) else top) != is_dict:
+                    continue  # an unmatched closer
+                stack.pop()
+                item = top.close() if isinstance(top, _Container) else _OTHER
+                if not stack:
+                    value = item
+                    # Only a trailer or a cross-reference stream names the
+                    # catalog; a /Root anywhere else has no effect.
+                    if top_level and isinstance(item, dict) and (trailer or item.get(b"Type") == b"XRef"):
+                        root = item.get(b"Root")
+                        if isinstance(root, _Ref):
+                            self.root = int(root)
+                    trailer = False
                     continue
-                is_dict, items = stack.pop()
-                closed: Any = None
-                if items is not None:
-                    closed = _entries(items) if is_dict else items
-                push(closed)
-                if not stack and is_dict:
-                    value = closed
-                    root = closed.get(b"Root") if closed is not None else None
-                    if isinstance(root, _Ref):
-                        self.root = int(root)
-            elif word is not None:
-                if word.isdigit():
-                    push(int(word) if len(word) <= _PDF_MAX_INT_DIGITS else None)
-                elif word == b"R":
-                    items = stack[-1][1] if stack else None
-                    if items is not None and len(items) >= 2 and type(items[-1]) is int and type(items[-2]) is int:
-                        reference = _Ref(items[-2])
-                        del items[-2:]
-                        push(reference)
-                    else:
-                        push(None)
-                elif word == b"obj" and inner_number is None:
-                    if type(recent[0]) is int and type(recent[1]) is int:
-                        finish()
-                        number, value, stack = recent[0], None, []
-                    recent[0] = recent[1] = None
-                elif word == b"endobj" and inner_number is None:
-                    finish()
+                top = stack[-1]  # the closed value belongs to the enclosing container
+            elif word is not None and word.isdigit():
+                item = _OTHER if integer is None else integer
+            elif word == b"R":
+                if isinstance(top, _Container):
+                    top.reference()
+                continue
+            elif top_level and word in (b"obj", b"endobj", b"stream", b"trailer"):
+                if word == b"obj":
+                    if type(pair[0]) is int and type(pair[1]) is int:
+                        self._finish(number, value)
+                        number, value, stack, trailer = pair[0], None, [], False
+                elif word == b"endobj":
+                    self._finish(number, value)
                     number, value, stack = None, None, []
-                elif word == b"stream" and inner_number is None:
+                elif word == b"stream":
                     pos = self._stream(buf, pos, end, value)
                     stack = []
                 else:
-                    push(None)
-            elif buf[match.start()] not in b"\x00\t\n\f\r %":
-                push(None)  # a hex string or a stray delimiter; whitespace and comments are skipped
-        finish()
+                    trailer, stack = True, []
+                continue
+            if isinstance(top, _Container):
+                top.add(item)
+        self._finish(number, value)
 
     def _skip_string(self, buf: bytes, pos: int, end: int) -> int:
         depth = 1
@@ -294,13 +480,14 @@ class _PdfScan:
                 depth -= 1
         return min(pos, end)
 
-    def _stream(self, buf: bytes, pos: int, end: int, dictionary: Optional[Dict[bytes, Any]]) -> int:
+    def _stream(self, buf: bytes, pos: int, end: int, dictionary: Any) -> int:
         # Skips a stream body, reading it only when it is an object stream.
         if buf.startswith(b"\r\n", pos):
             pos += 2
         elif buf.startswith(b"\n", pos) or buf.startswith(b"\r", pos):
             pos += 1
-        dictionary = dictionary or {}
+        if not isinstance(dictionary, dict):
+            dictionary = {}
         length = dictionary.get(b"Length")
         stop = -1
         if type(length) is int and pos + length <= end:
@@ -313,58 +500,68 @@ class _PdfScan:
         if stop < 0:
             found = buf.find(_END_STREAM, pos, end)
             stop = found if found >= 0 else end
-        kind = dictionary.get(b"Type")
-        if isinstance(kind, _Name) and bytes(kind) == b"ObjStm":
-            self._object_stream(buf[pos:stop], dictionary)
+        if dictionary.get(b"Type") == b"ObjStm":
+            self._object_stream(buf, pos, stop, dictionary)
         return min(stop + len(_END_STREAM), end)
 
-    def _object_stream(self, raw: bytes, dictionary: Dict[bytes, Any]) -> None:
+    def _object_stream(self, buf: bytes, start: int, stop: int, dictionary: Dict[bytes, Any]) -> None:
         first = dictionary.get(b"First")
         if type(first) is not int:
             raise _Indeterminate()
         filters = dictionary.get(b"Filter")
-        if isinstance(filters, list) and len(filters) == 1:
+        if isinstance(filters, tuple):  # a one-name array
             filters = filters[0]
         if b"DecodeParms" in dictionary:
             raise _Indeterminate()
+        # Every object stream, stored or inflated, is charged to one budget
+        # before it is copied or parsed; past it the count is unknown.
         if filters is None:
-            content = raw
-        elif isinstance(filters, _Name) and bytes(filters) == b"FlateDecode":
+            if stop - start > self.object_stream_budget:
+                raise _Indeterminate()
+            self.object_stream_budget -= stop - start
+            content = buf[start:stop]
+        elif filters == b"FlateDecode":
             # Never inflate without a positive output cap: a zero cap means
             # "unlimited" to zlib, and a negative one raises.
-            if self.inflate_budget <= 0:
+            if self.object_stream_budget <= 0:
                 raise _Indeterminate()
             try:
-                content = zlib.decompressobj().decompress(raw, self.inflate_budget + 1)
+                content = zlib.decompressobj().decompress(memoryview(buf)[start:stop], self.object_stream_budget + 1)
             except (zlib.error, ValueError):
                 raise _Indeterminate() from None
-            if len(content) > self.inflate_budget:
+            if len(content) > self.object_stream_budget:
                 raise _Indeterminate()
-            self.inflate_budget -= len(content)
+            self.object_stream_budget -= len(content)
         else:
             raise _Indeterminate()
         if first > len(content):
             raise _Indeterminate()
-        header = content[:first].split()
-        if len(header) % 2:
-            raise _Indeterminate()
-        entries: List[Tuple[int, int]] = []
-        for index in range(0, len(header), 2):
+        # The header is read one pair at a time. Offsets increase (ISO 32000
+        # 7.5.7), so each object runs to the next one's offset and nothing but
+        # the previous pair is held.
+        body = len(content)
+        previous: Optional[Tuple[int, int]] = None
+        at = 0
+        while True:
             self.spend()
-            number_token, offset_token = header[index], header[index + 1]
-            if not (number_token.isdigit() and offset_token.isdigit()):
-                raise _Indeterminate()
+            match = _HEADER_PAIR.match(content, at, first)
+            if match is None:
+                break
+            at = match.end()
+            number_token, offset_token = match.group(1, 2)
             if max(len(number_token), len(offset_token)) > _PDF_MAX_INT_DIGITS:
                 raise _Indeterminate()
-            entries.append((int(number_token), int(offset_token)))
-        # Each object runs to the next one's offset, whatever order the header lists them in.
-        entries.sort(key=lambda entry: entry[1])
-        body = len(content) - first
-        for index, (number, offset) in enumerate(entries):
-            stop = entries[index + 1][1] if index + 1 < len(entries) else body
-            if offset > body:
+            entry = (int(number_token), first + int(offset_token))
+            if entry[1] > body or (previous is not None and entry[1] < previous[1]):
                 raise _Indeterminate()
-            self.parse(content, first + offset, first + min(stop, body), inner_number=number)
+            if previous is not None:
+                self.parse(content, previous[1], entry[1], inner_number=previous[0])
+            previous = entry
+        space = _HEADER_SPACE.match(content, at, first)
+        if space is None or space.end() != first:
+            raise _Indeterminate()
+        if previous is not None:
+            self.parse(content, previous[1], body, inner_number=previous[0])
 
     def page_count(self) -> int:
         catalog = self.objects.get(self.root) if self.root is not None else None
@@ -391,10 +588,17 @@ class _PdfScan:
                 raise _Indeterminate()
             if node.type == b"Page":
                 leaves += 1
-            elif node.type == b"Pages" and node.kids is not None:
-                pending.extend(node.kids)
-            else:
+                continue
+            if node.type != b"Pages":
                 raise _Indeterminate()
+            kids = node.kids
+            if kids is None and node.kids_ref is not None:
+                # /Kids held in an array object of its own.
+                held = self.objects.get(node.kids_ref)
+                kids = held.refs if held is not None else None
+            if kids is None:
+                raise _Indeterminate()
+            pending.extend(kids)
         # An understated /Count cannot hide pages, nor can an overstated one be ignored.
         return max(leaves, top.count or 0)
 
@@ -402,12 +606,13 @@ class _PdfScan:
 def count_pdf_pages(data: bytes) -> Optional[int]:
     """Counts a PDF's pages without rendering it, or returns None when unsure.
 
-    The count comes from the active page tree: the catalog the trailer names,
-    the latest revision of each object (including objects inside Flate object
-    streams) and the larger of the tree's leaves and its declared `/Count`.
-    Strings, comments and stream bodies are skipped, and escaped names are
-    decoded. The work is bounded and linear in the input, and this never
-    raises: None means the count is unknown and the caller must not rasterize.
+    The count comes from the active page tree: the catalog the last trailer or
+    cross-reference stream names, the latest revision of each object (including
+    objects inside object streams, and /Kids held in array objects) and the
+    larger of the tree's leaves and its declared `/Count`. Strings, comments
+    and stream bodies are skipped, and escaped names are decoded. Time and
+    memory are bounded and linear in the input, and this never raises: None
+    means the count is unknown and the caller must not rasterize.
     """
     scan = _PdfScan()
     try:

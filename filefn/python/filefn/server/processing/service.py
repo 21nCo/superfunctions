@@ -315,8 +315,12 @@ class ProcessingService:
                 chunks.append(chunk)
             if over_limit:
                 chunks.clear()
+                # Recorded before the stream is closed: an interrupted close
+                # (a cancellation or timeout the processor recovers from) must
+                # not lose the refusal.
+                rejection = refuse(ProcessingLimitError("bytes", max_bytes))
                 await _close_stream(stream)
-                raise refuse(ProcessingLimitError("bytes", max_bytes))
+                raise rejection
             data_cache = b"".join(chunks)
             return data_cache
 

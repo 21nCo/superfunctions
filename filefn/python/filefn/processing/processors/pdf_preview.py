@@ -5,6 +5,7 @@ from typing import Any, Callable, Optional, Tuple
 
 from ..limits import (
     INPUT_TOO_LARGE_ERROR,
+    PDF_FORMATS,
     ProcessingLimitError,
     count_pdf_pages,
     open_image_within_limits,
@@ -92,7 +93,9 @@ class PdfPreviewProcessor:
             from PIL import Image
 
             with io.BytesIO(pdf_data) as f:
-                with open_image_within_limits(f) as opened_image:
+                # Only a host-registered PDF opener renders the page, never an
+                # image loader, and its result is held to the pixel ceiling.
+                with open_image_within_limits(f, formats=PDF_FORMATS) as opened_image:
                     img = opened_image.copy()
                     img.thumbnail((size.width, size.height), Image.Resampling.LANCZOS)
                     out_buffer = io.BytesIO()

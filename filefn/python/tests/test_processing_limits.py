@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import struct
 import time
+import tracemalloc
 import warnings
 import zlib
 from types import SimpleNamespace
@@ -747,7 +749,7 @@ def _object_stream(number: int, content: bytes, first: int, flate: bool) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_object_stream_inflation_stays_within_its_budget_after_unfiltered_streams(
+async def test_unfiltered_object_streams_are_charged_to_the_object_stream_budget(
     monkeypatch: pytest.MonkeyPatch, render_spy: List[Any]
 ) -> None:
     import filefn.processing.limits as limits
@@ -757,15 +759,20 @@ async def test_object_stream_inflation_stays_within_its_budget_after_unfiltered_
     monkeypatch.setattr(limits, "_PDF_OBJECT_STREAM_BUDGET", budget)
     monkeypatch.setattr(limits, "zlib", spy)
     header = b"1 0 "
-    # An unfiltered object stream bigger than the whole inflate budget...
-    unfiltered = _object_stream(100, header + b"<< /Type /Catalog /Pages 2 0 R >>" + b" " * (budget * 2), len(header), flate=False)
-    # ...followed by a Flate stream that inflates far past it.
+    catalog = header + b"<< /Type /Catalog /Pages 2 0 R >>"
     bomb = _object_stream(101, b"2 0 " + b" " * (8 * 1024 * 1024), 4, flate=True)
-    document = _classic_pdf(_tree(1)[1:] + [unfiltered, bomb])
 
+    # A stored stream within the budget leaves the rest of it to inflation.
+    small = _object_stream(100, catalog, len(header), flate=False)
+    assert count_pdf_pages(_classic_pdf(_tree(1)[1:] + [small, bomb])) is None
+    assert spy.caps == [budget - len(catalog) + 1]
+
+    # One bigger than the whole budget ends the count before anything else is read.
+    spy.caps.clear()
+    unfiltered = _object_stream(100, catalog + b" " * (budget * 2), len(header), flate=False)
+    document = _classic_pdf(_tree(1)[1:] + [unfiltered, bomb])
     assert count_pdf_pages(document) is None
-    assert spy.caps and all(0 < cap <= budget + 1 for cap in spy.caps)
-    assert max(spy.outputs) <= budget + 1
+    assert spy.caps == []
 
     storage = ChunkedStorage([document])
     service = _service(storage, [create_pdf_preview_processor()])
@@ -774,3 +781,217 @@ async def test_object_stream_inflation_stays_within_its_budget_after_unfiltered_
     assert render_spy == []
     assert result["errors"] == [] and result["retryable"] is False
     assert {key.rsplit("-", 1)[-1] for key in storage.put_calls} == {"small.png", "medium.png", "large.png"}
+
+
+def _peak_allocation(data: bytes) -> int:
+    tracemalloc.start()
+    try:
+        assert count_pdf_pages(data) is None
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_object_stream_headers_are_read_without_materializing_them() -> None:
+    # A multi-MiB header of short numbers: every pair names an object at the
+    # same offset, so it is all header and nothing to count.
+    header = b"10 " * (2 * 1024 * 1024)
+    for flate in (False, True):
+        number, body = _object_stream(100, header + b"<< /Type /Page >>", len(header), flate=flate)
+        document = _classic_pdf([(number, body)])
+        # Bounded by the decoded stream itself (zlib holds its output blocks
+        # once while inflating), not by a list of its millions of tokens.
+        assert _peak_allocation(document) < (4 if flate else 2) * len(header)
+
+
+def test_deeply_nested_containers_are_not_followed() -> None:
+    for opener in (b"[", b"<<"):
+        document = b"%PDF-1.4\n1 0 obj\n" + opener * (1024 * 1024)
+        assert _peak_allocation(document) < 1024 * 1024
+    nested = b"<< /Type /Catalog /Pages 2 0 R /Deep " + b"[" * 64 + b"]" * 64 + b" >>"
+    assert count_pdf_pages(_classic_pdf([(1, nested)] + _tree(1)[1:])) is None
+    within = b"<< /Type /Catalog /Pages 2 0 R /Deep " + b"[" * 63 + b"]" * 63 + b" >>"
+    assert count_pdf_pages(_classic_pdf([(1, within)] + _tree(1)[1:])) == 1
+
+
+def _indirect_kids_tree(pages: int) -> List[Any]:
+    tree = _tree(pages)
+    tree[1] = (2, b"<< /Type /Pages /Count 1 /Kids 5 0 R >>")
+    return tree + [(5, b"[ %s ]" % b" ".join(b"%d 0 R" % (10 + index) for index in range(pages)))]
+
+
+@pytest.mark.asyncio
+async def test_a_page_tree_with_indirect_kids_is_counted_and_refused_over_the_ceiling(render_spy: List[Any]) -> None:
+    document = _classic_pdf(_indirect_kids_tree(2))
+    assert count_pdf_pages(document) == 2
+    # A /Kids array object that is not all references is not a tree.
+    broken = _indirect_kids_tree(2)
+    broken[-1] = (5, b"[ 10 0 R 11 ]")
+    assert count_pdf_pages(_classic_pdf(broken)) is None
+
+    storage = ChunkedStorage([document])
+    service = _service(storage, [create_pdf_preview_processor(PdfPreviewConfig(maxPages=1))])
+    result = await service.run_processing(_input(len(document), "application/pdf"), _ctx())
+
+    assert storage.put_calls == [] and render_spy == []
+    assert result["rejections"] == [f"pdf-preview: {INPUT_TOO_LARGE_ERROR}"]
+    assert result["retryable"] is False
+
+
+def test_only_a_trailer_or_cross_reference_stream_names_the_catalog() -> None:
+    decoy = [(50, b"<< /Type /Catalog /Pages 51 0 R >>"), (51, b"<< /Type /Pages /Count 1 /Kids [ 52 0 R ] >>"), (52, b"<< /Type /Page >>")]
+    xref_stream = (70, b"<< /Type /XRef /Root 1 0 R /Size 71 /W [ 1 2 1 ] /Length 4 >>\nstream\n\x01\x00\x00\x00\nendstream")
+    ordinary = (80, b"<< /Root 50 0 R >>")
+    stream_dict = (81, b"<< /Root 50 0 R /Length 2 >>\nstream\nxx\nendstream")
+    body = b"%PDF-1.5\n" + b"".join(
+        b"%d 0 obj\n%s\nendobj\n" % entry for entry in _tree(2) + decoy + [xref_stream, ordinary, stream_dict]
+    )
+
+    assert count_pdf_pages(body + b"startxref\n0\n%%EOF\n") == 2
+    # A later trailer still names the catalog.
+    assert count_pdf_pages(body + b"trailer\n<< /Root 50 0 R >>\n%%EOF\n") == 1
+    # And a /Root after the last trailer, outside one, changes nothing.
+    classic = _classic_pdf(_tree(2) + decoy)
+    assert count_pdf_pages(classic + b"90 0 obj\n<< /Root 50 0 R >>\nendobj\n") == 2
+
+
+class _BlockingCloseStream:
+    """A download stream whose close never finishes, so its caller must time out."""
+
+    def __init__(self, chunks: List[bytes]) -> None:
+        self.chunks = list(chunks)
+        self.close_started = False
+
+    def __aiter__(self) -> Any:
+        return self
+
+    async def __anext__(self) -> bytes:
+        if not self.chunks:
+            raise StopAsyncIteration
+        return self.chunks.pop(0)
+
+    async def aclose(self) -> None:
+        self.close_started = True
+        await asyncio.Event().wait()
+
+
+class RecoveringProcessor(DecodingProcessor):
+    """Gives up on a slow read and publishes a fallback instead."""
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        async def fallback() -> bytes:
+            try:
+                return await asyncio.wait_for(get_data(), timeout=0.05)
+            except (asyncio.TimeoutError, Exception):
+                return b"fallback"
+
+        return await super().process(input, fallback)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_survives_an_interrupted_stream_close() -> None:
+    stream = _BlockingCloseStream([b"a" * 6, b"a" * 6])
+    storage = ChunkedStorage([])
+
+    async def open_stream(key: str, target: Optional[str] = None) -> Any:
+        return stream
+
+    storage.open_download_stream = open_stream  # type: ignore[method-assign]
+    processor = RecoveringProcessor("recovering")
+    service = _service(storage, [processor], max_file_bytes=10)
+
+    result = await service.run_processing(_input(5), _ctx())
+
+    assert stream.close_started is True and processor.decoded == [len(b"fallback")]
+    assert storage.put_calls == []
+    assert result["rejections"] == [f"recovering: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the bytes limit (over 10)"]
+    assert result["errors"] == [] and result["retryable"] is False
+
+
+@pytest.fixture
+def pdf_opener(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
+    """Registers a stand-in PDF decoder with Pillow, as a host would."""
+    state: Dict[str, Any] = {"opened": [], "size": (40, 60)}
+
+    class FakePdfImageFile(ImageFile.ImageFile):
+        format = "PDF"
+        format_description = "test PDF opener"
+
+        def _open(self) -> None:
+            if self.fp.read(5) != b"%PDF-":
+                raise SyntaxError("not a PDF")
+            state["opened"].append(True)
+            self._mode = "RGB"
+            self._size = state["size"]
+
+        def load(self) -> Any:
+            if self._im is None:
+                self.im = Image.new("RGB", self.size, (200, 10, 10)).im
+            return Image.Image.load(self)
+
+    monkeypatch.setitem(Image.OPEN, "PDF", (FakePdfImageFile, lambda prefix: prefix[:5] == b"%PDF-"))
+    monkeypatch.setattr(Image, "ID", [*Image.ID, "PDF"])
+    return state
+
+
+@pytest.mark.asyncio
+async def test_a_counted_pdf_reaches_a_registered_pdf_decoder(pdf_opener: Dict[str, Any]) -> None:
+    within = await _pdf_preview(_pillow_pdf(2))
+    assert within.success is True and len(pdf_opener["opened"]) == 3
+    assert {artifact.metadata["renderMode"] for artifact in within.artifacts} == {"page-rasterized"}
+
+    pdf_opener["opened"].clear()
+    over = await _pdf_preview(_pillow_pdf(101))
+    assert (over.success, over.error, pdf_opener["opened"]) == (False, INPUT_TOO_LARGE_ERROR, [])
+
+    # The decoder's result is still held to the pixel ceiling.
+    pdf_opener["size"] = (10_001, 10_000)
+    huge = await _pdf_preview(_pillow_pdf(1))
+    assert (huge.success, huge.error, huge.artifacts) == (False, INPUT_TOO_LARGE_ERROR, [])
+
+
+@pytest.mark.asyncio
+async def test_without_a_registered_pdf_decoder_no_image_loader_renders_a_pdf() -> None:
+    # Bytes an image loader would accept, declared and counted as a PDF.
+    document = _classic_pdf(_tree(1)) + b"\n" + _png(8, 8)
+    result = await _pdf_preview(document)
+    assert result.success is True
+    assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
+
+
+def _gif_header_only(screen: Any, frame: Any) -> bytes:
+    """A GIF with a logical screen and one frame descriptor, and no pixel data."""
+    return (
+        b"GIF89a"
+        + struct.pack("<HHBBB", screen[0], screen[1], 0, 0, 0)
+        + b"\x21\xfe\x03abc\x00"  # a comment extension, skipped on the way to the frame
+        + b"\x21\xf9\x04\x08\x00\x00\x00\x00"  # graphic control: restore to background
+        + b"\x2c"
+        + struct.pack("<HHHHB", 0, 0, frame[0], frame[1], 0)
+        + b"\x02\x02\x44\x01\x00\x3b"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run", [_thumbnail, _transform])
+@pytest.mark.parametrize("screen,frame", [((10_001, 10_000), (1, 1)), ((1, 1), (10_001, 10_000))])
+async def test_a_gif_canvas_over_the_ceiling_is_refused_before_pillow_opens_it(
+    run: Any, screen: Any, frame: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PIL import GifImagePlugin
+
+    opened: List[Any] = []
+    original = GifImagePlugin.GifImageFile._open
+
+    def spy_open(self: Any) -> None:
+        opened.append(True)
+        original(self)
+
+    monkeypatch.setattr(GifImagePlugin.GifImageFile, "_open", spy_open)
+    result = await run(_gif_header_only(screen, frame))
+    assert (result.success, result.error, result.artifacts, opened) == (False, INPUT_TOO_LARGE_ERROR, [], [])
+
+    small = io.BytesIO()
+    Image.new("P", (8, 8)).save(small, format="GIF")
+    control = await run(small.getvalue())
+    assert control.success is True and opened == [True]
