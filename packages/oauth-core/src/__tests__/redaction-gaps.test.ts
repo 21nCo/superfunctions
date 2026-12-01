@@ -1005,6 +1005,10 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
       expect(redactOAuthValue(value)).not.toMatch(/test-left|test-right|test-tail/);
       expect(redactOAuthValue(value)).toMatch(/&view=ok$/);
     }
+    // A fragment of an earlier URL in the same text does not count.
+    expect(redactOAuthValue(
+      `see https://one.test/#x then https://two.test/?next=https://host.test&token=test-left${AT}test-right#authorization=Digest response=test-digest statusCode=500`,
+    )).not.toMatch(/test-left|test-right|test-digest/);
     // A `;key=` assignment in the nested URL still names the credential.
     for (const query of [`https://host.test;token=test-left${AT}test-right&view=ok`, `next=https://host.test;token=test-left${AT}test-right&view=ok`]) {
       for (const value of [`/cb?${query}`, `https://app.test/cb?${query}`, new URL(`https://app.test/cb?${query}`), `see https://app.test/cb?${query} statusCode=500`]) {
@@ -1052,9 +1056,11 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
     }
     // Bare `&` segments that the unclosed quote may hold are masked too.
     for (const quote of ['"', "%22"]) {
-      const redacted = redactOAuthValue(`/cb?%74oken=${quote}test-first&token=${quote}${LINK}&test-tail&view=ok`) as string;
-      expect(redacted).not.toMatch(/test-first|test-link-token|test-tail/);
-      expect(redacted).toMatch(/&view=ok$/);
+      for (const tail of ["&test-tail", "&=test-tail"]) {
+        const redacted = redactOAuthValue(`/cb?%74oken=${quote}test-first&token=${quote}${LINK}${tail}&view=ok`) as string;
+        expect(redacted).not.toMatch(/test-first|test-link-token|test-tail/);
+        expect(redacted).toMatch(/&view=ok$/);
+      }
     }
     // Text glued to a raw quote in a path is still part of the credential.
     for (const value of [`/cb;%74oken="test-first"${LINK}?view=ok`, `https://app.test/cb;%74oken="test-first"${LINK}`]) {

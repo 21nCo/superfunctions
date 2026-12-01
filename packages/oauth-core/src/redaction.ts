@@ -944,7 +944,11 @@ function stripEmbeddedUserinfo(
   redactionMarker = REDACTED,
 ): string {
   if (!value.includes("@")) return value;
-  const firstHash = value.indexOf("#");
+  // The last `#` and the last break between URLs in text (whitespace, `<`,
+  // `>` or a quote) before the current scheme, read forward once.
+  let lastHash = -1;
+  let lastBreak = -1;
+  let scanned = 0;
   let stripped = "";
   let cursor = 0;
   SCHEME_RUN.lastIndex = 0;
@@ -967,7 +971,11 @@ function stripEmbeddedUserinfo(
     // ends with that parameter, at `&`, or at `#` unless it is already in a
     // fragment (`#/r?next=…`), where a further `#` is data.
     const parameter = schemeStart > 0 && "=?&".includes(value[schemeStart - 1]);
-    const inFragment = firstHash !== -1 && firstHash < schemeStart;
+    for (; scanned < schemeStart; scanned += 1) {
+      if (value[scanned] === "#") lastHash = scanned;
+      else if (/[\s<>"']/.test(value[scanned])) lastBreak = scanned;
+    }
+    const inFragment = lastHash > lastBreak;
     const parameterEnds = `${parameter ? (inFragment ? "&" : "&#") : ""}${textEnds}`;
     const removal = findUserinfoEnd(value, authorityStart, delimiters, parameterEnds, depth, mode === "url");
     if (removal === undefined) continue;
@@ -1171,7 +1179,7 @@ function maskQuotedCredentials(
 
 /**
  * Where a URL parameter value that starts at `start` ends: at `&` or `#`,
- * past any bare `&` segment without `=` (`a&b` in `token="a&b&view=ok`),
+ * past any `&` segment without a named key (`b` or `=b` in `token="a&b&view=ok`),
  * which an unclosed quote may still hold. Each character is read once.
  */
 function parameterValueEnd(value: string, start: number): number {
@@ -1181,7 +1189,8 @@ function parameterValueEnd(value: string, start: number): number {
     if (value[end] !== "&") return end;
     let next = end + 1;
     while (next < value.length && !"&#=".includes(value[next])) next += 1;
-    if (value[next] === "=") return end;
+    // A named parameter ends the value; an empty key (`&=…`) does not.
+    if (value[next] === "=" && next > end + 1) return end;
     end = next;
   }
 }
