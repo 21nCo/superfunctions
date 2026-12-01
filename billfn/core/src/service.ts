@@ -2291,7 +2291,14 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             // dead-lettered without running (`exhaustedWebhookRetry`). The delivery cap, above both bounds, ends the
             // message whether or not its job can be marked: one another run holds is left to that run and to backfills.
             const atDeliveryCap = claimed.attempt >= WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS;
-            const exhausted = await exhaustWebhookRetry(claimed.payload.jobId, error, atDeliveryCap);
+            const exhausted = await exhaustWebhookRetry(claimed.payload.jobId, error, atDeliveryCap).catch((markError: unknown) => {
+              // At the cap a failed job-store write does not keep the message alive: it is dead-lettered all the same,
+              // and its event stays unprocessed for an operator (a by-ID run or a new replay).
+              if (atDeliveryCap) {
+                return false;
+              }
+              throw markError;
+            });
             if (exhausted || atDeliveryCap) {
               await queue.fail(claimed.id, { deadLetter: true, reason, ...fence });
             } else {
@@ -4830,13 +4837,16 @@ async function readRefundLedgerOrLegacy(deps: ServiceDeps, key: RefundLedgerKey)
  * Applies `change` to a copy of the charge's ledger and writes it as one conditional write on the revision it read,
  * reading and deciding again when another write came first. `change` returns false to leave the ledger as it is; an
  * error it throws is the caller's answer. Correctness rests on this single-record write alone, not on transactions.
+ * `change` is also given the clock read before this pass read the ledger (`readAt`): the ledger holds everything
+ * written by then, so a decision that judges time by it never misses a write that landed during the read.
  */
 async function updateRefundLedger(
   deps: ServiceDeps,
   key: RefundLedgerKey,
-  change: (ledger: RefundLedger) => boolean
+  change: (ledger: RefundLedger, readAt: number) => boolean
 ): Promise<RefundLedger> {
   for (let attempt = 0; attempt < REFUND_LEDGER_WRITE_ATTEMPTS; attempt += 1) {
+    const readAt = deps.now().getTime();
     const current = await readRefundLedger(deps, key.id);
     const legacy = await readLegacyRefundEntries(deps, key);
     const now = toIsoString(deps.now());
@@ -4844,7 +4854,7 @@ async function updateRefundLedger(
     // decision sees them, and concurrent writers converge on one record that includes them.
     const next: RefundLedger = current ? structuredClone(current) : { ...key, entries: {}, revision: 0, createdAt: now, updatedAt: now };
     const folded = foldLegacyRefundEntries(next, legacy);
-    if (!change(next) && !folded) {
+    if (!change(next, readAt) && !folded) {
       return current ?? next;
     }
     next.revision = (current?.revision ?? 0) + 1;
@@ -5576,8 +5586,9 @@ async function settleRefundFromEvent(
   const key: RefundLedgerKey = { id: chosen.ledger.id, provider, reference: chosen.ledger.reference };
   let settled: string[] = [];
   let changed = false;
-  await updateRefundLedger(deps, key, (ledger) => {
-    const decidedAt = deps.now().getTime();
+  // Each pass decides by the clock read before its own ledger read, as the first scan does: a terminal ambiguous or
+  // unmatched result here writes nothing, so no revision check would catch an answer recorded during the read.
+  await updateRefundLedger(deps, key, (ledger, decidedAt) => {
     const result = correlateRefundSettlement(ledger, event, settlement, decidedAt, receivedAt);
     if (result === 'defer') {
       throw refundSettlementDeferred(settlement, receivedAt, decidedAt);

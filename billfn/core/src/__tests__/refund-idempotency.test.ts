@@ -907,6 +907,56 @@ describe('refund events that do not identify one refund', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
+  // Delta review (gpt-6.2-sol): the conditional update that settles a chosen refund decides by its own pre-read clock too.
+  it('settles a lost-answer refund chosen by the first scan when another refund answers while the settling update reads the ledger', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const tracked: string[] = [];
+    const env = await setup([SUBJECT], { now: () => new Date(now), metrics: { track: (event: string) => void tracked.push(event) } as never });
+    heldAnswer(env);
+    void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    // A's own failure, dated t+100 and delivered at t+120, once A's answer window has closed.
+    const event = refundEvent('evt_a_failed', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }, new Date(now + 100_000).toISOString());
+    now += 120_000;
+    let answerB!: ReturnType<typeof heldAnswer>;
+    let refundB!: Promise<unknown>;
+    let reads = 0;
+    let nested = false;
+    env.hooks.afterFindOne = async (args) => {
+      if (nested || args.model !== 'refundLedgers') {
+        return;
+      }
+      reads += 1;
+      nested = true;
+      if (reads === 1) {
+        // After the first scan's read: B is admitted at t+125, within the event's clock skew.
+        now += 5_000;
+        answerB = heldAnswer(env);
+        refundB = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 200 });
+        await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(2));
+        now += 119_000; // t+244: B still awaits its answer when the settling update reads the ledger
+      } else if (reads === 2) {
+        answerB({ operationStatus: 'applied', providerRefundId: 'ref_b' });
+        await refundB;
+        now += 2_000; // t+246: past B's answer window
+      }
+      nested = false;
+    };
+    await expect(env.deliverRetried([event])).resolves.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated' } });
+    env.hooks.afterFindOne = undefined;
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(tracked.some((name) => name.endsWith('refund.settlement.ambiguous'))).toBe(false);
+    await env.deliver([event]);
+    const rows = await env.refunds();
+    expect(rows.find((row) => row.amount === 300)).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_a_failed' }) }
+    });
+    expect(rows.find((row) => row.amount === 200)).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_b' });
+    expect(rows.find((row) => row.amount === 200)?.metadata?.billfnSettlement).toBeUndefined();
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
   it('settles a refund the provider refused by the id it named, not a later full refund that timed out', async () => {
     const env = await setup();
     env.refundCharge.mockRejectedValueOnce(
@@ -4120,6 +4170,44 @@ describe("deferred settlement retries end by their event's settleBy, which later
     for (let delivery = 0; delivery < 3; delivery += 1) {
       await run();
     }
+    await expectEventApplied(env);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  // Delta review (gpt-6.2-sol): no job-store write the cap attempts can keep its message alive.
+  it.each([
+    ['its run lost its claim and the return to backfills', 'unqueued'],
+    ['its run recorded the failure and the spent mark', 'exhausted']
+  ])('dead-letters a retry message at its delivery cap when %s cannot be written, leaving the event to an operator', async (_case, failingWrite) => {
+    const { env, queue, run, set } = await lostAnswerWithEvent(true);
+    set(15); await run();
+    set(30);
+    await spendDeliveriesBeforeCap(queue!);
+    const [retry] = await deferredRetries(env);
+    let claimArmed = failingWrite === 'unqueued';
+    let failed = false;
+    env.hooks.beforeUpdateMany = (args) => {
+      if (args.model !== 'reconciliationJobs') {
+        return;
+      }
+      if (claimArmed && args.data?.status === 'running') {
+        claimArmed = false;
+        args.where = [...(args.where ?? []), { field: 'id', value: 'claim-lost' }].map((clause) => ({ operator: 'eq', ...clause }));
+      } else if (args.data?.deferredHistoryRetry === failingWrite) {
+        failed = true;
+        throw new Error('job store unavailable');
+      }
+    };
+    await expect(createBillFnReconciliationWorker(env.billfnConfig).runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+    env.hooks.beforeUpdateMany = undefined;
+    expect(failed).toBe(true);
+    set(30 + 60 * 60);
+    expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    const [after] = await deferredRetries(env);
+    expect(after).toMatchObject({ status: 'failed', deferredHistoryRetry: 'queued' });
+
+    // An operator's by-ID run settles A from its event once A's answer window has passed.
+    await expect(createBillFn(env.billfnConfig).runReconciliationJob({ jobId: retry!.id })).resolves.toMatchObject({ ok: true });
     await expectEventApplied(env);
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
