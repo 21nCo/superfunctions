@@ -1341,7 +1341,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       const dispatchReference = providerChargeId ?? subscription.providerSubscriptionId ?? `subscription:${subscription.id}`;
       const ledgerKey = buildRefundLedgerKey(providerName, dispatchReference);
       // A full refund the ledger already refuses is answered without writing a refund (or with the refund a
-      // concurrent call with this key wrote); the admission below decides again for one that passes.
+      // concurrent call with this key wrote); the admission below decides again for one that passes. A refusal that
+      // rests only on refunds an earlier release stored without following their settlement asks the provider first.
+      if (mode === 'full') {
+        await releaseFailedLegacyFullRefunds(deps, ledgerKey, provider, providerChargeId);
+      }
       const repeated = mode === 'full' ? await findLedgerRepeatedFullRefund(deps, ledgerKey) : null;
       if (repeated) {
         const raced = await answerStoredKey();
@@ -4439,7 +4443,11 @@ interface RefundLedgerEntry {
   providerRefundId?: string;
   clientAction?: BillFnRefund['clientAction'];
   dispatchError?: Record<string, unknown>;
-  settlement?: { providerEventId: string; outcome: 'succeeded' | 'failed'; occurredAt?: string };
+  /**
+   * The provider's settlement: the verified event that reported it, or (`source: 'provider_read'`, without an event id)
+   * a read of the refund from the provider (`releaseFailedLegacyFullRefunds`).
+   */
+  settlement?: { providerEventId?: string; outcome: 'succeeded' | 'failed'; occurredAt?: string; source?: 'provider_read' };
   /** A refund stored before ledgers existed (a row without `dispatchReference`), copied from its row. */
   legacy?: boolean;
   /**
@@ -4669,6 +4677,72 @@ function findRepeatedFullRefund(ledger: RefundLedger, refundId: string): string 
 /** `findRepeatedFullRefund` on the charge's ledger as it reads now, for a full refund not yet written. */
 async function findLedgerRepeatedFullRefund(deps: ServiceDeps, key: RefundLedgerKey) {
   return findRepeatedFullRefund(await readRefundLedgerOrLegacy(deps, key), '');
+}
+
+/**
+ * Settles as failed the legacy full refunds holding the charge that the provider reports failed, before a full refund
+ * is refused because of them. A release before 0.9.0 stored a refund in its dispatch answer's status and never followed
+ * the provider's settlement (it consumed a later `refund.failed` without touching the row, so no event settles it now).
+ * The provider is asked (`getRefund`) only when every live full refund of the charge is such a legacy refund that no
+ * settlement touched and that names its provider refund id, one read per refund, outside the ledger write. Those it
+ * reports `failed` are settled in one conditional ledger write, each only while its entry is still as read, and their
+ * rows follow. Any other answer, a failed read, a legacy refund without a provider refund id or an adapter without the
+ * read changes nothing, so the refusal stands. Legacy partial refunds that cover the charge are not read.
+ */
+async function releaseFailedLegacyFullRefunds(
+  deps: ServiceDeps,
+  key: RefundLedgerKey,
+  provider: BillFnProviderAdapter,
+  providerChargeId: string | undefined
+) {
+  if (!provider.getRefund) {
+    return;
+  }
+  const ledger = await readRefundLedgerOrLegacy(deps, key);
+  const held = Object.entries(ledger.entries).filter(
+    ([, entry]) => entry.mode === 'full' && (entry.status === 'pending' || entry.status === 'succeeded')
+  );
+  if (held.length === 0 || held.some(([, entry]) => !entry.legacy || entry.settlement || !entry.providerRefundId)) {
+    return;
+  }
+  for (const [, entry] of held) {
+    try {
+      const state = await provider.getRefund({
+        providerRefundId: entry.providerRefundId!,
+        ...(providerChargeId ? { providerChargeId } : {})
+      });
+      if (state.status !== 'failed' || state.providerRefundId !== entry.providerRefundId) {
+        return;
+      }
+    } catch {
+      deps.metrics.track('refund.legacy_read_failed', { provider: key.provider });
+      return;
+    }
+  }
+  const released: string[] = [];
+  try {
+    await updateRefundLedger(deps, key, (next) => {
+      released.length = 0;
+      for (const [refundId, read] of held) {
+        const entry = next.entries[refundId];
+        if (!entry || stableJson(entry) !== stableJson(read)) {
+          continue;
+        }
+        next.entries[refundId] = { ...entry, status: 'failed', settlement: { outcome: 'failed', source: 'provider_read' } };
+        released.push(refundId);
+      }
+      return released.length > 0;
+    });
+  } catch {
+    deps.metrics.track('refund.failure_not_recorded', { provider: key.provider });
+    return;
+  }
+  for (const refundId of released) {
+    deps.metrics.track('refund.settled', { provider: key.provider, outcome: 'failed' });
+    await syncRefundRow(deps, key, refundId).catch(() =>
+      deps.metrics.track('refund.failure_not_recorded', { provider: key.provider })
+    );
+  }
 }
 
 function repeatedFullRefundError(reason: string, refundDispatch?: 'not_sent') {

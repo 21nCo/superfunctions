@@ -1490,6 +1490,130 @@ describe('refunds an earlier release writes after the charge ledger exists', () 
   });
 });
 
+describe('legacy full refunds read from the provider before a full refund is refused', () => {
+  type GetRefund = NonNullable<BillFnProviderAdapter['getRefund']>;
+  /** Gives the test provider the refund read; `getRefund` answers as `read` does. */
+  function withRefundRead(env: Awaited<ReturnType<typeof setup>>, read: GetRefund) {
+    const getRefund = vi.fn<GetRefund>(read);
+    env.billfnConfig.providers.dodo!.getRefund = getRefund;
+    return getRefund;
+  }
+  const legacyRow = async (env: Awaited<ReturnType<typeof setup>>) =>
+    (await env.refunds()).find((row) => row.id === 'rfd_legacy_full');
+
+  it.each([
+    ['after a partial refund created the ledger', true],
+    ['with no ledger yet', false]
+  ])('sends a full refund once the provider reports the legacy full refund failed, %s', async (_when, partialFirst) => {
+    const env = await setup();
+    if (partialFirst) {
+      await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 100 });
+    }
+    // 0.8.x stored the accepted refund as succeeded and consumed its later refund.failed without touching the row.
+    await storeLegacyRefund(env, { id: 'rfd_legacy_full', providerRefundId: 'ref_legacy' });
+    const getRefund = withRefundRead(env, async (input) => ({ providerRefundId: input.providerRefundId, status: 'failed' }));
+
+    const fresh = await env.billfn.refundCharge({ subject: SUBJECT, idempotencyKey: 'after-legacy-failed' });
+
+    expect(fresh.ok && fresh.data.refund.status).toBe('succeeded');
+    expect(getRefund).toHaveBeenCalledWith({ providerRefundId: 'ref_legacy', providerChargeId: env.charge });
+    expect(env.refundCharge).toHaveBeenCalledTimes(partialFirst ? 2 : 1);
+    expect(await legacyRow(env)).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: { outcome: 'failed', source: 'provider_read' } }
+    });
+    // The charge is held again by the refund just sent.
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({ details: { reason: 'charge_fully_refunded' } });
+    expect(env.refundCharge).toHaveBeenCalledTimes(partialFirst ? 2 : 1);
+  });
+
+  it.each([
+    ['succeeded', { providerRefundId: 'ref_legacy', status: 'succeeded' }],
+    ['pending', { providerRefundId: 'ref_legacy', status: 'pending' }],
+    ['failed under another refund id', { providerRefundId: 'ref_other', status: 'failed' }]
+  ] as const)('keeps refusing when the provider reports the legacy full refund %s', async (_state, state) => {
+    const env = await setup();
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 100 });
+    await storeLegacyRefund(env, { id: 'rfd_legacy_full', providerRefundId: 'ref_legacy' });
+    const getRefund = withRefundRead(env, async () => ({ ...state }));
+
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({
+      code: 'BILLFN_CONFLICT',
+      details: { reason: 'charge_fully_refunded' }
+    });
+    expect(getRefund).toHaveBeenCalledTimes(1);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    const row = await legacyRow(env);
+    expect(row).toMatchObject({ status: 'succeeded' });
+    expect(row?.metadata).toBeUndefined();
+  });
+
+  it('keeps refusing when the refund read fails', async () => {
+    const env = await setup();
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 100 });
+    await storeLegacyRefund(env, { id: 'rfd_legacy_full', providerRefundId: 'ref_legacy' });
+    withRefundRead(env, async () => {
+      throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'Dodo HTTP deadline' });
+    });
+
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({ details: { reason: 'charge_fully_refunded' } });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    expect(await legacyRow(env)).toMatchObject({ status: 'succeeded' });
+  });
+
+  it('does not read a legacy full refund stored without its provider refund id, and keeps refusing', async () => {
+    const env = await setup();
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 100 });
+    await storeLegacyRefund(env, { id: 'rfd_legacy_full' });
+    const getRefund = withRefundRead(env, async (input) => ({ providerRefundId: input.providerRefundId, status: 'failed' }));
+
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({ details: { reason: 'charge_fully_refunded' } });
+    expect(getRefund).not.toHaveBeenCalled();
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps refusing with an adapter that cannot read a refund', async () => {
+    const env = await setup();
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 100 });
+    await storeLegacyRefund(env, { id: 'rfd_legacy_full', providerRefundId: 'ref_legacy' });
+    expect(env.billfnConfig.providers.dodo!.getRefund).toBeUndefined();
+
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({ details: { reason: 'charge_fully_refunded' } });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not read when a full refund this release sent holds the charge beside a legacy one', async () => {
+    const env = await setup();
+    await env.billfn.refundCharge({ subject: SUBJECT });
+    await storeLegacyRefund(env, { id: 'rfd_legacy_full', providerRefundId: 'ref_legacy' });
+    const getRefund = withRefundRead(env, async (input) => ({ providerRefundId: input.providerRefundId, status: 'failed' }));
+
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({ details: { reason: 'charge_fully_refunded' } });
+    expect(getRefund).not.toHaveBeenCalled();
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps refusing when the legacy row changes while the provider is read', async () => {
+    const env = await setup();
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 100 });
+    await storeLegacyRefund(env, { id: 'rfd_legacy_full', status: 'pending', operationStatus: 'pending', providerRefundId: 'ref_legacy' });
+    withRefundRead(env, async (input) => {
+      // A 0.8.x instance records the refund's answer meanwhile.
+      await env.db.updateMany({
+        model: 'refunds',
+        where: [{ field: 'id', operator: 'eq', value: 'rfd_legacy_full' }],
+        data: { status: 'succeeded', operationStatus: 'applied', updatedAt: '2026-11-02T00:00:00.000Z' },
+        namespace: 'billfn'
+      });
+      return { providerRefundId: input.providerRefundId, status: 'failed' };
+    });
+
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({ details: { reason: 'charge_fully_refunded' } });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+    expect(await legacyRow(env)).toMatchObject({ status: 'succeeded' });
+  });
+});
+
 describe('a refund call that stops between its admission and the provider', () => {
   it('marks the refund failed and not sent when its admission was written but not acknowledged', async () => {
     const env = await setup();

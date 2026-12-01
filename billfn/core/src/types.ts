@@ -609,6 +609,21 @@ export interface BillFnRefundChargeInput {
   recordChargeTotal?: (amount: number) => Promise<void>;
 }
 
+/** The provider refund `BillFnProviderAdapter.getRefund` reads. */
+export interface BillFnGetRefundInput {
+  providerRefundId: string;
+  /** The charge BillFn sent the refund against: an adapter rejects a refund the provider reports for another charge. */
+  providerChargeId?: string;
+}
+
+/** A provider refund as the provider reports it now. */
+export interface BillFnProviderRefundState {
+  providerRefundId: string;
+  /** `succeeded` or `failed` once the provider settled it; `pending` for every other state. */
+  status: 'succeeded' | 'pending' | 'failed';
+  raw?: Record<string, unknown>;
+}
+
 export interface BillFnRestorePurchasesInput {
   billingAccount: BillFnBillingAccount;
   plan: BillFnPlanDefinition;
@@ -655,6 +670,12 @@ export interface BillFnProviderAdapter {
    * and otherwise keeps it pending for the provider's refund event.
    */
   refundCharge?(input: BillFnRefundChargeInput): Promise<BillFnProviderOperationResult>;
+  /**
+   * Reads one refund's current status from the provider. BillFn reads it only before refusing a full refund because
+   * of a refund an earlier release stored as `succeeded` or `pending` without following the provider's settlement:
+   * the refusal stands unless the provider reports that refund `failed`. It throws when the refund cannot be read.
+   */
+  getRefund?(input: BillFnGetRefundInput): Promise<BillFnProviderRefundState>;
   restorePurchases?(input: BillFnRestorePurchasesInput): Promise<BillFnVerifiedBillingState[]>;
   /** Returns null when the provider has no such subscription. */
   importSubscription?(input: BillFnImportSubscriptionInput): Promise<BillFnVerifiedBillingState | null>;

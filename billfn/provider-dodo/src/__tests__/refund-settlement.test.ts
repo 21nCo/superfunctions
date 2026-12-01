@@ -25,6 +25,8 @@ function createDodoApi(answerRefund: RefundAnswer) {
   let payment: Record<string, unknown> | null = null;
   const refundPosts: unknown[] = [];
   const reads = { fail: false };
+  /** Refunds `GET /refunds/{id}` reads, by id. */
+  const storedRefunds: Record<string, Record<string, unknown>> = {};
   const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname;
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
@@ -61,6 +63,9 @@ function createDodoApi(answerRefund: RefundAnswer) {
       }
       return Response.json(payment);
     }
+    if (init?.method === 'GET' && path.startsWith('/refunds/') && storedRefunds[path.slice('/refunds/'.length)]) {
+      return Response.json(storedRefunds[path.slice('/refunds/'.length)]);
+    }
     if (init?.method === 'POST' && path === '/refunds' && payment) {
       refundPosts.push(body);
       return answerRefund();
@@ -71,7 +76,7 @@ function createDodoApi(answerRefund: RefundAnswer) {
   const listRefund = (refund: Record<string, unknown>) => {
     (payment!.refunds as unknown[]).push(refund);
   };
-  return { fetchMock, refundPosts, reads, listRefund };
+  return { fetchMock, refundPosts, reads, listRefund, storedRefunds };
 }
 
 /** A Dodo webhook delivery signed as Standard Webhooks specifies. */
@@ -118,7 +123,7 @@ async function purchased(answerRefund: RefundAnswer) {
     throw new Error('expected a verified checkout');
   }
   const refunds = () => db.findMany<BillFnRefund>({ model: 'refunds', where: [], namespace: 'billfn' });
-  return { billfn, subject, api, refunds };
+  return { billfn, subject, api, refunds, db };
 }
 
 describe('Dodo refund settlement', () => {
@@ -326,5 +331,79 @@ describe('Dodo refund settlement', () => {
     expect(rows.find((row) => !row.providerRefundId)).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
     await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
     expect(env.api.refundPosts).toHaveLength(2);
+  });
+});
+
+describe('Dodo refund reads', () => {
+  const readOne = async (refund: Record<string, unknown> | Response, input = { providerRefundId: 'ref_dodo_read', providerChargeId: 'pay_dodo_lifetime' }) => {
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      expect(init?.method).toBe('GET');
+      expect(new URL(String(url)).pathname).toBe('/refunds/ref_dodo_read');
+      return refund instanceof Response ? refund : Response.json(refund);
+    }) as typeof fetch;
+    const provider = createDodoProvider({ apiKey: 'test-key', fetch: fetchMock, webhookSecret });
+    return provider.getRefund!(input);
+  };
+
+  it.each([
+    ['succeeded', 'succeeded'],
+    ['failed', 'failed'],
+    ['pending', 'pending'],
+    ['review', 'pending'],
+    [undefined, 'pending']
+  ])('reads a refund Dodo reports as %s as %s', async (dodoStatus, status) => {
+    await expect(
+      readOne({ refund_id: 'ref_dodo_read', payment_id: 'pay_dodo_lifetime', ...(dodoStatus ? { status: dodoStatus } : {}) })
+    ).resolves.toMatchObject({ providerRefundId: 'ref_dodo_read', status });
+  });
+
+  it('throws for a refund of another payment, another refund, or a failed read', async () => {
+    await expect(readOne({ refund_id: 'ref_dodo_read', payment_id: 'pay_other', status: 'failed' })).rejects.toMatchObject({
+      code: 'BILLFN_PROVIDER_ERROR'
+    });
+    await expect(readOne({ refund_id: 'ref_other', payment_id: 'pay_dodo_lifetime', status: 'failed' })).rejects.toMatchObject({
+      code: 'BILLFN_PROVIDER_ERROR'
+    });
+    await expect(readOne(Response.json({ message: 'not found' }, { status: 404 }))).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
+  });
+
+  it('sends a full refund once Dodo reports the refund an earlier release stored as succeeded failed, and refuses while it reports succeeded', async () => {
+    const env = await purchased(async () => Response.json({ refund_id: 'ref_dodo_new', payment_id: 'pay_dodo_lifetime', status: 'pending' }));
+    const [subscription] = await env.db.findMany<{ id: string; billingAccountId: string }>({ model: 'subscriptions', where: [], namespace: 'billfn' });
+    // A row 0.8.x wrote (no dispatchReference) after Dodo accepted the refund; it never followed the refund's settlement.
+    await env.db.create({
+      model: 'refunds',
+      data: {
+        id: 'rfd_legacy_full',
+        billingAccountId: subscription!.billingAccountId,
+        subscriptionId: subscription!.id,
+        provider: 'dodo',
+        providerChargeId: 'pay_dodo_lifetime',
+        providerRefundId: 'ref_dodo_legacy',
+        mode: 'full',
+        currency: 'USD',
+        status: 'succeeded',
+        operationStatus: 'applied',
+        createdAt: '2026-11-01T00:00:00.000Z',
+        updatedAt: '2026-11-01T00:00:00.000Z'
+      },
+      namespace: 'billfn'
+    });
+    env.api.storedRefunds.ref_dodo_legacy = { refund_id: 'ref_dodo_legacy', payment_id: 'pay_dodo_lifetime', status: 'succeeded' };
+
+    await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toMatchObject({
+      code: 'BILLFN_CONFLICT',
+      details: { reason: 'charge_fully_refunded' }
+    });
+    expect(env.api.refundPosts).toHaveLength(0);
+
+    env.api.storedRefunds.ref_dodo_legacy.status = 'failed';
+    const sent = await env.billfn.refundCharge({ subject: env.subject });
+    expect(sent.ok && sent.data.refund).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_dodo_new' });
+    expect(env.api.refundPosts).toHaveLength(1);
+    expect((await env.refunds()).find((row) => row.id === 'rfd_legacy_full')).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: { outcome: 'failed', source: 'provider_read' } }
+    });
   });
 });

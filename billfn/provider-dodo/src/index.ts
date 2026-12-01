@@ -2,6 +2,7 @@ import type {
   BillFnCancelSubscriptionInput,
   BillFnChangeSubscriptionInput,
   BillFnCreateCheckoutInput,
+  BillFnGetRefundInput,
   BillFnImportSubscriptionInput,
   BillFnParseWebhookInput,
   BillFnParsedRefundSettlement,
@@ -9,6 +10,7 @@ import type {
   BillFnParsedWebhookEvent,
   BillFnProviderAdapter,
   BillFnProviderOperationResult,
+  BillFnProviderRefundState,
   BillFnRefundChargeInput,
   BillFnRestorePurchasesInput,
   BillFnResumeSubscriptionInput,
@@ -596,6 +598,25 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
         providerRefundId: readString(refund, ['refund_id', 'id']),
         raw: committedRaw(response)
       } satisfies BillFnProviderOperationResult;
+    },
+    async getRefund(input: BillFnGetRefundInput): Promise<BillFnProviderRefundState> {
+      // A failed read throws: BillFn then keeps refusing on the refund it asked about.
+      const refund = await get('refunds', input.providerRefundId);
+      const providerRefundId = readString(refund, ['refund_id']);
+      const paymentId = readString(refund, ['payment_id']);
+      if (providerRefundId !== input.providerRefundId || (input.providerChargeId && paymentId !== input.providerChargeId)) {
+        throw createBillFnError({
+          code: 'BILLFN_PROVIDER_ERROR',
+          message: 'Dodo returned a refund other than the one read, or of another payment'
+        });
+      }
+      // Dodo's refund statuses: succeeded, failed, pending and review; any other is read as not yet settled.
+      const status = readString(refund, ['status']);
+      return {
+        providerRefundId,
+        status: status === 'succeeded' || status === 'failed' ? status : 'pending',
+        raw: refund
+      };
     },
     async restorePurchases(input: BillFnRestorePurchasesInput) {
       const isSubscription = input.price.kind === 'subscription';

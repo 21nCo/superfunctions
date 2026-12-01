@@ -246,6 +246,23 @@ before them: one an earlier release writes while 0.9.0 also runs (a rolling
 deploy, or after a rollback) is seen by the next decision, and follows its row
 until a provider event settles it.
 
+An earlier release stored a refund in the status its dispatch answered and did
+not follow the provider's settlement, so a refund Dodo accepted can be stored
+as `succeeded` though it failed later (that release consumed the
+`refund.failed` event without changing the row, so no event settles it now).
+When every `pending` or `succeeded` full refund holding a charge is such a
+legacy refund that no settlement touched, a full refund first reads each of
+them from the provider (`getRefund` on the adapter; the Dodo adapter calls
+`GET /refunds/{refund_id}` and checks the refund is of the charge). Each one
+the provider reports `failed` is settled `failed` (with
+`metadata.billfnSettlement.source` `provider_read`) in one ledger write that
+applies only while its entry is still as read, and the full refund is then
+admitted as usual. If the provider reports any of them `succeeded` or still
+pending, the read fails, a legacy refund has no provider refund id, or the
+adapter cannot read refunds (the Apple adapter), the full refund is refused as
+below without anything being sent. Legacy partial refunds that cover the charge
+total are not read: that refusal stays until a provider event settles them.
+
 A full refund answers `409 BILLFN_CONFLICT` without calling the provider when
 the charge's ledger holds a `pending` or `succeeded` full refund
 (`details.reason` `charge_fully_refunded`), or `pending` and `succeeded`
