@@ -686,14 +686,14 @@ describe("URL parse paths mask no less than free text", () => {
     }
   });
 
-  it("removes an embedded authority through its last @, as the URL parser reads it", () => {
-    // An `&key=` before the last `@` cannot be told apart from a password
-    // (`test-user:123&abc=…@host`), so it goes with the userinfo: fail closed.
+  it("keeps a public parameter holding an @ after an authority without a password", () => {
+    // Userinfo without a `:` has no password, so `&email=` is read as an
+    // outer parameter and its domain does not become the host.
     const query = `next=https://host.test&email=test-user${AT}example.test&view=ok`;
     for (const value of [`https://app.test/cb?${query}`, new URL(`https://app.test/cb?${query}`)]) {
-      expect(redactOAuthValue(value)).toBe("https://app.test/cb?next=https://example.test&view=ok");
+      expect(redactOAuthValue(value)).toBe(`https://app.test/cb?${query}`);
     }
-    expect(redactOAuthValue(`/cb?${query}`)).toBe("/cb?next=https://example.test/&view=ok");
+    expect(redactOAuthValue(`/cb?${query}`)).toBe(`/cb?next=https://host.test/&email=test-user${AT}example.test&view=ok`);
     // Without an `@`, an IPv6 host and a host:port before `&key=` are kept.
     for (const value of [
       "https://app.test/cb?next=https://[::1]:8443&view=ok&email=test-user",
@@ -768,10 +768,12 @@ describe("URL pre-split passes locate spans in the raw text", () => {
     for (const value of [hostAndQuery, new URL(hostAndQuery)]) {
       expect(redactOAuthValue(value)).toBe('https://h.test;token="[REDACTED]"/x?token=%5BREDACTED%5D&view=ok');
     }
-    // Userinfo is removed before a quoted credential inside it hides its `@`.
+    // A quoted credential inside userinfo cannot hide its `@`: the possible
+    // password before `;token=` is removed and the credential is masked whole.
     const next = withUserinfo("https://", "test-user", "test-left;token=%22test-right&more=test-tail", "host.test/%22");
     for (const prefix of ["/cb?", "/cb#", "/cb#/r?", "https://app.test/?"]) {
-      expect(redactOAuthValue(`${prefix}next=${next}&view=ok`)).toBe(`${prefix}next=https://host.test/%22&view=ok`);
+      const redacted = redactOAuthValue(`${prefix}next=${next}&view=ok`) as string;
+      expect(redacted).toMatch(/^[^?#]*[?#](?:\/r\?)?next=https:\/\/;token=(?:\[REDACTED\]|%5BREDACTED%5D)&view=ok$/);
     }
     expect(redactOAuthValue("https://h.test;token=%22test-left%22/x?view=ok")).toBe(
       'https://h.test;token="[REDACTED]"/x?view=ok',
@@ -841,6 +843,67 @@ describe("URL pre-split passes locate spans in the raw text", () => {
   it("ends an unquoted credential value at a lone carriage return", () => {
     expect(redactOAuthValue(`token=${LINK}\rstatusCode=500`)).toBe("token=[REDACTED]\rstatusCode=500");
     expect(redactOAuthValue(`oauthCode=${CODE}\rstatusCode=500`)).toBe("oauthCode=[REDACTED]\rstatusCode=500");
+  });
+});
+
+describe("embedded authorities read as userinfo or as outer parameters", () => {
+  const paths = (query: string): Array<string | URL> => [
+    `/cb?${query}`,
+    `/cb#${query}`,
+    `/cb#/r?${query}`,
+    `https://app.test/cb?${query}`,
+    new URL(`https://app.test/cb?${query}`),
+    `see https://app.test/cb?${query}`,
+  ];
+
+  it("masks a credential parameter whose value holds an @ after an embedded host", () => {
+    for (const key of ["code", "token", "oauthCode"]) {
+      for (const value of paths(`next=https://host.test&${key}=test-left${AT}test-right&view=ok`)) {
+        const redacted = redactOAuthValue(value) as string;
+        expect(redacted).not.toMatch(/test-left|test-right/);
+        expect(redacted).toMatch(new RegExp(`next=https://host\\.test/?&${key}=(?:\\[REDACTED\\]|%5BREDACTED%5D)&view=ok$`));
+      }
+    }
+  });
+
+  it("removes a possible password before a credential parameter whose value holds an @", () => {
+    const next = `https://${["test-user", "test-private"].join(":")}&code=test-left${AT}test-right`;
+    for (const value of paths(`next=${next}&view=ok`)) {
+      const redacted = redactOAuthValue(value) as string;
+      expect(redacted).not.toMatch(/test-private|test-left|test-right/);
+      expect(redacted).toContain("&view=ok");
+    }
+  });
+
+  it("removes free-text userinfo that holds an encoded quote", () => {
+    const user = ["test-user", "test-private"].join(":");
+    for (const value of [
+      `see https://app.test/?next=https://${user};token=%09%22test-inner${AT}host.test/`,
+      `see https://app.test/?next=https://${user}%22test-inner${AT}host.test/ ok`,
+    ]) {
+      expect(redactOAuthValue(value)).not.toMatch(/test-private|test-inner/);
+    }
+  });
+
+  it("never parses the tail of a credential value as the host", () => {
+    const authority = `host.test&code=test-left${AT}test-right`;
+    for (const value of [
+      `https://${authority}/x`,
+      `see https://${authority}/x`,
+      `/cb?redirect=${encodeURIComponent(`https://${authority}&view=ok`)}`,
+      `https://app.test/cb?redirect=${encodeURIComponent(encodeURIComponent(`https://${authority}`))}`,
+    ]) {
+      expect(redactOAuthValue(value)).not.toMatch(/test-left|test-right/);
+    }
+  });
+
+  it("ends an authorization scheme check at a decoded line break", () => {
+    for (const lineBreak of ["%0A", "%0D", "%0D%0A"]) {
+      expect(redactOAuthValue(`see https://app.test/#authorization=Basic${lineBreak} statusCode=500`))
+        .toBe("see https://app.test/ statusCode=500");
+      expect(redactOAuthValue(`see https://app.test/#authorization=Digest${lineBreak} next=https://public.test/?view=ok statusCode=500`))
+        .toBe("see https://app.test/ next=https://public.test/?view=ok statusCode=500");
+    }
   });
 });
 
@@ -998,6 +1061,9 @@ describe("linear-time redaction", () => {
       `/cb?token=%22${"\\%22".repeat(Math.floor(ONE_MB / 4))}`,
       `see ${"https://h.test/?token=%22a\n".repeat(Math.floor(ONE_MB / 26))}`,
       `https://app.test/cb?${"token=+%20%22a".repeat(Math.floor(ONE_MB / 14))}`,
+      `/cb?next=https://h${`&code=a${AT}`.repeat(Math.floor(ONE_MB / 8))}`,
+      `https://app.test/cb?next=https://h${`&code=a${AT}`.repeat(Math.floor(ONE_MB / 8))}`,
+      `see https://h:p${`&a=b;code=a${AT}`.repeat(Math.floor(ONE_MB / 12))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);
