@@ -190,7 +190,7 @@ export function collectableBy(policy: string, value: unknown, oauth: boolean): b
 
 /** The name's part of collectable's decision: configured (whatever the value), else code, strong or weak, +count refusing numbers. */
 export function capturePolicy(key: string, names: ReadonlySet<string>): string {
-  if (names.has(key.trim().toLowerCase())) return "configured";
+  if ([key, /[?;#]([^?;#]*)$/.exec(key)?.[1] ?? key].some((form) => names.has(form.trim().toLowerCase()))) return "configured";
   const policy = lastForm(key) === "code" ? "code" : isStrongName(key, names) ? "strong" : "weak";
   return isCountKey(key) ? `${policy}+count` : policy;
 }

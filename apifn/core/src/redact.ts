@@ -908,10 +908,6 @@ export function redactUrl(ref: string, options: RedactionOptions & { base?: stri
   return urlIn(ref, contextOf(options), options.base);
 }
 
-function asHeaders(headers: unknown): Array<[string, string]> {
-  return readHeaderMap(headers).headers;
-}
-
 /**
  * @internal Shared with report-redaction.ts. Redacts each header field on its own; repeated fields (a pair list, Set-Cookie) are joined only for display, after
  * redaction (Set-Cookie with a line break, as the fetch client joins it, others with a comma). Names are own data
@@ -923,7 +919,9 @@ export function redactHeaderMap(headers: unknown, ctx: Context, base: string | u
   // Every cookie value redactCookie replaces, under its cookie's name (Set-Cookie attributes under their field's cookie).
   // A Set-Cookie field redacted whole is not a cookie: its masked text is registered with no gate (derived pieces only).
   const cookieCapture = ctx.capture && ((cookie: string, value: string, whole?: boolean): void => (whole ? ctx.capture!.found(undefined, [value]) : ctx.capture!.found(cookie, [value], "cookie")));
-  for (const [name, value] of asHeaders(headers)) {
+  const read = readHeaderMap(headers);
+  if (!read.complete) ctx.capture?.unparsed();
+  for (const [name, value] of read.headers) {
     const lower = name.toLowerCase();
     const redacted = safe(() => {
       if (lower === "cookie" || lower === "set-cookie") return ctx.registry.scrub(redactCookie(value, lower === "set-cookie", cookieCapture));
@@ -966,7 +964,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
   const admit = (value: object): Shape | undefined => budget(value) ?? void ctx.capture?.unparsed();
   const rootShape = admit(root); if (rootShape === undefined) return TOO_LARGE;
   const output: unknown = Array.isArray(root) ? [] : {};
-  const seen = new Set<object>([root]);
+  const [seen, used] = [new Set<object>([root]), { names: new Set<string>(), n: 1 }];
   // The owners each object was walked under (capture only), apart from seen, which de-duplicates the output: a weak owner
   // (an unconfigured code) never stops a later, stronger one (client_secret) from walking it. Bounded in total by the node cap.
   const ownedBy = new Map<object, Set<string>>();
@@ -981,12 +979,12 @@ export function walkJson(root: unknown, ctx: Context): unknown {
   const walkAs = (value: object, owner: string, depth: number, shape = ownedCount < MAX_JSON_NODES ? admit(value) : undefined): void =>
     shape === undefined ? ctx.capture!.unparsed() : void (own(value, owner), pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth, shape, key: owner }));
   while (pending.length > 0) {
-    const [{ source, target, depth, shape, key: inherited }, used] = [pending.pop()!, { names: new Set<string>(), n: 1 }];
+    const [{ source, target, depth, shape, key: inherited }] = [pending.pop()!, (used.names = new Set<string>())];
     const isArray = Array.isArray(source);
     const aliases: string[] = [];
     // One snapshot per container (its admitted slots: indices below its length, or its keys, each read once) classifies, names, captures and emits it.
     if (!sameShape(source, shape)) ctx.capture?.unparsed();
-    const [entries, keys] = [entriesOf(source, shape), new Set(isArray ? [] : (shape as string[]))];
+    const [entries, keys] = [entriesOf(source, shape, () => ctx.capture?.unparsed()), new Set(isArray ? [] : (shape as string[]))];
     const slots: unknown[] = isArray ? entries.map(([, value]) => value) : [];
     const named = isArray ? undefined : credentialNameOf(entries as Array<[string, unknown]>, ctx.names, aliases);
     const container = isArray ? isCredentialPair(slots, ctx.names) : named !== undefined;
@@ -1002,7 +1000,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       if (outer !== undefined && object && !owns(value, outer)) walkAs(value, outer, depth + 1);
       if (credential && (!object || !ctx.capture)) {
         // A configured name (X-Credential-Count) is a credential before the count rule, as collectable reads it.
-        next = isCount(String(key), value) && !ctx.names.has(String(key).trim().toLowerCase()) && !countSpellings(value).some((form) => ctx.registry.has(form)) ? value : mask(ctx, owner, [value], "member");
+        next = isCount(String(key), value) && policy(String(key)) !== "configured" && !countSpellings(value).some((form) => ctx.registry.has(form)) ? value : mask(ctx, owner, [value], "member");
         // A pair is captured under each of its aliases ({"name":"state","param":"code"} in a code exchange), whatever their order.
         if (owner === named && !isArray) aliases.forEach((alias) => alias !== owner && next !== value && ctx.capture?.found(alias, [value], "member"));
       } else if (object) {
@@ -1041,17 +1039,19 @@ export function redactJsonValue(value: unknown, options: RedactionOptions = {}):
 export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined): string {
   let parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
   // A number is compared by its written spelling and the integer it denotes (a 21-digit one parses rounded), and a known one is masked as a JSON value.
-  const numbers = parsed ? body.replace(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (token) => (token[0] !== '"' && numberForms(token).some((form) => ctx.registry.has(form)) ? JSON.stringify(mask(ctx, undefined, [token])) : token)) : body;
+  const numbers = parsed ? body.replace(/"(?:[^"\\]|\\.)*"?|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (token) => (!token.startsWith('"') && numberForms(token).some((form) => ctx.registry.has(form)) ? JSON.stringify(mask(ctx, undefined, [token])) : token)) : body;
   if (numbers !== body) parsed = { value: JSON.parse(numbers) as unknown };
   if (parsed) {
     // Members the parser drops are on the wire: each is walked as a kept one, and what that masks ({"name":"access_token","value":V,"name":"x"})
-    // is masked as a JSON value wherever the output holds it; a value the registry cannot hold (abc, https:), or a scan past its bound, withholds the body.
+    // is masked as a JSON value wherever the output holds it, its keys renamed as walkJson's (memberName); a value the registry cannot hold (abc, https:), or a scan past its bound, withholds the body.
     const [scan, local] = [dropScan(body, ctx.names), new Registry()];
     let refused = scan.incomplete;
     const found = (values: readonly unknown[]): void => values.forEach((value) => void (local.add(value), (refused ||= !local.has(value))));
     for (const member of scan.dropped) walkJson(member, { ...ctx, capture: { found: (_key, values) => found(values), unparsed: () => void (refused = true) } });
+    const [scrub, used] = [(text: string): string => ctx.registry.scrub(local.scrub(text)), { names: new Set<string>(), n: 1 }];
+    const named = (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, scrub, keys, used), (value as Record<string, unknown>)[key]])));
     const scrubbed = (_key: string, value: unknown): unknown =>
-      typeof value === "string" ? local.scrub(value) : local.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).map(([key, item]) => [local.scrub(key), item])) : value;
+      typeof value === "string" ? local.scrub(value) : local.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
     const out = refused ? undefined : JSON.stringify(walkJson(parsed.value, ctx), scan.dropped.length > 0 ? scrubbed : undefined, 2);
     return out ?? mask(ctx, undefined, [body]);
   }

@@ -291,7 +291,7 @@ export function suffixOf(url: URL): string {
 }
 
 export function isFormBody(body: string, contentType: string | undefined): boolean {
-  if (contentType !== undefined) return /x-www-form-urlencoded/i.test(contentType);
+  if (contentType !== undefined) return contentType.split(";")[0].trim().toLowerCase() === "application/x-www-form-urlencoded";
   return /^[^\s=&]+=[^\s&]*(?:&[^\s=&]+=[^\s&]*)*$/.test(body);
 }
 
@@ -638,13 +638,13 @@ export function setMember(target: Record<string, unknown>, key: string, value: u
 export type Shape = number | string[];
 const shapeOf = (value: object): Shape => (Array.isArray(value) ? value.length : Object.keys(value));
 
-/** One walk's slot budget: a container is admitted with its shape (read once) and its width reserved; one past it, or unreadable (a throwing key read, a length that is not a whole number), is rejected and remembered. */
+/** One walk's slot budget: a container is admitted with its shape (read once) and its width reserved; one past it, or unreadable (a throwing key read, an array length that is not a whole number), is rejected and remembered. */
 export function slotBudget(limit: number): (value: object) => Shape | undefined {
   const rejected = new Set<object>();
   let used = 0;
   return (value) => {
     const shape = rejected.has(value) ? undefined : safe(() => shapeOf(value), undefined);
-    const width = typeof shape === "number" ? shape : Array.isArray(shape) ? shape.length : NaN;
+    const width = typeof shape === "number" ? shape : Array.isArray(shape) && !Array.isArray(value) ? shape.length : NaN;
     if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return void rejected.add(value);
     used += width;
     return shape;
@@ -656,14 +656,14 @@ export function sameShape(value: object, shape: Shape, now = safe(() => shapeOf(
   return Array.isArray(now) && Array.isArray(shape) ? now.length === shape.length && now.every((key, i) => key === shape[i]) : now === shape;
 }
 
-/** The admitted slots with their values: indices below the admitted length, or the admitted keys. Nothing else is read. */
-export function entriesOf(value: object, shape: Shape): Array<[string | number, unknown]> {
-  return typeof shape === "number" ? Array.from({ length: shape }, (_, i) => [i, (value as unknown[])[i]]) : shape.map((key) => [key, (value as Record<string, unknown>)[key]]);
+/** The admitted slots with their values: indices below the admitted length, or the admitted keys while each is still an own enumerable member (else lost, never an inherited value). */
+export function entriesOf(value: object, shape: Shape, lost: () => void): Array<[string | number, unknown]> {
+  return typeof shape === "number" ? Array.from({ length: shape }, (_, i) => [i, (value as unknown[])[i]]) : shape.flatMap((key) => (Object.prototype.propertyIsEnumerable.call(value, key) ? [[key, (value as Record<string, unknown>)[key]] as [string, unknown]] : (lost(), [])));
 }
 
 /**
  * A member's output name. A key the registry leaves as written keeps it; a masked key takes its masked text or, when a written key or an earlier name holds that,
- * "<masked> (n)" scrubbed again, n from one count per container that only rises, so no count is tried twice (linear per container).
+ * "<masked> (n)" scrubbed again, n from one count per walk that only rises, so no count is tried twice (linear per walk).
  */
 export function memberName(key: string, scrub: (text: string) => string, keys: ReadonlySet<string>, used: { names: Set<string>; n: number }): string {
   let name = scrub(key);

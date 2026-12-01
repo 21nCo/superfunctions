@@ -16,6 +16,11 @@ const withRegistry = (run: (registry: CredentialRegistry) => object): object => 
   return Object.defineProperty(run(registry), "registry", { value: registry });
 };
 type Loose = Record<string, any>;
+/** text with only its first from replaced (a mixed spelling on purpose), without a pattern a sanitizer check reads as incomplete escaping. */
+const replaceFirst = (text: string, from: string, to: string): string => {
+  const at = text.indexOf(from);
+  return at < 0 ? text : text.slice(0, at) + to + text.slice(at + from.length);
+};
 const isObject = (value: unknown): value is Loose => value !== null && typeof value === "object";
 /**
  * The engine driven as a run report drives it (the report boundary itself moved to API-70): every result's URLs,
@@ -155,7 +160,7 @@ describe("nested URL hosts in a path (structured-url-credential-provenance)", ()
     [`https://h.example.test/a;next=https://${HOST}/x`, `https://h.example.test/a;next=https://${REDACTED}/x`],
     [`https://h.example.test/a;next=https:/${HOST}:8443/x`, `https://h.example.test/a;next=https:/${REDACTED}:8443/x`],
     [`https://h.example.test/a/next=https:///${HOST}/x`, `https://h.example.test/a/next=https:///${REDACTED}/x`],
-    [`https://h.example.test/a/next=HTTPS://${HOST.replace("T", "%54")}/x`, `https://h.example.test/a/next=HTTPS://${REDACTED}/x`],
+    [`https://h.example.test/a/next=HTTPS://${replaceFirst(HOST, "T", "%54")}/x`, `https://h.example.test/a/next=HTTPS://${REDACTED}/x`],
   ])("masks a known host the parser reads from a nested URL, without case: %s", (ref, expected) => {
     expect(redactUrl(ref, { registry })).toBe(expected);
   });
@@ -992,7 +997,7 @@ describe("local review round 9: shared invariants", () => {
       ["lower case", host],
       ["upper case", host.toUpperCase()],
       ["mixed case", host.replace("round", "RoUnD")],
-      ["percent-encoded upper case", host.toUpperCase().replace("T", "%54")],
+      ["percent-encoded upper case", replaceFirst(host.toUpperCase(), "T", "%54")],
     ];
     const forms: Array<[string, (h: string) => string]> = [
       ["an explicit scheme (control)", (h) => `/a;next=https://${h}/x`],
@@ -1314,7 +1319,7 @@ describe("local review round 11: shared invariants", () => {
     it.each(cases)("%s, separator %s, %s, %s: the outer value leaves no piece", (_form, separator, spelling, _label, innerKnown, run) => {
       const outer = `${word("test", "prefix")}${separator}${inner}`;
       const registry = innerKnown ? registryOf(inner, outer) : registryOf(outer);
-      const written = spelling === "written" ? (separator === "&" ? outer.replace("&", "%26") : outer) : spelling === "inner encoded" ? outer.replace("inner-", "inner%2D").replace("&", "%26") : outer.replace(separator, encodeURIComponent(separator));
+      const written = spelling === "written" ? (separator === "&" ? replaceFirst(outer, "&", "%26") : outer) : spelling === "inner encoded" ? replaceFirst(replaceFirst(outer, "inner-", "inner%2D"), "&", "%26") : replaceFirst(outer, separator, encodeURIComponent(separator));
       const out = run(written, registry);
       expect(out).not.toContain("test-prefix");
       expect(out).not.toContain("test-inner");
@@ -2318,7 +2323,7 @@ describe("local review round 16: ledger cells", () => {
     const V = fake("hidden");
     const spellings: Array<[string, string, string, string[]]> = [
       ["an encoded escape", V, V.replace(/-/g, "%2D"), ["hidden"]],
-      ["a mixed-case escape", V, V.replace("-", "%2d").replace(/-/g, "%2D"), ["hidden"]],
+      ["a mixed-case escape", V, replaceFirst(V, "-", "%2d").replace(/-/g, "%2D"), ["hidden"]],
       ["%2F inside", word("test", "left") + "/" + word("test", "right"), `${word("test", "left")}%2F${word("test", "right")}`, ["left", "right"]],
       ["a %2e%2E dot segment", `${word("test", "left")}/../${word("test", "right")}`, `${word("test", "left")}/%2e%2E/${word("test", "right")}`, ["left", "right"]],
     ];
@@ -2369,9 +2374,9 @@ describe("local review round 17: ledger cells", () => {
     const S = ["test-left", "test-right"].join("/");
     const spellings: Array<[string, string, string]> = [
       ["%2D escapes", H, H.replace(/-/g, "%2D")],
-      ["mixed-case escapes", H, H.replace("-", "%2d").replace("-", "%2D")],
-      ["a %2F inside", S, S.replace("/", "%2F")],
-      ["a %2e%2E dot segment", D, D.replace("..", "%2e%2E")],
+      ["mixed-case escapes", H, replaceFirst(replaceFirst(H, "-", "%2d"), "-", "%2D")],
+      ["a %2F inside", S, replaceFirst(S, "/", "%2F")],
+      ["a %2e%2E dot segment", D, replaceFirst(D, "..", "%2e%2E")],
     ];
     const references = ["../", "./", "/", "//h.example.test/", "https://h.example.test/"];
     const suffixes: Array<[string, string]> = [["", ""], ["/sfx-keep", "sfx-keep"], ["?r=keep1", "keep1"]];
@@ -3419,6 +3424,183 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
 
     it("guard: a key no registry value touches keeps its name", () => {
       expect(redactJsonValue({ a: 1, b: { c: 2 } }, { registry: registryOf(hidden) })).toEqual({ a: 1, b: { c: 2 } });
+    });
+  });
+});
+
+describe("PR #553 review round 2: admitted slots only, one naming rule, native Headers entries, nested configured names, form media type", () => {
+  const word = (...parts: string[]): string => parts.join("-");
+  const hidden = word("test", "hidden", "value");
+  const other = word("test", "other", "value");
+  const TOO_LARGE = "[REDACTED: too many values]";
+  const registryOf = (...values: string[]): CredentialRegistry => {
+    const registry = createCredentialRegistry();
+    for (const value of values) registry.add(value);
+    return registry;
+  };
+  const walked = (value: unknown, options: RedactionOptions = {}): { out: unknown; unparsed: number } => {
+    let unparsed = 0;
+    const out = walkJson(value, { ...contextOf(options), capture: { found: () => undefined, unparsed: () => void (unparsed += 1) } });
+    return { out, unparsed };
+  };
+
+  describe("walkjson-unbounded-container-expansion: only admitted slots, each while it is still an own member", () => {
+    const arrayLength = (length: string[]): unknown[] => new Proxy([hidden], { get: (target, key, receiver) => (key === "length" ? length : Reflect.get(target, key, receiver)) });
+    it.each([["an empty list", []], ["a list of one index", ["0"]]] as const)("an array whose length reads %s is withheld, capture incomplete, a credential sibling still captured", (_length, length) => {
+      const { out, unparsed } = walked([arrayLength([...length]), { client_secret: other }]);
+      expect(out).toEqual([TOO_LARGE, { client_secret: REDACTED }]);
+      expect(unparsed).toBeGreaterThan(0);
+      const registry = createCredentialRegistry();
+      expect(() => registry.collectResponse({ body: [arrayLength([...length]), { client_secret: other }] } as never)).toThrow(/could not be read completely/);
+      expect(registry.scrub(`echo ${other}`)).toBe(`echo ${REDACTED}`);
+    });
+
+    it("an earlier getter that deletes a later key leaks no inherited value and reports capture incomplete", () => {
+      const make = (): Loose => {
+        const value = Object.create({ note: hidden }) as Loose;
+        Object.defineProperty(value, "first", { enumerable: true, get: () => (delete value.note, 1) });
+        value.note = "safe-note";
+        return value;
+      };
+      const { out, unparsed } = walked(make());
+      expect(out).toEqual({ first: 1 });
+      expect(unparsed).toBeGreaterThan(0);
+      expect(JSON.stringify(redactJsonValue({ list: [make()] }))).not.toContain(hidden);
+    });
+  });
+
+  describe("json-redaction-masked-key-collision: the walker and the dropped-member pass name keys by one rule", () => {
+    it("a duplicate access_token, then a registered key beside a literal marker key: both values are kept", () => {
+      const body = `{"access_token":"${hidden}","access_token":"${other}","data":{"${hidden}":"keep-one","${REDACTED}":"keep-two"}}`;
+      const out = JSON.parse(redactBody(body, { contentType: "application/json" })!) as Loose;
+      expect(out.access_token).toBe(REDACTED);
+      expect(Object.values(out.data).sort()).toEqual(["keep-one", "keep-two"]);
+      expect(out.data[REDACTED]).toBe("keep-two");
+      expect(JSON.stringify(out)).not.toContain(hidden);
+    });
+
+    it("sibling containers of colliding masked keys draw suffixes from one count per walk: each tried once", () => {
+      const groups = 200;
+      const third = word("test", "third", "value");
+      const body = Array.from({ length: groups }, (_, g) => ({ [hidden]: `a${g}`, [other]: `b${g}`, [third]: `c${g}` }));
+      const out = redactJsonValue(body, { registry: registryOf(hidden, other, third) }) as Loose[];
+      const suffixes = out.flatMap((member) => Object.keys(member).filter((key) => key !== REDACTED).map((key) => Number(/\((\d+)\)$/.exec(key)![1])));
+      expect(suffixes.sort((a, b) => a - b)).toEqual(Array.from({ length: 2 * groups }, (_, i) => i + 2));
+      expect(out.every((member) => Object.keys(member).length === 3)).toBe(true);
+    });
+
+    it("a registry of digit-like values ends, gives distinct names and never shows a registered number", () => {
+      const keys = Array.from({ length: 120 }, (_, i) => word("test", "key", String(i)));
+      const digits = Array.from({ length: 60 }, (_, i) => String(1000 + i));
+      for (const registry of [registryOf(...keys, ...Array.from({ length: 120 }, (_, i) => String(i + 2).padStart(4, "0"))), registryOf(...keys, ...digits)]) {
+        const body = Object.fromEntries(keys.map((key, i) => [key, `safe-${i}`]));
+        for (const out of [redactJsonValue(body, { registry }) as Loose, JSON.parse(redactBody(JSON.stringify(body), { contentType: "application/json", registry })!) as Loose]) {
+          expect(Object.keys(out)).toHaveLength(keys.length);
+          expect(Object.values(out).sort()).toEqual(keys.map((_, i) => `safe-${i}`).sort());
+          for (const value of digits) expect(Object.keys(out).join("\n")).not.toContain(`(${value})`);
+        }
+      }
+    });
+  });
+
+  describe("header-map-unsupported-collection-shape: a native Headers is read through its intrinsic entries, and an incomplete map reaches the capture", () => {
+    const make = (): Headers => {
+      const headers = new Headers([["x-a", "1"], ["authorization", `Bearer ${hidden}`]]);
+      Object.defineProperty(headers, Symbol.iterator, { value: function* () {} });
+      return headers;
+    };
+    it("a Headers whose own iterator is replaced gives its real pairs, also where forEach reads the instance iterator (Node 18)", () => {
+      // Node 18's undici forEach iterates `this`, so its own iterator decides what forEach sees.
+      const spy = vi.spyOn(Headers.prototype, "forEach").mockImplementation(function (this: Headers, visit) {
+        for (const [name, value] of this) visit(value, name, this);
+      });
+      try {
+        const map = readHeaderMap(make());
+        expect(map.complete).toBe(true);
+        expect([...map.headers].sort()).toEqual([["authorization", `Bearer ${hidden}`], ["x-a", "1"]]);
+        expect(JSON.stringify(redactHeaders(make() as never))).not.toContain(hidden);
+        const registry = createCredentialRegistry();
+        registry.collectResponse({ status: 200, headers: make() } as never);
+        expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("redactHeaderMap reports a header whose getter throws as unparsed", () => {
+      let unparsed = 0;
+      const headers = Object.defineProperty({ authorization: `Bearer ${hidden}` }, "x-b", { enumerable: true, get: () => { throw new Error("unreadable header"); } });
+      const out = redactHeaderMap(headers, { ...contextOf(), capture: { found: () => undefined, unparsed: () => void (unparsed += 1) } }, undefined);
+      expect(unparsed).toBeGreaterThan(0);
+      expect(JSON.stringify(out)).not.toContain(hidden);
+    });
+
+    it("an object-literal adapter with forEach, get and append is read as a record: incomplete, nothing it holds is shown", () => {
+      const adapter = { forEach: (visit: (value: string, name: string) => void) => visit(`Bearer ${hidden}`, "authorization"), get: () => undefined, append: () => undefined };
+      const map = readHeaderMap(adapter);
+      expect(map.complete).toBe(false);
+      expect(JSON.stringify(map.headers)).not.toContain(hidden);
+    });
+  });
+
+  describe("configured-name-nested-capture-policy: a configured name after a nested ? ; or # is configured", () => {
+    const digits = "123456789";
+    const echoed = (registry: CredentialRegistry): boolean => registry.scrub(`echo ${digits}`) !== `echo ${digits}`;
+    it.each([
+      ["a query key", (registry: CredentialRegistry, name: string) => registry.collectRequest({ url: `https://h.example.test/cb?${name}=${digits}` } as never)],
+      ["a fragment key", (registry: CredentialRegistry, name: string) => registry.collectRequest({ url: `https://h.example.test/cb#${name}=${digits}` } as never)],
+      ["a JSON member", (registry: CredentialRegistry, name: string) => registry.collectResponse({ status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ [name]: Number(digits) }) } as never)],
+    ] as const)("%s: return?custom-count registers its number, an unconfigured rate-limit count nested the same way does not", (_position, collect) => {
+      const configured = createCredentialRegistry(["custom-count"]);
+      collect(configured, "return?custom-count");
+      expect(echoed(configured)).toBe(true);
+      const unconfigured = createCredentialRegistry();
+      collect(unconfigured, "return?x-ratelimit-remaining");
+      expect(echoed(unconfigured)).toBe(false);
+    });
+
+    it("the JSON emitter masks the nested configured count and keeps the unconfigured one", () => {
+      expect(redactJsonValue({ "return?custom-count": 1234 }, { redactHeaders: ["custom-count"] })).toEqual({ "return?custom-count": REDACTED });
+      expect(redactJsonValue({ "return?x-auth-token-count": 1234 })).toEqual({ "return?x-auth-token-count": 1234 });
+    });
+  });
+
+  describe("form-body-media-type-parameter-match: only the media type itself names a form body", () => {
+    it.each([
+      `note: Authorization: Bearer ${hidden}`,
+      `see https://test-user:${hidden}@h.example.test/x and more`,
+      `client_secret: ${hidden}`,
+    ])("text/plain with a form-like parameter runs the text scanner: %s", (body) => {
+      const out = redactBody(body, { contentType: "text/plain; profile=application/x-www-form-urlencoded" });
+      expect(out).toBe(redactBody(body, { contentType: "text/plain" }));
+      expect(out).not.toContain(hidden);
+    });
+
+    it("a form body with a charset parameter still splits by key", () => {
+      const body = `a=1&access_token=${hidden}&b=2`;
+      expect(redactBody(body, { contentType: "Application/X-WWW-Form-Urlencoded; charset=utf-8" })).toBe(`a=1&access_token=${REDACTED}&b=2`);
+    });
+  });
+
+  describe("codeql-high-alerts-body-number-regex-and-test-escaping: the number pass is one forward scan", () => {
+    it("valid JSON with long runs of escaped quotes is scanned in linear time", () => {
+      const time = (n: number): number => {
+        const body = JSON.stringify({ a: `"\\`.repeat(n), b: 1234 });
+        let best = Infinity;
+        for (let run = 0; run < 3; run += 1) {
+          const start = performance.now();
+          redactBody(body, { contentType: "application/json", registry: registryOf("98765432") });
+          best = Math.min(best, performance.now() - start);
+        }
+        return best;
+      };
+      time(1000);
+      expect(time(400_000) / Math.max(time(50_000), 1)).toBeLessThan(24);
+    }, 60_000);
+
+    it("a number masked by the registry is still found beside strings that hold digits and escaped quotes", () => {
+      const body = JSON.stringify({ text: `a \\" 98765432 \\"`, n: 98765432 });
+      expect(JSON.parse(redactBody(body, { contentType: "application/json", registry: registryOf("98765432") })!)).toEqual({ text: `a \\" ${REDACTED} \\"`, n: REDACTED });
     });
   });
 });
