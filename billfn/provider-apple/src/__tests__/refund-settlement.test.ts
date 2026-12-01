@@ -232,6 +232,23 @@ describe('Apple refund settlement', () => {
         { refundType: 'FULL', refundAmount: 12_000 },
         { refundType: 'CUSTOM', refundAmount: null }
       ])
+    }],
+    ['an empty multiSeatInfo array', { fields: { quantity: 3, multiSeatInfo: [] } }],
+    ['a multiSeatInfo array holding a seat revocation', { fields: { quantity: 3, multiSeatInfo: [{ revokedSeatQuantity: 1 }] } }],
+    ['a null multiSeatInfo', { fields: { quantity: 3, multiSeatInfo: null } }],
+    ['a multiSeatInfo without a revoked seat quantity', { fields: { quantity: 3, multiSeatInfo: {} } }],
+    ['an unknown REFUND subtype', { subtype: 'OTHER' }],
+    ['a FULL Advanced Commerce refund with a seat revocation under its type name', {
+      fields: advancedCommerce([{ refundType: 'FULL', refundAmount: 12_000, advancedCommerceRevokedSeatQuantity: 1 }])
+    }],
+    ['a FULL Advanced Commerce refund with an unknown key', {
+      fields: advancedCommerce([{ refundType: 'FULL', refundAmount: 12_000, refundNote: 'example' }])
+    }],
+    ['an advancedCommerceInfo array', {
+      fields: { advancedCommerceInfo: [{ items: [{ price: 12_000, refunds: [{ refundType: 'FULL' }] }] }] }
+    }],
+    ['an Advanced Commerce item that is an array', {
+      fields: { advancedCommerceInfo: { items: [[{ price: 12_000, refunds: [{ refundType: 'FULL' }] }]] } }
     }]
   ])('leaves a full refund awaiting its outcome when Apple REFUND carries no percentage but %s', async (_label, extra) => {
     const env = await subscribed();
@@ -252,6 +269,11 @@ describe('Apple refund settlement', () => {
     ['a SEATS refund of every seat', { subtype: 'SEATS', fields: seats(3) }],
     ['a REFUND_FULL revocation type', { fields: { revocationType: 'REFUND_FULL', revocationPercentage: 100_000 } }],
     ['a full Advanced Commerce refund', { fields: advancedCommerce([{ refundType: 'FULL', refundAmount: 12_000 }]) }],
+    ['a full Advanced Commerce refund with its date and reason', {
+      fields: advancedCommerce([
+        { refundType: 'FULL', refundAmount: 12_000, refundDate: 1_764_000_000_000, refundReason: 'UNINTENDED_PURCHASE' }
+      ])
+    }],
     ['Advanced Commerce refunds adding up to the price', {
       fields: advancedCommerce([
         { refundType: 'PRORATED', refundAmount: 4_000 },

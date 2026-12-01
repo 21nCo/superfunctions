@@ -320,25 +320,29 @@ the event (Dodo's signed `timestamp`, else the event payload's `created_at`,
 never the refund record's creation time or the time BillFn read it), allowing 60 seconds of clock skew. The rule is the
 same for `succeeded` and `failed` events, so a refund whose answer was lost is
 released by its own `refund.failed`. A partial refund agrees by its amount and
-a full refund by what the charge's other live refunds left of the total the
-provider reported when it was sent (recorded on it then, so a partial refund
-that settles later does not change it), or by what the ones still live leave
-when the event arrives (a partial refund that failed before the provider ran
-the full refund left it more); Dodo may call that refund partial. An
+a full refund by what the total the provider reported less some of the
+charge's other partial refunds leaves, counting only those in the ledger when
+the full refund's dispatch ended (those admitted no later than the event when
+that was never recorded), so a partial refund that failed before the provider
+ran the full refund, or whose event arrives later, does not change the result,
+and one admitted after it never counts; Dodo may call that refund partial. An
 event without an amount, `succeeded` or `failed` alike, agrees only with a full
 refund it does not call partial. A Dodo event without a refund id settles
 nothing. Apple's `REFUND` names no refund and no amount, so the adapter marks
 it as refunding the whole transaction (`scope: "transaction"` on the parsed
-settlement) only when every partial-coverage signal Apple signs shows full
-coverage: a `SEATS` subtype or `multiSeatInfo.revokedSeatQuantity` must revoke
-all of the transaction's `quantity` seats, a `revocationType` must be
-`REFUND_FULL`, a `revocationPercentage` must be 100000 (100%), and an
-`advancedCommerceInfo` must give every item refunds of a known type with a
-`FULL` refund that reports no smaller amount, or refunds adding up to its
-price. Any other value of one of these fields (a seat refund,
+settlement) only when Apple's signed data proves full coverage. The check is an
+allowlist that fails closed: the subtype must be absent or `SEATS`; a `SEATS`
+refund, or any `multiSeatInfo`, must be an object whose `revokedSeatQuantity`
+equals the transaction's `quantity`; a `revocationType` must be `REFUND_FULL`;
+a `revocationPercentage` must be 100000 (100%); and an `advancedCommerceInfo`
+must be an object whose items each carry refund objects with only Apple's
+`AdvancedCommerceRefund` keys `refundAmount`, `refundDate`, `refundReason` and
+`refundType` (no `revokedSeatQuantity`), of a known type, with a `FULL` refund
+that reports no smaller amount, or refunds adding up to its price. Any other
+value, shape or key in one of these fields (a seat refund, another subtype,
 `REFUND_PRORATED`, a partial percentage, a prorated or custom Advanced Commerce
-refund, or a value that is not well formed) settles no refund; a transaction
-with none of them counts as whole. A whole-transaction `REFUND` settles every full refund of that transaction still
+refund, an array or `null` where an object belongs) settles no refund; a
+transaction with none of them counts as whole. A whole-transaction `REFUND` settles every full refund of that transaction still
 awaiting its outcome, including Advanced Commerce revokes (whose provider
 refund id is Apple's request reference), repeated requests left to the
 customer, and a refund sent against the subscription's reference because no

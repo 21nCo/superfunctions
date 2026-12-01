@@ -502,8 +502,9 @@ export interface BillFnParsedRefundSettlement {
    */
   occurredAt?: string;
   /**
-   * `'transaction'` when the event reports the whole provider transaction refunded (an Apple REFUND whose signed seat,
-   * `revocationType`, `revocationPercentage` and Advanced Commerce refund fields all show full coverage): it settles every
+   * `'transaction'` when the event reports the whole provider transaction refunded (an Apple REFUND whose signed data
+   * proves full coverage: its subtype, seat, `revocationType`, `revocationPercentage` and Advanced Commerce refund
+   * fields, when present, each have the one well-formed value that does; anything else fails closed): it settles every
    * full refund of that transaction awaiting its outcome. An event without it and without a refund id settles nothing.
    */
   scope?: 'transaction';

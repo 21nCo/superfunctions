@@ -1150,22 +1150,27 @@ function mapAppleNotificationEvent(
 const WHOLE_TRANSACTION_REVOCATION_PERCENTAGE = 100_000;
 
 /**
- * Whether Apple's signed data shows that a REFUND covers the whole transaction. Every partial-coverage signal Apple
- * signs is read, and each one that is present must show full coverage:
- * - the SEATS subtype (Apple refunded some seats of a multiseat purchase) and `multiSeatInfo.revokedSeatQuantity`:
- *   every one of the transaction's `quantity` seats revoked;
- * - `revocationType`: REFUND_FULL (REFUND_PRORATED, FAMILY_REVOKE, ASSIGNMENT_REVOKE or anything else is not);
- * - `revocationPercentage`: exactly 100000;
- * - `advancedCommerceInfo`: every item's refunds are of a known type (FULL, PRORATED, CUSTOM), each with a positive
- *   integer amount or none and no seat revocation (a seat-based refund), and either one is FULL with no amount below
- *   the item's price, or their amounts add up to at least its price.
- * A present signal that is malformed or contradictory (null, a string, an out-of-range number, more revoked seats than
- * the transaction has) is not shown to be whole. Only a
- * transaction that carries none of these signals counts as whole by default.
+ * Whether Apple's signed data proves that a REFUND covers the whole transaction. This is an allowlist that fails
+ * closed: each coverage field Apple signs must, when present, have the one shape that proves full coverage, and any
+ * other value, shape (an array or null where a record is expected) or unknown key means the refund is not shown whole.
+ * - subtype: none, or SEATS with proof that every seat was revoked (any other subtype is not whole);
+ * - `multiSeatInfo` (required for SEATS): a record whose `revokedSeatQuantity` equals the transaction's `quantity`;
+ * - `revocationType`: REFUND_FULL; `revocationPercentage`: exactly 100000;
+ * - `advancedCommerceInfo`: a record whose `items` are records, each with refund records carrying only the keys of
+ *   Apple's AdvancedCommerceRefund (App Store Server API: refundAmount, refundDate, refundReason, refundType) and no
+ *   seat revocation (`revokedSeatQuantity`), of a known type, and either one FULL with no amount below the item's
+ *   price or amounts adding up to at least it.
+ * Only a transaction that carries none of these fields counts as whole by default (an ordinary REFUND).
  */
 function refundsWholeTransaction(transaction: Record<string, unknown>, subtype: string | undefined): boolean {
-  if (!revokesEverySeat(transaction, subtype)) {
+  if (subtype !== undefined && subtype !== 'SEATS') {
     return false;
+  }
+  if (subtype === 'SEATS' || transaction.multiSeatInfo !== undefined) {
+    const revoked = asPlainRecord(transaction.multiSeatInfo)?.revokedSeatQuantity;
+    if (!isPositiveInteger(revoked) || revoked !== transaction.quantity) {
+      return false;
+    }
   }
   if (transaction.revocationType !== undefined && transaction.revocationType !== 'REFUND_FULL') {
     return false;
@@ -1176,51 +1181,35 @@ function refundsWholeTransaction(transaction: Record<string, unknown>, subtype: 
   return transaction.advancedCommerceInfo === undefined || refundsEveryAdvancedCommerceItem(transaction.advancedCommerceInfo);
 }
 
-/** Whether a multiseat refund revoked every seat; a transaction with no seat refund signal passes. */
-function revokesEverySeat(transaction: Record<string, unknown>, subtype: string | undefined): boolean {
-  if (transaction.multiSeatInfo === undefined) {
-    return subtype !== 'SEATS';
-  }
-  const seatInfo = asRecord(transaction.multiSeatInfo);
-  if (!seatInfo) {
-    return false;
-  }
-  if (subtype !== 'SEATS' && seatInfo.revokedSeatQuantity === undefined) {
-    return true;
-  }
-  const revoked = seatInfo.revokedSeatQuantity;
-  const quantity = transaction.quantity;
-  return isPositiveInteger(revoked) && isPositiveInteger(quantity) && revoked === quantity;
-}
+/** The keys of Apple's AdvancedCommerceRefund that say nothing about seats; a refund entry with any other is not whole. */
+const ADVANCED_COMMERCE_REFUND_KEYS: ReadonlySet<string> = new Set(['refundAmount', 'refundDate', 'refundReason', 'refundType']);
 
 /** Whether an Advanced Commerce transaction's refunds cover each of its items. */
 function refundsEveryAdvancedCommerceItem(value: unknown): boolean {
-  const items = asRecord(value)?.items;
+  const items = asPlainRecord(value)?.items;
   if (!Array.isArray(items) || items.length === 0) {
     return false;
   }
   return items.every((item) => {
-    const record = asRecord(item);
+    const record = asPlainRecord(item);
     const refunds = record?.refunds;
     if (!record || !Array.isArray(refunds) || refunds.length === 0) {
       return false;
     }
-    const entries = refunds.map(asRecord);
-    if (entries.some((entry) => entry === null)) {
-      return false;
-    }
-    const refundRecords = entries as Record<string, unknown>[];
+    const entries = refunds.map(asPlainRecord);
     // Every entry's fields are checked before either path below counts the item covered.
     if (
-      refundRecords.some(
+      entries.some(
         (entry) =>
+          !entry ||
+          Object.keys(entry).some((key) => !ADVANCED_COMMERCE_REFUND_KEYS.has(key)) ||
           !ADVANCED_COMMERCE_REFUND_TYPES.has(entry.refundType) ||
-          (entry.refundAmount !== undefined && !isPositiveInteger(entry.refundAmount)) ||
-          entry.revokedSeatQuantity !== undefined
+          (entry.refundAmount !== undefined && !isPositiveInteger(entry.refundAmount))
       )
     ) {
       return false;
     }
+    const refundRecords = entries as Record<string, unknown>[];
     const price = record.price;
     const coversPrice = (amount: unknown) => isPositiveInteger(amount) && isPositiveInteger(price) && amount >= price;
     if (
@@ -1237,6 +1226,11 @@ function refundsEveryAdvancedCommerceItem(value: unknown): boolean {
     }
     return coversPrice(refunded);
   });
+}
+
+/** A JSON object: not null and not an array. */
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 const ADVANCED_COMMERCE_REFUND_TYPES: ReadonlySet<unknown> = new Set(['FULL', 'PRORATED', 'CUSTOM']);

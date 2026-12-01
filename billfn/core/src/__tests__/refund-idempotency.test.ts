@@ -1234,7 +1234,7 @@ describe('refund events deferred for an answer on every processing path', () => 
     await Promise.all([refundA, refundB]);
   });
 
-  it('keeps the history cursor before a deferred refund event without a queue, so the next backfill settles it', async () => {
+  it('settles a refund event a backfill without a queue deferred at the next backfill, after its cursor moved on', async () => {
     const env = await setup([SUBJECT], { now: () => new Date('2026-11-30T09:00:00.000Z') });
     const answer = heldAnswer(env);
     const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
@@ -1250,7 +1250,7 @@ describe('refund events deferred for an answer on every processing path', () => 
     };
 
     await backfill();
-    expect(await env.rows('reconciliationCursors')).toEqual([]);
+    expect(await env.rows('reconciliationCursors')).toEqual([expect.objectContaining({ cursor: HISTORY_END })]);
 
     answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
     await refund;
@@ -1263,7 +1263,10 @@ describe('refund events deferred for an answer on every processing path', () => 
     expect(await env.rows('reconciliationCursors')).toEqual([expect.objectContaining({ cursor: HISTORY_END })]);
   });
 
-  it('moves the history cursor back to a page an explicit backfill left a deferred refund event on, without a queue', async () => {
+  it.each([
+    ['after a default backfill stored its cursor', true],
+    ['before any default backfill stored a cursor', false]
+  ])('settles a refund event an explicit backfill deferred without a queue at the next default backfill, %s', async (_label, stored) => {
     const env = await setup([SUBJECT], { now: () => new Date('2026-11-30T09:00:00.000Z') });
     const backfill = async (cursor?: string) => {
       const enqueued = await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo', cursor });
@@ -1273,15 +1276,18 @@ describe('refund events deferred for an answer on every processing path', () => 
       const ran = await env.billfn.runReconciliationJob({ jobId: enqueued.data.job.id });
       expect(ran.ok && ran.data.job.status).toBe('succeeded');
     };
-    await backfill();
-    expect(await env.rows('reconciliationCursors')).toEqual([expect.objectContaining({ cursor: HISTORY_END })]);
+    if (stored) {
+      await backfill();
+      expect(await env.rows('reconciliationCursors')).toEqual([expect.objectContaining({ cursor: HISTORY_END })]);
+    }
     const answer = heldAnswer(env);
     const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
     await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
     env.history.push(refundEvent('evt_history_older', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
 
     await backfill('history-older-page');
-    expect(await env.rows('reconciliationCursors')).toEqual([expect.objectContaining({ cursor: 'history-older-page' })]);
+    // The cursor moves on past the page; the deferred event keeps its own job.
+    expect(await env.rows('reconciliationCursors')).toEqual([expect.objectContaining({ cursor: HISTORY_END })]);
 
     answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
     await refund;
@@ -1290,6 +1296,53 @@ describe('refund events deferred for an answer on every processing path', () => 
       status: 'failed',
       metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_older' }) }
     });
+  });
+
+  it('settles a deferred history refund event without a queue after an overlapping default backfill moved the cursor on', async () => {
+    const env = await setup([SUBJECT], { now: () => new Date('2026-11-30T09:00:00.000Z') });
+    const run = async (cursor?: string) => {
+      const enqueued = await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo', cursor });
+      if (!enqueued.ok) {
+        throw new Error('expected a job');
+      }
+      return env.billfn.runReconciliationJob({ jobId: enqueued.data.job.id });
+    };
+    await run();
+    const answer = heldAnswer(env);
+    const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    env.history.push(refundEvent('evt_history_overlap', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
+    // A default backfill reads the stored cursor's page and pauses before writing its cursor.
+    const dodo = env.billfnConfig.providers.dodo!;
+    const fetchPage = dodo.fetchNotificationHistory!.bind(dodo);
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    let reads = 0;
+    dodo.fetchNotificationHistory = async (input) => {
+      const page = await fetchPage(input);
+      if ((reads += 1) === 1) {
+        await paused;
+      }
+      return page;
+    };
+    const overlapping = run();
+    await vi.waitFor(() => expect(reads).toBe(1));
+    // An explicit backfill defers the event on an older page; the overlapping one then writes the later cursor.
+    await run('history-older-page');
+    resume();
+    await overlapping;
+
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
+    await refund;
+    await run();
+
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_overlap' }) }
+    });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
   it('records its own job for a history refund event whose receipt an interrupted runner holds, without a queue', async () => {
@@ -1321,12 +1374,16 @@ describe('refund events deferred for an answer on every processing path', () => 
     }
     await env.billfn.runReconciliationJob({ jobId: enqueued.data.job.id });
 
-    expect(await env.rows('reconciliationCursors')).toEqual([]);
     const retry = (await eventJobs()).find((job) => !before.includes(job.id));
     expect(retry).toBeDefined();
     now += 60 * 60 * 1000;
-    const ran = await env.billfn.runReconciliationJob({ jobId: retry!.id });
-    expect(ran.ok && ran.data.job.status).toBe('succeeded');
+    // The next backfill runs the event's job once the interrupted runner's claim has expired.
+    const next = await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+    if (!next.ok) {
+      throw new Error('expected a job');
+    }
+    await env.billfn.runReconciliationJob({ jobId: next.data.job.id });
+    expect((await env.rows<Job & { status: string }>('reconciliationJobs')).find((job) => job.id === retry!.id)?.status).toBe('succeeded');
     expect((await env.refunds())[0]).toMatchObject({
       status: 'failed',
       metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_claimed' }) }
@@ -2228,5 +2285,89 @@ describe('keyed refunds recorded as not sent', () => {
     const unknown = await env.billfn.refundCharge({ subject: SUBJECT, idempotencyKey: 'timed-out' }).catch((error: unknown) => error);
     expect(unknown).toMatchObject({ code: 'BILLFN_PROVIDER_ERROR' });
     expect((unknown as { details?: Record<string, unknown> }).details ?? {}).not.toHaveProperty('retryWithNewIdempotencyKey');
+  });
+});
+
+describe('full refund remainder settlement in any delivery order', () => {
+  it('settles a timed-out full refund by its event for what one of two partial refunds left, after both failed', async () => {
+    const env = await setup();
+    env.refundCharge.mockImplementation(async (input) => {
+      await input.recordChargeTotal?.(1200);
+      if (input.mode === 'full') {
+        throw unknownOutcome();
+      }
+      return { operationStatus: 'applied', providerRefundId: `ref_partial_${input.amount}` };
+    });
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 200 });
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
+    // The 300 failed before the provider ran the full refund and the 200 after it, so it refunded 1000; both failures
+    // are delivered first.
+    await env.deliver([refundEvent('evt_p300_failed', env.charge, { providerRefundId: 'ref_partial_300', outcome: 'failed', amount: 300 })]);
+    await env.deliver([refundEvent('evt_p200_failed', env.charge, { providerRefundId: 'ref_partial_200', outcome: 'failed', amount: 200 })]);
+    // No combination of the partial refunds leaves 1100: that event is not the full refund's.
+    await env.deliver([refundEvent('evt_other_1100', env.charge, { providerRefundId: 'ref_other', outcome: 'succeeded', amount: 1100 })]);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
+
+    await env.deliver([refundEvent('evt_full_1000', env.charge, { providerRefundId: 'ref_full_1000', outcome: 'succeeded', amount: 1000 })]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full_1000' });
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({
+      code: 'BILLFN_CONFLICT',
+      details: { reason: 'charge_fully_refunded' }
+    });
+    expect(env.refundCharge).toHaveBeenCalledTimes(3);
+  });
+
+  it('settles a timed-out full refund by its event for the whole charge delivered before the failure of a partial refund', async () => {
+    const env = await setup();
+    env.refundCharge.mockImplementation(async (input) => {
+      await input.recordChargeTotal?.(1200);
+      if (input.mode === 'full') {
+        throw unknownOutcome();
+      }
+      return { operationStatus: 'applied', providerRefundId: 'ref_partial' };
+    });
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
+
+    // The partial refund failed before the provider ran the full refund, but its event arrives after the full refund's.
+    await env.deliver([refundEvent('evt_full_whole', env.charge, { providerRefundId: 'ref_full_whole', outcome: 'succeeded', amount: 1200 })]);
+    await env.deliver([refundEvent('evt_partial_failed', env.charge, { providerRefundId: 'ref_partial', outcome: 'failed', amount: 300 })]);
+
+    const rows = await env.refunds();
+    expect(rows.find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full_whole' });
+    expect(rows.find((row) => row.mode === 'custom')).toMatchObject({ status: 'failed' });
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({
+      details: { reason: 'charge_fully_refunded' }
+    });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it('settles a timed-out full refund by what a partial refund admitted while it was in flight left', async () => {
+    const env = await setup();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    env.refundCharge.mockImplementation(async (input) => {
+      await input.recordChargeTotal?.(1200);
+      if (input.mode === 'full') {
+        await held;
+        throw unknownOutcome();
+      }
+      return { operationStatus: 'applied', providerRefundId: 'ref_partial_200' };
+    });
+    const full = env.billfn.refundCharge({ subject: SUBJECT });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    // Admitted after the full refund read the charge total, before its dispatch ended: the provider ran it first.
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 200 });
+    release();
+    await expect(full).rejects.toBeDefined();
+
+    await env.deliver([refundEvent('evt_full_1000', env.charge, { providerRefundId: 'ref_full_1000', outcome: 'succeeded', amount: 1000 })]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full_1000' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 });
