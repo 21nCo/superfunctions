@@ -2,6 +2,7 @@ from typing import Any, Dict, List, Literal, Optional, cast
 
 from pydantic import BaseModel, Field
 
+from .downloads import ProxyDownloadResponse
 from .events import create_event_emitter
 from .policies import Policy, create_policy_registry
 from .schema import FileFnSchemaOptions, get_schema
@@ -196,6 +197,28 @@ class FileFn:
             ctx,
             is_authenticated=input.get("isAuthenticated", False),
         )
+
+    async def get_file_download_response(self, input: Dict[str, Any], ctx: Any) -> ProxyDownloadResponse:
+        """Opt-in proxy response for ``/proxy/files/{fileId}[/versions/{versionId}]/download``.
+
+        Reads under the same rules as get_file; serves only
+        INLINE_SAFE_CONTENT_TYPES inline and everything else as an attachment.
+        """
+        result = await self.file_service.get_proxy_download_response(input["fileId"], input.get("versionId"), ctx)
+        return cast(ProxyDownloadResponse, result)
+
+    async def get_share_link_download_response(self, input: Dict[str, Any], ctx: Any) -> ProxyDownloadResponse:
+        """Opt-in proxy response for ``/proxy/share-links/{token}/download``.
+
+        Applies the share link's checks and counts one download; serves only
+        INLINE_SAFE_CONTENT_TYPES inline and everything else as an attachment.
+        """
+        result = await self.shares_service.get_proxy_download_response_via_share_link(
+            input["token"],
+            ctx,
+            is_authenticated=input.get("isAuthenticated", False),
+        )
+        return cast(ProxyDownloadResponse, result)
 
     async def revoke_share_link(self, input: Dict[str, Any], ctx: Any) -> None:
         await self.shares_service.revoke_share_link(input["fileId"], input["token"], ctx)
