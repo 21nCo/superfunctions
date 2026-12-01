@@ -52,6 +52,7 @@ import {
 } from "./execution/mutation/permission-directory-outbox.js";
 import { ERASE_GRANTS_OPERATION, type DatafnErasedPermissionGrant } from "./execution/mutation/share.js";
 import { htreeFkField } from "./execution/relations/foreign-key.js";
+import { READ_CHUNK } from "./execution/revisions.js";
 import { ACTOR_REVOCATIONS_RESOURCE } from "./execution/sync/pull.js";
 import type { DatafnLogger } from "./logger.js";
 import type { DatafnMultiRegionRuntimeConfig } from "./plugins/multi-region.js";
@@ -72,6 +73,8 @@ const PAGE_SIZE = 500;
 /** The erased namespace's idempotency rows hold its erase plan (see persistPlan). */
 const IDEMPOTENCY_TABLE = "__datafn_idempotency";
 const ERASE_PLAN_MARKER = "datafn.namespace-erase.plan";
+/** The idempotency row holding how far a resource's tombstoning got (see tombstoneResource). */
+const ERASE_PROGRESS_MARKER = "datafn.namespace-erase.progress";
 /** Keeps a plan row and a revocation change well below a 64 KiB text column. */
 const PLAN_GRANTS_PER_PART = 25;
 
@@ -177,6 +180,21 @@ export interface NamespaceEraseInput {
   /** Records delete changes in `namespace`'s change log with fresh sequence numbers. */
   recordDeletes: (namespace: string, changes: readonly NamespaceEraseChange[]) => Promise<void>;
   logger?: DatafnLogger;
+}
+
+/**
+ * `values` in lists of at most READ_CHUNK, so an `IN` filter stays under
+ * D1's 100 bound parameters with the namespace and other predicates.
+ */
+function inChunks<T>(values: readonly T[]): T[][] {
+  const chunks: T[][] = [];
+  for (let start = 0; start < values.length; start += READ_CHUNK) chunks.push(values.slice(start, start + READ_CHUNK));
+  return chunks;
+}
+
+/** Code-unit order, the same on every host. */
+function compareStrings(a: string, b: string): number {
+  return Number(a > b) - Number(a < b);
 }
 
 export function assertErasableNamespace(namespace: unknown): asserts namespace is string {
@@ -444,11 +462,15 @@ async function rawDelete(
   values: readonly string[],
 ): Promise<number> {
   if (values.length === 0) return 0;
-  const where = `${quoteIdentifier(raw, column)} IN (${values.map(() => "?").join(", ")})`;
   return whenTargetExists({ probe: () => raw.query(`SELECT 1 FROM ${quoteIdentifier(raw, table)} LIMIT 1`) }, async () => {
-    const [row] = await raw.query(`SELECT count(*) AS n FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, values);
-    await raw.execute(`DELETE FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, values);
-    return Number(row?.n ?? 0);
+    let removed = 0;
+    for (const chunk of inChunks(values)) {
+      const where = `${quoteIdentifier(raw, column)} IN (${chunk.map(() => "?").join(", ")})`;
+      const [row] = await raw.query(`SELECT count(*) AS n FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, chunk);
+      await raw.execute(`DELETE FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, chunk);
+      removed += Number(row?.n ?? 0);
+    }
+    return removed;
   }, 0);
 }
 
@@ -501,7 +523,7 @@ async function legacyPermissionTables(
   const installedNames = (await raw.query(LIST_TABLES_SQL[raw.dialect]))
     .map((row) => String(row.table_name ?? row.TABLE_NAME ?? ""))
     .filter(isLegacy)
-    .sort();
+    .sort(compareStrings);
   const installed: InstalledLegacyTable[] = [];
   for (const table of installedNames) {
     const columns = await tableColumns(raw, table);
@@ -604,11 +626,13 @@ export async function eraseDatafnNamespace(
   if (principals.length > 0) {
     await eraseHeldRows(input, principals, actors, unsettled, add);
     // A colon-free principal (`acme`) has no actor: `in ()` is not SQL.
-    for (const table of actors.length > 0 ? legacy.adapter : []) {
-      add(table, await whenTableExists(crossNamespaceDb, table, undefined, () => crossNamespaceDb.deleteMany({
-        model: table,
-        where: [{ field: "userId", operator: "in", value: actors }],
-      }), 0));
+    for (const table of legacy.adapter) {
+      for (const chunk of inChunks(actors)) {
+        add(table, await whenTableExists(crossNamespaceDb, table, undefined, () => crossNamespaceDb.deleteMany({
+          model: table,
+          where: [{ field: "userId", operator: "in", value: chunk }],
+        }), 0));
+      }
     }
     for (const { table, userColumn } of legacy.raw) {
       add(table, await rawDelete(raw!, table, userColumn, actors));
@@ -642,6 +666,12 @@ export async function eraseDatafnNamespace(
     const selfReferences = plan.leavesFirst.filter((entry) => entry.resource === resource).map((entry) => entry.field);
     add(resource, await deleteResourceRows(input, resource, selfReferences));
   }
+  // The tombstoning progress rows are this erase's own, not the namespace's.
+  await ensureInternalTable(db, IDEMPOTENCY_TABLE);
+  await db.internal.delete(IDEMPOTENCY_TABLE, [
+    { field: "namespace", op: "eq", value: namespace },
+    { field: "mutation_id", op: "eq", value: ERASE_PROGRESS_MARKER },
+  ]);
 
   // 6. Change log (payload rows go; delete changes stay, payload-free, as the
   // clients' tombstones unless tombstones are off), revisions, idempotency and
@@ -744,24 +774,30 @@ async function planRevocations(
     // which count), and the actors that are members of one.
     const below = new Set(principals);
     for (let frontier = [...principals]; frontier.length > 0;) {
-      const edges = await read(PRINCIPAL_HIERARCHY_TABLE, namespace, () => db.findMany<Record<string, unknown>>({
-        model: PRINCIPAL_HIERARCHY_TABLE,
-        where: [{ field: "parentPrincipalId", operator: "in", value: frontier }],
-        namespace,
-      }), []);
+      const edges: Record<string, unknown>[] = [];
+      for (const chunk of inChunks(frontier)) {
+        edges.push(...await read(PRINCIPAL_HIERARCHY_TABLE, namespace, () => db.findMany<Record<string, unknown>>({
+          model: PRINCIPAL_HIERARCHY_TABLE,
+          where: [{ field: "parentPrincipalId", operator: "in", value: chunk }],
+          namespace,
+        }), []));
+      }
       frontier = [...new Set(edges.map((edge) => edge.principalId)
         .filter((child): child is string => typeof child === "string" && !below.has(child)))];
       for (const child of frontier) below.add(child);
     }
-    const members = await read(PRINCIPAL_MEMBERSHIPS_TABLE, namespace, () => db.findMany<Record<string, unknown>>({
-      model: PRINCIPAL_MEMBERSHIPS_TABLE,
-      where: [{ field: "principalId", operator: "in", value: [...below] }],
-      namespace,
-    }), []);
+    const members: Record<string, unknown>[] = [];
+    for (const chunk of inChunks([...below])) {
+      members.push(...await read(PRINCIPAL_MEMBERSHIPS_TABLE, namespace, () => db.findMany<Record<string, unknown>>({
+        model: PRINCIPAL_MEMBERSHIPS_TABLE,
+        where: [{ field: "principalId", operator: "in", value: chunk }],
+        namespace,
+      }), []));
+    }
     const candidates = new Set([...actors, ...members.map((row) => row.actorId)
       .filter((actorId): actorId is string => typeof actorId === "string")]);
     const grantsOf = new Map<string, Promise<Record<string, unknown>[]>>();
-    for (const actorId of [...candidates].sort()) {
+    for (const actorId of [...candidates].sort(compareStrings)) {
       let before: string[];
       let after: Set<string>;
       try {
@@ -862,11 +898,13 @@ async function eraseHeldRows(
   ];
   const held = new Map<string, { table: string; row: Record<string, unknown>; namespace: string }>();
   for (const [table, field, values] of specs) {
-    if (values.length === 0) continue;
-    const rows = await whenTableExists(crossNamespaceDb, table, undefined, () => crossNamespaceDb.findMany<Record<string, unknown>>({
-      model: table,
-      where: [{ field, operator: "in", value: [...values] }],
-    }), []);
+    const rows: Record<string, unknown>[] = [];
+    for (const chunk of inChunks(values)) {
+      rows.push(...await whenTableExists(crossNamespaceDb, table, undefined, () => crossNamespaceDb.findMany<Record<string, unknown>>({
+        model: table,
+        where: [{ field, operator: "in", value: chunk }],
+      }), []));
+    }
     for (const row of rows) {
       const rowNamespace = row[namespaceColumn];
       if (typeof row.id !== "string" || typeof rowNamespace !== "string") continue;
@@ -875,7 +913,7 @@ async function eraseHeldRows(
   }
   const surviving = [...new Set([...held.values()].map((entry) => entry.namespace))]
     .filter((heldNamespace) => heldNamespace !== input.namespace)
-    .sort();
+    .sort(compareStrings);
   await persistPlan(input, await planRevocations(input, principals, actors, surviving));
 
   for (const { table, row, namespace: rowNamespace } of held.values()) {
@@ -987,17 +1025,21 @@ async function scrubDeleteChanges(input: NamespaceEraseInput): Promise<void> {
   const { db, namespace } = input;
   const joinKeys = [...resolveJoinStoreResources(input.schema.relations ?? []).keys()]
     .filter((key) => !input.schema.resources.some((resource) => resource.name === key));
+  // One NOT IN list of the schema's join store keys, a few per relation.
   await db.internal.update(CHANGES_TABLE, [
     { field: "namespace", op: "eq", value: namespace },
     { field: "op", op: "eq", value: "delete" },
     ...(joinKeys.length > 0 ? [{ field: "resource", op: "not_in" as const, value: joinKeys }] : []),
   ], { record: null });
   if (joinKeys.length === 0) return;
-  const joinDeletes = await db.internal.findMany(CHANGES_TABLE, [
-    { field: "namespace", op: "eq", value: namespace },
-    { field: "op", op: "eq", value: "delete" },
-    { field: "resource", op: "in", value: joinKeys },
-  ]);
+  const joinDeletes: Record<string, unknown>[] = [];
+  for (const chunk of inChunks(joinKeys)) {
+    joinDeletes.push(...await db.internal.findMany(CHANGES_TABLE, [
+      { field: "namespace", op: "eq", value: namespace },
+      { field: "op", op: "eq", value: "delete" },
+      { field: "resource", op: "in", value: chunk },
+    ]));
+  }
   for (const change of joinDeletes) {
     if (change.record == null) continue;
     let parsed: Record<string, unknown> = {};
@@ -1019,6 +1061,13 @@ async function scrubDeleteChanges(input: NamespaceEraseInput): Promise<void> {
 /**
  * Tombstones and de-indexes a resource's rows page by page. Only the reads
  * treat an absent table as empty; search and change-log failures propagate.
+ *
+ * The last id done is kept in the erased namespace's idempotency rows after
+ * each page (removed once the resource rows are gone), so a retry after an
+ * interruption, such as a Workers invocation's query budget running out,
+ * resumes after it instead of starting over. A row written below that id
+ * between the calls is missed, as one written below the cursor during a
+ * single call is.
  */
 async function tombstoneResource(
   input: NamespaceEraseInput,
@@ -1028,7 +1077,11 @@ async function tombstoneResource(
   const { db, namespace, searchProvider } = input;
   let tombstones = 0;
   if (!writeTombstones && !searchProvider) return 0;
-  let after: string | undefined;
+  await ensureInternalTable(db, IDEMPOTENCY_TABLE);
+  const progressId = `${ERASE_PROGRESS_MARKER}:${JSON.stringify([namespace, model, writeTombstones])}`;
+  const progress = [{ field: "id", op: "eq" as const, value: progressId }];
+  const saved = await db.internal.findOne(IDEMPOTENCY_TABLE, progress);
+  let after = typeof saved?.result === "string" ? saved.result : undefined;
   for (;;) {
     const rows = await whenTableExists(db, model, namespace, () => db.findMany<Record<string, unknown>>({
       model,
@@ -1055,8 +1108,18 @@ async function tombstoneResource(
       await input.recordDeletes(namespace, ids.map((id) => ({ resource: model, id, record: null })));
       tombstones += ids.length;
     }
-    if (rows.length < PAGE_SIZE || ids.length === 0) return tombstones;
+    if (ids.length === 0) return tombstones;
     after = ids[ids.length - 1];
+    await db.internal.delete(IDEMPOTENCY_TABLE, progress);
+    await db.internal.create(IDEMPOTENCY_TABLE, {
+      id: progressId,
+      namespace,
+      client_id: null,
+      mutation_id: ERASE_PROGRESS_MARKER,
+      result: after,
+      created_at: new Date().toISOString(),
+    });
+    if (rows.length < PAGE_SIZE) return tombstones;
   }
 }
 
@@ -1101,12 +1164,8 @@ async function deleteResourceRows(
       for (const parent of ids) if (parents.has(parent)) children.set(parent, (children.get(parent) ?? 0) + 1);
     }
     for (let leaves = [...parents.keys()].filter((id) => !children.has(id)); leaves.length > 0;) {
-      for (let start = 0; start < leaves.length; start += PAGE_SIZE) {
-        deleted += await db.deleteMany({
-          model,
-          where: [{ field: "id", operator: "in", value: leaves.slice(start, start + PAGE_SIZE) }],
-          namespace,
-        });
+      for (const chunk of inChunks(leaves)) {
+        deleted += await db.deleteMany({ model, where: [{ field: "id", operator: "in", value: chunk }], namespace });
       }
       const next: string[] = [];
       for (const id of leaves) {
@@ -1121,12 +1180,17 @@ async function deleteResourceRows(
     }
     // Rows left reference each other in a cycle (a -> b -> a, written by an
     // update): point each at itself, which the key accepts and a delete of
-    // the row satisfies, then delete them together.
-    for (const id of parents.keys()) {
+    // the row satisfies, then delete them together. A unique column cannot
+    // point there (its predecessor in the cycle holds that value), so it is
+    // left to the one statement below, which a key checked at the end of the
+    // statement (the default) accepts.
+    const fields = input.schema.resources.find((resource) => resource.name === model)?.fields ?? [];
+    const pointable = selfReferences.filter((field) => !fields.find((entry) => entry.name === field)?.unique);
+    for (const id of pointable.length > 0 ? parents.keys() : []) {
       await db.updateMany({
         model,
         where: [{ field: "id", operator: "eq", value: id }],
-        data: Object.fromEntries(selfReferences.map((field) => [field, id])),
+        data: Object.fromEntries(pointable.map((field) => [field, id])),
         namespace,
       });
     }

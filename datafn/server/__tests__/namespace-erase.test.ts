@@ -345,6 +345,41 @@ describe("DATA-98 eraseNamespace", () => {
     }
   });
 
+  it("resumes tombstoning after the last page an interrupted erase finished, writing each delete change once", async () => {
+    const ids = Array.from({ length: 620 }, (_, index) => `note:${String(index).padStart(4, "0")}`);
+    let failed = false;
+    const updateIndices = vi.fn<SearchProvider["updateIndices"]>(async ({ resource, records }) => {
+      // The second page of notes runs out of budget once (a Workers invocation's query limit).
+      if (resource === "note" && records[0]?.id === ids[500] && !failed) {
+        failed = true;
+        throw new Error("too many queries");
+      }
+    });
+    const searchProvider = { name: "test-search", search: async () => [], updateIndices } as unknown as SearchProvider;
+    const { server, database } = await setup(memoryAdapter(), { searchProvider });
+    try {
+      for (const id of ids) await database.create({ model: "note", data: { id, __ns: ALICE, title: "t" } });
+      await expect(server.eraseNamespace(ALICE)).rejects.toThrow("too many queries");
+      updateIndices.mockClear();
+
+      const retry = await server.eraseNamespace(ALICE);
+
+      const notePages = updateIndices.mock.calls.filter(([call]) => call.resource === "note");
+      expect(notePages.map(([call]) => call.records[0]?.id)).toEqual([ids[500]]);
+      expect(retry.tombstones).toBe(120);
+      expect(retry.deleted.note).toBe(620);
+      const changes = await database.internal.findMany("__datafn_changes", [
+        { field: "namespace", op: "eq", value: ALICE },
+        { field: "resource", op: "eq", value: "note" },
+      ]);
+      expect(changes.map((change) => [change.op, change.record_id]).sort()).toEqual(ids.map((id) => ["delete", id]));
+      // The progress rows go with the namespace's idempotency rows.
+      expect(await database.internal.findMany("__datafn_idempotency", [{ field: "namespace", op: "eq", value: ALICE }])).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("leaves only the sequence counter with tombstones turned off", async () => {
     const { server, database } = await setup();
     try {
@@ -1002,6 +1037,56 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     } finally {
       await server.close();
       await kysely.destroy();
+    }
+  });
+
+  it("deletes a unique non-null self-reference cycle without writing a duplicate value, on SQLite and PostgreSQL", async () => {
+    const uniqueSchema = {
+      resources: [{ name: "step", version: 1, idPrefix: "step", fields: [{ name: "prevId", type: "string", required: true, unique: true }] }],
+      relations: [{ from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId" }],
+      relationIntegrity: "database",
+    } as unknown as DatafnSchema;
+    // step:a <-> step:b and step:c <-> step:d, every id held once; the key is
+    // checked at the end of the statement, so one insert writes both cycles.
+    const seeds = (ns: string) => [
+      `INSERT INTO step (id, "__ns", "prevId") VALUES ('step:a', '${ns}', 'step:b'), ('step:b', '${ns}', 'step:a'), ` +
+        `('step:c', '${ns}', 'step:d'), ('step:d', '${ns}', 'step:c')`,
+    ];
+    const table = `CREATE TABLE step (id text, "__ns" text, "prevId" text NOT NULL, PRIMARY KEY ("__ns", id), ` +
+      `UNIQUE ("__ns", "prevId"), FOREIGN KEY ("__ns", "prevId") REFERENCES step ("__ns", id))`;
+
+    const { sqlite, kysely, database } = sqliteDatabase(["step"]);
+    sqlite.exec(table);
+    const sqliteServer = await serverFor(uniqueSchema, database);
+    try {
+      for (const ns of [ALICE, BOB]) for (const statement of seeds(ns)) sqlite.exec(statement);
+      const rowsOf = (ns: string) => sqlite.prepare(`SELECT * FROM step WHERE "__ns" = ? ORDER BY id`).all(ns);
+      const bobBefore = rowsOf(BOB);
+      expect((await sqliteServer.eraseNamespace(ALICE)).deleted.step).toBe(4);
+      expect(rowsOf(ALICE)).toEqual([]);
+      expect(rowsOf(BOB)).toEqual(bobBefore);
+      expect((await sqliteServer.eraseNamespace(ALICE)).total).toBe(0);
+    } finally {
+      await sqliteServer.close();
+      await kysely.destroy();
+    }
+
+    const pg = new PGlite();
+    const pgKysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
+    const pgDatabase = kyselyAdapter({ db: pgKysely, dialect: "postgres", schema: { step: "step" } }) as Adapter;
+    await pgDatabase.rawSql!.execute(table);
+    const pgServer = await serverFor(uniqueSchema, pgDatabase);
+    try {
+      for (const ns of [ALICE, BOB]) for (const statement of seeds(ns)) await pgDatabase.rawSql!.execute(statement);
+      const rowsOf = (ns: string) => pgDatabase.rawSql!.query(`SELECT id, "prevId" FROM step WHERE "__ns" = ? ORDER BY id`, [ns]);
+      const bobBefore = await rowsOf(BOB);
+      expect((await pgServer.eraseNamespace(ALICE)).deleted.step).toBe(4);
+      expect(await rowsOf(ALICE)).toEqual([]);
+      expect(await rowsOf(BOB)).toEqual(bobBefore);
+      expect((await pgServer.eraseNamespace(ALICE)).total).toBe(0);
+    } finally {
+      await pgServer.close();
+      await pgKysely.destroy();
     }
   });
 
