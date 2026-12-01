@@ -4417,6 +4417,47 @@ describe('terminal refund event decisions confirmed on what the ledgers read, le
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
+  // Delta review (gpt-6.2-sol): a pass that settles a refund the event does not name confirms its read too.
+  it('settles the legacy refund an earlier release stores while the settling update would settle a lost-answer refund in its place', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    heldAnswer(env);
+    void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    // B's answer is lost; the event, dated t+100 and delivered at t+120, is the legacy refund's.
+    const event = refundEvent('evt_legacy_mid', env.charge, { providerRefundId: 'ref_legacy_mid', outcome: 'failed', amount: 300 }, new Date(now + 100_000).toISOString());
+    now += 120_000;
+    let reads = 0;
+    let nested = false;
+    let stored = false;
+    env.hooks.afterFindOne = (args) => {
+      reads += !nested && args.model === 'refundLedgers' ? 1 : 0;
+    };
+    env.hooks.afterFindMany = async (args) => {
+      // After the settling update's legacy read: the 0.8.x instance stores the event's refund.
+      if (nested || stored || reads !== 2 || args.model !== 'refunds') {
+        return;
+      }
+      stored = true;
+      nested = true;
+      await legacyPending(env);
+      nested = false;
+    };
+
+    await env.deliver([event]);
+    env.hooks.afterFindOne = undefined;
+    env.hooks.afterFindMany = undefined;
+
+    expect(stored).toBe(true);
+    const rows = await env.refunds();
+    expectLegacySettled(rows);
+    const lostAnswer = rows.find((row) => row.mode === 'custom');
+    expect(lostAnswer).toMatchObject({ status: 'pending' });
+    expect(lostAnswer?.providerRefundId).toBeUndefined();
+    expect(lostAnswer?.metadata?.billfnSettlement).toBeUndefined();
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
   it('still leaves an event unmatched when neither read finds a refund it could be', async () => {
     const { env, tracked } = await settledPartial();
 
@@ -4517,6 +4558,27 @@ describe('queued refund events whose ledger stays contended', () => {
     advance(60 * 60_000);
     expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
     expect((await env.refunds())[0]!.metadata?.billfnSettlement).toBeUndefined();
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  // Delta review (gpt-6.2-sol): the refund row's projection after the ledger settled it is retried the same way.
+  it('delivers an event again when its refund row stays contended after the ledger settled, and projects the settlement then', async () => {
+    const { env, queue, worker, advance } = await queuedSettledPartial();
+    env.hooks.beforeUpdateMany = (args) => {
+      if (args.model === 'refunds') {
+        args.where = args.where?.map((clause) => (clause.field === 'id' ? { ...clause, value: 'no-such-refund' } : clause));
+      }
+    };
+    await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT', details: { reason: 'refund_row_contended' } });
+    env.hooks.beforeUpdateMany = undefined;
+    expect((await env.refunds())[0]!.metadata?.billfnSettlement).toBeUndefined();
+    expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    advance(15_000);
+
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
+
+    await expectSettled(env);
+    expect(await worker.runNext()).toBeNull();
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 

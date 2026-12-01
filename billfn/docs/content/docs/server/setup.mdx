@@ -418,9 +418,10 @@ rather than leaving it undecided, and is made again on a fresh read when the
 ledger changed since it was read, including a refund row an earlier release
 stored or changed meanwhile during a rolling deploy) and is recorded as the
 `refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. When the
-charge's refunds keep changing through every pass, a queued event or replay is
-delivered again 15 seconds later (`refund_ledger_contended`), until its
-message's delivery cap. The
+charge's refunds or the settled refund's row keep changing through every pass,
+a queued event or replay is delivered again 15 seconds later
+(`refund_ledger_contended` or `refund_row_contended`), until its message's
+delivery cap. The
 event's outcome replaces the status the provider's first answer gave (Dodo
 accepts a refund as `pending` and BillFn records an accepted refund as
 `succeeded` until the event arrives), and `metadata.billfnSettlement` names

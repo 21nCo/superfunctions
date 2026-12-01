@@ -2303,8 +2303,8 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             // A webhook event or replay job's retries are bounded by its job record, which keeps its settlement deadline
             // and its receipt contention apart (`webhookRetryExhausted`), not by this message's deliveries. A spent one
             // is marked before it is dead-lettered; a redelivery of a message whose dead-lettering was interrupted is
-            // dead-lettered without running (`exhaustedWebhookRetry`). A refund ledger that stayed contended has no budget
-            // of its own: it is retried until the delivery cap. The delivery cap, above both bounds, ends the message
+            // dead-lettered without running (`exhaustedWebhookRetry`). A refund ledger or row that stayed contended has no
+            // budget of its own: it is retried until the delivery cap. The delivery cap, above both bounds, ends the message
             // whether or not its job can be marked: one another run holds is left to that run and to backfills.
             const atDeliveryCap = claimed.attempt >= WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS;
             const exhausted = await exhaustWebhookRetry(claimed.payload.jobId, error, atDeliveryCap).catch((markError: unknown) => {
@@ -4858,14 +4858,14 @@ async function readRefundLedgerOrLegacy(deps: ServiceDeps, key: RefundLedgerKey)
  * error it throws is the caller's answer. Correctness rests on this single-record write alone, not on transactions.
  * `change` is also given the clock read before this pass read the ledger (`readAt`): the ledger holds everything
  * written by then, so a decision that judges time by it never misses a write that landed during the read. With
- * `confirmUnchanged`, a pass whose `change` decides to change nothing ends only if the ledger reads as it did, by its
- * revision and the legacy refunds folded into it (`refundLedgerReadIdentity`).
+ * `confirmRead`, a pass's decision is written or stands only if the ledger still reads as it did, by its revision and
+ * the legacy refunds folded into it (`refundLedgerReadIdentity`), which an earlier release changes without a revision.
  */
 async function updateRefundLedger(
   deps: ServiceDeps,
   key: RefundLedgerKey,
   change: (ledger: RefundLedger, readAt: number) => boolean,
-  options: { confirmUnchanged?: boolean } = {}
+  options: { confirmRead?: boolean } = {}
 ): Promise<RefundLedger> {
   for (let attempt = 0; attempt < REFUND_LEDGER_WRITE_ATTEMPTS; attempt += 1) {
     const readAt = deps.now().getTime();
@@ -4876,12 +4876,12 @@ async function updateRefundLedger(
     // decision sees them, and concurrent writers converge on one record that includes them.
     const next: RefundLedger = current ? structuredClone(current) : { ...key, entries: {}, revision: 0, createdAt: now, updatedAt: now };
     const folded = foldLegacyRefundEntries(next, legacy);
-    const readIdentity = options.confirmUnchanged ? refundLedgerReadIdentity(next) : '';
+    const readIdentity = options.confirmRead ? refundLedgerReadIdentity(next) : '';
     const changed = change(next, readAt);
-    // `confirmUnchanged`: a decision to change nothing stands only on the ledger it read, legacy refunds included
-    // (`refundLedgerReadIdentity`), whether or not the pass still writes the legacy refunds it folded; otherwise it is
+    // `confirmRead`: the pass's decision, to change the ledger or not, stands only on the ledger it read, legacy refunds
+    // included (`refundLedgerReadIdentity`); the conditional write below fences only the revision. Otherwise it is
     // made again.
-    if (!changed && options.confirmUnchanged && refundLedgerReadIdentity(await readRefundLedgerOrLegacy(deps, key)) !== readIdentity) {
+    if (options.confirmRead && refundLedgerReadIdentity(await readRefundLedgerOrLegacy(deps, key)) !== readIdentity) {
       continue;
     }
     if (!changed && !folded) {
@@ -4913,12 +4913,12 @@ function refundLedgerReadIdentity(ledger: RefundLedger) {
 const refundLedgerContentions = new WeakSet<object>();
 
 /**
- * The retryable error of a refund ledger decision that kept meeting newer writes. A webhook event or replay job that
- * meets it is delivered again (`runNext`), and at its message's delivery cap ends as a deferred settlement does
- * (`exhaustWebhookRetry`).
+ * The retryable error of a refund ledger decision (`refund_ledger_contended`) or refund row projection
+ * (`refund_row_contended`) that kept meeting newer writes. A webhook event or replay job that meets it is delivered
+ * again (`runNext`), and at its message's delivery cap ends as a deferred settlement does (`exhaustWebhookRetry`).
  */
-function refundLedgerContended(message: string) {
-  const error = createBillFnError({ code: 'BILLFN_CONFLICT', message, details: { reason: 'refund_ledger_contended' }, retryable: true });
+function refundLedgerContended(message: string, reason: 'refund_ledger_contended' | 'refund_row_contended' = 'refund_ledger_contended') {
+  const error = createBillFnError({ code: 'BILLFN_CONFLICT', message, details: { reason }, retryable: true });
   refundLedgerContentions.add(error);
   return error;
 }
@@ -5552,12 +5552,7 @@ async function syncRefundRow(
       return written;
     }
   }
-  throw createBillFnError({
-    code: 'BILLFN_CONFLICT',
-    message: 'The refund changed while it was being written; retry',
-    details: { reason: 'refund_row_contended' },
-    retryable: true
-  });
+  throw refundLedgerContended('The refund changed while it was being written; retry', 'refund_row_contended');
 }
 
 /** Writes refund fields if the row is still as read; null when another write came first. */
@@ -5682,7 +5677,7 @@ async function settleRefundFromEvent(
       changed = true;
     }
     return changed;
-  }, { confirmUnchanged: true });
+  }, { confirmRead: true });
   if (changed) {
     deps.metrics.track('refund.settled', { provider, outcome: settlement.outcome });
   }
