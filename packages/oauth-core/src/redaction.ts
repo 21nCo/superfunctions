@@ -1049,8 +1049,13 @@ function findUserinfoEnd(
     quoteEnd = Math.max(quoteEnd, readingQuoteEnd);
   }
   if (valueStart === -1) return { end: lastAt + 1, valueStart };
+  // An empty-key segment (`&=b`) still belongs to it; a bare `&flag` does not.
   let end = lastAt + 1;
-  while (end < value.length && !parameterEnds.includes(value[end]) && !/\s/.test(value[end])) end += 1;
+  for (;;) {
+    while (end < value.length && !parameterEnds.includes(value[end]) && !/\s/.test(value[end])) end += 1;
+    if (value[end] !== "&" || value[end + 1] !== "=") break;
+    end += 1;
+  }
   return { end: Math.max(quoteEnd, end), valueStart };
 }
 
@@ -1161,9 +1166,14 @@ function maskQuotedCredentials(
     const laterKey = close !== -1 && (quote.length === 3 || mode !== "text")
       ? findLaterCredentialKey(value, quoteIndex + quote.length, close, depth)
       : -1;
+    // In text, text glued to an encoded closing quote is part of the value,
+    // as it is for a raw quote.
+    const encodedEnd = close !== -1 && mode === "text" && /[a-z0-9_%=:-]/i.test(value.charAt(close))
+      ? gluedValueEnd(value, close)
+      : close;
     const end = laterKey !== -1
       ? laterKey - 1
-      : quote.length === 3 ? (close === -1 ? ~encodedClose : close) : matchCredentialValue(value, quoteIndex)?.end;
+      : quote.length === 3 ? (close === -1 ? ~encodedClose : encodedEnd) : matchCredentialValue(value, quoteIndex)?.end;
     if (end === undefined) continue;
     masked += `${value.slice(cursor, quoteIndex)}${quote}${redactionMarker}${quote}`;
     cursor = end;
