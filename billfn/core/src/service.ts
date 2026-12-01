@@ -2433,6 +2433,12 @@ async function processReconciliationJob(
           earlierAttemptReceiptHolds.add(held);
           throw held;
         }
+        if (current && !current.processingJobId && !(current.processedAt && job.kind === 'webhook-event')) {
+          // The claim that refused this run was released meanwhile and the event is not done: it runs again.
+          const released = reconciliationLeaseConflict('Webhook receipt claim was released before this run could take it');
+          earlierAttemptReceiptHolds.add(released);
+          throw released;
+        }
         return;
       }
       const parsed = deserializeParsedWebhookEvent(asRecord(receipt.rawPayload)?.parsed);
@@ -3829,7 +3835,10 @@ function isEarlierAttemptReceiptClaim(job: BillFnReconciliationJob, claimId: str
   return Number.isInteger(attempt) && attempt < job.attempts;
 }
 
-/** Lease conflicts of a webhook event or replay job whose receipt an earlier attempt of the job still holds. */
+/**
+ * Lease conflicts of a webhook event or replay job whose event is not done though its receipt claim was refused: an
+ * earlier attempt of the job still holds it, or the claim that refused it was released meanwhile.
+ */
 const earlierAttemptReceiptHolds = new WeakSet<object>();
 
 async function findReconciliationCursor(deps: ServiceDeps, provider: BillingProviderName, cursorKey: string) {

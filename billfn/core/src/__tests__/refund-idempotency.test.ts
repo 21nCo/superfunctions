@@ -4810,6 +4810,42 @@ describe('queued refund events whose ledger stays contended', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
+  it('runs an event again when the claim that refused it is released before it reads the receipt again', async () => {
+    const { env, queue, worker, advance } = await queuedSettledPartial();
+    // Another runner holds the receipt with a fresh claim, which it clears just after refusing this run.
+    await env.db.updateMany({
+      model: 'webhookReceipts',
+      where: [{ field: 'providerEventId', operator: 'eq', value: 'evt_contended' }],
+      data: { processingJobId: 'rcj_other:attempt:1', processingClaimedAt: ADMITTED_AT },
+      namespace: 'billfn'
+    });
+    let refusals = 0;
+    let refused = false;
+    env.hooks.afterUpdateMany = async (args, written) => {
+      // The owner transfer and then the unclaimed claim are refused; the holder releases after the second.
+      if (!refused && args.model === 'webhookReceipts' && written === 0 && String(args.data?.processingJobId).includes(':attempt:') && ++refusals === 2) {
+        refused = true;
+        await env.db.updateMany({
+          model: 'webhookReceipts',
+          where: [{ field: 'providerEventId', operator: 'eq', value: 'evt_contended' }],
+          data: { processingJobId: null, processingClaimedAt: null },
+          namespace: 'billfn'
+        });
+      }
+      return written;
+    };
+
+    await expect(worker.runNext()).rejects.toThrow('Webhook receipt claim was released before this run could take it');
+    env.hooks.afterUpdateMany = undefined;
+    expect(refused).toBe(true);
+    expect((await env.refunds())[0]!.metadata?.billfnSettlement).toBeUndefined();
+    expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    advance(15 * 60_000);
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
+    await expectSettled(env);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
   it('recovers a contended history event whose handoff to the queue was interrupted while its receipt claim stayed held', async () => {
     const { env, queue, worker, advance } = await queuedSettledPartial();
     expect(await worker.runNext()).toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
