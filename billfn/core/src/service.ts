@@ -2338,7 +2338,11 @@ async function processReconciliationJob(
           }
         }
         if (!(await claimWebhookReceipt(deps, receiptId, receiptClaimId))) {
-          cursorHeld ||= !deps.queue;
+          if (!deps.queue) {
+            // Its owner may be interrupted, and another backfill may move the cursor on: the event keeps its own job.
+            await retryDeferredEvent(job.provider, event.providerEventId);
+            cursorHeld = true;
+          }
           continue;
         }
         let receiptCompleted = false;
@@ -4485,6 +4489,8 @@ interface RefundLedgerEntry {
    * was sent, so the amount the provider refunded for it is known when its event names no refund BillFn knows.
    */
   othersAtDispatch?: number;
+  /** For a full refund: the ids of those other live refunds, so one that later fails is known to have been among them. */
+  othersAtDispatchIds?: string[];
 }
 
 interface RefundLedgerKey {
@@ -4697,6 +4703,13 @@ async function writeRefundLedgerRevision(deps: ServiceDeps, ledger: RefundLedger
 
 function sumRefundAmounts(entries: Array<{ mode: BillFnRefundMode; amount?: number }>) {
   return entries.reduce((sum, entry) => sum + (entry.mode !== 'full' && typeof entry.amount === 'number' ? entry.amount : 0), 0);
+}
+
+/** The ids of the ledger's pending and succeeded refunds other than `refundId`. */
+function liveLedgerEntryIds(ledger: RefundLedger, refundId: string) {
+  return Object.entries(ledger.entries)
+    .filter(([id, entry]) => id !== refundId && (entry.status === 'pending' || entry.status === 'succeeded'))
+    .map(([id]) => id);
 }
 
 /** The ledger's pending and succeeded refunds other than `refundId`. */
@@ -4937,7 +4950,12 @@ async function admitRefund(deps: ServiceDeps, key: RefundLedgerKey, refund: Bill
         status: 'pending',
         operationStatus: 'unknown',
         sentAt: toIsoString(deps.now()),
-        ...(refund.mode === 'full' ? { othersAtDispatch: sumRefundAmounts(liveLedgerEntries(ledger, refund.id)) } : {})
+        ...(refund.mode === 'full'
+          ? {
+              othersAtDispatch: sumRefundAmounts(liveLedgerEntries(ledger, refund.id)),
+              othersAtDispatchIds: liveLedgerEntryIds(ledger, refund.id)
+            }
+          : {})
       };
       return true;
     });
@@ -5064,8 +5082,10 @@ async function recordRefundChargeTotal(deps: ServiceDeps, key: RefundLedgerKey, 
         refusal = covered;
         return true;
       }
-      if (entry.othersAtDispatch !== others) {
+      const othersIds = liveLedgerEntryIds(ledger, refund.id);
+      if (entry.othersAtDispatch !== others || entry.othersAtDispatchIds?.join() !== othersIds.join()) {
         entry.othersAtDispatch = others;
+        entry.othersAtDispatchIds = othersIds;
         changed = true;
       }
       return changed;
@@ -5591,8 +5611,8 @@ function awaitsRefundSettlement(entry: RefundLedgerEntry) {
  * Whether a refund could be the one a refund event naming an unknown refund id reports. A partial refund agrees only by
  * the event's amount; an event without an amount, succeeded or failed alike, agrees only with a full refund it does not
  * call partial. A full refund returns what the charge's other live refunds left when it was sent (`othersAtDispatch`;
- * the live ones now for a refund that did not record it) or what the ones admitted before it and still live leave (one
- * live at dispatch may have failed before the provider ran it), which the provider may report as partial; without a
+ * the live ones now for a refund that did not record it) or what those of them still live leave (one live at dispatch
+ * may have failed before the provider ran it), which the provider may report as partial; without a
  * reported charge total, an event the provider calls partial is not a full refund's.
  */
 function agreesWithRefundSettlement(
@@ -5612,13 +5632,15 @@ function agreesWithRefundSettlement(
   if (total === undefined) {
     return settlement.partial !== true;
   }
-  const live = liveLedgerEntries(ledger, refundId);
-  const others = entry.othersAtDispatch ?? sumRefundAmounts(live);
+  const others = entry.othersAtDispatch ?? sumRefundAmounts(liveLedgerEntries(ledger, refundId));
+  if (settlement.amount === total - others) {
+    return true;
+  }
   // A partial refund live at dispatch that failed before the provider ran the full refund left it the larger remainder:
-  // the refunds admitted no later than it that are still live. One admitted after it never counts.
-  const sentAt = Date.parse(entry.sentAt) || 0;
-  const earlierLive = sumRefundAmounts(live.filter((other) => (Date.parse(other.sentAt) || 0) <= sentAt));
-  return settlement.amount === total - others || settlement.amount === total - earlierLive;
+  // what the refunds recorded as live at its dispatch and still live leave. One admitted after it never counts.
+  const liveIds = new Set(liveLedgerEntryIds(ledger, refundId));
+  const stillLive = (entry.othersAtDispatchIds ?? []).filter((id) => liveIds.has(id)).map((id) => ledger.entries[id]!);
+  return entry.othersAtDispatchIds !== undefined && settlement.amount === total - sumRefundAmounts(stillLive);
 }
 
 async function createSubscriptionChangeRequestRecord(

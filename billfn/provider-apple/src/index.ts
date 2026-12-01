@@ -1156,8 +1156,9 @@ const WHOLE_TRANSACTION_REVOCATION_PERCENTAGE = 100_000;
  *   every one of the transaction's `quantity` seats revoked;
  * - `revocationType`: REFUND_FULL (REFUND_PRORATED, FAMILY_REVOKE, ASSIGNMENT_REVOKE or anything else is not);
  * - `revocationPercentage`: exactly 100000;
- * - `advancedCommerceInfo`: every item's refunds are of a known type (FULL, PRORATED, CUSTOM), and either one is FULL
- *   with no amount below the item's price, or their amounts add up to at least its price.
+ * - `advancedCommerceInfo`: every item's refunds are of a known type (FULL, PRORATED, CUSTOM), each with a positive
+ *   integer amount or none and no seat revocation (a seat-based refund), and either one is FULL with no amount below
+ *   the item's price, or their amounts add up to at least its price.
  * A present signal that is malformed or contradictory (null, a string, an out-of-range number, more revoked seats than
  * the transaction has) is not shown to be whole. Only a
  * transaction that carries none of these signals counts as whole by default.
@@ -1209,18 +1210,21 @@ function refundsEveryAdvancedCommerceItem(value: unknown): boolean {
       return false;
     }
     const refundRecords = entries as Record<string, unknown>[];
-    if (refundRecords.some((entry) => !ADVANCED_COMMERCE_REFUND_TYPES.has(entry.refundType))) {
+    // Every entry's fields are checked before either path below counts the item covered.
+    if (
+      refundRecords.some(
+        (entry) =>
+          !ADVANCED_COMMERCE_REFUND_TYPES.has(entry.refundType) ||
+          (entry.refundAmount !== undefined && !isPositiveInteger(entry.refundAmount)) ||
+          entry.revokedSeatQuantity !== undefined
+      )
+    ) {
       return false;
     }
     const price = record.price;
     const coversPrice = (amount: unknown) => isPositiveInteger(amount) && isPositiveInteger(price) && amount >= price;
     if (
-      refundRecords.some(
-        (entry) =>
-          entry.refundType === 'FULL' &&
-          entry.revokedSeatQuantity === undefined &&
-          (entry.refundAmount === undefined || coversPrice(entry.refundAmount))
-      )
+      refundRecords.some((entry) => entry.refundType === 'FULL' && (entry.refundAmount === undefined || coversPrice(entry.refundAmount)))
     ) {
       return true;
     }

@@ -955,7 +955,7 @@ describe('refund events that do not identify one refund', () => {
       return { operationStatus: 'applied', providerRefundId: 'ref_partial_later' };
     });
     await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
-    now += 1000;
+    // Admitted in the same millisecond as the full refund, after it.
     await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
     now += 180_000;
 
@@ -1289,6 +1289,47 @@ describe('refund events deferred for an answer on every processing path', () => 
     expect((await env.refunds())[0]).toMatchObject({
       status: 'failed',
       metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_older' }) }
+    });
+  });
+
+  it('records its own job for a history refund event whose receipt an interrupted runner holds, without a queue', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    const answer = heldAnswer(env);
+    const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    const event = refundEvent('evt_history_claimed', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 });
+    await env.deliverRetried([event]);
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
+    await refund;
+    // Another runner holds the receipt and is then interrupted.
+    await env.db.updateMany({
+      model: 'webhookReceipts',
+      where: [],
+      data: { processingJobId: 'job_interrupted', processingClaimedAt: new Date(now).toISOString() },
+      namespace: 'billfn'
+    });
+    type Job = { id: string; kind: string; providerEventId?: string; createdAt: string };
+    const eventJobs = async () =>
+      (await env.rows<Job>('reconciliationJobs')).filter((job) => job.kind === 'webhook-event' && job.providerEventId === 'evt_history_claimed');
+    const before = (await eventJobs()).map((job) => job.id);
+    env.history.push(event);
+
+    const enqueued = await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+    if (!enqueued.ok) {
+      throw new Error('expected a job');
+    }
+    await env.billfn.runReconciliationJob({ jobId: enqueued.data.job.id });
+
+    expect(await env.rows('reconciliationCursors')).toEqual([]);
+    const retry = (await eventJobs()).find((job) => !before.includes(job.id));
+    expect(retry).toBeDefined();
+    now += 60 * 60 * 1000;
+    const ran = await env.billfn.runReconciliationJob({ jobId: retry!.id });
+    expect(ran.ok && ran.data.job.status).toBe('succeeded');
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_claimed' }) }
     });
   });
 

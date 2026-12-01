@@ -223,7 +223,16 @@ describe('Apple refund settlement', () => {
       fields: advancedCommerce([{ refundType: 'FULL', refundAmount: 1 }])
     }],
     ['an Advanced Commerce refund of an unknown type', { fields: advancedCommerce([{ refundType: 'OTHER', refundAmount: 12_000 }]) }],
-    ['more revoked seats than the transaction has', { subtype: 'SEATS', fields: seats(4) }]
+    ['more revoked seats than the transaction has', { subtype: 'SEATS', fields: seats(4) }],
+    ['a FULL Advanced Commerce refund with a malformed seat revocation', {
+      fields: advancedCommerce([{ refundType: 'FULL', refundAmount: 12_000, revokedSeatQuantity: -1 }])
+    }],
+    ['a FULL Advanced Commerce refund beside one with a malformed amount', {
+      fields: advancedCommerce([
+        { refundType: 'FULL', refundAmount: 12_000 },
+        { refundType: 'CUSTOM', refundAmount: null }
+      ])
+    }]
   ])('leaves a full refund awaiting its outcome when Apple REFUND carries no percentage but %s', async (_label, extra) => {
     const env = await subscribed();
     await env.billfn.refundCharge({ subject: env.subject, idempotencyKey: 'apple-partial-1' });
