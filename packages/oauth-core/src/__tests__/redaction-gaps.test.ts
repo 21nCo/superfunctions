@@ -1,0 +1,698 @@
+import { runInNewContext } from "node:vm";
+
+import { describe, expect, it } from "vitest";
+
+import { redactOAuthValue } from "../redaction.js";
+import { OAuthCoreError } from "../state.js";
+
+// All credential inputs are obviously fake fixture values.
+const LINK = "test-link-token";
+const CODE = "test-oauth-code";
+const STATE = "test-state";
+
+/**
+ * An absolute URL with userinfo, joined at runtime so no committed literal has
+ * a complete scheme, user, password and host shape (owner fixture rule 2026-11-18).
+ */
+function withUserinfo(scheme: string, user: string, password: string, rest: string): string {
+  return [scheme, [user, password].join(":"), "@", rest].join("");
+}
+
+describe("relative URL fragments", () => {
+  it("redacts a token in the fragment of a relative URL", () => {
+    expect(redactOAuthValue(`/share#token=${LINK}`)).toBe("/share#token=[REDACTED]");
+  });
+
+  it("removes the fragment of an absolute URL with a query", () => {
+    expect(redactOAuthValue(`https://app.test/share?id=1#token=${LINK}`)).toBe(
+      "https://app.test/share?id=1",
+    );
+  });
+
+  it("redacts every credential in a relative URL fragment", () => {
+    expect(redactOAuthValue(`/cb#access_token=${LINK}&state=${STATE}`)).toBe(
+      "/cb#access_token=[REDACTED]&state=[REDACTED]",
+    );
+  });
+
+  it("redacts fragment credentials after a non-credential query value", () => {
+    expect(redactOAuthValue(`/x?a=1#access_token=${LINK}&state=${STATE}`)).toBe(
+      "/x?a=1#access_token=[REDACTED]&state=[REDACTED]",
+    );
+  });
+
+  it("redacts a hash-route callback fragment", () => {
+    expect(redactOAuthValue(`/#/callback?code=${CODE}&state=${STATE}&view=ok`)).toBe(
+      "/#/callback?code=[REDACTED]&state=[REDACTED]&view=ok",
+    );
+  });
+
+  it("keeps free-text redaction of the path and of non-form parameters", () => {
+    expect(redactOAuthValue(`/share/token=${LINK}?view=ok`)).toBe("/share/token=[REDACTED]?view=ok");
+    expect(redactOAuthValue(`/reset;token=${LINK}?next=/`)).toBe("/reset;token=[REDACTED]?next=/");
+    expect(redactOAuthValue(`/x?token:${LINK}`)).toBe("/x?token:[REDACTED]");
+    expect(redactOAuthValue(`/x?view=ok&token:${LINK}=1#tab=1&token:${LINK}`)).toBe(
+      "/x?view=ok&token:[REDACTED]",
+    );
+    expect(redactOAuthValue(`/go/${withUserinfo("https://", "test-user", LINK, "host.test/?x=1")}`)).toBe("/go/https://host.test/?x=1");
+  });
+
+  it("removes a fragment that is not key=value pairs", () => {
+    expect(redactOAuthValue(`/share#${LINK}`)).toBe("/share");
+    expect(redactOAuthValue(`/share#${LINK}?ref=x`)).toBe("/share");
+  });
+
+  it("masks a fragment credential value that contains ?", () => {
+    expect(redactOAuthValue(`/cb#token=${LINK}?test-token-suffix&state=${STATE}`)).toBe(
+      "/cb#token=[REDACTED]&state=[REDACTED]",
+    );
+  });
+
+  it("redacts a hashbang-route callback fragment", () => {
+    expect(redactOAuthValue(`/#!/callback?code=${CODE}`)).toBe("/#!/callback?code=[REDACTED]");
+  });
+
+  it("removes userinfo of an absolute URL inside a relative URL query", () => {
+    expect(redactOAuthValue(`/cb?redirect=${withUserinfo("https://", "test-user", LINK, "host.test/?code=x")}`)).toBe(
+      "/cb?redirect=https://host.test/?code=%5BREDACTED%5D",
+    );
+    expect(redactOAuthValue(`/cb?${withUserinfo("https://", "test-user", LINK, "host.test")}`)).toBe("/cb?https://host.test/");
+  });
+
+  it("removes embedded URL userinfo holding a raw & before splitting a relative URL", () => {
+    const url = (rest: string) => withUserinfo("https://", "test-user", "test-left&test-right", rest);
+    for (const [input, expected] of [
+      [`/cb?next=${url("host.test/")}&view=ok`, "/cb?next=https://host.test/&view=ok"],
+      [
+        `/cb#next=${withUserinfo("https://", "test-user", "test-left&test-right=one", "host.test/")}&view=ok`,
+        "/cb#next=https://host.test/&view=ok",
+      ],
+      [`/cb?${url("host.test/")}`, "/cb?https://host.test/"],
+      [`/cb#/r?next=${url("host.test/")}&view=ok`, "/cb#/r?next=https://host.test/&view=ok"],
+      [
+        `/cb?next=${withUserinfo("https://", "test-user", "test-left@test-right", "host.test/")}&view=ok`,
+        "/cb?next=https://host.test/&view=ok",
+      ],
+      [`/cb?next=${url("host.test/")}&code=${CODE}`, "/cb?next=https://host.test/&code=[REDACTED]"],
+    ]) {
+      expect(redactOAuthValue(input)).toBe(expected);
+    }
+  });
+
+  it("removes userinfo after a one-slash special scheme in a relative URL", () => {
+    // A special scheme with one slash before userinfo has an authority, as
+    // the URL parser reads it.
+    const url = (scheme: string) =>
+      withUserinfo(scheme, "test-user", "test-left&test-right", "host.test/");
+    for (const [input, expected] of [
+      [`/cb?next=${url("https:/")}&view=ok`, "/cb?next=https://host.test/&view=ok"],
+      [`/cb#next=${url("https:/")}&view=ok`, "/cb#next=https://host.test/&view=ok"],
+      [`/cb#/r?next=${url("https:/")}&view=ok`, "/cb#/r?next=https://host.test/&view=ok"],
+      [`/cb?next=${url("HTTPS:/")}&view=ok`, "/cb?next=https://host.test/&view=ok"],
+      [`/cb?next=${url("wss:/")}&code=${CODE}`, "/cb?next=wss://host.test/&code=[REDACTED]"],
+    ]) {
+      expect(redactOAuthValue(input)).toBe(expected);
+    }
+    // A non-special scheme has no authority after one slash: its path is kept.
+    expect(redactOAuthValue("/cb?x=a:/b@c&view=ok")).toBe("/cb?x=a:/b@c&view=ok");
+  });
+
+  it("removes userinfo after any slash count of a special scheme, at a scheme boundary only", () => {
+    const url = (scheme: string) =>
+      withUserinfo(scheme, "test-user", "test-left&test-right", "host.test/");
+    for (const [input, expected] of [
+      [`/cb?next=${url("https:///")}&view=ok`, "/cb?next=https://host.test/&view=ok"],
+      [`/cb#next=${url("https:///")}&view=ok`, "/cb#next=https://host.test/&view=ok"],
+      [`/cb#/r?next=${url("https:///")}&view=ok`, "/cb#/r?next=https://host.test/&view=ok"],
+      [`/cb?next=${url("https:////")}&view=ok`, "/cb?next=https://host.test/&view=ok"],
+      [`/cb?next=${url("HTTPS:///")}&view=ok`, "/cb?next=https://host.test/&view=ok"],
+      [`/cb?next=${url("wss:///")}&code=${CODE}`, "/cb?next=wss://host.test/&code=[REDACTED]"],
+      [`/cb#next=${url("wss:////")}&code=${CODE}`, "/cb#next=wss://host.test/&code=[REDACTED]"],
+      [`/cb?next=${url("custom://")}&view=ok`, "/cb?next=custom://host.test/&view=ok"],
+    ]) {
+      expect(redactOAuthValue(input)).toBe(expected);
+    }
+    // A scheme starts at the run start or after `+`, `.` or `-`, as at base.
+    for (const kept of [
+      "/cb?x=demo-https:/b@c&view=ok",
+      "/cb?x=a.https:/b@c&view=ok",
+      "/cb?x=1https:/b@c&view=ok",
+      "/cb?x=1https://b@c&view=ok",
+      "1https:/b@c",
+      "see 1https:/b",
+    ]) {
+      expect(redactOAuthValue(kept)).toBe(kept);
+    }
+    expect(redactOAuthValue("see 2.https:/b@c x")).toBe("see 2.https://c/ x");
+  });
+
+  it("decodes a relative URL parameter after masking a credential beside it", () => {
+    expect(redactOAuthValue(`/x?r=%2Fshare%23token%3D${LINK},code=${CODE}`)).toBe(
+      "/x?r=%2Fshare%23token%3D%5BREDACTED%5D",
+    );
+  });
+
+  it("masks a quoted credential in a relative URL whole before reading URL delimiters", () => {
+    for (const [input, expected] of [
+      ['/cb?token="test-left&view=test-right"&next=ok', "/cb?token=[REDACTED]&next=ok"],
+      ['/x?token="test-left&test-right"', "/x?token=[REDACTED]"],
+      ['/cb#token="test-left&view=test-right"', "/cb#token=[REDACTED]"],
+      [`/x?token="test-left#test-right"&code=${CODE}`, "/x?token=[REDACTED]&code=[REDACTED]"],
+      [`/p;token="test-left?test-right"/x?code=${CODE}`, '/p;token="[REDACTED]"/x?code=[REDACTED]'],
+      [`/#/cb?state='test-left&test-right'&code=${CODE}`, "/#/cb?state=[REDACTED]&code=[REDACTED]"],
+      ['/x?token="test-left&test-right', "/x?token=[REDACTED]"],
+    ]) {
+      expect(redactOAuthValue(input)).toBe(expected);
+    }
+  });
+
+  it("redacts relative URLs held in object fields", () => {
+    expect(redactOAuthValue({ returnTo: `/share#token=${LINK}`, page: "/docs?tab=api" })).toEqual({
+      returnTo: "/share#token=[REDACTED]",
+      page: "/docs?tab=api",
+    });
+  });
+});
+
+describe("encoded redirect values", () => {
+  const singleEncoded = `%2Fshare%23token%3D${LINK}`;
+  const doubleEncoded = `%252Fshare%2523token%253D${LINK}`;
+
+  it("redacts a token inside a percent-encoded redirect value", () => {
+    expect(redactOAuthValue(`https://app.test/cb?redirect=${singleEncoded}`)).toBe(
+      "https://app.test/cb?redirect=%2Fshare%23token%3D%5BREDACTED%5D",
+    );
+  });
+
+  it("redacts a token inside a double-encoded redirect value", () => {
+    expect(redactOAuthValue(`https://app.test/cb?redirect=${doubleEncoded}`)).toBe(
+      "https://app.test/cb?redirect=%252Fshare%2523token%253D%255BREDACTED%255D",
+    );
+  });
+
+  it("redacts encoded redirect values of URL objects and relative URLs", () => {
+    expect(redactOAuthValue(new URL(`https://app.test/cb?redirect=${singleEncoded}`))).toBe(
+      "https://app.test/cb?redirect=%2Fshare%23token%3D%5BREDACTED%5D",
+    );
+    expect(redactOAuthValue(`/cb?redirect=${doubleEncoded}&view=ok`)).toBe(
+      "/cb?redirect=%252Fshare%2523token%253D%255BREDACTED%255D&view=ok",
+    );
+  });
+
+  it("decodes no more than two layers", () => {
+    const tripleEncoded = `https://app.test/cb?redirect=%25252Fshare%252523token%25253D${LINK}`;
+    expect(redactOAuthValue(tripleEncoded)).toBe(tripleEncoded);
+  });
+
+  it("examines the decoded layer after masking a credential in the outer layer", () => {
+    expect(redactOAuthValue(`https://app.test/cb?redirect=${doubleEncoded}%26state%3D${STATE}`)).toBe(
+      "https://app.test/cb?redirect=%252Fshare%2523token%253D%255BREDACTED%255D%2526state%253D%255BREDACTED%255D",
+    );
+  });
+
+  it("decodes the valid escapes of a value with a malformed or non-UTF-8 escape", () => {
+    expect(redactOAuthValue(`https://app.test/cb?redirect=${doubleEncoded}%25E9`)).toBe(
+      "https://app.test/cb?redirect=%252Fshare%2523token%253D%255BREDACTED%255D",
+    );
+    expect(redactOAuthValue(`/cb?redirect=${singleEncoded}%E9`)).toBe(
+      "/cb?redirect=%2Fshare%23token%3D%5BREDACTED%5D",
+    );
+    expect(redactOAuthValue(`/cb?r=%E9%80token%3D${LINK}`)).toBe(
+      "/cb?r=%EF%BF%BD%EF%BF%BDtoken%3D%5BREDACTED%5D",
+    );
+  });
+
+  it("counts relative URL form decoding against the two-layer budget", () => {
+    const value = `https://app.test/cb?redirect=%252Fshare%253Fview%253Dtoken%25253D${LINK}`;
+    expect(redactOAuthValue(value)).toBe(value);
+  });
+
+  it("scans the query of a URL found at the last layer without decoding it", () => {
+    expect(redactOAuthValue(
+      "https://app.test/cb?redirect=https%253A%252F%252Fh.test%252F%253Fcode%253Dx%2526view%253Dok",
+    )).toBe(
+      "https://app.test/cb?redirect=https%253A%252F%252Fh.test%252F%253Fcode%253D%255BREDACTED%255D%2526view%253Dok",
+    );
+  });
+
+  it("keeps the spelling of a nested redirect URL that needs no redaction", () => {
+    const value = "https://app.test/cb?redirect=https://app.test&view=ok";
+    expect(redactOAuthValue(value)).toBe(value);
+  });
+});
+
+describe("code and camelCase credential keys", () => {
+  it("redacts code and camelCase credential fields", () => {
+    expect(redactOAuthValue({
+      code: CODE,
+      oauthCode: CODE,
+      oauthState: STATE,
+      authToken: LINK,
+      accessToken: LINK,
+      refreshToken: LINK,
+      idToken: LINK,
+      linkToken: LINK,
+    })).toEqual({
+      code: "[REDACTED]",
+      oauthCode: "[REDACTED]",
+      oauthState: "[REDACTED]",
+      authToken: "[REDACTED]",
+      accessToken: "[REDACTED]",
+      refreshToken: "[REDACTED]",
+      idToken: "[REDACTED]",
+      linkToken: "[REDACTED]",
+    });
+  });
+
+  it("keeps non-credential look-alike fields", () => {
+    const value = { statusCode: 500, errorCode: "E_TEST", postcode: "00000", encode: "utf8" };
+    expect(redactOAuthValue(value)).toEqual(value);
+  });
+
+  it("redacts camelCase credential keys in key=value text", () => {
+    expect(redactOAuthValue(`oauthCode=${CODE} statusCode=500`)).toBe(
+      "oauthCode=[REDACTED] statusCode=500",
+    );
+    expect(redactOAuthValue(`code=${CODE} errorCode=E_TEST postcode=00000 encode=utf8`)).toBe(
+      "code=[REDACTED] errorCode=E_TEST postcode=00000 encode=utf8",
+    );
+  });
+
+  it("scans past a public value to the credential assignments after it", () => {
+    expect(redactOAuthValue(`view=ok&linkToken=${LINK}`)).toBe("view=ok&linkToken=[REDACTED]");
+    expect(redactOAuthValue(`statusCode= oauthCode=${CODE}`)).toBe("statusCode= oauthCode=[REDACTED]");
+  });
+
+  it("masks a whole credential value that contains & or #", () => {
+    expect(redactOAuthValue("password=p&ss=word token=abc#x:y")).toBe(
+      "password=[REDACTED] token=[REDACTED]",
+    );
+  });
+
+  it("does not end a credential value at a digit- or punctuation-led key", () => {
+    for (const value of [
+      `token=${LINK};0=test-token-suffix`,
+      "password=test-password,123=test-tail",
+      "password=correct horse 9:battery",
+      `token=${LINK};_=test-token-suffix`,
+      `token=${LINK} -word=test-token-suffix`,
+    ]) {
+      expect(redactOAuthValue(value)).toBe(`${value.slice(0, value.indexOf("=") + 1)}[REDACTED]`);
+    }
+  });
+
+  it("masks credential assignments in the path of an absolute URL", () => {
+    expect(redactOAuthValue(`see https://app.test/reset;token=${LINK}`)).toBe(
+      "see https://app.test/reset;token=[REDACTED]",
+    );
+    expect(redactOAuthValue(`failed at https://app.test/path;token=${LINK}`)).toBe(
+      "failed at https://app.test/path;token=[REDACTED]",
+    );
+    expect(redactOAuthValue(`https://app.test/reset;token=${LINK}`)).toBe(
+      "https://app.test/reset;token=[REDACTED]",
+    );
+  });
+
+  it("masks credential assignments in the host of an absolute URL", () => {
+    // `;` and `=` are host code points, so the assignment stays in the host.
+    // In text, its value runs on as it does without the URL.
+    expect(redactOAuthValue(`see https://h.test;token=${LINK}/p`)).toBe(
+      "see https://h.test;token=[REDACTED]",
+    );
+    expect(redactOAuthValue(`https://h.test;token=${LINK}/p?view=ok`)).toBe(
+      "https://h.test;token=[REDACTED]/p?view=ok",
+    );
+    expect(redactOAuthValue(new URL(`https://h.test;token=${LINK}:8443/p`))).toBe(
+      "https://h.test;token=[REDACTED]:8443/p",
+    );
+  });
+
+  it("masks every assignment an embedded URL holds as text redaction does", () => {
+    // Shapes whose credential the text scan masks without the URL: a query
+    // key joined by `;` or `,`, the path, the host and a credential-key scheme.
+    for (const [input, expected] of [
+      [`see https://app.test/?view;state=${STATE}`, "see https://app.test/?view;state=[REDACTED]"],
+      [
+        "see https://app.test/?foo;pkce_verifier=test-pkce-verifier",
+        "see https://app.test/?foo;pkce_verifier=[REDACTED]",
+      ],
+      [
+        `see https://app.test/?view;state=${STATE}&token=${LINK}`,
+        "see https://app.test/?view;state=[REDACTED]",
+      ],
+      [`see https://app.test/?a=1,token=${LINK}`, "see https://app.test/?a=1,token=[REDACTED]"],
+      [`see https://app.test/p,code=${CODE}`, "see https://app.test/p,code=[REDACTED]"],
+      [`see https://h.test;token=${LINK}/p`, "see https://h.test;token=[REDACTED]"],
+      [`user=bob token:/${LINK}`, "user=bob token:[REDACTED]"],
+      ["x.password:/test-password", "x.password:[REDACTED]"],
+      [`code:/${CODE}`, "code:[REDACTED]"],
+      [`https://app.test/?view;state=${STATE}`, "https://app.test/?view;state=[REDACTED]"],
+      [`/x?r=https://h.test/?view;state=${STATE}`, "/x?r=https://h.test/?view;state=[REDACTED]"],
+    ]) {
+      expect(redactOAuthValue(input)).toBe(expected);
+    }
+    expect(redactOAuthValue(new URL(`https://app.test/?view;state=${STATE}`))).toBe(
+      "https://app.test/?view;state=[REDACTED]",
+    );
+  });
+
+  it("masks a credential value that follows the URL holding its key", () => {
+    expect(redactOAuthValue(`see https://app.test/?a=1&token: ${LINK}`)).toBe(
+      "see https://app.test/?a=1&token:[REDACTED]",
+    );
+    expect(redactOAuthValue("see https://app.test/?pkce_verifier = test-pkce-verifier")).toBe(
+      "see https://app.test/?pkce_verifier=%5BREDACTED%5D = [REDACTED]",
+    );
+    expect(redactOAuthValue(`see https://app.test/cb?x=1&access_token= "${LINK}" done`)).toBe(
+      'see https://app.test/cb?x=1&access_token=%5BREDACTED%5D "[REDACTED]" done',
+    );
+    expect(
+      redactOAuthValue(`see https://app.test/cb?redirect=%2Fx%3Fstate=${STATE}/a,token: ${LINK}`),
+    ).toBe("see https://app.test/cb?redirect=%2Fx%3Fstate%3D%5BREDACTED%5D [REDACTED]");
+  });
+
+  it("keeps the text after an embedded URL with credentials", () => {
+    expect(
+      redactOAuthValue(`GET https://app.test/cb?code=${CODE}&state=${STATE}&view=ok 302 in 5 ms`),
+    ).toBe("GET https://app.test/cb?code=%5BREDACTED%5D&state=%5BREDACTED%5D&view=ok 302 in 5 ms");
+  });
+
+  it("masks a credential keyed inside a query parameter key beside a redacted value", () => {
+    for (const [input, expected] of [
+      [
+        `see https://app.test/?view;state=${STATE},token=${LINK}`,
+        "see https://app.test/?view;state=[REDACTED],token=[REDACTED]",
+      ],
+      [
+        `see https://app.test/cb?view;state=${STATE}%26code%3D${CODE}`,
+        "see https://app.test/cb?view;state=[REDACTED]",
+      ],
+      [
+        `see https://app.test/?view;state=${STATE}%26r%3D%252Fx%2523token%253D${LINK}`,
+        "see https://app.test/?view;state=[REDACTED]",
+      ],
+      [
+        `see https://h.test/?tag;token:test-hidden-value=code=${CODE}&view=ok`,
+        "see https://h.test/?tag;token:[REDACTED]",
+      ],
+      [
+        `https://app.test/?view;state=${STATE},code=${CODE}`,
+        "https://app.test/?view;state=[REDACTED],code=[REDACTED]",
+      ],
+      [
+        `https://h.test/?tag;token:test-hidden-value=code=${CODE}&view=ok`,
+        "https://h.test/?tag;token:[REDACTED]&view=ok",
+      ],
+      [`https://app.test/?1-state=${STATE}&view=ok`, "https://app.test/?1-state=%5BREDACTED%5D&view=ok"],
+    ]) {
+      expect(redactOAuthValue(input)).toBe(expected);
+    }
+    expect(
+      redactOAuthValue(new URL(`https://h.test/?tag;token:test-hidden-value=code=${CODE}&view=ok`)),
+    ).toBe("https://h.test/?tag;token:[REDACTED]&view=ok");
+  });
+
+  it("continues a credential value from inside an embedded URL past the URL end", () => {
+    for (const [input, expected] of [
+      [
+        "see https://h.test/p;token=test-first test-hidden-value public=ok",
+        "see https://h.test/p;token=[REDACTED] public=ok",
+      ],
+      ["see https://h.test;token=test-first test-hidden-value", "see https://h.test;token=[REDACTED]"],
+      [
+        "see https://h.test/?view;state=test-first test-hidden-value public=ok",
+        "see https://h.test/?view;state=[REDACTED] public=ok",
+      ],
+      [
+        "see https://h.test/p?x=1#y;token=test-first test-hidden-value public=ok",
+        "see https://h.test/p?x=1 [REDACTED] public=ok",
+      ],
+      [
+        "see https://app.test/cb?redirect=%2Fx%3FauthToken%3Dtest-first/a,token=test-second test-hidden-value",
+        "see https://app.test/cb?redirect=%2Fx%3FauthToken%3D%5BREDACTED%5D [REDACTED]",
+      ],
+    ]) {
+      expect(redactOAuthValue(input)).toBe(expected);
+    }
+  });
+
+  it("masks text glued to the closing quote of a credential value", () => {
+    // The quote that "closes" each value below opens the next one.
+    for (const [input, expected] of [
+      ["x_token='test-a; session = test-b_authToken='test-hidden-value", "x_token='[REDACTED]'"],
+      ['token="test-a"test-hidden-value ok=1', 'token="[REDACTED]" ok=1'],
+      ['my-token="test-a, oauth_state="test-hidden-value&view=x"', 'my-token="[REDACTED]"'],
+      // A credential key glued to the quote is masked on its own.
+      ['token="test-a"=test-b+authToken = test-hidden-value', 'token="[REDACTED]"authToken = [REDACTED]'],
+      // Punctuation after a closing quote is not glued to it.
+      ['{"token":"test-a","x":1}', '{"token":"[REDACTED]","x":1}'],
+      ['password="test-password".', 'password="[REDACTED]".'],
+    ]) {
+      expect(redactOAuthValue(input)).toBe(expected);
+    }
+  });
+
+  it("reads a key run that starts with digits from its first letter after a -", () => {
+    expect(redactOAuthValue(`auth record 1-state=${STATE} statusCode=500`)).toBe(
+      "auth record 1-state=[REDACTED] statusCode=500",
+    );
+    expect(redactOAuthValue(`2-authorization_code=${CODE}`)).toBe("2-authorization_code=[REDACTED]");
+    expect(redactOAuthValue("3-pkce_verifier=test-pkce-verifier")).toBe("3-pkce_verifier=[REDACTED]");
+    expect(redactOAuthValue(`1a-state=${STATE} error-code=E_TEST x-state=1`)).toBe(
+      "1a-state=[REDACTED] error-code=E_TEST x-state=1",
+    );
+  });
+
+  it("does not read secret-keyed fields", () => {
+    const read: string[] = [];
+    const value = {};
+    for (const key of ["token", "password", "accessToken"]) {
+      Object.defineProperty(value, key, {
+        enumerable: true,
+        get() {
+          read.push(key);
+          throw new Error("secret getter read");
+        },
+      });
+    }
+    expect(redactOAuthValue(value)).toEqual({
+      token: "[REDACTED]",
+      password: "[REDACTED]",
+      accessToken: "[REDACTED]",
+    });
+    expect(read).toEqual([]);
+  });
+
+  it("reads a code field once and emits the value it classified", () => {
+    let reads = 0;
+    const value = {
+      get code() {
+        reads += 1;
+        return reads === 1 ? 401 : CODE;
+      },
+    };
+    expect(redactOAuthValue(value)).toEqual({ code: 401 });
+    expect(reads).toBe(1);
+  });
+
+  it("never trusts or reads a Symbol.toStringTag when classifying errors", () => {
+    expect(redactOAuthValue({ code: CODE, [Symbol.toStringTag]: "Error" })).toEqual({
+      code: "[REDACTED]",
+    });
+    let tagReads = 0;
+    const withThrowingTag = <T extends object>(value: T): T =>
+      Object.defineProperty(value, Symbol.toStringTag, {
+        get() {
+          tagReads += 1;
+          throw new Error("tag getter read");
+        },
+      });
+    expect(redactOAuthValue(withThrowingTag({ token: LINK }))).toEqual({ token: "[REDACTED]" });
+    expect(redactOAuthValue(withThrowingTag({ token: LINK, code: CODE }))).toEqual({
+      token: "[REDACTED]",
+      code: "[REDACTED]",
+    });
+    expect(tagReads).toBe(0);
+  });
+
+  it("masks the code of a record that only inherits from Error.prototype", () => {
+    // Only the error brand marks a diagnostic code, in every realm.
+    const created = Object.assign(Object.create(Error.prototype) as object, { code: CODE });
+    expect(redactOAuthValue(created)).toMatchObject({ code: "[REDACTED]" });
+    const reparented = Object.setPrototypeOf({ code: CODE }, Error.prototype) as object;
+    expect(redactOAuthValue(reparented)).toMatchObject({ code: "[REDACTED]" });
+    const foreign: unknown = runInNewContext(
+      `Object.assign(Object.create(Error.prototype), { code: ${JSON.stringify(CODE)} })`,
+    );
+    expect(redactOAuthValue(foreign)).toMatchObject({ code: "[REDACTED]" });
+  });
+
+  it("keeps the code of an Error from another realm", () => {
+    const error: unknown = runInNewContext(
+      'Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" })',
+    );
+    expect(redactOAuthValue(error)).toMatchObject({ code: "ECONNREFUSED" });
+    expect(redactOAuthValue({ code: CODE })).toEqual({ code: "[REDACTED]" });
+  });
+
+  it("keeps diagnostic error codes and numeric codes", () => {
+    expect(redactOAuthValue(new OAuthCoreError("OAUTH_STATE_INVALID", "state rejected")))
+      .toMatchObject({ code: "OAUTH_STATE_INVALID", status: 400 });
+    expect(redactOAuthValue(Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" })))
+      .toMatchObject({ code: "ECONNREFUSED" });
+    expect(redactOAuthValue({ code: 401, detail: { code: CODE } })).toEqual({
+      code: 401,
+      detail: { code: "[REDACTED]" },
+    });
+    expect(redactOAuthValue(new Map([["code", CODE]]))).toEqual({
+      type: "Map",
+      entries: [["code", "[REDACTED]"]],
+    });
+  });
+});
+
+describe("malformed input", () => {
+  const loneSurrogate = String.fromCharCode(0xd800);
+
+  it("re-encodes a redirect value with a lone surrogate without throwing", () => {
+    expect(redactOAuthValue(`/cb?redirect=%2Fshare%23token%3D${LINK}%26view%3D${loneSurrogate}`)).toBe(
+      "/cb?redirect=%2Fshare%23token%3D%5BREDACTED%5D%26view%3D%EF%BF%BD",
+    );
+  });
+
+  it("accepts a marker with a lone surrogate in encoded redirect values", () => {
+    const redactionMarker = `marker${loneSurrogate}`;
+    for (const value of [
+      `https://app.test/cb?redirect=%252Fshare%2523token%253D${LINK}`,
+      `/cb?redirect=%252Fshare%2523token%253D${LINK}`,
+    ]) {
+      const redacted = String(redactOAuthValue(value, { redactionMarker }));
+      expect(redacted).not.toContain(LINK);
+      expect(redacted).toContain("token%253Dmarker%25EF%25BF%25BD");
+    }
+  });
+});
+
+describe("linear-time redaction", () => {
+  // Generous for slow CI runners; quadratic scanning of 1 MB takes minutes.
+  const BOUND_MS = 2_000;
+  const ONE_MB = 1024 * 1024;
+
+  function timed(value: string): { elapsed: number; redacted: unknown } {
+    const started = performance.now();
+    const redacted = redactOAuthValue(value);
+    return { elapsed: performance.now() - started, redacted };
+  }
+
+  it(`redacts 1 MB of repeated a=b& pairs within ${BOUND_MS} ms`, () => {
+    const { elapsed, redacted } = timed("a=b&".repeat(ONE_MB / 4));
+    expect(elapsed).toBeLessThan(BOUND_MS);
+    expect(redacted).toBe(`${"a=b&".repeat(512)}…`);
+  });
+
+  it(`redacts 1 MB of %25 runs within ${BOUND_MS} ms`, () => {
+    for (const value of [
+      "%25".repeat(Math.floor(ONE_MB / 3)),
+      `https://app.test/cb?redirect=${"%25".repeat(Math.floor(ONE_MB / 3))}`,
+      `/cb?redirect=${"%2525".repeat(Math.floor(ONE_MB / 5))}`,
+      `/cb?redirect=${"%E9".repeat(Math.floor(ONE_MB / 3))}`,
+      `https://app.test/cb?redirect=${"%25E9".repeat(Math.floor(ONE_MB / 5))}`,
+    ]) {
+      const { elapsed, redacted } = timed(value);
+      expect(elapsed).toBeLessThan(BOUND_MS);
+      expect(String(redacted)).toHaveLength(2_049);
+    }
+  });
+
+  it(`redacts 128 KB runs of key or scheme characters within ${BOUND_MS} ms`, () => {
+    // Retrying a key or URL scheme at every boundary of `a-a-a-…` was quadratic.
+    for (const value of [
+      "a-".repeat(64 * 1024),
+      "a.".repeat(64 * 1024),
+      `https://app.test/cb?redirect=${"a-".repeat(64 * 1024)}`,
+      `/cb?redirect=${"a-".repeat(64 * 1024)}`,
+    ]) {
+      const { elapsed } = timed(value);
+      expect(elapsed).toBeLessThan(BOUND_MS);
+    }
+  });
+
+  it(`redacts URLs nested in one another's queries within ${BOUND_MS} ms`, () => {
+    // Re-parsing each URL nested at the last decode layer recursed once per URL.
+    const nested = (count: number) => `${"https://h.test/?r=".repeat(count)}safe`;
+    for (const value of [
+      nested(1_500),
+      `/?r=${nested(1_500)}`,
+      `see ${nested(1_500)}`,
+      nested(Math.floor(ONE_MB / 18)),
+      `see ${nested(Math.floor(ONE_MB / 18))}`,
+    ]) {
+      const { elapsed, redacted } = timed(value);
+      expect(elapsed).toBeLessThan(BOUND_MS);
+      expect(redacted).toBe(`${value.slice(0, 2_048)}…`);
+    }
+    const credential = `${nested(1_500)}&code=${CODE}`;
+    expect(String(redactOAuthValue(credential, { maxStringLength: ONE_MB }))).not.toContain(CODE);
+  });
+
+  it(`redacts 1 MB of digit-led key runs and URL-ending keys within ${BOUND_MS} ms`, () => {
+    for (const value of [
+      `${"1-".repeat(ONE_MB / 2)}state=${STATE}`,
+      "1-a=b ".repeat(Math.floor(ONE_MB / 6)),
+      "see https://h.test/?token: x ".repeat(Math.floor(ONE_MB / 29)),
+      `see https://h.test/?${"a".repeat(ONE_MB)} = x`,
+      `https://h.test/?${"a;state=b&".repeat(ONE_MB / 10)}`,
+    ]) {
+      const { elapsed } = timed(value);
+      expect(elapsed).toBeLessThan(BOUND_MS);
+    }
+    const masked = redactOAuthValue(`${"1-".repeat(ONE_MB / 2)}state=${STATE}`, {
+      maxStringLength: ONE_MB * 2,
+    });
+    expect(String(masked).endsWith("state=[REDACTED]")).toBe(true);
+  });
+
+  it(`redacts 1 MB of quoted, glued and URL-crossing credential shapes within ${BOUND_MS} ms`, () => {
+    for (const value of [
+      '/x?token="a&'.repeat(Math.floor(ONE_MB / 12)),
+      'token="a"=b+'.repeat(Math.floor(ONE_MB / 12)),
+      `token="a"${"a".repeat(ONE_MB)}`,
+      `token='x'${"-a".repeat(ONE_MB / 2)}=`,
+      "see https://h.test/?v;state=a&".repeat(Math.floor(ONE_MB / 30)),
+      `see https://h.test/?${"v;state=a%26code%3Db&".repeat(Math.floor(ONE_MB / 22))}`,
+      `see https://h.test/p${";token=a/".repeat(Math.floor(ONE_MB / 9))} x`,
+      `see https://h.test${";token=a".repeat(ONE_MB / 8)} x`,
+      `see https://h.test/#${"token=a&".repeat(ONE_MB / 8)} x`,
+      "see https://h.test/#token=a ".repeat(Math.floor(ONE_MB / 26)),
+      `/cb?next=https://${"a&b@".repeat(ONE_MB / 4)}`,
+      `/cb?next=https:/${"a&b@".repeat(ONE_MB / 4)}`,
+      `/cb?${"next=https:/a&b@".repeat(Math.floor(ONE_MB / 16))}`,
+      `/cb?${"next=https://a&b&".repeat(Math.floor(ONE_MB / 17))}`,
+      `/cb?x=https:${"/".repeat(ONE_MB)}`,
+      `/cb?${"next=https:///a&b@".repeat(Math.floor(ONE_MB / 18))}`,
+      `/cb?x=${"2.".repeat(ONE_MB / 2)}https:/a@b`,
+      `see ${"-.".repeat(ONE_MB / 2)}x`,
+    ]) {
+      const { elapsed } = timed(value);
+      expect(elapsed).toBeLessThan(BOUND_MS);
+    }
+  });
+
+  it(`redacts 1 MB of embedded URLs without credentials within ${BOUND_MS} ms`, () => {
+    // Searching the rest of the text for a key once per URL made this quadratic.
+    const urls = "see " + "x+:/p ".repeat(Math.floor(ONE_MB / 6));
+    for (const value of [urls, `https://app.test/cb?r=${encodeURIComponent(urls)}`]) {
+      const started = performance.now();
+      redactOAuthValue(value, { maxStringLength: 4 * ONE_MB });
+      expect(performance.now() - started).toBeLessThan(BOUND_MS);
+    }
+  });
+
+  it(`redacts a 64 KB separator run within ${BOUND_MS} ms`, () => {
+    // Retesting each position of a separator run made this quadratic.
+    for (const separator of [" ", "&"]) {
+      const { elapsed } = timed(`a=b${separator.repeat(64 * 1024)}`);
+      expect(elapsed).toBeLessThan(BOUND_MS);
+    }
+  });
+});

@@ -2,15 +2,18 @@ const REDACTED = "[REDACTED]";
 
 const SECRET_KEYS = new Set([
   "api_key",
+  "auth_code",
   "authorization",
   "authorization_code",
   "bearer",
   "client_secret",
+  "code",
   "code_verifier",
   "cookie",
   "credential",
   "credentials",
   "nonce",
+  "oauth_code",
   "oauth_state",
   "password",
   "pkce",
@@ -21,11 +24,56 @@ const SECRET_KEYS = new Set([
   "state",
   "token",
 ]);
-const EMBEDDED_URL = /\b[a-z][a-z0-9+.-]*:\/{1,2}[^\s<>"']+/gi;
+// Embedded absolute URLs and `key=value` / `key: value` assignments are found
+// only where a run of scheme or key characters starts (the `lead` group), so
+// each run is scanned once and long runs such as `a-a-a-…` stay linear.
+const EMBEDDED_URL = /(^|[^a-z0-9+.-])([a-z0-9+.-]+:\/{1,2}[^\s<>"']+)/gi;
+// The userinfo of an embedded URL, through the last `@` of its authority as
+// the URL parser reads it, so a raw `&` or `@` in a password is removed with
+// it. A special scheme (http, https, ws, wss, ftp, any case) has an authority
+// after one or more slashes; any other scheme needs exactly `//`. A scheme
+// starts only at the start or after a character outside `[a-z0-9+.-]`, as in
+// EMBEDDED_URL, at its first letter that starts the run or follows `+`, `.`
+// or `-` (findSchemeStart): `demo-https:/b@c` and `1https:/b@c` have no
+// authority, while `2.https:/b@c` has one. Each run of scheme characters is
+// tried once, the prefix holds no letter, and the scan stops at the next `/`,
+// `?`, `#` or whitespace, so it stays linear. Replace with
+// `stripEmbeddedUserinfo`.
+const SCHEME_START = /(?:^|[+.-])[a-z]/i;
+const EMBEDDED_USERINFO =
+  /(^|[^a-z0-9+.-])([0-9+.-]*[+.-])?(?:(https?|wss?|ftp):\/+|([a-z][a-z0-9+.-]*):\/\/)[^/?#\s]*@/gi;
 const AUTHORIZATION_CREDENTIAL_LINE =
   /(\b(?:proxy[-_])?authorization\b["']?\s*[=:]\s*)[^\r\n]*/gi;
-const KEY_VALUE_ASSIGNMENT =
-  /(\b([a-z][a-z0-9_-]*)\b["']?\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*(?=\r?\n|$)|'(?:\\.|[^'\\])*(?=\r?\n|$)|[^\r\n]+?(?=(?:[ \t,;]+[a-z][a-z0-9_-]*\b["']?\s*[=:])|\r?\n|$))/gi;
+const ASSIGNMENT_KEY = /(^|[^a-z0-9_-])([a-z0-9_-]+)["']?\s*[=:]/gi;
+const TRAILING_ASSIGNMENT = /([a-z0-9_-]+)["']?\s*[=:]/iy;
+// A credential value: a quoted string, or unquoted text that ends where a run
+// of whitespace, `,` or `;` is followed by the next letter-led `key=` or
+// `key:`. `&`, `#` and digit- or punctuation-led look-alikes such as `;0=` do
+// not end it, so a credential containing them is masked whole. A separator run
+// is consumed whole and tested once.
+const UNQUOTED_VALUE =
+  String.raw`(?:[^\r\n \t,;]|[ \t,;]+(?![ \t,;])(?![a-z][a-z0-9_-]*\b["']?\s*[=:]))+?(?=[ \t,;]+[a-z][a-z0-9_-]*\b["']?\s*[=:]|\r?\n|$)`;
+const CREDENTIAL_VALUE = new RegExp(
+  String.raw`(\s*)(?:("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|"(?:\\.|[^"\\])*(?=\r?\n|$)|'(?:\\.|[^'\\])*(?=\r?\n|$)|${UNQUOTED_VALUE})`,
+  "iy",
+);
+// Scans text glued to a closing quote: a line break, or the next key.
+const GLUED_SCAN = /([\r\n])|(^|[^a-z0-9_-])([a-z0-9_-]+)["']?\s*[=:]/gi;
+// Where an unquoted value ends: a separator run before a letter-led key.
+const VALUE_TERMINATOR = /[ \t,;]+[a-z][a-z0-9_-]*\b["']?\s*[=:]/iy;
+/**
+ * URL parameter values are decoded at most this many times: once by the URL
+ * parser (or form decoding of a relative URL) and once more for a
+ * percent-encoded redirect value nested inside it. A URL found at the last
+ * layer has its query scanned as raw text, without a third decode.
+ */
+const MAX_DECODE_LAYERS = 2;
+const PERCENT_ESCAPE = /%[0-9a-f]{2}/i;
+const PERCENT_ESCAPE_RUN = /(?:%[0-9a-f]{2})+/gi;
+// A `key=value` parameter of a form-encoded fragment (`#token=…&state=…`).
+const FORM_PARAMETER = /^[^=?/#\s]+=/;
+const RELATIVE_URL_REFERENCE = /^\.{0,2}\/(?!\/)\S*$/;
+const LONE_SURROGATE = /[\uD800-\uDFFF]/;
 
 export interface OAuthRedactionOptions {
   maxDepth?: number;
@@ -106,7 +154,14 @@ function redactObject(
   if (Array.isArray(value)) return redactArray(value, options, depth, ancestors);
   if (value instanceof Map) return redactMap(value, options, depth, ancestors);
   if (value instanceof Set) return redactSet(value, options, depth, ancestors);
-  const enumerable = redactRecord(value as Record<string, unknown>, options, depth, ancestors);
+  let isError: boolean | undefined;
+  const enumerable = redactRecord(
+    value as Record<string, unknown>,
+    options,
+    depth,
+    ancestors,
+    () => (isError ??= isErrorObject(value)),
+  );
   return value instanceof Error
     ? redactError(value, enumerable, options.maxStringLength, options.redactionMarker)
     : enumerable;
@@ -136,8 +191,8 @@ function redactMap(
     for (const [key, entry] of value) {
       entries.push([
         redact(key, options, depth + 1, ancestors),
-        typeof key === "string" && isSecretKey(key)
-          ? options.redactionMarker
+        typeof key === "string"
+          ? redactField(key, () => entry, options, depth, ancestors, () => false)
           : redact(entry, options, depth + 1, ancestors),
       ]);
       if (entries.length >= options.maxArrayEntries) break;
@@ -176,6 +231,7 @@ function redactRecord(
   options: Required<OAuthRedactionOptions>,
   depth: number,
   ancestors: WeakSet<object>,
+  isError: () => boolean = () => false,
 ): Record<string, unknown> {
   const redacted: Record<string, unknown> = {};
   let retained = 0;
@@ -188,13 +244,35 @@ function redactRecord(
     defineEnumerable(
       redacted,
       key,
-      isSecretKey(key)
-        ? options.redactionMarker
-        : redact(value[key], options, depth + 1, ancestors),
+      redactField(key, () => value[key], options, depth, ancestors, isError),
     );
     retained += 1;
   }
   return redacted;
+}
+
+/**
+ * Redacts one field, reading it at most once. Secret-keyed fields other than
+ * `code` are never read, so their getters never run. A `code` is read once
+ * and that same value is classified and emitted: a numeric `code`, or the
+ * `code` of an `Error` (Node system errors and `OAuthCoreError`), is a
+ * diagnostic identifier rather than an OAuth authorization code and is
+ * redacted as an ordinary value.
+ */
+function redactField(
+  key: string,
+  readValue: () => unknown,
+  options: Required<OAuthRedactionOptions>,
+  depth: number,
+  ancestors: WeakSet<object>,
+  isError: () => boolean,
+): unknown {
+  if (!isSecretKey(key)) return redact(readValue(), options, depth + 1, ancestors);
+  if (normalizeKey(key) !== "code") return options.redactionMarker;
+  const value = readValue();
+  return typeof value === "number" || isError()
+    ? redact(value, options, depth + 1, ancestors)
+    : options.redactionMarker;
 }
 
 function nextTruncationMarker(value: Record<string, unknown>): string {
@@ -236,31 +314,8 @@ function redactError(
   };
 }
 
-function maybeRedactUrl(
-  value: string,
-  maxLength: number,
-  redactionMarker: string,
-): string | undefined {
-  if (!/^[a-z][a-z0-9+.-]*:\//i.test(value)) return undefined;
-  try {
-    return redactUrl(new URL(value), maxLength, redactionMarker);
-  } catch {
-    return undefined;
-  }
-}
-
 function redactUrl(url: URL, maxLength: number, redactionMarker: string): string {
-  const copy = new URL(url.toString());
-  for (const key of copy.searchParams.keys()) {
-    if (isSensitiveUrlKey(key)) copy.searchParams.set(key, redactionMarker);
-  }
-  copy.hash = "";
-  copy.username = "";
-  copy.password = "";
-  const serialized = copy.toString();
-  return serialized.length > maxLength
-    ? `${serialized.slice(0, maxLength)}…`
-    : serialized;
+  return truncate(redactUrlValue(url, redactionMarker, 0), maxLength);
 }
 
 function redactString(
@@ -268,33 +323,711 @@ function redactString(
   maxLength: number,
   redactionMarker: string,
 ): string {
-  const redactedUrl = maybeRedactUrl(value, maxLength, redactionMarker);
-  if (redactedUrl !== undefined) return redactedUrl;
-  const redacted = value
-    .replace(
-      EMBEDDED_URL,
-      (candidate) => maybeRedactUrl(candidate, maxLength, redactionMarker) ?? candidate,
-    )
-    .replace(
-      AUTHORIZATION_CREDENTIAL_LINE,
-      (_match, prefix: string) => `${prefix}${redactionMarker}`,
-    )
-    .replace(
-      KEY_VALUE_ASSIGNMENT,
-      (match, prefix: string, key: string) => {
-        if (!isSensitiveUrlKey(key)) return match;
-        const valueStart = match.slice(prefix.length, prefix.length + 1);
-        const quote = valueStart === '"' || valueStart === "'" ? valueStart : "";
-        return `${prefix}${quote}${redactionMarker}${quote}`;
-      },
-    );
-  return redacted.length > maxLength
-    ? `${redacted.slice(0, maxLength)}…`
-    : redacted;
+  return truncate(redactText(value, redactionMarker, 0), maxLength);
 }
 
-function isSensitiveUrlKey(key: string): boolean {
-  return normalizeKey(key) === "code" || isSecretKey(key);
+function truncate(value: string, maxLength: number): string {
+  return value.length > maxLength ? `${value.slice(0, maxLength)}…` : value;
+}
+
+/**
+ * Redacts one string at a decode depth: a whole absolute URL, a whole relative
+ * URL reference, or free text with embedded absolute URLs and `key=value` or
+ * `key: value` assignments.
+ */
+function redactText(value: string, redactionMarker: string, depth: number): string {
+  const redactedUrl = maybeRedactUrl(value, redactionMarker, depth);
+  if (redactedUrl !== undefined) return redactedUrl;
+  if (isRelativeUrlReference(value)) {
+    return redactRelativeUrl(value, redactionMarker, depth);
+  }
+  return redactFreeText(value, redactionMarker, depth);
+}
+
+/**
+ * The start of the URL scheme in a run of scheme characters, as base's
+ * `\b[a-z]` read it: the first letter at the start of the run or after `+`,
+ * `.` or `-`. Digits or punctuation before it are kept as text
+ * (`2.https://…`); a letter after a digit (`1https:/…`) starts no scheme, and
+ * `demo-https:` is the scheme `demo-https`. Returns -1 when there is none.
+ */
+function findSchemeStart(candidate: string): number {
+  const colon = candidate.indexOf(":");
+  const match = SCHEME_START.exec(candidate.slice(0, colon));
+  if (match === null) return -1;
+  return match.index + match[0].length - 1;
+}
+
+function redactFreeText(value: string, redactionMarker: string, depth: number): string {
+  const text = redactAuthorizationLines(value, redactionMarker);
+  if (!text.includes(":/")) return redactAssignments(text, redactionMarker);
+  const urlSpans: UrlSpan[] = [];
+  let redacted = "";
+  let cursor = 0;
+  for (const match of text.matchAll(EMBEDDED_URL)) {
+    const lead = match[1];
+    const candidate = match[2];
+    const schemeStart = findSchemeStart(candidate);
+    if (schemeStart === -1) continue;
+    const urlStart = (match.index ?? 0) + lead.length + schemeStart;
+    if (urlStart < cursor) continue;
+    const url = maybeRedactUrl(candidate.slice(schemeStart), redactionMarker, depth);
+    if (url === undefined) continue;
+    const urlEnd = urlStart + candidate.length - schemeStart;
+    redacted += text.slice(cursor, urlStart);
+    urlSpans.push(describeUrlSpan(url, redacted.length));
+    redacted += url;
+    cursor = urlEnd;
+    const trailing = laterEnd(
+      findTrailingCredential(text, urlStart, urlEnd),
+      findContinuedCredential(text, urlStart, urlEnd),
+    );
+    if (trailing !== undefined) {
+      redacted += `${text.slice(urlEnd, trailing.start)}${trailing.whitespace}${trailing.quote}${redactionMarker}${trailing.quote}`;
+      cursor = trailing.end;
+    }
+  }
+  // The assignment scan also reads the redacted URLs, as base's text scan
+  // did: an assignment in a URL's host, path or raw query text (`;token=…`,
+  // `view;state=…`) masks its value through the free-text extent, which can
+  // run past the URL's end. Only the URL's own structure is skipped: its
+  // scheme, its port and its query parameter keys, whose values the URL
+  // redaction already masked up to the next `&`.
+  return redactAssignments(redacted + text.slice(cursor), redactionMarker, urlSpans);
+}
+
+/** Offsets of a redacted URL inside the text the assignment scan reads. */
+interface UrlSpan {
+  start: number;
+  end: number;
+  authorityStart: number;
+  authorityEnd: number;
+  /** Offset of the `?` that starts the query, or -1. */
+  queryStart: number;
+}
+
+function describeUrlSpan(url: string, start: number): UrlSpan {
+  const schemeEnd = url.indexOf(":");
+  let authorityStart = -1;
+  let authorityEnd = -1;
+  if (url.startsWith("//", schemeEnd + 1)) {
+    authorityStart = schemeEnd + 3;
+    authorityEnd = authorityStart;
+    while (authorityEnd < url.length && !"/?#".includes(url[authorityEnd])) authorityEnd += 1;
+  }
+  const queryStart = url.indexOf("?", Math.max(authorityEnd, schemeEnd));
+  return {
+    start,
+    end: start + url.length,
+    authorityStart: authorityStart === -1 ? -1 : start + authorityStart,
+    authorityEnd: authorityEnd === -1 ? -1 : start + authorityEnd,
+    queryStart: queryStart === -1 ? -1 : start + queryStart,
+  };
+}
+
+/**
+ * Whether a key found inside a redacted URL is part of the URL's structure
+ * rather than a free-text assignment: the scheme, a `host:port` separator, or
+ * a query parameter key (`?key=` or `&key=`).
+ */
+function isUrlStructureKey(
+  span: UrlSpan,
+  text: string,
+  keyStart: number,
+  separator: string,
+): boolean {
+  if (keyStart === span.start) return true;
+  if (keyStart >= span.authorityStart && keyStart < span.authorityEnd) return separator === ":";
+  return span.queryStart !== -1 &&
+    keyStart > span.queryStart &&
+    separator === "=" &&
+    (text[keyStart - 1] === "?" || text[keyStart - 1] === "&");
+}
+
+/**
+ * The value of a credential key that ends a URL in text, when that value
+ * follows the URL: `…?a=1&token: value` or `…?pkce_verifier = value`, where
+ * whitespace ends the URL before the value.
+ */
+function findTrailingCredential(
+  text: string,
+  urlStart: number,
+  urlEnd: number,
+): TrailingCredential | undefined {
+  let keyEnd = urlEnd;
+  if (text[keyEnd - 1] === "=" || text[keyEnd - 1] === ":") keyEnd -= 1;
+  let keyStart = keyEnd;
+  while (keyStart > urlStart && /[a-z0-9_-]/i.test(text[keyStart - 1])) keyStart -= 1;
+  if (keyStart === keyEnd) return undefined;
+  TRAILING_ASSIGNMENT.lastIndex = keyStart;
+  const assignment = TRAILING_ASSIGNMENT.exec(text);
+  if (assignment === null || !isAssignmentSecretKey(assignment[1])) return undefined;
+  const start = keyStart + assignment[0].length;
+  if (start < urlEnd) return undefined;
+  const credential = matchCredentialValue(text, start);
+  return credential === undefined ? undefined : { start, ...credential };
+}
+
+interface TrailingCredential {
+  start: number;
+  end: number;
+  whitespace: string;
+  quote: string;
+}
+
+function laterEnd(
+  first: TrailingCredential | undefined,
+  second: TrailingCredential | undefined,
+): TrailingCredential | undefined {
+  if (first === undefined) return second;
+  return second !== undefined && second.end > first.end ? second : first;
+}
+
+/**
+ * The text after an embedded URL that continues a credential value from the
+ * URL's own text, such as ` b` in `https://h.test/p;token=a b public=1` or in
+ * `https://h.test/p#x;token=a b`. The URL redaction re-encodes query values
+ * and removes the fragment, so the rest of such a value is masked here. The
+ * URL's structure (scheme, port, `?key=` or `&key=` parameter keys, whose
+ * values end at `&` or the URL end) is skipped. Each key is read once and a
+ * masked value is skipped, so the scan stays linear.
+ */
+function findContinuedCredential(
+  text: string,
+  urlStart: number,
+  urlEnd: number,
+): TrailingCredential | undefined {
+  // Keys are searched only in the URL's own text, so a URL without a
+  // credential key costs its own length and never a scan of the rest of the
+  // text. A key that runs to the URL's end with its `=` or `:` after it is
+  // `findTrailingCredential`'s case. Only a credential value that starts
+  // inside the URL is read past its end.
+  const urlText = text.slice(urlStart, urlEnd);
+  const span = describeUrlSpan(urlText, 0);
+  let end = urlEnd;
+  ASSIGNMENT_KEY.lastIndex = 0;
+  for (
+    let match = ASSIGNMENT_KEY.exec(urlText);
+    match !== null;
+    match = ASSIGNMENT_KEY.exec(urlText)
+  ) {
+    const keyStart = match.index + match[1].length;
+    const valueStart = match.index + match[0].length;
+    ASSIGNMENT_KEY.lastIndex = valueStart - 1;
+    if (
+      isUrlStructureKey(span, urlText, keyStart, match[0].charAt(match[0].length - 1)) ||
+      !isAssignmentSecretKey(match[2])
+    ) {
+      continue;
+    }
+    const credential = matchCredentialValue(text, urlStart + valueStart);
+    if (credential === undefined) continue;
+    const valueEnd = credential.end;
+    if (valueEnd > end) end = valueEnd;
+    // A value that reaches the URL's end covers every later key in it.
+    if (valueEnd >= urlEnd) break;
+    ASSIGNMENT_KEY.lastIndex = Math.max(valueEnd - 1 - urlStart, valueStart);
+  }
+  const continuation = text.slice(urlEnd, end);
+  if (continuation.trim() === "") return undefined;
+  const whitespace = /^\s*/.exec(continuation)?.[0] ?? "";
+  return { start: urlEnd, end, whitespace, quote: "" };
+}
+
+function redactAuthorizationLines(value: string, redactionMarker: string): string {
+  return value.replace(
+    AUTHORIZATION_CREDENTIAL_LINE,
+    (_match, prefix: string) => `${prefix}${redactionMarker}`,
+  );
+}
+
+/**
+ * Masks the values of credential-keyed `key=value` or `key: value`
+ * assignments. Values of other keys are kept and scanned for further
+ * assignments, so `a=1#access_token=…` or `statusCode= oauthCode=…` still
+ * reach the credential. Inside `urlSpans` (sorted, from `redactFreeText`) the
+ * keys that are URL structure are skipped.
+ */
+function redactAssignments(
+  text: string,
+  redactionMarker: string,
+  urlSpans: readonly UrlSpan[] = [],
+): string {
+  return scanAssignments(text, redactionMarker, urlSpans).text;
+}
+
+/**
+ * `redactAssignments`, also reporting where the first masked assignment's key
+ * starts, or -1 when nothing was masked.
+ */
+function scanAssignments(
+  text: string,
+  redactionMarker: string,
+  urlSpans: readonly UrlSpan[] = [],
+): { text: string; firstKeyStart: number } {
+  let redacted = "";
+  let cursor = 0;
+  let span = 0;
+  let firstKeyStart = -1;
+  ASSIGNMENT_KEY.lastIndex = 0;
+  for (let match = ASSIGNMENT_KEY.exec(text); match !== null; match = ASSIGNMENT_KEY.exec(text)) {
+    const keyStart = match.index + match[1].length;
+    const valueStart = match.index + match[0].length;
+    // Resume at the `=` or `:` (or the character before the value end), which
+    // can lead the next key.
+    ASSIGNMENT_KEY.lastIndex = valueStart - 1;
+    while (span < urlSpans.length && urlSpans[span].end <= keyStart) span += 1;
+    if (
+      span < urlSpans.length &&
+      urlSpans[span].start <= keyStart &&
+      isUrlStructureKey(urlSpans[span], text, keyStart, match[0].charAt(match[0].length - 1))
+    ) {
+      continue;
+    }
+    if (!isAssignmentSecretKey(match[2])) continue;
+    const credential = matchCredentialValue(text, valueStart);
+    if (credential === undefined) continue;
+    const { whitespace, quote } = credential;
+    redacted += `${text.slice(cursor, valueStart)}${whitespace}${quote}${redactionMarker}${quote}`;
+    cursor = credential.end;
+    if (firstKeyStart === -1) firstKeyStart = keyStart;
+    ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
+  }
+  return { text: redacted + text.slice(cursor), firstKeyStart };
+}
+
+/**
+ * Whether a run of key characters before `=` or `:` names a credential. The
+ * whole run is tested and, when the run does not start with a letter, so is
+ * the key a word scan would see: the run from its first letter that follows a
+ * `-`. So `1-state` and `1a-state` are read as `state`, while `error-code`
+ * stays one public key.
+ */
+function isAssignmentSecretKey(run: string): boolean {
+  if (isSecretKey(run)) return true;
+  if (/^[a-z]/i.test(run)) return false;
+  for (let index = 1; index < run.length; index += 1) {
+    if (run[index - 1] === "-" && /[a-z]/i.test(run[index])) {
+      return isSecretKey(run.slice(index));
+    }
+  }
+  return false;
+}
+
+/**
+ * The credential value that starts at `valueStart`: its end, the whitespace
+ * before it and its opening quote.
+ */
+function matchCredentialValue(
+  text: string,
+  valueStart: number,
+): { end: number; whitespace: string; quote: string } | undefined {
+  CREDENTIAL_VALUE.lastIndex = valueStart;
+  const credential = CREDENTIAL_VALUE.exec(text);
+  if (credential === null) return undefined;
+  const whitespace = credential[1];
+  const opening = credential[0].charAt(whitespace.length);
+  const quote = opening === '"' || opening === "'" ? opening : "";
+  let end = valueStart + credential[0].length;
+  if (credential[2] !== undefined && /[a-z0-9_%=:-]/i.test(text.charAt(end))) {
+    end = gluedValueEnd(text, end);
+  }
+  return { end, whitespace, quote };
+}
+
+/**
+ * Where text glued to a closing quote ends (`'a; b=c'd`, where the quote that
+ * "closes" a value opened the next one). It continues the value as unquoted
+ * text up to a line break or a separator run before the next letter-led key,
+ * as an unquoted value does, and stops before any credential key inside it,
+ * so that key is masked on its own. One forward scan reads each character
+ * once, so the redaction stays linear.
+ */
+function gluedValueEnd(text: string, start: number): number {
+  // Start at the closing quote, which can lead the first glued key.
+  GLUED_SCAN.lastIndex = start - 1;
+  for (let match = GLUED_SCAN.exec(text); match !== null; match = GLUED_SCAN.exec(text)) {
+    if (match[1] !== undefined) return match.index;
+    const keyStart = match.index + match[2].length;
+    GLUED_SCAN.lastIndex = match.index + match[0].length - 1;
+    if (isAssignmentSecretKey(match[3])) return keyStart;
+    if (" \t,;".includes(match[2]) && match[2] !== "") {
+      let separatorStart = match.index;
+      while (separatorStart > start && " \t,;".includes(text[separatorStart - 1])) {
+        separatorStart -= 1;
+      }
+      VALUE_TERMINATOR.lastIndex = separatorStart;
+      if (VALUE_TERMINATOR.test(text)) return separatorStart;
+    }
+  }
+  return text.length;
+}
+
+function maybeRedactUrl(
+  value: string,
+  redactionMarker: string,
+  depth: number,
+): string | undefined {
+  const scheme = /^([a-z][a-z0-9+.-]*):\//i.exec(value)?.[1];
+  // `token:/…` is a credential assignment, not a URL.
+  if (scheme === undefined || isSecretKey(scheme)) return undefined;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return undefined;
+  }
+  const redacted = redactUrlValue(url, redactionMarker, depth);
+  // A nested value that needed no redaction keeps its original spelling, so
+  // the enclosing URL is not re-encoded for a cosmetic normalization.
+  return depth > 0 && redacted === url.href ? value : redacted;
+}
+
+function redactUrlValue(url: URL, redactionMarker: string, depth: number): string {
+  const copy = new URL(url.toString());
+  copy.hash = "";
+  copy.username = "";
+  copy.password = "";
+  // Path parameters such as `/reset;token=…` are masked as they are in text.
+  const path = redactAssignments(copy.pathname, redactionMarker);
+  if (path !== copy.pathname) copy.pathname = path;
+  if (copy.search && depth >= MAX_DECODE_LAYERS) {
+    // Parsing this query would decode a third layer: scan it as raw text.
+    const query = copy.search.slice(1);
+    const redacted = redactRawParameters(query, redactionMarker);
+    if (redacted !== query) copy.search = redacted;
+  } else if (copy.search) {
+    const query = copy.search.slice(1);
+    const redacted = redactQueryParameters(query, redactionMarker, depth);
+    if (redacted !== query) copy.search = redacted;
+  }
+  // `;` and `=` are host code points, so `https://h.test;token=…/p` keeps the
+  // assignment in its host. The marker's `[` is not one, so a masked host is
+  // serialized here rather than set on the URL.
+  const host = redactAssignments(copy.hostname, redactionMarker);
+  if (host === copy.hostname) return copy.toString();
+  return `${copy.protocol}//${host}${copy.port ? `:${copy.port}` : ""}${copy.pathname}${copy.search}`;
+}
+
+/**
+ * Redacts the parameters of a URL query as `URLSearchParams` reads them. Each
+ * parameter first gets the free-text assignment scan over its raw spelling.
+ * When that scan masks a credential whose key lies inside the raw parameter
+ * key (`view;state=…`, `tag;token:…=…`), the scanned parameter is emitted as
+ * is, so no part of that credential is decoded or re-encoded around the mask.
+ * Otherwise a credential-keyed parameter has its value masked, and any other
+ * value is decoded from the scanned spelling, redacted, and re-encoded when
+ * that changed it.
+ */
+function redactQueryParameters(query: string, redactionMarker: string, depth: number): string {
+  return query
+    .split("&")
+    .map((parameter) => {
+      if (parameter === "") return parameter;
+      const separator = parameter.indexOf("=");
+      const rawKey = separator === -1 ? parameter : parameter.slice(0, separator);
+      const scan = scanAssignments(parameter, redactionMarker);
+      const keyIsAssignment = scan.firstKeyStart === 0 && separator !== -1 &&
+        isAssignmentSecretKey(rawKey);
+      const keyInRawKey = scan.firstKeyStart !== -1 &&
+        (separator === -1 || scan.firstKeyStart < separator);
+      if (keyInRawKey && !keyIsAssignment) return scan.text;
+      if (keyIsAssignment || isSecretKey(decodeFormComponent(rawKey))) {
+        const value = separator === -1 ? "" : decodeFormComponent(parameter.slice(separator + 1));
+        return value === redactionMarker
+          ? parameter
+          : `${rawKey}=${encodeFormComponent(redactionMarker)}`;
+      }
+      const value = decodeFormComponent(separator === -1 ? "" : scan.text.slice(separator + 1));
+      const redacted = redactParameterValue(value, redactionMarker, depth + 1);
+      return redacted === value ? scan.text : `${rawKey}=${encodeFormComponent(redacted)}`;
+    })
+    .join("&");
+}
+
+/**
+ * Redacts the raw query of a URL found at the last decode layer. It neither
+ * decodes the query nor parses the URLs inside it, so recursion stays bounded
+ * by `MAX_DECODE_LAYERS` however many URLs are nested and the work stays
+ * linear: credential-keyed parameters and `key=value` or `key: value`
+ * assignments are masked and the userinfo of embedded URLs is removed.
+ */
+function redactRawParameters(parameters: string, redactionMarker: string): string {
+  return parameters
+    .split("&")
+    .map((parameter) => {
+      const text = redactAssignments(
+        redactAuthorizationLines(stripEmbeddedUserinfo(parameter), redactionMarker),
+        redactionMarker,
+      );
+      const valueStart = text.indexOf("=") + 1;
+      if (valueStart === 0) return text;
+      const rawKey = text.slice(0, valueStart - 1);
+      return isSecretKey(rawKey) || isSecretKey(decodeFormComponent(rawKey))
+        ? `${rawKey}=${redactionMarker}`
+        : text;
+    })
+    .join("&");
+}
+
+/** Removes embedded URL userinfo, writing the authority as `scheme://`. */
+function stripEmbeddedUserinfo(value: string): string {
+  return value.replace(
+    EMBEDDED_USERINFO,
+    (
+      _match,
+      lead: string,
+      prefix: string | undefined,
+      special: string | undefined,
+      other: string | undefined,
+    ) => `${lead}${prefix ?? ""}${special ?? other ?? ""}://`,
+  );
+}
+
+function isRelativeUrlReference(value: string): boolean {
+  return (value.includes("?") || value.includes("#")) &&
+    RELATIVE_URL_REFERENCE.test(value);
+}
+
+/**
+ * Redacts a path-relative URL reference (`/path`, `./path` or `../path`)
+ * without resolving it, so its path keeps its original spelling. The path gets
+ * free-text redaction; query and `key=value` fragment parameters are redacted
+ * like absolute URL query parameters, including a hash-route fragment
+ * (`#/callback?code=…` or `#!/callback?code=…`). Any other fragment is
+ * removed, as it is for absolute URLs.
+ */
+function redactRelativeUrl(
+  reference: string,
+  redactionMarker: string,
+  depth: number,
+): string {
+  // Embedded URL userinfo is removed before the query or fragment is split at
+  // `&`, so a raw `&` in a password does not separate it from its `@`.
+  const value = stripEmbeddedUserinfo(maskQuotedCredentials(reference, redactionMarker));
+  const hashIndex = value.indexOf("#");
+  let redacted = redactPathAndQuery(
+    hashIndex === -1 ? value : value.slice(0, hashIndex),
+    redactionMarker,
+    depth,
+  );
+  const fragment = hashIndex === -1 ? "" : value.slice(hashIndex + 1);
+  if (fragment.startsWith("/") || fragment.startsWith("!/")) {
+    redacted += `#${redactPathAndQuery(fragment, redactionMarker, depth)}`;
+  } else if (isFormFragment(fragment)) {
+    redacted += `#${redactFormParameters(fragment, redactionMarker, depth)}`;
+  }
+  return redacted;
+}
+
+/**
+ * Masks credential values that open with a quote through their closing quote,
+ * or to the end when unterminated, as the free-text scan does. This runs
+ * before a relative URL reference is split, so `&`, `?` or `#` inside a quoted
+ * credential (`?token="a&view=b"`) never ends it early. Unquoted values are
+ * left to the URL parameter rules.
+ */
+function maskQuotedCredentials(value: string, redactionMarker: string): string {
+  if (!value.includes('"') && !value.includes("'")) return value;
+  let masked = "";
+  let cursor = 0;
+  ASSIGNMENT_KEY.lastIndex = 0;
+  for (let match = ASSIGNMENT_KEY.exec(value); match !== null; match = ASSIGNMENT_KEY.exec(value)) {
+    const valueStart = match.index + match[0].length;
+    ASSIGNMENT_KEY.lastIndex = valueStart - 1;
+    const quote = value.charAt(valueStart);
+    if ((quote !== '"' && quote !== "'") || !isAssignmentSecretKey(match[2])) continue;
+    const credential = matchCredentialValue(value, valueStart);
+    if (credential === undefined) continue;
+    masked += `${value.slice(cursor, valueStart)}${quote}${redactionMarker}${quote}`;
+    cursor = credential.end;
+    ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
+  }
+  return masked + value.slice(cursor);
+}
+
+/** Every `&`-separated part of the fragment is empty or a `key=value` pair. */
+function isFormFragment(fragment: string): boolean {
+  return fragment.includes("=") &&
+    fragment.split("&").every((parameter) => parameter === "" || FORM_PARAMETER.test(parameter));
+}
+
+function redactPathAndQuery(value: string, redactionMarker: string, depth: number): string {
+  const queryIndex = value.indexOf("?");
+  const path = redactFreeText(
+    queryIndex === -1 ? value : value.slice(0, queryIndex),
+    redactionMarker,
+    depth,
+  );
+  return queryIndex === -1
+    ? path
+    : `${path}?${redactFormParameters(value.slice(queryIndex + 1), redactionMarker, depth)}`;
+}
+
+function redactFormParameters(
+  parameters: string,
+  redactionMarker: string,
+  depth: number,
+): string {
+  return parameters
+    .split("&")
+    .map((parameter) => redactFormParameter(parameter, redactionMarker, depth))
+    .join("&");
+}
+
+/**
+ * Redacts one `&`-separated parameter of a relative URL query or fragment that
+ * is at decode depth `depth`. Free-text redaction comes first (embedded URLs,
+ * `token:…`, `a?token=…`), so a parameter is never redacted less than the same
+ * text outside a URL. Then a credential key masks the whole value, and any
+ * other value is form-decoded and redacted while the budget allows.
+ */
+function redactFormParameter(
+  parameter: string,
+  redactionMarker: string,
+  depth: number,
+): string {
+  const text = redactFreeText(parameter, redactionMarker, depth);
+  const valueStart = text.indexOf("=") + 1;
+  if (valueStart === 0) return text;
+  const rawKey = text.slice(0, valueStart - 1);
+  if (isSecretKey(rawKey) || isSecretKey(decodeFormComponent(rawKey))) {
+    return `${rawKey}=${redactionMarker}`;
+  }
+  if (depth >= MAX_DECODE_LAYERS) return text;
+  const rawValue = text.slice(valueStart);
+  const value = decodeFormComponent(rawValue);
+  if (value === rawValue) return text;
+  const redacted = redactParameterValue(value, redactionMarker, depth + 1);
+  return redacted === value
+    ? text
+    : `${text.slice(0, valueStart)}${encodeUriComponent(redacted)}`;
+}
+
+/**
+ * Redacts a decoded URL parameter value at decode depth `depth`, such as a
+ * redirect target. While the budget allows, the redacted value is decoded once
+ * more, even when this layer already masked something, and its redacted form
+ * is re-encoded in place.
+ */
+function redactParameterValue(
+  value: string,
+  redactionMarker: string,
+  depth: number,
+): string {
+  if (value === "") return value;
+  const redacted = redactText(value, redactionMarker, depth);
+  if (depth >= MAX_DECODE_LAYERS || !PERCENT_ESCAPE.test(redacted)) return redacted;
+  const decoded = decodePercent(redacted);
+  if (decoded === redacted) return redacted;
+  const redactedDecoded = redactParameterValue(decoded, redactionMarker, depth + 1);
+  return redactedDecoded === decoded ? redacted : encodeUriComponent(redactedDecoded);
+}
+
+function encodeFormComponent(value: string): string {
+  return new URLSearchParams([["", value]]).toString().slice(1);
+}
+
+function decodeFormComponent(value: string): string {
+  return decodePercent(value.replace(/\+/g, " "));
+}
+
+/**
+ * Percent-decodes a value as `URLSearchParams` does: escapes are read as UTF-8
+ * bytes and each malformed or non-UTF-8 byte becomes U+FFFD, so one bad escape
+ * never leaves the rest of the value undecoded. Nothing throws, so a long run
+ * of bad escapes stays linear.
+ */
+function decodePercent(value: string): string {
+  return value.replace(PERCENT_ESCAPE_RUN, decodeEscapeRun);
+}
+
+function decodeEscapeRun(run: string): string {
+  const bytes: number[] = [];
+  for (let index = 0; index < run.length; index += 3) {
+    bytes.push(Number.parseInt(run.slice(index + 1, index + 3), 16));
+  }
+  let decoded = "";
+  let index = 0;
+  while (index < bytes.length) {
+    const length = utf8SequenceLength(bytes[index]);
+    const codePoint = length === 0 ? -1 : decodeUtf8Sequence(bytes, index, length);
+    if (codePoint === -1) {
+      decoded += "\uFFFD";
+      index += 1;
+    } else {
+      decoded += String.fromCodePoint(codePoint);
+      index += length;
+    }
+  }
+  return decoded;
+}
+
+/** The code point of a well-formed UTF-8 sequence, or -1. */
+function decodeUtf8Sequence(bytes: readonly number[], start: number, length: number): number {
+  if (length === 1) return bytes[start];
+  if (start + length > bytes.length) return -1;
+  let codePoint = bytes[start] & (0xff >> (length + 1));
+  for (let index = start + 1; index < start + length; index += 1) {
+    if ((bytes[index] & 0xc0) !== 0x80) return -1;
+    codePoint = (codePoint << 6) | (bytes[index] & 0x3f);
+  }
+  const overlong = codePoint < [0, 0, 0x80, 0x800, 0x10000][length];
+  const surrogate = codePoint >= 0xd800 && codePoint <= 0xdfff;
+  return overlong || surrogate || codePoint > 0x10ffff ? -1 : codePoint;
+}
+
+/** The byte length of a UTF-8 sequence from its lead byte, or 0 if invalid. */
+function utf8SequenceLength(lead: number): number {
+  if (lead < 0x80) return 1;
+  if (lead >= 0xc2 && lead < 0xe0) return 2;
+  if (lead >= 0xe0 && lead < 0xf0) return 3;
+  if (lead >= 0xf0 && lead < 0xf5) return 4;
+  return 0;
+}
+
+/**
+ * Percent-encodes a redacted value. Lone UTF-16 surrogates, which
+ * `encodeURIComponent` rejects, become U+FFFD as they do in `URLSearchParams`.
+ */
+function encodeUriComponent(value: string): string {
+  return encodeURIComponent(LONE_SURROGATE.test(value) ? toWellFormed(value) : value);
+}
+
+function toWellFormed(value: string): string {
+  let wellFormed = "";
+  for (let index = 0; index < value.length; index += 1) {
+    const unit = value.charCodeAt(index);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        wellFormed += value.slice(index, index + 2);
+        index += 1;
+        continue;
+      }
+      wellFormed += "\uFFFD";
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      wellFormed += "\uFFFD";
+    } else {
+      wellFormed += value.charAt(index);
+    }
+  }
+  return wellFormed;
+}
+
+/**
+ * A genuine `Error` (one with the error brand) from any realm, such as a `vm`
+ * context or another frame. The prototype chain is not trusted, so a record
+ * made with `Object.create(Error.prototype)` is not an error in any realm.
+ * Without `Error.isError`, the brand comes from `Object.prototype.toString`,
+ * which would read a caller-settable `Symbol.toStringTag`: an object that has
+ * one is an ordinary record, and its tag is never read.
+ */
+function isErrorObject(value: object): boolean {
+  const isError = (Error as { isError?: (candidate: unknown) => boolean }).isError;
+  if (typeof isError === "function") return isError(value);
+  return !(Symbol.toStringTag in value) &&
+    Object.prototype.toString.call(value) === "[object Error]";
 }
 
 function isSecretKey(key: string): boolean {
