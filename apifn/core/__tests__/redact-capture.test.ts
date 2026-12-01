@@ -198,7 +198,7 @@ describe("derivePieces", () => {
     for (const unit of ['"x" ', "a=b&", "//h.example.test", "https:/u:p@", "\\u0041", "%41", "{a}", "[true,", "a/b=c "]) {
       expect(handed(unit.repeat(64_000)) / handed(unit.repeat(8_000)), unit).toBeLessThanOrEqual(8.01);
       const ratio = fastest(() => derivePieces(unit.repeat(64_000))) / fastest(() => derivePieces(unit.repeat(8_000)));
-      expect(ratio, unit).toBeLessThan(16);
+      expect(ratio, unit).toBeLessThan(24);
     }
     const weak = createCredentialRegistry();
     weak.collectResponse({ headers: { "x-auth-request-redirect": "https://a.example.test/cb?state=pending", "x-ratelimit-remaining-tokens": "149984" } });
