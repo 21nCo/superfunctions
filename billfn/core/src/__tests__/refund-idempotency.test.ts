@@ -4367,6 +4367,56 @@ describe('terminal refund event decisions confirmed on what the ledgers read, le
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
+  // Delta review (gpt-6.2-sol): a pass that writes only the legacy refunds it folded confirms its decision too.
+  it('settles the legacy refund stored while the settling update writes an unrelated legacy refund it folded', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    const answerA = heldAnswer(env);
+    const refundA = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    const event = refundEvent('evt_legacy_mid', env.charge, { providerRefundId: 'ref_legacy_mid', outcome: 'failed', amount: 300 }, new Date(now + 100_000).toISOString());
+    now += 120_000;
+    let reads = 0;
+    let nested = false;
+    let otherStored = false;
+    env.hooks.afterFindOne = async (args) => {
+      if (nested || args.model !== 'refundLedgers') {
+        return;
+      }
+      reads += 1;
+      nested = true;
+      if (reads === 1) {
+        answerA({ operationStatus: 'applied', providerRefundId: 'ref_a' });
+        await refundA;
+      } else if (reads === 3) {
+        await legacyPending(env);
+      }
+      nested = false;
+    };
+    env.hooks.afterFindMany = async (args) => {
+      // After the scan's legacy read: an unrelated legacy refund the update's pass folds, and so writes.
+      if (nested || otherStored || reads !== 1 || args.model !== 'refunds') {
+        return;
+      }
+      otherStored = true;
+      nested = true;
+      await storeLegacyRefund(env, { id: 'rfd_legacy_other', mode: 'custom', amount: 50, providerRefundId: 'ref_legacy_other' });
+      nested = false;
+    };
+
+    await env.deliver([event]);
+    env.hooks.afterFindOne = undefined;
+    env.hooks.afterFindMany = undefined;
+
+    expect(otherStored).toBe(true);
+    const rows = await env.refunds();
+    expectLegacySettled(rows);
+    expect(rows.find((row) => row.id === 'rfd_legacy_other')).toMatchObject({ status: 'succeeded' });
+    expect(rows.find((row) => row.id === 'rfd_legacy_other')?.metadata?.billfnSettlement).toBeUndefined();
+    expect(rows.find((row) => row.providerRefundId === 'ref_a')).toMatchObject({ status: 'succeeded' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
   it('still leaves an event unmatched when neither read finds a refund it could be', async () => {
     const { env, tracked } = await settledPartial();
 
@@ -4428,7 +4478,8 @@ describe('queued refund events whose ledger stays contended', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  it('dead-letters a contended event at its delivery cap', async () => {
+  // Delta review (gpt-6.2-sol): at the cap a contended event ends as a deferred one does, marked spent first.
+  it('dead-letters a contended event at its delivery cap, marked spent so a redelivery after an interrupted dead-letter does not run', async () => {
     const { env, queue, worker, contend, advance } = await queuedSettledPartial();
     contend();
     await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_ledger_contended' } });
@@ -4440,7 +4491,28 @@ describe('queued refund events whose ledger stays contended', () => {
         break;
       }
     }
-    await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_ledger_contended' } });
+    // The cap delivery's dead-lettering is interrupted once, after its job was marked spent.
+    const fail = queue.fail.bind(queue);
+    let interrupted = false;
+    queue.fail = (async (id: string, options: Parameters<typeof fail>[1]) => {
+      if (options.deadLetter && !interrupted) {
+        interrupted = true;
+        throw new Error('dead-letter interrupted');
+      }
+      return fail(id, options);
+    }) as typeof queue.fail;
+    await expect(worker.runNext()).rejects.toThrow('dead-letter interrupted');
+    const [job] = await env.rows<BillFnReconciliationJob>('reconciliationJobs').then((jobs) => jobs.filter((one) => one.kind === 'webhook-event'));
+    expect(job).toMatchObject({ status: 'failed', deferredHistoryRetry: 'exhausted' });
+
+    // The redelivery is dead-lettered without running: it reads no ledger.
+    let ledgerReads = 0;
+    env.hooks.afterFindOne = (args) => {
+      ledgerReads += args.model === 'refundLedgers' ? 1 : 0;
+    };
+    advance(60 * 60_000);
+    await expect(worker.runNext()).resolves.toMatchObject({ id: job!.id, deferredHistoryRetry: 'exhausted' });
+    expect(ledgerReads).toBe(0);
     env.hooks.afterFindOne = undefined;
     advance(60 * 60_000);
     expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();

@@ -2298,13 +2298,14 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             claimed.payload.jobId &&
             ((claimed.payload.type === 'webhook-event' && isReconciliationLeaseConflict(error)) ||
               ((claimed.payload.type === 'webhook-event' || claimed.payload.type === 'webhook-replay') &&
-                isRefundSettlementDeferred(error)))
+                (isRefundSettlementDeferred(error) || isRefundLedgerContended(error))))
           ) {
             // A webhook event or replay job's retries are bounded by its job record, which keeps its settlement deadline
             // and its receipt contention apart (`webhookRetryExhausted`), not by this message's deliveries. A spent one
             // is marked before it is dead-lettered; a redelivery of a message whose dead-lettering was interrupted is
-            // dead-lettered without running (`exhaustedWebhookRetry`). The delivery cap, above both bounds, ends the
-            // message whether or not its job can be marked: one another run holds is left to that run and to backfills.
+            // dead-lettered without running (`exhaustedWebhookRetry`). A refund ledger that stayed contended has no budget
+            // of its own: it is retried until the delivery cap. The delivery cap, above both bounds, ends the message
+            // whether or not its job can be marked: one another run holds is left to that run and to backfills.
             const atDeliveryCap = claimed.attempt >= WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS;
             const exhausted = await exhaustWebhookRetry(claimed.payload.jobId, error, atDeliveryCap).catch((markError: unknown) => {
               // At the cap a failed job-store write does not keep the message alive: it is dead-lettered all the same,
@@ -2317,17 +2318,12 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             if (exhausted || atDeliveryCap) {
               await queue.fail(claimed.id, { deadLetter: true, reason, ...fence });
             } else {
-              const delayMs = isRefundSettlementDeferred(error) ? REFUND_SETTLEMENT_RETRY_MS : RECONCILIATION_JOB_CLAIM_LEASE_MS;
+              const delayMs =
+                isRefundSettlementDeferred(error) || isRefundLedgerContended(error)
+                  ? REFUND_SETTLEMENT_RETRY_MS
+                  : RECONCILIATION_JOB_CLAIM_LEASE_MS;
               await queue.fail(claimed.id, { retryAt: now().getTime() + delayMs, reason, ...fence });
             }
-          } else if (
-            (claimed.payload.type === 'webhook-event' || claimed.payload.type === 'webhook-replay') &&
-            isRefundLedgerContended(error) &&
-            claimed.attempt < WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS
-          ) {
-            // The event's refund settlement kept meeting newer writes to its charge's ledger: its receipt stays
-            // unprocessed and the message is delivered again, bounded by the delivery cap, past which it is dead-lettered.
-            await queue.fail(claimed.id, { retryAt: now().getTime() + REFUND_SETTLEMENT_RETRY_MS, reason, ...fence });
           } else if (
             isReconciliationLeaseConflict(error) &&
             claimed.attempt < RECONCILIATION_QUEUE_MAX_LEASE_CONFLICT_ATTEMPTS
@@ -4862,8 +4858,8 @@ async function readRefundLedgerOrLegacy(deps: ServiceDeps, key: RefundLedgerKey)
  * error it throws is the caller's answer. Correctness rests on this single-record write alone, not on transactions.
  * `change` is also given the clock read before this pass read the ledger (`readAt`): the ledger holds everything
  * written by then, so a decision that judges time by it never misses a write that landed during the read. With
- * `confirmUnchanged`, a pass that writes nothing ends only if the ledger reads as it did, by its revision and the
- * legacy refunds folded into it (`refundLedgerReadIdentity`).
+ * `confirmUnchanged`, a pass whose `change` decides to change nothing ends only if the ledger reads as it did, by its
+ * revision and the legacy refunds folded into it (`refundLedgerReadIdentity`).
  */
 async function updateRefundLedger(
   deps: ServiceDeps,
@@ -4881,12 +4877,14 @@ async function updateRefundLedger(
     const next: RefundLedger = current ? structuredClone(current) : { ...key, entries: {}, revision: 0, createdAt: now, updatedAt: now };
     const folded = foldLegacyRefundEntries(next, legacy);
     const readIdentity = options.confirmUnchanged ? refundLedgerReadIdentity(next) : '';
-    if (!change(next, readAt) && !folded) {
-      // `confirmUnchanged`: a decision to write nothing stands only on the ledger it read, legacy refunds included
-      // (`refundLedgerReadIdentity`); otherwise it is made again.
-      if (options.confirmUnchanged && refundLedgerReadIdentity(await readRefundLedgerOrLegacy(deps, key)) !== readIdentity) {
-        continue;
-      }
+    const changed = change(next, readAt);
+    // `confirmUnchanged`: a decision to change nothing stands only on the ledger it read, legacy refunds included
+    // (`refundLedgerReadIdentity`), whether or not the pass still writes the legacy refunds it folded; otherwise it is
+    // made again.
+    if (!changed && options.confirmUnchanged && refundLedgerReadIdentity(await readRefundLedgerOrLegacy(deps, key)) !== readIdentity) {
+      continue;
+    }
+    if (!changed && !folded) {
       return current ?? next;
     }
     next.revision = (current?.revision ?? 0) + 1;
@@ -4916,7 +4914,8 @@ const refundLedgerContentions = new WeakSet<object>();
 
 /**
  * The retryable error of a refund ledger decision that kept meeting newer writes. A webhook event or replay job that
- * meets it is delivered again (`runNext`), within its message's delivery cap.
+ * meets it is delivered again (`runNext`), and at its message's delivery cap ends as a deferred settlement does
+ * (`exhaustWebhookRetry`).
  */
 function refundLedgerContended(message: string) {
   const error = createBillFnError({ code: 'BILLFN_CONFLICT', message, details: { reason: 'refund_ledger_contended' }, retryable: true });
@@ -5829,9 +5828,13 @@ function webhookRetryBudget(job: BillFnReconciliationJob) {
  * was decided at or after the event's `settleBy` (`refundSettleBy`; for an event without a provider time, counted from
  * the job's first deferral), by that decision's own clock reading whenever its failure is recorded; a held receipt once
  * held receipts refused it `WEBHOOK_EVENT_MAX_RECEIPT_CONFLICTS` times. Neither spends the other's budget, and how often
- * it ran does not count.
+ * it ran does not count. A refund ledger that stayed contended spends neither: only the delivery cap ends it.
  */
 function webhookRetryExhausted(job: BillFnReconciliationJob, error: unknown) {
+  if (isRefundLedgerContended(error)) {
+    // Bounded by its message's delivery cap only (`WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS`).
+    return false;
+  }
   const budget = webhookRetryBudget(job);
   if (!isRefundSettlementDeferred(error)) {
     return budget.receiptConflicts >= WEBHOOK_EVENT_MAX_RECEIPT_CONFLICTS;
