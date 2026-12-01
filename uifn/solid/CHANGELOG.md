@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.3 - 2026-11-30
+
+- Depends on `@uifn/adapter-kit` 0.0.3, `@uifn/core` 0.0.4 and `@uifn/dom` 0.0.3. No other changes.
+
 ## 0.0.2 - 2026-11-03
 
 - Imports `@uifn/core` types from the subpath that owns them instead of the root entry. With `verbatimModuleSyntax`, the old type-only import compiled to `import {} from '@uifn/core'`, which loaded every primitive.

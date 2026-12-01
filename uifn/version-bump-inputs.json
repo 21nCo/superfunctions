@@ -63,6 +63,9 @@
       },
       "excluded": {
         "generated/story-inventory.json": "Not in files and not bundled; src/validate-stories.ts reads it from a repository checkout at run time."
+      },
+      "references": {
+        "uifn/registry/package.json": "uifn/registry/src/bin.ts reads it at run time for the CLI's own name and version; storybook imports nothing from bin.ts, so it never reaches storybook's dist."
       }
     }
   }

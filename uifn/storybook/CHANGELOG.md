@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.4 - 2026-11-30
+
+- Depends on `@uifn/registry` 0.0.4. It bundles `@uifn/registry` 0.0.4, whose `uifn` command adds `--version` and refuses to run when the `uifn` front door expects another version, and regenerated the story inventory and workbench stories for its new catalog hash. No other changes.
+
 ## 0.0.3
 
 - Depends on `@uifn/registry` 0.0.3, and regenerated the story inventory and workbench stories for its new catalog hash. No other changes.
