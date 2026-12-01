@@ -3187,6 +3187,62 @@ describe('deferred settlement retries spend a time window, apart from receipt co
     expect(env.refundCharge).toHaveBeenCalledTimes(3);
   });
 
+  it('keeps a queued retry whose settlement was decided before its final attempt was due, though its failure is recorded after', async () => {
+    const { env, worker, queue, advance } = await queuedDeferral();
+    for (let run = 1; run <= 10; run += 1) {
+      advance(15_000);
+      if (run === 6) {
+        heldAnswer(env);
+        void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 200 });
+        await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(2));
+      }
+      await worker.runNext().catch(() => null);
+    }
+    // Run 10 (t+150) set the final attempt for the 200 refund's answer window (t+210). This run decides at t+205 and
+    // records its failure at t+215.
+    expect((await deferredRetries(env))[0]!.payload).toMatchObject({ finalAttemptAt: new Date(Date.parse(ADMITTED_AT) + 210_000).toISOString() });
+    advance(55_000);
+    let crossed = false;
+    env.hooks.beforeUpdateMany = (args) => {
+      if (args.model === 'reconciliationJobs' && args.data?.status === 'failed' && !crossed) {
+        crossed = true;
+        advance(10_000);
+      }
+    };
+    await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated' } });
+    env.hooks.beforeUpdateMany = undefined;
+
+    expect(crossed).toBe(true);
+    expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'queued', status: 'failed' });
+    advance(15_000);
+    expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).not.toBeNull();
+  });
+
+  it('retries a queued webhook replay whose refund settlement is deferred, and settles the refund once the answer names it', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    const answer = heldAnswer(env);
+    const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    await env.deliverRetried([refundEvent('evt_replayed', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 })]);
+    const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now });
+    const queuedConfig = { ...env.billfnConfig, queue };
+    const worker = createBillFnReconciliationWorker(queuedConfig);
+    await createBillFn(queuedConfig).enqueueReconciliationJob({ kind: 'webhook-replay', provider: 'dodo', providerEventId: 'evt_replayed' });
+    await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated' } });
+
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
+    await refund;
+    now += 15_000;
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-replay', status: 'succeeded' });
+
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_replayed' }) }
+    });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
   it('settles a queued history retry by its final attempt once a refund admitted late in its window has answered', async () => {
     const { env, worker, advance } = await queuedDeferral();
     let answerLate!: (result: BillFnProviderOperationResult) => void;
