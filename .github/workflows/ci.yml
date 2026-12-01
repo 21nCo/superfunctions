@@ -230,6 +230,7 @@ jobs:
             ln -s "$CARGO_HOME" "$HOME/.cargo"
           fi
           env -u RUSTUP_HOME -u CARGO_HOME -u RUSTUP_TOOLCHAIN rustup show active-toolchain >/dev/null 2>&1 || rustup default stable
+          env -u RUSTUP_HOME -u CARGO_HOME -u RUSTUP_TOOLCHAIN rustup target add wasm32-unknown-unknown
           env -u RUSTUP_HOME -u CARGO_HOME -u RUSTUP_TOOLCHAIN cargo --version
 
       - name: Install Rust WASM target
