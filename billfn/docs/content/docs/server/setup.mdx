@@ -257,7 +257,12 @@ them from the provider (`getRefund` on the adapter; the Dodo adapter calls
 the provider reports `failed` is settled `failed` (with
 `metadata.billfnSettlement.source` `provider_read`) in one ledger write that
 applies only while its entry is still as read, and the full refund is then
-admitted as usual. If the provider reports any of them `succeeded` or still
+admitted as usual. That settlement is dated by the time of the read
+(`metadata.billfnSettlement.occurredAt`), so a later `refund.succeeded` event
+dated before the read, or undated, leaves the refund `failed`, and one dated at
+or after the read settles it `succeeded`. If the row write after that ledger
+write fails or the process stops between them, the next full refund of the
+charge writes the row first. If the provider reports any of them `succeeded` or still
 pending, the read fails, a legacy refund has no provider refund id, or the
 adapter cannot read refunds (the Apple adapter), the full refund is refused as
 below without anything being sent. Legacy partial refunds that cover the charge

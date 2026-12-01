@@ -4445,7 +4445,7 @@ interface RefundLedgerEntry {
   dispatchError?: Record<string, unknown>;
   /**
    * The provider's settlement: the verified event that reported it, or (`source: 'provider_read'`, without an event id)
-   * a read of the refund from the provider (`releaseFailedLegacyFullRefunds`).
+   * a read of the refund from the provider (`releaseFailedLegacyFullRefunds`), dated by the time of the read.
    */
   settlement?: { providerEventId?: string; outcome: 'succeeded' | 'failed'; occurredAt?: string; source?: 'provider_read' };
   /** A refund stored before ledgers existed (a row without `dispatchReference`), copied from its row. */
@@ -4687,7 +4687,10 @@ async function findLedgerRepeatedFullRefund(deps: ServiceDeps, key: RefundLedger
  * settlement touched and that names its provider refund id, one read per refund, outside the ledger write. Those it
  * reports `failed` are settled in one conditional ledger write, each only while its entry is still as read, and their
  * rows follow. Any other answer, a failed read, a legacy refund without a provider refund id or an adapter without the
- * read changes nothing, so the refusal stands. Legacy partial refunds that cover the charge are not read.
+ * read changes nothing, so the refusal stands. Legacy partial refunds that cover the charge are not read. The
+ * settlement is dated by the time of the read, so an event dated before it, or undated, leaves the refund failed. A
+ * row the ledger write settled but that was not written then (an error, or a stopped process) is written by the next
+ * call, before anything else.
  */
 async function releaseFailedLegacyFullRefunds(
   deps: ServiceDeps,
@@ -4695,16 +4698,27 @@ async function releaseFailedLegacyFullRefunds(
   provider: BillFnProviderAdapter,
   providerChargeId: string | undefined
 ) {
+  const ledger = await readRefundLedgerOrLegacy(deps, key);
+  // A release whose ledger write landed but whose row write did not (or stopped between them) is finished here: no
+  // later read or event reaches a legacy row the ledger already settled. A no-op once the row matches.
+  for (const [refundId, entry] of Object.entries(ledger.entries)) {
+    if (entry.settlement?.source === 'provider_read') {
+      await syncRefundRow(deps, key, refundId).catch(() =>
+        deps.metrics.track('refund.failure_not_recorded', { provider: key.provider })
+      );
+    }
+  }
   if (!provider.getRefund) {
     return;
   }
-  const ledger = await readRefundLedgerOrLegacy(deps, key);
   const held = Object.entries(ledger.entries).filter(
     ([, entry]) => entry.mode === 'full' && (entry.status === 'pending' || entry.status === 'succeeded')
   );
   if (held.length === 0 || held.some(([, entry]) => !entry.legacy || entry.settlement || !entry.providerRefundId)) {
     return;
   }
+  // The read's time dates the settlement, so a provider event older than the read (or undated) does not revive it.
+  const readAt = toIsoString(deps.now());
   for (const [, entry] of held) {
     try {
       const state = await provider.getRefund({
@@ -4728,7 +4742,11 @@ async function releaseFailedLegacyFullRefunds(
         if (!entry || stableJson(entry) !== stableJson(read)) {
           continue;
         }
-        next.entries[refundId] = { ...entry, status: 'failed', settlement: { outcome: 'failed', source: 'provider_read' } };
+        next.entries[refundId] = {
+          ...entry,
+          status: 'failed',
+          settlement: { outcome: 'failed', occurredAt: readAt, source: 'provider_read' }
+        };
         released.push(refundId);
       }
       return released.length > 0;
