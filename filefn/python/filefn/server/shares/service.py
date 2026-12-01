@@ -2,13 +2,14 @@ import asyncio
 import hashlib
 import secrets
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple, cast
 
 from pydantic import BaseModel
 
 from .. import errors
 from ..authz.grant_expiry import is_grant_expired, parse_iso_instant
 from ..authz.ownership import is_file_owner
+from ..downloads import ProxyDownloadResponse, build_download_headers
 from ..models import FileProviderContext, FileRecord, FileShareRecord, FileVersionRecord
 from ..policies import resolve_storage_target
 from ..routed_storage import get_storage_capabilities
@@ -311,9 +312,10 @@ class SharesService:
         if can_sign:
             # Counted first, then signed with the lifetime left at that moment; a
             # failed signing gives the count back. Under a second left, the link
-            # counts as expired: the Python proxy result carries the stored
-            # content type without the TypeScript proxy's protective headers, so
-            # a working signer never hands a recipient over to it.
+            # counts as expired: the raw stream result carries the stored content
+            # type without protective headers (only a host that serves it through
+            # get_proxy_download_response_via_share_link adds them), so a working
+            # signer never hands a recipient over to it.
             written = await self._reserve_download_cancel_safe(token_hash)
             lifetime = self._signed_url_lifetime(share)
             result: Optional[Dict[str, Any]] = None
@@ -389,6 +391,35 @@ class SharesService:
         ctx: FileProviderContext,
         is_authenticated: bool = False,
     ) -> Dict[str, Any]:
+        file, version, stream, _ = await self._open_share_download(token, is_authenticated, with_headers=False)
+        return {
+            "stream": stream,
+            "contentType": version.mimeType,
+            "size": version.size,
+            "fileName": file.name,
+            "mimeType": file.mimeType,
+        }
+
+    async def get_proxy_download_response_via_share_link(
+        self,
+        token: str,
+        ctx: FileProviderContext,
+        is_authenticated: bool = False,
+    ) -> ProxyDownloadResponse:
+        """The shared bytes with safe download headers, for a host's
+        ``/proxy/share-links/{token}/download`` route: inline only for
+        INLINE_SAFE_CONTENT_TYPES, otherwise an ``application/octet-stream``
+        attachment named after the file. Counts one download, as
+        get_download_stream_via_share_link does."""
+        _, _, stream, headers = await self._open_share_download(token, is_authenticated, with_headers=True)
+        return ProxyDownloadResponse(stream=stream, headers=cast(Dict[str, str], headers))
+
+    async def _open_share_download(
+        self,
+        token: str,
+        is_authenticated: bool,
+        with_headers: bool,
+    ) -> Tuple[FileRecord, FileVersionRecord, Any, Optional[Dict[str, str]]]:
         token_hash = self._hash_token(token)
         data = await self.db.find_one(
             model="fileShares",
@@ -417,6 +448,9 @@ class SharesService:
         if not version or version.fileId != file.fileId:
             raise errors.not_found("Version")
 
+        # Built before the stream opens or the download is counted, so a failure
+        # here leaves nothing open and nothing to give back.
+        headers = build_download_headers(version.mimeType, version.size, file.name) if with_headers else None
         storage_target = self._storage_target_for_file(file)
         stream = await self.storage.open_download_stream(key=version.storageKey, target=storage_target)
         try:
@@ -425,13 +459,7 @@ class SharesService:
             # Not counted (or given back): the opened stream is never handed out.
             await asyncio.shield(_close_stream(stream))
             raise
-        return {
-            "stream": stream,
-            "contentType": version.mimeType,
-            "size": version.size,
-            "fileName": file.name,
-            "mimeType": file.mimeType,
-        }
+        return file, version, stream, headers
 
     async def revoke_share_link(self, file_id: str, token: str, ctx: FileProviderContext) -> None:
         file = await self._get_file(file_id)

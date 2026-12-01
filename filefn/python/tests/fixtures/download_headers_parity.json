@@ -1,0 +1,1242 @@
+{
+ "source": "filefn/server/src/download-headers.ts buildDownloadHeaders",
+ "generatedFrom": "5789aeb4a3c02cd73856108a64bd4a9edbda6e10",
+ "cases": [
+  {
+   "contentType": "image/png",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "IMAGE/JPG",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/jpeg",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/jpeg; quality=high",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/jpeg",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "Image/PNG; x=1",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png;",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png;; q=1",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": " image/png\t",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png \t; a=b",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "﻿image/png",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "\u001cimage/png",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image /png",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/webp",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/webp",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/avif",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/avif",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/bmp",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/bmp",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/gif",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/gif",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "Text/HTML; charset=utf-8",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/svg+xml",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "IMAGE/SVG+XML; charset=utf-8",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "application/xhtml+xml",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/xml",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "application/javascript",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/javascript",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "application/octet-stream",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "application/x-unknown",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "constructor",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "__proto__/x",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "application/pdf",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/pdf",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; object-src 'self'"
+   }
+  },
+  {
+   "contentType": "application/pdf; garbage",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "application/pdf; name=\"a;b\"",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/pdf",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; object-src 'self'"
+   }
+  },
+  {
+   "contentType": "application/pdf; name=\"Ω\"",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "application/pdf; name=\"a\\\"b\"",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/pdf",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; object-src 'self'"
+   }
+  },
+  {
+   "contentType": "application/pdf; name=\"unterminated",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "application/pdf; name=\"a\\",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "application/pdf; x=1, text/html",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "application/pdf, text/html",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/plain",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "text/plain",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/plain; charset=UTF-16LE",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "text/plain; charset=utf-16le",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/plain;charset=\"utf-8\"",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "text/plain; charset=utf-8",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/plain; note=\";charset=windows-1252\"; charset=utf-8",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "text/plain; charset=utf-8",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/plain; charset=\"iso_8859-2:1987\"",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "text/plain; charset=\"iso_8859-2:1987\"",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/plain; charset=\"a\\\"b c\"",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "text/plain; charset=\"a\\\"b c\"",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/plain; charset=utf-8; charset=latin1",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "text/plain; charset=utf-8",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/plain; CHARSET=Latin1",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "text/plain; charset=latin1",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/plain; charset=\"\"",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "text/plain",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/plain; charset=\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "text/plain",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "audio/mp3",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "audio/mpeg",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "audio/x-wav",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "audio/wav",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "audio/x-m4a",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "audio/mp4",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "video/mp4",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "video/mp4",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "video/quicktime",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "video/quicktime",
+    "Content-Length": "5",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "multipart/x-mixed-replace; boundary=x",
+   "size": 5,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "5",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": null,
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": null,
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "photo.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"photo.png\"; filename*=UTF-8''photo.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "résumé \"x\".html",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"r_sum_ _x_.html\"; filename*=UTF-8''r%C3%A9sum%C3%A9%20%22x%22.html",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "résumé \"x\".html",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"r_sum_ _x_.html\"; filename*=UTF-8''r%C3%A9sum%C3%A9%20%22x%22.html",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "a\ud800.txt",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"a_.txt\"; filename*=UTF-8''a%EF%BF%BD.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "a\ud800.txt",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"a_.txt\"; filename*=UTF-8''a%EF%BF%BD.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "\udc00b.txt",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"_b.txt\"; filename*=UTF-8''%EF%BF%BDb.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "\udc00b.txt",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"_b.txt\"; filename*=UTF-8''%EF%BF%BDb.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "😀.png",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"__.png\"; filename*=UTF-8''%F0%9F%98%80.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "😀.png",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"__.png\"; filename*=UTF-8''%F0%9F%98%80.png",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "日本語.txt",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"___.txt\"; filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "日本語.txt",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"___.txt\"; filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "tab\tname.txt",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"tab_name.txt\"; filename*=UTF-8''tab%09name.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "tab\tname.txt",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"tab_name.txt\"; filename*=UTF-8''tab%09name.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "a'b(c)*d!~.txt",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"a'b(c)*d!~.txt\"; filename*=UTF-8''a%27b%28c%29%2Ad!~.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "a'b(c)*d!~.txt",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"a'b(c)*d!~.txt\"; filename*=UTF-8''a%27b%28c%29%2Ad!~.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "back\\slash.txt",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"back_slash.txt\"; filename*=UTF-8''back%5Cslash.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "back\\slash.txt",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"back_slash.txt\"; filename*=UTF-8''back%5Cslash.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "  spaced  ",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"spaced\"; filename*=UTF-8''%20%20spaced%20%20",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "  spaced  ",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"spaced\"; filename*=UTF-8''%20%20spaced%20%20",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "é",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"_\"; filename*=UTF-8''%C3%A9",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "é",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"_\"; filename*=UTF-8''%C3%A9",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé.pdf",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"__________________________________________________________________.pdf\"; filename*=UTF-8''%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9.pdf",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé.pdf",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"__________________________________________________________________.pdf\"; filename*=UTF-8''%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9.pdf",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.pdf",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"__________________________________________________________________.pdf\"; filename*=UTF-8''%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80.pdf",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.pdf",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"__________________________________________________________________.pdf\"; filename*=UTF-8''%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80.pdf",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt\"; filename*=UTF-8''aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt\"; filename*=UTF-8''aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"; filename*=UTF-8''xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"; filename*=UTF-8''xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.extensiontoolong",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"; filename*=UTF-8''bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.extensiontoolong",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"; filename*=UTF-8''bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.pdf\n",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"; filename*=UTF-8''ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.pdf\n",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"; filename*=UTF-8''ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"___________________________________________________________________\"; filename*=UTF-8''%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"___________________________________________________________________\"; filename*=UTF-8''%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": ".éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\".___________________________________________________________________\"; filename*=UTF-8''.%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": ".éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\".__________________________________________________________________\"; filename*=UTF-8''.%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "report.final.PDF",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"report.final.PDF\"; filename*=UTF-8''report.final.PDF",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "report.final.PDF",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"report.final.PDF\"; filename*=UTF-8''report.final.PDF",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "line\nbreak.txt",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"line_break.txt\"; filename*=UTF-8''line%0Abreak.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "line\nbreak.txt",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"line_break.txt\"; filename*=UTF-8''line%0Abreak.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "%41.txt",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"%41.txt\"; filename*=UTF-8''%2541.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "%41.txt",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"%41.txt\"; filename*=UTF-8''%2541.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "image/png",
+   "size": 0,
+   "fileName": "a+b=c&d.txt",
+   "expected": {
+    "Content-Type": "image/png",
+    "Content-Length": "0",
+    "Content-Disposition": "inline; filename=\"a+b=c&d.txt\"; filename*=UTF-8''a%2Bb%3Dc%26d.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  },
+  {
+   "contentType": "text/html",
+   "size": 0,
+   "fileName": "a+b=c&d.txt",
+   "expected": {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "0",
+    "Content-Disposition": "attachment; filename=\"a+b=c&d.txt\"; filename*=UTF-8''a%2Bb%3Dc%26d.txt",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+   }
+  }
+ ]
+}

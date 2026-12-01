@@ -9,6 +9,15 @@ from .core import (
     RateLimitLimitsConfig,
     create_file_fn,
 )
+from .downloads import (
+    INLINE_SAFE_CONTENT_TYPES,
+    MAX_CONTENT_DISPOSITION_LENGTH,
+    ProxyDownloadResponse,
+    build_download_headers,
+    build_proxy_download_response,
+    content_disposition,
+    is_inline_safe_content_type,
+)
 from .errors import FileFnError
 from .events import FileFnEventEmitter, create_event_emitter, redact_secrets
 from .policies import (
@@ -58,4 +67,11 @@ __all__ = [
     "get_storage_capabilities",
     "StorageRoutingError",
     "STORAGE_TARGET_NOT_CONFIGURED",
+    "ProxyDownloadResponse",
+    "build_download_headers",
+    "build_proxy_download_response",
+    "content_disposition",
+    "is_inline_safe_content_type",
+    "INLINE_SAFE_CONTENT_TYPES",
+    "MAX_CONTENT_DISPOSITION_LENGTH",
 ]
