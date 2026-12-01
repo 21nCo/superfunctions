@@ -2587,3 +2587,74 @@ describe("local review round 18: carriers, start tags and nested collections", (
     });
   });
 });
+
+describe("local review round 19: registry levels and pair snapshots", () => {
+  describe("registry-interleaved-rebuild-work: the level count stays logarithmic for any batch sizes", () => {
+    const levelsOf = (registry: CredentialRegistry): number => (registry as unknown as { levels: unknown[] }).levels.length;
+    const shapes = (k: number): Record<string, number[]> => {
+      const n = (k * (k + 1)) / 2;
+      const root = Math.floor(Math.sqrt(n));
+      return {
+        "one per scrub": Array.from({ length: n }, () => 1),
+        "decreasing k..1": Array.from({ length: k }, (_, i) => k - i),
+        "increasing 1..k": Array.from({ length: k }, (_, i) => i + 1),
+        "alternating big and small": Array.from({ length: 2 * Math.floor(n / (k + 1)) }, (_, i) => (i % 2 === 0 ? k : 1)),
+        "one batch": [n],
+        "sqrt-sized, shrinking": Array.from({ length: root }, (_, i) => Math.max(1, root - i)),
+        "sqrt-sized, steady": Array.from({ length: root }, () => root),
+      };
+    };
+    const rows = [50, 200].flatMap((k) => Object.entries(shapes(k)).map(([shape, batches]) => [k, shape, batches] as const));
+    const value = (i: number) => fake("level", String(i).padStart(6, "0"));
+    const build = (batches: readonly number[]) => {
+      const registry = createCredentialRegistry();
+      let next = 0;
+      for (const size of batches) {
+        for (let j = 0; j < size; j += 1) registry.add(value(next++));
+        registry.scrub("a short report line");
+      }
+      return { registry, count: next };
+    };
+
+    it.each(rows)("k=%i, %s", (_k, _shape, batches) => {
+      const { registry, count } = build(batches);
+      expect(levelsOf(registry)).toBeLessThanOrEqual(Math.ceil(Math.log2(count)) + 2);
+      const once = build([count]).registry;
+      const text = [0, 1, Math.floor(count / 2), count - 2, count - 1].map((i) => `echo ${value(i)} and ${encodeURIComponent(value(i))};`).join(" ") + " safe tail";
+      expect(registry.scrub(text)).toBe(once.scrub(text));
+      expect(registry.scrub(text)).not.toContain("test-level-");
+      expect(registry.scrub(text)).toContain("safe tail");
+    });
+
+    // Each level is one automaton scan, so the reference is the one-value-per-scrub registry (logarithmic levels, as a
+    // binary counter keeps them), not a one-batch registry (one level): sqrt(2N) levels read about 30x here.
+    it("scrubs after decreasing batches within 4x of a one-value-per-scrub registry", () => {
+      const k = 200;
+      const decreasing = build(shapes(k)["decreasing k..1"]).registry;
+      const once = build(shapes(k)["one per scrub"]).registry;
+      const text = "some ordinary text that is long enough to scan ".repeat(100);
+      const time = (registry: CredentialRegistry) => {
+        let best = Number.POSITIVE_INFINITY;
+        for (let run = 0; run < 3; run += 1) {
+          const started = performance.now();
+          for (let i = 0; i < 20; i += 1) registry.scrub(text);
+          best = Math.min(best, performance.now() - started);
+        }
+        return best;
+      };
+      time(decreasing);
+      time(once);
+      expect(time(decreasing) / Math.max(time(once), 0.5)).toBeLessThan(4);
+    });
+  });
+
+  it("structured-json-credential-capture: a pair is classified and named from one read of its slots", () => {
+    const V = fake("slot", "getter");
+    let reads = 0;
+    const pair: unknown[] = [undefined, V];
+    Object.defineProperty(pair, 0, { enumerable: true, get: () => (reads += 1) <= 1 ? "access_token" : "display" });
+    const registry = createCredentialRegistry();
+    registry.collectResponse({ headers: { "content-type": "application/json" }, body: { list: [pair] } });
+    expect(registry.scrub(`echo ${V}`)).toBe(`echo ${REDACTED}`);
+  });
+});
