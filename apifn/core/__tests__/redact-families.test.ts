@@ -1397,6 +1397,162 @@ describe("local review round 11: shared invariants", () => {
   });
 });
 
+describe("local review round 12: shared invariants", () => {
+  const word = (...parts: string[]): string => parts.join("-");
+  const hidden = word("test", "hidden", "value");
+  const accessToken = ["access", "token"].join("_");
+  const clientSecret = ["client", "secret"].join("_");
+  const registryOf = (...values: string[]): CredentialRegistry => {
+    const registry = createCredentialRegistry();
+    for (const value of values) registry.add(value);
+    return registry;
+  };
+  const json = { contentType: "application/json" };
+  const emit = (body: string, registry?: CredentialRegistry): string => redactBodyIn(body, contextOf({ registry }), json.contentType);
+
+  describe("structured-json-credential-capture: one owner decision per pair, whatever the alias order; a dropped value masked by position or the body withheld", () => {
+    const value = "testonlyletters";
+    const cases = (["name first", "param first"] as const).flatMap((order) =>
+      (["state", "x"] as const).flatMap((weak) =>
+        ([true, false] as const).flatMap((exchange) => (["request", "response"] as const).map((side): [string, string, boolean, string] => [order, weak, exchange, side])),
+      ),
+    );
+
+    it.each(cases)("%s, weak alias %s beside code, grant_type member %s, %s: the emitter masks the value and capture follows the exchange", (order, weak, exchange, side) => {
+      const members = order === "name first" ? `"name":"${weak}","param":"code"` : `"param":"code","name":"${weak}"`;
+      const body = `{${members},"value":"${value}"${exchange ? ',"grant_type":"authorization_code"' : ""}}`;
+      const registry = createCredentialRegistry();
+      if (side === "request") registry.collectRequest({ url: "https://h.example.test/token", headers: { "content-type": "application/json" }, body });
+      else registry.collectResponse({ status: 200, headers: { "content-type": "application/json" }, body });
+      expect(JSON.parse(emit(body, registry)).value).toBe(REDACTED);
+      // A request body is a code exchange once any of its values reads as a code grant (the pair's own "code" alias does), so the value is
+      // captured under that alias whatever the member order; a response body has no exchange, where the generic-code policy keeps it unregistered.
+      expect(registry.scrub(`echo ${value}`)).toBe(side === "request" ? `echo ${REDACTED}` : `echo ${value}`);
+    });
+
+    const values: Array<[string, unknown]> = [
+      ["2 characters", "ab"],
+      ["3 characters", "abc"],
+      ["4 characters", "abcd"],
+      ["a bare scheme", "https:"],
+      ["65,537 characters", `test-long-${"x".repeat(65_527)}`],
+      ["a number", 4321],
+      ["an object", { k: word("test", "inner") }],
+      ["an array", [word("test", "inner")]],
+    ];
+    const dropped = (["object", "array element"] as const).flatMap((holder) => values.flatMap(([label, item]) => (["stateless", "collected"] as const).map((mode): [string, string, string, unknown] => [holder, label, mode, item])));
+
+    it.each(dropped)("dropped pair in an %s, value of %s, %s: never emitted at its position", (holder, _label, mode, item) => {
+      const pair = `{"name":"${accessToken}","value":${JSON.stringify(item)},"name":"label"}`;
+      const body = holder === "object" ? pair : `[${pair}]`;
+      const registry = mode === "collected" ? createCredentialRegistry() : undefined;
+      // A value over the registry's cap makes the collection incomplete (it throws by contract); the emitter must still not emit it.
+      safe(() => registry?.collectResponse({ status: 200, headers: { "content-type": "application/json" }, body }));
+      const out = emit(body, registry);
+      if (out === REDACTED) return;
+      const kept = holder === "object" ? JSON.parse(out) : JSON.parse(out)[0];
+      expect(kept.value).not.toEqual(item);
+      expect(JSON.stringify(kept.value)).not.toContain(word("test", "inner"));
+    });
+  });
+
+  describe("json-body-serialization-after-registry-scrub: valid JSON in gives valid JSON out, masked as JSON values", () => {
+    const leaves: Array<[string, string]> = [["number", "123456789"], ["string", `"${hidden}"`], ["bigint-like", "12345678901234567890"]];
+    const shapes: Array<[string, (leaf: string) => string]> = [
+      ["credential member", (leaf) => `{"${accessToken}":${leaf}}`],
+      ["echo", (leaf) => `{"${accessToken}":${leaf},"echo":${leaf}}`],
+      ["count-named member", (leaf) => `{"max_tokens":${leaf}}`],
+      ["dropped pair", (leaf) => `{"name":"${accessToken}","value":${leaf},"name":"label","echo":${leaf}}`],
+    ];
+    const cases = leaves.flatMap(([kind, leaf]) => shapes.flatMap(([shape, make]) => (["stateless", "collected"] as const).map((mode): [string, string, string, string] => [kind, shape, mode, make(leaf)])));
+
+    it.each(cases)("%s leaf, %s, %s: the output parses", (_kind, shape, mode, body) => {
+      const registry = mode === "collected" ? createCredentialRegistry() : undefined;
+      registry?.collectResponse({ status: 200, headers: { "content-type": "application/json" }, body });
+      const out = emit(body, registry);
+      expect(() => JSON.parse(out)).not.toThrow();
+      if (shape === "count-named member" && !body.includes('"')) expect(out).toContain("123456789");
+      if (shape === "dropped pair") expect(JSON.parse(out).value).toBe(REDACTED);
+    });
+  });
+
+  describe("url-registry-raw-decoded-span-union: a whole component's matches are resolved before any nested reading", () => {
+    const encoded: Record<string, string> = { "=": "%3D", ":": "%3A", "/": "%2F", ";": "%3B" };
+    const positions: Array<[string, (component: string, registry: CredentialRegistry) => string, string]> = [
+      ["query", (c, registry) => redactUrl(`https://h.example.test/x?${c}&r=a%2Fb`, { registry }), "&r=a%2Fb"],
+      ["fragment", (c, registry) => redactUrl(`https://h.example.test/x#${c}&r=a%2Fb`, { registry }), "&r=a%2Fb"],
+      ["relative Location", (c, registry) => redactUrl(`?${c}&r=a%2Fb`, { registry, base: "https://h.example.test/a/" }), "&r=a%2Fb"],
+      ["form body", (c, registry) => redactBodyIn(`${c}&r=a%2Fb`, contextOf({ registry }), "application/x-www-form-urlencoded"), "&r=a%2Fb"],
+      ["matrix", (c, registry) => redactUrl(`https://h.example.test/x;m=${c};r=a%2Fb/y`, { registry }), ";r=a%2Fb/y"],
+      ["keyed segment", (c, registry) => redactUrl(`https://h.example.test/x/next=${c}/y?r=a%2Fb`, { registry }), "?r=a%2Fb"],
+    ];
+    const cases = Object.keys(encoded).flatMap((separator) =>
+      (["raw", "%2D", "encoded separator"] as const).flatMap((spelling) =>
+        positions.flatMap(([position]) => ([true, false] as const).map((inner): [string, string, string, boolean] => [separator, spelling, position, inner])),
+      ),
+    );
+
+    it.each(cases)("test-prefix%sV, %s, in a %s, inner V registered %s: no part of V, the independent piece kept", (separator, spelling, position, inner) => {
+      const registry = registryOf(`test-prefix${separator}${hidden}`, ...(inner ? [hidden] : []));
+      const component = `test-prefix${spelling === "encoded separator" ? encoded[separator] : separator}${spelling === "%2D" ? "test-hidden%2Dvalue" : hidden}`;
+      const [, run, keep] = positions.find(([name]) => name === position)!;
+      const out = run(component, registry);
+      expect(out).not.toContain("hidden");
+      expect(out).toContain(keep);
+    });
+
+    it("guard: with nothing registered the component stays as written", () => {
+      expect(redactUrl("https://h.example.test/x?test-prefix:test-hidden%2Dvalue&r=a%2Fb", { registry: createCredentialRegistry() })).toBe("https://h.example.test/x?test-prefix:test-hidden%2Dvalue&r=a%2Fb");
+    });
+  });
+
+  describe("api41-xml-start-tag-quoted-attribute: element spans and URL tokens combine without dropping either", () => {
+    const leads: Array<[string, string]> = [
+      ["no lead", ""],
+      ["query credential lead", `see https://h.example.test/cb?${clientSecret}=${hidden}`],
+      ["userinfo lead", `see https://u:${hidden}@h.example.test/cb`],
+      ["plain URL lead", "see https://h.example.test/cb"],
+    ];
+    const attributes = ["", ' hint="x>y"', ' hint="https://safe.test?x=1"'];
+    const contents: Array<[string, string]> = [["V", hidden], ["URL with ?q=V", `https://safe.test?q=${hidden}`], ["broken nested tag then V", `<x broken </password>${hidden}`]];
+    const suffixes = ["", "<x>after</x>", "#after", " tail"];
+    const cases = leads.flatMap(([lead, leadText]) => attributes.flatMap((attribute) => contents.flatMap(([content, contentText]) => suffixes.map((suffix): [string, string, string, string, string] => [lead, attribute || "(none)", content, suffix || "(none)", `${leadText}<password${attribute}>${contentText}</password>${suffix}`]))));
+
+    it.each(cases)("%s, attribute %s, content %s, suffix %s: V never emitted; an established close and the text after it kept", (_lead, _attribute, content, suffix, text) => {
+      const out = redactText(text);
+      expect(out).not.toContain(hidden);
+      if (content.startsWith("broken")) return;
+      expect(out).toContain("</password>");
+      if (suffix !== "(none)") expect(out.endsWith(suffix)).toBe(true);
+    });
+
+    it("guard: a URL token without an element keeps its own structured redaction", () => {
+      expect(redactText(`see https://h.example.test/cb?${clientSecret}=${hidden} end`)).toBe(`see https://h.example.test/cb?${clientSecret}=${REDACTED} end`);
+    });
+  });
+
+  describe("redirect-target-encoded-segment-rewrite: only masked bytes change and the resolved path keeps its segments", () => {
+    const base = "https://example.test/a/b/c";
+    const segments = (ref: string): string[] => new URL(ref, base).pathname.split("/");
+    const forms: Array<[string, (escape: string, literal: string) => string]> = [
+      ["encoded query in a segment", (escape, literal) => `../x${literal}keep${escape}${accessToken}%3d${hidden}%26r%3da%2fb`],
+      ["keyed tail spanning segments", (escape, literal) => `../next=https://safe.test/callback${literal}token=${hidden}${escape}r`],
+      ["matrix value spanning segments", (escape, literal) => `../x;next=https://safe.test/callback${literal}token=${hidden}${escape}r`],
+    ];
+    const cases = forms.flatMap(([form]) => ["%3f", "%3F"].flatMap((escape) => [":", ";"].flatMap((literal) => [0, 1, 2].map((suffix): [string, string, string, number] => [form, escape, literal, suffix]))));
+
+    it.each(cases)("%s, escape %s, literal %s, %i suffix segments: same segment count, unmasked segments and escapes as written", (form, escape, literal, suffix) => {
+      const ref = forms.find(([name]) => name === form)![1](escape, literal) + ["", "/s1", "/s1/s2"][suffix];
+      const out = redactUrl(ref, { base });
+      expect(out).not.toContain(hidden);
+      const [before, after] = [segments(ref), segments(out)];
+      expect(after).toHaveLength(before.length);
+      before.forEach((segment, i) => (after[i].includes(encodeURIComponent(REDACTED)) || after[i].includes(REDACTED) ? undefined : expect(after[i]).toBe(segment)));
+      if (form === "encoded query in a segment") expect(out).toContain(`keep${escape}${accessToken}%3d`);
+    });
+  });
+});
+
 /** Percent-decodes as the WHATWG URL parser does (malformed UTF-8 as U+FFFD), for building a registered value at runtime. */
 function decodeURIComponentLoose(text: string): string {
   return text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16))));
