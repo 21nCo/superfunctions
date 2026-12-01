@@ -332,7 +332,10 @@ charge's other partial refunds that settled `succeeded`, counting only those in
 the ledger when the full refund's dispatch ended (or, if its answer was never
 recorded, when it read the charge total just before it was sent) and admitted
 no later than the provider dates the event, allowing 60 seconds of clock skew.
-A partial refund that settled `failed` is not subtracted, and while one has no
+A partial refund that settled `failed` is not subtracted; one that settled
+`succeeded` within 60 seconds of the event's time may have come before or
+after it, so the event then matches no full refund (the marked event settles
+it); and while one has no
 settlement yet the event is deferred as below until its own event settles it
 (a queue retries it 12 times, a backfill without a queue 12 attempts, before
 leaving the full refund pending for an operator). Dodo may call that refund
@@ -378,7 +381,9 @@ waiting (least recently tried first, 20 at a time, including one whose runner
 was interrupted or whose receipt another runner held; after 12 attempts a job
 is marked `exhausted` and recorded as `refund.settlement.unmatched`) and its
 cursor moves on as usual. Once a queue is configured, a backfill puts the jobs
-recorded without one on the queue. After that window an event matching one refund settles it, and
+recorded without one on the queue. A job whose receipt another runner holds
+fails and runs again (with a queue, once that claim may have expired) rather
+than completing with its event unprocessed. After that window an event matching one refund settles it, and
 one matching none or several changes nothing and is recorded as the
 `refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. The
 event's outcome replaces the status the provider's first answer gave (Dodo

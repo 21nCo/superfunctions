@@ -2231,9 +2231,10 @@ async function processReconciliationJob(
         currentOwnerId: job.kind === 'webhook-event' ? job.id : undefined
       });
       if (!claimedReceipt) {
-        if (!deps.queue && job.deferredHistoryRetry) {
-          // Its owner may be interrupted: the retry fails and the next backfill runs it again.
-          throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'Webhook receipt is held by another runner', retryable: true });
+        if (job.deferredHistoryRetry) {
+          // Its owner may be interrupted: the retry fails and runs again, from the next backfill or, with a queue, once
+          // the claim may have expired, until its event is processed.
+          throw reconciliationLeaseConflict('Webhook receipt is held by another runner');
         }
         return;
       }
@@ -5696,7 +5697,8 @@ function awaitsRefundSettlement(entry: RefundLedgerEntry) {
  * with a full refund it does not call partial. A full refund agrees with one amount only: the charge total the provider
  * reported less the partial refunds that could have reached the provider before it ran the full refund
  * (`predecessorIds`, admitted no later than the event's provider time plus `REFUND_EVENT_CLOCK_SKEW_MS`) and that it
- * settled succeeded; one it settled failed is not subtracted. While any of them has no
+ * settled succeeded; one it settled failed is not subtracted, and one that succeeded within that skew of the event's
+ * time, which may have come before or after it, leaves no remainder the event can be matched to. While any of them has no
  * settlement the answer is `undecided`, and the event is retried until their own events settle them. Without a reported
  * charge total, an event the provider calls partial is not a full refund's.
  */
@@ -5724,13 +5726,18 @@ function agreesWithRefundSettlement(
     if (!other || other.mode === 'full' || typeof other.amount !== 'number' || !reachedProvider(other)) {
       continue;
     }
-    // One admitted later than the provider dates the event (allowing for clock skew) came after it.
-    if ((Date.parse(other.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS > eventTime) {
+    const admittedAt = Date.parse(other.sentAt) || 0;
+    // One admitted later than the provider dates the event, allowing for clock skew, came after it.
+    if (admittedAt - REFUND_EVENT_CLOCK_SKEW_MS > eventTime) {
       continue;
     }
     const outcome = settledOutcome(other);
     if (!outcome) {
       return 'undecided';
+    }
+    // Within the clock skew of the event either order is possible, so a refunded one leaves no single remainder.
+    if (outcome === 'succeeded' && admittedAt + REFUND_EVENT_CLOCK_SKEW_MS > eventTime) {
+      return false;
     }
     refunded += outcome === 'succeeded' ? other.amount : 0;
   }

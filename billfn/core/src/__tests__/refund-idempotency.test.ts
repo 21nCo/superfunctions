@@ -2525,9 +2525,15 @@ describe('full refund remainder settlement in any delivery order', () => {
 
     const at = new Date(Date.parse(ADMITTED_AT) + 10_000).toISOString();
     // The partial refund has no settlement yet: the event is retried rather than settling the full refund.
-    await env.deliverRetried([refundEvent('evt_other_900', env.charge, { providerRefundId: 'ref_other', outcome: 'failed', amount: 900 }, at)]);
-
+    const other = refundEvent('evt_other_900', env.charge, { providerRefundId: 'ref_other', outcome: 'failed', amount: 900 }, at);
+    await env.deliverRetried([other]);
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
+
+    // Once it succeeded, it may still have come after the event: 1200 less 300 is no remainder the event can be.
+    await env.deliver([refundEvent('evt_p300', env.charge, { providerRefundId: 'ref_partial_later', outcome: 'succeeded', amount: 300 })]);
+    await env.deliver([other]);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({ details: { reason: 'charge_fully_refunded' } });
   });
 
   it('settles a full refund whose answer was lost by what a partial refund finished before its charge-total read left', async () => {
@@ -2618,7 +2624,7 @@ describe('full refund remainder settlement in any delivery order', () => {
 });
 
 describe('full refund events correlated by the BillFn refund the provider record names', () => {
-  it('settles a lost-answer full refund by an event dated 15 s behind BillFn once the partial refund before it settles', async () => {
+  it('keeps a lost-answer full refund pending for an unmarked event dated 15 s behind BillFn, and settles it by the marked one', async () => {
     let now = Date.parse(ADMITTED_AT);
     const env = await setup([SUBJECT], { now: () => new Date(now) });
     env.refundCharge.mockImplementation(async (input) => {
@@ -2637,10 +2643,18 @@ describe('full refund events correlated by the BillFn refund the provider record
     const behind = new Date(Date.parse(ADMITTED_AT) + 1_000 - 15_000).toISOString();
     const full = refundEvent('evt_full_900', env.charge, { providerRefundId: 'ref_full_900', outcome: 'succeeded', amount: 900 }, behind);
 
-    // Delivered before the partial refund's own event, it is retried; after it, it settles the full refund.
+    // Delivered before the partial refund's own event, it is retried. After it, the partial refund admitted within the
+    // clock skew of the event may have come before or after it, so the unmarked event names no refund.
     await env.deliverRetried([full]);
     await env.deliver([refundEvent('evt_p300', env.charge, { providerRefundId: 'ref_partial_300', outcome: 'succeeded', amount: 300 })]);
     await env.deliver([full]);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
+
+    // Dodo returns the BillFn refund it was sent with in the refund's event, which settles it.
+    const billfnRefundId = await fullRefundId(env);
+    await env.deliver([
+      refundEvent('evt_full_900_marked', env.charge, { providerRefundId: 'ref_full_900', outcome: 'succeeded', amount: 900, billfnRefundId }, behind)
+    ]);
 
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full_900' });
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
@@ -2811,6 +2825,43 @@ describe('deferred history retries across a queue cutover', () => {
     expect(await env.rows('reconciliationJobs')).toContainEqual(expect.objectContaining({ deferredHistoryRetry: 'queued' }));
     // Read by the retry marker's own index, oldest first and bounded, never the whole webhook job backlog.
     expect(reads).toEqual([expect.objectContaining({ limit: 20, orderBy: [{ field: 'updatedAt', direction: 'asc' }] })]);
+  });
+
+  it('keeps a retry moved onto the queue while an interrupted runner holds its receipt, and settles the refund once the claim expires', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    const answer = heldAnswer(env);
+    const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    env.history.push(refundEvent('evt_history_held', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
+    const enqueued = await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+    await env.billfn.runReconciliationJob({ jobId: enqueued.ok ? enqueued.data.job.id : '' });
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
+    await refund;
+    env.history.length = 0;
+    // Another runner holds the receipt and is then interrupted.
+    await env.db.updateMany({
+      model: 'webhookReceipts',
+      where: [],
+      data: { processingJobId: 'job_interrupted', processingClaimedAt: new Date(now).toISOString() },
+      namespace: 'billfn'
+    });
+
+    const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now });
+    const queuedConfig = { ...env.billfnConfig, queue };
+    const worker = createBillFnReconciliationWorker(queuedConfig);
+    await createBillFn(queuedConfig).enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+    // The held receipt fails the retry instead of completing it unprocessed.
+    await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+    expect((await env.refunds())[0]).toMatchObject({ status: 'succeeded' });
+
+    now += 16 * 60 * 1000;
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_held' }) }
+    });
   });
 
   it('stops running a deferred history retry without a queue after its last attempt', async () => {
