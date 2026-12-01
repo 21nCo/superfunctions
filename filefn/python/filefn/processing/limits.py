@@ -67,14 +67,19 @@ class RefusalRecorder:
     a refusal, whatever the processor then raised, returned or swallowed.
     """
 
-    __slots__ = ("refusal",)
+    __slots__ = ("refusal", "_on_record")
 
-    def __init__(self) -> None:
+    def __init__(self, on_record: Optional[Callable[[], None]] = None) -> None:
         self.refusal: Optional["ProcessingLimitError"] = None
+        self._on_record = on_record
 
     def record(self, refusal: "ProcessingLimitError") -> None:
         if self.refusal is None:
             self.refusal = refusal
+            if self._on_record is not None:
+                # Tells the job a refusal is known, for example while it waits
+                # on reads work left running after the processor returned.
+                self._on_record()
 
 
 # The recorder of the processor running in this context. asyncio tasks (and so
@@ -92,9 +97,13 @@ def record_refusal(refusal: "ProcessingLimitError") -> None:
 
 
 @contextmanager
-def recording_refusals() -> Iterator[RefusalRecorder]:
-    """Installs a fresh refusal recorder for the duration of one processor call."""
-    recorder = RefusalRecorder()
+def recording_refusals(on_record: Optional[Callable[[], None]] = None) -> Iterator[RefusalRecorder]:
+    """Installs a fresh refusal recorder for the duration of one processor call.
+
+    `on_record`, if given, is called when the recorder records its first
+    refusal, in whatever thread records it; it must not raise.
+    """
+    recorder = RefusalRecorder(on_record)
     installed = _REFUSALS.set(recorder)
     try:
         yield recorder

@@ -425,8 +425,16 @@ def _result_status(result: Any) -> Tuple[bool, Optional[str], List[Any]]:
                     raise ValueError(f"artifact {snapshot.kind!r} reports {size} bytes of data but holds {len(snapshot.data)}")
             snapshots.append(snapshot)
         return True, None, snapshots
+    # The error text is made an exact, bounded str here, inside the refusal
+    # scope: a str subclass (set after the result was built) survives str(),
+    # and its comparison or formatting must not run once the job decides.
     error = result.error
-    return False, str(error) if error else None, []
+    if not error:
+        return False, None, []
+    text = str.__str__(str(error))
+    if len(text) > _FAILURE_TEXT_CHARS:
+        text = text[:_FAILURE_TEXT_CHARS] + "..."
+    return False, text, []
 
 
 def _build_processing_idempotency_key(file_id: str, version_id: str, processors: List[Processor]) -> str:
@@ -579,10 +587,19 @@ class ProcessingService:
         # raises without opening storage or returning the bytes read.
         reads_open = True
         reads_in_flight = 0
-        # Set whenever a read settles or the source is refused; the job waits
-        # until no read is in flight or the source is refused, whichever is
-        # first (a refused source settles the job whatever other reads do).
+        # Set whenever a read settles or a refusal is recorded; the job waits
+        # until no read is in flight or any refusal is known, whichever is
+        # first (a refused job publishes nothing, whatever other reads do).
         reads_changed = asyncio.Event()
+        job_loop = asyncio.get_running_loop()
+
+        def refusal_recorded() -> None:
+            # A recorder may record in a worker thread (asyncio.to_thread), or
+            # after the job ended and its loop closed: never raise into it.
+            try:
+                job_loop.call_soon_threadsafe(reads_changed.set)
+            except Exception:
+                pass
 
         async def read_source() -> bytes:
             nonlocal reads_in_flight
@@ -664,7 +681,7 @@ class ProcessingService:
                 # result is read.
                 status: Optional[Tuple[bool, Optional[str], List[Any]]] = None
                 malformed: Optional[Exception] = None
-                with recording_refusals() as recorder:
+                with recording_refusals(refusal_recorded) as recorder:
                     recorders.append(recorder)
                     try:
                         # Each processor gets its own shallow copy of the input (and
@@ -712,10 +729,18 @@ class ProcessingService:
         finally:
             reads_open = False
         # Every read the processors started settles before anything is decided,
-        # unless the source is refused first: a refused source decides the job
-        # whatever a read still running does. Reads are not cancelled: each one
-        # stays capped at the byte limit.
-        while reads_in_flight and source_rejection is None:
+        # unless a refusal is known first (the source refused, a processor
+        # refused in its call, or a refusal recorded since): a refused job
+        # publishes nothing whatever a read still running does. Reads are not
+        # cancelled: each one stays capped at the byte limit.
+        def refusal_known() -> bool:
+            return (
+                source_rejection is not None
+                or bool(rejections)
+                or any(recorder.refusal is not None for recorder in recorders)
+            )
+
+        while reads_in_flight and not refusal_known():
             reads_changed.clear()
             await reads_changed.wait()
         data_cache = None

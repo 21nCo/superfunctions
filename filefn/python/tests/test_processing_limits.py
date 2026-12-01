@@ -3467,6 +3467,184 @@ async def test_a_refused_source_settles_the_job_while_another_read_is_stalled() 
         await asyncio.gather(*stalled.reads, return_exceptions=True)
 
 
+class StallingStorage(ChunkedStorage):
+    """The download never yields a chunk."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.never = asyncio.Event()
+
+    async def open_download_stream(self, key: str, target: Optional[str] = None) -> Any:
+        self.opens += 1
+        never = self.never
+
+        async def stalled() -> Any:
+            await never.wait()
+            yield b""
+
+        return stalled()
+
+
+class PixelRefuser:
+    """Refuses the image over the pixel ceiling, in its call or in work it
+    leaves running (on the loop or in a worker thread) after it returned."""
+
+    name = "pixels"
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, when: str) -> None:
+        self.when = when
+        self.task: Any = None
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        if self.when == "in-call":
+            ensure_pixels_within((20_000, 20_000))
+
+        def check() -> None:
+            try:
+                ensure_pixels_within((20_000, 20_000))
+            except ProcessingLimitError:
+                pass
+
+        async def child() -> None:
+            await asyncio.sleep(0.01)
+            if self.when == "late-thread":
+                await asyncio.to_thread(check)
+            else:
+                check()
+
+        self.task = asyncio.ensure_future(child())
+        return ProcessorResult(
+            success=True,
+            artifacts=[
+                ProcessorOutputArtifact(
+                    kind="pixels-out", data=b"out", mimeType="application/octet-stream", storageKey=f"{input.storageKey}.pixels"
+                )
+            ],
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "when, refuser_first",
+    [("in-call", True), ("in-call", False), ("late", False), ("late-thread", False)],
+)
+async def test_a_known_refusal_settles_the_job_while_a_detached_read_is_stalled(when: str, refuser_first: bool) -> None:
+    storage = StallingStorage()
+    stalled = DetachedReader()
+    refuser = PixelRefuser(when)
+    processors: List[Any] = [refuser, stalled] if refuser_first else [stalled, refuser]
+    service = _service(storage, processors + [MetadataProcessor()], max_file_bytes=10)
+
+    try:
+        result = await asyncio.wait_for(service.run_processing(_input(10), _ctx()), 5)
+
+        _assert_refused_job_published_nothing(storage, service, result)
+        assert result["errors"] == []
+        assert result["rejections"] == ["pixels: FILEFN_PROCESSING_INPUT_TOO_LARGE: processing input exceeds the pixels limit (400000000 > 100000000)"]
+        # The stalled read was never cancelled by the job.
+        assert not stalled.reads[0].done()
+    finally:
+        for read in stalled.reads:
+            read.cancel()
+        await asyncio.gather(*stalled.reads, return_exceptions=True)
+        if refuser.task is not None:
+            await refuser.task
+
+
+# --- Returned error text is copied while the result is read ------------------------
+
+
+class HostileText(str):
+    """A str subclass whose text survives str() and whose comparison and
+    formatting raise."""
+
+    def __str__(self) -> str:
+        return self
+
+    def __eq__(self, other: object) -> bool:
+        raise RuntimeError("compared")
+
+    def __ne__(self, other: object) -> bool:
+        raise RuntimeError("compared")
+
+    __hash__ = str.__hash__
+
+    def __format__(self, spec: str) -> str:
+        raise RuntimeError("formatted")
+
+
+class HostileErrorProcessor:
+    """Fails with an error replaced, after the result was built, by a HostileText."""
+
+    name = "returner"
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        result = ProcessorResult(success=False, artifacts=[], error="plain")
+        result.error = HostileText(self.text)
+        return result
+
+
+@pytest.mark.asyncio
+async def test_a_returned_error_str_subclass_after_a_refusal_keeps_the_job_terminal() -> None:
+    storage = ChunkedStorage([b"a" * 11])
+    decoder = DecodingProcessor()
+    service = _service(storage, [decoder, HostileErrorProcessor("hostile failure")], max_file_bytes=10)
+
+    result = await service.run_processing(_input(10), _ctx())
+
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert decoder.decoded == []
+    assert result["rejections"] == ["decoder: FILEFN_PROCESSING_INPUT_TOO_LARGE: processing input exceeds the bytes limit (over 10)"]
+    assert result["errors"] == ["returner: hostile failure"]
+    assert all(type(text) is str for text in result["errors"])
+
+
+@pytest.mark.asyncio
+async def test_a_queued_refused_job_with_a_returned_error_str_subclass_emits_only_the_limit_failure() -> None:
+    storage = ChunkedStorage([b"a" * 11])
+    service = _service(storage, [DecodingProcessor(), HostileErrorProcessor("hostile failure")], max_file_bytes=10)
+
+    await service._safe_run_processing(_input(10), _ctx())
+
+    assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", INPUT_TOO_LARGE_ERROR)]
+
+
+@pytest.mark.asyncio
+async def test_a_returned_error_str_subclass_without_a_refusal_is_listed_and_retryable() -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    service = _service(
+        storage, [HostileErrorProcessor("hostile failure"), HostileErrorProcessor("y" * 5000), MetadataProcessor()], max_file_bytes=10
+    )
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert result == {
+        "artifactsCreated": 1,
+        "errors": ["returner: hostile failure", "returner: " + "y" * 1024 + "..."],
+        "rejections": [],
+        "retryable": True,
+    }
+    assert storage.put_calls == [f"{SOURCE_KEY}.metadata"]
+    assert [e.type for e in service.seen_events] == ["processing.completed"]
+
+
+@pytest.mark.asyncio
+async def test_a_returned_error_str_subclass_equal_to_the_limit_code_is_a_refusal() -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    service = _service(storage, [HostileErrorProcessor(INPUT_TOO_LARGE_ERROR), MetadataProcessor()], max_file_bytes=10)
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert result["rejections"] == [f"returner: {INPUT_TOO_LARGE_ERROR}"]
+    assert result["errors"] == [] and result["retryable"] is False
+
+
 # --- Signed PDF integers (ISO 32000-1 7.3.3) -------------------------------------
 
 
