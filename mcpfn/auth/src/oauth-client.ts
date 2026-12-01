@@ -126,6 +126,8 @@ const REFRESH_WAIT_MAX_DELAY_MS = 250;
 const TOKEN_WRITE_ATTEMPTS = 8;
 /** The redirects the SDK's `fetchWithinOrigin()` follows for one request. */
 const SDK_MAX_REDIRECTS = 5;
+/** The global `fetch`, as one function, so requests sent through it are the same request. */
+const globalFetch: FetchLike = (url, init) => fetch(url, init);
 
 /** How a token request sent through `coordinateFetch()` ended, for the save that follows it. */
 type CoordinatedOutcome =
@@ -223,10 +225,10 @@ interface RedirectedRefresh {
 }
 
 /**
- * The continuation of one request that received a redirect: consumed by the
- * next request carrying its body. Only a new request (the SDK spreads its
- * init for every hop) to `expected`, the redirect resolved against the URL
- * that received it, is sent on; a caller re-sending the same init is not.
+ * The continuation of one request that received a redirect, consumed once.
+ * Only a new request (the SDK spreads its init for every hop) carrying its
+ * body to `expected`, the redirect resolved against the URL that received
+ * it, is sent on; a caller re-sending an init that received one is not.
  */
 interface RedirectBinding {
   expected: string;
@@ -290,8 +292,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private readonly handedOut = new Map<string, HandedOutRefreshToken>();
   private readonly refreshFlights = new Map<string, Promise<CoordinatedResult>>();
   private readonly flightControls = new WeakMap<Promise<CoordinatedResult>, RefreshFlightControl>();
-  /** The continuation of each refresh request, by its body, that received a redirect. */
-  private readonly redirectedRequests = new WeakMap<URLSearchParams, RedirectBinding>();
+  /** The continuations of the refresh requests that received a redirect, by their body. */
+  private readonly redirectedRequests = new WeakMap<URLSearchParams, RedirectBinding[]>();
+  /** Refresh request inits that received a redirect: a request re-sending one is never sent on. */
+  private readonly redirectedInits = new WeakSet<RequestInit>();
   /**
    * On a store without compare-and-set: refresh flights whose rotation was
    * answered but not yet saved, by the token response the SDK will save.
@@ -390,7 +394,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
    * `fetch`. Other requests pass through unchanged.
    */
   coordinateFetch(fetchFn?: FetchLike): FetchLike {
-    const send: FetchLike = fetchFn ?? this.options.fetch ?? ((url, init) => fetch(url, init));
+    const send: FetchLike = fetchFn ?? this.options.fetch ?? globalFetch;
     return async (url, init) => {
       const grant = tokenGrantOf(init);
       if (!grant) return send(url, init);
@@ -426,15 +430,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         // The SDK built the request with the session's registration. It goes out as built.
         const body = init!.body as URLSearchParams;
         const sentTo = urlOf(url);
-        // A continuation is consumed by the next request carrying its body,
-        // whatever that request is: an independent request meets the claim.
-        const bound = this.redirectedRequests.get(body);
-        this.redirectedRequests.delete(body);
-        const redirect = bound && !bound.redirect.settled && bound.init !== init && bound.expected === sentTo?.href
-          ? bound.redirect
-          : undefined;
+        const redirect = this.takeContinuation(body, init!, sentTo);
         result = redirect
-          ? await this.sendRedirectedRefresh(grant.refreshToken, redirect, send, url, init!)
+          ? await this.sendRedirectedRefresh(grant.refreshToken, redirect, send, sentTo!.href, init!)
           : await this.sendRefresh(grant.refreshToken, send, url, init!);
         // Only the SDK, which sends with redirect "manual", sends a 307 or
         // 308 within its origin on, resolved against its own URL. A caller
@@ -442,11 +440,36 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         const expected = result.redirect && init?.redirect === "manual" && sentTo
           ? sdkRedirectTarget(result.snapshot, sentTo)
           : undefined;
-        if (expected) this.redirectedRequests.set(body, { expected: expected.href, init: init!, redirect: result.redirect! });
+        if (expected) {
+          this.redirectedInits.add(init!);
+          const bindings = this.redirectedRequests.get(body) ?? [];
+          bindings.push({ expected: expected.href, init: init!, redirect: result.redirect! });
+          this.redirectedRequests.set(body, bindings);
+        }
       }
       this.recordResult(result, presented);
       return responseOf(result.snapshot);
     };
+  }
+
+  /**
+   * Consumes the continuation a refresh request carrying `body` sends on,
+   * if any. A request re-sending an init that received a redirect is never
+   * one, and consumes that init's own continuation; any other request to
+   * the target a receiving request's redirect named consumes that one.
+   * Each continuation is consumed once, so a later request meets the claim.
+   */
+  private takeContinuation(body: URLSearchParams, init: RequestInit, sentTo: URL | undefined): RedirectedRefresh | undefined {
+    const bindings = this.redirectedRequests.get(body);
+    if (!bindings) return undefined;
+    const resent = this.redirectedInits.has(init);
+    const index = resent
+      ? bindings.findIndex((binding) => binding.init === init)
+      : bindings.findIndex((binding) => !binding.redirect.settled && binding.expected === sentTo?.href);
+    if (index < 0) return undefined;
+    const [binding] = bindings.splice(index, 1);
+    if (bindings.length === 0) this.redirectedRequests.delete(body);
+    return resent ? undefined : binding!.redirect;
   }
 
   /**
@@ -513,7 +536,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
 
   /**
    * The SDK sending a redirected refresh on, to `url`, the target the
-   * redirect named for the URL that received it: it goes out under the kept
+   * redirect named for the URL that received it, as validated (a later
+   * change to the caller's URL object never moves it): it goes out under the kept
    * claim, through this request's own fetch. Once sent, it is never sent
    * again. Only the same request through the same fetch joins it, until it
    * settles; any other request sent on for the same redirect is refused,
@@ -523,7 +547,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     refreshToken: string,
     redirect: RedirectedRefresh,
     send: FetchLike,
-    url: string | URL,
+    url: string,
     init: RequestInit,
   ): Promise<CoordinatedResult> {
     const request = requestIdentity(url, init);

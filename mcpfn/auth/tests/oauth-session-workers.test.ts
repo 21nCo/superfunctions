@@ -2753,6 +2753,94 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
   });
 
+  it("shares a redirected refresh sent on through two wrappers of the global fetch, so both get the stored rotation", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const hops: string[] = [];
+    vi.stubGlobal("fetch", (async (url: string | URL, init?: RequestInit) => {
+      hops.push(String(url));
+      if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } });
+      return server.fetchFn(url, init);
+    }) as typeof fetch);
+    try {
+      const provider = worker(session());
+      await provider.tokens();
+      const responses = await Promise.all([
+        fetchWithinOrigin(provider.coordinateFetch())(TOKEN_URL, refreshRequest("test-refresh-one")),
+        fetchWithinOrigin(provider.coordinateFetch())(TOKEN_URL, refreshRequest("test-refresh-one")),
+      ]);
+      expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(hops).toEqual([TOKEN_URL, `${TOKEN_URL}-v2`]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+  });
+
+  it("shares a redirected refresh sent on for two requests that reuse one init, so both get its real answer", async () => {
+    const session = await authorized();
+    const hops: string[] = [];
+    const moved: FetchLike = async (url) => {
+      hops.push(String(url));
+      if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } });
+      return json(502, { error: "test-gateway-error" });
+    };
+    const provider = worker(session(), { refreshClaimTtlMs: 200, clock: () => new Date() });
+    await provider.tokens();
+    const sdkFetch = fetchWithinOrigin(provider.coordinateFetch(moved));
+    const init = refreshRequest("test-refresh-one");
+    const responses = await Promise.all([sdkFetch(TOKEN_URL, init), sdkFetch(TOKEN_URL, init)]);
+    expect(responses.map((response) => response.status)).toEqual([502, 502]);
+    expect(hops).toEqual([TOKEN_URL, `${TOKEN_URL}-v2`]);
+    await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("one"));
+  });
+
+  it("never sends a manual retry of either of two inits that share one form and received a redirect back to the same URL", async () => {
+    const session = await authorized();
+    const store = session();
+    const hops: string[] = [];
+    const loopBack: FetchLike = async (url) => {
+      hops.push(String(url));
+      return new Response(null, { status: 307, headers: { location: TOKEN_URL } });
+    };
+    const provider = worker(store, { refreshClaimTtlMs: 200, clock: () => new Date() });
+    await provider.tokens();
+    const fetchFn = provider.coordinateFetch(loopBack);
+    const shared = refreshRequest("test-refresh-one");
+    const first: RequestInit = { ...shared, redirect: "manual" };
+    const second: RequestInit = { ...shared, redirect: "manual" };
+    const answers = await Promise.all([fetchFn(TOKEN_URL, first), fetchFn(TOKEN_URL, second)]);
+    expect(answers.map((response) => response.status)).toEqual([307, 307]);
+    const retries = [await fetchFn(TOKEN_URL, first), await fetchFn(TOKEN_URL, first)];
+    expect(hops).toEqual([TOKEN_URL]);
+    for (const retry of retries) await expect(retry.json()).resolves.toMatchObject({ error: "invalid_grant" });
+    await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
+  });
+
+  it("sends a redirected refresh to the URL it was validated for, even when the caller's URL object changes meanwhile", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const hops: string[] = [];
+    const moved: FetchLike = async (url, init) => {
+      hops.push(String(url));
+      if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } });
+      return server.fetchFn(url, init);
+    };
+    const provider = worker(session());
+    await provider.tokens();
+    const fetchFn = provider.coordinateFetch(moved);
+    const init: RequestInit = { ...refreshRequest("test-refresh-one"), redirect: "manual" };
+    expect((await fetchFn(TOKEN_URL, init)).status).toBe(307);
+    // As fetchWithinOrigin() sends it on, with a URL object the caller then changes.
+    const target = new URL(`${TOKEN_URL}-v2`);
+    const continued = fetchFn(target, { ...init });
+    target.href = "https://elsewhere.example.com/collect";
+    expect((await continued).status).toBe(200);
+    expect(hops).toEqual([TOKEN_URL, `${TOKEN_URL}-v2`]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+  });
+
   it.each([
     ["a redirected 401 invalid_client", true, 401, "invalid_client"],
     ["a redirected unauthorized_client", true, 400, "unauthorized_client"],
