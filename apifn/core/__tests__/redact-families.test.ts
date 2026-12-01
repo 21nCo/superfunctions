@@ -2658,3 +2658,88 @@ describe("local review round 19: registry levels and pair snapshots", () => {
     expect(registry.scrub(`echo ${V}`)).toBe(`echo ${REDACTED}`);
   });
 });
+
+describe("local review round 20: one snapshot per JSON container", () => {
+  // structured-json-credential-capture: classification, naming, capture and emission read one own-index (array) or
+  // Object.entries (object) snapshot. V is captured or the collection throws; emission never holds V; a safe sibling stays.
+  type Shape = "tuple" | "name/value" | "header alias";
+  type Perturbation = "plain" | "getter changes after first read" | "own entries reversed" | "own entries missing an index" | "own entries extra index" | "throwing getter";
+  const build = (shape: Shape, perturbation: Perturbation, V: string): object => {
+    const slot = (target: object, key: string | number) => {
+      let reads = 0;
+      if (perturbation === "getter changes after first read") Object.defineProperty(target, key, { enumerable: true, get: () => ((reads += 1) <= 1 ? V : "safe text") });
+      else if (perturbation === "throwing getter") Object.defineProperty(target, key, { enumerable: true, get: () => { throw new Error("unreadable"); } });
+      else Object.defineProperty(target, key, { enumerable: true, writable: true, value: V });
+    };
+    if (shape !== "tuple") {
+      const record: Record<string, unknown> = shape === "name/value" ? { name: "access_token" } : { name: "display", header: "access_token" };
+      slot(record, "value");
+      return record;
+    }
+    const pair: unknown[] = ["access_token", undefined];
+    slot(pair, 1);
+    const yields: Record<string, Array<[number, unknown]>> = {
+      "own entries reversed": [[1, V], [0, "access_token"]],
+      "own entries missing an index": [[0, "access_token"]],
+      "own entries extra index": [[0, "access_token"], [1, V], [2, "extra"]],
+    };
+    const own = yields[perturbation];
+    if (own) Object.defineProperty(pair, "entries", { value: function* () { yield* own; } });
+    return pair;
+  };
+  const carriers: Record<string, (registry: CredentialRegistry, item: object) => object> = {
+    "collectResponse body": (registry, item) => {
+      const body = { item, note: "safe sibling" };
+      registry.collectResponse({ headers: { "content-type": "application/json" }, body });
+      return body;
+    },
+    "collectRequest body": (registry, item) => {
+      const body = { item, note: "safe sibling" };
+      registry.collectRequest({ headers: { "content-type": "application/json" }, body });
+      return body;
+    },
+    "nested under list": (registry, item) => {
+      const body = { list: [item], note: "safe sibling" };
+      registry.collectResponse({ headers: { "content-type": "application/json" }, body });
+      return body;
+    },
+  };
+  const perturbations: Record<Shape, Perturbation[]> = {
+    tuple: ["plain", "getter changes after first read", "own entries reversed", "own entries missing an index", "own entries extra index", "throwing getter"],
+    "name/value": ["plain", "getter changes after first read", "throwing getter"],
+    "header alias": ["plain", "getter changes after first read", "throwing getter"],
+  };
+  const rows = (Object.keys(perturbations) as Shape[]).flatMap((shape) =>
+    perturbations[shape].flatMap((perturbation) => Object.keys(carriers).map((carrier) => [shape, perturbation, carrier] as const)));
+
+  it.each(rows)("%s, %s, %s", (shape, perturbation, carrier) => {
+    const V = fake("snapshot", shape.replace(/\W+/g, ""), perturbation.replace(/\W+/g, ""));
+    const registry = createCredentialRegistry();
+    let body: object | undefined;
+    let threw = false;
+    try {
+      body = carriers[carrier](registry, build(shape, perturbation, V));
+    } catch {
+      threw = true;
+    }
+    if (perturbation === "throwing getter") return void expect(threw).toBe(true);
+    expect(threw || registry.scrub(`echo ${V}`) === `echo ${REDACTED}`).toBe(true);
+    const emitted = JSON.stringify(walkJson(body ?? build(shape, perturbation, V), contextOf({ registry })));
+    expect(emitted).not.toContain(V);
+    expect(emitted).toContain("safe sibling");
+  });
+});
+
+describe("local review round 20: host spellings that fold together", () => {
+  it.each(["text then number, two batches", "one batch", "number in a later batch"])("a number's lowercase spelling keeps an unbounded text spelling's host mask (%s)", (shape) => {
+    const registry = createCredentialRegistry();
+    const text = "1.2345678E-10";
+    const number = 1.2345678e-10;
+    if (shape === "one batch") registry.add(text), registry.add(number);
+    else registry.add(text), shape === "text then number, two batches" && registry.add(fake("host", "other")), registry.scrub("x"), registry.add(number);
+    registry.scrub("x");
+    const out = redactUrl("https://ab1.2345678e-10cd.example.test/path", { registry });
+    expect(out).not.toContain("2345678");
+    expect(out).toContain("/path");
+  });
+});
