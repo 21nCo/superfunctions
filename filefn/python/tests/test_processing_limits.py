@@ -1481,16 +1481,16 @@ class TaskGroupProcessor:
 
 
 class GroupProcessor:
-    """Raises a given exception group, nested inside a wrapping exception."""
+    """Builds an exception group while it runs and raises it inside a wrapping exception."""
 
     supportedMimeTypes = ["*/*"]
 
-    def __init__(self, name: str, group: BaseException) -> None:
+    def __init__(self, name: str, make_group: Any) -> None:
         self.name = name
-        self.group = group
+        self.make_group = make_group
 
     async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
-        raise RuntimeError("processor failed") from self.group
+        raise RuntimeError("processor failed") from self.make_group()
 
 
 def _refusal() -> ProcessingLimitError:
@@ -1500,9 +1500,11 @@ def _refusal() -> ProcessingLimitError:
 @pytest.mark.asyncio
 async def test_a_group_of_only_limit_refusals_is_a_terminal_rejection() -> None:
     # A nested group whose every leaf is, or was raised from, a refusal.
-    wrapped = RuntimeError("wrapped")
-    wrapped.__cause__ = _refusal()
-    nested = ExceptionGroup("outer", [_refusal(), ExceptionGroup("inner", [wrapped])])
+    def nested() -> BaseException:
+        wrapped = RuntimeError("wrapped")
+        wrapped.__cause__ = _refusal()
+        return ExceptionGroup("outer", [_refusal(), ExceptionGroup("inner", [wrapped])])
+
     storage = ChunkedStorage([b"a"])
     service = _service(storage, [TaskGroupProcessor(), GroupProcessor("nested", nested)])
 
@@ -1519,7 +1521,9 @@ async def test_a_group_of_only_limit_refusals_is_a_terminal_rejection() -> None:
 async def test_a_group_holding_a_refusal_and_another_failure_is_refused_and_keeps_that_failure_listed(
     sibling_first: bool,
 ) -> None:
-    mixed = ExceptionGroup("mixed", [_refusal(), ExceptionGroup("inner", [ConnectionError("storage unavailable")])])
+    def mixed() -> BaseException:
+        return ExceptionGroup("mixed", [_refusal(), ExceptionGroup("inner", [ConnectionError("storage unavailable")])])
+
     storage = ChunkedStorage([b"a"])
     processors: List[Any] = [MetadataProcessor(), GroupProcessor("mixed", mixed)]
     service = _service(storage, processors if sibling_first else processors[::-1])
@@ -1765,3 +1769,324 @@ async def test_a_null_decode_parms_array_cannot_skip_the_stream_budget(render_sp
     assert _count_or_refusal(document) == "pdf-object-streams"
     _assert_terminal_pdf_refusal(*await _service_pdf_job(document))
     assert render_spy == []
+
+
+# --- Refusals are recorded where they are detected ---------------------------
+
+
+def _pixel_check() -> None:
+    from filefn.processing.limits import ensure_pixels_within
+
+    ensure_pixels_within((10_001, 10_000))
+
+
+def _swallowed_pixel_check() -> None:
+    try:
+        _pixel_check()
+    except ProcessingLimitError:
+        pass
+
+
+_PIXEL_REFUSAL = f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the pixels limit (100010000 > {MAX_INPUT_PIXELS})"
+
+
+def _artifact(name: str, input: ProcessorInput) -> ProcessorResult:
+    return ProcessorResult(
+        success=True,
+        artifacts=[
+            ProcessorOutputArtifact(
+                kind=f"{name}-out", data=b"out", mimeType="application/octet-stream", storageKey=f"{input.storageKey}.{name}"
+            )
+        ],
+    )
+
+
+async def _group_while_handling(name: str, input: ProcessorInput) -> ProcessorResult:
+    try:
+        _pixel_check()
+    except ProcessingLimitError:
+        raise ExceptionGroup("cache", [ConnectionError("cache unavailable")])  # noqa: B904 - the implicit context is under test
+    raise AssertionError("unreachable")
+
+
+async def _replaced_from_none(name: str, input: ProcessorInput) -> ProcessorResult:
+    try:
+        _pixel_check()
+    except ProcessingLimitError:
+        raise RuntimeError("decoder failed") from None
+    raise AssertionError("unreachable")
+
+
+async def _replaced_without_context(name: str, input: ProcessorInput) -> ProcessorResult:
+    _swallowed_pixel_check()
+    raise RuntimeError("decoder failed")
+
+
+async def _swallowed_then_success(name: str, input: ProcessorInput) -> ProcessorResult:
+    _swallowed_pixel_check()
+    return _artifact(name, input)
+
+
+async def _swallowed_in_task_group_child(name: str, input: ProcessorInput) -> ProcessorResult:
+    async def child() -> None:
+        _swallowed_pixel_check()
+
+    async with asyncio.TaskGroup() as group:
+        group.create_task(child())
+    return _artifact(name, input)
+
+
+async def _swallowed_in_to_thread(name: str, input: ProcessorInput) -> ProcessorResult:
+    await asyncio.to_thread(_swallowed_pixel_check)
+    return _artifact(name, input)
+
+
+async def _swallowed_in_executor_with_copied_context(name: str, input: ProcessorInput) -> ProcessorResult:
+    import contextvars
+
+    await asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, _swallowed_pixel_check)
+    return _artifact(name, input)
+
+
+class ScenarioProcessor:
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, name: str, scenario: Any) -> None:
+        self.name = name
+        self.scenario = scenario
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        await get_data()
+        return await self.scenario(self.name, input)  # type: ignore[no-any-return]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "errors"),
+    [
+        (_group_while_handling, ["cache unavailable"]),
+        (_replaced_from_none, []),
+        (_replaced_without_context, ["decoder failed"]),
+        (_swallowed_then_success, []),
+        (_swallowed_in_task_group_child, []),
+        (_swallowed_in_to_thread, []),
+        (_swallowed_in_executor_with_copied_context, []),
+    ],
+)
+@pytest.mark.parametrize("scenario_first", [True, False])
+async def test_a_refusal_is_terminal_whatever_the_processor_does_with_it(
+    scenario: Any, errors: List[str], scenario_first: bool
+) -> None:
+    storage = ChunkedStorage([b"a"])
+    sibling = DecodingProcessor()
+    processors: List[Any] = [ScenarioProcessor("scenario", scenario), sibling]
+    service = _service(storage, processors if scenario_first else processors[::-1])
+
+    result = await service.run_processing(_input(1), _ctx())
+
+    # Only the processor that met the refusal is named, and the sibling ran
+    # but nothing of either is published.
+    assert sibling.decoded == [1]
+    assert result["rejections"] == [f"scenario: {_PIXEL_REFUSAL}"]
+    assert result["errors"] == [f"scenario: {error}" for error in errors]
+    _assert_refused_job_published_nothing(storage, service, result)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_raised_as_is_counts_even_when_created_outside_the_job() -> None:
+    made_earlier = ProcessingLimitError("pages", 100, 101)
+
+    class RaisingProcessor:
+        name = "raising"
+        supportedMimeTypes = ["*/*"]
+
+        async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+            raise made_earlier
+
+    storage = ChunkedStorage([b"a"])
+    service = _service(storage, [RaisingProcessor(), MetadataProcessor()])
+
+    result = await service.run_processing(_input(1), _ctx())
+
+    assert result["rejections"] == [f"raising: {made_earlier}"] and result["errors"] == []
+    _assert_refused_job_published_nothing(storage, service, result)
+
+
+@pytest.mark.asyncio
+async def test_refusal_recorders_do_not_leak_between_concurrent_jobs() -> None:
+    from filefn.processing import limits
+
+    class Interleaving:
+        supportedMimeTypes = ["*/*"]
+
+        def __init__(self, name: str, refuse: bool) -> None:
+            self.name = name
+            self.refuse = refuse
+
+        async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+            for _ in range(5):
+                await asyncio.sleep(0)
+                if self.refuse:
+                    _swallowed_pixel_check()
+            return _artifact(self.name, input)
+
+    refused_storage, clean_storage = ChunkedStorage([b"a"]), ChunkedStorage([b"a"])
+    refused_service = _service(refused_storage, [Interleaving("refused", True)])
+    clean_service = _service(clean_storage, [Interleaving("clean", False), MetadataProcessor()])
+
+    refused, clean = await asyncio.gather(
+        refused_service.run_processing(_input(1), _ctx()),
+        clean_service.run_processing(_input(1), _ctx()),
+    )
+
+    assert refused["rejections"] == [f"refused: {_PIXEL_REFUSAL}"]
+    _assert_refused_job_published_nothing(refused_storage, refused_service, refused)
+    assert clean == {"artifactsCreated": 2, "errors": [], "rejections": [], "retryable": False}
+    assert [event.type for event in clean_service.seen_events] == ["processing.completed"]
+    assert limits._REFUSALS.get() is None
+
+
+@pytest.mark.asyncio
+async def test_a_transient_failure_without_a_refusal_stays_retryable_beside_a_published_sibling() -> None:
+    class Flaky:
+        name = "flaky"
+        supportedMimeTypes = ["*/*"]
+
+        async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+            await get_data()
+            raise ExceptionGroup("io", [ConnectionError("cache unavailable")])
+
+    storage = ChunkedStorage([b"a"])
+    service = _service(storage, [Flaky(), MetadataProcessor()])
+
+    result = await service.run_processing(_input(1), _ctx())
+
+    assert result["rejections"] == [] and result["retryable"] is True
+    assert result["artifactsCreated"] == 1 and len(result["errors"]) == 1
+    assert [event.type for event in service.seen_events] == ["processing.completed"]
+
+
+# --- PDF preflight work is linear in the source --------------------------------
+
+
+def _overlapping_kids_pdf(kids: int, pad: int, opener: bytes, closer: bytes) -> bytes:
+    """Page objects whose headers all sit inside one span (a hex string or a
+    comment) that the first of them opens and that ends after the last."""
+    out = b"%PDF-1.4\n"
+    offsets: Dict[int, int] = {}
+    numbers = [10 + index for index in range(kids)]
+    offsets[1] = len(out)
+    out += b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+    offsets[2] = len(out)
+    out += b"2 0 obj\n<< /Type /Pages /Count 1 /Kids [ %s ] >>\nendobj\n" % b" ".join(b"%d 0 R" % n for n in numbers)
+    for number in numbers:
+        offsets[number] = len(out)
+        out += b"%d 0 obj << /Type /Page /X %s" % (number, opener) + b"0" * pad
+    out += closer + b" >>\nendobj\n"
+    return out + _xref_table(offsets) + b"trailer\n<< /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % len(out)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("opener", "closer"), [(b"<", b">"), (b"1 %", b"\n")])
+async def test_page_objects_sharing_one_long_span_are_refused_in_linear_time(
+    opener: bytes, closer: bytes, render_spy: List[Any]
+) -> None:
+    document = _overlapping_kids_pdf(2_000, 4 * 1024, opener, closer)
+    started = time.monotonic()
+    assert _count_or_refusal(document) == "pdf-work"
+    # Rescanning the shared span for every page would read about 8 GiB.
+    assert time.monotonic() - started < 5
+    _assert_terminal_pdf_refusal(*await _service_pdf_job(document))
+    assert render_spy == []
+    # The same pages without the shared span are counted.
+    assert count_pdf_pages(_overlapping_kids_pdf(3, 4 * 1024, b"<", b">")) == 3
+
+
+def _shared_indirect_length_pdf(pages: int, padding: int) -> bytes:
+    """Page objects that are streams, all with one whitespace-padded indirect /Length."""
+    out = b"%PDF-1.4\n"
+    offsets: Dict[int, int] = {}
+    numbers = [10 + index for index in range(pages)]
+    for number, body in _tree(pages)[:2]:
+        offsets[number] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    offsets[5] = len(out)
+    out += b"5 0 obj" + b" " * padding + b"4\nendobj\n"
+    for number in numbers:
+        offsets[number] = len(out)
+        out += b"%d 0 obj\n<< /Type /Page /Parent 2 0 R /Length 5 0 R >>\nstream\nbody\nendstream\nendobj\n" % number
+    return out + _xref_table(offsets) + b"trailer\n<< /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % len(out)
+
+
+def test_an_indirect_length_shared_by_many_streams_is_read_once() -> None:
+    document = _shared_indirect_length_pdf(2_000, 4 * 1024 * 1024)
+    started = time.monotonic()
+    assert count_pdf_pages(document) == 2_000
+    # Reading the 4 MiB /Length object again for each stream would read about 8 GiB.
+    assert time.monotonic() - started < 5
+
+
+def test_page_counting_stops_once_the_ceiling_is_passed() -> None:
+    # An understated /Count: the leaves are walked, and the walk stops at the 101st.
+    document = _classic_pdf(_tree(150, declared=1))
+    assert count_pdf_pages(document) == 150
+    assert count_pdf_pages(document, stop_after=100) == 101
+    assert count_pdf_pages(_classic_pdf(_tree(3, declared=500)), stop_after=100) == 500
+    assert count_pdf_pages(_classic_pdf(_tree(100)), stop_after=100) == 100
+
+
+def _count_with_peak(data: bytes) -> Any:
+    tracemalloc.start()
+    try:
+        return _count_or_refusal(data), tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_predictor_rows_are_undone_without_a_list_of_every_run() -> None:
+    # A cross-reference stream of 400,000 "None" rows (one run per row).
+    tree = _tree(1)
+    out = b"%PDF-1.5\n"
+    entries: Dict[int, Any] = {}
+    for number, body in tree:
+        entries[number] = (1, len(out), 0)
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    size = 400_000
+    xref_number = size - 1
+    entries[xref_number] = (1, len(out), 0)
+    rows = b"".join(b"\x00" + struct.pack(">BIH", *entries.get(number, (0, 0, 0))) for number in range(size))
+    data = zlib.compress(rows)
+    document = (
+        out
+        + b"%d 0 obj\n<< /Type /XRef /Size %d /W [ 1 4 2 ] /Root 1 0 R /Filter /FlateDecode"
+        b" /DecodeParms << /Columns 7 /Predictor 12 >> /Length %d >>\nstream\n" % (xref_number, size, len(data))
+        + data
+        + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % len(out)
+    )
+    del rows
+    result, peak = _count_with_peak(document)
+    assert result == 1
+    # The decoded rows, their tags and the undone rows: a few times 3 MiB, not
+    # a tuple for each of the 400,000 runs (about 45 MiB).
+    assert peak < 24 * 1024 * 1024
+
+
+def test_empty_cross_reference_subsections_are_not_kept() -> None:
+    document = _classic_pdf(_tree(1))
+    at = document.index(b"xref\n") + len(b"xref\n")
+    padded = document[:at] + b"7 0\n" * 500_000 + document[at:]
+    padded = padded[: padded.rindex(b"startxref")] + b"startxref\n%d\n%%%%EOF\n" % (at - len(b"xref\n"))
+    result, peak = _count_with_peak(padded)
+    assert result == 1
+    # Not a tuple for each of the 500,000 empty subsections (about 50 MiB).
+    assert peak < 8 * 1024 * 1024
+
+
+def test_kept_cross_reference_subsections_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from filefn.processing import limits
+
+    monkeypatch.setattr(limits, "_PDF_MAX_XREF_SUBSECTIONS", 2)
+    document = _classic_pdf(_tree(1))
+    assert count_pdf_pages(document) == 1
+    revised = _append_revision(document, [(10, b"<< /Type /Page >>"), (20, b"<< /Type /Page >>")])
+    assert _count_or_refusal(revised) == "pdf-xref-subsections"

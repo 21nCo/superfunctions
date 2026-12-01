@@ -9,8 +9,10 @@ import re
 import zlib
 from array import array
 from bisect import bisect_right
+from contextlib import contextmanager
+from contextvars import ContextVar
 from itertools import accumulate
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 # The processing source is read into memory whole; larger sources are refused
 # while they are read. Matches the TypeScript service's `maxFileBytes` default.
@@ -43,10 +45,65 @@ _PDF_TOKEN_BUDGET = 4_000_000
 # Longest integer the counter reads as a number; a longer digit run is
 # treated as an unknown value.
 _PDF_MAX_INT_DIGITS = 18
+# Page counting reads each source byte about once; a document whose objects
+# overlap makes it read the same bytes again. Bytes examined past this many
+# times the source (plus decoded object streams) are refused as over a limit.
+_PDF_SCAN_FACTOR = 2
+# Cross-reference subsections (and cross-reference stream /Index ranges) that
+# locate at least one object, kept across all sections. Empty ones are dropped.
+_PDF_MAX_XREF_SUBSECTIONS = 1 << 17
+
+
+class RefusalRecorder:
+    """The limit refusals detected while one processor runs.
+
+    The processing service installs one around each processor call (see
+    `recording_refusals`), and a job is refused when any of its recorders holds
+    a refusal, whatever the processor then raised, returned or swallowed.
+    """
+
+    __slots__ = ("refusal",)
+
+    def __init__(self) -> None:
+        self.refusal: Optional["ProcessingLimitError"] = None
+
+    def record(self, refusal: "ProcessingLimitError") -> None:
+        if self.refusal is None:
+            self.refusal = refusal
+
+
+# The recorder of the processor running in this context. asyncio tasks (and so
+# asyncio.TaskGroup children) and asyncio.to_thread copy the context, so they
+# record into the same recorder; loop.run_in_executor does not, so code run
+# there must be started through contextvars.copy_context().run.
+_REFUSALS: ContextVar[Optional[RefusalRecorder]] = ContextVar("filefn_processing_refusals", default=None)
+
+
+def record_refusal(refusal: "ProcessingLimitError") -> None:
+    """Records a refusal with the processor running in this context, if any."""
+    recorder = _REFUSALS.get()
+    if recorder is not None:
+        recorder.record(refusal)
+
+
+@contextmanager
+def recording_refusals() -> Iterator[RefusalRecorder]:
+    """Installs a fresh refusal recorder for the duration of one processor call."""
+    recorder = RefusalRecorder()
+    installed = _REFUSALS.set(recorder)
+    try:
+        yield recorder
+    finally:
+        _REFUSALS.reset(installed)
 
 
 class ProcessingLimitError(Exception):
-    """A processing input over a configured limit (bytes, pixels or pages)."""
+    """A processing input over a configured limit (bytes, pixels or pages).
+
+    Creating one records the refusal with the processor running in this
+    context (see `RefusalRecorder`), where the limit is detected, so the job is
+    refused however the error is later wrapped, grouped, replaced or caught.
+    """
 
     code = INPUT_TOO_LARGE_ERROR
 
@@ -56,6 +113,7 @@ class ProcessingLimitError(Exception):
         self.actual = actual
         detail = f"{actual} > {maximum}" if actual is not None else f"over {maximum}"
         super().__init__(f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the {limit} limit ({detail})")
+        record_refusal(self)
 
 
 def ensure_pixels_within(size: Tuple[int, int], maximum: int = MAX_INPUT_PIXELS) -> None:
@@ -219,12 +277,15 @@ def open_image_within_limits(
 # objects, so they can neither hide pages nor add them.
 #
 # Work is bounded: every token read, cross-reference lookup and page-tree node
-# spends one unit of a token budget, the tokenizer's patterns are anchored and
-# made of single character-class runs (each byte is examined a bounded number
-# of times), containers nest at most _PDF_MAX_DEPTH deep, only the few
-# dictionary entries a page count reads are kept, and every decoded stream
-# (object streams and cross-reference streams) is charged to one shared byte
-# budget before it is parsed.
+# spends one unit of a token budget; every byte a pattern examines is charged
+# to a scan budget proportional to the source, so objects whose spans overlap
+# (one long string or comment shared by many objects) cannot be rescanned
+# without limit; each object, object stream and indirect integer is parsed
+# once; containers nest at most _PDF_MAX_DEPTH deep; only the few dictionary
+# entries a page count reads are kept, and only the cross-reference
+# subsections that locate an object, up to _PDF_MAX_XREF_SUBSECTIONS; and
+# every decoded stream (object streams and cross-reference streams) is charged
+# to one shared byte budget before it is parsed.
 
 _REGULAR = rb"[^\x00\t\n\f\r ()<>\[\]{}/%]"
 _TOKEN = re.compile(
@@ -491,20 +552,21 @@ def _unpredict(data: bytes, parms: Any, spend: Callable[[], None]) -> bytes:
         raise _Indeterminate()  # Sub, Average or Paeth rows
     out = bytearray(rows * width)
     # Each column is a running byte sum down its "Up" rows, restarted at each
-    # "None" row; computed a run of rows at a time.
-    runs: List[Tuple[int, int]] = []
-    at = 0
-    while at < rows:
+    # "None" row; computed one run of rows at a time, as each run is found.
+    first = 0
+    while first < rows:
         spend()
-        stop = tags.find(b"\x00", at + 1)
+        stop = tags.find(b"\x00", first + 1)
         stop = rows if stop < 0 else stop
-        runs.append((at, stop))
-        at = stop
-    for first, stop in runs:
-        for column in range(width):
-            spend()
-            source = data[first * stride + 1 + column : stop * stride : stride]
-            out[first * width + column : stop * width : width] = bytes(map(_low_byte, accumulate(source)))
+        if stop - first == 1:
+            # A run of one row is that row.
+            out[first * width : stop * width] = data[first * stride + 1 : stop * stride]
+        else:
+            for column in range(width):
+                spend()
+                source = data[first * stride + 1 + column : stop * stride : stride]
+                out[first * width + column : stop * width : width] = bytes(map(_low_byte, accumulate(source)))
+        first = stop
     return bytes(out)
 
 
@@ -545,15 +607,18 @@ class _TableSection:
 class _StreamSection:
     """A cross-reference stream's decoded entries, read lazily."""
 
-    def __init__(self, rows: bytes, widths: Tuple[int, int, int], index: List[int]):
+    def __init__(self, rows: bytes, widths: Tuple[int, int, int], index: "array[int]", keep: Callable[[], None]):
         self.rows = rows
         self.widths = widths
         self.row_size = sum(widths)
         ranges: List[Tuple[int, int, int]] = []
         base = 0
         for position in range(0, len(index), 2):
-            ranges.append((index[position], index[position + 1], base))
-            base += index[position + 1]
+            count = index[position + 1]
+            if count:  # an empty range locates nothing and is not kept
+                keep()
+                ranges.append((index[position], count, base))
+            base += count
         ranges.sort()
         self.starts = [start for start, _, _ in ranges]
         self.ranges = ranges
@@ -585,15 +650,33 @@ class _PdfDocument:
         self.root: Optional[int] = None
         self.objects: Dict[int, Optional[_PdfObject]] = {}
         self.object_streams: Dict[int, Dict[int, Optional[_PdfObject]]] = {}
+        self.integers: Dict[int, int] = {}
         self.tokens = _PDF_TOKEN_BUDGET
         # Decoded stream bytes (object and cross-reference streams), inflated
         # or stored unfiltered.
         self.stream_budget = _PDF_OBJECT_STREAM_BUDGET
+        # Bytes the tokenizer and the structure patterns may examine. Each
+        # object is parsed once, and objects of a well-formed document do not
+        # overlap, so it reads its source and its decoded streams about once.
+        self.scan_budget = _PDF_SCAN_FACTOR * (len(buf) + _PDF_OBJECT_STREAM_BUDGET)
+        self.scan = self.scan_budget
+        self.subsections = _PDF_MAX_XREF_SUBSECTIONS
 
     def spend(self) -> None:
         self.tokens -= 1
         if self.tokens < 0:
             raise _WorkLimit("pdf-tokens", _PDF_TOKEN_BUDGET)
+
+    def charge(self, examined: int) -> None:
+        # Bytes a pattern examined; overlapping objects cannot rescan without limit.
+        self.scan -= examined
+        if self.scan < 0:
+            raise _WorkLimit("pdf-work", self.scan_budget)
+
+    def keep_subsection(self) -> None:
+        self.subsections -= 1
+        if self.subsections < 0:
+            raise _WorkLimit("pdf-xref-subsections", _PDF_MAX_XREF_SUBSECTIONS)
 
     # -- syntax ---------------------------------------------------------------
 
@@ -605,6 +688,7 @@ class _PdfDocument:
             match = _TOKEN.match(buf, pos, end)
             if match is None:  # unreachable: the last alternative takes any byte
                 raise _Indeterminate()
+            self.charge(match.end() - pos)
             pos = match.end()
             name, delimiter, word = match.group(1, 2, 3)
             if name is None and delimiter is None and word is None and buf[match.start()] in b"\x00\t\n\f\r %":
@@ -665,6 +749,7 @@ class _PdfDocument:
             match = _TOKEN.match(buf, pos, end)
             if match is None:
                 break
+            self.charge(match.end() - pos)
             pos = match.end()
             if match.group(3) is not None:
                 return match.group(3), pos
@@ -679,7 +764,9 @@ class _PdfDocument:
             self.spend()
             special = _STRING_SPECIAL.search(buf, pos, end)
             if special is None:
+                self.charge(end - pos)
                 raise _Indeterminate()
+            self.charge(special.end() - pos)
             pos = special.end()
             char = buf[special.start()]
             if char == 0x5C:  # backslash: the next byte is escaped
@@ -699,6 +786,7 @@ class _PdfDocument:
         header = _OBJECT_HEADER.match(buf, offset) if 0 <= offset < end else None
         if header is None or (number is not None and int(header.group(1)) != number):
             raise _Indeterminate()
+        self.charge(header.end() - offset)
         value, pos = self._read_value(buf, header.end(), end)
         keyword, after = self._keyword(buf, pos, end)
         if keyword == b"endobj":
@@ -717,13 +805,17 @@ class _PdfDocument:
         return value, (after, after + length)
 
     def _integer(self, number: int) -> int:
-        # An integer object, such as a stream's indirect /Length.
+        # An integer object, such as a stream's indirect /Length; read once
+        # however many streams share it.
+        if number in self.integers:
+            return self.integers[number]
         kind, offset, _ = self._entry(number)
         if kind != 1:
             raise _Indeterminate()
         value, _ = self._indirect(number, offset, stream=False)
         if type(value) is not int:
             raise _Indeterminate()
+        self.integers[number] = value
         return value
 
     def _entry(self, number: int) -> Tuple[int, int, int]:
@@ -807,6 +899,7 @@ class _PdfDocument:
             match = _HEADER_PAIR.match(content, at, first)
             if match is None:
                 break
+            self.charge(match.end() - at)
             at = match.end()
             number_token, offset_token = match.group(1, 2)
             if max(len(number_token), len(offset_token)) > _PDF_MAX_INT_DIGITS:
@@ -865,6 +958,7 @@ class _PdfDocument:
         keyword = _XREF_KEYWORD.match(buf, offset) if 0 <= offset < len(buf) else None
         if keyword is None:
             return self._stream_section(offset)
+        self.charge(keyword.end() - offset)
         subsections: List[Tuple[int, int, int, int]] = []
         pos = keyword.end()
         while True:
@@ -872,15 +966,18 @@ class _PdfDocument:
             header = _XREF_SUBSECTION.match(buf, pos)
             if header is None:
                 break
+            self.charge(header.end() - pos)
             start, count = int(header.group(1)), int(header.group(2))
-            size = 20
-            if count:
-                first = _XREF_ENTRY.match(buf, header.end())
-                if first is None:
-                    raise _Indeterminate()
-                size = first.end() - first.start()
-            subsections.append((start, count, header.end(), size))
-            pos = header.end() + count * size
+            pos = header.end()
+            if not count:
+                continue  # an empty subsection locates nothing and is not kept
+            first = _XREF_ENTRY.match(buf, pos)
+            if first is None:
+                raise _Indeterminate()
+            size = first.end() - first.start()
+            self.keep_subsection()
+            subsections.append((start, count, pos, size))
+            pos += count * size
             if pos > len(buf):
                 raise _Indeterminate()
         word, pos = self._keyword(buf, pos, len(buf))
@@ -909,18 +1006,18 @@ class _PdfDocument:
             raise _Indeterminate()
         index_value = dictionary.get(b"Index")
         if index_value is None:
-            index = [0, size]
+            index = array("q", (0, size))
         elif isinstance(index_value, _PdfArray) and index_value.numbers is not None and len(index_value.numbers) % 2 == 0:
-            index = list(index_value.numbers)
+            index = index_value.numbers
         else:
             raise _Indeterminate()
         rows = self._decode(dictionary, span)
         first, second, third = widths.numbers
-        return _StreamSection(rows, (first, second, third), index), dictionary
+        return _StreamSection(rows, (first, second, third), index, self.keep_subsection), dictionary
 
     # -- the page tree -----------------------------------------------------------
 
-    def page_count(self) -> int:
+    def page_count(self, stop_after: Optional[int] = None) -> int:
         self.load()
         if self.root is None:
             raise _Indeterminate()
@@ -931,7 +1028,9 @@ class _PdfDocument:
         top = self.object(pages)
         if top is None or top.type != b"Pages":
             raise _Indeterminate()
-        pending = [pages]
+        if stop_after is not None and (top.count or 0) > stop_after:
+            return top.count or 0
+        pending = array("q", (pages,))
         seen = set()
         leaves = 0
         while pending:
@@ -945,6 +1044,8 @@ class _PdfDocument:
                 raise _Indeterminate()
             if node.type == b"Page":
                 leaves += 1
+                if stop_after is not None and leaves > stop_after:
+                    return leaves
                 continue
             if node.type != b"Pages":
                 raise _Indeterminate()
@@ -960,7 +1061,7 @@ class _PdfDocument:
         return max(leaves, top.count or 0)
 
 
-def count_pdf_pages(data: bytes) -> Optional[int]:
+def count_pdf_pages(data: bytes, stop_after: Optional[int] = None) -> Optional[int]:
     """Counts a PDF's pages without rendering it, or returns None when unsure.
 
     The count is that of the page tree under the catalog the newest trailer
@@ -968,11 +1069,14 @@ def count_pdf_pages(data: bytes) -> Optional[int]:
     object at the offset of its newest cross-reference entry (classic tables,
     cross-reference streams and hybrid files, along /Prev), or inside the
     object stream that entry names, with /Kids held in array objects followed.
-    It is the larger of the tree's leaves and its declared `/Count`.
+    It is the larger of the tree's leaves and its declared `/Count`. With
+    `stop_after`, counting stops as soon as the count is known to exceed it
+    (a declared `/Count`, or the leaves found so far), and that partial count
+    is returned.
 
     Raises ProcessingLimitError when counting needs more work than its budgets
-    allow (decoded stream bytes, syntax tokens, or chained cross-reference
-    sections): the same document is refused the same way every time, so it is
+    allow (decoded stream bytes, syntax tokens, bytes examined, kept
+    cross-reference subsections, or chained cross-reference sections): the same document is refused the same way every time, so it is
     over a limit, not merely uncountable. Otherwise nothing is raised: None
     means the structure cannot be resolved (no usable cross-reference data or
     catalog, a free or missing object, a cycle, nesting too deep, an
@@ -981,7 +1085,7 @@ def count_pdf_pages(data: bytes) -> Optional[int]:
     """
     document = _PdfDocument(data)
     try:
-        return document.page_count()
+        return document.page_count(stop_after)
     except _WorkLimit as exc:
         work_limit = exc
     except Exception:  # _Indeterminate, or anything a malformed document provokes

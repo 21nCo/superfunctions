@@ -50,7 +50,7 @@ class PdfPreviewProcessor:
             # Counted before anything is rendered: a PDF over the page ceiling,
             # or one that needs more counting work than its budgets allow, is
             # refused, and one whose pages cannot be counted is never rasterized.
-            pages = count_pdf_pages(pdf_data)
+            pages = count_pdf_pages(pdf_data, stop_after=self.max_pages)
             if pages is not None and pages > self.max_pages:
                 raise ProcessingLimitError('pages', self.max_pages, pages)
             artifacts = []

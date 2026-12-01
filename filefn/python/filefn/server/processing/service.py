@@ -9,6 +9,8 @@ from ...processing.limits import (
     DEFAULT_MAX_SOURCE_BYTES,
     INPUT_TOO_LARGE_ERROR,
     ProcessingLimitError,
+    record_refusal,
+    recording_refusals,
 )
 from .. import errors
 from ..events import (
@@ -187,67 +189,45 @@ async def _close_stream(stream: Any) -> None:
             task.cancel()
 
 
-# How far _classify_failure looks: exceptions along one cause/context chain,
-# nested exception groups, and exceptions examined in all.
-_LIMIT_CHAIN_DEPTH = 32
-_LIMIT_GROUP_DEPTH = 8
-_LIMIT_EXAMINED = 256
+# How far _independent_failures looks: exceptions along one cause/context
+# chain, nested exception groups, and exceptions examined in all.
+_FAILURE_CHAIN_DEPTH = 32
+_FAILURE_GROUP_DEPTH = 8
+_FAILURE_EXAMINED = 256
 
 
-class _FailureParts:
-    """A processor failure split into the limit refusal it holds and the rest."""
+def _independent_failures(exc: BaseException) -> List[BaseException]:
+    """The failures a refused processor raised beside its refusal, best effort.
 
-    def __init__(self) -> None:
-        self.limit: Optional[ProcessingLimitError] = None
-        # Failures beside the refusal: the members of any exception group that
-        # neither are nor hold one.
-        self.independent: List[BaseException] = []
-        self.grouped = False
-
-
-def _classify_failure(exc: BaseException) -> _FailureParts:
-    """The limit refusal a processor failure holds, and the failures beside it.
-
-    A refusal counts when the exception is one, or was raised from or while
-    handling one, or when any member of an exception group (such as an
-    asyncio.TaskGroup failure) is or holds one. Every other member of a group
-    is an independent failure and stays reported. How far this looks is
-    bounded; what it does not examine counts as an independent failure.
+    This only lists failures under `errors`; it never decides whether a job
+    was refused (the refusal recorder does). A limit refusal, and an exception
+    raised from or while handling one, is the processor's account of that
+    refusal and is not listed; an exception group's members are examined one
+    by one, as are the members of a group an exception was raised from. How
+    far this looks is bounded.
     """
-    parts = _FailureParts()
+    found: List[BaseException] = []
     examined = 0
 
-    def find(error: BaseException, group_depth: int) -> bool:
-        # Whether `error` is or holds a refusal; group members that do not are
-        # collected as independent failures.
+    def visit(error: BaseException, group_depth: int) -> None:
         nonlocal examined
         seen: Set[int] = set()
         current: Optional[BaseException] = error
-        while current is not None and id(current) not in seen and len(seen) < _LIMIT_CHAIN_DEPTH:
+        while current is not None and id(current) not in seen and len(seen) < _FAILURE_CHAIN_DEPTH:
             examined += 1
-            if examined > _LIMIT_EXAMINED:
-                break
-            if isinstance(current, ProcessingLimitError):
-                parts.limit = parts.limit or current
-                return True
+            if examined > _FAILURE_EXAMINED or isinstance(current, ProcessingLimitError):
+                return
             if isinstance(current, BaseExceptionGroup):
-                if group_depth >= _LIMIT_GROUP_DEPTH:
-                    break
-                parts.grouped = True
-                held = False
-                for member in current.exceptions:
-                    if find(member, group_depth + 1):
-                        held = True
-                    elif not isinstance(member, BaseExceptionGroup):
-                        parts.independent.append(member)
-                return held
+                if group_depth < _FAILURE_GROUP_DEPTH:
+                    for member in current.exceptions:
+                        visit(member, group_depth + 1)
+                return
             seen.add(id(current))
             current = current.__cause__ or current.__context__
-        return False
+        found.append(error)
 
-    if not find(exc, 0) and not parts.grouped:
-        parts.independent.append(exc)
-    return parts
+    visit(exc, 0)
+    return found
 
 
 def _build_processing_idempotency_key(file_id: str, version_id: str, processors: List[Processor]) -> str:
@@ -359,20 +339,13 @@ class ProcessingService:
         # A refused source stays refused for the rest of the job: no later
         # processor opens it again.
         source_rejection: Optional[ProcessingLimitError] = None
-        # How many reads were refused, so a processor that read a refused source
-        # is told apart from one that never read it.
-        refused_reads = 0
-
-        def refuse(rejection: ProcessingLimitError) -> ProcessingLimitError:
-            nonlocal source_rejection, refused_reads
-            source_rejection = rejection
-            refused_reads += 1
-            return rejection
 
         async def get_data() -> bytes:
-            nonlocal data_cache
+            nonlocal data_cache, source_rejection
             if source_rejection is not None:
-                raise refuse(source_rejection)
+                # Recorded for the processor reading it now, as when first found.
+                record_refusal(source_rejection)
+                raise source_rejection
             if data_cache is not None:
                 return data_cache
 
@@ -388,10 +361,10 @@ class ProcessingService:
                 chunks.append(chunk)
             if over_limit:
                 chunks.clear()
-                # Recorded before the stream is closed: an interrupted close
-                # (a cancellation or timeout the processor recovers from) must
-                # not lose the refusal.
-                rejection = refuse(ProcessingLimitError("bytes", max_bytes))
+                # Recorded (with the reading processor, and for the job) before
+                # the stream is closed: an interrupted close (a cancellation or
+                # timeout the processor recovers from) must not lose the refusal.
+                rejection = source_rejection = ProcessingLimitError("bytes", max_bytes)
                 await _close_stream(stream)
                 raise rejection
             data_cache = b"".join(chunks)
@@ -412,44 +385,33 @@ class ProcessingService:
             applicable_processors = []
 
         for processor in applicable_processors:
-            try:
-                refused_before = refused_reads
+            result: Optional[ProcessorResult] = None
+            failure: Optional[Exception] = None
+            # Every limit check records its refusal with the processor running
+            # where it is detected, so a refusal counts however the processor
+            # then wraps, groups, replaces or swallows it.
+            with recording_refusals() as recorder:
                 try:
                     result = await processor.process(input, get_data)
                 except Exception as exc:
-                    # A limit refusal stays terminal even when the processor
-                    # wraps it or a task group raises it beside other failures
-                    # (those stay listed), and so does any failure of a
-                    # processor whose source read was refused.
-                    parts = _classify_failure(exc)
-                    limit = parts.limit
-                    independent = parts.independent
-                    if limit is None and refused_reads > refused_before:
-                        # The processor read a refused source: a plain failure
-                        # is its account of that refusal; the other members of
-                        # a group stay listed.
-                        limit = source_rejection
-                        if not parts.grouped:
-                            independent = []
-                    if limit is None:
-                        raise
-                    rejections.append(f"{processor.name}: {limit}")
-                    processing_errors.extend(f"{processor.name}: {failure}" for failure in independent)
-                    continue
-                if source_rejection is not None and refused_reads > refused_before:
-                    # Whatever the processor made of a refused source, it was
-                    # not the source: nothing it returned is published.
-                    rejections.append(f"{processor.name}: {source_rejection}")
-                    continue
-                if not result.success:
-                    if result.error == INPUT_TOO_LARGE_ERROR:
-                        rejections.append(f"{processor.name}: {result.error}")
-                    elif result.error:
-                        processing_errors.append(f"{processor.name}: {result.error}")
-                    continue
-                outputs.append((processor, result))
-            except Exception as exc:
-                processing_errors.append(f"{processor.name}: {str(exc)}")
+                    failure = exc
+                    if isinstance(exc, ProcessingLimitError):
+                        # Raised as is, even if created where no recorder was.
+                        record_refusal(exc)
+            reported_too_large = result is not None and not result.success and result.error == INPUT_TOO_LARGE_ERROR
+            if recorder.refusal is not None or reported_too_large:
+                rejections.append(f"{processor.name}: {INPUT_TOO_LARGE_ERROR if reported_too_large else recorder.refusal}")
+                if failure is not None:
+                    processing_errors.extend(f"{processor.name}: {other}" for other in _independent_failures(failure))
+                continue
+            if result is None:
+                processing_errors.append(f"{processor.name}: {str(failure)}")
+                continue
+            if not result.success:
+                if result.error:
+                    processing_errors.append(f"{processor.name}: {result.error}")
+                continue
+            outputs.append((processor, result))
 
         # A refused source is refused for every processor, including one that
         # never read it.
