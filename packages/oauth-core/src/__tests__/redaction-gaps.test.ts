@@ -734,6 +734,28 @@ describe("URL pre-split passes locate spans in the raw text", () => {
     }
   });
 
+  it("skips an escaped encoded quote when locating the closing one", () => {
+    for (const escape of ["\\", "%5C"]) {
+      const quoted = `%22test-left${escape}%22&test-right%22`;
+      expect(redactOAuthValue(`/cb?token=${quoted}&view=ok`)).toBe("/cb?token=[REDACTED]&view=ok");
+      for (const value of [`https://app.test/?token=${quoted}&view=ok`, `see https://app.test/?token=${quoted}&view=ok`]) {
+        expect(redactOAuthValue(value)).toBe(value.replace(quoted, "%5BREDACTED%5D"));
+      }
+    }
+  });
+
+  it("ends a special scheme's embedded authority at a backslash, as the URL parser does", () => {
+    const query = `next=https://host.test\\path&email=test-user${AT}example.test&view=ok`;
+    for (const value of [`https://app.test/?${query}`, new URL(`https://app.test/?${query}`)]) {
+      expect(redactOAuthValue(value)).toBe(`https://app.test/?${query}`);
+    }
+    for (const separator of ["?", "#"]) {
+      expect(redactOAuthValue(`/cb${separator}${query}`)).toBe(
+        `/cb${separator}next=https://host.test/path&email=test-user${AT}example.test&view=ok`,
+      );
+    }
+  });
+
   it("masks a quoted path credential holding a ? before choosing the query", () => {
     expect(redactOAuthValue('https://h.test/p;token="test-left?test-right"/x?view=ok')).toBe(
       "https://h.test/p;token=[REDACTED]?view=ok",

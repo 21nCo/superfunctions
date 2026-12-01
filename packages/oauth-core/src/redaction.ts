@@ -914,11 +914,14 @@ function stripEmbeddedUserinfo(value: string): string {
     const schemeStart = match.index + match[1].length + schemeOffset;
     const authorityStart = match.index + match[0].length;
     const slashes = authorityStart - (schemeStart + scheme.length + 1);
-    if (schemeStart < cursor || (!SPECIAL_SCHEMES.has(scheme.toLowerCase()) && slashes !== 2)) continue;
+    const special = SPECIAL_SCHEMES.has(scheme.toLowerCase());
+    if (schemeStart < cursor || (!special && slashes !== 2)) continue;
+    // A special scheme's authority also ends at `\`, which its parser reads as `/`.
+    const delimiters = special ? "/\\?#" : "/?#";
     let at = -1;
     for (let index = authorityStart; index < value.length; index += 1) {
       const character = value[index];
-      if ("/?#".includes(character) || /\s/.test(character)) break;
+      if (delimiters.includes(character) || /\s/.test(character)) break;
       if (character === "@") at = index;
     }
     if (at === -1) continue;
@@ -999,7 +1002,7 @@ function maskQuotedCredentials(value: string, redactionMarker: string): string {
     if (quote.length === 1) {
       end = matchCredentialValue(value, quoteIndex)?.end;
     } else if ((unclosedFrom[quote] ?? value.length) > quoteIndex) {
-      const closing = value.indexOf(quote, quoteIndex + 3);
+      const closing = findEncodedClosingQuote(value, quoteIndex + 3, quote);
       if (closing === -1) unclosedFrom[quote] = quoteIndex;
       else end = closing + 3;
     }
@@ -1009,6 +1012,24 @@ function maskQuotedCredentials(value: string, redactionMarker: string): string {
     ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
   }
   return masked + value.slice(cursor);
+}
+
+/**
+ * The next `quote` (`%22` or `%27`) at or after `from` that no odd run of
+ * backslashes (`\` or `%5C`) escapes, as a raw quoted value reads `\"`, or -1.
+ * Each backslash run lies before one candidate, so the search is linear.
+ */
+function findEncodedClosingQuote(value: string, from: number, quote: string): number {
+  for (let closing = value.indexOf(quote, from); closing !== -1; closing = value.indexOf(quote, closing + 3)) {
+    let escapes = 0;
+    for (let index = closing; index > from; escapes += 1) {
+      if (value[index - 1] === "\\") index -= 1;
+      else if (index - 3 >= from && /^%5c$/i.test(value.slice(index - 3, index))) index -= 3;
+      else break;
+    }
+    if (escapes % 2 === 0) return closing;
+  }
+  return -1;
 }
 
 /**
