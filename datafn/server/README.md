@@ -800,19 +800,25 @@ many-many join rows, change-log payloads, revisions, idempotency and seed
 rows; its public links (with their directory entries) and the grants and
 sharing edges it issued, legacy per-resource grant tables included; and the
 grants, memberships and hierarchy edges its principals hold in other
-namespaces. The namespace itself is taken as its principal (`user:alice`);
+namespaces. Legacy `__datafn_permissions_<resource>` tables are covered for
+every schema resource and, on SQL adapters with raw SQL (Kysely, Drizzle),
+for every such table the database lists, including those of resources no
+longer in the schema; on other adapters only schema resources' tables are. The namespace itself is taken as its principal (`user:alice`);
 pass `{ principalIds: ["user:alice"] }` when the namespace is not one.
 Every resource's records are removed from the search provider first.
 
 What clients see:
 
-- Each erased record gets an id-only delete change (no payload), so every
-  device that still syncs the namespace, its own or a grantee's, drops the
-  record on its next pull. Pass `{ tombstones: false }` to keep nothing in
+- Each erased record gets an id-only delete change (no payload), and each
+  join edge a join delete change (its two endpoints), so every device that
+  still syncs the namespace, its own or a grantee's, drops them on its next
+  pull. Delete changes already in the namespace's change log keep no payload
+  either (a join delete keeps its endpoints). Pass `{ tombstones: false }` to keep nothing in
   the change log when no client can sync the namespace again.
-- A grant or membership removed from another namespace gets the delete change
-  an unshare records there, so members of an erased principal lose what it
-  was granted.
+- A grant, membership or hierarchy edge removed from another namespace gets
+  the delete change an unshare records there, with only the fields pull reads
+  to revoke it, before the row is deleted and again after, so members of an
+  erased principal lose what it was granted even when they pull mid-erase.
 - The namespace's sequence counter (`__datafn_meta`, or the atomic store's
   key) is kept: a reused namespace id continues above every cursor a client
   holds, instead of restarting at 1.
@@ -825,8 +831,13 @@ Behavior:
 - Public links and grants go first, so an interrupted erase stops serving
   them before it reaches the records. Join rows go before records, and a
   record that references another resource's record goes before it, so
-  database-enforced relations hold.
-- Pending permission-directory work of the namespace is applied, not
+  database-enforced relations hold. A reference cycle is broken by clearing
+  the namespace's optional reference fields that close it first.
+- A grant's permission-directory entry is removed by a durable outbox task
+  written before the grant row is deleted and applied after, so a drainer
+  writing the entry back concurrently cannot revive it, and a task an
+  interrupted call leaves behind is applied by the background drainer.
+- Other pending permission-directory work of the namespace is applied, not
   discarded. A task another drainer holds (or one waiting to retry) is left
   to it and counted in `pendingDirectoryTasks`; a later call settles it too.
 - Emits `datafn.namespace.erased` with the rows removed per table, the
@@ -834,6 +845,9 @@ Behavior:
 - Stop accepting the namespace's requests first (for example by revoking its
   sessions): a write that commits during the erase can leave rows that a
   second call removes.
+- Only a table that does not exist (PostgreSQL, MySQL, SQLite, or a model
+  the adapter does not map) counts as empty; any other failure, including
+  one from the search provider or a directory, fails the call.
 - Requires row-level namespace isolation; otherwise it throws
   `DatafnNamespaceEraseError` with code `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`.
 - FileFn files and bytes are not DataFn data; delete them through FileFn.

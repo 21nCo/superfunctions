@@ -6,7 +6,7 @@
  * (database and atomic sequence stores); and pending permission-directory
  * work of the namespace is applied, not discarded.
  */
-import type { AtomicKVStoreAdapter } from "@superfunctions/db";
+import type { Adapter, AtomicKVStoreAdapter } from "@superfunctions/db";
 import { createMemoryIndexedDirectoryStore, memoryAdapter } from "@superfunctions/db/adapters";
 import type { DatafnSchema } from "@datafn/core";
 import { describe, expect, it } from "vitest";
@@ -68,8 +68,7 @@ function atomicStore(): AtomicKVStoreAdapter & { values: Map<string, string> } {
   } as unknown as AtomicKVStoreAdapter & { values: Map<string, string> };
 }
 
-async function setup(extra: Record<string, unknown> = {}) {
-  const database = memoryAdapter();
+async function setup(extra: Record<string, unknown> = {}, database: Adapter = memoryAdapter()) {
   await database.initialize();
   const server = await createDatafnServer<Ctx>({
     schema,
@@ -115,7 +114,7 @@ function mutate(server: DatafnServer<Ctx>, actor: string, namespace: string, mut
 
 async function pull(server: DatafnServer<Ctx>, actor: string, namespace: string, cursor: string) {
   const json = await call(server, "pull", actor, namespace, { clientId: `client-${actor}`, cursor });
-  const changes = json.result.changes as Array<{ resource: string; id: string; op: string; reason?: string }>;
+  const changes = json.result.changes as Array<{ resource: string; id: string; op: string; reason?: string; record?: unknown }>;
   return { changes, nextCursor: String(json.result.nextCursor) };
 }
 
@@ -200,6 +199,143 @@ describe("DATA-98 eraseNamespace and syncing clients", () => {
   });
 });
 
+describe("DATA-98 eraseNamespace and what the change log keeps", () => {
+  const taggedSchema = {
+    resources: [
+      (schema.resources as unknown[])[0],
+      { name: "tags", version: 1, fields: [{ name: "label", type: "string", required: false }] },
+    ],
+    relations: [{ from: "notes", to: "tags", type: "many-many", relation: "tags" }],
+  } as unknown as DatafnSchema;
+
+  it("sends a device that synced a join edge its removal", async () => {
+    const { server } = await setup({ schema: taggedSchema });
+    try {
+      await mutate(server, "alice", "org:acme", { operation: "insert", id: "note_1", record: { title: "One" } });
+      await call(server, "mutation", "alice", "org:acme", {
+        resource: "tags", version: 1, clientId: "client-alice", mutationId: "tag-1",
+        operation: "insert", id: "tag_1", record: { label: "red" },
+      });
+      await mutate(server, "alice", "org:acme", { operation: "relate", id: "note_1", relations: { tags: [{ $ref: "tag_1" }] } });
+      const before = await pull(server, "alice", "org:acme", "0");
+      expect(before.changes).toEqual(expect.arrayContaining([
+        expect.objectContaining({ resource: "join_notes_tags_tags", id: "note_1:tag_1", op: "upsert" }),
+      ]));
+
+      const result = await server.eraseNamespace("org:acme");
+
+      expect(result.deleted.__datafn_join_notes_tags).toBe(1);
+      const after = await pull(server, "alice", "org:acme", before.nextCursor);
+      expect(after.changes).toEqual(expect.arrayContaining([
+        expect.objectContaining({ resource: "join_notes_tags_tags", id: "note_1:tag_1", op: "delete" }),
+      ]));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps no payload in the erased namespace's delete changes but a join edge's endpoints", async () => {
+    const { server, database } = await setup({ schema: taggedSchema });
+    try {
+      await mutate(server, "alice", "org:acme", { operation: "insert", id: "note_1", record: { title: "Secret title" } });
+      await call(server, "mutation", "alice", "org:acme", {
+        resource: "tags", version: 1, clientId: "client-alice", mutationId: "tag-1",
+        operation: "insert", id: "tag_1", record: { label: "red" },
+      });
+      await mutate(server, "alice", "org:acme", {
+        operation: "share",
+        id: "note_1",
+        shareWith: { principalId: "user:bob", level: "viewer" },
+      });
+      await mutate(server, "alice", "org:acme", { operation: "relate", id: "note_1", relations: { tags: [{ $ref: "tag_1" }] } });
+      // Erasing the grantee first records the revocation of the grant it held
+      // here, with the grant's fields; an older server's join delete carried
+      // the edge's metadata.
+      await server.eraseNamespace("user:bob");
+      await database.internal.create("__datafn_changes", {
+        id: "change:org:acme:old-join-delete",
+        namespace: "org:acme",
+        server_seq: 0,
+        resource: "join_notes_tags_tags",
+        record_id: "note_1:tag_old",
+        op: "delete",
+        record: JSON.stringify({ from: "note_1", to: "tag_old", label: "edge metadata" }),
+        created_at: new Date(0).toISOString(),
+      });
+      const changes = () => database.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: "org:acme" }]);
+      expect((await changes()).some((row) => row.op === "delete" && row.resource === "__datafn_permissions_global" && row.record != null))
+        .toBe(true);
+
+      await server.eraseNamespace("org:acme");
+
+      const left = await changes();
+      expect(left.length).toBeGreaterThan(0);
+      for (const row of left) {
+        expect(row.op, JSON.stringify(row)).toBe("delete");
+        if (row.resource === "join_notes_tags_tags") {
+          const [from, to] = String(row.record_id).split(":");
+          expect(JSON.parse(String(row.record)), JSON.stringify(row)).toEqual({ from, to });
+        } else {
+          expect(row.record ?? null, JSON.stringify(row)).toBeNull();
+        }
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("revokes a member's grant even when the member pulls while the erase removes its membership", async () => {
+    const inner = memoryAdapter();
+    let duringDelete: (() => Promise<void>) | null = null;
+    const database = new Proxy(inner, {
+      get(target, property, receiver) {
+        if (property !== "deleteMany") return Reflect.get(target, property, receiver);
+        return async (params: Parameters<Adapter["deleteMany"]>[0]) => {
+          if (params.model === "__datafn_principal_memberships" && params.namespace === "user:bob" && duringDelete) {
+            const pullNow = duringDelete;
+            duringDelete = null;
+            await pullNow();
+          }
+          return target.deleteMany(params);
+        };
+      },
+    }) as Adapter;
+    const { server } = await setup({}, database);
+    try {
+      await mutate(server, "bob", "user:bob", { operation: "insert", id: "note_team", record: { title: "Team" } });
+      await mutate(server, "bob", "user:bob", {
+        operation: "share",
+        id: "note_team",
+        shareWith: { principalId: "org:acme", level: "viewer" },
+      });
+      await inner.create({
+        model: "__datafn_principal_memberships",
+        data: { id: "membership-charlie", __ns: "user:bob", actorId: "charlie", principalId: "org:acme" },
+      });
+      let cursor = (await pull(server, "charlie", "user:bob", "0")).nextCursor;
+      const seen: Array<{ id: string; op: string; reason?: string }> = [];
+      // charlie's device pulls after the erase recorded the membership's
+      // removal but before the membership row is gone.
+      duringDelete = async () => {
+        const page = await pull(server, "charlie", "user:bob", cursor);
+        seen.push(...page.changes);
+        cursor = page.nextCursor;
+      };
+
+      await server.eraseNamespace("org:acme");
+      expect(duringDelete).toBeNull();
+      const after = await pull(server, "charlie", "user:bob", cursor);
+      seen.push(...after.changes);
+
+      expect(seen).toEqual(expect.arrayContaining([
+        expect.objectContaining({ resource: "notes", id: "note_team", op: "delete", reason: "revoked" }),
+      ]));
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 describe("DATA-98 eraseNamespace and the permission-directory outbox", () => {
   async function multiRegion() {
     const directory = createMemoryIndexedDirectoryStore();
@@ -264,6 +400,47 @@ describe("DATA-98 eraseNamespace and the permission-directory outbox", () => {
       const second = await server.eraseNamespace("user:alice");
       expect(second.pendingDirectoryTasks).toBe(0);
       expect(await directory.get(grantKey(grantId))).toBeNull();
+      expect(await database.internal.findMany(OUTBOX, [])).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("removes the directory entries of erased grants even when a concurrent drainer writes them back", async () => {
+    const { server, database, directory, grantKey } = await multiRegion();
+    try {
+      await mutate(server, "alice", "user:alice", { operation: "insert", id: "note_a", record: { title: "A" } });
+      await mutate(server, "alice", "user:alice", {
+        operation: "share", id: "note_a", shareWith: { principalId: "user:bob", level: "viewer" },
+      });
+      await mutate(server, "bob", "user:bob", { operation: "insert", id: "note_b", record: { title: "B" } });
+      await mutate(server, "bob", "user:bob", {
+        operation: "share", id: "note_b", shareWith: { principalId: "user:alice", level: "viewer" },
+      });
+      const issued = grantKey("notes:user:alice:note_a:user:bob");
+      const held = grantKey("notes:user:bob:note_b:user:alice");
+      expect(await directory.get(issued)).not.toBeNull();
+      expect(await directory.get(held)).not.toBeNull();
+
+      // A drainer of each grant's share task that read the row before the
+      // erase writes its entry back right after any delete of it, as long as
+      // it still finds the grant row (its re-read), which is how it settles.
+      const deleteEntry = directory.delete.bind(directory);
+      directory.delete = async (entryKey: string) => {
+        await deleteEntry(entryKey);
+        const grantId = decodeURIComponent(entryKey.split(":").slice(3).join(":"));
+        const rows = await database.findMany<Record<string, unknown>>({
+          model: "__datafn_permissions_global",
+          where: [{ field: "id", operator: "eq", value: grantId }],
+        });
+        if (rows.length > 0) await directory.put({ key: entryKey, value: "{}", indexes: {} });
+      };
+
+      const result = await server.eraseNamespace("user:alice");
+
+      expect(await directory.get(issued)).toBeNull();
+      expect(await directory.get(held)).toBeNull();
+      expect(result.pendingDirectoryTasks).toBe(0);
       expect(await database.internal.findMany(OUTBOX, [])).toEqual([]);
     } finally {
       await server.close();

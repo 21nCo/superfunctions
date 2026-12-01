@@ -20,7 +20,7 @@ import {
   type DatafnServer,
 } from "../src/index.js";
 import { ensureInternalTable, listNamespacedInternalTables } from "../src/execution/internal-tables.js";
-import { actorIdsFor, childrenFirst } from "../src/namespace-erase.js";
+import { actorIdsFor, planResourceErase } from "../src/namespace-erase.js";
 import type { SearchProvider } from "../src/search-provider.js";
 
 type Ctx = { actorId: string | null; publicLink: DatafnPublicLinkPrincipal | null };
@@ -222,22 +222,27 @@ describe("DATA-98 eraseNamespace", () => {
       expect(await directory.get(`datafn:publicLink:${aliceLinkIds[0]}`)).toBeNull();
 
       // bob's rows are all still there; his change log gained the delete of
-      // the grant alice held in his namespace, as an unshare records it, and
-      // his sequence counter moved past it.
+      // the grant alice held in his namespace, as an unshare records it (before
+      // the row delete and again after it), with only the fields pull reads,
+      // and his sequence counter moved past both.
       const isMeta = (entry: { table: string }) => entry.table === "__datafn_meta";
       const afterOthers = after.filter((entry) => !belongsTo(ALICE, "alice")(entry));
       const afterKeys = new Set(afterOthers.map(key));
       expect(others.filter((entry) => !isMeta(entry) && !afterKeys.has(key(entry)))).toEqual([]);
       const nextSeq = (rows: typeof after) => rows.find((entry) => isMeta(entry) && entry.row.namespace === BOB)?.row.next_server_seq;
-      expect(nextSeq(afterOthers)).toBe(Number(nextSeq(others)) + 1);
+      expect(nextSeq(afterOthers)).toBe(Number(nextSeq(others)) + 2);
       const othersKeys = new Set(others.map(key));
       const added = afterOthers.filter((entry) => !isMeta(entry) && !othersKeys.has(key(entry)));
-      expect(added).toHaveLength(1);
-      expect(added[0]).toMatchObject({
-        table: "__datafn_changes",
-        row: { namespace: BOB, resource: "__datafn_permissions_global", op: "delete", record_id: `note:${BOB}:note:bob:${ALICE}` },
-      });
-      expect(JSON.parse(String(added[0].row.record))).toMatchObject({ principalId: ALICE, resourceNs: BOB });
+      expect(added).toHaveLength(2);
+      for (const entry of added) {
+        expect(entry).toMatchObject({
+          table: "__datafn_changes",
+          row: { namespace: BOB, resource: "__datafn_permissions_global", op: "delete", record_id: `note:${BOB}:note:bob:${ALICE}` },
+        });
+        expect(Object.keys(JSON.parse(String(entry.row.record))).sort())
+          .toEqual(["id", "level", "principalId", "resourceId", "resourceNs", "resourceType"]);
+        expect(JSON.parse(String(entry.row.record))).toMatchObject({ principalId: ALICE, resourceNs: BOB });
+      }
 
       const erased = events.filter((event) => event.type === "datafn.namespace.erased");
       expect(erased).toHaveLength(1);
@@ -459,7 +464,7 @@ describe("DATA-98 eraseNamespace", () => {
 
   it("orders resources so rows that reference another resource go before it", () => {
     const resource = (name: string) => ({ name, version: 1, fields: [] });
-    const order = childrenFirst({
+    const { order } = planResourceErase({
       resources: ["org", "project", "task", "comment", "folder", "a", "b"].map(resource),
       relations: [
         { from: "task", to: "project", type: "many-one", relation: "project" },
@@ -476,6 +481,83 @@ describe("DATA-98 eraseNamespace", () => {
     before("task", "project");
     before("project", "org");
     expect([...order].sort()).toEqual(["a", "b", "comment", "folder", "org", "project", "task"]);
+  });
+
+  it("matches an actor only when its canonical principal is one of the erased principals", async () => {
+    // A bare principal is not the principal of actor alice (that is user:alice),
+    // and a principal with a space after the prefix is not either.
+    expect(actorIdsFor(["alice"])).toEqual([]);
+    expect(actorIdsFor(["user: alice"])).toEqual(["user: alice"]);
+
+    const { server, database } = await setup();
+    try {
+      const memberships = "__datafn_principal_memberships";
+      await database.create({ model: memberships, data: { id: "m-alice", __ns: BOB, actorId: "alice", principalId: "org:acme" } });
+      await database.create({ model: "__datafn_permissions_note", data: { id: "legacy-alice", __ns: BOB, userId: "alice" } });
+
+      await server.eraseNamespace("org:other", { principalIds: ["alice", "user: alice"] });
+
+      expect((await database.findMany<Row>({ model: memberships, where: [] })).map((row) => row.id)).toEqual(["m-alice"]);
+      expect(await database.findMany<Row>({ model: "__datafn_permissions_note", where: [] })).toHaveLength(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("treats a MySQL missing table as empty, and lets missing-table-shaped failures of other steps propagate", async () => {
+    // A MySQL deployment that never created the hierarchy table.
+    const inner = memoryAdapter();
+    const mysqlMissing = () => Object.assign(
+      new Error("Table 'app.__datafn_principal_hierarchy' doesn't exist"),
+      { code: "ER_NO_SUCH_TABLE", errno: 1146 },
+    );
+    const database = new Proxy(inner, {
+      get(target, property, receiver) {
+        if (property !== "deleteMany" && property !== "findMany") return Reflect.get(target, property, receiver);
+        return async (params: { model: string }) => {
+          if (params.model === "__datafn_principal_hierarchy") throw mysqlMissing();
+          return (target as any)[property](params);
+        };
+      },
+    }) as Adapter;
+    const mysql = await setup(database);
+    try {
+      await seed(mysql.server, "alice");
+      await expect(mysql.server.eraseNamespace(ALICE)).resolves.toMatchObject({ tombstones: 3 });
+    } finally {
+      await mysql.server.close();
+    }
+
+    // The search provider and the public-link directory are not tables: an
+    // error shaped like a missing table there fails the erase, with no event.
+    const updateIndices = vi.fn<SearchProvider["updateIndices"]>(async () => {});
+    const searchProvider = { name: "test-search", search: async () => [], updateIndices } as unknown as SearchProvider;
+    const searching = await setup(memoryAdapter(), { searchProvider });
+    try {
+      await seed(searching.server, "alice");
+      updateIndices.mockImplementation(async () => {
+        throw new Error('relation "search_index" does not exist');
+      });
+      await expect(searching.server.eraseNamespace(ALICE)).rejects.toThrow("search_index");
+      expect(searching.events.some((event) => event.type === "datafn.namespace.erased")).toBe(false);
+      expect((await searching.database.findMany<Row>({ model: "note", where: [] })).some((row) => row.__ns === ALICE))
+        .toBe(true);
+    } finally {
+      await searching.server.close();
+    }
+
+    const linking = await setup();
+    try {
+      await seed(linking.server, "alice");
+      linking.directory.delete = async () => {
+        throw new Error("no such table: public_link_directory");
+      };
+      await expect(linking.server.eraseNamespace(ALICE)).rejects.toThrow("public_link_directory");
+      expect((await linking.database.findMany<Row>({ model: "publicLink", where: [] })).some((row) => row.__ns === ALICE))
+        .toBe(true);
+    } finally {
+      await linking.server.close();
+    }
   });
 
   it("refuses an empty namespace and a database without namespace isolation", async () => {
@@ -647,6 +729,114 @@ describe("DATA-98 eraseNamespace on PostgreSQL (PGlite)", { timeout: 60_000 }, (
       expect(result.deleted).toMatchObject({ project: 1, task: 1 });
       expect(await countRows(database, tables, ALICE)).toBe(0);
       expect(await countRows(database, tables, BOB)).toBe(2);
+    } finally {
+      await server.close();
+      await kysely.destroy();
+    }
+  });
+
+  it("erases mutually referencing resources under enforced foreign keys, and a retry finds nothing", async () => {
+    const pg = new PGlite();
+    const kysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
+    const tables = ["a", "b"];
+    const database = kyselyAdapter({
+      db: kysely,
+      dialect: "postgres",
+      schema: Object.fromEntries(tables.map((table) => [table, table])),
+    }) as Adapter;
+    await database.rawSql!.execute(`CREATE TABLE "a" (id text, "__ns" text, "bId" text, PRIMARY KEY ("__ns", id))`);
+    await database.rawSql!.execute(
+      `CREATE TABLE "b" (id text, "__ns" text, "aId" text, PRIMARY KEY ("__ns", id), ` +
+        `FOREIGN KEY ("__ns", "aId") REFERENCES "a" ("__ns", id))`,
+    );
+    await database.rawSql!.execute(`ALTER TABLE "a" ADD FOREIGN KEY ("__ns", "bId") REFERENCES "b" ("__ns", id)`);
+    const cyclicSchema = {
+      resources: [
+        { name: "a", version: 1, idPrefix: "a", fields: [{ name: "bId", type: "string", required: false }] },
+        { name: "b", version: 1, idPrefix: "b", fields: [{ name: "aId", type: "string", required: false }] },
+      ],
+      relations: [
+        { from: "a", to: "b", type: "many-one", relation: "b", fkField: "bId" },
+        { from: "b", to: "a", type: "many-one", relation: "a", fkField: "aId" },
+      ],
+    } as unknown as DatafnSchema;
+    // One cleared reference breaks the cycle: a.bId, then b goes before a.
+    expect(planResourceErase(cyclicSchema)).toEqual({ order: ["b", "a"], detach: [{ resource: "a", field: "bId" }] });
+    const server = await createDatafnServer<Ctx>({
+      schema: cyclicSchema,
+      database,
+      allowUnknownResources: true,
+      context: (request) => ({ actorId: request.headers.get("x-actor"), publicLink: null }),
+      namespaceProvider: { getNamespace: (ctx) => `user:${ctx.actorId}`, getActorId: (ctx) => ctx.actorId ?? undefined },
+    });
+    try {
+      for (const actor of ["alice", "bob"]) {
+        for (const statement of [
+          `INSERT INTO "a" (id, "__ns") VALUES ('a:1', 'user:${actor}')`,
+          `INSERT INTO "b" (id, "__ns", "aId") VALUES ('b:1', 'user:${actor}', 'a:1')`,
+          `UPDATE "a" SET "bId" = 'b:1' WHERE "__ns" = 'user:${actor}'`,
+        ]) {
+          await database.rawSql!.execute(statement);
+        }
+      }
+
+      const result = await server.eraseNamespace(ALICE);
+
+      expect(result.deleted).toMatchObject({ a: 1, b: 1 });
+      expect(await countRows(database, tables, ALICE)).toBe(0);
+      expect(await database.rawSql!.query(`SELECT id, "bId" FROM "a" WHERE "__ns" = ?`, [BOB])).toEqual([{ id: "a:1", bId: "b:1" }]);
+      expect(await database.rawSql!.query(`SELECT id, "aId" FROM "b" WHERE "__ns" = ?`, [BOB])).toEqual([{ id: "b:1", aId: "a:1" }]);
+      expect((await server.eraseNamespace(ALICE)).total).toBe(0);
+    } finally {
+      await server.close();
+      await kysely.destroy();
+    }
+  });
+
+  it("never runs the legacy predicate on the canonical grant table, and erases installed legacy tables the schema no longer names", async () => {
+    const pg = new PGlite();
+    const kysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
+    const grants = "__datafn_permissions_global";
+    const retired = "__datafn_permissions_retired";
+    const database = kyselyAdapter({
+      db: kysely,
+      dialect: "postgres",
+      schema: { global: "global", [grants]: grants },
+    }) as Adapter;
+    await database.rawSql!.execute(`CREATE TABLE "global" (id text, "__ns" text, title text, PRIMARY KEY ("__ns", id))`);
+    // The canonical table has no userId column; a resource named global maps its legacy table name onto it.
+    await database.rawSql!.execute(
+      `CREATE TABLE "${grants}" (id text, "__ns" text, "resourceType" text, "resourceNs" text, "resourceId" text, ` +
+        `"principalId" text, level text, PRIMARY KEY ("__ns", id))`,
+    );
+    // A legacy table of a resource the schema no longer declares, not mapped by the adapter.
+    await database.rawSql!.execute(`CREATE TABLE "${retired}" (id text, "__ns" text, "userId" text, PRIMARY KEY ("__ns", id))`);
+    const server = await createDatafnServer<Ctx>({
+      schema: {
+        resources: [{ name: "global", version: 1, idPrefix: "global", fields: [{ name: "title", type: "string", required: false }] }],
+        relations: [],
+      } as unknown as DatafnSchema,
+      database,
+      allowUnknownResources: true,
+      context: (request) => ({ actorId: request.headers.get("x-actor"), publicLink: null }),
+      namespaceProvider: { getNamespace: (ctx) => `user:${ctx.actorId}`, getActorId: (ctx) => ctx.actorId ?? undefined },
+    });
+    try {
+      for (const statement of [
+        `INSERT INTO "global" (id, "__ns", title) VALUES ('global:1', '${ALICE}', 'a'), ('global:1', '${BOB}', 'b')`,
+        `INSERT INTO "${grants}" VALUES ('g-issued', '${ALICE}', 'global', '${ALICE}', 'global:1', '${BOB}', 'viewer'), ` +
+          `('g-other', '${BOB}', 'global', '${BOB}', 'global:1', 'user:carol', 'viewer')`,
+        `INSERT INTO "${retired}" VALUES ('issued', '${ALICE}', 'bob'), ('held', '${BOB}', 'alice'), ('other', '${BOB}', 'carol')`,
+      ]) {
+        await database.rawSql!.execute(statement);
+      }
+
+      const result = await server.eraseNamespace(ALICE);
+
+      expect(await database.rawSql!.query(`SELECT id FROM "${grants}" ORDER BY id`)).toEqual([{ id: "g-other" }]);
+      expect(await database.rawSql!.query(`SELECT id FROM "${retired}" ORDER BY id`)).toEqual([{ id: "other" }]);
+      expect(result.deleted[retired]).toBe(2);
+      expect((await server.eraseNamespace(ALICE)).total).toBe(0);
     } finally {
       await server.close();
       await kysely.destroy();

@@ -136,6 +136,18 @@ function getPermissionEntryId(
   return `${resourceType}:${resourceNs}:${resourceId ?? "*"}:${principalId}`;
 }
 
+/** DATA-98: the outbox operation that removes erased grants' directory entries. */
+export const ERASE_GRANTS_OPERATION = "erase-grants";
+
+/** DATA-98: what a directory entry of an erased grant is keyed by. */
+export interface DatafnErasedPermissionGrant {
+  id: string;
+  resourceType: string;
+  resourceNs: string;
+  resourceId: string | null;
+  principalId: string;
+}
+
 export interface DatafnPermissionGrantSnapshot {
   permissionId: string;
   resource: string;
@@ -1089,10 +1101,25 @@ export async function syncDatafnPermissionGrantAfterCommit(
     scope?: "record" | "resource";
     shareWith?: { principalId?: string; userId?: string };
     compensationSnapshot?: DatafnPermissionGrantSnapshot;
+    erasedGrants?: readonly DatafnErasedPermissionGrant[];
   },
   namespace: string,
   multiRegionRuntime: DatafnMultiRegionRuntimeConfig | null,
 ): Promise<void> {
+  if (mutation.operation === ERASE_GRANTS_OPERATION) {
+    // DATA-98: a namespace erase recorded these grants before deleting their
+    // rows. Each directory entry goes once its row is gone; a row that is
+    // still there was not erased yet (the erase retries) or was granted again.
+    for (const grant of mutation.erasedGrants ?? []) {
+      const current = await db.findOne({
+        model: getPermissionsTableName(),
+        where: [{ field: "id", operator: "eq", value: grant.id }],
+        namespace,
+      });
+      if (!current) await deleteDatafnPermissionGrant(grant, multiRegionRuntime);
+    }
+    return;
+  }
   if (
     mutation.operation === "compensate-failed-share" &&
     mutation.compensationSnapshot
