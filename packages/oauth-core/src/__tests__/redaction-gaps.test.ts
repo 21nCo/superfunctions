@@ -768,12 +768,10 @@ describe("URL pre-split passes locate spans in the raw text", () => {
     for (const value of [hostAndQuery, new URL(hostAndQuery)]) {
       expect(redactOAuthValue(value)).toBe('https://h.test;token="[REDACTED]"/x?token=%5BREDACTED%5D&view=ok');
     }
-    // A quoted credential inside userinfo cannot hide its `@`: the possible
-    // password before `;token=` is removed and the credential is masked whole.
+    // Userinfo is removed before a quoted credential inside it hides its `@`.
     const next = withUserinfo("https://", "test-user", "test-left;token=%22test-right&more=test-tail", "host.test/%22");
     for (const prefix of ["/cb?", "/cb#", "/cb#/r?", "https://app.test/?"]) {
-      const redacted = redactOAuthValue(`${prefix}next=${next}&view=ok`) as string;
-      expect(redacted).toMatch(/^[^?#]*[?#](?:\/r\?)?next=https:\/\/;token=(?:\[REDACTED\]|%5BREDACTED%5D)&view=ok$/);
+      expect(redactOAuthValue(`${prefix}next=${next}&view=ok`)).toBe(`${prefix}next=https://host.test/%22&view=ok`);
     }
     expect(redactOAuthValue("https://h.test;token=%22test-left%22/x?view=ok")).toBe(
       'https://h.test;token="[REDACTED]"/x?view=ok',
@@ -875,6 +873,13 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
     }
   });
 
+  it("removes a possible password through an @ in a later public parameter", () => {
+    const next = `https://${["test-user", "test-private"].join(":")}&code=test-left&view=test-tail${AT}host.test/x`;
+    for (const value of paths(`next=${next}`)) {
+      expect(redactOAuthValue(value)).toMatch(/next=https:\/\/host\.test\/x$/);
+    }
+  });
+
   it("removes free-text userinfo that holds an encoded quote", () => {
     const user = ["test-user", "test-private"].join(":");
     for (const value of [
@@ -889,6 +894,9 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
     const authority = `host.test&code=test-left${AT}test-right`;
     for (const value of [
       `https://${authority}/x`,
+      `https://host.test&%63ode=test-left${AT}test-right/x`,
+      `see https://host.test&%63ode=test-left${AT}test-right/x`,
+      `https://${authority}&token=test-left${AT}test-right/x`,
       `see https://${authority}/x`,
       `/cb?redirect=${encodeURIComponent(`https://${authority}&view=ok`)}`,
       `https://app.test/cb?redirect=${encodeURIComponent(encodeURIComponent(`https://${authority}`))}`,
@@ -903,6 +911,11 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
         .toBe("see https://app.test/ statusCode=500");
       expect(redactOAuthValue(`see https://app.test/#authorization=Digest${lineBreak} next=https://public.test/?view=ok statusCode=500`))
         .toBe("see https://app.test/ next=https://public.test/?view=ok statusCode=500");
+    }
+    // Other decoded padding after the scheme still carries its parameters.
+    for (const padding of ["%0C", "%0B", "%C2%A0"]) {
+      expect(redactOAuthValue(`see https://app.test/#authorization=Digest${padding} username=test-user, response=${LINK}`))
+        .toBe("see https://app.test/ [REDACTED]");
     }
   });
 });
