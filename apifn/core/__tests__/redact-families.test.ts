@@ -2743,3 +2743,212 @@ describe("local review round 20: host spellings that fold together", () => {
     expect(out).toContain("/path");
   });
 });
+
+/**
+ * Owner decision 2026-12-01 (local review round 21 split): the root-cause repair of these four families is API-71's.
+ * Each family's table runs here in full. A row that holds at f35cb9c5e is a regular test; a row that does not is an
+ * it.todo naming API-71 and the family (the todo predicate lists exactly those cells). No row asserts a value is emitted.
+ * A row's check returns the invariant clauses it breaks, so an empty list is the contract.
+ */
+const todo71 = (familyId: string, label: string) => it.todo(`API-71 ${familyId}: ${label}`);
+
+describe("API-71 coverage: url-relative-serialization-inherited-userinfo", () => {
+  const familyId = "url-relative-serialization-inherited-userinfo";
+  // A URL materialized from a reference and a base never holds userinfo the reference did not write.
+  const userinfos = {
+    "user:pass": { parts: ["test-user", "test-base-pass"], info: () => ["test-user", "test-base-pass"].join(":") },
+    "user only": { parts: ["test-user"], info: () => "test-user" },
+    "empty user": { parts: ["test-base-pass"], info: () => `:${"test-base-pass"}` },
+    "percent-encoded": { parts: ["test-user%40x", "test%3Abase", "test-user@x", "test:base"], info: () => ["test-user%40x", "test%3Abase"].join(":") },
+  };
+  type Info = keyof typeof userinfos;
+  const refs: Record<string, { ref: string; host: string; path: string; relative: boolean; safe?: string; registered?: string }> = {
+    "path-relative": { ref: "c?access_token=x1&ok=1", host: "h.example.test", path: "/a/c", relative: true, safe: "ok=1" },
+    "dot-relative": { ref: "../cb?access_token=x1&ok=1", host: "h.example.test", path: "/cb", relative: true, safe: "ok=1" },
+    "query-only": { ref: "?client_secret=x1&ok=1", host: "h.example.test", path: "/a/b", relative: true, safe: "ok=1" },
+    "fragment-only": { ref: "#access_token=x1", host: "h.example.test", path: "/a/b", relative: true },
+    "registered value in path": { ref: `c/${fake("echoed")}/d?ok=1`, host: "h.example.test", path: "/d", relative: true, safe: "ok=1", registered: fake("echoed") },
+    "absolute same-origin": { ref: "https://h.example.test/x?access_token=x1&ok=1", host: "h.example.test", path: "/x", relative: false, safe: "ok=1" },
+    "scheme-relative": { ref: "//h2.example.test/x?access_token=x1&ok=1", host: "h2.example.test", path: "/x", relative: false, safe: "ok=1" },
+  };
+  const entries = ["redactUrl", "Location", "Content-Location", "collectResponse then scrub"] as const;
+  type Entry = (typeof entries)[number];
+  const broken = (refName: string, infoName: Info, entry: Entry): string[] => {
+    const spec = refs[refName];
+    const info = userinfos[infoName];
+    const base = `https://${info.info()}@h.example.test/a/b`;
+    const registry = createCredentialRegistry();
+    if (spec.registered) registry.collectRequest({ headers: { authorization: `Bearer ${spec.registered}` } });
+    let out: string;
+    if (entry === "redactUrl") out = redactUrl(spec.ref, { base, registry });
+    else if (entry === "Location") out = redactHeaders({ location: spec.ref }, { base, registry }).location;
+    else if (entry === "Content-Location") out = redactHeaders({ "content-location": spec.ref }, { base, registry })["content-location"];
+    else {
+      registry.collectResponse({ url: base, headers: { location: spec.ref } });
+      out = registry.scrub(redactUrl(spec.ref, { base, registry }));
+    }
+    const clauses = info.parts.filter((part) => out.includes(part)).map((part) => `emits base userinfo ${part}`);
+    if (out.includes("x1")) clauses.push("emits the reference's credential");
+    if (spec.registered && out.includes(spec.registered)) clauses.push("emits the registered value");
+    if (spec.safe && !out.includes(spec.safe)) clauses.push(`drops ${spec.safe}`);
+    if ((entry === "Location" || entry === "Content-Location") && spec.relative) {
+      if (/^[a-z]+:/i.test(out)) clauses.push("relative reference made absolute");
+    } else {
+      if (!out.includes(spec.host)) clauses.push(`drops host ${spec.host}`);
+      if (!spec.registered && !out.includes(spec.path)) clauses.push(`drops path ${spec.path}`);
+    }
+    return clauses;
+  };
+  // Failing at f35cb9c5e: redactUrl serializes a relative reference with the base's userinfo, and the decoded
+  // percent-encoded password's pieces mask part of the host after collection.
+  const isTodo = (refName: string, infoName: Info, entry: Entry) =>
+    (entry === "redactUrl" && refs[refName].relative) || (infoName === "percent-encoded" && entry === "collectResponse then scrub");
+  const rows = Object.keys(refs).flatMap((ref) => (Object.keys(userinfos) as Info[]).flatMap((info) => entries.map((entry) => [ref, info, entry] as const)));
+  for (const [ref, info, entry] of rows.filter((row) => isTodo(...row))) todo71(familyId, `${ref}, ${info}, ${entry}`);
+  it.each(rows.filter((row) => !isTodo(...row)))("%s, base userinfo %s, %s", (ref, info, entry) => {
+    expect(broken(ref, info, entry)).toEqual([]);
+  });
+});
+
+describe("API-71 coverage: api41-xml-start-tag-quoted-attribute", () => {
+  const familyId = "api41-xml-start-tag-quoted-attribute";
+  // In a credential start tag with a quoted '>' in an earlier attribute, no key=value after it survives; the close
+  // tag and the tail stay, and redactText is idempotent.
+  const earlier = { 'a="x>"': 'a="x>"', "a='x>'": "a='x>'", 'hint="m>n"': 'hint="m>n"', "two quoted '>'": 'a="x>" b="y>"' };
+  type Earlier = keyof typeof earlier;
+  const credentials = ["client_secret", "access_token", "password", "api_key"];
+  const quotings = { unquoted: (value: string) => value, double: (value: string) => `"${value}"`, single: (value: string) => `'${value}'` };
+  type Quoting = keyof typeof quotings;
+  const followings = { none: "", 'kind="safe"': ' kind="safe"', "kind=safe": " kind=safe" };
+  type Following = keyof typeof followings;
+  const carriers = {
+    redactText: (text: string) => redactText(text),
+    "redactBody text/plain": (text: string) => redactBody(text, { contentType: "text/plain" }) ?? "",
+    "redactBody application/xml": (text: string) => redactBody(text, { contentType: "application/xml" }) ?? "",
+  };
+  type Carrier = keyof typeof carriers;
+  const broken = (e: Earlier, credential: string, quoting: Quoting, following: Following, carrier: Carrier): string[] => {
+    const V = fake("attr", credential.replace(/_/g, ""));
+    const out = carriers[carrier](`<password ${earlier[e]} ${credential}=${quotings[quoting](V)}${followings[following]}>content</password> tail`);
+    const clauses: string[] = [];
+    if (out.includes(V)) clauses.push("emits V");
+    if (!out.includes("</password>")) clauses.push("drops </password>");
+    if (!out.endsWith(" tail")) clauses.push("drops tail");
+    if (carrier === "redactText" && redactText(out) !== out) clauses.push("not idempotent");
+    return clauses;
+  };
+  // Failing at f35cb9c5e: an unquoted value with nothing after it (V emitted or the close tag masked), an unquoted
+  // client_secret before kind=safe (V emitted), and redactText cells whose output a second pass changes.
+  const isTodo = (e: Earlier, credential: string, quoting: Quoting, following: Following, carrier: Carrier) =>
+    (quoting === "unquoted" && following === "none") ||
+    (quoting === "unquoted" && following === "kind=safe" && credential === "client_secret") ||
+    (carrier === "redactText" && (e === "a='x>'" ? quoting === "double" || following === 'kind="safe"' : quoting === "single" && following !== 'kind="safe"'));
+  const rows = (Object.keys(earlier) as Earlier[]).flatMap((e) => credentials.flatMap((credential) => (Object.keys(quotings) as Quoting[]).flatMap((quoting) =>
+    (Object.keys(followings) as Following[]).flatMap((following) => (Object.keys(carriers) as Carrier[]).map((carrier) => [e, credential, quoting, following, carrier] as const)))));
+  for (const row of rows.filter((candidate) => isTodo(...candidate))) todo71(familyId, row.join(", "));
+  it.each(rows.filter((row) => !isTodo(...row)))("%s then %s, %s value, following %s, %s", (e, credential, quoting, following, carrier) => {
+    expect(broken(e, credential, quoting, following, carrier)).toEqual([]);
+  });
+});
+
+describe("API-71 coverage: structured-json-credential-capture", () => {
+  const familyId = "structured-json-credential-capture";
+  // One container shared under two owners is read once per collection; V is captured or the collection throws;
+  // emission never holds V; a safe sibling stays.
+  const owners = [["auth", "access_token"], ["access_token", "auth"], ["code", "client_secret"], ["state", "refresh_token"]] as const;
+  const sharings = ["two members", "two name/value pairs", "nested and top level", "shared array"] as const;
+  const perturbations = ["getter changes after first read", "throwing getter"] as const;
+  const carriers = ["collectResponse body", "collectRequest body"] as const;
+  const broken = (owner: string, sharing: (typeof sharings)[number], perturbation: (typeof perturbations)[number], carrier: (typeof carriers)[number]): string[] => {
+    const [a, b] = owner.split(" then ");
+    const V = fake("shared", a.replace(/_/g, ""), b.replace(/_/g, ""));
+    let reads = 0;
+    const get = () => {
+      reads += 1;
+      if (perturbation === "throwing getter") throw new Error("unreadable");
+      return reads <= 1 ? V : "safe text";
+    };
+    const shared: object = sharing === "shared array" ? [undefined] : {};
+    Object.defineProperty(shared, sharing === "shared array" ? "0" : "v", { enumerable: true, get });
+    const body: Record<string, unknown> =
+      sharing === "two name/value pairs" ? { list: [{ name: a, value: shared }, { name: b, value: shared }] }
+      : sharing === "nested and top level" ? { [a]: shared, deep: { [b]: shared } }
+      : { [a]: shared, [b]: shared };
+    body.note = "safe sibling";
+    const registry = createCredentialRegistry();
+    let threw = false;
+    try {
+      const exchange = { headers: { "content-type": "application/json" }, body };
+      if (carrier === "collectResponse body") registry.collectResponse(exchange);
+      else registry.collectRequest(exchange);
+    } catch {
+      threw = true;
+    }
+    const clauses = reads === 1 ? [] : [`getter read ${reads} times`];
+    if (perturbation === "throwing getter") return threw ? clauses : [...clauses, "did not throw"];
+    if (!threw && registry.scrub(`echo ${V}`) !== `echo ${REDACTED}`) clauses.push("V not captured");
+    const emitted = JSON.stringify(walkJson(body, contextOf({ registry })));
+    if (emitted.includes(V)) clauses.push("emits V");
+    if (!emitted.includes("safe sibling")) clauses.push("drops safe sibling");
+    return clauses;
+  };
+  // Failing at f35cb9c5e: every changing-getter row reads the shared container once per owner.
+  const isTodo = (_owner: string, _sharing: string, perturbation: string, _carrier: string) => perturbation === "getter changes after first read";
+  const rows = owners.flatMap(([a, b]) => sharings.flatMap((sharing) => perturbations.flatMap((perturbation) => carriers.map((carrier) => [`${a} then ${b}`, sharing, perturbation, carrier] as const))));
+  for (const row of rows.filter((candidate) => isTodo(...candidate))) todo71(familyId, row.join(", "));
+  it.each(rows.filter((row) => !isTodo(...row)))("%s, %s, %s, %s", (owner, sharing, perturbation, carrier) => {
+    expect(broken(owner, sharing, perturbation, carrier)).toEqual([]);
+  });
+});
+
+describe("API-71 coverage: redirect-record-incomplete-sibling-capture", () => {
+  const familyId = "redirect-record-incomplete-sibling-capture";
+  // A redirect entry that is not a record with readable url/location makes the collection throw, after the valid
+  // hops and the response's header or body siblings were captured; a valid record does not throw.
+  const hopValue = fake("hop");
+  const hopUrl = (value: string, path: string) => `${["https://u", value].join(":")}@h.example.test/${path}`;
+  const entries = {
+    "string URL with userinfo": () => hopUrl(hopValue, "x"),
+    "array holding that string": () => [hopUrl(hopValue, "x")],
+    number: () => 42,
+    null: () => null,
+    boolean: () => true,
+    "object with non-string url": () => ({ url: 42, location: 7 }),
+    "object with valid url": () => ({ url: hopUrl(hopValue, "x"), location: "https://h.example.test/next" }),
+  };
+  type EntryName = keyof typeof entries;
+  const positions = ["only entry", "before a valid hop", "after a valid hop"] as const;
+  const siblings = ["response header x-api-key", "response body access_token"] as const;
+  const broken = (entry: EntryName, position: (typeof positions)[number], sibling: (typeof siblings)[number]): string[] => {
+    const V2 = fake("valid", "hop");
+    const valid = { url: hopUrl(V2, "v"), location: "https://h.example.test/w" };
+    const item = entries[entry]();
+    const redirects = position === "only entry" ? [item] : position === "before a valid hop" ? [item, valid] : [valid, item];
+    const S = fake("sibling", sibling === "response header x-api-key" ? "key" : "body");
+    const response = sibling === "response header x-api-key"
+      ? { url: "https://h.example.test/final", headers: { "x-api-key": S }, redirects }
+      : { url: "https://h.example.test/final", headers: { "content-type": "application/json" }, body: { access_token: S }, redirects };
+    const registry = createCredentialRegistry();
+    let threw = false;
+    try {
+      registry.collectResponse(response);
+    } catch {
+      threw = true;
+    }
+    const record = entry === "object with valid url";
+    const clauses: string[] = [];
+    if (!record && !threw) clauses.push("non-record entry did not throw");
+    if (record && threw) clauses.push("valid record threw");
+    if (record && registry.scrub(hopValue) !== REDACTED) clauses.push("hop userinfo not captured");
+    if (position !== "only entry" && registry.scrub(V2) !== REDACTED) clauses.push("valid sibling hop not captured");
+    if (registry.scrub(S) !== REDACTED) clauses.push("sibling not captured");
+    return clauses;
+  };
+  // Failing at f35cb9c5e: a string, array, number, null or boolean entry is read through record?.url and skipped.
+  const isTodo = (entry: EntryName) => !entry.startsWith("object");
+  const rows = (Object.keys(entries) as EntryName[]).flatMap((entry) => positions.flatMap((position) => siblings.map((sibling) => [entry, position, sibling] as const)));
+  for (const row of rows.filter(([entry]) => isTodo(entry))) todo71(familyId, row.join(", "));
+  it.each(rows.filter(([entry]) => !isTodo(entry)))("%s, %s, %s", (entry, position, sibling) => {
+    expect(broken(entry, position, sibling)).toEqual([]);
+  });
+});
