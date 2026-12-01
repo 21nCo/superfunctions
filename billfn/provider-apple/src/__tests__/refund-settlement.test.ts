@@ -110,7 +110,7 @@ async function subscribed(options: SubscribedOptions = {}) {
    * Delivers a notification for the subscription's transaction, or for `transactionId` when given; `revocationPercentage`
    * (milliunits) marks a partial refund.
    */
-  const deliver = async (notificationUUID: string, notificationType: string, transactionId?: string, revocationPercentage?: number) => {
+  const deliver = async (notificationUUID: string, notificationType: string, transactionId?: string, revocationPercentage?: unknown) => {
     notification = {
       notificationUUID,
       notificationType,
@@ -160,11 +160,15 @@ describe('Apple refund settlement', () => {
     expect(retried.ok && retried.data.refund.status).toBe('succeeded');
   });
 
-  it('leaves a full refund awaiting its outcome when Apple refunds only part of the transaction', async () => {
+  it.each([
+    ['a partial revocation percentage', 40_000],
+    ['a revocation percentage that is not a number', '100000'],
+    ['an out-of-range revocation percentage', 100_001]
+  ])('leaves a full refund awaiting its outcome when Apple REFUND carries %s', async (_label, revocationPercentage) => {
     const env = await subscribed();
     await env.billfn.refundCharge({ subject: env.subject, idempotencyKey: 'apple-partial-1' });
 
-    expect((await env.deliver('notif_refund_partial', 'REFUND', undefined, 40_000)).ok).toBe(true);
+    expect((await env.deliver('notif_refund_partial', 'REFUND', undefined, revocationPercentage)).ok).toBe(true);
 
     expect(await env.refunds()).toEqual([expect.objectContaining({ status: 'requires_action', operationStatus: 'requires_action' })]);
     const subscriptionId = env.verified.subscription.id;
