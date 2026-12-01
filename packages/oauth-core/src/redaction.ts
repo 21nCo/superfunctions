@@ -42,6 +42,7 @@ const LINE_BREAK = /[\r\n]/g;
 const SPECIAL_SCHEMES = new Set(["ftp", "file", "http", "https", "ws", "wss"]);
 // Spaces between a key's `=` and an opening quote, raw or form-encoded.
 const QUOTE_PADDING = /(?:[ \t+]|%20|%09)*/y;
+const RAW_QUOTE_PADDING = /[ \t]*/y;
 const ASSIGNMENT_KEY = /(^|[^a-z0-9_-])([a-z0-9_-]+)["']?\s*[=:]/gi;
 // A credential value: a quoted string, or unquoted text that ends where a run
 // of whitespace, `,` or `;` is followed by the next letter-led `key=` or
@@ -789,7 +790,7 @@ function redactWholeUrl(
 ): string | undefined {
   // Quoted credentials are masked in the raw text before the parser picks the
   // `?`, as in a relative reference; every other byte keeps its spelling.
-  const prepared = maskQuotedCredentials(value, redactionMarker, depth);
+  const prepared = maskQuotedCredentials(value, redactionMarker, depth, true);
   let url: URL;
   try {
     url = new URL(prepared);
@@ -918,11 +919,12 @@ function stripEmbeddedUserinfo(value: string): string {
     if (schemeOffset === -1) continue;
     const scheme = run.slice(schemeOffset);
     const schemeStart = match.index + match[1].length + schemeOffset;
-    const authorityStart = match.index + match[0].length;
-    const slashes = value.slice(schemeStart + scheme.length + 1, authorityStart);
+    const slashStart = schemeStart + scheme.length + 1;
     const special = SPECIAL_SCHEMES.has(scheme.toLowerCase());
-    // A file URL has no userinfo. A special scheme's parser reads `\` as `/`.
-    if (schemeStart < cursor || /^file$/i.test(scheme) || (!special && slashes !== "//")) continue;
+    // A file URL has no userinfo. A special scheme's parser reads `\` as `/`;
+    // any other scheme's authority follows exactly `//`.
+    if (schemeStart < cursor || /^file$/i.test(scheme) || (!special && !value.startsWith("//", slashStart))) continue;
+    const authorityStart = special ? match.index + match[0].length : slashStart + 2;
     const delimiters = special ? "/\\?#" : "/?#";
     let at = -1;
     for (let index = authorityStart; index < value.length; index += 1) {
@@ -981,7 +983,12 @@ function redactRelativeUrl(
  * opens one too, closed by either spelling or else by the line end. Only that
  * span is replaced. Unquoted values are left to the URL rules.
  */
-function maskQuotedCredentials(value: string, redactionMarker: string, depth: number): string {
+function maskQuotedCredentials(
+  value: string,
+  redactionMarker: string,
+  depth: number,
+  wholeUrl = false,
+): string {
   const encoded = depth < MAX_DECODE_LAYERS;
   if (!(encoded ? /["']|%2[27]/ : /["']/).test(value)) return value;
   let masked = "";
@@ -990,8 +997,9 @@ function maskQuotedCredentials(value: string, redactionMarker: string, depth: nu
   for (let match = ASSIGNMENT_KEY.exec(value); match !== null; match = ASSIGNMENT_KEY.exec(value)) {
     const valueStart = match.index + match[0].length;
     ASSIGNMENT_KEY.lastIndex = valueStart - 1;
-    QUOTE_PADDING.lastIndex = valueStart;
-    const quoteIndex = valueStart + (QUOTE_PADDING.exec(value)?.[0].length ?? 0);
+    const padding = encoded ? QUOTE_PADDING : RAW_QUOTE_PADDING;
+    padding.lastIndex = valueStart;
+    const quoteIndex = valueStart + (padding.exec(value)?.[0].length ?? 0);
     const quote = ['"', "'", "%22", "%27"].find((opening) => value.startsWith(opening, quoteIndex));
     if (quote === undefined || (quote.length === 3 && !encoded)) continue;
     const keyStart = match.index + match[1].length;
@@ -1007,12 +1015,8 @@ function maskQuotedCredentials(value: string, redactionMarker: string, depth: nu
     let end: number | undefined;
     if (quote.length === 1) {
       end = matchCredentialValue(value, quoteIndex)?.end;
-      // Below the budget an encoded spelling closes a raw quote as well.
-      const spelling = quote === '"' ? "%22" : "%27";
-      const closed = encoded && end !== undefined ? findEncodedQuotedEnd(value, quoteIndex + 1, spelling) : -1;
-      if (end !== undefined && closed < end && value.slice(closed - 3, closed) === spelling) end = closed;
     } else {
-      end = findEncodedQuotedEnd(value, quoteIndex + 3, quote);
+      end = findEncodedQuotedEnd(value, quoteIndex + 3, quote, wholeUrl);
     }
     if (end === undefined) continue;
     masked += `${value.slice(cursor, quoteIndex)}${quote}${redactionMarker}${quote}`;
@@ -1025,13 +1029,14 @@ function maskQuotedCredentials(value: string, redactionMarker: string, depth: nu
 /**
  * The end of a value opened by `quote` (`%22` or `%27`) at `from`: after the
  * first closing quote in either spelling that no odd run of backslashes (`\`
- * or `%5C`) escapes, as a raw quoted value reads `\"`, or the line end. The
- * caller resumes there, so each character is read once.
+ * or `%5C`) escapes, as a raw quoted value reads `\"`, or the line end (the
+ * end of a whole URL, whose parser drops line breaks). The caller resumes
+ * there, so each character is read once.
  */
-function findEncodedQuotedEnd(value: string, from: number, quote: string): number {
+function findEncodedQuotedEnd(value: string, from: number, quote: string, wholeUrl: boolean): number {
   const raw = quote === "%22" ? '"' : "'";
   let index = from;
-  for (; index < value.length && value[index] !== "\r" && value[index] !== "\n"; index += 1) {
+  for (; index < value.length && (wholeUrl || !"\r\n".includes(value[index])); index += 1) {
     const length = value[index] === raw ? 1 : value.startsWith(quote, index) ? 3 : 0;
     if (length === 0) continue;
     let escapes = 0;

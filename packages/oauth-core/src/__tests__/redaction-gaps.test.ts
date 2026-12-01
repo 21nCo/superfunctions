@@ -755,11 +755,14 @@ describe("URL pre-split passes locate spans in the raw text", () => {
       .toBe("see https://app.test/?token=%5BREDACTED%5D\nGET https://public.test/?view=%22ok%22");
   });
 
-  it("closes a raw quote at its encoded spelling and keeps a host that held a quoted credential", () => {
-    for (const [open, close] of [['"', "%22"], ["'", "%27"]]) {
-      expect(redactOAuthValue(`https://app.test/?token=${open}test-left${close}&view=ok`))
-        .toBe("https://app.test/?token=%5BREDACTED%5D&view=ok");
-      expect(redactOAuthValue(`/cb?token=${open}test-left${close}&view=ok`)).toBe("/cb?token=[REDACTED]&view=ok");
+  it("closes a raw quote only at a raw quote and keeps a host that held a quoted credential", () => {
+    for (const separator of ["?", "#"]) {
+      expect(redactOAuthValue(`/cb${separator}oauthCode="test-left%22&next=test-right"&view=ok`))
+        .toBe(`/cb${separator}oauthCode=[REDACTED]&view=ok`);
+    }
+    for (const separator of ["\r", "\n"]) {
+      expect(redactOAuthValue(`https://outer.test/?oauthCode=%22test-left${separator}&next=test-right%22&view=ok`))
+        .toBe("https://outer.test/?oauthCode=%5BREDACTED%5D&view=ok");
     }
     expect(redactOAuthValue("https://h.test;token=%22test-left%22/x?view=ok")).toBe(
       'https://h.test;token="[REDACTED]"/x?view=ok',
@@ -768,11 +771,13 @@ describe("URL pre-split passes locate spans in the raw text", () => {
 
   it("reads encoded quotes only within the two-layer decode budget", () => {
     for (const [prefix, inner] of [["https://app.test/cb", "https://h.test/x"], ["/cb", "/x"]]) {
-      const redirect = encodeURIComponent(encodeURIComponent(`${inner}?token=%22${LINK}&view=ok%22`));
-      const redacted = String(redactOAuthValue(`${prefix}?redirect=${redirect}`));
-      expect(decodeURIComponent(decodeURIComponent(redacted))).toBe(
-        `${prefix}?redirect=${inner}?token=[REDACTED]&view=ok%22`,
-      );
+      // The parser of an absolute inner URL writes the raw `"` as `%22`.
+      const quote = inner.startsWith("/") ? '"' : "%22";
+      for (const [value, rest] of [[`%22${LINK}&view=ok%22`, "&view=ok%22"], [`%20"${LINK}&view=ok"`, `&view=ok${quote}`]]) {
+        const redirect = encodeURIComponent(encodeURIComponent(`${inner}?token=${value}`));
+        const redacted = String(redactOAuthValue(`${prefix}?redirect=${redirect}`));
+        expect(decodeURIComponent(decodeURIComponent(redacted))).toBe(`${prefix}?redirect=${inner}?token=[REDACTED]${rest}`);
+      }
     }
   });
 
@@ -789,6 +794,10 @@ describe("URL pre-split passes locate spans in the raw text", () => {
       expect(redactOAuthValue(new URL(`https://app.test/?next=${next}&view=ok`))).toBe(
         "https://app.test/?next=https://host.test/&view=ok",
       );
+    }
+    const custom = withUserinfo("custom://\\", "test-user", "test-left&test-right", "host.test/");
+    for (const prefix of ["/cb?", "https://app.test/?"]) {
+      expect(redactOAuthValue(`${prefix}next=${custom}&view=ok`)).toBe(`${prefix}next=custom://host.test/&view=ok`);
     }
     // A file URL has no userinfo, so a later parameter's @ is not one.
     const file = `next=file://host.test&email=test-user${AT}example.test&view=ok`;
