@@ -29,7 +29,7 @@ const SECRET_KEYS = new Set([
 // each run is scanned once and long runs such as `a-a-a-…` stay linear.
 const EMBEDDED_URL = /(^|[^a-z0-9+.-])([a-z0-9+.-]+:\/{1,2}[^\s<>"']+)/gi;
 // A scheme run and its slashes, tried once per run as in EMBEDDED_URL.
-const SCHEME_RUN = /(^|[^a-z0-9+.-])([a-z0-9+.-]+):\/+/gi;
+const SCHEME_RUN = /(^|[^a-z0-9+.-])([a-z0-9+.-]+):[/\\]+/gi;
 const SCHEME_START = /(?:^|[+.-])[a-z]/i;
 const AUTHORIZATION_CREDENTIAL_LINE =
   /(\b(?:proxy[-_])?authorization\b["']?\s*[=:]\s*)[^\r\n]*/gi;
@@ -794,7 +794,13 @@ function redactWholeUrl(
   try {
     url = new URL(prepared);
   } catch {
-    return undefined;
+    // A marker in a host (`h.test;token="…"`) can break the parse: redact the
+    // URL as parsed, as a `URL` object is, whose host assignments are masked.
+    try {
+      url = new URL(value);
+    } catch {
+      return undefined;
+    }
   }
   const redacted = redactUrlValue(url, redactionMarker, depth);
   // A nested value that needed no redaction keeps its original spelling, so
@@ -913,10 +919,10 @@ function stripEmbeddedUserinfo(value: string): string {
     const scheme = run.slice(schemeOffset);
     const schemeStart = match.index + match[1].length + schemeOffset;
     const authorityStart = match.index + match[0].length;
-    const slashes = authorityStart - (schemeStart + scheme.length + 1);
+    const slashes = value.slice(schemeStart + scheme.length + 1, authorityStart);
     const special = SPECIAL_SCHEMES.has(scheme.toLowerCase());
-    if (schemeStart < cursor || (!special && slashes !== 2)) continue;
-    // A special scheme's authority also ends at `\`, which its parser reads as `/`.
+    // A file URL has no userinfo. A special scheme's parser reads `\` as `/`.
+    if (schemeStart < cursor || /^file$/i.test(scheme) || (!special && slashes !== "//")) continue;
     const delimiters = special ? "/\\?#" : "/?#";
     let at = -1;
     for (let index = authorityStart; index < value.length; index += 1) {
@@ -1001,6 +1007,10 @@ function maskQuotedCredentials(value: string, redactionMarker: string, depth: nu
     let end: number | undefined;
     if (quote.length === 1) {
       end = matchCredentialValue(value, quoteIndex)?.end;
+      // Below the budget an encoded spelling closes a raw quote as well.
+      const spelling = quote === '"' ? "%22" : "%27";
+      const closed = encoded && end !== undefined ? findEncodedQuotedEnd(value, quoteIndex + 1, spelling) : -1;
+      if (end !== undefined && closed < end && value.slice(closed - 3, closed) === spelling) end = closed;
     } else {
       end = findEncodedQuotedEnd(value, quoteIndex + 3, quote);
     }
