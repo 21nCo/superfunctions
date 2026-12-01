@@ -57,9 +57,8 @@ function readInto(headers: object, out: Pairs): boolean {
   }
   // A plain record from any realm (its prototype is null or a realm's root Object.prototype: a script's
   // {authorization: ...} has its VM realm's) is read by its own enumerable string properties; any other object
-  // through forEach only when it is a Map (by its internal slot, from any realm, through the intrinsic forEach) or
-  // Headers-like (get, append and forEach). A Set (whose forEach passes each element as name and value) or any other
-  // collection is unreadable.
+  // through forEach only as a Map (by its internal slot, any realm; the intrinsic forEach, none of its own members read)
+  // or Headers-like (get, append, forEach). A Set (forEach passes each element as name and value) is unreadable.
   const proto = Object.getPrototypeOf(headers) as object | null;
   if (proto === null || Object.getPrototypeOf(proto) === null) {
     for (const name of ownKeys(headers, () => (all = false))) {
@@ -71,15 +70,8 @@ function readInto(headers: object, out: Pairs): boolean {
     }
     return all;
   }
-  const visit = (value: unknown, name: unknown): void => {
-    all = push(out, name, value) && all;
-  };
-  // A Map is iterated through the intrinsic forEach; none of its own (overridable) members is read.
-  const isMap = safeRead(() => {
-    Map.prototype.has.call(headers, "");
-    return true;
-  });
-  if (isMap) {
+  const visit = (value: unknown, name: unknown): void => void (all = push(out, name, value) && all);
+  if (safeRead(() => (Map.prototype.has.call(headers, ""), true))) {
     Map.prototype.forEach.call(headers, visit);
     return all;
   }

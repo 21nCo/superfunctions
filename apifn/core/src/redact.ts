@@ -31,7 +31,7 @@ import { buildAutomaton, spansOf, type Automaton } from "./redact-automaton.js";
 import { urlTokens } from "./redact-scan.js";
 import { readHeaderMap } from "./header-map.js";
 import { splitParams, urlText, schemeOf, BARE_SCHEME, SPECIAL_SCHEMES, isRelativeRef, derivePieces, dropScan, keyedCuts, shortPieces, safe, nestedKind, isRootedUrl, suffixOf,
-  isFormBody, schemeStart, respelledNumbers, finalUrl, headerValue, setMember, memberName, SlotBudget, sameShape, entriesOf, type Shape, numberForms, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
+  isFormBody, schemeStart, respelledNumbers, finalUrl, headerValue, setMember, memberName, slotBudget, sameShape, entriesOf, type Shape, numberForms, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
 export { finalUrl, headerValue } from "./redact-syntax.js";
 import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, View, applyEdits, applySpans, blankMarkers, keywordSpans, mergeSpans, partitionSpans, partsOf, withoutMarkers, type UrlRange } from "./redact-text.js";
 import {
@@ -962,8 +962,8 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     return typeof value === "bigint" ? String(value) : value;
   };
   if (root === null || typeof root !== "object") return leaf(root);
-  const budget = new SlotBudget(MAX_JSON_MEMBERS);
-  const admit = (value: object): Shape | undefined => budget.admit(value) ?? void ctx.capture?.unparsed();
+  const budget = slotBudget(MAX_JSON_MEMBERS);
+  const admit = (value: object): Shape | undefined => budget(value) ?? void ctx.capture?.unparsed();
   const rootShape = admit(root); if (rootShape === undefined) return TOO_LARGE;
   const output: unknown = Array.isArray(root) ? [] : {};
   const seen = new Set<object>([root]);
