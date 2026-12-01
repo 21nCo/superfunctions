@@ -1,5 +1,6 @@
 import type { Route } from '@superfunctions/http';
 import { createAuthFnRouteMeta } from 'authfn/http/router';
+import { AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
 import { authenticateClient, handleOAuth, OAuthError, oauthJson, readFormBody } from '../http.js';
 import type { OAuthProviderRuntime } from '../runtime.js';
 import type { IssuedTokens } from '../store.js';
@@ -9,6 +10,26 @@ import { refreshAccessToken } from './refresh.js';
 
 export const OAUTH_TOKEN_PATH = '/oauth/token';
 
+function exchange(
+  runtime: OAuthProviderRuntime,
+  client: Awaited<ReturnType<typeof authenticateClient>>,
+  params: Map<string, string>
+): Promise<IssuedTokens> {
+  const grantType = params.get('grant_type');
+  if (grantType === 'authorization_code') {
+    return exchangeAuthorizationCode(runtime, client, params);
+  }
+  if (grantType === 'refresh_token') {
+    return refreshAccessToken(runtime, client, params);
+  }
+  if (grantType === OAUTH_DEVICE_CODE_GRANT_TYPE && runtime.config.deviceAuthorization) {
+    return exchangeDeviceCode(runtime, client, params);
+  }
+  throw grantType
+    ? new OAuthError('unsupported_grant_type', 'This grant type is not supported')
+    : new OAuthError('invalid_request', 'Parameter grant_type is required');
+}
+
 export function createTokenRoute(runtime: OAuthProviderRuntime): Route {
   return {
     method: 'POST',
@@ -17,18 +38,16 @@ export function createTokenRoute(runtime: OAuthProviderRuntime): Route {
     handler: (request) => handleOAuth(async () => {
       const params = await readFormBody(request);
       const client = await authenticateClient(runtime, request, params);
-      const grantType = params.get('grant_type');
       let issued: IssuedTokens;
-      if (grantType === 'authorization_code') {
-        issued = await exchangeAuthorizationCode(runtime, client, params);
-      } else if (grantType === 'refresh_token') {
-        issued = await refreshAccessToken(runtime, client, params);
-      } else if (grantType === OAUTH_DEVICE_CODE_GRANT_TYPE && runtime.config.deviceAuthorization) {
-        issued = await exchangeDeviceCode(runtime, client, params);
-      } else if (!grantType) {
-        throw new OAuthError('invalid_request', 'Parameter grant_type is required');
-      } else {
-        throw new OAuthError('unsupported_grant_type', 'This grant type is not supported');
+      try {
+        issued = await exchange(runtime, client, params);
+      } catch (error) {
+        // The credential index failed before the commit point: nothing was
+        // spent or returned, so the client may retry.
+        if (error instanceof AuthFnPlacementDirectoryUnavailableError) {
+          throw new OAuthError('temporarily_unavailable', 'Token issuance is temporarily unavailable; try again later', 503);
+        }
+        throw error;
       }
 
       // RFC 6749 5.1: the response carries Cache-Control: no-store.

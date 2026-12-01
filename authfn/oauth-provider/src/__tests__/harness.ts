@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { authfn, type AuthFnRuntimeConfig } from 'authfn';
+import { authfn, type AuthFnPlugin, type AuthFnRuntimeConfig } from 'authfn';
+import type { AuthFnCredentialPlacementConfig } from 'authfn/plugin-types';
+import { authFnMultiRegionEnvironment } from 'authfn/core/regions';
 import { createUser } from 'authfn/core/users';
 import { issueSession } from 'authfn/core/sessions';
 import Database from 'better-sqlite3';
@@ -64,8 +66,14 @@ export function challengeFor(verifier: string): string {
   return createHash('sha256').update(verifier).digest('base64url');
 }
 
-export function createProviderApp(config?: OAuthProviderPluginConfig) {
-  return authfn({ scopes: REGISTRY, plugins: [authFnOAuthProviderPlugin(config)] });
+/** Stands in for `authFnMultiRegionPlugin()`, which this package does not depend on. */
+const MULTI_REGION_PLUGIN: AuthFnPlugin<'multiRegion'> = { name: 'multiRegion' };
+
+export function createProviderApp(config?: OAuthProviderPluginConfig, multiRegion = false) {
+  return authfn({
+    scopes: REGISTRY,
+    plugins: multiRegion ? [authFnOAuthProviderPlugin(config), MULTI_REGION_PLUGIN] : [authFnOAuthProviderPlugin(config)]
+  });
 }
 
 type Adapter = AuthFnRuntimeConfig['database'];
@@ -227,9 +235,13 @@ export async function setupProvider(
     device?: Omit<OAuthDeviceAuthorizationConfig, 'verification'>;
     /** Plugin config, such as a custom `schema`; the SQL tables follow the resulting app schema. */
     plugin?: OAuthProviderPluginConfig;
+    /** Opts the cell in to credential placement through the multi-region environment. */
+    credentialPlacement?: AuthFnCredentialPlacementConfig;
+    /** The signed-in user's email (default `user@example.com`). */
+    email?: string;
   } = {}
 ) {
-  const app = () => createProviderApp(options.plugin);
+  const app = () => createProviderApp(options.plugin, options.credentialPlacement !== undefined);
   const raw = options.sql ? sqliteAdapter(app()) : memoryAdapter({ debug: false });
   // Tests read and write rows the way the server does: through the schema.
   const database = options.sql ? wrapWithSchema(raw, app().getSchema()) : raw;
@@ -240,6 +252,9 @@ export async function setupProvider(
   const verifications: OAuthDeviceVerificationInput[] = [];
   const createInstance = () => app().createServer({
     database: control.database,
+    ...(options.credentialPlacement
+      ? { environment: authFnMultiRegionEnvironment({ credentialPlacement: options.credentialPlacement }) }
+      : {}),
     pluginRuntime: {
       oauthProvider: {
         clients: [RFC6749_CLIENT, MCP_HOST, RHOMBUS, ...(options.clients ?? [])],
@@ -267,7 +282,7 @@ export async function setupProvider(
   const server = createInstance();
 
   const coreConfig: AuthFnRuntimeConfig = { database, namespace: 'authfn', plugins: [], scopes: REGISTRY };
-  const user = await createUser(coreConfig, { primaryEmail: 'user@example.com' });
+  const user = await createUser(coreConfig, { primaryEmail: options.email ?? 'user@example.com' });
   const session = await issueSession(coreConfig, {}, { userId: user.id, methods: ['password'] });
   const names = await server.cookieNamesForRequest(new Request(`${ORIGIN}/auth/session`));
   const cookie = `${names.sessionCookieName}=${session.sessionToken}; ${names.csrfCookieName}=${session.csrfToken}`;

@@ -1,0 +1,325 @@
+import { describe, expect, it } from 'vitest';
+import { createRouter, type Router } from '@superfunctions/http';
+import type { AuthFnRuntimeConfig } from 'authfn';
+import {
+  createAuthFnBearerIdentityResolver,
+  createInMemoryAuthFnCredentialPlacementIndex,
+  hashAuthFnCredential,
+  type AuthFnCredentialPlacementIndex
+} from 'authfn/core/credential-placement';
+import { backfillAuthFnCredentialPlacements } from 'authfn/core/credential-placement-lifecycle';
+import { AuthFnConflictError } from 'authfn/core/errors';
+import {
+  authFnVerifiedRoutingIdentityKey,
+  createAuthFnCanonicalGateway,
+  createAuthFnCellPlacementMiddleware,
+  createInMemoryAuthFnPlacementDirectory,
+  createInMemoryAuthFnRoutingReplayStore
+} from 'authfn/core/gateway-routing';
+import type { AuthFnIdentityPlacementDirectoryAdapter, AuthFnRoutingKeyring } from 'authfn/plugin-types';
+import { authFnOAuthProviderPlugin, revokeOAuthGrant, verifyOAuthAccessToken } from '../index.js';
+import {
+  claimCode,
+  createGrantWithCode,
+  findGrant,
+  findToken,
+  revokeGrant,
+  stageTokens,
+  type OAuthStore
+} from '../store.js';
+import { MEMOTRON, RFC6749_CLIENT, RFC7636_CHALLENGE, setupProvider } from './harness.js';
+
+const AUTHORITY = 'https://api.example.com';
+const keyring: AuthFnRoutingKeyring = { active: { keyId: 'routing-test', secret: 'test-routing-secret-with-enough-entropy' } };
+/** The test cells' stable placement key for a user ID. */
+const idOf = (userId: string) => `user:${userId}`;
+
+type Provider = Awaited<ReturnType<typeof setupProvider>>;
+
+/** The index reads the cells' shared test clock. */
+function createIndex(options: { failPuts?: { value: boolean } } = {}) {
+  const clock = { now: () => new Date('2026-11-14T00:00:00.000Z') };
+  const inner = createInMemoryAuthFnCredentialPlacementIndex({ now: () => clock.now() });
+  const index: AuthFnCredentialPlacementIndex = {
+    ...inner,
+    put: async (input) => {
+      if (options.failPuts?.value) throw new Error('index connection refused');
+      return inner.put(input);
+    }
+  };
+  return { index, clock };
+}
+
+/** Two OAuth provider cells behind the slice 1 gateway, sharing one credential placement index. */
+async function createCells(options: { failPuts?: { value: boolean } } = {}) {
+  const { index, clock } = createIndex(options);
+  const credentialPlacement = { index, identityKeyForUserId: idOf };
+  const us = await setupProvider({ credentialPlacement, email: 'ada@example.com' });
+  const eu = await setupProvider({ credentialPlacement, email: 'grace@example.com' });
+  clock.now = us.now;
+  const directory = createInMemoryAuthFnPlacementDirectory([
+    { identityKey: idOf(us.user.id), regionId: 'us-east-1', epoch: 1, state: 'active', updatedAt: '2026-11-14T00:00:00.000Z' },
+    { identityKey: idOf(eu.user.id), regionId: 'eu-west-1', epoch: 1, state: 'active', updatedAt: '2026-11-14T00:00:00.000Z' }
+  ]);
+  const executed: string[] = [];
+  const cells = new Map<string, Router>([
+    ['us-east-1', resourceCell('us-east-1', us, directory, executed)],
+    ['eu-west-1', resourceCell('eu-west-1', eu, directory, executed)]
+  ]);
+  const gateway = createAuthFnCanonicalGateway<Router>({
+    publicAuthority: AUTHORITY,
+    placementDirectory: directory,
+    keyring,
+    resolveIdentity: () => { throw new Error('only resource routes are used here'); },
+    selectInitialRegion: () => 'us-east-1',
+    resolveCell: (regionId) => {
+      const target = cells.get(regionId);
+      return target ? { regionId, audience: `cell:${regionId}`, target } : null;
+    },
+    dispatch: (target, request) => target.handle(request),
+    resourceRoutes: {
+      classify: (request) => (new URL(request.url).pathname === '/mcp' ? 'mcp' : null),
+      resolveIdentity: createAuthFnBearerIdentityResolver({ index }),
+      challenge: () => Response.json({ error: 'host-challenge' }, { status: 401 })
+    }
+  });
+  const call = async (token: string) => {
+    const response = await gateway.handle(new Request(`${AUTHORITY}/mcp`, { headers: { authorization: `Bearer ${token}` } }));
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+  const advance = (seconds: number) => { us.advance(seconds); eu.advance(seconds); };
+  const store = (cell: Provider): OAuthStore => ({ database: cell.database, namespace: 'authfn', credentialPlacement: { index, identityKeyForUserId: idOf } });
+  return { index, us, eu, call, advance, executed, store };
+}
+
+function resourceCell(regionId: string, provider: Provider, directory: AuthFnIdentityPlacementDirectoryAdapter, executed: string[]): Router {
+  const middleware = createAuthFnCellPlacementMiddleware({ basePath: '/auth' }, {
+    routing: {
+      mode: 'gateway',
+      publicAuthority: AUTHORITY,
+      placementDirectory: directory,
+      identityKeyForIdentifier: (identifier) => identifier,
+      identityKeyForUserId: idOf,
+      cell: { regionId, audience: `cell:${regionId}`, keyring, replayStore: createInMemoryAuthFnRoutingReplayStore() }
+    }
+  }, { unsignedGlobalRoutes: 'none' });
+  if (!middleware) throw new Error('cell middleware missing');
+  return createRouter({
+    middleware: [middleware],
+    routes: [{
+      method: 'GET',
+      path: '/mcp',
+      handler: async (request) => {
+        // The cell verifies the token under its own validity rule; the index only routed it here.
+        const token = request.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
+        const info = await verifyOAuthAccessToken({ database: provider.database }, token, { resource: MEMOTRON, now: provider.now });
+        if (!info || idOf(info.userId) !== authFnVerifiedRoutingIdentityKey(request)) {
+          return Response.json({ error: 'cell-refused', regionId }, { status: 401 });
+        }
+        executed.push(regionId);
+        return Response.json({ executedIn: regionId });
+      }
+    }]
+  });
+}
+
+/** Issues a code for the cell's user without the browser half, for staging tokens directly. */
+async function issueCode(provider: Provider, store: OAuthStore) {
+  const { grantId } = await createGrantWithCode(store, {
+    clientId: RFC6749_CLIENT.clientId,
+    userId: provider.user.id,
+    resource: MEMOTRON,
+    scopes: ['memotron:read'],
+    redirectUri: RFC6749_CLIENT.redirectUris[0],
+    codeChallenge: RFC7636_CHALLENGE,
+    now: provider.now()
+  });
+  const grant = (await findGrant(store, grantId))!;
+  const codes = await store.database.findMany<{ id: string }>({
+    model: 'oauth_provider_codes',
+    where: [{ field: 'grantId', operator: 'eq', value: grantId }],
+    namespace: 'authfn'
+  });
+  return { grant, codeId: codes[0].id };
+}
+
+const challenged = { status: 401, body: { error: 'host-challenge' } };
+
+describe('OAuth provider credential placements', () => {
+  it('routes committed access tokens to their issuing cell and challenges revoked and expired ones', async () => {
+    const { index, us, eu, call, advance, executed } = await createCells();
+    const usTokens = await us.obtainTokens();
+    const euTokens = await eu.obtainTokens();
+    expect(await index.resolve(hashAuthFnCredential(usTokens.access_token))).toEqual({
+      credentialHash: hashAuthFnCredential(usTokens.access_token),
+      identityKey: idOf(us.user.id),
+      expiresAt: '2026-11-14T01:00:00.000Z'
+    });
+    expect(await index.resolve(hashAuthFnCredential(usTokens.refresh_token))).toMatchObject({
+      identityKey: idOf(us.user.id),
+      expiresAt: '2026-12-14T00:00:00.000Z'
+    });
+
+    expect(await call(usTokens.access_token)).toEqual({ status: 200, body: { executedIn: 'us-east-1' } });
+    expect(await call(euTokens.access_token)).toEqual({ status: 200, body: { executedIn: 'eu-west-1' } });
+
+    expect((await us.revoke(usTokens.access_token)).status).toBe(200);
+    expect(await call(usTokens.access_token)).toEqual(challenged);
+
+    advance(3600);
+    expect(await call(euTokens.access_token)).toEqual(challenged);
+    expect(executed).toEqual(['us-east-1', 'eu-west-1']);
+  });
+
+  it('retires a rotated refresh token and every token of a revoked grant', async () => {
+    const { index, us, call, store } = await createCells();
+    const first = await us.obtainTokens();
+    const rotated = await (await us.refresh(first.refresh_token)).json() as { access_token: string; refresh_token: string };
+    expect(await index.resolve(hashAuthFnCredential(first.refresh_token))).toBeNull();
+    expect(await index.resolve(hashAuthFnCredential(rotated.refresh_token))).toMatchObject({ identityKey: idOf(us.user.id) });
+    expect((await call(rotated.access_token)).status).toBe(200);
+    expect((await call(first.access_token)).status).toBe(200);
+
+    // Revoking the refresh token revokes its grant, with every access token issued under it.
+    expect((await us.revoke(rotated.refresh_token)).status).toBe(200);
+    for (const token of [first.access_token, rotated.access_token]) expect(await call(token)).toEqual(challenged);
+    expect(await index.resolve(hashAuthFnCredential(rotated.refresh_token))).toBeNull();
+
+    // A host revoking a grant on the cell passes the cell's placement with its store.
+    const other = await us.obtainTokens();
+    const grantId = (await findToken(store(us), other.access_token))!.grantId;
+    expect(await revokeOAuthGrant(store(us), grantId, { now: us.now })).toBe(true);
+    for (const token of [other.access_token, other.refresh_token]) {
+      expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
+    }
+    expect(await call(other.access_token)).toEqual(challenged);
+  });
+
+  it('returns no tokens and spends no code when the index fails during the exchange', async () => {
+    const failPuts = { value: true };
+    const { us, call } = await createCells({ failPuts });
+    const callback = await us.authorize();
+    const code = callback.searchParams.get('code')!;
+
+    const refused = await us.exchange(code);
+    expect(refused.status).toBe(503);
+    const body = await refused.json() as Record<string, unknown>;
+    expect(body.error).toBe('temporarily_unavailable');
+    expect(body).not.toHaveProperty('access_token');
+
+    // The code is still unspent: a retry once the index recovers succeeds.
+    failPuts.value = false;
+    const retried = await us.exchange(code);
+    expect(retried.status).toBe(200);
+    const tokens = await retried.json() as { access_token: string };
+    expect((await call(tokens.access_token)).status).toBe(200);
+  });
+
+  it('never authenticates a staged token whose claim lost or never committed', async () => {
+    const { index, us, call, store } = await createCells();
+    const cellStore = store(us);
+    const { grant, codeId } = await issueCode(us, cellStore);
+    const winner = await stageTokens(cellStore, grant, grant.scopes, us.now(), codeId);
+    const loser = await stageTokens(cellStore, grant, grant.scopes, us.now(), codeId);
+    const unclaimed = await issueCode(us, cellStore);
+    const uncommitted = await stageTokens(cellStore, unclaimed.grant, unclaimed.grant.scopes, us.now(), unclaimed.codeId);
+    expect(await claimCode(cellStore, codeId, us.now(), winner.claimId)).toBe(true);
+    expect(await claimCode(cellStore, codeId, us.now(), loser.claimId)).toBe(false);
+
+    // Their entries were written before the claim, so they route; the cell refuses them.
+    for (const staged of [loser, uncommitted]) {
+      expect(await index.resolve(hashAuthFnCredential(staged.tokens.accessToken))).not.toBeNull();
+      expect(await call(staged.tokens.accessToken)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+    }
+    expect(await call(winner.tokens.accessToken)).toEqual({ status: 200, body: { executedIn: 'us-east-1' } });
+
+    // The losing exchange revokes the grant as a replay, which retires every staged entry.
+    await revokeGrant(cellStore, grant.id, 'code_replay', us.now());
+    for (const staged of [winner, loser]) {
+      expect(await call(staged.tokens.accessToken)).toEqual(challenged);
+      // A delayed issuance write landing after the revocation cannot restore the entry.
+      const write = {
+        credentialHash: hashAuthFnCredential(staged.tokens.accessToken),
+        identityKey: idOf(us.user.id),
+        expiresAt: staged.records[0].expiresAt
+      };
+      await expect(index.put(write)).rejects.toBeInstanceOf(AuthFnConflictError);
+      expect(await index.resolve(write.credentialHash)).toBeNull();
+    }
+  });
+
+  it('backfills a cell twice and reads back the same valid entries', async () => {
+    const { index, clock } = createIndex();
+    // The cell's tokens from before it opted in.
+    const cell = await setupProvider();
+    clock.now = cell.now;
+    const store: OAuthStore = { database: cell.database, namespace: 'authfn' };
+    const expiredAccess = await cell.obtainTokens();
+    cell.advance(3600);
+    const live = await cell.obtainTokens();
+    const spent = await cell.obtainTokens();
+    const rotated = await (await cell.refresh(spent.refresh_token)).json() as { access_token: string; refresh_token: string };
+    const revokedGrant = await cell.obtainTokens();
+    await cell.revoke(revokedGrant.refresh_token);
+    const revokedAccess = await cell.obtainTokens();
+    await cell.revoke(revokedAccess.access_token);
+    const unclaimed = await issueCode(cell, store);
+    const staged = (await stageTokens(store, unclaimed.grant, unclaimed.grant.scopes, cell.now(), unclaimed.codeId)).tokens;
+
+    const valid = [
+      expiredAccess.refresh_token,
+      live.access_token,
+      live.refresh_token,
+      spent.access_token,
+      rotated.access_token,
+      rotated.refresh_token,
+      revokedAccess.refresh_token
+    ];
+    const invalid = [
+      expiredAccess.access_token,
+      spent.refresh_token,
+      revokedGrant.access_token,
+      revokedGrant.refresh_token,
+      revokedAccess.access_token,
+      staged.accessToken,
+      staged.refreshToken
+    ];
+    const readBack = () => Promise.all([...valid, ...invalid].map((token) => index.resolve(hashAuthFnCredential(token))));
+    expect((await readBack()).every((entry) => entry === null)).toBe(true);
+
+    const config = { database: cell.database, namespace: 'authfn', plugins: [authFnOAuthProviderPlugin()] } as unknown as AuthFnRuntimeConfig;
+    const placement = { index, identityKeyForUserId: idOf };
+    const first = await backfillAuthFnCredentialPlacements(config, { placement, now: cell.now, pageSize: 3 });
+    expect(first).toEqual({
+      indexed: 7,
+      unchanged: 0,
+      retired: 0,
+      conflicts: 0,
+      skipped: {
+        'expired:oauth_access_token': 1,
+        'rotated:oauth_refresh_token': 1,
+        'revoked:oauth_access_token': 2,
+        'revoked:oauth_refresh_token': 1,
+        'uncommitted:oauth_access_token': 1,
+        'uncommitted:oauth_refresh_token': 1
+      }
+    });
+    const entries = await readBack();
+    const owner = idOf(cell.user.id);
+    expect(entries.slice(0, valid.length)).toEqual(valid.map((token) => expect.objectContaining({
+      credentialHash: hashAuthFnCredential(token),
+      identityKey: owner
+    })));
+    expect(entries.slice(valid.length)).toEqual(invalid.map(() => null));
+
+    const second = await backfillAuthFnCredentialPlacements(config, { placement, now: cell.now });
+    expect(second).toEqual({ ...first, indexed: 0, unchanged: 7 });
+    expect(await readBack()).toEqual(entries);
+
+    // A token revoked on the cell after a backfill loses its entry on the next one.
+    await cell.revoke(live.access_token);
+    const third = await backfillAuthFnCredentialPlacements(config, { placement, now: cell.now });
+    expect(third).toMatchObject({ indexed: 0, unchanged: 6, retired: 1 });
+    expect(await index.resolve(hashAuthFnCredential(live.access_token))).toBeNull();
+  });
+});

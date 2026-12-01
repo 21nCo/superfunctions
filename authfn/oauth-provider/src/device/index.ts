@@ -25,6 +25,7 @@ import {
   createGrant,
   findLiveGrant,
   readGeneration,
+  retireTokenPlacements,
   revokeGrant,
   stageTokens,
   type IssuedTokens
@@ -472,12 +473,14 @@ export async function exchangeDeviceCode(
   }
   // As for a code: the staged tokens become valid only when the claim on the
   // device code commits, and a concurrent exchange that loses is a replay.
-  const { tokens, claimId } = await stageTokens(runtime.store, grant, grant.scopes, issuedAt, record.id);
+  const { tokens, claimId, records } = await stageTokens(runtime.store, grant, grant.scopes, issuedAt, record.id);
   if (!(await claimDeviceCode(runtime.store, record.id, issuedAt, claimId))) {
     await revokeGrant(runtime.store, record.grantId, 'code_replay', issuedAt);
     throw deviceError('invalid_grant', 'Device code has already been used');
   }
   if (!(await findLiveGrant(runtime.store, record.grantId))) {
+    // The tokens are already inert; retiring their entries is best effort.
+    await retireTokenPlacements(runtime.store, records, issuedAt).catch(() => undefined);
     throw deviceError('invalid_grant', 'Authorization grant is no longer valid');
   }
   return tokens;

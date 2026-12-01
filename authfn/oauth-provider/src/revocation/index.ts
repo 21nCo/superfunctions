@@ -27,7 +27,7 @@ export function createRevocationRoute(runtime: OAuthProviderRuntime): Route {
         if (record.kind === 'refresh') {
           await revokeGrant(runtime.store, record.grantId, 'revoked', now);
         } else {
-          await revokeToken(runtime.store, record.id, now);
+          await revokeToken(runtime.store, record, now);
         }
       }
       return new Response(null, { status: 200, headers: { 'cache-control': 'no-store' } });

@@ -1,6 +1,7 @@
 import type { ConditionalKVStoreAdapter, TableSchema } from '@superfunctions/db';
 import type { ObservabilityInput } from '@superfunctions/observability';
 import type { AuthFnPlugin } from './types.js';
+import type { AuthFnCredentialPlacementIndex } from './core/credential-placement.js';
 import type {
   AuthFnCookieConfig,
   AuthFnDeliveryMessageResolver,
@@ -269,6 +270,24 @@ export type AuthFnCanonicalRoutingConfig =
   | AuthFnDirectRoutingConfig
   | AuthFnGatewayRoutingConfig;
 
+/**
+ * Opts a regional cell in to maintaining bearer credential placements: API
+ * keys and OAuth access and refresh tokens it issues are indexed before they
+ * are returned, and their entries are retired when they are revoked or
+ * rotated. Run `backfillAuthFnCredentialPlacements` for credentials issued
+ * before opting in. Without it, issuance and revocation are unchanged.
+ */
+export interface AuthFnCredentialPlacementConfig {
+  /** The credential placement index the canonical gateway resolves bearer credentials through. */
+  index: AuthFnCredentialPlacementIndex;
+  /**
+   * Resolves a persisted user ID to its stable placement key. Defaults to
+   * `routing.identityKeyForUserId` in gateway mode; it must return the key
+   * the gateway's placement directory uses for that user.
+   */
+  identityKeyForUserId?: (userId: string) => string | Promise<string>;
+}
+
 export interface MultiRegionPluginConfig extends AuthFnBundledPluginConfig {
 }
 
@@ -283,6 +302,8 @@ export interface MultiRegionPluginRuntimeConfig {
   observability?: ObservabilityInput<AuthFnEvent>;
   /** Canonical-gateway routing. Omit (or use direct) for legacy regional clients. */
   routing?: AuthFnCanonicalRoutingConfig;
+  /** Maintains the gateway's bearer credential placement index from this cell. Off by default. */
+  credentialPlacement?: AuthFnCredentialPlacementConfig;
 }
 
 export type AuthFnPluginFactory<TConfig extends AuthFnBundledPluginConfig> = (

@@ -5,6 +5,7 @@ import type { Route, Router } from '@superfunctions/http';
 import type { ObservationEvent, ObservabilityInput, SuperfunctionObservability } from '@superfunctions/observability';
 import type { AuthFnErrorCode } from './core/errors.js';
 import type { AuthFnScopeRegistry } from './core/scopes.js';
+import type { AuthFnCredentialPlacementSource } from './core/credential-placement-lifecycle.js';
 export {
   AuthFnAdminAmbiguousUserError,
   AuthFnAdminConfigError,
@@ -546,6 +547,8 @@ export interface AuthFnPlugin<
   hooks?: Partial<AuthFnHooks>;
   hookFailurePolicy?: Partial<Record<keyof AuthFnHooks, AuthFnHookFailurePolicy>>;
   validateConfig?: (config: AuthFnRuntimeConfig) => void;
+  /** The bearer credentials this plugin stores, read by `backfillAuthFnCredentialPlacements`. */
+  credentialPlacementSource?: (config: AuthFnRuntimeConfig) => AuthFnCredentialPlacementSource;
 }
 
 export type AuthFnAnyPlugin = AuthFnPlugin<string, object, boolean>;

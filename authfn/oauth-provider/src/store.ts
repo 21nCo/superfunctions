@@ -5,6 +5,14 @@ import {
   type AuthFnSchemaDefinition
 } from 'authfn';
 import { findActiveApiKeyOwner } from 'authfn/core/api-keys';
+import {
+  indexAuthFnCredentialPlacement,
+  retireAuthFnCredentialPlacement,
+  type AuthFnCredentialPlacementSource,
+  type AuthFnResolvedCredentialPlacement,
+  type AuthFnStoredCredential,
+  type AuthFnStoredCredentialStatus
+} from 'authfn/core/credential-placement-lifecycle';
 import { hashSecret } from 'authfn/core/sessions';
 import { createDeviceSchema, DEVICE_CODE_ID_PREFIX, DEVICE_CODE_MODEL } from './device/store.js';
 import { createRegistrationSchema } from './registration/store.js';
@@ -24,6 +32,13 @@ import {
 export interface OAuthStore {
   database: AuthFnRuntimeConfig['database'];
   namespace?: string;
+  /**
+   * An opted-in cell's credential placement (`resolveAuthFnCredentialPlacement`).
+   * With it, issued tokens are indexed before they are returned, and revoking
+   * a token or grant retires their entries. Hosts calling `revokeOAuthGrant`
+   * or `disconnectOAuthClient` on such a cell pass it too.
+   */
+  credentialPlacement?: AuthFnResolvedCredentialPlacement | null;
 }
 
 const MODELS = {
@@ -300,7 +315,43 @@ export async function findLiveGrant(store: OAuthStore, grantId: string): Promise
  */
 export async function revokeGrant(store: OAuthStore, grantId: string, reason: string, now: Date): Promise<boolean> {
   const data = { revokedAt: now, revokedReason: reason, updatedAt: now };
-  return claimIfUnset(store, MODELS.grants, grantId, ['revokedAt'], data);
+  const revoked = await claimIfUnset(store, MODELS.grants, grantId, ['revokedAt'], data);
+  // Also after an earlier revocation, so a retry retires what a failed one left.
+  await retireGrantTokenPlacements(store, grantId, now);
+  return revoked;
+}
+
+/**
+ * Retires the routing entries of every unexpired token issued under a revoked
+ * grant, staged ones included. Index failures propagate; the grant stays revoked.
+ */
+async function retireGrantTokenPlacements(store: OAuthStore, grantId: string, now: Date): Promise<void> {
+  if (!store.credentialPlacement) return;
+  const tokens = await store.database.findMany<OAuthTokenRecord>({
+    model: MODELS.tokens,
+    where: [{ field: 'grantId', operator: 'eq', value: grantId }],
+    namespace: namespace(store)
+  });
+  await retireTokenPlacements(store, tokens, now);
+}
+
+/**
+ * Retires the routing entries of tokens that can no longer be used (revoked,
+ * rotated, or issued under a grant that ended). An expired token is skipped:
+ * its entry no longer routes. Index failures propagate.
+ */
+export async function retireTokenPlacements(store: OAuthStore, records: OAuthTokenRecord[], now: Date): Promise<void> {
+  const placement = store.credentialPlacement;
+  if (!placement) return;
+  for (const record of records) {
+    if (record.expiresAt.getTime() > now.getTime()) {
+      await retireAuthFnCredentialPlacement(placement, tokenCredential(record)); // NOSONAR S9382: one entry at a time bounds index load
+    }
+  }
+}
+
+function tokenCredential(record: OAuthTokenRecord): AuthFnStoredCredential {
+  return { credentialHash: record.tokenHash, userId: record.userId, expiresAt: record.expiresAt };
 }
 
 export interface IssuedTokens {
@@ -308,6 +359,13 @@ export interface IssuedTokens {
   refreshToken: string;
   accessTokenExpiresIn: number;
   scopes: string[];
+}
+
+export interface StagedTokens {
+  tokens: IssuedTokens;
+  claimId: string;
+  /** The staged access and refresh token rows. */
+  records: OAuthTokenRecord[];
 }
 
 /**
@@ -319,6 +377,11 @@ export interface IssuedTokens {
  * it leaves the source unspent and the staged rows inert; a lost race leaves
  * the loser's rows inert. If the response is lost after the claim, a retry is
  * a replay, which revokes the grant (RFC 6749 4.1.2).
+ *
+ * On a cell with credential placement, both tokens are indexed after they are
+ * staged and before the claim: an index failure throws before the commit
+ * point, leaving the source unspent and the staged rows inert. An entry
+ * never makes a token valid: the cell still requires the committed claim.
  */
 export async function stageTokens(
   store: OAuthStore,
@@ -326,7 +389,7 @@ export async function stageTokens(
   scopes: string[],
   now: Date,
   sourceId: string
-): Promise<{ tokens: IssuedTokens; claimId: string }> {
+): Promise<StagedTokens> {
   const accessToken = createSecret('oat');
   const refreshToken = createSecret('ort');
   const claimId = createIdentifier('ocl');
@@ -359,7 +422,15 @@ export async function stageTokens(
   };
   await insert(store, MODELS.tokens, access);
   await insert(store, MODELS.tokens, refresh);
-  return { tokens: { accessToken, refreshToken, accessTokenExpiresIn: OAUTH_ACCESS_TOKEN_TTL_SECONDS, scopes }, claimId };
+  if (store.credentialPlacement) {
+    await indexAuthFnCredentialPlacement(store.credentialPlacement, tokenCredential(access));
+    await indexAuthFnCredentialPlacement(store.credentialPlacement, tokenCredential(refresh));
+  }
+  return {
+    tokens: { accessToken, refreshToken, accessTokenExpiresIn: OAUTH_ACCESS_TOKEN_TTL_SECONDS, scopes },
+    claimId,
+    records: [access, refresh]
+  };
 }
 
 export function findToken(store: OAuthStore, token: string): Promise<OAuthTokenRecord | null> {
@@ -374,13 +445,15 @@ export function claimRefreshToken(store: OAuthStore, tokenId: string, now: Date,
   return claimIfUnset(store, MODELS.tokens, tokenId, ['rotatedAt', 'revokedAt'], { rotatedAt: now }, claimId);
 }
 
-export async function revokeToken(store: OAuthStore, tokenId: string, now: Date): Promise<void> {
+/** Revokes one token and retires its routing entry; repeating it retires what a failed one left. */
+export async function revokeToken(store: OAuthStore, record: OAuthTokenRecord, now: Date): Promise<void> {
   await store.database.updateMany({
     model: MODELS.tokens,
-    where: whereId(tokenId, ['revokedAt']),
+    where: whereId(record.id, ['revokedAt']),
     data: { revokedAt: now },
     namespace: namespace(store)
   });
+  await retireTokenPlacements(store, [record], now);
 }
 
 /**
@@ -417,13 +490,62 @@ export async function activeTokenState(
   if (record.kind !== kind || record.revokedAt || record.expiresAt.getTime() <= now.getTime()) {
     return null;
   }
-  const sourceModel = sourceModelOf(record.sourceId);
-  const source = await findBy<{ claimId?: string | null }>(store, sourceModel, 'id', record.sourceId);
-  if (!source?.claimId || source.claimId !== record.issuingClaimId) {
+  if (!(await isCommittedToken(store, record))) {
     return null;
   }
   const grant = await findLiveGrant(store, record.grantId);
   return grant ? { record, grant } : null;
+}
+
+/** The claim that issued the token committed: its source stores `issuingClaimId`. */
+async function isCommittedToken(store: OAuthStore, record: OAuthTokenRecord): Promise<boolean> {
+  const source = await findBy<{ claimId?: string | null }>(store, sourceModelOf(record.sourceId), 'id', record.sourceId);
+  return Boolean(source?.claimId) && source?.claimId === record.issuingClaimId;
+}
+
+/**
+ * The stored OAuth access and refresh tokens of one cell for
+ * `backfillAuthFnCredentialPlacements`, paged by token ID, each with its
+ * state under the token validity rule: expired, revoked (the token or its
+ * grant), rotated (a spent refresh token), uncommitted (its issuing claim
+ * never committed, as for a lost race) or live. The user's state is checked
+ * at every use, not here.
+ */
+export function createOAuthCredentialPlacementSource(store: OAuthStore): AuthFnCredentialPlacementSource {
+  return {
+    async *scan({ now, pageSize }) {
+      let after: string | undefined;
+      for (;;) {
+        const page = await store.database.findMany<OAuthTokenRecord>({
+          model: MODELS.tokens,
+          where: after === undefined ? [] : [{ field: 'id', operator: 'gt', value: after }],
+          orderBy: [{ field: 'id', direction: 'asc' }],
+          limit: pageSize,
+          namespace: namespace(store)
+        });
+        const grants = new Map<string, Promise<OAuthGrantRecord | null>>();
+        for (const record of page) {
+          if (!grants.has(record.grantId)) grants.set(record.grantId, findGrant(store, record.grantId));
+          const status = await storedTokenStatus(store, record, await grants.get(record.grantId)!, now); // NOSONAR S9382: paged scan
+          yield { kind: `oauth_${record.kind}_token`, ...tokenCredential(record), status };
+        }
+        if (page.length < pageSize) return;
+        after = page[page.length - 1].id;
+      }
+    }
+  };
+}
+
+async function storedTokenStatus(
+  store: OAuthStore,
+  record: OAuthTokenRecord,
+  grant: OAuthGrantRecord | null,
+  now: Date
+): Promise<AuthFnStoredCredentialStatus> {
+  if (record.expiresAt.getTime() <= now.getTime()) return 'expired';
+  if (record.revokedAt || !grant || grant.revokedAt) return 'revoked';
+  if (record.kind === 'refresh' && record.rotatedAt) return 'rotated';
+  return (await isCommittedToken(store, record)) ? 'live' : 'uncommitted';
 }
 
 /** The user exists and is not disabled; shared with the API-key owner rule. */
@@ -512,6 +634,9 @@ export async function disconnectOAuthClient(
   for (const grant of grants) {
     if (!grant.revokedAt && (await revokeGrant(store, grant.id, 'revoked', now))) { // NOSONAR S9382: sequential by design (required order above)
       revoked += 1;
+    } else if (grant.revokedAt) {
+      // A retry also retires what an earlier, failed disconnect left routable.
+      await retireGrantTokenPlacements(store, grant.id, now); // NOSONAR S9382: sequential by design (required order above)
     }
   }
   return revoked;

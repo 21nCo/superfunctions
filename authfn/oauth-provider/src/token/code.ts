@@ -5,6 +5,7 @@ import {
   claimCode,
   findCode,
   findLiveGrant,
+  retireTokenPlacements,
   revokeGrant,
   stageTokens,
   type IssuedTokens
@@ -66,7 +67,7 @@ export async function exchangeAuthorizationCode(
   // The tokens are staged first; the conditional claim on the code commits
   // them and is the single-use guarantee: a concurrent redemption that loses
   // the race is a replay, and its staged tokens never become valid.
-  const { tokens, claimId } = await stageTokens(runtime.store, grant, grant.scopes, now, record.id);
+  const { tokens, claimId, records } = await stageTokens(runtime.store, grant, grant.scopes, now, record.id);
   if (!(await claimCode(runtime.store, record.id, now, claimId))) {
     await revokeGrant(runtime.store, record.grantId, 'code_replay', now);
     throw invalidGrant('Authorization code has already been used');
@@ -74,6 +75,8 @@ export async function exchangeAuthorizationCode(
   // A disconnect, revocation or user removal that completed before the claim
   // committed wins: the code stays spent and its tokens are inert.
   if (!(await findLiveGrant(runtime.store, record.grantId))) {
+    // The tokens are already inert; retiring their entries is best effort.
+    await retireTokenPlacements(runtime.store, records, now).catch(() => undefined);
     throw invalidGrant('Authorization grant is no longer valid');
   }
   return tokens;

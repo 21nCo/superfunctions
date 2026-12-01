@@ -9,7 +9,13 @@ import {
   type AuthFnPluginRuntimeContext,
   type AuthFnSchemaDefinition
 } from 'authfn';
-import { createApiKey, listApiKeysForUser, revokeApiKeyById } from 'authfn/core/api-keys';
+import {
+  createApiKey,
+  createApiKeyCredentialPlacementSource,
+  listApiKeysForUser,
+  revokeApiKeyById
+} from 'authfn/core/api-keys';
+import { resolveAuthFnCredentialPlacement } from 'authfn/core/credential-placement-lifecycle';
 import { assertValidCsrf, requireCookieSession } from 'authfn/core/sessions';
 import { createAuthFnRouteMeta } from 'authfn/http/router';
 import { jsonSuccess } from 'authfn/http/envelopes';
@@ -52,7 +58,8 @@ export function authFnApiKeyPlugin(
   return {
     name: 'apiKey',
     schema: () => options.schema ?? createApiKeySchema(),
-    routes: (ctx) => createApiKeyRoutes(ctx, options)
+    routes: (ctx) => createApiKeyRoutes(ctx, options),
+    credentialPlacementSource: (runtimeConfig) => createApiKeyCredentialPlacementSource(runtimeConfig)
   };
 }
 
@@ -98,6 +105,8 @@ function createApiKeyRoutes(
   config: ApiKeyPluginConfig
 ): Route[] {
   const runtimeConfig = readPluginRuntimeConfig<ApiKeyPluginRuntimeConfig>(ctx, 'apiKey');
+  // Opted-in multi-region cells index each key before returning it and retire it on revocation.
+  const credentialPlacement = resolveAuthFnCredentialPlacement(ctx.config);
 
   return [
     {
@@ -130,7 +139,8 @@ function createApiKeyRoutes(
           expiresAt
         }, {
           now: runtimeConfig.now,
-          secretPrefix: config.secretPrefix
+          secretPrefix: config.secretPrefix,
+          credentialPlacement
         });
 
         await emitAuthEvent(ctx.config, {
@@ -180,7 +190,8 @@ function createApiKeyRoutes(
         assertValidCsrf(request, state);
         await revokeApiKeyById(ctx.config, context.params.keyId, {
           userId: state.user.id,
-          now: runtimeConfig.now
+          now: runtimeConfig.now,
+          credentialPlacement
         });
         await emitAuthEvent(ctx.config, {
           type: 'authfn.api_key.revoked',
