@@ -2794,6 +2794,15 @@ describe("API-71 coverage: url-relative-serialization-inherited-userinfo", () =>
     if (spec.safe && !out.includes(spec.safe)) clauses.push(`drops ${spec.safe}`);
     if ((entry === "Location" || entry === "Content-Location") && spec.relative) {
       if (/^[a-z]+:/i.test(out)) clauses.push("relative reference made absolute");
+      // It keeps its target: resolved against the hop, it reaches the reference's host and path (the masked
+      // registered segment aside).
+      const hop = "https://h.example.test/a/b";
+      const [got, want] = [new URL(out, hop), new URL(spec.ref, hop)];
+      const segments = (url: URL) => url.pathname.split("/");
+      const masked = spec.registered ? segments(want).indexOf(spec.registered) : -1;
+      const keep = (url: URL) => segments(url).filter((_, at) => at !== masked).join("/");
+      if (got.host !== want.host) clauses.push(`changes host to ${got.host}`);
+      if (segments(got).length !== segments(want).length || keep(got) !== keep(want)) clauses.push(`changes path to ${keep(got)}`);
     } else {
       if (!out.includes(spec.host)) clauses.push(`drops host ${spec.host}`);
       if (!spec.registered && !out.includes(spec.path)) clauses.push(`drops path ${spec.path}`);
