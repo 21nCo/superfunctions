@@ -1075,13 +1075,19 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         deps,
         job,
         assertLease,
-        (provider, providerEventId) =>
+        async (provider, providerEventId) => {
           // A history event whose refund settlement was deferred is retried as its own webhook event job, until its
-          // event's settlement deadline (`webhookRetryExhausted`), whatever the history cursor does.
-          enqueueReconciliationJobInternal(
-            { kind: 'webhook-event', provider, providerEventId, deferredHistoryRetry: deps.queue ? 'queued' : 'unqueued' },
+          // event's settlement deadline (`webhookRetryExhausted`), whatever the history cursor does. It is recorded
+          // unqueued and marked queued only once it is on the queue: an interrupted handoff leaves it for the next
+          // backfill to queue (`runDeferredHistoryRetries`).
+          const retry = await enqueueReconciliationJobInternal(
+            { kind: 'webhook-event', provider, providerEventId, deferredHistoryRetry: 'unqueued' },
             { delayMs: REFUND_SETTLEMENT_RETRY_MS }
-          ),
+          );
+          if (deps.queue) {
+            await setDeferredHistoryRetry(retry, 'queued');
+          }
+        },
         (provider) => runDeferredHistoryRetries(provider, assertLease)
       );
       await assertLease();
@@ -2414,7 +2420,13 @@ async function processReconciliationJob(
           // the claim may have expired, until its event is processed.
           throw reconciliationLeaseConflict('Webhook receipt is held by another runner');
         }
-        if (isEarlierAttemptReceiptClaim(job, receipt.processingJobId)) {
+        // Read again: the claim that refused this run may have been taken after the receipt was read.
+        const current = await deps.db.findOne<BillFnWebhookReceipt>({
+          model: TABLES.webhookReceipts,
+          where: [{ field: 'id', operator: 'eq', value: receipt.id }],
+          namespace: deps.namespace
+        });
+        if (isEarlierAttemptReceiptClaim(job, current?.processingJobId)) {
           // An earlier attempt of this job left its claim (its release failed): the event is not done, so the job runs
           // again once that claim may have expired, never a success that leaves its event unprocessed.
           const held = reconciliationLeaseConflict('Webhook receipt is held by an earlier attempt of this job');
@@ -2595,11 +2607,9 @@ async function processReconciliationJob(
           }
         }
         if (!(await claimWebhookReceipt(deps, receiptId, receiptClaimId))) {
-          if (!deps.queue) {
-            // Its owner may be interrupted, and the cursor moves on: the event keeps its own job, which the next
-            // backfill runs (`runDeferredRetries`).
-            await retryDeferredEvent(job.provider, event.providerEventId);
-          }
+          // Its owner may be interrupted (such as an earlier backfill whose release failed), and the cursor moves on: the
+          // event keeps its own job, which the next backfill runs (`runDeferredRetries`) or the queue delivers.
+          await retryDeferredEvent(job.provider, event.providerEventId);
           continue;
         }
         let receiptCompleted = false;

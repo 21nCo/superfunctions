@@ -4778,6 +4778,89 @@ describe('queued refund events whose ledger stays contended', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
+  // Delta review (gpt-6.2-sol): the refused claim is classified on the receipt as it is now, not as first read.
+  it('runs an event again when an earlier attempt takes its receipt claim after this attempt read the receipt', async () => {
+    const { env, queue, worker, contend, advance } = await queuedSettledPartial();
+    contend();
+    await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_ledger_contended' } });
+    env.hooks.afterFindOne = undefined;
+    const [job] = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).filter((one) => one.kind === 'webhook-event');
+    advance(15_000);
+    let late = true;
+    env.hooks.afterFindOne = async (args) => {
+      // The first attempt, resumed after its lease expired, installs its claim between this read and this claim.
+      if (late && args.model === 'webhookReceipts') {
+        late = false;
+        await env.db.updateMany({
+          model: 'webhookReceipts',
+          where: [{ field: 'providerEventId', operator: 'eq', value: 'evt_contended' }],
+          data: { processingJobId: `${job!.id}:attempt:1`, processingClaimedAt: new Date(Date.parse(ADMITTED_AT) + 15_000).toISOString() },
+          namespace: 'billfn'
+        });
+      }
+    };
+
+    await expect(worker.runNext()).rejects.toThrow('Webhook receipt is held by an earlier attempt of this job');
+    env.hooks.afterFindOne = undefined;
+    expect((await env.refunds())[0]!.metadata?.billfnSettlement).toBeUndefined();
+    expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    advance(15 * 60_000);
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
+    await expectSettled(env);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers a contended history event whose handoff to the queue was interrupted while its receipt claim stayed held', async () => {
+    const { env, queue, worker, advance } = await queuedSettledPartial();
+    expect(await worker.runNext()).toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
+    advance(1_000);
+    env.history.push(
+      refundEvent('evt_history_contended', env.charge, { providerRefundId: 'ref_1', outcome: 'failed', amount: 300 }, '2026-11-30T10:00:01.000Z')
+    );
+    let contending = true;
+    env.hooks.afterFindOne = async (args, found) => {
+      const ledger = found as { id: string; revision: number; reference?: string } | null;
+      if (contending && args.model === 'refundLedgers' && ledger?.reference === env.charge) {
+        await env.db.updateMany({
+          model: 'refundLedgers',
+          where: [{ field: 'id', operator: 'eq', value: ledger.id }],
+          data: { revision: ledger.revision + 1 },
+          namespace: 'billfn'
+        });
+      }
+    };
+    env.hooks.beforeUpdateMany = (args) => {
+      if (contending && args.model === 'webhookReceipts' && args.data?.processingJobId === null && !('processedAt' in args.data)) {
+        throw new Error('receipt release failed');
+      }
+    };
+    const enqueue = queue.enqueue.bind(queue);
+    queue.enqueue = (async (...args: Parameters<typeof enqueue>) => {
+      if (contending && args[1].type === 'webhook-event') {
+        throw new Error('enqueue interrupted');
+      }
+      return enqueue(...args);
+    }) as typeof queue.enqueue;
+    await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+    await expect(worker.runNext()).rejects.toThrow('enqueue interrupted');
+    contending = false;
+    env.hooks.afterFindOne = undefined;
+    env.hooks.beforeUpdateMany = undefined;
+
+    // The next backfill runs while the failed backfill's claim still holds the receipt, and moves its cursor on.
+    await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+    for (let step = 0; step < 6 && (await env.refunds())[0]!.status !== 'failed'; step += 1) {
+      await worker.runNext().catch(() => null);
+      advance(16 * 60_000);
+    }
+
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_contended' }) }
+    });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
   it('goes on past a history event whose ledger stays contended, and retries that event until it settles', async () => {
     const { env, queue, worker, advance } = await queuedSettledPartial();
     // The queued event above settled the refund; the history page holds a later failure of it and an unrelated event.
