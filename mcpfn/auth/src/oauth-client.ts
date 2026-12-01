@@ -124,6 +124,8 @@ const TOKEN_MEMORY_LIMIT = 32;
 const REFRESH_WAIT_FIRST_DELAY_MS = 10;
 const REFRESH_WAIT_MAX_DELAY_MS = 250;
 const TOKEN_WRITE_ATTEMPTS = 8;
+/** The redirects the SDK's `fetchWithinOrigin()` follows for one request. */
+const SDK_MAX_REDIRECTS = 5;
 
 /** How a token request sent through `coordinateFetch()` ended, for the save that follows it. */
 type CoordinatedOutcome =
@@ -165,6 +167,8 @@ interface TokenResponseSnapshot {
 
 interface CoordinatedResult {
   snapshot: TokenResponseSnapshot;
+  /** A redirect the SDK sends the refresh on along, under its kept claim. */
+  redirect?: RedirectedRefresh;
   outcome?: CoordinatedOutcome;
   /** With an `"exchange"` outcome: the exchange its save completes. */
   exchange?: ExchangeContext;
@@ -198,11 +202,15 @@ interface HandedOutRefreshToken {
 
 /**
  * A dispatched refresh answered with a 307 or 308 within its origin, which
- * the SDK's `fetchWithinOrigin()` sends again to `target`. That request goes
- * out under the same kept claim, never through a new claim; the SDK's own
- * redirect budget bounds the chain.
+ * the SDK's `fetchWithinOrigin()` sends again to `target` with the same
+ * request body. Only a request carrying the body of one that received the
+ * redirect goes out under the same kept claim, within the SDK's redirect
+ * budget; any other request for the grant meets the dispatched claim.
  */
 interface RedirectedRefresh {
+  target: string;
+  /** The redirects followed once this one is. */
+  followed: number;
   base: HandedOutRefreshToken;
   /** The kept claim, as last held. */
   claim: McpFnTokenRefreshClaim;
@@ -266,8 +274,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private readonly handedOut = new Map<string, HandedOutRefreshToken>();
   private readonly refreshFlights = new Map<string, Promise<CoordinatedResult>>();
   private readonly flightControls = new WeakMap<Promise<CoordinatedResult>, RefreshFlightControl>();
-  /** Redirected refreshes the SDK may send on, by target and refresh token. */
-  private readonly redirectedRefreshes = new Map<string, RedirectedRefresh>();
+  /** The redirect each refresh request body that received one may be sent on along. */
+  private readonly redirectedRequests = new WeakMap<URLSearchParams, RedirectedRefresh>();
   /**
    * On a store without compare-and-set: refresh flights whose rotation was
    * answered but not yet saved, by the token response the SDK will save.
@@ -401,13 +409,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         presented = grant.refreshToken;
         // The SDK built the request with the session's registration. It goes out as built.
         const handed = this.handedOut.get(grant.refreshToken);
-        // The SDK sending a redirected refresh on to its target.
-        const hopKey = `${hrefOf(url)}\n${grant.refreshToken}`;
-        const hop = this.versioned ? this.redirectedRefresh(hopKey) : undefined;
-        const key = hop
-          ? `hop:${hopKey}`
-          : handed?.version === undefined ? `token:${grant.refreshToken}` : `version:${handed.version}`;
-        let flight = hop?.flight ?? this.refreshFlights.get(key);
+        const body = init!.body as URLSearchParams;
+        // The SDK sending a redirected request on to its target.
+        const redirect = this.redirectedRequests.get(body);
+        const hop = redirect?.target === hrefOf(url) ? redirect : undefined;
+        const key = handed?.version === undefined ? `token:${grant.refreshToken}` : `version:${handed.version}`;
+        let flight = hop ? hop.flight : this.refreshFlights.get(key);
         if (!flight) {
           const control: RefreshFlightControl = {
             controller: new AbortController(),
@@ -434,11 +441,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           if (hop) {
             hop.flight = started;
             // Stopped before it was sent: a later request for the target starts anew.
-            // Once sent, it is never sent again; later requests share its outcome.
+            // Once sent, it is never sent again; the redirect's requests share its outcome.
             started.catch(() => { if (!control.sent && hop.flight === started) hop.flight = undefined; });
+          } else {
+            this.refreshFlights.set(key, started);
           }
           this.flightControls.set(started, control);
-          this.refreshFlights.set(key, started);
           started.then(
             (settled) => this.settleFlight(key, started, settled, grant.refreshToken),
             () => this.releaseFlight(key, started),
@@ -446,20 +454,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           flight = started;
         }
         result = await this.awaitFlight(flight, init?.signal ?? undefined);
+        if (result.redirect) this.redirectedRequests.set(body, result.redirect);
       }
       this.recordResult(result, presented);
       return responseOf(result.snapshot);
     };
-  }
-
-  /** The redirected refresh the SDK may send on to `key`, until one claim lifetime after its claim lapsed. */
-  private redirectedRefresh(key: string): RedirectedRefresh | undefined {
-    const hop = this.redirectedRefreshes.get(key);
-    if (hop && this.now() >= hop.claim.expiresAt + this.refreshClaimTtlMs) {
-      this.redirectedRefreshes.delete(key);
-      return undefined;
-    }
-    return hop;
   }
 
   /**
@@ -1004,7 +1003,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         if (!(error instanceof RefreshNotSent)) lease.keep();
         throw error instanceof RefreshNotSent ? error.reason : error;
       }
-      return await this.applyDispatched(snapshot, false, refreshToken, base, lease, from);
+      return await this.applyDispatched(snapshot, 0, refreshToken, base, lease, from);
     } finally {
       signal.removeEventListener("abort", stop);
       await lease.release();
@@ -1055,7 +1054,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         lease.keep();
         throw error instanceof RefreshNotSent ? error.reason : error;
       }
-      return await this.applyDispatched(snapshot, true, refreshToken, base, lease, from);
+      return await this.applyDispatched(snapshot, hop.followed, refreshToken, base, lease, from);
     } finally {
       signal.removeEventListener("abort", stop);
       await lease.release();
@@ -1063,13 +1062,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   }
 
   /**
-   * Applies the answer to a refresh sent under `lease`. `redirected`: an
-   * earlier request of it was redirected, and may have consumed the
-   * refresh token.
+   * Applies the answer to a refresh sent under `lease`, after `followed`
+   * redirects: an earlier request of a redirected refresh may have consumed
+   * the refresh token.
    */
   private async applyDispatched(
     snapshot: TokenResponseSnapshot,
-    redirected: boolean,
+    followed: number,
     refreshToken: string,
     base: HandedOutRefreshToken,
     lease: { keep(): void; heldUntil(): number; claim(): McpFnTokenRefreshClaim },
@@ -1077,7 +1076,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   ): Promise<CoordinatedResult> {
     const version = base.version!;
     // A redirect the fetch itself followed counts as well.
-    redirected ||= snapshot.redirected === true;
+    const redirected = followed > 0 || snapshot.redirected === true;
     const parsed = parseTokenResponse(snapshot);
     if (parsed) {
       const next = {
@@ -1104,12 +1103,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     if (!redirected && definiteOAuthError(snapshot)) return { snapshot };
     lease.keep();
     // A 307 or 308 within the origin of a request sent with redirect
-    // "manual" is sent on by the SDK: that request goes out under this claim.
-    const target = from && sdkRedirectTarget(snapshot, from);
-    if (target) {
-      remember(this.redirectedRefreshes, `${target.href}\n${refreshToken}`, { base, claim: lease.claim() });
-    }
-    return { snapshot: withoutClearingError(snapshot) };
+    // "manual", which the SDK sends on while its budget lasts: that request
+    // goes out under this claim.
+    const target = from && followed < SDK_MAX_REDIRECTS ? sdkRedirectTarget(snapshot, from) : undefined;
+    return {
+      snapshot: withoutClearingError(snapshot),
+      ...(target ? { redirect: { target: target.href, followed: followed + 1, base, claim: lease.claim() } } : {}),
+    };
   }
 
   /**

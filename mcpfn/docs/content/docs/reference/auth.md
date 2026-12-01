@@ -156,7 +156,8 @@ that refresh token again. A redirect is never followed by `coordinateFetch()`
 itself: a caller that sends with `redirect: "manual"` gets the 3xx back. When
 the SDK follows a same-origin 307 or 308 (within its own redirect limit), the
 request to the target is sent under the same claim, only while its token
-version is still stored and the claim held. After any redirect, including one
+version is still stored and the claim held; any other request for that
+refresh token meets the dispatched claim. After any redirect, including one
 the fetch followed, only a stored rotation releases the claim. While a claim
 is kept, an `invalid_client` or `unauthorized_client` answer is reported to
 the SDK as `server_error`, so the SDK does not clear the session's

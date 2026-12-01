@@ -2569,6 +2569,64 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
   });
 
+  it("never sends the grant again for an independent request once the SDK's redirect budget is spent, even to a self-redirecting endpoint", async () => {
+    const session = await authorized();
+    const store = session();
+    const hops: string[] = [];
+    const loop: FetchLike = async (url) => {
+      hops.push(String(url));
+      return new Response(null, { status: 307, headers: { location: TOKEN_URL } });
+    };
+    const provider = worker(store, { refreshClaimTtlMs: 200, clock: () => new Date() });
+    await provider.tokens();
+    const sdkFetch = fetchWithinOrigin(provider.coordinateFetch(loop));
+    expect((await sdkFetch(TOKEN_URL, refreshRequest("test-refresh-one"))).status).toBe(307);
+    expect(hops).toHaveLength(6);
+    // A new request (a retry of auth()) meets the dispatched claim instead.
+    const retry = await sdkFetch(TOKEN_URL, refreshRequest("test-refresh-one"));
+    expect(hops).toHaveLength(6);
+    await expect(retry.json()).resolves.toMatchObject({ error: "invalid_grant" });
+  });
+
+  it("never follows a redirect a manual caller left unfollowed for an independent request to its target", async () => {
+    const session = await authorized();
+    const store = session();
+    const server = authorizationServer();
+    const hops: string[] = [];
+    const moved: FetchLike = async (url, init) => {
+      hops.push(String(url));
+      if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } });
+      return server.fetchFn(url, init);
+    };
+    const provider = worker(store, { refreshClaimTtlMs: 200, clock: () => new Date() });
+    await provider.tokens();
+    const manual = await provider.coordinateFetch(moved)(TOKEN_URL, { ...refreshRequest("test-refresh-one"), redirect: "manual" });
+    expect(manual.status).toBe(307);
+    const independent = await provider.coordinateFetch(moved)(`${TOKEN_URL}-v2`, { ...refreshRequest("test-refresh-one"), redirect: "manual" });
+    expect(hops).toEqual([TOKEN_URL]);
+    await expect(independent.json()).resolves.toMatchObject({ error: "invalid_grant" });
+  });
+
+  it("sends a later refresh that starts at a redirect's target again, never answering it with the redirected refresh's settled outcome", async () => {
+    const session = await authorized();
+    const server = authorizationServer({ rotate: false });
+    const hops: string[] = [];
+    const moved: FetchLike = async (url, init) => {
+      hops.push(String(url));
+      if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } });
+      return server.fetchFn(url, init);
+    };
+    const provider = worker(session());
+    await provider.tokens();
+    const sdkFetch = fetchWithinOrigin(provider.coordinateFetch(moved));
+    const first = await sdkFetch(TOKEN_URL, refreshRequest("test-refresh-one"));
+    await expect(first.json()).resolves.toMatchObject({ access_token: "test-access-r2" });
+    await provider.tokens();
+    const later = await sdkFetch(`${TOKEN_URL}-v2`, refreshRequest("test-refresh-one"));
+    await expect(later.json()).resolves.toMatchObject({ access_token: "test-access-r3" });
+    expect(hops).toEqual([TOKEN_URL, `${TOKEN_URL}-v2`, `${TOKEN_URL}-v2`]);
+  });
+
   it.each([
     ["a redirected 401 invalid_client", true, 401, "invalid_client"],
     ["a redirected unauthorized_client", true, 400, "unauthorized_client"],
