@@ -49,7 +49,7 @@ filefn = create_file_fn(
 | `namespace` | `str` | `"filefn"` | Table prefix. |
 | `signed_url_ttl_seconds` | `int` | `900` | |
 | `upload_session_ttl_seconds` | `int` | `86400` | |
-| `processing` | `Dict` | `{}` | `{enabled, processors, flow_fn}`. |
+| `processing` | `ProcessingConfig` | `{}` | `{enabled, processors, flow_fn, max_file_bytes}`. `max_file_bytes` (alias `maxFileBytes`) caps a processing source at 50 MiB by default. |
 | `dedup` | `Dict` | `{enabled: False}` | `{enabled}`. |
 
 ## `FileProvider` (programmatic API)
@@ -107,6 +107,8 @@ The Python package ships the same processor catalog as `@filefn/processing`:
 - `create_image_transform_processor`
 - `create_video_processor` (provider-pluggable)
 - `create_audio_processor` (provider-pluggable)
+
+Processing input is bounded before it is decoded: sources over `max_file_bytes` (50 MiB by default) are refused while they are read, images over 100,000,000 pixels are refused from their header, and PDFs over `PdfPreviewConfig.maxPages` (100 by default) are refused before any page is rasterized. A refusal reports `FILEFN_PROCESSING_INPUT_TOO_LARGE`, stores nothing, and is terminal: `run_processing` returns it under `rejections` with `retryable` false, so a queue worker does not retry it. The Python package needs Python 3.11 or later and Pillow 13.0.0 or later.
 
 ## Events
 

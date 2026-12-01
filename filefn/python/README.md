@@ -23,6 +23,8 @@ Designed to integrate seamlessly with the [Superfunctions](https://github.com/21
 pip install filefn
 ```
 
+FileFn needs Python 3.11 or later and Pillow 13.0.0 or later (the first Pillow release without known image decoder advisories).
+
 ## Quick Start
 
 The core of the library is the `FileFn` class, initialized via `create_file_fn`. You need to provide database and storage adapters.
@@ -201,7 +203,7 @@ The `FileFnConfig` model accepts the following parameters:
 | `storage` | `StorageAdapter` | **Required.** Storage adapter instance. |
 | `namespace` | `str` | Table prefix for database (default: `'filefn'`). |
 | `policies` | `List[Policy]` | Custom storage/access policies. |
-| `processing` | `Dict` | Configuration for file processing (thumbnails, etc.). |
+| `processing` | `ProcessingConfig` | `enabled`, `processors`, `flow_fn` and `max_file_bytes` (alias `maxFileBytes`; see [Processing limits](#processing-limits)). |
 | `authorizer` | `Authorizer` | Optional custom authorization logic. Its read decision (with read grants) also decides who may list and download a file's artifacts. Only a literal `True` from `can_read` allows; the defaults apply only when it is `None`. |
 | `quota` | `QuotaProvider` | Optional quota management provider. |
 | `signed_url_ttl_seconds` | `int` | TTL for generated signed URLs (default: `900`). |
@@ -231,6 +233,22 @@ processor = create_thumbnail_processor(ThumbnailConfig(
     quality=90
 ))
 ```
+
+### Processing limits
+
+Processors read untrusted uploads, so their input is bounded before anything is decoded:
+
+| Limit | Default | Where it is set | Checked |
+|-------|---------|-----------------|---------|
+| Source bytes | 50 MiB (`DEFAULT_MAX_SOURCE_BYTES`) | `ProcessingConfig.max_file_bytes` / `ProcessingServiceConfig.max_file_bytes` | Against the declared size before storage is opened, then while the source is read; the read stops at the first chunk past the limit. |
+| Image pixels | 100,000,000 (`MAX_INPUT_PIXELS`, the same ceiling as `@filefn/processing`) | Fixed | From the image header, before the thumbnail and image transform processors decode it. |
+| PDF pages | 100 (`DEFAULT_MAX_PDF_PAGES`) | `PdfPreviewConfig.maxPages` | Before any page is rasterized. A PDF whose pages cannot be counted gets a placeholder preview and is never rasterized. |
+
+Both settings must be positive integers; anything else (zero, negative, `bool`, a string or a float) fails validation. An input over a limit is refused with `FILEFN_PROCESSING_INPUT_TOO_LARGE` (`INPUT_TOO_LARGE_ERROR`), and nothing a processor returns for it is stored. Every processor that reads the source sees the same refusal without storage being opened again.
+
+The refusal is terminal: the same input is refused again on every attempt. `ProcessingService.run_processing` returns `errors` (failures that may pass on another attempt, such as a storage read or write that failed), `rejections` (processors that refused the input over a limit) and `retryable`, which is true only when `errors` is not empty. A queue worker should retry a job only when `retryable` is true. When every processor that ran refused the input and nothing else failed, the service emits `processing.failed` with `error` set to `FILEFN_PROCESSING_INPUT_TOO_LARGE` instead of `processing.completed`.
+
+A custom processor can refuse an input the same way by raising `ProcessingLimitError` or by returning `ProcessorResult(success=False, error=INPUT_TOO_LARGE_ERROR)`; both are exported from `filefn.processing`.
 
 ## Architecture
 

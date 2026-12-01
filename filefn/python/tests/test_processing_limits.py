@@ -1,0 +1,515 @@
+"""FILE-74: bounded processing input (bytes, pixels, PDF pages) and terminal rejections."""
+
+from __future__ import annotations
+
+import io
+import struct
+import zlib
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional
+
+import pytest
+from PIL import Image, ImageFile
+from pydantic import ValidationError
+
+from filefn.processing import (
+    DEFAULT_MAX_PDF_PAGES,
+    DEFAULT_MAX_SOURCE_BYTES,
+    INPUT_TOO_LARGE_ERROR,
+    MAX_INPUT_PIXELS,
+    ProcessingLimitError,
+    create_image_transform_processor,
+    create_pdf_preview_processor,
+    create_thumbnail_processor,
+)
+from filefn.processing.limits import count_pdf_pages
+from filefn.processing.processors.pdf_preview import PdfPreviewProcessor
+from filefn.processing.types import (
+    ImageTransformConfig,
+    ImageTransformOperation,
+    PdfPreviewConfig,
+    ResizeOptions,
+    ThumbnailConfig,
+    ThumbnailSize,
+)
+from filefn.server import create_event_emitter
+from filefn.server.core import ProcessingConfig
+from filefn.server.processing.service import (
+    ProcessingServiceConfig,
+    ProcessorInput,
+    ProcessorOutputArtifact,
+    ProcessorResult,
+    create_processing_service,
+)
+
+SOURCE_KEY = "tenant-a/user-a/file-a/version-a-source.bin"
+
+
+class FakeDB:
+    def __init__(self) -> None:
+        self.rows: Dict[str, List[Dict[str, Any]]] = {}
+
+    async def find_one(self, model: str, where: Any = None, namespace: Any = None) -> Optional[Dict[str, Any]]:
+        for row in self.rows.get(model, []):
+            if all(row.get(c["field"]) == c["value"] for c in where or []):
+                return dict(row)
+        return None
+
+    async def create(self, model: str, data: Dict[str, Any], namespace: Any = None) -> Dict[str, Any]:
+        self.rows.setdefault(model, []).append(dict(data))
+        return dict(data)
+
+    async def update(self, model: str, where: Any, data: Dict[str, Any], namespace: Any = None) -> None:
+        raise AssertionError("not expected")
+
+
+class ChunkedStorage:
+    """Serves the source in fixed chunks and records how far each read got."""
+
+    def __init__(self, chunks: List[bytes], fail_open: bool = False) -> None:
+        self.chunks = chunks
+        self.fail_open = fail_open
+        self.opens = 0
+        self.chunks_served = 0
+        self.closed = False
+        self.put_calls: List[str] = []
+
+    async def open_download_stream(self, key: str, target: Optional[str] = None) -> Any:
+        self.opens += 1
+        if self.fail_open:
+            raise ConnectionError("storage unavailable")
+        storage = self
+
+        async def stream() -> Any:
+            try:
+                for chunk in storage.chunks:
+                    storage.chunks_served += 1
+                    yield chunk
+            finally:
+                storage.closed = True
+
+        return stream()
+
+    async def put_object(self, key: str, data: Any, metadata: Any = None, target: Any = None) -> Dict[str, Any]:
+        self.put_calls.append(key)
+        return {"key": key}
+
+
+class DecodingProcessor:
+    """Stands in for a decoder: records what reached it and publishes one artifact."""
+
+    def __init__(self, name: str = "decoder", swallow: bool = False) -> None:
+        self.name = name
+        self.supportedMimeTypes = ["*/*"]
+        self.decoded: List[int] = []
+        self.swallow = swallow
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        try:
+            data = await get_data()
+        except ProcessingLimitError:
+            if not self.swallow:
+                raise
+            data = b"made-up"
+        self.decoded.append(len(data))
+        return ProcessorResult(
+            success=True,
+            artifacts=[
+                ProcessorOutputArtifact(
+                    kind=f"{self.name}-out",
+                    data=b"out",
+                    mimeType="application/octet-stream",
+                    storageKey=f"{input.storageKey}.{self.name}",
+                )
+            ],
+        )
+
+
+class NoReadProcessor:
+    name = "no-read"
+    supportedMimeTypes = ["*/*"]
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        return ProcessorResult(success=False, artifacts=[], error="FILEFN_PROCESSING_OCR_PROVIDER_REQUIRED")
+
+
+def _input(size: int, mime_type: str = "application/octet-stream") -> ProcessorInput:
+    return ProcessorInput(
+        fileId="file_1",
+        versionId="ver_1",
+        storageKey=SOURCE_KEY,
+        mimeType=mime_type,
+        size=size,
+        fileName="source.bin",
+    )
+
+
+def _service(storage: ChunkedStorage, processors: List[Any], **config: Any) -> Any:
+    events = create_event_emitter()
+    seen: List[Any] = []
+    events.on("processing.completed", seen.append)
+    events.on("processing.failed", seen.append)
+    service = create_processing_service(
+        ProcessingServiceConfig(db=FakeDB(), storage=storage, events=events, processors=processors, **config)
+    )
+    service.seen_events = seen
+    return service
+
+
+def _ctx() -> Any:
+    return SimpleNamespace(principalId="user_1", tenantId="org_1", requestId="req_1")
+
+
+# --- Source bytes -----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_source_of_exactly_the_byte_limit_is_read_whole_and_processed() -> None:
+    storage = ChunkedStorage([b"a" * 4, b"b" * 4, b"c" * 2])
+    decoder = DecodingProcessor()
+    service = _service(storage, [decoder], max_file_bytes=10)
+
+    result = await service.run_processing(_input(10), _ctx())
+
+    assert decoder.decoded == [10]
+    assert storage.put_calls == [f"{SOURCE_KEY}.decoder"]
+    assert result == {"artifactsCreated": 1, "errors": [], "rejections": [], "retryable": False}
+    assert [event.type for event in service.seen_events] == ["processing.completed"]
+
+
+@pytest.mark.asyncio
+async def test_a_chunked_source_one_byte_over_the_limit_never_reaches_a_decoder_or_storage() -> None:
+    # The declared size is within the limit; only the bytes actually read are over it.
+    storage = ChunkedStorage([b"a" * 4, b"b" * 4, b"c" * 3, b"d" * 4, b"e" * 4])
+    first, second = DecodingProcessor("first"), DecodingProcessor("second")
+    service = _service(storage, [first, second], max_file_bytes=10)
+
+    result = await service.run_processing(_input(10), _ctx())
+
+    assert first.decoded == [] and second.decoded == []
+    assert storage.put_calls == []
+    # The read stopped at the chunk that crossed the limit, the stream was
+    # closed, and the second processor did not open the source again.
+    assert storage.chunks_served == 3 and storage.closed is True
+    assert storage.opens == 1
+    assert result["artifactsCreated"] == 0
+    assert result["errors"] == []
+    assert result["retryable"] is False
+    assert [r.split(":")[0] for r in result["rejections"]] == ["first", "second"]
+    assert all(INPUT_TOO_LARGE_ERROR in r for r in result["rejections"])
+    assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", INPUT_TOO_LARGE_ERROR)]
+
+
+@pytest.mark.asyncio
+async def test_a_declared_size_over_the_limit_is_refused_before_storage_is_opened() -> None:
+    storage = ChunkedStorage([b"x"])
+    decoder = DecodingProcessor()
+    service = _service(storage, [decoder], max_file_bytes=10)
+
+    result = await service.run_processing(_input(11), _ctx())
+
+    assert storage.opens == 0 and decoder.decoded == []
+    assert result["retryable"] is False and len(result["rejections"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_processor_that_swallows_the_refusal_publishes_nothing() -> None:
+    storage = ChunkedStorage([b"a" * 11])
+    swallowing = DecodingProcessor("swallowing", swallow=True)
+    service = _service(storage, [swallowing], max_file_bytes=10)
+
+    result = await service.run_processing(_input(5), _ctx())
+
+    assert storage.put_calls == []
+    assert result["artifactsCreated"] == 0 and len(result["rejections"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_processor_that_never_read_a_refused_source_keeps_its_own_outcome() -> None:
+    storage = ChunkedStorage([b"a" * 11])
+    service = _service(storage, [DecodingProcessor(), NoReadProcessor()], max_file_bytes=10)
+
+    result = await service.run_processing(_input(5), _ctx())
+
+    assert len(result["rejections"]) == 1
+    assert result["errors"] == ["no-read: FILEFN_PROCESSING_OCR_PROVIDER_REQUIRED"]
+    assert result["retryable"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_storage_failure_stays_a_retryable_error() -> None:
+    storage = ChunkedStorage([b"a"], fail_open=True)
+    service = _service(storage, [DecodingProcessor()], max_file_bytes=10)
+
+    result = await service.run_processing(_input(1), _ctx())
+
+    assert result["rejections"] == []
+    assert result["errors"] == ["decoder: storage unavailable"]
+    assert result["retryable"] is True
+    assert [event.type for event in service.seen_events] == ["processing.completed"]
+
+
+def test_the_source_byte_limit_defaults_to_50_mib_and_rejects_invalid_values() -> None:
+    assert DEFAULT_MAX_SOURCE_BYTES == 50 * 1024 * 1024
+    events = create_event_emitter()
+    assert ProcessingServiceConfig(db=None, storage=None, events=events).max_file_bytes == DEFAULT_MAX_SOURCE_BYTES
+    assert ProcessingConfig().max_file_bytes == DEFAULT_MAX_SOURCE_BYTES
+    assert ProcessingConfig(maxFileBytes=1024).max_file_bytes == 1024
+    for invalid in (0, -1, True, "1024", 1.5, None):
+        with pytest.raises(ValidationError):
+            ProcessingServiceConfig(db=None, storage=None, events=events, max_file_bytes=invalid)
+        with pytest.raises(ValidationError):
+            ProcessingConfig(max_file_bytes=invalid)
+
+
+def test_create_file_fn_passes_the_configured_byte_limit_to_the_processing_service() -> None:
+    from filefn.server import FileFnConfig, create_file_fn
+
+    filefn = create_file_fn(
+        FileFnConfig(
+            db=FakeDB(),
+            storage=ChunkedStorage([]),
+            processing=ProcessingConfig(maxFileBytes=2048),
+        )
+    )
+    assert filefn.processing_service.max_file_bytes == 2048
+
+
+# --- Image pixels -------------------------------------------------------------
+
+
+def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def _png_header_only(width: int, height: int) -> bytes:
+    """A grayscale PNG that declares its size but carries almost no pixel data."""
+    return b"".join(
+        [
+            b"\x89PNG\r\n\x1a\n",
+            _png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)),
+            _png_chunk(b"IDAT", zlib.compress(b"\x00" * 4)),
+            _png_chunk(b"IEND", b""),
+        ]
+    )
+
+
+def _png(width: int = 8, height: int = 8) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), (10, 120, 200)).save(out, format="PNG")
+    return out.getvalue()
+
+
+@pytest.fixture
+def decoder_spy(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
+    """Records every full Pillow decode; header-only fixtures are not decoded for real."""
+    original = ImageFile.ImageFile.load
+    spy: Dict[str, Any] = {"sizes": []}
+
+    def load(self: Any) -> Any:
+        spy["sizes"].append(self.size)
+        if self.size[0] * self.size[1] > 1_000_000:
+            raise OSError("decoder spy: large fixture is not decoded")
+        return original(self)
+
+    monkeypatch.setattr(ImageFile.ImageFile, "load", load)
+    return spy
+
+
+async def _thumbnail(data: bytes) -> Any:
+    async def get_data() -> bytes:
+        return data
+
+    processor = create_thumbnail_processor(ThumbnailConfig(sizes=[ThumbnailSize(name="s", width=4, height=4)]))
+    return await processor.process(_input(len(data), "image/png"), get_data)
+
+
+async def _transform(data: bytes) -> Any:
+    async def get_data() -> bytes:
+        return data
+
+    processor = create_image_transform_processor(
+        ImageTransformConfig(operations=[ImageTransformOperation(operation="resize", options=ResizeOptions(width=4, height=4))])
+    )
+    return await processor.process(_input(len(data), "image/png"), get_data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run", [_thumbnail, _transform])
+async def test_an_image_over_the_pixel_ceiling_is_refused_from_its_header(run: Any, decoder_spy: Dict[str, Any]) -> None:
+    assert MAX_INPUT_PIXELS == 100_000_000
+    result = await run(_png_header_only(10_001, 10_000))
+
+    assert result.success is False
+    assert result.error == INPUT_TOO_LARGE_ERROR
+    assert result.artifacts == []
+    assert decoder_spy["sizes"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run", [_thumbnail, _transform])
+async def test_an_image_past_pillows_bomb_threshold_is_the_same_terminal_refusal(
+    run: Any, decoder_spy: Dict[str, Any]
+) -> None:
+    result = await run(_png_header_only(20_000, 20_000))
+
+    assert (result.success, result.error, decoder_spy["sizes"]) == (False, INPUT_TOO_LARGE_ERROR, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run", [_thumbnail, _transform])
+async def test_an_image_of_exactly_the_pixel_ceiling_reaches_the_decoder(run: Any, decoder_spy: Dict[str, Any]) -> None:
+    result = await run(_png_header_only(10_000, 10_000))
+
+    assert decoder_spy["sizes"][:1] == [(10_000, 10_000)]
+    assert result.error != INPUT_TOO_LARGE_ERROR
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run", [_thumbnail, _transform])
+async def test_a_small_valid_image_is_still_processed(run: Any, decoder_spy: Dict[str, Any]) -> None:
+    result = await run(_png())
+
+    assert result.success is True and len(result.artifacts) == 1
+    if run is _thumbnail:
+        assert result.artifacts[0].metadata["renderMode"] == "image-rasterized"
+
+
+@pytest.mark.asyncio
+async def test_a_service_job_over_the_pixel_ceiling_is_terminal_and_publishes_nothing(decoder_spy: Dict[str, Any]) -> None:
+    data = _png_header_only(10_001, 10_000)
+    storage = ChunkedStorage([data])
+    service = _service(storage, [create_thumbnail_processor()])
+
+    result = await service.run_processing(_input(len(data), "image/png"), _ctx())
+
+    assert storage.put_calls == []
+    assert result["rejections"] == [f"thumbnail: {INPUT_TOO_LARGE_ERROR}"]
+    assert result["retryable"] is False
+    assert [event.type for event in service.seen_events] == ["processing.failed"]
+
+
+# --- PDF pages ----------------------------------------------------------------
+
+
+def _pillow_pdf(pages: int) -> bytes:
+    out = io.BytesIO()
+    blank = [Image.new("L", (1, 1), 255) for _ in range(pages)]
+    blank[0].save(out, format="PDF", save_all=True, append_images=blank[1:])
+    return out.getvalue()
+
+
+def _object_stream_pdf(page_count: int, declared_count: int, filter_name: bytes = b"/FlateDecode") -> bytes:
+    """Catalog, page tree and pages all live in one compressed object stream."""
+    kids = b" ".join(b"%d 0 R" % (3 + index) for index in range(page_count))
+    objects = [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, b"<< /Type /Pages /Count %d /Kids [ %s ] >>" % (declared_count, kids)),
+    ] + [(3 + index, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>") for index in range(page_count)]
+    body = b""
+    header = b""
+    for number, text in objects:
+        header += b"%d %d " % (number, len(body))
+        body += text + b"\n"
+    content = header + body
+    payload = zlib.compress(content) if filter_name == b"/FlateDecode" else content
+    stream_object = b"%d 0 obj\n<< /Type /ObjStm /N %d /First %d /Filter %s /Length %d >>\nstream\n" % (
+        100,
+        len(objects),
+        len(header),
+        filter_name,
+        len(payload),
+    )
+    return b"%PDF-1.5\n" + stream_object + payload + b"\nendstream\nendobj\n%%EOF\n"
+
+
+def test_pdf_pages_are_counted_from_the_page_tree_and_page_objects() -> None:
+    assert count_pdf_pages(_pillow_pdf(3)) == 3
+    assert count_pdf_pages(_object_stream_pdf(4, 4)) == 4
+    # Neither an understated /Count nor hidden leaves let a document pass.
+    assert count_pdf_pages(_object_stream_pdf(4, 1)) == 4
+    assert count_pdf_pages(_object_stream_pdf(1, 7)) == 7
+    # An incremental update that rewrites a page object counts it once.
+    original = _pillow_pdf(2)
+    updated = original + b"\n1 0 obj<<\n/Type /Page\n/Parent 8 0 R\n>>endobj\n%%EOF\n"
+    assert count_pdf_pages(updated) == 2
+    # Unknown: no page tree, or an object stream it cannot inflate.
+    assert count_pdf_pages(b"%PDF-bad-but-usable-for-placeholder") is None
+    assert count_pdf_pages(_object_stream_pdf(2, 2, b"/LZWDecode")) is None
+
+
+@pytest.fixture
+def render_spy(monkeypatch: pytest.MonkeyPatch) -> List[Any]:
+    calls: List[Any] = []
+    original = PdfPreviewProcessor._render_preview
+
+    def render(self: Any, pdf_data: bytes, size: Any) -> Any:
+        calls.append(size.name)
+        return original(self, pdf_data, size)
+
+    monkeypatch.setattr(PdfPreviewProcessor, "_render_preview", render)
+    return calls
+
+
+async def _pdf_preview(data: bytes, config: Optional[PdfPreviewConfig] = None) -> Any:
+    async def get_data() -> bytes:
+        return data
+
+    processor = create_pdf_preview_processor(config)
+    return await processor.process(_input(len(data), "application/pdf"), get_data)
+
+
+@pytest.mark.asyncio
+async def test_a_pdf_of_exactly_the_default_page_ceiling_is_previewed(render_spy: List[Any]) -> None:
+    assert DEFAULT_MAX_PDF_PAGES == 100
+    result = await _pdf_preview(_pillow_pdf(100))
+
+    assert result.success is True and len(result.artifacts) == 3
+    assert render_spy == ["small", "medium", "large"]
+
+
+@pytest.mark.asyncio
+async def test_a_pdf_one_page_over_the_default_ceiling_is_refused_before_rasterization(render_spy: List[Any]) -> None:
+    result = await _pdf_preview(_pillow_pdf(101))
+
+    assert (result.success, result.error, result.artifacts) == (False, INPUT_TOO_LARGE_ERROR, [])
+    assert render_spy == []
+
+
+@pytest.mark.asyncio
+async def test_the_page_ceiling_is_configurable_and_counts_pages_hidden_in_object_streams(render_spy: List[Any]) -> None:
+    config = PdfPreviewConfig(maxPages=3)
+
+    assert (await _pdf_preview(_pillow_pdf(3), config)).success is True
+    assert (await _pdf_preview(_pillow_pdf(4), config)).error == INPUT_TOO_LARGE_ERROR
+    assert (await _pdf_preview(_object_stream_pdf(4, 1), config)).error == INPUT_TOO_LARGE_ERROR
+    assert render_spy == ["small", "medium", "large"]
+
+
+@pytest.mark.asyncio
+async def test_a_pdf_whose_pages_cannot_be_counted_gets_a_placeholder_without_rasterization(render_spy: List[Any]) -> None:
+    for data in (b"%PDF-bad-but-usable-for-placeholder", _object_stream_pdf(2, 2, b"/LZWDecode")):
+        result = await _pdf_preview(data)
+        assert result.success is True
+        assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
+    assert render_spy == []
+
+
+@pytest.mark.asyncio
+async def test_a_service_job_over_the_page_ceiling_is_terminal_and_publishes_nothing(render_spy: List[Any]) -> None:
+    data = _pillow_pdf(101)
+    storage = ChunkedStorage([data[:1000], data[1000:]])
+    service = _service(storage, [create_pdf_preview_processor()])
+
+    result = await service.run_processing(_input(len(data), "application/pdf"), _ctx())
+
+    assert storage.put_calls == [] and render_spy == []
+    assert result["rejections"] == [f"pdf-preview: {INPUT_TOO_LARGE_ERROR}"]
+    assert result["retryable"] is False
+
+
+def test_the_page_ceiling_rejects_invalid_values() -> None:
+    assert PdfPreviewConfig().maxPages == 100
+    for invalid in (0, -1, True, "5", 2.5, None):
+        with pytest.raises(ValidationError):
+            PdfPreviewConfig(maxPages=invalid)

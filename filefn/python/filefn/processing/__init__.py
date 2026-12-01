@@ -1,5 +1,12 @@
 from typing import Any, Awaitable, Callable, List, Optional
 
+from .limits import (
+    DEFAULT_MAX_PDF_PAGES,
+    DEFAULT_MAX_SOURCE_BYTES,
+    INPUT_TOO_LARGE_ERROR,
+    MAX_INPUT_PIXELS,
+    ProcessingLimitError,
+)
 from .types import (
     CompressionConfig,
     CropOptions,
@@ -134,4 +141,9 @@ __all__ = [
     "VIDEO_SUPPORTED_MIME_TYPES",
     "AUDIO_SUPPORTED_MIME_TYPES",
     "PDF_PREVIEW_SUPPORTED_MIME_TYPES",
+    "DEFAULT_MAX_SOURCE_BYTES",
+    "MAX_INPUT_PIXELS",
+    "DEFAULT_MAX_PDF_PAGES",
+    "INPUT_TOO_LARGE_ERROR",
+    "ProcessingLimitError",
 ]

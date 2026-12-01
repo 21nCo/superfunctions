@@ -3,6 +3,12 @@ import struct
 import zlib
 from typing import Any, Callable, Optional, Tuple
 
+from ..limits import (
+    INPUT_TOO_LARGE_ERROR,
+    ProcessingLimitError,
+    count_pdf_pages,
+    open_image_within_limits,
+)
 from ..types import (
     PdfPreviewConfig,
     Processor,
@@ -30,6 +36,7 @@ class PdfPreviewProcessor:
         self.density = config.density or 144
         self.quality = config.quality or 85
         self.format = config.format or 'png'
+        self.max_pages = config.maxPages
         self.name = 'pdf-preview'
         self.supportedMimeTypes = SUPPORTED_MIME_TYPES
 
@@ -39,9 +46,18 @@ class PdfPreviewProcessor:
 
         try:
             pdf_data = await get_data()
+            # Counted before anything is rendered: a PDF over the page ceiling is
+            # refused, and one whose pages cannot be counted is never rasterized.
+            pages = count_pdf_pages(pdf_data)
+            if pages is not None and pages > self.max_pages:
+                raise ProcessingLimitError('pages', self.max_pages, pages)
             artifacts = []
             for size in self.sizes:
-                preview_data, render_mode = self._render_preview(pdf_data, size)
+                if pages is None:
+                    preview_data = self._generate_placeholder_preview(pdf_data, size)
+                    render_mode = 'placeholder'
+                else:
+                    preview_data, render_mode = self._render_preview(pdf_data, size)
                 base_key = input.storageKey.rsplit('.', 1)[0]
                 output_data, output_mime_type, extension = self._format_output(preview_data)
                 artifacts.append(
@@ -66,6 +82,8 @@ class PdfPreviewProcessor:
                 )
 
             return ProcessorResult(success=True, artifacts=artifacts)
+        except ProcessingLimitError:
+            return ProcessorResult(success=False, artifacts=[], error=INPUT_TOO_LARGE_ERROR)
         except Exception:
             return ProcessorResult(success=False, artifacts=[], error=PDF_PREVIEW_FAILED_ERROR)
 
@@ -74,12 +92,14 @@ class PdfPreviewProcessor:
             from PIL import Image
 
             with io.BytesIO(pdf_data) as f:
-                with Image.open(f) as opened_image:
+                with open_image_within_limits(f) as opened_image:
                     img = opened_image.copy()
                     img.thumbnail((size.width, size.height), Image.Resampling.LANCZOS)
                     out_buffer = io.BytesIO()
                     img.save(out_buffer, format='PNG')
                     return out_buffer.getvalue(), 'page-rasterized'
+        except ProcessingLimitError:
+            raise
         except Exception:
             return self._generate_placeholder_preview(pdf_data, size), 'placeholder'
 

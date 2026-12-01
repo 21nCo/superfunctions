@@ -3,8 +3,13 @@ import secrets
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Set, cast
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from ...processing.limits import (
+    DEFAULT_MAX_SOURCE_BYTES,
+    INPUT_TOO_LARGE_ERROR,
+    ProcessingLimitError,
+)
 from .. import errors
 from ..events import (
     FileFnEventEmitter,
@@ -78,6 +83,11 @@ class ProcessingServiceConfig(BaseModel):
     # standalone service must pass one explicitly: without it every artifact
     # read is refused.
     can_read_file: Optional[ReadChecker] = None
+    # The most bytes a processing source may have. Sources are read into
+    # memory, so a larger one is refused while it is read, before any processor
+    # decodes it, and the job is settled as a terminal rejection. A positive
+    # integer; 50 MiB by default, as in the TypeScript service.
+    max_file_bytes: int = Field(default=DEFAULT_MAX_SOURCE_BYTES, strict=True, ge=1)
 
     class Config:
         arbitrary_types_allowed = True
@@ -141,6 +151,17 @@ def _is_generation_version(version: Optional[Dict[str, Any]], file: FileRecord) 
     return created is not None and parent_created is not None and created >= parent_created
 
 
+async def _close_stream(stream: Any) -> None:
+    # Stops a refused download early where the adapter's stream can be closed.
+    close = getattr(stream, "aclose", None)
+    if close is None:
+        return
+    try:
+        await close()
+    except Exception:
+        pass
+
+
 def _build_processing_idempotency_key(file_id: str, version_id: str, processors: List[Processor]) -> str:
     processor_key = ",".join(sorted(processor.name for processor in processors))
     return f"processing:{file_id}:{version_id}:{processor_key}"
@@ -157,6 +178,7 @@ class ProcessingService:
         self.namespace = config.namespace
         self.enabled = config.enabled
         self.can_read_file = config.can_read_file
+        self.max_file_bytes = config.max_file_bytes
         self.queue_name = "filefn.processing"
         self._background_tasks: Set[asyncio.Task[Any]] = set()
 
@@ -233,7 +255,7 @@ class ProcessingService:
     async def run_processing(self, input: ProcessorInput, ctx: FileProviderContext) -> Dict[str, Any]:
         applicable_processors = [p for p in self.processors if _supports_processor(p, input.mimeType)]
         if not applicable_processors:
-            return {"artifactsCreated": 0, "errors": []}
+            return {"artifactsCreated": 0, "errors": [], "rejections": [], "retryable": False}
 
         file_data = await self.db.find_one(
             model="files",
@@ -244,28 +266,69 @@ class ProcessingService:
         file_storage_target = self._file_storage_target(policy_name)
         artifact_storage_target = self._artifact_storage_target(policy_name)
 
+        max_bytes = self.max_file_bytes
         data_cache: Optional[bytes] = None
+        # A refused source stays refused for the rest of the job: no later
+        # processor opens it again.
+        source_rejection: Optional[ProcessingLimitError] = None
+        # How many reads were refused, so a processor that read a refused source
+        # is told apart from one that never read it.
+        refused_reads = 0
+
+        def refuse(rejection: ProcessingLimitError) -> ProcessingLimitError:
+            nonlocal source_rejection, refused_reads
+            source_rejection = rejection
+            refused_reads += 1
+            return rejection
 
         async def get_data() -> bytes:
             nonlocal data_cache
+            if source_rejection is not None:
+                raise refuse(source_rejection)
             if data_cache is not None:
                 return data_cache
 
+            # A declared size over the limit is refused before storage is opened.
+            if input.size > max_bytes:
+                raise refuse(ProcessingLimitError("bytes", max_bytes, input.size))
             stream = await self.storage.open_download_stream(key=input.storageKey, target=file_storage_target)
             chunks: List[bytes] = []
+            total = 0
+            over_limit = False
             async for chunk in stream:
+                total += len(chunk)
+                if total > max_bytes:
+                    over_limit = True
+                    break
                 chunks.append(chunk)
+            if over_limit:
+                chunks.clear()
+                await _close_stream(stream)
+                raise refuse(ProcessingLimitError("bytes", max_bytes))
             data_cache = b"".join(chunks)
             return data_cache
 
         processing_errors: List[str] = []
+        rejections: List[str] = []
         artifacts_created = 0
 
         for processor in applicable_processors:
             try:
-                result = await processor.process(input, get_data)
+                refused_before = refused_reads
+                try:
+                    result = await processor.process(input, get_data)
+                except ProcessingLimitError as exc:
+                    rejections.append(f"{processor.name}: {exc}")
+                    continue
+                if source_rejection is not None and refused_reads > refused_before:
+                    # Whatever the processor made of a refused source, it was
+                    # not the source: nothing it returned is published.
+                    rejections.append(f"{processor.name}: {source_rejection}")
+                    continue
                 if not result.success:
-                    if result.error:
+                    if result.error == INPUT_TOO_LARGE_ERROR:
+                        rejections.append(f"{processor.name}: {result.error}")
+                    elif result.error:
                         processing_errors.append(f"{processor.name}: {result.error}")
                     continue
 
@@ -325,18 +388,42 @@ class ProcessingService:
             except Exception as exc:
                 processing_errors.append(f"{processor.name}: {str(exc)}")
 
-        self.events.emit(
-            "processing.completed",
-            ProcessingCompletedEvent(
-                timestamp=datetime.now(timezone.utc).isoformat(),
-                requestId=ctx.requestId,
-                fileId=input.fileId,
-                versionId=input.versionId,
-                artifactsCreated=artifacts_created,
-            ),
-        )
+        if rejections and not processing_errors and artifacts_created == 0:
+            # Every processor that ran refused the input over a limit. The same
+            # input is refused the same way again, so the job is settled as
+            # failed, not completed and not to be retried.
+            self.events.emit(
+                "processing.failed",
+                ProcessingFailedEvent(
+                    timestamp=datetime.now(timezone.utc).isoformat(),
+                    requestId=ctx.requestId,
+                    fileId=input.fileId,
+                    versionId=input.versionId,
+                    error=INPUT_TOO_LARGE_ERROR,
+                ),
+            )
+        else:
+            self.events.emit(
+                "processing.completed",
+                ProcessingCompletedEvent(
+                    timestamp=datetime.now(timezone.utc).isoformat(),
+                    requestId=ctx.requestId,
+                    fileId=input.fileId,
+                    versionId=input.versionId,
+                    artifactsCreated=artifacts_created,
+                ),
+            )
 
-        return {"artifactsCreated": artifacts_created, "errors": processing_errors}
+        # `errors` lists failures that may pass on another attempt (storage
+        # reads and writes, processor failures); `rejections` lists processors
+        # that refused the input over a limit, which no retry changes. A queue
+        # worker retries a job only when `retryable` is true.
+        return {
+            "artifactsCreated": artifacts_created,
+            "errors": processing_errors,
+            "rejections": rejections,
+            "retryable": bool(processing_errors),
+        }
 
     async def _get_readable_file(self, file_id: str, ctx: FileProviderContext) -> FileRecord:
         file_data = await self.db.find_one(
