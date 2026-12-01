@@ -328,8 +328,8 @@ refund it does not call partial. A Dodo event without a refund id settles
 nothing. Apple's `REFUND` names no refund and no amount: when its signed
 transaction has no `revocationPercentage`, or one of 100000 (100%), the adapter
 marks it as refunding the whole transaction (`scope: "transaction"` on the
-parsed settlement); a partial `REFUND` (a lower `revocationPercentage`) settles
-no refund. A whole-transaction `REFUND` settles every full refund of that transaction still
+parsed settlement); a `REFUND` with any other `revocationPercentage` (a partial
+refund, or a value that is not the number 100000) settles no refund. A whole-transaction `REFUND` settles every full refund of that transaction still
 awaiting its outcome, including Advanced Commerce revokes (whose provider
 refund id is Apple's request reference), repeated requests left to the
 customer, and a refund sent against the subscription's reference because no

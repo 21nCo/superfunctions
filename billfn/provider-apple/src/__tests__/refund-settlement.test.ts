@@ -163,7 +163,8 @@ describe('Apple refund settlement', () => {
   it.each([
     ['a partial revocation percentage', 40_000],
     ['a revocation percentage that is not a number', '100000'],
-    ['an out-of-range revocation percentage', 100_001]
+    ['an out-of-range revocation percentage', 100_001],
+    ['a null revocation percentage', null]
   ])('leaves a full refund awaiting its outcome when Apple REFUND carries %s', async (_label, revocationPercentage) => {
     const env = await subscribed();
     await env.billfn.refundCharge({ subject: env.subject, idempotencyKey: 'apple-partial-1' });

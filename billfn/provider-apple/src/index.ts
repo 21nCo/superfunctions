@@ -1150,12 +1150,13 @@ function mapAppleNotificationEvent(
 const WHOLE_TRANSACTION_REVOCATION_PERCENTAGE = 100_000;
 
 /**
- * Whether a refunded transaction came back whole: its `revocationPercentage` is absent or exactly 100000. A partial
- * percentage, or one that is not that integer (a string, an out-of-range number), is not shown to be whole.
+ * Whether a refunded transaction came back whole: its `revocationPercentage` is omitted or exactly 100000. A partial
+ * percentage, or a present one that is not that integer (null, a string, an out-of-range number), is not shown to be
+ * whole.
  */
 function refundsWholeTransaction(transaction: Record<string, unknown>): boolean {
   const percentage = transaction.revocationPercentage;
-  return percentage === undefined || percentage === null || percentage === WHOLE_TRANSACTION_REVOCATION_PERCENTAGE;
+  return percentage === undefined || percentage === WHOLE_TRANSACTION_REVOCATION_PERCENTAGE;
 }
 
 /** Whether sandbox purchases and notifications count for this adapter. */
