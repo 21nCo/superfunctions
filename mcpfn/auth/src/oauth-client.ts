@@ -201,29 +201,36 @@ interface HandedOutRefreshToken {
 }
 
 /**
- * A dispatched refresh answered with a 307 or 308 within its origin, which
- * the SDK's `fetchWithinOrigin()` sends on with the same request body. Only
- * a request carrying the body of one that received the redirect goes out
- * under the same kept claim, within the SDK's redirect budget; any other
- * request for the grant meets the dispatched claim.
+ * A dispatched refresh answered with a 307 or 308, which the SDK's
+ * `fetchWithinOrigin()` sends on, within its origin, with the same request
+ * body in a new request. Each request that received it may be sent on once
+ * (see `RedirectBinding`), under the same kept claim and within the SDK's
+ * redirect budget; any other request for the grant meets the dispatched claim.
  */
 interface RedirectedRefresh {
-  /** Where the redirect points, from the URL that received it. */
-  target: string;
   /** The redirects followed once this one is. */
   followed: number;
   base: HandedOutRefreshToken;
   /** The kept claim, as last held. */
   claim: McpFnTokenRefreshClaim;
-  /** Started by the first request sent on; the others join it until it settles. */
-  flight?: Promise<CoordinatedResult>;
+  /**
+   * The request sent on, once one started: only the same request, to the
+   * same URL through the same fetch, joins it, and only until it settles.
+   */
+  hop?: { flight: Promise<CoordinatedResult>; send: FetchLike; request: string };
   /** Its request was answered: a later request is coordinated anew. */
   settled?: boolean;
 }
 
-/** A request body the SDK sends on to `expected` (the redirect resolved against its own URL). */
+/**
+ * The continuation of one request that received a redirect: consumed by the
+ * next request carrying its body. Only a new request (the SDK spreads its
+ * init for every hop) to `expected`, the redirect resolved against the URL
+ * that received it, is sent on; a caller re-sending the same init is not.
+ */
 interface RedirectBinding {
   expected: string;
+  init: RequestInit;
   redirect: RedirectedRefresh;
 }
 
@@ -283,7 +290,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private readonly handedOut = new Map<string, HandedOutRefreshToken>();
   private readonly refreshFlights = new Map<string, Promise<CoordinatedResult>>();
   private readonly flightControls = new WeakMap<Promise<CoordinatedResult>, RefreshFlightControl>();
-  /** The redirect each refresh request body that received one may be sent on along. */
+  /** The continuation of each refresh request, by its body, that received a redirect. */
   private readonly redirectedRequests = new WeakMap<URLSearchParams, RedirectBinding>();
   /**
    * On a store without compare-and-set: refresh flights whose rotation was
@@ -417,69 +424,131 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         if (init?.signal?.aborted) throw init.signal.reason;
         presented = grant.refreshToken;
         // The SDK built the request with the session's registration. It goes out as built.
-        const handed = this.handedOut.get(grant.refreshToken);
         const body = init!.body as URLSearchParams;
         const sentTo = urlOf(url);
-        // The SDK sending a redirected request on: it goes to the target the
-        // redirect named for the URL that received it.
+        // A continuation is consumed by the next request carrying its body,
+        // whatever that request is: an independent request meets the claim.
         const bound = this.redirectedRequests.get(body);
-        const hop = bound && !bound.redirect.settled && bound.expected === sentTo?.href ? bound.redirect : undefined;
-        const key = handed?.version === undefined ? `token:${grant.refreshToken}` : `version:${handed.version}`;
-        let flight = hop ? hop.flight : this.refreshFlights.get(key);
-        if (!flight) {
-          const control: RefreshFlightControl = {
-            controller: new AbortController(),
-            waiting: 0,
-            sent: false,
-            stop: () => this.releaseFlight(key, started),
-          };
-          const signal = control.controller.signal;
-          const sendOnce = async () => {
-            // Every caller left before it was sent: its claim is released.
-            if (signal.aborted) throw new RefreshNotSent(signal.reason);
-            control.sent = true;
-            // Bounded by the flight's signal even when the fetch ignores it.
-            // A response that arrives after the flight stopped is cancelled unread.
-            return snapshotOf(await untilAborted(cancelLate(send(hop ? hop.target : url, { ...init, signal }), signal), signal), signal);
-          };
-          const started: Promise<CoordinatedResult> = hop
-            ? this.continueRedirectedRefresh(grant.refreshToken, hop, signal, sendOnce)
-            : this.coordinatedRefresh(grant.refreshToken, handed, signal, sendOnce, sentTo);
-          if (hop) {
-            hop.flight = started;
-            // Once sent, it is never sent again, and its outcome is shared
-            // only until it settles. Stopped before it was sent, a later
-            // request sent on starts it anew.
-            started.then(
-              () => { hop.settled = true; },
-              () => {
-                if (control.sent) hop.settled = true;
-                else if (hop.flight === started) hop.flight = undefined;
-              },
-            );
-          } else {
-            this.refreshFlights.set(key, started);
-          }
-          this.flightControls.set(started, control);
-          started.then(
-            (settled) => this.settleFlight(key, started, settled, grant.refreshToken),
-            () => this.releaseFlight(key, started),
-          ).finally(() => clearTimeout(control.timer));
-          flight = started;
-        }
-        result = await this.awaitFlight(flight, init?.signal ?? undefined);
+        this.redirectedRequests.delete(body);
+        const redirect = bound && !bound.redirect.settled && bound.init !== init && bound.expected === sentTo?.href
+          ? bound.redirect
+          : undefined;
+        result = redirect
+          ? await this.sendRedirectedRefresh(grant.refreshToken, redirect, send, url, init!)
+          : await this.sendRefresh(grant.refreshToken, send, url, init!);
         // Only the SDK, which sends with redirect "manual", sends a 307 or
         // 308 within its origin on, resolved against its own URL. A caller
         // that chose "manual" itself gets the redirect back.
         const expected = result.redirect && init?.redirect === "manual" && sentTo
           ? sdkRedirectTarget(result.snapshot, sentTo)
           : undefined;
-        if (expected) this.redirectedRequests.set(body, { expected: expected.href, redirect: result.redirect! });
-        else this.redirectedRequests.delete(body);
+        if (expected) this.redirectedRequests.set(body, { expected: expected.href, init: init!, redirect: result.redirect! });
       }
       this.recordResult(result, presented);
       return responseOf(result.snapshot);
     };
+  }
+
+  /**
+   * Starts a refresh flight whose request `send` sends to `url` with the
+   * flight's own signal (see `RefreshFlightControl`). `detach` ends its
+   * pre-dispatch life synchronously, before the flight is aborted, so a
+   * later caller starts a new flight rather than joining the aborted one.
+   */
+  private startFlight(
+    send: FetchLike,
+    url: string | URL,
+    init: RequestInit,
+    run: (signal: AbortSignal, sendOnce: () => Promise<TokenResponseSnapshot>) => Promise<CoordinatedResult>,
+    detach: (flight: Promise<CoordinatedResult>) => void,
+  ): Promise<CoordinatedResult> {
+    const control: RefreshFlightControl = {
+      controller: new AbortController(),
+      waiting: 0,
+      sent: false,
+      stop: () => detach(started),
+    };
+    const signal = control.controller.signal;
+    const sendOnce = async () => {
+      // Every caller left before it was sent: its claim is released.
+      if (signal.aborted) throw new RefreshNotSent(signal.reason);
+      control.sent = true;
+      // Bounded by the flight's signal even when the fetch ignores it.
+      // A response that arrives after the flight stopped is cancelled unread.
+      return snapshotOf(await untilAborted(cancelLate(send(url, { ...init, signal }), signal), signal), signal);
+    };
+    const started = run(signal, sendOnce);
+    this.flightControls.set(started, control);
+    void started.catch(() => undefined).finally(() => clearTimeout(control.timer));
+    return started;
+  }
+
+  /** A refresh not sent on along a redirect: concurrent ones from one token version share one flight. */
+  private sendRefresh(
+    refreshToken: string,
+    send: FetchLike,
+    url: string | URL,
+    init: RequestInit,
+  ): Promise<CoordinatedResult> {
+    const handed = this.handedOut.get(refreshToken);
+    const key = handed?.version === undefined ? `token:${refreshToken}` : `version:${handed.version}`;
+    let flight = this.refreshFlights.get(key);
+    if (!flight) {
+      const started = this.startFlight(
+        send,
+        url,
+        init,
+        (signal, sendOnce) => this.coordinatedRefresh(refreshToken, handed, signal, sendOnce),
+        (stopped) => this.releaseFlight(key, stopped),
+      );
+      this.refreshFlights.set(key, started);
+      started.then(
+        (settled) => this.settleFlight(key, started, settled, refreshToken),
+        () => this.releaseFlight(key, started),
+      );
+      flight = started;
+    }
+    return this.awaitFlight(flight, init.signal ?? undefined);
+  }
+
+  /**
+   * The SDK sending a redirected refresh on, to `url`, the target the
+   * redirect named for the URL that received it: it goes out under the kept
+   * claim, through this request's own fetch. Once sent, it is never sent
+   * again. Only the same request through the same fetch joins it, until it
+   * settles; any other request sent on for the same redirect is refused,
+   * nothing is sent and the claim stays kept.
+   */
+  private sendRedirectedRefresh(
+    refreshToken: string,
+    redirect: RedirectedRefresh,
+    send: FetchLike,
+    url: string | URL,
+    init: RequestInit,
+  ): Promise<CoordinatedResult> {
+    const request = requestIdentity(url, init);
+    const hop = redirect.hop;
+    if (hop) {
+      if (hop.send !== send || hop.request !== request) return Promise.reject(redirectNotShared());
+      return this.awaitFlight(hop.flight, init.signal ?? undefined);
+    }
+    const started = this.startFlight(
+      send,
+      url,
+      init,
+      (signal, sendOnce) => this.continueRedirectedRefresh(refreshToken, redirect, signal, sendOnce),
+      (stopped) => { if (redirect.hop?.flight === stopped) redirect.hop = undefined; },
+    );
+    redirect.hop = { flight: started, send, request };
+    started.then(
+      () => { redirect.settled = true; },
+      () => {
+        // Stopped before it was sent: a later request sent on starts it anew.
+        if (this.flightControls.get(started)?.sent) redirect.settled = true;
+        else if (redirect.hop?.flight === started) redirect.hop = undefined;
+      },
+    );
+    return this.awaitFlight(started, init.signal ?? undefined);
   }
 
   /**
@@ -878,7 +947,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     handed: HandedOutRefreshToken | undefined,
     signal: AbortSignal,
     send: () => Promise<TokenResponseSnapshot>,
-    from?: URL,
   ): Promise<CoordinatedResult> {
     // Without compare-and-set only this instance's refreshes are shared; the
     // SDK saves the response last-writer-wins.
@@ -945,7 +1013,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           }
           return this.answerWithCurrent(base, settled);
         }
-        const result = await this.refreshUnderClaim(refreshToken, base, claim, signal, send, from);
+        const result = await this.refreshUnderClaim(refreshToken, base, claim, signal, send);
         if (result) return result;
       }
       await untilAborted(sleep(delay), signal);
@@ -992,7 +1060,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     claim: McpFnTokenRefreshClaim,
     signal: AbortSignal,
     send: () => Promise<TokenResponseSnapshot>,
-    from?: URL,
   ): Promise<CoordinatedResult | undefined> {
     const version = base.version!;
     // Every caller left while the claim was taken: it is released, never renewed.
@@ -1024,7 +1091,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         if (!(error instanceof RefreshNotSent)) lease.keep();
         throw error instanceof RefreshNotSent ? error.reason : error;
       }
-      return await this.applyDispatched(snapshot, 0, refreshToken, base, lease, from);
+      return await this.applyDispatched(snapshot, 0, refreshToken, base, lease);
     } finally {
       signal.removeEventListener("abort", stop);
       await lease.release();
@@ -1041,12 +1108,12 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
    */
   private async continueRedirectedRefresh(
     refreshToken: string,
-    hop: RedirectedRefresh,
+    redirect: RedirectedRefresh,
     signal: AbortSignal,
     send: () => Promise<TokenResponseSnapshot>,
   ): Promise<CoordinatedResult> {
-    const { base } = hop;
-    const lease = this.holdClaim(hop.claim);
+    const { base } = redirect;
+    const lease = this.holdClaim(redirect.claim);
     const stop = () => lease.stop();
     signal.addEventListener("abort", stop, { once: true });
     try {
@@ -1074,7 +1141,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         lease.keep();
         throw error instanceof RefreshNotSent ? error.reason : error;
       }
-      return await this.applyDispatched(snapshot, hop.followed, refreshToken, base, lease, urlOf(hop.target));
+      return await this.applyDispatched(snapshot, redirect.followed, refreshToken, base, lease);
     } finally {
       signal.removeEventListener("abort", stop);
       await lease.release();
@@ -1092,7 +1159,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     refreshToken: string,
     base: HandedOutRefreshToken,
     lease: { keep(): void; heldUntil(): number; claim(): McpFnTokenRefreshClaim },
-    from?: URL,
   ): Promise<CoordinatedResult> {
     const version = base.version!;
     // A redirect the fetch itself followed counts as well.
@@ -1122,12 +1188,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     // is kept and no worker presents it again.
     if (!redirected && definiteOAuthError(snapshot)) return { snapshot };
     lease.keep();
-    // A 307 or 308 within the origin of the URL that received it, which the
-    // SDK sends on while its budget lasts: that request goes out under this claim.
-    const target = from && followed < SDK_MAX_REDIRECTS ? sdkRedirectTarget(snapshot, from) : undefined;
+    // A 307 or 308 the SDK sends on while its budget lasts: each request
+    // that received it resolves its target against its own URL, and its
+    // request sent on goes out under this claim.
+    const sentOn = followed < SDK_MAX_REDIRECTS && (snapshot.status === 307 || snapshot.status === 308);
     return {
       snapshot: withoutClearingError(snapshot),
-      ...(target ? { redirect: { target: target.href, followed: followed + 1, base, claim: lease.claim() } } : {}),
+      ...(sentOn ? { redirect: { followed: followed + 1, base, claim: lease.claim() } } : {}),
     };
   }
 
@@ -1983,6 +2050,21 @@ function flowClientMismatch(presented: string | undefined, bound: string): Error
     ),
     { code: "MCPFN_OAUTH_FLOW_CLIENT_MISMATCH" },
   );
+}
+
+function redirectNotShared(): Error & { code: string } {
+  return Object.assign(
+    new Error(
+      "Another request already sent this refresh on along its redirect, to another URL, through another fetch or as another request; it is not sent again and the refresh claim stays kept",
+    ),
+    { code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" },
+  );
+}
+
+/** What a token request sends: its URL, method, headers and form, but not its signal. */
+function requestIdentity(url: string | URL, init: RequestInit): string {
+  const headers = [...new Headers(init.headers).entries()];
+  return JSON.stringify([String(url), init.method ?? "GET", headers, String(init.body)]);
 }
 
 function uncoordinatedRefresh(what: string): Error & { code: string } {

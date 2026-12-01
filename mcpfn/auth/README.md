@@ -240,10 +240,15 @@ or 401 with `invalid_client`, with a valid error body; a 400 `invalid_grant`
 included) releases a sent request's claim, so another worker may present
 that refresh token again. A redirect is never followed by `coordinateFetch()`
 itself: a caller that sends with `redirect: "manual"` gets the 3xx back. When
-the SDK follows a same-origin 307 or 308 (within its own redirect limit), the
-request to the target is sent under the same claim, only while its token
-version is still stored and the claim held; any other request for that
-refresh token meets the dispatched claim. After any redirect, including one
+the SDK follows a same-origin 307 or 308 (within its own redirect limit), each
+request that received it is sent on once, in the new request the SDK builds,
+to the target resolved against that request's own URL and through its own
+fetch, under the same claim, only while its token version is still stored and
+the claim held. Another request sent on for the same redirect joins it only
+when it is the same request through the same fetch; otherwise it fails with
+`MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED` and nothing is sent. Any other
+request for that refresh token, including a caller re-sending the same
+`RequestInit`, meets the dispatched claim. After any redirect, including one
 the fetch followed, only a stored rotation releases the claim. While a claim
 is kept, an `invalid_client` or `unauthorized_client` answer is reported to
 the SDK as `server_error`, so the SDK does not clear the session's
