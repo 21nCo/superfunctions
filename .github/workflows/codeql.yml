@@ -80,7 +80,9 @@ jobs:
               *.xcprivacy | *.entitlements | *.modulemap | *.plist | *.storekit | \
               uifn/examples/swiftui-workbench/* | datafn/examples/apple-webview-host/* | \
               .swift-version)
-                echo "Swift-relevant change: $f"
+                # %q escapes control characters, so a crafted file name cannot
+                # start a line the runner reads as a workflow command.
+                printf 'Swift-relevant change: %q\n' "$f"
                 changed=true
                 ;;
             esac
