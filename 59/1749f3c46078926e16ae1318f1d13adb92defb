@@ -1,0 +1,31 @@
+billfn/core/src/__tests__/refund-idempotency.test.ts
+  s_5d47e3a40c8f2b::t_8f5ff615e0c0a3 883-926,1293-1313,1426-1481,1569-1655
+billfn/core/src/schema.ts
+  s_5d47e3a40c8f2b::t_f66c2affebdf2e 268
+billfn/core/src/service.ts
+  s_5d47e3a40c8f2b::t_4ee044020161f4 1,4437-4443,4547-4548,4554-4567,4569-4573,4575-4577,4592,4594-4598,4676,4678,4686,4694-4696,4706,4713-4715,4730-4739,4778-4779,4808,4810-4816,4820,4860-4865,4870-4916,4918-4920,4924,5207,5271-5274,5276-5280,5289-5292,5406-5408,5424-5428
+billfn/core/src/types.ts
+  s_5d47e3a40c8f2b::t_42e3209a1de929 358-359
+billfn/docs/content/docs/reference/schema.mdx
+  s_5d47e3a40c8f2b::t_cce8bfefaad7a3 68
+billfn/docs/content/docs/server/setup.mdx
+  s_5d47e3a40c8f2b::t_158523d2cbcfa5 235-241,253-254,259-261,291-293,323-325
+billfn/python/billfn/schema.py
+  s_5d47e3a40c8f2b::t_ce2ea16a94fd29 182
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "591749f3c46078926e16ae1318f1d13adb92defb",
+  "prompts": {},
+  "sessions": {
+    "s_5d47e3a40c8f2b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8ac2305f-a12e-4450-bb1c-cd127d04b746",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
