@@ -1162,7 +1162,7 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
         // in the token record, together with the token removal for "all", so
         // a token write conditioned on the old generation cannot land after it.
         const generation = retiresPending ? generateStateId("mcpfn_generation") : undefined;
-        await updateTokenRecord((current) => ({
+        await updateTokenRecord((current) => (!retiresPending && !removesTokens && !current.client) ? false : {
           value: removesTokens ? undefined : current.tokens,
           tokenVersion: removesTokens ? newTokenVersion() : current.version,
           // The registration stored with the tokens goes with the session's.
@@ -1171,7 +1171,7 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
             ? { rejectedVersion: current.rejectedVersion }
             : {}),
           generation: generation ?? current.generation,
-        }));
+        });
       } else {
         if (retiresPending) {
           await write("pending-generation", { id: generateStateId("mcpfn_generation") });
