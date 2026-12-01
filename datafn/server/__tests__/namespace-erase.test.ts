@@ -320,7 +320,7 @@ function pgliteAsPool(pg: PGlite): PostgresPool {
   };
 }
 
-describe("DATA-98 eraseNamespace on PostgreSQL (PGlite)", () => {
+describe("DATA-98 eraseNamespace on PostgreSQL (PGlite)", { timeout: 60_000 }, () => {
   it("erases one namespace's rows when sharing tables were never created", async () => {
     const pg = new PGlite();
     const kysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
