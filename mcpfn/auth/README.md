@@ -341,16 +341,25 @@ issuer, chooses its client authentication method from the server's metadata
 and exchanges the code with it on any worker, however the session's
 registration changed meanwhile (replaced, also for another issuer, or
 cleared), and the tokens are stored together with it in the same write.
-`@mcpfn/client` targets use it automatically; with the SDK directly, pass it
-to `auth()` for the callback. Outside such a callback, `clientInformation()`
-answers the registration stored with the session's tokens (when it is
-stamped for their issuer or not stamped), so a refresh presents its refresh
-token with the client that obtained it and its rotation keeps that
-registration; without tokens it answers the session's registration. Token
-requests go out as the SDK built them. A request naming a client the
-provider never read or saved binds none, and its callback, like one
-completed with the SDK's `finishAuth()` on the provider itself, uses the
-registration `clientInformation()` answers, as one started before 0.2.0 does.
+`@mcpfn/client` targets use it automatically, for the callback's exchange
+only; with the SDK directly, a validated callback must pass it to `auth()`
+(or the transport's `finishAuth()`) for that exchange. A code exchange that
+presents another client than the registration its flow bound (the SDK's
+`finishAuth()` on the provider itself after the session's registration
+changed, say) is never sent: it fails with `MCPFN_OAUTH_FLOW_CLIENT_MISMATCH`.
+Outside such a callback, `clientInformation()` answers the registration
+stored with the session's tokens (when it is stamped for their issuer or not
+stamped, and the session's registration is not stamped for another issuer),
+so a refresh presents its refresh token with the client that obtained it and
+its rotation keeps that registration; otherwise it answers the session's
+registration, so a sign-in with another authorization server uses the
+registration saved for it. Tokens saved directly with `saveTokens()` are
+stored without a registration, and `invalidateCredentials("client")` (the
+store's `clear("client")`) removes the registration stored with the tokens
+too: their refreshes present the session's registration. Token requests go
+out as the SDK built them. A request naming a client the provider never read
+or saved binds none, and its callback uses the registration
+`clientInformation()` answers, as one started before 0.2.0 does.
 A clear that retires
 pending authorizations (`"all"`, `"state"` or `"verifier"`) deletes every
 listed record of the retired generations, and a callback, or an exchange

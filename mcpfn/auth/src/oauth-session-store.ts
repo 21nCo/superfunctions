@@ -144,7 +144,8 @@ export interface McpFnOAuthSessionStore {
    * single `state`/`verifier` slots they cover, then start a new
    * pending-authorization generation. With `"all"`, the client registration
    * is removed before the new generation starts, and the new generation and
-   * the token removal are one write.
+   * the token removal are one write. `"all"` and `"client"` also remove the
+   * registration stored with the tokens (the tokens stay with `"client"`).
    */
   clear(scope: McpFnOAuthCredentialScope): Promise<void>;
   /**
@@ -464,7 +465,11 @@ export class MemoryMcpFnOAuthSessionStore implements McpFnOAuthSessionStore {
       this.pendingGeneration += 1;
     }
     if (scope === "all" || scope === "tokens") this.writeTokens(undefined);
-    if (scope === "all" || scope === "client") this.client = undefined;
+    if (scope === "all" || scope === "client") {
+      // The registration stored with the tokens goes with the session's.
+      this.client = undefined;
+      this.tokenClient = undefined;
+    }
   }
 
   private writeTokens(
@@ -1141,6 +1146,7 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
     async clear(scope) {
       const retiresPending = scope === "all" || scope === "state" || scope === "verifier";
       const removesTokens = scope === "all" || scope === "tokens";
+      const removesClient = scope === "all" || scope === "client";
       // The single slots a version before 0.2.0 used go first: a legacy
       // callback that takes one before then reads the generation this clear
       // retires, and one that comes later finds nothing to take.
@@ -1149,8 +1155,8 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
       // The registration goes before the generation is retired: a flow that
       // another worker starts in the new generation keeps the registration it
       // saved for that flow.
-      if (scope === "all" || scope === "client") await options.store.delete(key("client"));
-      if (versioned && (retiresPending || removesTokens)) {
+      if (removesClient) await options.store.delete(key("client"));
+      if (versioned && (retiresPending || removesTokens || removesClient)) {
         // Pending authorizations are keyed by state and cannot be listed: a
         // new generation retires all of them for every worker. It is written
         // in the token record, together with the token removal for "all", so
@@ -1159,7 +1165,8 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
         await updateTokenRecord((current) => ({
           value: removesTokens ? undefined : current.tokens,
           tokenVersion: removesTokens ? newTokenVersion() : current.version,
-          ...(!removesTokens && current.client ? { client: current.client } : {}),
+          // The registration stored with the tokens goes with the session's.
+          ...(!removesTokens && !removesClient && current.client ? { client: current.client } : {}),
           ...(!removesTokens && current.rejectedVersion !== undefined
             ? { rejectedVersion: current.rejectedVersion }
             : {}),
@@ -1170,6 +1177,11 @@ export function createEncryptedMcpFnOAuthSessionStore(options: {
           await write("pending-generation", { id: generateStateId("mcpfn_generation") });
         }
         if (removesTokens) await options.store.delete(key("tokens"));
+        else if (removesClient) {
+          // Last-writer-wins, like the tokens: rewritten without their registration.
+          const current = await readTokenRecord();
+          if (current.tokens && current.client) await writeUnversionedTokens(current.tokens);
+        }
       }
       if (retiresPending) {
         // The retired records are refused already; this deletes them and

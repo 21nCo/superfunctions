@@ -236,27 +236,23 @@ export function streamableHttpTarget(
           throw error;
         }
       };
-      // While this target's callback runs, its code exchange goes through the
-      // flow's own provider (its registration); other targets sharing the
-      // provider, and this one otherwise, use the provider itself.
-      // The delegate has no own properties, so it holds for any provider,
-      // frozen ones included; one without such a view is used as it is.
-      let callbackProvider: OAuthClientProvider | undefined;
-      const source = () => (callbackProvider ?? provider) as OAuthClientProvider;
-      const authProvider = typeof provider?.authorizationProvider === "function"
-        ? new Proxy({} as OAuthClientProvider, {
-          get: (_target, property) => {
-            const value: unknown = Reflect.get(source(), property);
-            return typeof value === "function" ? value.bind(source()) : value;
-          },
-          has: (_target, property) => Reflect.has(source(), property),
-        })
-        : provider;
       const transport = new StreamableHTTPClientTransport(targetUrl, {
         ...options,
-        ...(authProvider ? { authProvider } : {}),
         fetch: fetchUntilClosed,
       });
+      /**
+       * The callback's code exchange: through the flow's own provider (its
+       * registration) when the provider has one, for that one call only.
+       * The call runs on a view of the transport (its URL, fetch, resource
+       * metadata and scope) whose auth provider is the flow's, so the
+       * transport's other requests keep the shared provider meanwhile.
+       */
+      const exchange = (authorizationCode: string, state: string | undefined) => {
+        const flowProvider = provider?.authorizationProvider?.(state);
+        if (!flowProvider) return transport.finishAuth(authorizationCode);
+        const scoped = Object.create(transport, { _authProvider: { value: flowProvider } }) as StreamableHTTPClientTransport;
+        return transport.finishAuth.call(scoped, authorizationCode);
+      };
       const callbacks = { tail: Promise.resolve() as Promise<unknown> };
       const finish = async (authorizationCode: string, state: string | undefined) => {
         // A callback queued behind another never takes its state once its target closed.
@@ -266,15 +262,13 @@ export function streamableHttpTarget(
         try {
           await provider?.validateAuthorizationState?.(state);
           taken = true;
-          callbackProvider = provider?.authorizationProvider?.(state);
-          await transport.finishAuth(authorizationCode);
+          await exchange(authorizationCode, state);
         } catch (error) {
           // A callback that did not take the authorization (for example a
           // retried one) leaves the callback that did take it alone.
           if (taken) await provider?.invalidatePendingAuthorization?.(state);
           throw error;
         } finally {
-          callbackProvider = undefined;
           callbacksRunning -= 1;
         }
       };

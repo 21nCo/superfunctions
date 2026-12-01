@@ -228,6 +228,73 @@ describe("McpFn first-class transports", () => {
     await handle.close?.();
   });
 
+  it("keeps the transport's other requests on the shared provider while a callback's exchange uses the flow's", async () => {
+    const reads: string[] = [];
+    const presented: string[] = [];
+    let reached!: () => void;
+    const atExchange = new Promise<void>((resolve) => { reached = resolve; });
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => { resume = resolve; });
+    let flowReads = 0;
+    const provider: OAuthClientProvider & {
+      validateAuthorizationState(state: string | undefined): Promise<void>;
+      authorizationProvider(state?: string): OAuthClientProvider | undefined;
+    } = {
+      redirectUrl: "https://client.example.com/callback",
+      clientMetadata: { redirect_uris: ["https://client.example.com/callback"] },
+      clientInformation: async () => {
+        reads.push("test-session-client");
+        return { client_id: "test-session-client" };
+      },
+      tokens: async () => undefined,
+      saveTokens: async () => undefined,
+      redirectToAuthorization: async () => undefined,
+      saveCodeVerifier: async () => undefined,
+      codeVerifier: async () => "v".repeat(43),
+      validateAuthorizationState: async () => undefined,
+      authorizationProvider: () => ({
+        ...provider,
+        clientInformation: async () => {
+          reads.push("test-flow-client");
+          // The callback's exchange pauses after its first registration read.
+          if (flowReads++ === 0) {
+            reached();
+            await paused;
+          }
+          return { client_id: "test-flow-client" };
+        },
+      }),
+    };
+    const handle = await streamableHttpTarget("https://mcp.example.com/mcp", {
+      authProvider: provider,
+      fetch: async (url, init) => {
+        const grant = init?.body instanceof URLSearchParams ? init.body : undefined;
+        if (grant?.get("grant_type")) {
+          presented.push(grant.get("client_id")!);
+          return new Response(JSON.stringify({ error: "server_error" }), {
+            status: 500,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (String(url) === "https://mcp.example.com/mcp") return new Response("unauthorized", { status: 401 });
+        return new Response("not found", { status: 404 });
+      },
+    }).open({
+      requestId: "test",
+      signal: new AbortController().signal,
+      diagnostic: async () => undefined,
+    });
+    const callback = handle.finishAuthorization!("test-code-a", "test-state-a");
+    await atExchange;
+    // A concurrent request's 401 reads the session's registration, not the flow's.
+    await expect(handle.transport.send({ jsonrpc: "2.0", id: 1, method: "ping" })).rejects.toThrow();
+    expect(reads).toEqual(["test-flow-client", "test-session-client"]);
+    resume();
+    await expect(callback).rejects.toThrow();
+    expect(presented).toEqual(["test-flow-client"]);
+    await handle.close?.();
+  });
+
   it("ends a stalled callback when its target closes, keeping callbacks on the provider one at a time", async () => {
     const events: string[] = [];
     const provider: OAuthClientProvider & {
