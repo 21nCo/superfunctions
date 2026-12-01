@@ -143,6 +143,12 @@ async def proxy_file(file_id: str, request: Request):
     download = await filefn.get_file_download_response({"fileId": file_id}, ctx)
     return StreamingResponse(download.stream, status_code=download.status, headers=download.headers)
 
+@app.get("/proxy/files/{file_id}/versions/{version_id}/download")
+async def proxy_file_version(file_id: str, version_id: str, request: Request):
+    ctx = await authenticate(request)
+    download = await filefn.get_file_download_response({"fileId": file_id, "versionId": version_id}, ctx)
+    return StreamingResponse(download.stream, status_code=download.status, headers=download.headers)
+
 @app.get("/proxy/share-links/{token}/download")
 async def proxy_share(token: str, request: Request):
     ctx = await optional_auth(request)  # principalId is None for a signed-out caller

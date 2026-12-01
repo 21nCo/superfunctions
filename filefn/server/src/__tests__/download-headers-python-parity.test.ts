@@ -67,7 +67,8 @@ describe('Python proxy download header parity fixture', () => {
     if (process.env.FILEFN_UPDATE_PYTHON_PARITY === '1') {
       writeFileSync(fileURLToPath(FIXTURE_URL), generated);
     }
-    const committed = readFileSync(fileURLToPath(FIXTURE_URL), 'utf8');
+    // Normalise line endings so a CRLF checkout compares equal.
+    const committed = readFileSync(fileURLToPath(FIXTURE_URL), 'utf8').replace(/\r\n/g, '\n');
     // Compare parsed values first for a readable diff, then the bytes so key order stays stable.
     expect(JSON.parse(committed)).toEqual(JSON.parse(generated));
     expect(committed).toBe(generated);

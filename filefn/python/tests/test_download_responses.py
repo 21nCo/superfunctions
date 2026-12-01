@@ -16,7 +16,6 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import httpx
 import pytest
-from test_downloads import FakeDB
 
 from filefn.server import (
     INLINE_SAFE_CONTENT_TYPES,
@@ -39,6 +38,106 @@ PARITY_CASES: List[Dict[str, Any]] = json.loads(PARITY_FIXTURE.read_text(encodin
 
 SANDBOX_CSP = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
 PDF_CSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; object-src 'self'"
+
+
+# In-memory DB double. Kept local (not imported from test_downloads) so the copied tests
+# also run under the release verify's `pytest --import-mode=importlib -o pythonpath=`.
+class FakeDB:
+    def __init__(self) -> None:
+        self.tables: Dict[str, List[Dict[str, Any]]] = {}
+        self.find_many_calls: List[Dict[str, Any]] = []
+
+    def _table(self, model: str) -> List[Dict[str, Any]]:
+        return self.tables.setdefault(model, [])
+
+    @staticmethod
+    def _matches(row: Dict[str, Any], where: Optional[List[Dict[str, Any]]]) -> bool:
+        if not where:
+            return True
+        for clause in where:
+            # SQL null semantics: is_null tests for null, and eq never matches it.
+            if clause.get("operator") == "is_null":
+                if row.get(clause["field"]) is not None:
+                    return False
+                continue
+            if clause.get("operator") != "eq":
+                raise ValueError("FakeDB supports only eq and is_null operators")
+            if clause.get("value") is None or row.get(clause["field"]) != clause.get("value"):
+                return False
+        return True
+
+    async def create(self, model: str, data: Dict[str, Any], namespace: Optional[str] = None) -> Dict[str, Any]:
+        row = dict(data)
+        self._table(model).append(row)
+        return dict(row)
+
+    async def find_one(
+        self,
+        model: str,
+        where: Optional[List[Dict[str, Any]]] = None,
+        namespace: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        for row in self._table(model):
+            if self._matches(row, where):
+                return dict(row)
+        return None
+
+    async def find_many(
+        self,
+        model: str,
+        where: Optional[List[Dict[str, Any]]] = None,
+        order_by: Optional[List[Dict[str, Any]]] = None,
+        limit: Optional[int] = None,
+        namespace: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        self.find_many_calls.append({"model": model, "where": where, "order_by": order_by, "limit": limit})
+        rows = [dict(row) for row in self._table(model) if self._matches(row, where)]
+
+        if order_by:
+            for order in reversed(order_by):
+                reverse = order.get("direction", "asc") == "desc"
+                rows.sort(key=lambda item: item.get(order["field"]), reverse=reverse)
+
+        if limit is not None:
+            rows = rows[:limit]
+        return rows
+
+    async def update(
+        self,
+        model: str,
+        where: List[Dict[str, Any]],
+        data: Dict[str, Any],
+        namespace: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        for row in self._table(model):
+            if self._matches(row, where):
+                row.update(data)
+                return dict(row)
+        return None
+
+    async def delete(
+        self,
+        model: str,
+        where: List[Dict[str, Any]],
+        namespace: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        rows = self._table(model)
+        for index, row in enumerate(rows):
+            if self._matches(row, where):
+                return rows.pop(index)
+        return None
+
+    async def delete_many(
+        self,
+        model: str,
+        where: List[Dict[str, Any]],
+        namespace: Optional[str] = None,
+    ) -> int:
+        rows = self._table(model)
+        retained = [row for row in rows if not self._matches(row, where)]
+        deleted = len(rows) - len(retained)
+        self.tables[model] = retained
+        return deleted
 
 
 @pytest.mark.parametrize(
