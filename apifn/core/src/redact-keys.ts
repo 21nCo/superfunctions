@@ -285,11 +285,12 @@ export const isTokenShaped = (value: string): boolean =>
 export const isCodeGrant = (value: unknown): boolean => typeof value === "string" && /(?:^|[^A-Za-z0-9])code$/i.test(value.trim());
 
 /** The credential name of a name/value object ({"name": "X-Api-Key", "value": ...} in any member order), if any. */
-export function credentialNameOf(record: Record<string, unknown>, names: ReadonlySet<string>, aliases?: string[]): string | undefined {
+export function credentialNameOf(record: Record<string, unknown> | Array<[string, unknown]>, names: ReadonlySet<string>, aliases?: string[]): string | undefined {
   // The first strong alias wins whatever the member order ({name: "code", header: "Authorization"} is an Authorization value); every alias is in
   // aliases, so one whose policy accepts what the winner's refuses (a configured X-Credential-Count beside a count-named token) still captures.
   let [strong, weak]: Array<string | undefined> = [];
-  for (const [key, value] of Object.entries(record)) {
+  // Given entries, a caller walking the same snapshot reads each member once (a getter cannot name one pair and emit another).
+  for (const [key, value] of Array.isArray(record) ? record : Object.entries(record)) {
     if (!NAME_KEYS.has(key.toLowerCase()) || typeof value !== "string" || !isParamName(value, names)) continue;
     if (isStrongName(value, names)) strong ??= value;
     weak ??= value;

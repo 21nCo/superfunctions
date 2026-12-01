@@ -375,7 +375,8 @@ class Registry implements CredentialRegistry {
     if (this.values.size === 0 || host.length < MIN_VALUE_LENGTH - 1) return false;
     const lower = host.toLowerCase();
     return this.automata().some((level) => {
-      level.lower ??= buildAutomaton(new Map([...level.values].map(([value, bounded]) => [value.toLowerCase(), bounded])));
+      // Spellings that fold together (1E-10 as text, 1e-10 as a number) stay unbounded if any of them is.
+      level.lower ??= buildAutomaton([...level.values].reduce((folded, [value, bounded]) => folded.set(value.toLowerCase(), (folded.get(value.toLowerCase()) ?? true) && bounded), new Map<string, boolean>()));
       return spansOf(lower, level.lower).length > 0;
     });
   }
@@ -975,10 +976,10 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     const { source, target, depth, key: inherited } = pending.pop()!;
     const isArray = Array.isArray(source);
     const aliases: string[] = [];
-    const named = isArray ? undefined : credentialNameOf(source as Record<string, unknown>, ctx.names, aliases);
-    const entries: Array<[string | number, unknown]> = isArray ? [...(source as unknown[]).entries()] : Object.entries(source);
-    // A pair is classified and named from the one snapshot its slots are walked from (a slot getter is read once).
-    const slots = entries.map(([, value]) => value);
+    // One snapshot per container (indices 0..length-1, never an own entries(); or Object.entries once) classifies, names, captures and emits it.
+    const slots: unknown[] = isArray ? Array.from({ length: (source as unknown[]).length }, (_, index) => (source as unknown[])[index]) : [];
+    const entries: Array<[string | number, unknown]> = isArray ? slots.map((value, index) => [index, value]) : Object.entries(source);
+    const named = isArray ? undefined : credentialNameOf(entries as Array<[string, unknown]>, ctx.names, aliases);
     const container = isArray ? isCredentialPair(slots, ctx.names) : named !== undefined;
     for (const [key, value] of entries) {
       let next: unknown;
