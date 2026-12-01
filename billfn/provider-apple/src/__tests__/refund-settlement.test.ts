@@ -116,12 +116,12 @@ async function subscribed(options: SubscribedOptions = {}) {
     transactionId?: string,
     revocationPercentage?: unknown,
     /** Further signed transaction fields, and the notification subtype. */
-    extra: { subtype?: string; fields?: Record<string, unknown> } = {}
+    extra: { subtype?: unknown; fields?: Record<string, unknown> } = {}
   ) => {
     notification = {
       notificationUUID,
       notificationType,
-      ...(extra.subtype ? { subtype: extra.subtype } : {}),
+      ...('subtype' in extra ? { subtype: extra.subtype } : {}),
       signedDate: Date.now(),
       data: {
         environment: 'Production',
@@ -238,6 +238,9 @@ describe('Apple refund settlement', () => {
     ['a null multiSeatInfo', { fields: { quantity: 3, multiSeatInfo: null } }],
     ['a multiSeatInfo without a revoked seat quantity', { fields: { quantity: 3, multiSeatInfo: {} } }],
     ['an unknown REFUND subtype', { subtype: 'OTHER' }],
+    ['a null subtype', { subtype: null }],
+    ['an empty subtype', { subtype: '' }],
+    ['a subtype array', { subtype: ['SEATS'] }],
     ['a FULL Advanced Commerce refund with a seat revocation under its type name', {
       fields: advancedCommerce([{ refundType: 'FULL', refundAmount: 12_000, advancedCommerceRevokedSeatQuantity: 1 }])
     }],

@@ -855,7 +855,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
 
   /**
    * Without a queue nothing runs the job a history backfill recorded for an event it deferred, so every backfill runs
-   * those still waiting first, whatever its cursor: one whose settlement is still deferred fails and waits for the next.
+   * those still waiting first, whatever its cursor: one whose settlement is still deferred, or whose receipt another
+   * runner holds, fails and waits for the next.
    */
   async function runDeferredHistoryRetries(provider: BillingProviderName, assertLease: ReconciliationLeaseGuard) {
     if (deps.queue) {
@@ -866,7 +867,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       where: [
         { field: 'kind', operator: 'eq', value: 'webhook-event' },
         { field: 'provider', operator: 'eq', value: provider },
-        { field: 'status', operator: 'in', value: ['pending', 'failed'] }
+        // A running one whose runner was interrupted is claimed again once its lease expires.
+        { field: 'status', operator: 'in', value: ['pending', 'failed', 'running'] }
       ],
       namespace: deps.namespace
     });
@@ -2200,6 +2202,10 @@ async function processReconciliationJob(
         currentOwnerId: job.kind === 'webhook-event' ? job.id : undefined
       });
       if (!claimedReceipt) {
+        if (!deps.queue && job.payload?.[DEFERRED_HISTORY_RETRY] === true) {
+          // Its owner may be interrupted: the retry fails and the next backfill runs it again.
+          throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'Webhook receipt is held by another runner', retryable: true });
+        }
         return;
       }
       const parsed = deserializeParsedWebhookEvent(asRecord(receipt.rawPayload)?.parsed);
@@ -4509,11 +4515,12 @@ interface RefundLedgerEntry {
   /** A refund stored before ledgers existed (a row without `dispatchReference`), copied from its row. */
   legacy?: boolean;
   /**
-   * For a full refund: the ids of the charge's other refunds in the ledger when its dispatch ended (written once, with
-   * its answer or failure). Only these could have reached the provider before it ran the full refund, so only they
-   * decide what it may have refunded when its event names no refund BillFn knows (`agreesWithRefundSettlement`).
+   * For a full refund: the ids of the charge's other refunds in the ledger when it was admitted, replaced (once, by its
+   * answer or failure) by those in it when its dispatch ended. Only these could have reached the provider before it
+   * ran the full refund, so only they decide what it may have refunded when its event names no refund BillFn knows
+   * (`agreesWithRefundSettlement`).
    */
-  othersAtAnswerIds?: string[];
+  predecessorIds?: string[];
 }
 
 interface RefundLedgerKey {
@@ -4969,7 +4976,8 @@ async function admitRefund(deps: ServiceDeps, key: RefundLedgerKey, refund: Bill
         ...(refund.amount !== undefined ? { amount: refund.amount } : {}),
         status: 'pending',
         operationStatus: 'unknown',
-        sentAt: toIsoString(deps.now())
+        sentAt: toIsoString(deps.now()),
+        ...(refund.mode === 'full' ? { predecessorIds: Object.keys(ledger.entries) } : {})
       };
       return true;
     });
@@ -5165,8 +5173,8 @@ async function recordRefundDispatchFailure(deps: ServiceDeps, key: RefundLedgerK
       if (!entry || entry.answered) {
         return false;
       }
+      recordPredecessorsAtAnswer(ledger, refund.id, entry);
       entry.answered = true;
-      recordOthersAtAnswer(ledger, refund.id, entry);
       entry.dispatchError = {
         ...describeDispatchError(error),
         refundDispatch: phase,
@@ -5188,10 +5196,10 @@ async function recordRefundDispatchFailure(deps: ServiceDeps, key: RefundLedgerK
   deps.metrics.track('refund.failure_not_recorded', { provider: refund.provider });
 }
 
-/** Records, once, which other refunds of the charge a full refund's dispatch could have followed at the provider. */
-function recordOthersAtAnswer(ledger: RefundLedger, refundId: string, entry: RefundLedgerEntry) {
-  if (entry.mode === 'full' && !entry.othersAtAnswerIds) {
-    entry.othersAtAnswerIds = Object.keys(ledger.entries).filter((id) => id !== refundId);
+/** With a full refund's first answer, records which other refunds of the charge it could have followed at the provider. */
+function recordPredecessorsAtAnswer(ledger: RefundLedger, refundId: string, entry: RefundLedgerEntry) {
+  if (entry.mode === 'full' && !entry.answered) {
+    entry.predecessorIds = Object.keys(ledger.entries).filter((id) => id !== refundId);
   }
 }
 
@@ -5227,8 +5235,8 @@ async function recordRefundDispatchResult(
         deps.metrics.track('refund.settlement.misattributed', { provider: refund.provider });
         delete entry.settlement;
       }
+      recordPredecessorsAtAnswer(ledger, refund.id, entry);
       entry.answered = true;
-      recordOthersAtAnswer(ledger, refund.id, entry);
       if (!entry.settlement) {
         entry.status = status;
         entry.operationStatus = operation.operationStatus;
@@ -5595,11 +5603,15 @@ function correlateRefundSettlement(
   }
   const [id, entry] = unnamed[0]!;
   const eventTime = settlement.occurredAt ? parseProviderEventTime(settlement.occurredAt) : null;
-  return eventTime !== null &&
+  const agrees =
+    eventTime !== null &&
     eventTime >= (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS &&
-    agreesWithRefundSettlement(ledger, id, entry, settlement, eventTime)
-    ? [id]
-    : 'unmatched';
+    agreesWithRefundSettlement(ledger, id, entry, settlement, eventTime);
+  // A remainder too costly to decide is retried rather than dropped.
+  if (agrees === 'undecided') {
+    return 'defer';
+  }
+  return agrees ? [id] : 'unmatched';
 }
 
 /**
@@ -5630,7 +5642,8 @@ function awaitsRefundSettlement(entry: RefundLedgerEntry) {
  * partial refunds leaves: those that could have been at the provider before it ran it (`fullRefundPredecessors`),
  * whichever of them the provider had refunded or still held then. The answer depends on neither the order in which
  * their own events arrive nor when they arrive; one admitted after the full refund's dispatch ended never counts.
- * Without a reported charge total, an event the provider calls partial is not a full refund's.
+ * Without a reported charge total, an event the provider calls partial is not a full refund's. `undecided` when the
+ * subsets to search exceed `REFUND_REMAINDER_LIMIT`.
  */
 function agreesWithRefundSettlement(
   ledger: RefundLedger,
@@ -5638,7 +5651,7 @@ function agreesWithRefundSettlement(
   entry: RefundLedgerEntry,
   settlement: BillFnParsedRefundSettlement,
   eventTime: number
-) {
+): boolean | 'undecided' {
   const full = entry.mode === 'full';
   if (settlement.amount === undefined) {
     return full && settlement.partial !== true;
@@ -5650,44 +5663,48 @@ function agreesWithRefundSettlement(
   if (total === undefined) {
     return settlement.partial !== true;
   }
-  const remainders = new Set([total]);
-  for (const other of fullRefundPredecessors(ledger, refundId, entry, eventTime)) {
-    for (const remainder of [...remainders]) {
-      if (remainder - other.amount > 0) {
-        remainders.add(remainder - other.amount);
+  // Whether some of the predecessors add up to what the event's amount leaves of the total.
+  const target = total - settlement.amount;
+  if (target <= 0) {
+    return target === 0;
+  }
+  const sums = new Set([0]);
+  for (const amount of fullRefundPredecessors(ledger, refundId, entry, eventTime)) {
+    for (const sum of [...sums]) {
+      if (sum + amount === target) {
+        return true;
+      }
+      if (sum + amount < target) {
+        sums.add(sum + amount);
       }
     }
-    if (remainders.size > REFUND_REMAINDER_LIMIT) {
-      return false;
+    if (sums.size > REFUND_REMAINDER_LIMIT) {
+      return 'undecided';
     }
   }
-  return remainders.has(settlement.amount);
+  return false;
 }
 
-/** How many remainders a full refund's settlement is matched against before it is left for an operator instead. */
-const REFUND_REMAINDER_LIMIT = 4096;
+/** How many partial sums a full refund's remainder is searched over before its event is retried instead. */
+const REFUND_REMAINDER_LIMIT = 65_536;
 
 /**
  * The charge's partial refunds that could have reached the provider before it ran a full refund: those in the ledger
- * when its dispatch ended (`othersAtAnswerIds`), or, when that was never recorded, those admitted no later than the
- * event's provider time (allowing clock skew). A refund recorded as never sent, or refused without being created, did
- * not reach it.
+ * when its dispatch ended, or those in it when it was admitted while no answer was recorded (`predecessorIds`); for a
+ * refund stored without them, those admitted no later than the event's provider time. A refund recorded as never sent,
+ * or refused without being created, did not reach it.
  */
 function fullRefundPredecessors(ledger: RefundLedger, refundId: string, entry: RefundLedgerEntry, eventTime: number) {
   const ids =
-    entry.othersAtAnswerIds ??
-    Object.keys(ledger.entries).filter(
-      (id) => id !== refundId && (Date.parse(ledger.entries[id]!.sentAt) || 0) <= eventTime + REFUND_EVENT_CLOCK_SKEW_MS
-    );
+    entry.predecessorIds ??
+    Object.keys(ledger.entries).filter((id) => id !== refundId && (Date.parse(ledger.entries[id]!.sentAt) || 0) <= eventTime);
   return ids.flatMap((id) => {
     const other = ledger.entries[id];
     const dispatchError = asRecord(other?.dispatchError);
     const reached =
       dispatchError?.refundDispatch !== 'not_sent' &&
       (dispatchError?.refundDispatch !== 'refused' || dispatchError.providerRefundCreated === true);
-    return other && other.mode !== 'full' && typeof other.amount === 'number' && other.amount > 0 && reached
-      ? [{ amount: other.amount }]
-      : [];
+    return other && other.mode !== 'full' && typeof other.amount === 'number' && other.amount > 0 && reached ? [other.amount] : [];
   });
 }
 

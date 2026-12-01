@@ -1139,7 +1139,7 @@ function mapAppleNotificationEvent(
     billingState: state,
     // Apple's REFUND names no refund id. One that refunds the whole transaction settles that transaction's full
     // refunds awaiting their outcome, dated by Apple's signature time; a partial one settles none of them.
-    ...(transaction && notificationType === 'REFUND' && refundsWholeTransaction(transaction, subtype)
+    ...(transaction && notificationType === 'REFUND' && refundsWholeTransaction(transaction, notification.subtype)
       ? { refund: { outcome: 'succeeded' as const, scope: 'transaction' as const, ...(signedAt ? { occurredAt: signedAt } : {}) } }
       : {}),
     raw: notification
@@ -1153,7 +1153,8 @@ const WHOLE_TRANSACTION_REVOCATION_PERCENTAGE = 100_000;
  * Whether Apple's signed data proves that a REFUND covers the whole transaction. This is an allowlist that fails
  * closed: each coverage field Apple signs must, when present, have the one shape that proves full coverage, and any
  * other value, shape (an array or null where a record is expected) or unknown key means the refund is not shown whole.
- * - subtype: none, or SEATS with proof that every seat was revoked (any other subtype is not whole);
+ * - subtype (as signed, before it is read as a string): absent, or SEATS with proof that every seat was revoked (any
+ *   other value, including null, an empty string or an array, is not whole);
  * - `multiSeatInfo` (required for SEATS): a record whose `revokedSeatQuantity` equals the transaction's `quantity`;
  * - `revocationType`: REFUND_FULL; `revocationPercentage`: exactly 100000;
  * - `advancedCommerceInfo`: a record whose `items` are records, each with refund records carrying only the keys of
@@ -1162,7 +1163,7 @@ const WHOLE_TRANSACTION_REVOCATION_PERCENTAGE = 100_000;
  *   price or amounts adding up to at least it.
  * Only a transaction that carries none of these fields counts as whole by default (an ordinary REFUND).
  */
-function refundsWholeTransaction(transaction: Record<string, unknown>, subtype: string | undefined): boolean {
+function refundsWholeTransaction(transaction: Record<string, unknown>, subtype: unknown): boolean {
   if (subtype !== undefined && subtype !== 'SEATS') {
     return false;
   }

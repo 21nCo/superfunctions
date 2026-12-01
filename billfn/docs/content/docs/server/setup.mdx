@@ -322,8 +322,8 @@ same for `succeeded` and `failed` events, so a refund whose answer was lost is
 released by its own `refund.failed`. A partial refund agrees by its amount and
 a full refund by what the total the provider reported less some of the
 charge's other partial refunds leaves, counting only those in the ledger when
-the full refund's dispatch ended (those admitted no later than the event when
-that was never recorded), so a partial refund that failed before the provider
+the full refund's dispatch ended (those in it when the full refund was admitted
+when its answer was never recorded), so a partial refund that failed before the provider
 ran the full refund, or whose event arrives later, does not change the result,
 and one admitted after it never counts; Dodo may call that refund partial. An
 event without an amount, `succeeded` or `failed` alike, agrees only with a full
