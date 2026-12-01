@@ -5,8 +5,8 @@ import {
   claimCode,
   findCode,
   findLiveGrant,
-  retireTokenPlacements,
-  revokeGrant,
+  retireTokenPlacementsAfterCommit,
+  revokeGrantOnReplay,
   stageTokens,
   type IssuedTokens
 } from '../store.js';
@@ -48,7 +48,7 @@ export async function exchangeAuthorizationCode(
     throw invalidGrant('code_verifier does not match the code_challenge');
   }
   if (record.consumedAt) {
-    await revokeGrant(runtime.store, record.grantId, 'code_replay', now);
+    await revokeGrantOnReplay(runtime.store, record.grantId, 'code_replay', now);
     throw invalidGrant('Authorization code has already been used');
   }
   if (record.expiresAt.getTime() <= now.getTime()) {
@@ -69,14 +69,14 @@ export async function exchangeAuthorizationCode(
   // the race is a replay, and its staged tokens never become valid.
   const { tokens, claimId, records } = await stageTokens(runtime.store, grant, grant.scopes, now, record.id);
   if (!(await claimCode(runtime.store, record.id, now, claimId))) {
-    await revokeGrant(runtime.store, record.grantId, 'code_replay', now);
+    await revokeGrantOnReplay(runtime.store, record.grantId, 'code_replay', now);
     throw invalidGrant('Authorization code has already been used');
   }
   // A disconnect, revocation or user removal that completed before the claim
   // committed wins: the code stays spent and its tokens are inert.
   if (!(await findLiveGrant(runtime.store, record.grantId))) {
     // The tokens are already inert; retiring their entries is best effort.
-    await retireTokenPlacements(runtime.store, records, now).catch(() => undefined);
+    await retireTokenPlacementsAfterCommit(runtime.store, records, now);
     throw invalidGrant('Authorization grant is no longer valid');
   }
   return tokens;

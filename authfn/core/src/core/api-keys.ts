@@ -8,6 +8,7 @@ import type {
 import {
   indexAuthFnCredentialPlacement,
   retireAuthFnCredentialPlacement,
+  selectAuthFnCredentialPlacement,
   type AuthFnCredentialPlacementSource,
   type AuthFnResolvedCredentialPlacement,
   type AuthFnStoredCredential,
@@ -64,8 +65,10 @@ export async function createApiKey(
     secretPrefix?: string;
     /**
      * An opted-in cell's credential placement (`resolveAuthFnCredentialPlacement`).
-     * An owned key is indexed before it is stored and returned; an index
-     * failure stores and returns nothing (`AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE`).
+     * Defaults to the cell's configured one when `config` is the full AuthFn
+     * runtime config; null turns it off. An owned key is indexed before it is
+     * stored and returned; an index failure stores and returns nothing
+     * (`AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE`).
      */
     credentialPlacement?: AuthFnResolvedCredentialPlacement | null;
   }
@@ -110,7 +113,7 @@ export async function createApiKey(
     updatedAt: now
   };
 
-  const placement = options?.credentialPlacement;
+  const placement = selectAuthFnCredentialPlacement(config, options?.credentialPlacement);
   if (placement) {
     await indexAuthFnCredentialPlacement(placement, apiKeyCredential(record));
   }
@@ -124,7 +127,7 @@ export async function createApiKey(
     // The secret is never returned, so the key is unusable either way; the
     // retired entry keeps it from routing. The storage error is what is reported.
     if (placement) {
-      await retireAuthFnCredentialPlacement(placement, apiKeyCredential(record)).catch(() => undefined);
+      await retireAuthFnCredentialPlacement(placement, apiKeyCredential(record), now).catch(() => undefined);
     }
     throw error;
   }
@@ -171,9 +174,10 @@ export async function revokeApiKeyById(
     userId?: string;
     now?: () => Date;
     /**
-     * An opted-in cell's credential placement. After the key is revoked, its
-     * entry is retired so it no longer routes; an index failure is thrown
-     * with the key already revoked, and repeating the call retires it.
+     * An opted-in cell's credential placement; defaults as for `createApiKey`.
+     * After the key is revoked, its entry is retired so it no longer routes.
+     * An index failure throws `AuthFnPlacementDirectoryUnavailableError` with
+     * the key already revoked; repeating the call retires the entry.
      */
     credentialPlacement?: AuthFnResolvedCredentialPlacement | null;
   }
@@ -183,9 +187,11 @@ export async function revokeApiKeyById(
     throw new AuthFnNotFoundError('API key not found', { keyId });
   }
 
-  const revoked = record.revokedAt ? record : await markApiKeyRevoked(config, keyId, options?.now?.() ?? new Date());
-  if (options?.credentialPlacement) {
-    await retireAuthFnCredentialPlacement(options.credentialPlacement, apiKeyCredential(revoked));
+  const now = options?.now?.() ?? new Date();
+  const revoked = record.revokedAt ? record : await markApiKeyRevoked(config, keyId, now);
+  const placement = selectAuthFnCredentialPlacement(config, options?.credentialPlacement);
+  if (placement) {
+    await retireAuthFnCredentialPlacement(placement, apiKeyCredential(revoked), now);
   }
   return revoked;
 }

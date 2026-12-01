@@ -8,11 +8,13 @@ import { findActiveApiKeyOwner } from 'authfn/core/api-keys';
 import {
   indexAuthFnCredentialPlacement,
   retireAuthFnCredentialPlacement,
+  selectAuthFnCredentialPlacement,
   type AuthFnCredentialPlacementSource,
   type AuthFnResolvedCredentialPlacement,
   type AuthFnStoredCredential,
   type AuthFnStoredCredentialStatus
 } from 'authfn/core/credential-placement-lifecycle';
+import { AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
 import { hashSecret } from 'authfn/core/sessions';
 import { createDeviceSchema, DEVICE_CODE_ID_PREFIX, DEVICE_CODE_MODEL } from './device/store.js';
 import { createRegistrationSchema } from './registration/store.js';
@@ -35,10 +37,21 @@ export interface OAuthStore {
   /**
    * An opted-in cell's credential placement (`resolveAuthFnCredentialPlacement`).
    * With it, issued tokens are indexed before they are returned, and revoking
-   * a token or grant retires their entries. Hosts calling `revokeOAuthGrant`
-   * or `disconnectOAuthClient` on such a cell pass it too.
+   * a token or grant retires their entries. When it is omitted and the store
+   * is the AuthFn runtime config itself (it has `plugins`), the cell's
+   * configured placement is used; null turns it off.
    */
   credentialPlacement?: AuthFnResolvedCredentialPlacement | null;
+  /** Present when the AuthFn runtime config is passed as the store. */
+  plugins?: AuthFnRuntimeConfig['plugins'];
+  environment?: AuthFnRuntimeConfig['environment'];
+}
+
+/** How long a response waits, after its commit point, for best-effort entry retirement. */
+const POST_COMMIT_RETIREMENT_WAIT_MS = 1_000;
+
+function placementOf(store: OAuthStore): AuthFnResolvedCredentialPlacement | null {
+  return selectAuthFnCredentialPlacement(store, store.credentialPlacement);
 }
 
 const MODELS = {
@@ -322,11 +335,25 @@ export async function revokeGrant(store: OAuthStore, grantId: string, reason: st
 }
 
 /**
+ * Revokes a grant for a replayed code, device code or refresh token, whose
+ * caller then answers `invalid_grant`. The grant revocation is durable; if
+ * only retiring its tokens' entries fails, those tokens are already refused
+ * by the cell, and a later revocation or backfill retires the entries.
+ */
+export async function revokeGrantOnReplay(store: OAuthStore, grantId: string, reason: string, now: Date): Promise<void> {
+  try {
+    await revokeGrant(store, grantId, reason, now);
+  } catch (error) {
+    if (!(error instanceof AuthFnPlacementDirectoryUnavailableError)) throw error;
+  }
+}
+
+/**
  * Retires the routing entries of every unexpired token issued under a revoked
  * grant, staged ones included. Index failures propagate; the grant stays revoked.
  */
 async function retireGrantTokenPlacements(store: OAuthStore, grantId: string, now: Date): Promise<void> {
-  if (!store.credentialPlacement) return;
+  if (!placementOf(store)) return;
   const tokens = await store.database.findMany<OAuthTokenRecord>({
     model: MODELS.tokens,
     where: [{ field: 'grantId', operator: 'eq', value: grantId }],
@@ -338,15 +365,40 @@ async function retireGrantTokenPlacements(store: OAuthStore, grantId: string, no
 /**
  * Retires the routing entries of tokens that can no longer be used (revoked,
  * rotated, or issued under a grant that ended). An expired token is skipped:
- * its entry no longer routes. Index failures propagate.
+ * its entry no longer routes. Index failures throw the retryable
+ * `AuthFnPlacementDirectoryUnavailableError`.
  */
 export async function retireTokenPlacements(store: OAuthStore, records: OAuthTokenRecord[], now: Date): Promise<void> {
-  const placement = store.credentialPlacement;
+  const placement = placementOf(store);
   if (!placement) return;
   for (const record of records) {
     if (record.expiresAt.getTime() > now.getTime()) {
-      await retireAuthFnCredentialPlacement(placement, tokenCredential(record)); // NOSONAR S9382: one entry at a time bounds index load
+      await retireAuthFnCredentialPlacement(placement, tokenCredential(record), now); // NOSONAR S9382: one entry at a time bounds index load
     }
+  }
+}
+
+/**
+ * Best-effort retirement after a claim has committed: the response neither
+ * fails nor waits longer than `POST_COMMIT_RETIREMENT_WAIT_MS` for the index,
+ * so a slow index cannot hold committed tokens back (a client retrying a
+ * spent refresh token would revoke its grant as reuse). The cell refuses the
+ * retired tokens by itself; a later revocation or backfill retires entries left.
+ */
+export async function retireTokenPlacementsAfterCommit(
+  store: OAuthStore,
+  records: OAuthTokenRecord[],
+  now: Date
+): Promise<void> {
+  if (!placementOf(store)) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, POST_COMMIT_RETIREMENT_WAIT_MS);
+  });
+  try {
+    await Promise.race([retireTokenPlacements(store, records, now).catch(() => undefined), waited]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -422,9 +474,10 @@ export async function stageTokens(
   };
   await insert(store, MODELS.tokens, access);
   await insert(store, MODELS.tokens, refresh);
-  if (store.credentialPlacement) {
-    await indexAuthFnCredentialPlacement(store.credentialPlacement, tokenCredential(access));
-    await indexAuthFnCredentialPlacement(store.credentialPlacement, tokenCredential(refresh));
+  const placement = placementOf(store);
+  if (placement) {
+    await indexAuthFnCredentialPlacement(placement, tokenCredential(access));
+    await indexAuthFnCredentialPlacement(placement, tokenCredential(refresh));
   }
   return {
     tokens: { accessToken, refreshToken, accessTokenExpiresIn: OAUTH_ACCESS_TOKEN_TTL_SECONDS, scopes },

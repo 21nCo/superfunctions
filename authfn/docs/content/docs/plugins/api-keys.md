@@ -181,6 +181,10 @@ await client.revokeApiKey({ keyId });
 
 After revocation, `auth.provider.authenticate(request)` rejects with `AUTHFN_API_KEY_REVOKED`. AuthFn's HTTP error handler maps that error to HTTP 401; application-owned endpoints should return HTTP 401 as shown above. Unknown or expired keys instead authenticate to `null`.
 
+## Multi-region credential placement
+
+On a regional cell that opts in with `credentialPlacement` in its multi-region settings, each user-owned key is indexed in the credential placement index before the key is returned, and its entry is retired when the key is revoked or removed by an account claim or deletion. The route and direct `createApiKey` and `revokeApiKeyById` calls given the cell's AuthFn runtime config do this; pass `credentialPlacement: null` to skip it, or pass a resolved placement when you call them with a storage-only config. If the index fails during issuance, no key is stored or returned. If it fails after a revocation, the key stays revoked and the call fails with the retryable `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` (the route still emits `authfn.api_key.revoked`); repeat it to retire the entry. Unowned service keys have no identity to route to, so they are never indexed and the canonical gateway does not route them. Run `backfillAuthFnCredentialPlacements` from `@authfn/multi-region` to index keys issued before the cell opted in.
+
 ## Errors
 
 | Code | When |
@@ -190,6 +194,7 @@ After revocation, `auth.provider.authenticate(request)` rejects with `AUTHFN_API
 | `AUTHFN_UNAUTHENTICATED` | Caller is not signed in (key creation requires a session). |
 | `AUTHFN_API_KEY_REVOKED` | Key was used after revocation. |
 | `AUTHFN_NOT_FOUND` | `revokeApiKey` for a missing key id. |
+| `AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE` | On a cell with credential placement, the index failed: no key was issued, or the key was revoked but its entry is not yet retired. Retry. |
 
 ## Events
 

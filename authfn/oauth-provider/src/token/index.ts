@@ -1,6 +1,5 @@
 import type { Route } from '@superfunctions/http';
 import { createAuthFnRouteMeta } from 'authfn/http/router';
-import { AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
 import { authenticateClient, handleOAuth, OAuthError, oauthJson, readFormBody } from '../http.js';
 import type { OAuthProviderRuntime } from '../runtime.js';
 import type { IssuedTokens } from '../store.js';
@@ -38,17 +37,9 @@ export function createTokenRoute(runtime: OAuthProviderRuntime): Route {
     handler: (request) => handleOAuth(async () => {
       const params = await readFormBody(request);
       const client = await authenticateClient(runtime, request, params);
-      let issued: IssuedTokens;
-      try {
-        issued = await exchange(runtime, client, params);
-      } catch (error) {
-        // The credential index failed before the commit point: nothing was
-        // spent or returned, so the client may retry.
-        if (error instanceof AuthFnPlacementDirectoryUnavailableError) {
-          throw new OAuthError('temporarily_unavailable', 'Token issuance is temporarily unavailable; try again later', 503);
-        }
-        throw error;
-      }
+      // A credential index failure before the commit point is answered by
+      // `handleOAuth` as a retryable temporarily_unavailable.
+      const issued: IssuedTokens = await exchange(runtime, client, params);
 
       // RFC 6749 5.1: the response carries Cache-Control: no-store.
       return oauthJson({

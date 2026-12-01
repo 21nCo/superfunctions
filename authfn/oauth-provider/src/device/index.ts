@@ -25,8 +25,9 @@ import {
   createGrant,
   findLiveGrant,
   readGeneration,
-  retireTokenPlacements,
+  retireTokenPlacementsAfterCommit,
   revokeGrant,
+  revokeGrantOnReplay,
   stageTokens,
   type IssuedTokens
 } from '../store.js';
@@ -432,7 +433,7 @@ export async function exchangeDeviceCode(
       throw deviceError('expired_token', 'Device code has expired');
     }
     if (record.grantId) {
-      await revokeGrant(runtime.store, record.grantId, 'code_replay', now);
+      await revokeGrantOnReplay(runtime.store, record.grantId, 'code_replay', now);
     }
     throw deviceError('invalid_grant', 'Device code has already been used');
   }
@@ -475,12 +476,12 @@ export async function exchangeDeviceCode(
   // device code commits, and a concurrent exchange that loses is a replay.
   const { tokens, claimId, records } = await stageTokens(runtime.store, grant, grant.scopes, issuedAt, record.id);
   if (!(await claimDeviceCode(runtime.store, record.id, issuedAt, claimId))) {
-    await revokeGrant(runtime.store, record.grantId, 'code_replay', issuedAt);
+    await revokeGrantOnReplay(runtime.store, record.grantId, 'code_replay', issuedAt);
     throw deviceError('invalid_grant', 'Device code has already been used');
   }
   if (!(await findLiveGrant(runtime.store, record.grantId))) {
     // The tokens are already inert; retiring their entries is best effort.
-    await retireTokenPlacements(runtime.store, records, issuedAt).catch(() => undefined);
+    await retireTokenPlacementsAfterCommit(runtime.store, records, issuedAt);
     throw deviceError('invalid_grant', 'Authorization grant is no longer valid');
   }
   return tokens;

@@ -118,28 +118,124 @@ export async function indexAuthFnCredentialPlacement(
 }
 
 /**
- * Permanently stops a revoked or rotated credential from routing. The entry
- * is written first when it is missing (a credential issued before the cell
- * opted in, or staged and never indexed) and then retired, so the retired
- * record fences the hash: a backfill or a delayed issuance write that lands
- * later is refused instead of making the credential routable again. Index
- * failures propagate; repeating the call is safe.
+ * Longest a fencing entry written by `retireAuthFnCredentialPlacement` can
+ * route before it is retired: should the retire fail, the entry stops routing
+ * on its own within this time.
+ */
+export const AUTHFN_RETIRED_CREDENTIAL_FENCE_TTL_MS = 60_000;
+
+/**
+ * Permanently stops a revoked, rotated or removed credential from routing.
+ * When no entry is indexed yet (a credential issued before the cell opted
+ * in, or staged and never indexed), a short-lived entry is written first and
+ * then retired, so the retired record fences the hash: a backfill or a
+ * delayed issuance write that lands later is refused instead of making the
+ * credential routable again. If the retire then fails, that entry expires
+ * within `AUTHFN_RETIRED_CREDENTIAL_FENCE_TTL_MS`. Any failure throws a
+ * retryable `AuthFnPlacementDirectoryUnavailableError`; repeating the call
+ * is safe. An entry indexed to another identity is left as it is: it never
+ * routes to this cell's credential.
  */
 export async function retireAuthFnCredentialPlacement(
   placement: AuthFnResolvedCredentialPlacement,
-  credential: AuthFnStoredCredential
+  credential: AuthFnStoredCredential,
+  now: Date
 ): Promise<void> {
   if (credential.userId === null) return;
-  const identityKey = await placement.identityKeyForUserId(credential.userId);
-  const { credentialHash } = credential;
   try {
-    await placement.index.put({ credentialHash, identityKey, expiresAt: placementExpiry(credential.expiresAt) });
-  } catch (error) {
-    // Already indexed differently (typically already retired) or already
-    // expired: retiring below settles both, and refuses another identity's entry.
-    if (!(error instanceof AuthFnConflictError) && !(error instanceof AuthFnValidationError)) throw error;
+    const identityKey = await placement.identityKeyForUserId(credential.userId);
+    const { credentialHash } = credential;
+    const fenceExpiry = Math.min(
+      credential.expiresAt?.getTime() ?? Number.POSITIVE_INFINITY,
+      now.getTime() + AUTHFN_RETIRED_CREDENTIAL_FENCE_TTL_MS
+    );
+    try {
+      await placement.index.put({ credentialHash, identityKey, expiresAt: new Date(fenceExpiry) });
+    } catch (error) {
+      // Already indexed (with its own expiry, retired, or to another identity)
+      // or already expired: the retire below settles each of them.
+      if (!(error instanceof AuthFnConflictError) && !(error instanceof AuthFnValidationError)) throw error;
+    }
+    try {
+      await placement.index.retire({ credentialHash, identityKey });
+    } catch (error) {
+      if (!(error instanceof AuthFnConflictError)) throw error;
+      // Indexed to another identity: nothing routes this credential here.
+      if ((await placement.index.resolve(credentialHash))?.identityKey === identityKey) throw error;
+    }
+  } catch {
+    throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
   }
-  await placement.index.retire({ credentialHash, identityKey });
+}
+
+/**
+ * Retires the entries of a user's API keys and OAuth tokens before an account
+ * claim or deletion removes them (keys are deleted, so a later backfill could
+ * no longer find their hashes). Only installed plugins' tables are read, and
+ * expired credentials are skipped. A no-op on a cell that has not opted in.
+ */
+export async function retireAuthFnUserCredentialPlacements(
+  config: AuthFnRuntimeConfig,
+  userId: string,
+  now: Date,
+  kinds: { apiKeys?: boolean; oauthTokens?: boolean }
+): Promise<void> {
+  const placement = resolveAuthFnCredentialPlacement(config);
+  if (!placement) return;
+  const credentials: AuthFnStoredCredential[] = [];
+  if (kinds.apiKeys && hasPlugin(config, 'apiKey')) {
+    const keys = await config.database.findMany<{ secretHash: string; userId?: string | null; expiresAt?: Date | null }>({
+      model: 'api_keys',
+      where: [{ field: 'userId', operator: 'eq', value: userId }],
+      namespace: namespace(config)
+    });
+    credentials.push(...keys.map((key) => ({
+      credentialHash: key.secretHash,
+      userId: key.userId ?? null,
+      expiresAt: key.expiresAt ?? null
+    })));
+  }
+  if (kinds.oauthTokens && hasPlugin(config, 'oauthProvider')) {
+    const grants = await config.database.findMany<{ id: string }>({
+      model: 'oauth_provider_grants',
+      where: [{ field: 'userId', operator: 'eq', value: userId }],
+      namespace: namespace(config)
+    });
+    for (const grant of grants) {
+      const tokens = await config.database.findMany<{ tokenHash: string; userId: string; expiresAt: Date }>({ // NOSONAR S9382: one grant at a time
+        model: 'oauth_provider_tokens',
+        where: [{ field: 'grantId', operator: 'eq', value: grant.id }],
+        namespace: namespace(config)
+      });
+      credentials.push(...tokens.map((token) => ({
+        credentialHash: token.tokenHash,
+        userId: token.userId,
+        expiresAt: token.expiresAt
+      })));
+    }
+  }
+  for (const credential of credentials) {
+    if (credential.expiresAt === null || credential.expiresAt.getTime() > now.getTime()) {
+      await retireAuthFnCredentialPlacement(placement, credential, now); // NOSONAR S9382: one entry at a time bounds index load
+    }
+  }
+}
+
+/**
+ * The placement an operation on `config` maintains: `explicit` when given
+ * (null turns maintenance off), otherwise the cell's configured
+ * `credentialPlacement` when `config` is a full AuthFn runtime config, and
+ * none for a storage-only config.
+ */
+export function selectAuthFnCredentialPlacement(
+  config: object,
+  explicit?: AuthFnResolvedCredentialPlacement | null
+): AuthFnResolvedCredentialPlacement | null {
+  if (explicit !== undefined) return explicit;
+  const { plugins } = config as { plugins?: unknown };
+  return Array.isArray(plugins)
+    ? resolveAuthFnCredentialPlacement(config as Pick<AuthFnRuntimeConfig, 'plugins' | 'environment'>)
+    : null;
 }
 
 /**
@@ -159,6 +255,7 @@ export async function backfillAuthFnCredentialPlacements(
     placement?: AuthFnResolvedCredentialPlacement;
     /** Defaults to every installed plugin's `credentialPlacementSource`. */
     sources?: AuthFnCredentialPlacementSource[];
+    /** The clock; read again for each credential, so one that expires mid-scan is skipped. */
     now?: () => Date;
     pageSize?: number;
   } = {}
@@ -173,7 +270,7 @@ export async function backfillAuthFnCredentialPlacements(
   }
   const sources = options.sources ?? config.plugins.flatMap((plugin) =>
     plugin.credentialPlacementSource ? [plugin.credentialPlacementSource(config)] : []);
-  const now = options.now?.() ?? new Date();
+  const clock = options.now ?? (() => new Date());
   const result: AuthFnCredentialPlacementBackfillResult = { indexed: 0, unchanged: 0, retired: 0, conflicts: 0, skipped: {} };
   const identityKeys = new Map<string, string>();
   const identityKeyFor = async (userId: string) => {
@@ -185,10 +282,10 @@ export async function backfillAuthFnCredentialPlacements(
     return identityKey;
   };
   for (const source of sources) {
-    for await (const credential of source.scan({ now, pageSize })) {
-      const outcome = await backfillOne(placement, credential, identityKeyFor); // NOSONAR S9382: one credential at a time bounds index load
-      if (outcome === 'skipped') {
-        const key = `${credential.status}:${credential.kind}`;
+    for await (const credential of source.scan({ now: clock(), pageSize })) {
+      const outcome = await backfillOne(placement, credential, identityKeyFor, clock); // NOSONAR S9382: one credential at a time bounds index load
+      if (outcome === 'skipped' || outcome === 'expired') {
+        const key = `${outcome === 'expired' ? 'expired' : credential.status}:${credential.kind}`;
         result.skipped[key] = (result.skipped[key] ?? 0) + 1;
       } else {
         result[outcome] += 1;
@@ -198,12 +295,13 @@ export async function backfillAuthFnCredentialPlacements(
   return result;
 }
 
-type BackfillOutcome = 'indexed' | 'unchanged' | 'retired' | 'conflicts' | 'skipped';
+type BackfillOutcome = 'indexed' | 'unchanged' | 'retired' | 'conflicts' | 'skipped' | 'expired';
 
 async function backfillOne(
   placement: AuthFnResolvedCredentialPlacement,
   credential: AuthFnStoredCredentialState,
-  identityKeyFor: (userId: string) => Promise<string>
+  identityKeyFor: (userId: string) => Promise<string>,
+  clock: () => Date
 ): Promise<BackfillOutcome> {
   if (credential.userId === null || !['live', 'revoked', 'rotated'].includes(credential.status)) {
     return 'skipped';
@@ -216,6 +314,8 @@ async function backfillOne(
       const retired = await placement.index.retire({ credentialHash, identityKey });
       return retired.status === 'retired' ? 'retired' : 'skipped';
     }
+    // Classified live when its page was read; it may have expired since.
+    if (hasExpired(credential, clock)) return 'expired';
     const written = await placement.index.put({
       credentialHash,
       identityKey,
@@ -223,12 +323,28 @@ async function backfillOne(
     });
     return written.status === 'inserted' ? 'indexed' : 'unchanged';
   } catch (error) {
+    // The index refuses a first write whose expiry elapsed meanwhile (by its own clock).
+    if (error instanceof AuthFnValidationError && error.details?.reason === 'expired') {
+      return 'expired';
+    }
     if (!(error instanceof AuthFnConflictError)) throw error;
     // An entry for the same identity that still routes (for example one whose
     // stored expiry was rounded differently by the database) is up to date.
     const existing = credential.status === 'live' ? await placement.index.resolve(credentialHash) : null;
     return existing?.identityKey === identityKey ? 'unchanged' : 'conflicts';
   }
+}
+
+function hasExpired(credential: AuthFnStoredCredential, clock: () => Date): boolean {
+  return credential.expiresAt !== null && credential.expiresAt.getTime() <= clock().getTime();
+}
+
+function hasPlugin(config: Pick<AuthFnRuntimeConfig, 'plugins'>, name: string): boolean {
+  return config.plugins?.some((plugin) => plugin.name === name) ?? false;
+}
+
+function namespace(config: Pick<AuthFnRuntimeConfig, 'namespace'>): string {
+  return config.namespace ?? 'authfn';
 }
 
 function placementExpiry(expiresAt: Date | null): Date | string {

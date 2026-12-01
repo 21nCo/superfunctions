@@ -9,6 +9,7 @@ import type {
 } from '../types.js';
 import { getPasswordCredentialByUserId } from './passwords.js';
 import { hasConfirmedTwoFactorEnrollment } from './two-factor.js';
+import { retireAuthFnUserCredentialPlacements } from './credential-placement-lifecycle.js';
 import { listOAuthAccountsForUser, type AuthFnOAuthAccountRecord } from './oauth-accounts.js';
 import { emitAuthEvent, eventRequestId } from './observability.js';
 import {
@@ -132,6 +133,10 @@ export async function deleteAccountForUser(
     if (hasPlugin(config, 'nativeHandoff')) {
       counts.nativeHandoffCodes = await deleteMany(config, 'native_handoff_codes', 'userId', user.id);
     }
+    // On an opted-in cell, the entries of the user's API keys and OAuth tokens
+    // are retired while their hashes can still be read; an index failure
+    // stops the deletion before any key is removed, for a retry.
+    await retireAuthFnUserCredentialPlacements(config, user.id, new Date(), { apiKeys: true, oauthTokens: true });
     if (hasPlugin(config, 'apiKey')) {
       counts.apiKeys = await deleteMany(config, 'api_keys', 'userId', user.id);
     }

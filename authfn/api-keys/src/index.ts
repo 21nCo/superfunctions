@@ -22,6 +22,7 @@ import { jsonSuccess } from 'authfn/http/envelopes';
 import { emitAuthEvent, eventRequestId } from 'authfn/core/observability';
 import {
   AuthFnConfigError,
+  AuthFnPlacementDirectoryUnavailableError,
   AuthFnReauthenticationRequiredError,
   AuthFnValidationError
 } from 'authfn/core/errors';
@@ -188,12 +189,7 @@ function createApiKeyRoutes(
       handler: async (request, context) => {
         const state = await requireCookieSession(ctx.config, request);
         assertValidCsrf(request, state);
-        await revokeApiKeyById(ctx.config, context.params.keyId, {
-          userId: state.user.id,
-          now: runtimeConfig.now,
-          credentialPlacement
-        });
-        await emitAuthEvent(ctx.config, {
+        const emitRevoked = () => emitAuthEvent(ctx.config, {
           type: 'authfn.api_key.revoked',
           requestId: eventRequestId(request),
           actorId: state.user.id,
@@ -203,6 +199,20 @@ function createApiKeyRoutes(
             keyId: context.params.keyId
           }
         });
+        try {
+          await revokeApiKeyById(ctx.config, context.params.keyId, {
+            userId: state.user.id,
+            now: runtimeConfig.now,
+            credentialPlacement
+          });
+        } catch (error) {
+          // The key is revoked; only retiring its routing entry failed. The
+          // revocation is reported, and the retryable error lets the client
+          // repeat the request to retire the entry.
+          if (error instanceof AuthFnPlacementDirectoryUnavailableError) await emitRevoked();
+          throw error;
+        }
+        await emitRevoked();
         return jsonSuccess(request, {
           revoked: true,
           keyId: context.params.keyId

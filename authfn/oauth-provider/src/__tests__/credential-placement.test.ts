@@ -9,6 +9,7 @@ import {
 } from 'authfn/core/credential-placement';
 import { backfillAuthFnCredentialPlacements } from 'authfn/core/credential-placement-lifecycle';
 import { AuthFnConflictError } from 'authfn/core/errors';
+import { authFnMultiRegionEnvironment } from 'authfn/core/regions';
 import {
   authFnVerifiedRoutingIdentityKey,
   createAuthFnCanonicalGateway,
@@ -36,8 +37,14 @@ const idOf = (userId: string) => `user:${userId}`;
 
 type Provider = Awaited<ReturnType<typeof setupProvider>>;
 
+interface IndexFaults {
+  failPuts?: { value: boolean };
+  /** `fail` rejects every retire; `hang` never settles one. */
+  retires?: { value: 'ok' | 'fail' | 'hang' };
+}
+
 /** The index reads the cells' shared test clock. */
-function createIndex(options: { failPuts?: { value: boolean } } = {}) {
+function createIndex(options: IndexFaults = {}) {
   const clock = { now: () => new Date('2026-11-14T00:00:00.000Z') };
   const inner = createInMemoryAuthFnCredentialPlacementIndex({ now: () => clock.now() });
   const index: AuthFnCredentialPlacementIndex = {
@@ -45,13 +52,18 @@ function createIndex(options: { failPuts?: { value: boolean } } = {}) {
     put: async (input) => {
       if (options.failPuts?.value) throw new Error('index connection refused');
       return inner.put(input);
+    },
+    retire: async (input) => {
+      if (options.retires?.value === 'fail') throw new Error('index connection reset');
+      if (options.retires?.value === 'hang') return new Promise<never>(() => undefined);
+      return inner.retire(input);
     }
   };
   return { index, clock };
 }
 
 /** Two OAuth provider cells behind the slice 1 gateway, sharing one credential placement index. */
-async function createCells(options: { failPuts?: { value: boolean } } = {}) {
+async function createCells(options: IndexFaults = {}) {
   const { index, clock } = createIndex(options);
   const credentialPlacement = { index, identityKeyForUserId: idOf };
   const us = await setupProvider({ credentialPlacement, email: 'ada@example.com' });
@@ -89,7 +101,14 @@ async function createCells(options: { failPuts?: { value: boolean } } = {}) {
   };
   const advance = (seconds: number) => { us.advance(seconds); eu.advance(seconds); };
   const store = (cell: Provider): OAuthStore => ({ database: cell.database, namespace: 'authfn', credentialPlacement: { index, identityKeyForUserId: idOf } });
-  return { index, us, eu, call, advance, executed, store };
+  /** A host's call with the cell's AuthFn runtime config as the store, without an explicit placement. */
+  const runtimeConfig = (cell: Provider): OAuthStore => ({
+    database: cell.database,
+    namespace: 'authfn',
+    plugins: [{ name: 'multiRegion' }] as AuthFnRuntimeConfig['plugins'],
+    environment: authFnMultiRegionEnvironment({ credentialPlacement })
+  });
+  return { index, us, eu, call, advance, executed, store, runtimeConfig };
 }
 
 function resourceCell(regionId: string, provider: Provider, directory: AuthFnIdentityPlacementDirectoryAdapter, executed: string[]): Router {
@@ -172,7 +191,7 @@ describe('OAuth provider credential placements', () => {
   });
 
   it('retires a rotated refresh token and every token of a revoked grant', async () => {
-    const { index, us, call, store } = await createCells();
+    const { index, us, call, store, runtimeConfig } = await createCells();
     const first = await us.obtainTokens();
     const rotated = await (await us.refresh(first.refresh_token)).json() as { access_token: string; refresh_token: string };
     expect(await index.resolve(hashAuthFnCredential(first.refresh_token))).toBeNull();
@@ -185,10 +204,10 @@ describe('OAuth provider credential placements', () => {
     for (const token of [first.access_token, rotated.access_token]) expect(await call(token)).toEqual(challenged);
     expect(await index.resolve(hashAuthFnCredential(rotated.refresh_token))).toBeNull();
 
-    // A host revoking a grant on the cell passes the cell's placement with its store.
+    // A host revoking a grant with the cell's runtime config retires its tokens' entries too.
     const other = await us.obtainTokens();
     const grantId = (await findToken(store(us), other.access_token))!.grantId;
-    expect(await revokeOAuthGrant(store(us), grantId, { now: us.now })).toBe(true);
+    expect(await revokeOAuthGrant(runtimeConfig(us), grantId, { now: us.now })).toBe(true);
     for (const token of [other.access_token, other.refresh_token]) {
       expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
     }
@@ -213,6 +232,50 @@ describe('OAuth provider credential placements', () => {
     expect(retried.status).toBe(200);
     const tokens = await retried.json() as { access_token: string };
     expect((await call(tokens.access_token)).status).toBe(200);
+  });
+
+  it('answers a refresh without waiting on a hanging retirement of the spent token', async () => {
+    const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+    const { index, us, call } = await createCells({ retires });
+    const first = await us.obtainTokens();
+    retires.value = 'hang';
+    const started = Date.now();
+    const refreshed = await us.refresh(first.refresh_token);
+    expect(refreshed.status).toBe(200);
+    expect(Date.now() - started).toBeLessThan(4_000);
+    const rotated = await refreshed.json() as { access_token: string; refresh_token: string };
+    expect(await call(rotated.access_token)).toEqual({ status: 200, body: { executedIn: 'us-east-1' } });
+    expect(await index.resolve(hashAuthFnCredential(rotated.refresh_token))).toMatchObject({ identityKey: idOf(us.user.id) });
+  });
+
+  it('answers a revocation whose retirement failed as retryable, and keeps replays invalid_grant', async () => {
+    const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+    const { us, call } = await createCells({ retires });
+    const tokens = await us.obtainTokens();
+    retires.value = 'fail';
+
+    // RFC 7009: the token is revoked, the client is told to retry.
+    const failed = await us.revoke(tokens.access_token);
+    expect(failed.status).toBe(503);
+    expect(await failed.json()).toMatchObject({ error: 'temporarily_unavailable' });
+    expect(await call(tokens.access_token)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+
+    // A replayed code still answers invalid_grant and revokes its grant.
+    const callback = await us.authorize();
+    const code = callback.searchParams.get('code')!;
+    const issued = await (await us.exchange(code)).json() as { access_token: string; refresh_token: string };
+    const replay = await us.exchange(code);
+    expect(replay.status).toBe(400);
+    expect(await replay.json()).toMatchObject({ error: 'invalid_grant' });
+    expect(await call(issued.access_token)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+
+    // Retrying once the index recovers retires the entries the failures left.
+    retires.value = 'ok';
+    expect((await us.revoke(tokens.access_token)).status).toBe(200);
+    expect((await us.revoke(issued.refresh_token)).status).toBe(200);
+    for (const token of [tokens.access_token, issued.access_token, issued.refresh_token]) {
+      expect(await call(token)).toEqual(challenged);
+    }
   });
 
   it('never authenticates a staged token whose claim lost or never committed', async () => {

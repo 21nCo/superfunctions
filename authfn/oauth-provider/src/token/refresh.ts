@@ -5,8 +5,8 @@ import {
   claimRefreshToken,
   findLiveGrant,
   findToken,
-  retireTokenPlacements,
-  revokeGrant,
+  retireTokenPlacementsAfterCommit,
+  revokeGrantOnReplay,
   stageTokens,
   type IssuedTokens
 } from '../store.js';
@@ -33,7 +33,7 @@ export async function refreshAccessToken(
     throw invalidGrant('Refresh token is invalid');
   }
   if (record.rotatedAt) {
-    await revokeGrant(runtime.store, record.grantId, 'refresh_reuse', now);
+    await revokeGrantOnReplay(runtime.store, record.grantId, 'refresh_reuse', now);
     throw invalidGrant('Refresh token has already been used');
   }
   const active = await activeTokenState(runtime.store, record, 'refresh', now);
@@ -54,17 +54,18 @@ export async function refreshAccessToken(
   // Staged tokens become valid only when this claim on the refresh token commits.
   const { tokens, claimId, records } = await stageTokens(runtime.store, active.grant, scopes, now, record.id);
   if (!(await claimRefreshToken(runtime.store, record.id, now, claimId))) {
-    await revokeGrant(runtime.store, record.grantId, 'refresh_reuse', now);
+    await revokeGrantOnReplay(runtime.store, record.grantId, 'refresh_reuse', now);
     throw invalidGrant('Refresh token has already been used');
   }
   // As for a code: a grant or user that ended before the claim committed wins.
   if (!(await findLiveGrant(runtime.store, record.grantId))) {
-    await retireTokenPlacements(runtime.store, [record, ...records], now).catch(() => undefined);
+    await retireTokenPlacementsAfterCommit(runtime.store, [record, ...records], now);
     throw invalidGrant('Refresh token is expired or revoked');
   }
   // The spent refresh token stops routing. The new tokens are committed, so
-  // an index failure here must not lose them: the cell refuses the spent
-  // token by itself, and a later revocation or backfill retires its entry.
-  await retireTokenPlacements(runtime.store, [record], now).catch(() => undefined);
+  // a failing or slow index must neither lose nor hold them back: the cell
+  // refuses the spent token by itself, and a later revocation or backfill
+  // retires its entry.
+  await retireTokenPlacementsAfterCommit(runtime.store, [record], now);
   return tokens;
 }
