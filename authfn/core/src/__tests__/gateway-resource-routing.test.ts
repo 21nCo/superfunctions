@@ -1061,6 +1061,60 @@ describe('AuthFn gateway resource failure settling', () => {
     expect(forged.headers.get('x-authfn-routing-inactive')).toBeNull();
   });
 
+  it('never runs a redelivery again when its assertion window closes while the cell validates it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const directory = createInMemoryAuthFnPlacementDirectory([placement('person:ada', 'us-east-1', 1)]);
+    let executions = 0;
+    const cell = createRouter({
+      middleware: [createCellMiddleware('us-east-1', directory)],
+      routes: [{ method: 'POST', path: '/mcp/demo', handler: () => { executions += 1; return Response.json({ ok: true }); } }]
+    });
+    let marker: string | null = null;
+    const gateway = createAuthFnCanonicalGateway<Router>({
+      publicAuthority: AUTHORITY,
+      placementDirectory: directory,
+      keyring,
+      resolveIdentity: () => ({ identityKey: 'person:ada' }),
+      selectInitialRegion: () => 'us-east-1',
+      resolveCell: (regionId) => ({ regionId, audience: `cell:${regionId}`, target: cell }),
+      async dispatch(target, request) {
+        // The first delivery runs and its response is lost. The redelivery passes the window
+        // check, but the clock crosses the window (and the first claim's expiry) while the cell
+        // reads its body.
+        await target.handle(request.clone());
+        const bytes = new Uint8Array(await request.clone().arrayBuffer());
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            vi.setSystemTime(Date.now() + 60_000);
+            controller.enqueue(bytes);
+            controller.close();
+          }
+        });
+        const response = await target.handle(new Request(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body,
+          duplex: 'half'
+        } as RequestInit));
+        marker = response.headers.get('x-authfn-routing-inactive');
+        return response;
+      },
+      resourceRoutes: { classify: () => 'mcp', resolveIdentity: () => ({ identityKey: 'person:ada' }), challenge }
+    });
+    const response = await gateway.handle(new Request(`${AUTHORITY}/mcp/demo`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-bearer-ada' },
+      body: '{}'
+    }));
+    expect(executions).toBe(1);
+    expect(marker).toBe('unclaimed');
+    expect(response.status).toBe(503);
+    expect(response.headers.get('www-authenticate')).toBeNull();
+    const body = await response.json();
+    expect(body).toMatchObject({ error: { code: 'AUTHFN_ROUTING_CELL_UNAVAILABLE', retryable: false } });
+    expect(JSON.stringify(body)).not.toContain('executionStarted');
+  });
+
   it('never reports a request as unexecuted when the replay store cannot claim its nonce', async () => {
     const directory = createInMemoryAuthFnPlacementDirectory([placement('person:ada', 'us-east-1', 1)]);
     const middleware = createAuthFnCellPlacementMiddleware({ basePath: '/auth' }, {

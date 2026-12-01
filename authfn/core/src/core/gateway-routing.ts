@@ -915,8 +915,9 @@ export interface AuthFnCellPlacementMiddlewareOptions {
    * - `'authfn'` (default): all of them, for middleware in front of AuthFn route handlers only.
    * - `'none'`: none. Use it in front of a host's resource handlers, so they never run without
    *   a verified routing identity, whatever their path.
-   * - a function: only those it accepts. AuthFn's router accepts only requests matched to its
-   *   own handlers, never a route a host adds to it.
+   * - a function: only those it accepts. AuthFn's router accepts only requests matched to a
+   *   handler declared global with `createAuthFnRouteMeta(..., { scope: 'global' })`, never
+   *   another plugin route or a route a host adds to it.
    */
   unsignedGlobalRoutes?: 'authfn' | 'none' | ((request: Request) => boolean);
 }
@@ -980,6 +981,11 @@ export function createAuthFnCellPlacementMiddleware(
       unclaimed = true;
       if (!await cell.replayStore.claim(assertion.nonce, assertion.expiresAt + skew)) {
         throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion was replayed');
+      }
+      // The window can close while the body is validated; a claim made after it closed cannot
+      // prove an earlier delivery's claim never existed, so the nonce stays unclaimed.
+      if (assertion.expiresAt + skew < Math.floor(Date.now() / 1000)) {
+        throw new RoutingAssertionOutsideWindowError('request');
       }
       unclaimed = false;
       verified = true;
