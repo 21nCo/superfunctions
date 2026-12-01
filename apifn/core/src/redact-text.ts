@@ -358,3 +358,26 @@ export function decodedSpans(written: string, spansOf: (decoded: string) => Arra
   });
   return [...spansOf(written), ...mapped];
 }
+
+/**
+ * A split component joined from its pieces' outputs ([start, end, output] in text), with the union rule: a known value
+ * read on the whole text (as written and decoded) before any nested pass that crosses a piece's edge is no longer whole
+ * in the joined output once a nested pass changed a piece it touches, so every piece it touches is masked whole.
+ */
+export function unitePieces(text: string, pieces: Array<[number, number, string]>, form: boolean, spansOf: (decoded: string) => Array<[number, number]>, whole: (piece: string) => string): string {
+  let p = 0;
+  for (const [start, end] of mergeSpans(decodedSpans(text, spansOf, form))) {
+    while (p < pieces.length && pieces[p][1] <= start) p += 1;
+    let q = p;
+    while (q < pieces.length && pieces[q][0] < end) q += 1;
+    if (q === p || (q - p === 1 && pieces[p][0] <= start && end <= pieces[p][1])) continue;
+    if (pieces.slice(p, q).some(([from, to, out]) => out !== text.slice(from, to))) for (let k = p; k < q; k += 1) pieces[k][2] = whole(text.slice(pieces[k][0], pieces[k][1]));
+    else {
+      // Pieces no nested pass changed (test-prefix=V%2D, only the whole registered) become one, masked as written.
+      const to = pieces[q - 1][1];
+      pieces[p] = [pieces[p][0], to, maskDecoded(text.slice(pieces[p][0], to), spansOf, form)];
+      for (let k = p + 1; k < q; k += 1) pieces[k] = [to, to, ""];
+    }
+  }
+  return pieces.reduce((out, [start, end, piece], k) => `${out}${text.slice(k === 0 ? 0 : pieces[k - 1][1], start)}${piece}`, "") + text.slice(pieces.at(-1)?.[1] ?? 0);
+}

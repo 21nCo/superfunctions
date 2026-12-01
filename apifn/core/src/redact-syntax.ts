@@ -2,7 +2,7 @@
  * URL and credential-header syntax shared by the redaction passes: how the WHATWG parser reads a reference before
  * tokenizing it, and the auth-scheme and auth-param vocabulary of credential headers. Pure functions, no registry.
  */
-import { REDACTED, formDecode, isBaseBodyKey, isOpaqueValue, isParamName, percentDecode, trimEnds } from "./redact-keys.js";
+import { NAME_KEYS, REDACTED, VALUE_KEYS, formDecode, isBaseBodyKey, isOpaqueValue, isParamName, percentDecode, trimEnds } from "./redact-keys.js";
 
 /** Headers whose value starts with an auth scheme (RFC 9110 credentials). */
 export const AUTH_HEADERS = new Set(["authorization", "proxy-authorization"]);
@@ -618,12 +618,12 @@ export function writtenHost(ref: string): string {
   return host.replace(/:\d*$/, "");
 }
 
+/** redact.ts's stand-in base (DUMMY_BASE), against which a scheme-relative reading is parsed. */
+const STAND_IN_BASE = "https://redaction.invalid/";
 /**
  * Where a path is cut, as [segment, key start, =, cut by userinfo whole]: a credential-keyed segment (/x/token=V), or a keyed head or matrix
  * value that starts a URL spanning segments (/a;access_token=https: then // and a URL's userinfo, host and path).
  */
-/** redact.ts's stand-in base (DUMMY_BASE), against which a scheme-relative reading is parsed. */
-const STAND_IN_BASE = "https://redaction.invalid/";
 export function keyedCut(segments: string[], names: ReadonlySet<string>): [number, number, number, boolean] | undefined {
   let userinfo = false;
   const credential = (key: string): boolean => key !== "" && (isBaseBodyKey(key) || isParamName(key, names));
@@ -669,3 +669,7 @@ export function keyedCut(segments: string[], names: ReadonlySet<string>): [numbe
   }
   return undefined;
 }
+
+/** What JSON.parse drops from body text; every name is classified with the walker's rule, whatever its length (the walker has no bound either). */
+export const dropScan = (body: string, names: ReadonlySet<string>) =>
+  droppedMembers(body, (key) => isParamName(key, names, true), (key) => (NAME_KEYS.has(key.toLowerCase()) ? "name" : VALUE_KEYS.has(key.toLowerCase()) ? "value" : undefined), (name) => isParamName(name, names));

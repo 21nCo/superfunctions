@@ -362,8 +362,9 @@ export function elementClose(window: string, own: string): { tagEnd: number; clo
     }
     // The tag's attributes up to its > (a quoted value whole), stopping at a < outside quotes.
     const k = tagEnd(window, j);
-    if (k === undefined) return undefined;
-    const end = k < 0 ? window.indexOf("<", j) : k;
+    // A tag left open before the next < (<x broken </password>): the close cannot be established.
+    if (k === undefined || k < 0) return undefined;
+    const end = k;
     const mine = window.slice(nameStart, j) === own;
     const rest = window.slice(j, end);
     const whole = k >= 0 && (closing ? /^\s*$/.test(rest) : rest === "" || /^[\s/]/.test(rest));

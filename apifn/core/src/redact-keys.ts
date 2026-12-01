@@ -285,13 +285,14 @@ export const isTokenShaped = (value: string): boolean =>
 export const isCodeGrant = (value: unknown): boolean => typeof value === "string" && /(?:^|[^A-Za-z0-9])code$/i.test(value.trim());
 
 /** The credential name of a name/value object ({"name": "X-Api-Key", "value": ...} in any member order), if any. */
-export function credentialNameOf(record: Record<string, unknown>, names: ReadonlySet<string>): string | undefined {
-  // The strongest alias wins whatever the member order ({name: "code", header: "Authorization"} is an Authorization value).
+export function credentialNameOf(record: Record<string, unknown>, names: ReadonlySet<string>, aliases?: string[]): string | undefined {
+  // The strongest alias wins whatever the member order ({name: "code", header: "Authorization"} is an Authorization value); every weak one is in aliases.
   let weak: string | undefined;
   for (const [key, value] of Object.entries(record)) {
     if (!NAME_KEYS.has(key.toLowerCase()) || typeof value !== "string" || !isParamName(value, names)) continue;
     if (isStrongName(value, names)) return value;
     weak ??= value;
+    aliases?.push(value);
   }
   return weak;
 }
