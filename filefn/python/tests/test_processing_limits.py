@@ -1659,6 +1659,87 @@ async def test_a_declared_size_over_the_limit_refuses_a_job_no_processor_reads()
     assert result["rejections"] == [f"metadata: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the bytes limit (11 > 10)"]
 
 
+class UnreachableDB(FakeDB):
+    """A files lookup that fails as a transient database outage would."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lookups = 0
+
+    async def find_one(self, model: str, where: Any = None, namespace: Any = None) -> Optional[Dict[str, Any]]:
+        self.lookups += 1
+        raise ConnectionError("database unreachable")
+
+
+class UnreachablePolicies:
+    """A policy registry whose lookup fails, for a file whose record names a policy."""
+
+    def __init__(self) -> None:
+        self.lookups = 0
+
+    def get(self, name: Any, default: Any = None) -> Any:
+        self.lookups += 1
+        raise ConnectionError("policy store unreachable")
+
+
+def _failing_lookup_service(storage: ChunkedStorage, processors: List[Any], failing: str) -> Any:
+    service = _service(storage, processors, max_file_bytes=10)
+    if failing == "db":
+        service.db = UnreachableDB()
+    else:
+        service.db.rows["files"] = [{"fileId": "file_1", "policy": "private"}]
+        service.policies = UnreachablePolicies()
+    return service
+
+
+def _lookups(service: Any) -> int:
+    return service.db.lookups if isinstance(service.db, UnreachableDB) else service.policies.lookups
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["db", "policy"])
+async def test_a_declared_size_over_the_limit_is_refused_before_a_failing_file_lookup(failing: str) -> None:
+    storage = ChunkedStorage([b"a" * 11])
+    decoder = DecodingProcessor()
+    service = _failing_lookup_service(storage, [MetadataProcessor(), decoder], failing)
+
+    result = await service.run_processing(_input(11), _ctx())
+
+    assert _lookups(service) == 0
+    assert storage.opens == 0 and storage.put_calls == [] and decoder.decoded == []
+    assert result["retryable"] is False and result["errors"] == [] and result["artifactsCreated"] == 0
+    assert [r.split(":")[0] for r in result["rejections"]] == ["metadata", "decoder"]
+    assert all(INPUT_TOO_LARGE_ERROR in r for r in result["rejections"])
+    assert [(e.type, e.error, e.fileId, e.versionId) for e in service.seen_events] == [
+        ("processing.failed", INPUT_TOO_LARGE_ERROR, "file_1", "ver_1")
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["db", "policy"])
+async def test_a_queued_job_declared_over_the_limit_fails_with_the_limit_code_despite_a_failing_lookup(failing: str) -> None:
+    storage = ChunkedStorage([b"a" * 11])
+    service = _failing_lookup_service(storage, [DecodingProcessor()], failing)
+
+    await service._safe_run_processing(_input(11), _ctx())
+
+    assert _lookups(service) == 0 and storage.opens == 0 and storage.put_calls == []
+    assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", INPUT_TOO_LARGE_ERROR)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["db", "policy"])
+async def test_a_job_within_the_declared_limit_still_surfaces_a_failing_file_lookup(failing: str) -> None:
+    storage = ChunkedStorage([b"a" * 10])
+    service = _failing_lookup_service(storage, [DecodingProcessor()], failing)
+
+    with pytest.raises(ConnectionError, match="unreachable"):
+        await service.run_processing(_input(10), _ctx())
+
+    assert _lookups(service) == 1 and storage.opens == 0 and storage.put_calls == []
+    assert service.seen_events == []
+
+
 @pytest.mark.asyncio
 async def test_a_job_within_every_limit_still_publishes_every_artifact(decoder_spy: Dict[str, Any]) -> None:
     data = _png()

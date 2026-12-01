@@ -502,6 +502,22 @@ class ProcessingService:
         version_id = input.versionId
         storage_key = input.storageKey
 
+        max_bytes = self.max_file_bytes
+        if input.size > max_bytes:
+            # A declared size over the limit refuses the job before any
+            # database, policy or storage work and before any processor runs,
+            # including one that never reads: the limit does not depend on the
+            # file's record, so a failing lookup cannot turn this deterministic
+            # refusal into a retryable error.
+            declared = ProcessingLimitError("bytes", max_bytes, input.size)
+            self._emit_refused(ctx, file_id, version_id)
+            return {
+                "artifactsCreated": 0,
+                "errors": [],
+                "rejections": [f"{processor.name}: {declared}" for processor in applicable_processors],
+                "retryable": False,
+            }
+
         file_data = await self.db.find_one(
             model="files",
             where=[{"field": "fileId", "operator": "eq", "value": file_id}],
@@ -511,7 +527,6 @@ class ProcessingService:
         file_storage_target = self._file_storage_target(policy_name)
         artifact_storage_target = self._artifact_storage_target(policy_name)
 
-        max_bytes = self.max_file_bytes
         data_cache: Optional[bytes] = None
         # A refused source stays refused for the rest of the job: no later
         # processor opens it again.
@@ -553,13 +568,6 @@ class ProcessingService:
         # Every processor runs before anything is published: once the job has
         # found its input over a limit, no processor's output is stored.
         outputs: List[Tuple[Processor, List[Any]]] = []
-
-        if input.size > max_bytes:
-            # A declared size over the limit refuses the job before storage is
-            # opened or any processor runs, including one that never reads.
-            source_rejection = ProcessingLimitError("bytes", max_bytes, input.size)
-            rejections.extend(f"{processor.name}: {source_rejection}" for processor in applicable_processors)
-            applicable_processors = []
 
         for processor in applicable_processors:
             result: Optional[ProcessorResult] = None
@@ -627,16 +635,7 @@ class ProcessingService:
             # The input is over a limit, and the same input is refused the same
             # way again: nothing is published, and the job is settled as failed,
             # not completed and not to be retried. Other failures stay listed.
-            self.events.emit(
-                "processing.failed",
-                ProcessingFailedEvent(
-                    timestamp=datetime.now(timezone.utc).isoformat(),
-                    requestId=ctx.requestId,
-                    fileId=file_id,
-                    versionId=version_id,
-                    error=INPUT_TOO_LARGE_ERROR,
-                ),
-            )
+            self._emit_refused(ctx, file_id, version_id)
         else:
             self.events.emit(
                 "processing.completed",
@@ -660,6 +659,18 @@ class ProcessingService:
             "rejections": rejections,
             "retryable": bool(processing_errors) and not refused,
         }
+
+    def _emit_refused(self, ctx: FileProviderContext, file_id: str, version_id: str) -> None:
+        self.events.emit(
+            "processing.failed",
+            ProcessingFailedEvent(
+                timestamp=datetime.now(timezone.utc).isoformat(),
+                requestId=ctx.requestId,
+                fileId=file_id,
+                versionId=version_id,
+                error=INPUT_TOO_LARGE_ERROR,
+            ),
+        )
 
     async def _publish_artifact(
         self,
