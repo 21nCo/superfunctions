@@ -68,6 +68,45 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
   const get = (...segments: string[]) =>
     requestJson(fetchImpl, dodoUrl(baseUrl, segments), { method: 'GET', headers: createHeaders(config.apiKey) });
   /**
+   * Reads and checks what a refund needs before POST /refunds and returns the fields it adds to the body (a partial
+   * refund's line items and currency); it only reads, so a failure here sent no refund.
+   */
+  const prepareRefundBody = async (input: BillFnRefundChargeInput, paymentId: string): Promise<Record<string, unknown>> => {
+    if ((input.mode === 'custom' || input.mode === 'prorated_remaining_period') && input.amount !== undefined) {
+      assertDodoRefundAmount(input.amount);
+      // BillFn records the amount in the currency of the subscription's current catalog price; Dodo refunds it in
+      // the currency the customer paid, so the two must be shown to be the same before any money moves.
+      const payment = await get('payments', paymentId);
+      const markers = await readDodoRefundMarkers(payment, (subscriptionId) => get('subscriptions', subscriptionId));
+      const currency = assertDodoRefundCurrency(input, payment, markers);
+      // The payment's total, in the paid currency the refund amount was just shown to be in, lets BillFn refuse a
+      // full refund once partial refunds have returned all of it. BillFn records it before the refund is sent.
+      const chargeTotal = readDodoChargeAmount(payment);
+      if (chargeTotal !== undefined) {
+        await input.recordChargeTotal?.(chargeTotal);
+      }
+      // Dodo refunds part of a payment only through its line items, each up to its refundable amount, read in
+      // the paid currency (without it Dodo answers in the settlement currency).
+      const lineItems = await requestJson(fetchImpl, dodoUrl(baseUrl, ['payments', paymentId, 'line-items'], { currency }), {
+        method: 'GET',
+        headers: createHeaders(config.apiKey)
+      });
+      return { items: allocateDodoPartialRefund(input.amount, lineItems, currency), currency };
+    }
+    if (input.mode === 'full' && input.recordChargeTotal) {
+      // A full refund records the payment's total too, so BillFn can refuse it when partial refunds (including
+      // ones it stored before it kept charge totals) already returned all of it. A total in a currency other than
+      // the catalog one is not comparable with BillFn's partial amounts and is not recorded.
+      const payment = await get('payments', paymentId);
+      const chargeTotal = readDodoChargeAmount(payment);
+      const paid = readString(payment, ['currency'])?.toUpperCase();
+      if (chargeTotal !== undefined && paid && paid === input.currency?.toUpperCase()) {
+        await input.recordChargeTotal(chargeTotal);
+      }
+    }
+    return {};
+  };
+  /**
    * The billing state of a one-time purchase whose money went back: a full refund that succeeded, or a dispute the
    * merchant lost or accepted. The charge's payment is read from Dodo to tell a one-time purchase from a
    * subscription charge: a one-time purchase is revoked (`canceled`); a subscription charge is left to Dodo's
@@ -517,37 +556,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       };
       // Everything before POST /refunds only reads and checks: a failure there sent no refund.
       try {
-        if ((input.mode === 'custom' || input.mode === 'prorated_remaining_period') && input.amount !== undefined) {
-          assertDodoRefundAmount(input.amount);
-          // BillFn records the amount in the currency of the subscription's current catalog price; Dodo refunds it in
-          // the currency the customer paid, so the two must be shown to be the same before any money moves.
-          const payment = await get('payments', paymentId);
-          const markers = await readDodoRefundMarkers(payment, (subscriptionId) => get('subscriptions', subscriptionId));
-          const currency = assertDodoRefundCurrency(input, payment, markers);
-          // The payment's total, in the paid currency the refund amount was just shown to be in, lets BillFn refuse a
-          // full refund once partial refunds have returned all of it. BillFn records it before the refund is sent.
-          const chargeTotal = readDodoChargeAmount(payment);
-          if (chargeTotal !== undefined) {
-            await input.recordChargeTotal?.(chargeTotal);
-          }
-          // Dodo refunds part of a payment only through its line items, each up to its refundable amount, read in
-          // the paid currency (without it Dodo answers in the settlement currency).
-          const lineItems = await requestJson(fetchImpl, dodoUrl(baseUrl, ['payments', paymentId, 'line-items'], { currency }), {
-            method: 'GET',
-            headers: createHeaders(config.apiKey)
-          });
-          Object.assign(refundBody, { items: allocateDodoPartialRefund(input.amount, lineItems, currency), currency });
-        } else if (input.mode === 'full' && input.recordChargeTotal) {
-          // A full refund records the payment's total too, so BillFn can refuse it when partial refunds (including
-          // ones it stored before it kept charge totals) already returned all of it. A total in a currency other than
-          // the catalog one is not comparable with BillFn's partial amounts and is not recorded.
-          const payment = await get('payments', paymentId);
-          const chargeTotal = readDodoChargeAmount(payment);
-          const paid = readString(payment, ['currency'])?.toUpperCase();
-          if (chargeTotal !== undefined && paid && paid === input.currency?.toUpperCase()) {
-            await input.recordChargeTotal(chargeTotal);
-          }
-        }
+        Object.assign(refundBody, await prepareRefundBody(input, paymentId));
       } catch (error) {
         throw withRefundDispatchPhase(error, 'not_sent');
       }
@@ -1181,7 +1190,7 @@ function withRefundDispatchPhase(error: unknown, phase: BillFnRefundDispatchPhas
     return createBillFnError({
       code: code as Parameters<typeof createBillFnError>[0]['code'],
       message: typeof record.message === 'string' ? record.message : undefined,
-      details: { ...(asPlainRecord(record.details) ?? {}), refundDispatch: phase },
+      details: { ...asPlainRecord(record.details), refundDispatch: phase },
       ...(typeof record.retryable === 'boolean' ? { retryable: record.retryable } : {})
     });
   }

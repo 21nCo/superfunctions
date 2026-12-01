@@ -106,8 +106,11 @@ async function subscribed(options: SubscribedOptions = {}) {
   if (!verified.ok) {
     throw new Error('expected a verified subscription');
   }
-  /** Delivers a notification for the subscription's transaction, or for `transactionId` when given. */
-  const deliver = async (notificationUUID: string, notificationType: string, transactionId?: string) => {
+  /**
+   * Delivers a notification for the subscription's transaction, or for `transactionId` when given; `revocationPercentage`
+   * (milliunits) marks a partial refund.
+   */
+  const deliver = async (notificationUUID: string, notificationType: string, transactionId?: string, revocationPercentage?: number) => {
     notification = {
       notificationUUID,
       notificationType,
@@ -118,7 +121,8 @@ async function subscribed(options: SubscribedOptions = {}) {
           ...transaction(),
           ...(transactionId ? { transactionId } : {}),
           revocationDate: Date.now(),
-          revocationReason: 0
+          revocationReason: 0,
+          ...(revocationPercentage === undefined ? {} : { revocationPercentage })
         }),
         signedRenewalInfo: encodePayload({ autoRenewStatus: 0 })
       }
@@ -154,6 +158,37 @@ describe('Apple refund settlement', () => {
     ]);
     const retried = await env.billfn.refundCharge({ subject: env.subject, idempotencyKey: 'apple-support-1' });
     expect(retried.ok && retried.data.refund.status).toBe('succeeded');
+  });
+
+  it('leaves a full refund awaiting its outcome when Apple refunds only part of the transaction', async () => {
+    const env = await subscribed();
+    await env.billfn.refundCharge({ subject: env.subject, idempotencyKey: 'apple-partial-1' });
+
+    expect((await env.deliver('notif_refund_partial', 'REFUND', undefined, 40_000)).ok).toBe(true);
+
+    expect(await env.refunds()).toEqual([expect.objectContaining({ status: 'requires_action', operationStatus: 'requires_action' })]);
+    const subscriptionId = env.verified.subscription.id;
+    const retried = await env.billfn.refundCharge({ subject: env.subject, subscriptionId, idempotencyKey: 'apple-partial-1' });
+    expect(retried.ok && retried.data.refund.status).toBe('requires_action');
+    // A later full refund is not refused as a refund of a fully refunded charge.
+    const later = await env.billfn.refundCharge({ subject: env.subject, subscriptionId, idempotencyKey: 'apple-partial-2' });
+    expect(later.ok && later.data.refund.status).toBe('requires_action');
+  });
+
+  it.each([
+    ['without a revocation percentage', undefined],
+    ['with a revocation percentage of 100%', 100_000]
+  ])('settles a full refund with a whole-transaction REFUND %s', async (_label, revocationPercentage) => {
+    const env = await subscribed();
+    await env.billfn.refundCharge({ subject: env.subject });
+
+    expect((await env.deliver('notif_refund_whole', 'REFUND', undefined, revocationPercentage)).ok).toBe(true);
+
+    expect(await env.refunds()).toEqual([expect.objectContaining({ status: 'succeeded', operationStatus: 'applied' })]);
+    await expect(env.billfn.refundCharge({ subject: env.subject, subscriptionId: env.verified.subscription.id })).rejects.toMatchObject({
+      code: 'BILLFN_CONFLICT',
+      details: { reason: 'charge_fully_refunded' }
+    });
   });
 
   it('settles every refund request Apple left to the customer with the one REFUND of the transaction', async () => {

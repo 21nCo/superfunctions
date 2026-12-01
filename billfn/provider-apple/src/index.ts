@@ -1137,13 +1137,22 @@ function mapAppleNotificationEvent(
     providerChargeId: readString(transaction ?? {}, ['transactionId']) ?? undefined,
     priceId: catalogPriceIdFor(transaction) ?? readString(transaction ?? {}, ['productId']) ?? undefined,
     billingState: state,
-    // Apple's REFUND names no refund id and refunds the whole transaction: BillFn settles that transaction's full
-    // refunds awaiting their outcome, dated by Apple's signature time.
-    ...(transaction && notificationType === 'REFUND'
+    // Apple's REFUND names no refund id. One that refunds the whole transaction settles that transaction's full
+    // refunds awaiting their outcome, dated by Apple's signature time; a partial one settles none of them.
+    ...(transaction && notificationType === 'REFUND' && refundsWholeTransaction(transaction)
       ? { refund: { outcome: 'succeeded' as const, scope: 'transaction' as const, ...(signedAt ? { occurredAt: signedAt } : {}) } }
       : {}),
     raw: notification
   };
+}
+
+/** Apple's `revocationPercentage` (milliunits) for a whole-transaction refund; an absent one also means the whole. */
+const WHOLE_TRANSACTION_REVOCATION_PERCENTAGE = 100_000;
+
+/** Whether a refunded transaction came back whole, rather than in part (`revocationPercentage` below 100%). */
+function refundsWholeTransaction(transaction: Record<string, unknown>): boolean {
+  const percentage = readNumber(transaction, ['revocationPercentage']);
+  return percentage === null || percentage >= WHOLE_TRANSACTION_REVOCATION_PERCENTAGE;
 }
 
 /** Whether sandbox purchases and notifications count for this adapter. */

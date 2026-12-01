@@ -1254,10 +1254,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         // A charge named without a subscription is the account's subscription that holds it, in any status (a full
         // refund may have ended it), before the active one.
         const subscription = billingAccount
-          ? requestedSubscriptionId
-            ? await getSubscriptionForAccount(deps, billingAccount.id, requestedSubscriptionId)
-            : ((requestedChargeId ? await findChargeSubscription(deps, billingAccount.id, requestedChargeId) : null) ??
-              (await findActiveSubscription(deps, billingAccount.id)))
+          ? await findRefundSubscription(deps, billingAccount.id, requestedSubscriptionId, requestedChargeId)
           : null;
         if (!billingAccount || !subscription) {
           throw createBillFnError({
@@ -3192,6 +3189,23 @@ async function findActiveSubscription(deps: ServiceDeps, billingAccountId: strin
   return candidates.find((candidate) => !isImportPending(candidate)) ?? null;
 }
 
+/**
+ * The subscription a refund resolves: the one named, else the one holding the named charge (in any status), else the
+ * account's active one.
+ */
+async function findRefundSubscription(
+  deps: ServiceDeps,
+  billingAccountId: string,
+  subscriptionId: string | undefined,
+  providerChargeId: string | undefined
+) {
+  if (subscriptionId) {
+    return getSubscriptionForAccount(deps, billingAccountId, subscriptionId);
+  }
+  const chargeSubscription = providerChargeId ? await findChargeSubscription(deps, billingAccountId, providerChargeId) : null;
+  return chargeSubscription ?? findActiveSubscription(deps, billingAccountId);
+}
+
 /** The account's subscription that holds a charge, in any status; the most recently updated when several do. */
 async function findChargeSubscription(deps: ServiceDeps, billingAccountId: string, providerChargeId: string) {
   const candidates = await deps.db.findMany<BillFnSubscription>({
@@ -4441,7 +4455,7 @@ interface RefundLedgerEntry {
   /** Whether the dispatch answered or failed. */
   answered?: boolean;
   providerRefundId?: string;
-  clientAction?: BillFnRefund['clientAction'];
+  clientAction?: NonNullable<BillFnRefund['clientAction']>;
   dispatchError?: Record<string, unknown>;
   /**
    * The provider's settlement: the verified event that reported it, or (`source: 'provider_read'`, without an event id)
@@ -4614,32 +4628,8 @@ async function updateRefundLedger(
     }
     next.revision = (current?.revision ?? 0) + 1;
     next.updatedAt = now;
-    const { chargeTotal, ...rest } = next;
-    if (!current) {
-      try {
-        await deps.db.create({
-          model: TABLES.refundLedgers,
-          data: { ...rest, ...(chargeTotal !== undefined ? { chargeTotal } : {}) },
-          namespace: deps.namespace
-        });
-        return next;
-      } catch (error) {
-        if (!isDuplicateRecordError(error)) {
-          throw error;
-        }
-        continue;
-      }
-    }
-    const written = await deps.db.updateMany({
-      model: TABLES.refundLedgers,
-      where: [
-        { field: 'id', operator: 'eq', value: key.id },
-        { field: 'revision', operator: 'eq', value: current.revision }
-      ],
-      data: { entries: next.entries, revision: next.revision, updatedAt: now, ...(chargeTotal !== undefined ? { chargeTotal } : {}) },
-      namespace: deps.namespace
-    });
-    if (written === 1) {
+    const written = current ? await writeRefundLedgerRevision(deps, next, current.revision) : await createRefundLedger(deps, next);
+    if (written) {
       return next;
     }
   }
@@ -4649,6 +4639,44 @@ async function updateRefundLedger(
     details: { reason: 'refund_ledger_contended' },
     retryable: true
   });
+}
+
+/** Creates the charge's first ledger record; false when a concurrent writer created it first. */
+async function createRefundLedger(deps: ServiceDeps, ledger: RefundLedger): Promise<boolean> {
+  const { chargeTotal, ...rest } = ledger;
+  try {
+    await deps.db.create({
+      model: TABLES.refundLedgers,
+      data: { ...rest, ...(chargeTotal !== undefined ? { chargeTotal } : {}) },
+      namespace: deps.namespace
+    });
+    return true;
+  } catch (error) {
+    if (!isDuplicateRecordError(error)) {
+      throw error;
+    }
+    return false;
+  }
+}
+
+/** Writes `ledger` only over the revision it was read at; false when another write came first. */
+async function writeRefundLedgerRevision(deps: ServiceDeps, ledger: RefundLedger, readRevision: number): Promise<boolean> {
+  const { chargeTotal } = ledger;
+  const written = await deps.db.updateMany({
+    model: TABLES.refundLedgers,
+    where: [
+      { field: 'id', operator: 'eq', value: ledger.id },
+      { field: 'revision', operator: 'eq', value: readRevision }
+    ],
+    data: {
+      entries: ledger.entries,
+      revision: ledger.revision,
+      updatedAt: ledger.updatedAt,
+      ...(chargeTotal !== undefined ? { chargeTotal } : {})
+    },
+    namespace: deps.namespace
+  });
+  return written === 1;
 }
 
 function sumRefundAmounts(entries: Array<{ mode: BillFnRefundMode; amount?: number }>) {
@@ -4779,14 +4807,14 @@ function repeatedFullRefundError(reason: string, refundDispatch?: 'not_sent') {
  */
 function adviseNewRefundKey(error: unknown) {
   const shape = readBillFnErrorShape(error);
-  if (!shape || shape.retryable !== true || readRefundDispatchPhase(error) !== 'not_sent') {
+  if (shape?.retryable !== true || readRefundDispatchPhase(error) !== 'not_sent') {
     return error;
   }
   const message = (shape.message ?? 'The refund was not sent').replace(/;\s*retry( the refund)?$/, '');
   return createBillFnError({
     code: shape.code as Parameters<typeof createBillFnError>[0]['code'],
     message: `${message}; it was recorded as not sent, so retry with a new idempotencyKey`,
-    details: { ...(asRecord((error as { details?: unknown }).details) ?? {}), refundDispatch: 'not_sent', retryWithNewIdempotencyKey: true },
+    details: { ...asRecord((error as { details?: unknown }).details), refundDispatch: 'not_sent', retryWithNewIdempotencyKey: true },
     retryable: true
   });
 }
@@ -5190,7 +5218,7 @@ function projectRefundEntry(row: BillFnRefund, entry: RefundLedgerEntry, raw?: R
     ...(entry.clientAction ? { clientAction: entry.clientAction } : {}),
     metadata: {
       ...kept,
-      ...(raw ?? {}),
+      ...raw,
       ...(entry.dispatchError ? { dispatchError: entry.dispatchError } : {}),
       ...(entry.settlement ? { [REFUND_SETTLEMENT_METADATA_KEY]: entry.settlement } : {})
     }
@@ -5206,7 +5234,7 @@ function stableJson(value: unknown): string {
     const record = value as Record<string, unknown>;
     return `{${Object.keys(record)
       .filter((key) => record[key] !== undefined)
-      .sort()
+      .sort(compareCodeUnits)
       .map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`)
       .join(',')}}`;
   }
@@ -5277,7 +5305,7 @@ async function writeRefundAnswer(deps: ServiceDeps, current: BillFnRefund, data:
     const { providerRefundId: conflicting, ...rest } = fields;
     fields = {
       ...rest,
-      metadata: { ...(rest.metadata ?? asRecord(current.metadata) ?? {}), providerRefundIdConflict: conflicting }
+      metadata: { ...(rest.metadata ?? asRecord(current.metadata)), providerRefundIdConflict: conflicting }
     };
     written = await write(fields);
   }
