@@ -673,3 +673,24 @@ export function keyedCut(segments: string[], names: ReadonlySet<string>): [numbe
 /** What JSON.parse drops from body text; every name is classified with the walker's rule, whatever its length (the walker has no bound either). */
 export const dropScan = (body: string, names: ReadonlySet<string>) =>
   droppedMembers(body, (key) => isParamName(key, names, true), (key) => (NAME_KEYS.has(key.toLowerCase()) ? "name" : VALUE_KEYS.has(key.toLowerCase()) ? "value" : undefined), (name) => isParamName(name, names));
+
+/** @internal Shared with report-redaction.ts. The URL a response came from: the request URL resolved through each redirect hop's Location. */
+export function finalUrl(requestUrl: unknown, redirects: readonly unknown[]): string | undefined {
+  let url = typeof requestUrl === "string" ? requestUrl : undefined;
+  for (const record of redirects as Array<Record<string, unknown> | undefined>) {
+    // A hop without its own URL leaves the base unknown until an absolute Location or a later hop's URL; each hop parses only its own input.
+    const hop = typeof record?.url === "string" ? record.url : undefined;
+    const next = typeof record?.location === "string" ? safe(() => new URL(record.location as string, hop).href, undefined) : undefined;
+    url = next ?? hop;
+  }
+  return url;
+}
+
+/** @internal Shared with report-redaction.ts. */
+export function headerValue(headers: Array<[string, string]>, name: string): string | undefined {
+  return headers.find(([key]) => key.toLowerCase() === name)?.[1];
+}
+
+export function setMember(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}

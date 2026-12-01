@@ -47,9 +47,10 @@ import {
   isRootedUrl,
   suffixOf,
   isFormBody,
-  resolveDots, schemeStart, respelledNumbers, writtenHost, urlLead, spanningHostAt,
+  resolveDots, schemeStart, respelledNumbers, writtenHost, urlLead, spanningHostAt, finalUrl, headerValue, setMember,
 } from "./redact-syntax.js";
-import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, applyEdits, applySpans, blankMarkers, maskDecoded, decodedSpans, keywordSpans, mergeSpans, unitePieces, withoutMarkers, type UrlRange } from "./redact-text.js";
+export { finalUrl, headerValue } from "./redact-syntax.js";
+import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, applyEdits, applySpans, blankMarkers, maskDecoded, decodedSpans, keywordSpans, mergeSpans, unitePieces, partitionSpans, withoutMarkers, type UrlRange } from "./redact-text.js";
 import {
   REDACTED,
   isCodeGrant, capturePolicy, collectableBy, isLeafShaped,
@@ -215,9 +216,9 @@ class Registry implements CredentialRegistry {
       }
       return credential || (typeof value === "string" && isOpaqueValue(value));
     }
-    // A leaf inside a masked container: token-shaped text (any text under a strong or configured owner, which the emitter masks whatever
-    // its shape), or a number or bigint (a secret's numeric part is masked there too).
-    const strong = /^(?:strong|configured)/.test(this.policyOf(key));
+    // A leaf inside a masked container: token-shaped text (any text under a strong or configured owner, or a code in a code exchange,
+    // which the emitter masks whatever its shape), or a number or bigint (a secret's numeric part is masked there too).
+    const strong = /^(?:strong|configured)/.test(this.policyOf(key)) || (exchange && this.policyOf(key).startsWith("code"));
     if (kind === "nested") return (typeof value === "string" ? strong || isLeafShaped(value) : typeof value === "number" || typeof value === "bigint") && collectableBy(this.policyOf(key), value, exchange);
     if (kind === "member") return collectableBy(this.policyOf(key), value, exchange);
     return (typeof value === "string" && collectableParam(key, value, this.names)) || (exchange && collectable(key, value, this.names, true));
@@ -463,10 +464,18 @@ const encodePiece = (text: string, ctx: Context): string => safe(() => encodeURI
 /** A nested reading's masks (as a recording capture saw them) mapped onto the written text, so separators, literals and escape
  * spellings stay; when a reading of that still changes anything (userinfo, a value too short to match), the fallback. */
 function inPlace(written: string, ctx: Context, unchanged: (decoded: string, c: Context) => boolean, fallback: () => string): string {
-  const local = new Registry();
-  unchanged(percentDecode(written), { ...nestedCtx(ctx), capture: { found: (_key, values) => values.forEach((value) => local.add(value, 1)), unparsed: () => undefined } });
-  const out = maskDecoded(written, (text) => local.spans(text));
+  const out = masksOf(written, ctx, (c) => unchanged(percentDecode(written), c));
   return out !== written && unchanged(percentDecode(out), nestedCtx(ctx)) ? out : fallback();
+}
+
+/** The written text with what a structure-only reading masks (its capture's values) and extra (known values) united; with extra, only when a known
+ * value holds a part of what the reading masks (test-prefix:?access_token=V), else (the order is safe) its output with known values masked. */
+function masksOf(written: string, ctx: Context, read: (c: Context) => unknown, extra?: (text: string) => Array<[number, number]>, form = false): string {
+  const local = new Registry();
+  const out = read({ ...nestedCtx(ctx), capture: { found: (_key, values) => values.forEach((value) => local.add(value, 1)), unparsed: () => undefined } });
+  const part = (text: string, s = local.spans(text)): boolean => s.length > 1 || (s.length === 1 && (s[0][0] > 0 || s[0][1] < text.length));
+  if (extra && !mergeSpans(decodedSpans(written, extra, form)).some(([a, b]) => part((form ? formDecode : percentDecode)(written.slice(a, b))))) return scrubPiece(String(out), ctx, formDecode);
+  return maskDecoded(written, (text) => mergeSpans([...local.spans(text), ...(extra?.(text) ?? [])]), form);
 }
 
 /** Known values' ranges in text (a registry not this module's own: the whole text when it scrubs anything). */
@@ -505,9 +514,9 @@ function redactPiece(written: string, ctx: Context, depth: number, united = fals
   };
   const out = kind ? read(ctx) : written;
   // A URL reading that cut a known value read on the whole value (test-prefix:V, a scheme and a path, its V masked first) gives way to the
-  // union: the structure and names read without known values, the whole value's known values, then the full reading of what that left.
+  // union on the written value: what the structure and names mask and the original's known values; then the full reading of what that left.
   if (!united && kind && kind !== "params" && out !== written && decodedSpans(written, spansIn(ctx), true).length > 0) {
-    const outer = scrubPiece(read({ ...nestedCtx(ctx), capture: undefined }), ctx, formDecode);
+    const outer = masksOf(written, ctx, read, spansIn(ctx), true);
     if (outer !== written) return redactPiece(outer, { ...ctx, capture: undefined }, depth, true);
   }
   return scrubPiece(out, ctx, formDecode);
@@ -621,7 +630,10 @@ function redactSegments(pathname: string, ctx: Context, depth = 0): string {
     const parsed = kept === undefined ? safe(() => new URL(relative ? `https:${text}` : text).hostname, "") : "";
     const host = parsed.length >= MIN_VALUE_LENGTH - 1 ? spanningHostAt(segments, keyed, eq + 1, rest[0].length - matrix.length, relative, (name) => !MARKERS.includes(name) && [parsed, percentDecode(parsed), name, percentDecode(name), percentDecode(name).normalize("NFKC")].some((item) => hostHasKnown(ctx, item))) : undefined;
     const unchanged = (value: string, c: Context): boolean => urlIn(/^[\\/]{2}/.test(urlText(value)) ? `https:${urlText(value)}` : value, c, undefined, depth + 1) === (/^[\\/]{2}/.test(urlText(value)) ? `https:${urlText(value)}` : value);
-    if (read !== (relative ? text : decoded)) kept = host === undefined ? inPlace(kept ?? reading, { ...ctx, hostRead: true }, unchanged, () => encodePiece(read, ctx)) : undefined;
+    // With outer matrix parameters (;next=https:;mode=1//h/x), masks are mapped onto the written tail, so each keeps its own segment.
+    const flat = read !== (relative ? text : decoded) && matrix !== "" && kept === undefined && host === undefined ? inPlace(tail, ctx, (value, c) => unchanged(value.replace(/^([^;/]*);[^/]*/, "$1"), c), () => tail).split("/") : [];
+    if (flat.length === rest.length && flat.join("/") !== tail) cut = void flat.forEach((part, j) => (segments[keyed + j] = j === 0 ? segments[keyed].slice(0, eq + 1) + part : part));
+    else if (read !== (relative ? text : decoded)) kept = host === undefined ? inPlace(kept ?? reading, { ...ctx, hostRead: true }, unchanged, () => encodePiece(read, ctx)) : undefined;
     else if (kept === undefined) [cut, segments[host?.[0] ?? keyed]] = [undefined, host ? `${host[1]}${mask(ctx, undefined, [parsed])}${host[2]}` : segments[keyed]];
   }
   if (kept !== undefined) {
@@ -719,7 +731,7 @@ function redactComponent(raw: string, ctx: Context, depth: number, united = fals
   const out = redactParams(redactRef(raw, ctx, depth + 1), recordOnly(ctx), depth, true);
   // As redactPiece: the whole component's known values (?test-prefix:V&r=1) are masked before a reading with the live registry cuts them.
   if (united || out === raw || decodedSpans(raw, spansIn(ctx), true).length === 0) return out;
-  const outer = scrubPiece(redactComponent(raw, { ...nestedCtx(ctx), capture: undefined }, depth, true), ctx, formDecode);
+  const outer = masksOf(raw, ctx, (c) => redactComponent(raw, c, depth, true), spansIn(ctx), true);
   return outer === raw ? out : redactComponent(outer, { ...ctx, capture: undefined }, depth, true);
 }
 
@@ -902,25 +914,8 @@ export function redactUrl(ref: string, options: RedactionOptions & { base?: stri
   return urlIn(ref, contextOf(options), options.base);
 }
 
-/** @internal Shared with report-redaction.ts. The URL a response came from: the request URL resolved through each redirect hop's Location. */
-export function finalUrl(requestUrl: unknown, redirects: readonly unknown[]): string | undefined {
-  let url = typeof requestUrl === "string" ? requestUrl : undefined;
-  for (const record of redirects as Array<Record<string, unknown> | undefined>) {
-    // A hop without its own URL leaves the base unknown until an absolute Location or a later hop's URL; each hop parses only its own input.
-    const hop = typeof record?.url === "string" ? record.url : undefined;
-    const next = typeof record?.location === "string" ? safe(() => new URL(record.location as string, hop).href, undefined) : undefined;
-    url = next ?? hop;
-  }
-  return url;
-}
-
 function asHeaders(headers: unknown): Array<[string, string]> {
   return readHeaderMap(headers).headers;
-}
-
-/** @internal Shared with report-redaction.ts. */
-export function headerValue(headers: Array<[string, string]>, name: string): string | undefined {
-  return headers.find(([key]) => key.toLowerCase() === name)?.[1];
 }
 
 /**
@@ -954,10 +949,6 @@ export function redactHeaderMap(headers: unknown, ctx: Context, base: string | u
 
 export function redactHeaders(headers: Record<string, string>, options: RedactionOptions & { base?: string } = {}): Record<string, string> {
   return redactHeaderMap(headers, contextOf(options), options.base);
-}
-
-function setMember(target: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
 /**
@@ -1008,7 +999,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       if (outer !== undefined && object && !owns(value, outer)) void (ownedCount >= MAX_JSON_NODES ? ctx.capture!.unparsed() : (own(value, outer), pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth: depth + 1, key: outer })));
       if (credential && (!object || !ctx.capture)) {
         // A configured name (X-Credential-Count) is a credential before the count rule, as collectable reads it.
-        next = isCount(String(key), value) && !ctx.names.has(String(key).trim().toLowerCase()) ? value : mask(ctx, owner, [value], "member");
+        next = isCount(String(key), value) && !ctx.names.has(String(key).trim().toLowerCase()) && !ctx.registry.has(value) ? value : mask(ctx, owner, [value], "member");
         // A pair is captured under any of its weak aliases ({"name":"state","param":"code"} in a code exchange), whatever their order.
         if (owner === named && !isArray) aliases.forEach((alias) => alias !== owner && next !== value && ctx.capture?.found(alias, [value], "member"));
       } else if (object) {
@@ -1037,6 +1028,8 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       } else {
         next = leaf(value, owner);
       }
+      // Each weak alias of a pair owns an object or array value as the first does ({"name":"state","param":"code","value":{...}}).
+      for (const alias of object && ctx.capture && owner === named && !isArray ? aliases : []) if (alias !== owner && !owns(value as object, alias)) void (ownedCount >= MAX_JSON_NODES ? ctx.capture!.unparsed() : (own(value as object, alias), pending.push({ source: value as object, target: Array.isArray(value) ? [] : {}, depth: depth + 1, key: alias })));
       if (isArray) (target as unknown[])[key as number] = next;
       else if (next !== undefined) setMember(target as Record<string, unknown>, ctx.registry.scrub(key as string), next);
     }
@@ -1090,7 +1083,7 @@ export function redactText(text: string, options: RedactionOptions = {}): string
  * more, so every registry match survives the union.
  */
 /** @internal Shared with report-redaction.ts. */
-export function redactTextIn(text: string, ctx: Context): string {
+export function redactTextIn(text: string, ctx: Context, depth = 0): string {
   if (text.length === 0) return text;
   // Every value the base rule masks is captured as the input has it, whichever pass masks it (token=[REDACTED]V too).
   if (ctx.capture) baseKeywordRule(text, ctx);
@@ -1099,12 +1092,11 @@ export function redactTextIn(text: string, ctx: Context): string {
     applyEdits(value, mergeSpans(ranges).map(([start, end]) => [start, end, mask(ctx, undefined, () => [value.slice(start, end)], "text")]));
   const plain = (value: string, before = value.length, urls: UrlRange[] = [], elements: UrlRange[] = []): Array<[number, number]> =>
     mergeSpans([...(own?.spans(value) ?? []), ...keywordSpans(value, ctx.names, urls, elements).filter(([start]) => start < before)]);
-  const plainAt = (from: number, to: number): Array<[number, number]> => plain(text.slice(from, to)).map(([a, b]) => [a + from, b + from]);
   const tokens = urlTokenEdits(text, ctx);
   const known = own?.spans(text) ?? [];
   const [elements, closeTags]: [UrlRange[], number[]] = [[], []];
   const spans = plain(text, text.length, tokens.map(([start, end]) => [start, end]), elements);
-  const kept: Array<[number, number]> = [];
+  const [kept, pieces]: Array<Array<[number, number]>> = [[], []];
   const edits: Array<[number, number, string]> = [];
   let k = 0;
   let r = 0;
@@ -1112,21 +1104,25 @@ export function redactTextIn(text: string, ctx: Context): string {
   let e = 0;
   for (const [start, end, replacement] of tokens) {
     while (k < spans.length && spans[k][1] <= start) kept.push(spans[k++]);
-    // An element start tag in the token (<ns:password>a?b</ns:password>) takes precedence: its spans mask it, the token's part before its < is masked (fail closed), and text after it is plain text (#after).
+    // An element in the token takes precedence (its spans mask it). A token starting inside one is masked to its attribute's quote, the tag's > or the
+    // close tag; one running into a start tag, to its < (fail closed). Its text between and after elements is standalone text (nested once, then masked).
     while (e < elements.length && elements[e][0] < start) e += 1;
-    if (e < elements.length && elements[e][0] < end) {
-      for (let from = start; e <= elements.length; e += 1) {
+    const inside = e > 0 && elements[e - 1][1] > start;
+    if (inside || (e < elements.length && elements[e][0] < end)) {
+      let from = start;
+      if (inside) {
+        const bound = Math.min(end, Math.max(start, (closeTags[e - 1] ??= Math.max(elements[e - 1][0], text.lastIndexOf("<", elements[e - 1][1] - 1)))));
+        const stop = text.slice(start, bound).indexOf(text[start - 1] === '"' || text[start - 1] === "'" ? text[start - 1] : ">");
+        kept.push([start, stop < 0 ? bound : start + stop]);
+        from = Math.min(end, elements[e - 1][1]);
+      }
+      for (; from < end; e += 1) {
         const to = e < elements.length && elements[e][0] < end ? Math.max(from, text.lastIndexOf("<", elements[e][0])) : end;
-        kept.push(...(from === start ? [[start, to] as [number, number]] : plainAt(from, to)));
+        if (from === start || (depth > 0 && to > from)) kept.push([from, to]);
+        else if (to > from) pieces.push([from, to]);
         if (to === end) break;
         from = Math.min(end, Math.max(to, elements[e][1]));
       }
-      continue;
-    }
-    // A token that starts inside an element (in its attribute or content) is masked up to the element's close tag, and its text after that close is plain text (<x>after</x>).
-    if (e > 0 && elements[e - 1][1] > start && k < spans.length && spans[k][0] < end) {
-      const [close, lt] = [elements[e - 1][1], (closeTags[e - 1] ??= Math.max(elements[e - 1][0], text.lastIndexOf("<", elements[e - 1][1] - 1)))];
-      kept.push([start, Math.min(end, Math.max(start, lt))], ...(close < end ? plainAt(close, end) : []));
       continue;
     }
     while (r < known.length && known[r][1] <= end) r += 1;
@@ -1150,7 +1146,10 @@ export function redactTextIn(text: string, ctx: Context): string {
     edits.push([start, end, redacted]);
   }
   for (; k < spans.length; k += 1) kept.push(spans[k]);
-  const marked = mergeSpans(kept).map(([start, end]): [number, number, string] => [start, end, mask(ctx, undefined, () => [text.slice(start, end)], "text")]);
+  // A span inside a piece is masked in it before its standalone reading (the part of one crossing its edge, on each side).
+  const [rest, local] = partitionSpans(mergeSpans(kept), pieces);
+  pieces.forEach(([from, to], q) => edits.push([from, to, redactTextIn(masked(text.slice(from, to), local[q]), ctx, depth + 1)]));
+  const marked = rest.map(([start, end]): [number, number, string] => [start, end, mask(ctx, undefined, () => [text.slice(start, end)], "text")]);
   const output = applyEdits(text, [...marked, ...edits].sort((a, b) => a[0] - b[0]));
   return ctx.registry.scrub(baseKeywordRule(output, ctx));
 }

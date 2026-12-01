@@ -381,3 +381,22 @@ export function unitePieces(text: string, pieces: Array<[number, number, string]
   }
   return pieces.reduce((out, [start, end, piece], k) => `${out}${text.slice(k === 0 ? 0 : pieces[k - 1][1], start)}${piece}`, "") + text.slice(pieces.at(-1)?.[1] ?? 0);
 }
+
+/** Sorted disjoint spans split by sorted disjoint pieces: the parts outside every piece, and each piece's parts in its own offsets (one sweep). */
+export function partitionSpans(spans: Array<[number, number]>, pieces: Array<[number, number]>): [Array<[number, number]>, Array<Array<[number, number]>>] {
+  const [rest, local]: [Array<[number, number]>, Array<Array<[number, number]>>] = [[], pieces.map(() => [])];
+  let p = 0;
+  for (let [a, b] of spans) {
+    while (p < pieces.length && pieces[p][1] <= a) p += 1;
+    for (let q = p; a < b; q += 1) {
+      if (q >= pieces.length || pieces[q][0] >= b) {
+        rest.push([a, b]);
+        break;
+      }
+      if (a < pieces[q][0]) rest.push([a, pieces[q][0]]);
+      local[q].push([Math.max(a, pieces[q][0]) - pieces[q][0], Math.min(b, pieces[q][1]) - pieces[q][0]]);
+      a = pieces[q][1];
+    }
+  }
+  return [rest, local];
+}
