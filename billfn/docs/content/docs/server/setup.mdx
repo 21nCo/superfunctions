@@ -358,9 +358,10 @@ refund. Inline, the provider delivers it again; with a queue, the worker
 delivers its job again every 15 seconds; a notification history backfill goes
 on past it and records a `webhook-event` reconciliation job for its receipt,
 queued 15 seconds later, which the worker retries like any deferred event.
-Without a queue (where that job runs only through `runReconciliationJob`) the
-backfill also keeps its history cursor at the start of that page, so the next
-backfill reads the event again and applies it. After that window an event matching one refund settles it, and
+Without a queue nothing else runs that job, so every notification history
+backfill first runs the jobs it recorded that are still waiting (least
+recently tried first, 20 at a time, including one whose runner was interrupted
+or whose receipt another runner held) and its cursor moves on as usual. After that window an event matching one refund settles it, and
 one matching none or several changes nothing and is recorded as the
 `refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. The
 event's outcome replaces the status the provider's first answer gave (Dodo

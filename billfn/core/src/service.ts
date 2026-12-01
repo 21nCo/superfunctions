@@ -5676,14 +5676,36 @@ function agreesWithRefundSettlement(
 
 /** How much work a full refund's remainder search may do before its event is retried instead. */
 const REFUND_REMAINDER_LIMIT = 50_000_000;
+const REFUND_REMAINDER_STEPS = 1_000_000;
 
 /** Whether some of `amounts` (positive integers) add up to `target`; `undecided` when that is too costly to search. */
 function addsUpTo(amounts: number[], target: number): boolean | 'undecided' {
   if (target <= 0) {
     return target === 0;
   }
-  if (amounts.reduce((sum, amount) => sum + amount, 0) === target) {
-    return true;
+  const sorted = amounts.filter((amount) => amount <= target).sort((a, b) => b - a);
+  const rest = sorted.map((_, index) => sorted.slice(index).reduce((sum, amount) => sum + amount, 0));
+  if ((rest[0] ?? 0) <= target) {
+    return rest[0] === target;
+  }
+  // A depth-first search over the largest amounts first, bounded by what the rest can still add.
+  let steps = 0;
+  const search = (index: number, left: number): boolean | 'undecided' => {
+    if (left === 0) {
+      return true;
+    }
+    if (index === sorted.length || (rest[index] ?? 0) < left) {
+      return false;
+    }
+    if ((steps += 1) > REFUND_REMAINDER_STEPS) {
+      return 'undecided';
+    }
+    const taken = left >= sorted[index]! ? search(index + 1, left - sorted[index]!) : false;
+    return taken === false ? search(index + 1, left) : taken;
+  };
+  const found = search(0, target);
+  if (found !== 'undecided') {
+    return found;
   }
   if (!Number.isSafeInteger(target) || amounts.length * target > REFUND_REMAINDER_LIMIT) {
     return 'undecided';

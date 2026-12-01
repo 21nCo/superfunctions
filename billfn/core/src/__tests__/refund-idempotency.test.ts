@@ -2518,6 +2518,27 @@ describe('full refund remainder settlement in any delivery order', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
+  it('settles a timed-out full refund of a large charge by what the partial refund still live left', async () => {
+    const env = await setup();
+    env.refundCharge.mockImplementation(async (input) => {
+      await input.recordChargeTotal?.(100_000_000);
+      if (input.mode === 'full') {
+        throw unknownOutcome();
+      }
+      return { operationStatus: 'applied', providerRefundId: `ref_partial_${input.amount}` };
+    });
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 30_000_000 });
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 10_000_000 });
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
+    await env.deliver([
+      refundEvent('evt_p10m_failed', env.charge, { providerRefundId: 'ref_partial_10000000', outcome: 'failed', amount: 10_000_000 })
+    ]);
+
+    await env.deliver([refundEvent('evt_full_70m', env.charge, { providerRefundId: 'ref_full_70m', outcome: 'succeeded', amount: 70_000_000 })]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full_70m' });
+  });
+
   it.each([
     ['13', 20_000, 12],
     ['18', 400_000, 17]
