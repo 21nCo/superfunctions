@@ -232,6 +232,40 @@ def _independent_failures(exc: BaseException) -> List[BaseException]:
     return found
 
 
+# The most characters of one failure's text a job lists.
+_FAILURE_TEXT_CHARS = 1024
+
+
+def _render_failure(exc: BaseException, fallback: Optional[str] = None) -> str:
+    """An exception's text for a job's result, never raising.
+
+    A processor's exception (or one it caused) may fail to render; then its
+    type's name (or `fallback`) is listed instead, so a refusal is never lost
+    to the text of a failure beside it. The text is cut to _FAILURE_TEXT_CHARS.
+    """
+    try:
+        text = str.__str__(str(exc))
+    except Exception:
+        if fallback is not None:
+            return fallback
+        try:
+            text = str.__str__(type.__getattribute__(type(exc), "__name__"))
+        except Exception:
+            text = "exception"
+    if len(text) > _FAILURE_TEXT_CHARS:
+        text = text[:_FAILURE_TEXT_CHARS] + "..."
+    return text
+
+
+def _failure_texts(exc: BaseException) -> List[str]:
+    """The texts of the failures a refused processor raised beside its refusal."""
+    try:
+        failures = _independent_failures(exc)
+    except Exception:
+        failures = [exc]
+    return [_render_failure(failure) for failure in failures]
+
+
 _METADATA_DEPTH = 32
 # The most values (containers, keys' values and scalars) one artifact's metadata
 # may hold. Counted as visited, so a value shared by reference counts each time
@@ -545,21 +579,21 @@ class ProcessingService:
         # raises without opening storage or returning the bytes read.
         reads_open = True
         reads_in_flight = 0
-        reads_settled = asyncio.Event()
-        reads_settled.set()
+        # Set whenever a read settles or the source is refused; the job waits
+        # until no read is in flight or the source is refused, whichever is
+        # first (a refused source settles the job whatever other reads do).
+        reads_changed = asyncio.Event()
 
         async def read_source() -> bytes:
             nonlocal reads_in_flight
             if not reads_open:
                 raise RuntimeError("the processing job has ended; its source can no longer be read")
             reads_in_flight += 1
-            reads_settled.clear()
             try:
                 return await read_source_once()
             finally:
                 reads_in_flight -= 1
-                if reads_in_flight == 0:
-                    reads_settled.set()
+                reads_changed.set()
 
         async def read_source_once() -> bytes:
             nonlocal data_cache, source_rejection
@@ -586,6 +620,7 @@ class ProcessingService:
                 # the stream is closed: an interrupted close (a cancellation or
                 # timeout the processor recovers from) must not lose the refusal.
                 rejection = source_rejection = ProcessingLimitError("bytes", max_bytes)
+                reads_changed.set()
                 await _close_stream(stream)
                 raise rejection
             data_cache = b"".join(chunks)
@@ -602,6 +637,9 @@ class ProcessingService:
         # processor returned.
         rejected_positions: Set[int] = set()
         refused_readers: List[int] = []
+        # Each processor's recorder, kept: work a processor left running (a
+        # task it did not await) may record a refusal after the call returned.
+        recorders: List[Any] = []
 
         def reader_for(position: int) -> Callable[[], Awaitable[bytes]]:
             async def get_data() -> bytes:
@@ -627,6 +665,7 @@ class ProcessingService:
                 status: Optional[Tuple[bool, Optional[str], List[Any]]] = None
                 malformed: Optional[Exception] = None
                 with recording_refusals() as recorder:
+                    recorders.append(recorder)
                     try:
                         # Each processor gets its own shallow copy of the input (and
                         # of its metadata dict), so one processor's changes to the
@@ -653,13 +692,17 @@ class ProcessingService:
                 reported_too_large = status is not None and status[1] == INPUT_TOO_LARGE_ERROR
                 if recorder.refusal is not None or reported_too_large:
                     rejected_positions.add(position)
-                    rejections.append(f"{processor.name}: {INPUT_TOO_LARGE_ERROR if reported_too_large else recorder.refusal}")
+                    refusal_text = INPUT_TOO_LARGE_ERROR
+                    if not reported_too_large and recorder.refusal is not None:
+                        refusal_text = _render_failure(recorder.refusal, INPUT_TOO_LARGE_ERROR)
+                    rejections.append(f"{processor.name}: {refusal_text}")
                     for problem in (failure, malformed):
                         if problem is not None:
-                            processing_errors.extend(f"{processor.name}: {other}" for other in _independent_failures(problem))
+                            processing_errors.extend(f"{processor.name}: {text}" for text in _failure_texts(problem))
                     continue
                 if status is None:
-                    processing_errors.append(f"{processor.name}: {str(failure if failure is not None else malformed)}")
+                    problem = failure if failure is not None else malformed
+                    processing_errors.append(f"{processor.name}: {_render_failure(cast(Exception, problem))}")
                     continue
                 succeeded, error, artifacts = status
                 if error:
@@ -668,15 +711,29 @@ class ProcessingService:
                     outputs.append((processor, artifacts))
         finally:
             reads_open = False
-        # Every read the processors started settles before anything is decided.
-        # Reads are not cancelled: each one stays capped at the byte limit.
-        await reads_settled.wait()
+        # Every read the processors started settles before anything is decided,
+        # unless the source is refused first: a refused source decides the job
+        # whatever a read still running does. Reads are not cancelled: each one
+        # stays capped at the byte limit.
+        while reads_in_flight and source_rejection is None:
+            reads_changed.clear()
+            await reads_changed.wait()
         data_cache = None
-        for position in dict.fromkeys(refused_readers):
+        # A refusal recorded after a processor returned (by work it left
+        # running), or found by a read that settled after it returned, refuses
+        # that processor too.
+        late_refusals: Dict[int, ProcessingLimitError] = {}
+        for position, recorder in enumerate(recorders):
+            if recorder.refusal is not None:
+                late_refusals[position] = recorder.refusal
+        for position in refused_readers:
+            if source_rejection is not None:
+                late_refusals.setdefault(position, source_rejection)
+        for position in sorted(late_refusals):
             if position not in rejected_positions:
-                # A refusal found by a read that settled after its processor
-                # returned refuses that processor too.
-                rejections.append(f"{applicable_processors[position].name}: {source_rejection}")
+                rejected_positions.add(position)
+                text = _render_failure(late_refusals[position], INPUT_TOO_LARGE_ERROR)
+                rejections.append(f"{applicable_processors[position].name}: {text}")
 
         # A refused source is refused for every processor, including one that
         # never read it.
@@ -688,7 +745,7 @@ class ProcessingService:
                         await self._publish_artifact(file_id, version_id, artifact, artifact_storage_target)
                         artifacts_created += 1
                 except Exception as exc:
-                    processing_errors.append(f"{processor.name}: {str(exc)}")
+                    processing_errors.append(f"{processor.name}: {_render_failure(exc)}")
         outputs.clear()
 
         if refused:

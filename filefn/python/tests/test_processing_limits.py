@@ -29,7 +29,7 @@ from filefn.processing import (
     create_pdf_preview_processor,
     create_thumbnail_processor,
 )
-from filefn.processing.limits import count_pdf_pages, open_image_within_limits
+from filefn.processing.limits import count_pdf_pages, ensure_pixels_within, open_image_within_limits
 from filefn.processing.processors.pdf_preview import PdfPreviewProcessor
 from filefn.processing.types import (
     ImageTransformConfig,
@@ -3179,9 +3179,11 @@ class KeepingReader(DetachedReader):
         return ProcessorResult(success=True, artifacts=[])
 
 
-def _settle_detached(reader: DetachedReader) -> List[Any]:
-    # The job waited for every read it started, so each one is already done.
-    assert all(read.done() for read in reader.reads)
+async def _settle_detached(reader: DetachedReader) -> List[Any]:
+    # A read the job found over the limit may still be closing its stream
+    # when the job settles (a refused source decides the job at once); it
+    # finishes on its own.
+    await asyncio.wait_for(asyncio.gather(*reader.reads, return_exceptions=True), 5)
     return [read.exception() for read in reader.reads]
 
 
@@ -3202,7 +3204,7 @@ async def test_a_detached_over_limit_read_refuses_the_job_before_anything_is_pub
     assert result["retryable"] is False and result["errors"] == []
     assert result["rejections"] == ["detached: FILEFN_PROCESSING_INPUT_TOO_LARGE: processing input exceeds the bytes limit (over 10)"]
     assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", "FILEFN_PROCESSING_INPUT_TOO_LARGE")]
-    [error] = _settle_detached(reader)
+    [error] = await _settle_detached(reader)
     assert isinstance(error, ProcessingLimitError)
 
 
@@ -3220,7 +3222,7 @@ async def test_a_detached_over_limit_read_beside_a_decoder_publishes_neither() -
     assert result["retryable"] is False and result["errors"] == []
     assert sorted(r.split(":")[0] for r in result["rejections"]) == ["decoder", "detached"]
     assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", "FILEFN_PROCESSING_INPUT_TOO_LARGE")]
-    assert [type(error) for error in _settle_detached(reader)] == [ProcessingLimitError]
+    assert [type(error) for error in await _settle_detached(reader)] == [ProcessingLimitError]
 
 
 @pytest.mark.asyncio
@@ -3234,7 +3236,9 @@ async def test_the_job_waits_for_a_detached_in_limit_read_and_publishes() -> Non
     assert result == {"artifactsCreated": 1, "errors": [], "rejections": [], "retryable": False}
     assert storage.put_calls == [f"{SOURCE_KEY}.detached"]
     assert storage.chunks_served == 3
-    assert _settle_detached(reader) == [None]
+    # The job waited for the in-limit read, so it was done when the job returned.
+    assert all(read.done() for read in reader.reads)
+    assert await _settle_detached(reader) == [None]
     assert reader.reads[0].result() == b"a" * 4 + b"b" * 4 + b"c" * 2
     assert [e.type for e in service.seen_events] == ["processing.completed"]
 
@@ -3255,3 +3259,330 @@ async def test_a_reader_kept_past_the_job_neither_opens_storage_nor_returns_byte
 
     assert not isinstance(raised.value, ProcessingLimitError)
     assert storage.opens == opens
+
+
+# --- Failure text never decides a refused job ---------------------------------
+
+
+class UnrenderableError(Exception):
+    """A processor's exception whose text cannot be rendered."""
+
+    def __str__(self) -> str:
+        raise RuntimeError("this exception cannot be rendered")
+
+
+class SwallowThenRaise:
+    """Reads the source, swallows its refusal, then raises something unrenderable."""
+
+    name = "swallower"
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, shape: str) -> None:
+        self.shape = shape
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        try:
+            await get_data()
+        except ProcessingLimitError:
+            pass
+        if self.shape == "group":
+            raise ExceptionGroup("several", [UnrenderableError(), ValueError("other")])
+        if self.shape == "task-group":
+
+            async def fail() -> None:
+                raise UnrenderableError()
+
+            async with asyncio.TaskGroup() as group:
+                group.create_task(fail())
+        raise UnrenderableError()
+
+
+class RaisingProcessor:
+    """Fails without reading, with a given exception."""
+
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, name: str, error: BaseException) -> None:
+        self.name = name
+        self.error = error
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        raise self.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["plain", "group", "task-group"])
+async def test_a_swallowed_refusal_followed_by_an_unrenderable_failure_is_still_terminal(shape: str) -> None:
+    storage = ChunkedStorage([b"a" * 11])
+    service = _service(storage, [SwallowThenRaise(shape), MetadataProcessor()], max_file_bytes=10)
+
+    result = await service.run_processing(_input(10), _ctx())
+
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert result["rejections"] == ["swallower: FILEFN_PROCESSING_INPUT_TOO_LARGE: processing input exceeds the bytes limit (over 10)"]
+    assert "swallower: UnrenderableError" in result["errors"]
+
+
+@pytest.mark.asyncio
+async def test_an_unrenderable_failure_after_another_processors_refusal_is_still_terminal() -> None:
+    storage = ChunkedStorage([b"a" * 11])
+    decoder = DecodingProcessor()
+    service = _service(storage, [decoder, RaisingProcessor("broken", UnrenderableError())], max_file_bytes=10)
+
+    result = await service.run_processing(_input(10), _ctx())
+
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert decoder.decoded == []
+    assert result["errors"] == ["broken: UnrenderableError"]
+
+
+@pytest.mark.asyncio
+async def test_a_queued_refused_job_with_an_unrenderable_failure_emits_only_the_limit_failure() -> None:
+    storage = ChunkedStorage([b"a" * 11])
+    service = _service(storage, [SwallowThenRaise("plain")], max_file_bytes=10)
+
+    await service._safe_run_processing(_input(10), _ctx())
+
+    assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", INPUT_TOO_LARGE_ERROR)]
+
+
+@pytest.mark.asyncio
+async def test_an_unrenderable_failure_without_a_refusal_is_listed_by_its_type_and_retryable() -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    long_text = "x" * 5000
+    service = _service(
+        storage,
+        [RaisingProcessor("broken", UnrenderableError()), RaisingProcessor("verbose", ValueError(long_text)), MetadataProcessor()],
+        max_file_bytes=10,
+    )
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert result["errors"][0] == "broken: UnrenderableError"
+    # Failure text is cut to a bounded length.
+    assert result["errors"][1] == "verbose: " + "x" * 1024 + "..."
+    assert result["rejections"] == [] and result["retryable"] is True
+    assert storage.put_calls == [f"{SOURCE_KEY}.metadata"]
+    assert [e.type for e in service.seen_events] == ["processing.completed"]
+
+
+class UnrenderablePutStorage(ChunkedStorage):
+    async def put_object(self, key: str, data: Any, metadata: Any = None, target: Any = None) -> Dict[str, Any]:
+        raise UnrenderableError()
+
+
+@pytest.mark.asyncio
+async def test_an_unrenderable_publication_failure_is_listed_and_retryable() -> None:
+    storage = UnrenderablePutStorage([b"a" * 4])
+    service = _service(storage, [MetadataProcessor()], max_file_bytes=10)
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert result == {"artifactsCreated": 0, "errors": ["metadata: UnrenderableError"], "rejections": [], "retryable": True}
+
+
+# --- Refusals recorded after a processor returned ------------------------------
+
+
+class LatePixelGuard:
+    """Leaves a task that reads the in-limit source, then finds the image over
+    the pixel ceiling and swallows the refusal, after the processor returned."""
+
+    name = "late"
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self) -> None:
+        self.task: Any = None
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        async def child() -> None:
+            await get_data()
+            try:
+                ensure_pixels_within((20_000, 20_000))
+            except ProcessingLimitError:
+                pass
+
+        self.task = asyncio.ensure_future(child())
+        await asyncio.sleep(0)
+        return ProcessorResult(
+            success=True,
+            artifacts=[
+                ProcessorOutputArtifact(
+                    kind="late-out", data=b"out", mimeType="application/octet-stream", storageKey=f"{input.storageKey}.late"
+                )
+            ],
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_recorded_by_detached_work_after_its_read_refuses_the_job() -> None:
+    storage = YieldingStorage([b"a" * 4, b"b" * 4])
+    guard = LatePixelGuard()
+    service = _service(storage, [guard, MetadataProcessor()], max_file_bytes=10)
+
+    result = await service.run_processing(_input(8), _ctx())
+
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert guard.task.done()
+    assert result["errors"] == []
+    assert result["rejections"] == ["late: FILEFN_PROCESSING_INPUT_TOO_LARGE: processing input exceeds the pixels limit (400000000 > 100000000)"]
+
+
+class StallingThenOverLimitStorage(ChunkedStorage):
+    """The first download never yields a chunk; every later one is over the limit."""
+
+    def __init__(self, chunks: List[bytes]) -> None:
+        super().__init__(chunks)
+        self.never = asyncio.Event()
+
+    async def open_download_stream(self, key: str, target: Optional[str] = None) -> Any:
+        self.opens += 1
+        if self.opens == 1:
+            never = self.never
+
+            async def stalled() -> Any:
+                await never.wait()
+                yield b""
+
+            return stalled()
+        return await super().open_download_stream(key, target)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_source_settles_the_job_while_another_read_is_stalled() -> None:
+    storage = StallingThenOverLimitStorage([b"a" * 11])
+    stalled = DetachedReader()
+    service = _service(storage, [stalled, MetadataProcessor(), DecodingProcessor()], max_file_bytes=10)
+
+    try:
+        result = await asyncio.wait_for(service.run_processing(_input(10), _ctx()), 5)
+
+        _assert_refused_job_published_nothing(storage, service, result)
+        assert result["rejections"] == ["decoder: FILEFN_PROCESSING_INPUT_TOO_LARGE: processing input exceeds the bytes limit (over 10)"]
+        # The stalled read was never cancelled by the job.
+        assert not stalled.reads[0].done()
+    finally:
+        for read in stalled.reads:
+            read.cancel()
+        await asyncio.gather(*stalled.reads, return_exceptions=True)
+
+
+# --- Signed PDF integers (ISO 32000-1 7.3.3) -------------------------------------
+
+
+def _signed_tree(pages: int) -> List[Any]:
+    kids = b" ".join(b"+%d +0 R" % (10 + index) for index in range(pages))
+    return [
+        (1, b"<< /Type /Catalog /Pages +2 0 R >>"),
+        (2, b"<< /Type /Pages /Count +%d /Kids [ %s ] >>" % (pages, kids)),
+    ] + [(10 + index, b"<< /Type /Page /Parent +2 +0 R >>") for index in range(pages)]
+
+
+def _signed_classic_pdf(objects: List[Any]) -> bytes:
+    """A classic PDF that writes every integer it can with a "+" sign: object
+    headers, the subsection header, the trailer and startxref."""
+    out = b"%PDF-1.4\n"
+    offsets: Dict[int, int] = {}
+    for number, body in objects:
+        offsets[number] = len(out)
+        out += b"+%d +0 obj\n%s\nendobj\n" % (number, body)
+    size = max(offsets) + 1
+    rows = [b"0000000000 65535 f \n"] + [
+        b"%010d 00000 n \n" % offsets[number] if number in offsets else b"0000000000 00000 f \n" for number in range(1, size)
+    ]
+    table = b"xref\n+0 +%d\n" % size + b"".join(rows)
+    return out + table + b"trailer\n<< /Size +%d /Root +1 0 R >>\nstartxref\n+%d\n%%%%EOF\n" % (size, len(out))
+
+
+def _signed_object_stream_pdf(pages: int) -> bytes:
+    """Catalog, page tree and pages held in an object stream whose header pairs,
+    /N, /First and /Length, and the cross-reference stream's /Size, are signed."""
+    unsigned = _object_stream_pdf(pages, pages)
+    kids = b" ".join(b"+%d 0 R" % (3 + index) for index in range(pages))
+    objects = [
+        (1, b"<< /Type /Catalog /Pages +2 0 R >>"),
+        (2, b"<< /Type /Pages /Count +%d /Kids [ %s ] >>" % (pages, kids)),
+    ] + [(3 + index, b"<< /Type /Page /Parent 2 0 R >>") for index in range(pages)]
+    header = b""
+    body = b""
+    for number, text in objects:
+        header += b"+%d +%d " % (number, len(body))
+        body += text + b"\n"
+    content = header + body
+    payload = zlib.compress(content)
+    entries: Dict[int, Any] = {number: (2, 10_000, index) for index, (number, _) in enumerate(objects)}
+    out = b"%PDF-1.5\n"
+    entries[10_000] = (1, len(out), 0)
+    out += (
+        b"+10000 +0 obj\n<< /Type /ObjStm /N +%d /First +%d /Filter /FlateDecode /Length +%d >>\nstream\n"
+        % (len(objects), len(header), len(payload))
+        + payload
+        + b"\nendstream\nendobj\n"
+    )
+    xref_number = 10_001
+    entries[xref_number] = (1, len(out), 0)
+    rows = b"".join(struct.pack(">BII", *entries.get(number, (0, 0, 0))) for number in range(xref_number + 1))
+    data = zlib.compress(rows)
+    xref_at = len(out)
+    signed = (
+        out
+        + b"+%d 0 obj\n<< /Type /XRef /Size +%d /W [ +1 +4 +4 ] /Root +1 0 R /Filter /FlateDecode /Length +%d >>\nstream\n"
+        % (xref_number, xref_number + 1, len(data))
+        + data
+        + b"\nendstream\nendobj\nstartxref\n+%d\n%%%%EOF\n" % xref_at
+    )
+    assert count_pdf_pages(unsigned) == pages
+    return signed
+
+
+def test_signed_integers_count_like_their_unsigned_equivalents() -> None:
+    for pages in (1, 3):
+        assert count_pdf_pages(_classic_pdf(_tree(pages))) == pages
+        assert count_pdf_pages(_signed_classic_pdf(_signed_tree(pages))) == pages
+        assert count_pdf_pages(_signed_object_stream_pdf(pages)) == pages
+
+
+@pytest.mark.parametrize(
+    "replace",
+    [
+        # A negative page count, object or generation number in a reference,
+        # object header or startxref offset is no structure the counter reads.
+        (b"/Count +2", b"/Count -2"),
+        (b"+10 +0 R", b"-10 +0 R"),
+        (b"+11 +0 R", b"+11 -1 R"),
+        (b"+1 +0 obj", b"-1 +0 obj"),
+        (b"startxref\n+", b"startxref\n-"),
+    ],
+)
+def test_negative_integers_where_a_field_forbids_them_are_indeterminate(replace: Any) -> None:
+    document = _signed_classic_pdf(_signed_tree(2))
+    old, new = replace
+    assert old in document
+    # Same length, so every offset stays where the table puts it.
+    assert len(old) == len(new)
+    assert count_pdf_pages(document.replace(old, new, 1)) is None
+
+
+@pytest.mark.parametrize("field", [b"/Length", b"/First", b"/Size"])
+def test_a_negative_object_stream_or_cross_reference_stream_field_is_indeterminate(field: bytes) -> None:
+    document = _signed_object_stream_pdf(2)
+    assert field + b" +" in document
+    assert count_pdf_pages(document.replace(field + b" +", field + b" -", 1)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("build", [_signed_classic_pdf, None], ids=["classic", "object-stream"])
+async def test_a_signed_pdf_at_the_page_ceiling_is_rasterized_and_one_over_is_terminal(
+    build: Any, render_spy: List[Any]
+) -> None:
+    def document(pages: int) -> bytes:
+        return build(_signed_tree(pages)) if build else _signed_object_stream_pdf(pages)
+
+    at_ceiling = await _pdf_preview(document(100))
+    assert at_ceiling.success is True
+    assert render_spy == ["small", "medium", "large"]
+
+    render_spy.clear()
+    storage, service, result = await _service_pdf_job(document(101))
+    _assert_terminal_pdf_refusal(storage, service, result)
+    assert render_spy == []

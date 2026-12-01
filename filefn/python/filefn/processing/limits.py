@@ -325,19 +325,26 @@ _TOKEN = re.compile(
 _STRING_SPECIAL = re.compile(rb"[()\\]")
 _NAME_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
 _SPACE = rb"[\x00\t\n\f\r ]"
+# An integer may be written with a sign (ISO 32000-1 7.3.3). Where the
+# structure patterns read a count, an offset or an object or generation
+# number, which cannot be negative, they accept an optional "+" and capture
+# only the digits; a "-" does not match, so the structure is indeterminate.
+_PLUS = rb"\+?"
 # "n g obj" at the offset a cross-reference entry gives.
-_OBJECT_HEADER = re.compile(_SPACE + rb"*([0-9]{1,10})" + _SPACE + rb"+[0-9]{1,5}" + _SPACE + rb"+obj(?!" + _REGULAR + rb")")
-_STARTXREF = re.compile(rb"startxref" + _SPACE + rb"+([0-9]{1,18})")
+_OBJECT_HEADER = re.compile(
+    _SPACE + rb"*" + _PLUS + rb"([0-9]{1,10})" + _SPACE + rb"+" + _PLUS + rb"[0-9]{1,5}" + _SPACE + rb"+obj(?!" + _REGULAR + rb")"
+)
+_STARTXREF = re.compile(rb"startxref" + _SPACE + rb"+" + _PLUS + rb"([0-9]{1,18})")
 _XREF_KEYWORD = re.compile(_SPACE + rb"*xref(?!" + _REGULAR + rb")")
 # A cross-reference subsection header ("first count"), and one of its entries.
 # Entries are 20 bytes (ISO 32000-1 7.5.4); writers that end them with one
 # end-of-line byte make 19, so each subsection's entry size is that of its
 # first entry, and every entry read must have it.
-_XREF_SUBSECTION = re.compile(_SPACE + rb"*([0-9]{1,10}) +([0-9]{1,10}) *(?:\r\n|\r|\n)")
+_XREF_SUBSECTION = re.compile(_SPACE + rb"*" + _PLUS + rb"([0-9]{1,10}) +" + _PLUS + rb"([0-9]{1,10}) *(?:\r\n|\r|\n)")
 _XREF_ENTRY = re.compile(rb"([0-9]{10}) ([0-9]{5}) ([nf])(?: \r\n| \r| \n|\r\n|\r|\n)")
 # One "object-number offset" pair of an object stream's header, and the
 # whitespace that may end the header.
-_HEADER_PAIR = re.compile(_SPACE + rb"*([0-9]+)" + _SPACE + rb"+([0-9]+)")
+_HEADER_PAIR = re.compile(_SPACE + rb"*" + _PLUS + rb"([0-9]+)" + _SPACE + rb"+" + _PLUS + rb"([0-9]+)")
 _HEADER_SPACE = re.compile(_SPACE + rb"*")
 _END_STREAM = re.compile(_SPACE + rb"{0,4}endstream")
 # Deepest container nesting the counter follows; a document nested deeper is
@@ -476,9 +483,11 @@ class _Container:
 
     def reference(self) -> None:
         if len(self.ints) == 2:
-            number = self.ints[0]
+            number, generation = self.ints
             self.ints.clear()
-            self._commit(_Ref(number))
+            # Object and generation numbers are never negative: such a
+            # reference is a value the counter does not read.
+            self._commit(_Ref(number) if number >= 0 and generation >= 0 else _OTHER)
         else:
             self.add(_OTHER)
 
@@ -525,6 +534,8 @@ def _pdf_object(value: Any) -> Optional[_PdfObject]:
     if kind == b"Pages":
         node = _PdfObject(b"Pages")
         count = value.get(b"Count")
+        if type(count) is int and count < 0:
+            raise _Indeterminate()
         node.count = count if type(count) is int else None
         kids = value.get(b"Kids")
         if isinstance(kids, _PdfArray):
@@ -774,8 +785,10 @@ class _PdfDocument:
                 if not stack:
                     return item, pos
                 top = stack[-1]  # the closed value belongs to the enclosing container
-            elif word is not None and word.isdigit():
-                item = int(word) if len(word) <= _PDF_MAX_INT_DIGITS else _OTHER
+            elif word is not None and (digits := word[1:] if word[:1] in b"+-" else word).isdigit():
+                # An optionally signed integer (ISO 32000-1 7.3.3). Each field
+                # that cannot be negative checks its sign where it is read.
+                item = int(word) if len(digits) <= _PDF_MAX_INT_DIGITS else _OTHER
             elif word == b"null":
                 item = _NULL
             elif word == b"R":
@@ -850,7 +863,7 @@ class _PdfDocument:
         length = value.get(b"Length")
         if isinstance(length, _Ref):
             length = self._integer(int(length))
-        if type(length) is not int or after + length > end or not _END_STREAM.match(buf, after + length):
+        if type(length) is not int or length < 0 or after + length > end or not _END_STREAM.match(buf, after + length):
             raise _Indeterminate()
         return value, (after, after + length)
 
@@ -935,7 +948,7 @@ class _PdfDocument:
         if span is None or dictionary.get(b"Type") != b"ObjStm":
             raise _Indeterminate()
         first = dictionary.get(b"First")
-        if type(first) is not int:
+        if type(first) is not int or first < 0:
             raise _Indeterminate()
         content = self._decode(dictionary, span)
         if first > len(content):
@@ -1003,7 +1016,7 @@ class _PdfDocument:
             if self.root is None and isinstance(root, _Ref):
                 self.root = int(root)
             previous = trailer.get(b"Prev")
-            if previous is not None and type(previous) is not int:
+            if previous is not None and (type(previous) is not int or previous < 0):
                 raise _Indeterminate()
             offset = previous
 
@@ -1043,7 +1056,7 @@ class _PdfDocument:
         section = _TableSection(buf, subsections)
         hybrid = trailer.get(b"XRefStm")
         if hybrid is not None:
-            if type(hybrid) is not int:
+            if type(hybrid) is not int or hybrid < 0:
                 raise _Indeterminate()
             section.hybrid, _ = self._stream_section(hybrid)
         return section, trailer
@@ -1054,14 +1067,19 @@ class _PdfDocument:
             raise _Indeterminate()
         widths = dictionary.get(b"W")
         size = dictionary.get(b"Size")
-        if type(size) is not int or not isinstance(widths, _PdfArray) or widths.numbers is None or len(widths.numbers) != 3:
+        if type(size) is not int or size < 0 or not isinstance(widths, _PdfArray) or widths.numbers is None or len(widths.numbers) != 3:
             raise _Indeterminate()
         if any(not 0 <= width <= 8 for width in widths.numbers) or not widths.numbers[1]:
             raise _Indeterminate()
         index_value = dictionary.get(b"Index")
         if index_value is None:
             index = array("q", (0, size))
-        elif isinstance(index_value, _PdfArray) and index_value.numbers is not None and len(index_value.numbers) % 2 == 0:
+        elif (
+            isinstance(index_value, _PdfArray)
+            and index_value.numbers is not None
+            and len(index_value.numbers) % 2 == 0
+            and min(index_value.numbers, default=0) >= 0
+        ):
             index = index_value.numbers
         else:
             raise _Indeterminate()
