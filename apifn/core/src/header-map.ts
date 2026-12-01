@@ -73,9 +73,8 @@ function readInto(headers: object, out: Pairs): boolean {
   const visit = (value: unknown, name: unknown): void => void (all = push(out, name, value) && all);
   const branded = (brand?: { has(name: string): unknown }): boolean => brand !== undefined && safeRead(() => (brand.has.call(headers, "x"), true));
   if (branded(Set.prototype)) return false;
-  // A Map through its intrinsic forEach, a native Headers through its intrinsic entries (on Node 18 its forEach reads the instance's own iterator): no own member is read.
-  if (branded(Map.prototype)) return Map.prototype.forEach.call(headers, visit), all;
-  if (branded(globalThis.Headers?.prototype)) { for (const [name, value] of Headers.prototype.entries.call(headers as Headers)) visit(value, name); return all; }
+  // A Map or native Headers through its brand's intrinsic entries (Node 18's Headers forEach reads the instance's own iterator): no own member is read.
+  for (const native of [Map.prototype, globalThis.Headers?.prototype]) if (branded(native)) { for (const [name, value] of (native as Map<unknown, unknown>).entries.call(headers)) visit(value, name); return all; }
   const { forEach, get, append } = headers as Record<string, unknown>;
   if (typeof forEach !== "function" || typeof get !== "function" || typeof append !== "function") return false;
   forEach.call(headers, visit);

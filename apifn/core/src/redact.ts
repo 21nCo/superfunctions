@@ -919,9 +919,7 @@ export function redactHeaderMap(headers: unknown, ctx: Context, base: string | u
   // Every cookie value redactCookie replaces, under its cookie's name (Set-Cookie attributes under their field's cookie).
   // A Set-Cookie field redacted whole is not a cookie: its masked text is registered with no gate (derived pieces only).
   const cookieCapture = ctx.capture && ((cookie: string, value: string, whole?: boolean): void => (whole ? ctx.capture!.found(undefined, [value]) : ctx.capture!.found(cookie, [value], "cookie")));
-  const read = readHeaderMap(headers);
-  if (!read.complete) ctx.capture?.unparsed();
-  for (const [name, value] of read.headers) {
+  for (const [name, value] of ((read) => (read.complete || ctx.capture?.unparsed(), read.headers))(readHeaderMap(headers))) {
     const lower = name.toLowerCase();
     const redacted = safe(() => {
       if (lower === "cookie" || lower === "set-cookie") return ctx.registry.scrub(redactCookie(value, lower === "set-cookie", cookieCapture));
@@ -960,11 +958,11 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     return typeof value === "bigint" ? String(value) : value;
   };
   if (root === null || typeof root !== "object") return leaf(root);
-  const budget = slotBudget(MAX_JSON_MEMBERS);
+  const [budget, used] = [slotBudget(MAX_JSON_MEMBERS), { names: new Set<string>(), n: 1 }];
   const admit = (value: object): Shape | undefined => budget(value) ?? void ctx.capture?.unparsed();
   const rootShape = admit(root); if (rootShape === undefined) return TOO_LARGE;
   const output: unknown = Array.isArray(root) ? [] : {};
-  const [seen, used] = [new Set<object>([root]), { names: new Set<string>(), n: 1 }];
+  const seen = new Set<object>([root]);
   // The owners each object was walked under (capture only), apart from seen, which de-duplicates the output: a weak owner
   // (an unconfigured code) never stops a later, stronger one (client_secret) from walking it. Bounded in total by the node cap.
   const ownedBy = new Map<object, Set<string>>();
@@ -1048,8 +1046,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
     let refused = scan.incomplete;
     const found = (values: readonly unknown[]): void => values.forEach((value) => void (local.add(value), (refused ||= !local.has(value))));
     for (const member of scan.dropped) walkJson(member, { ...ctx, capture: { found: (_key, values) => found(values), unparsed: () => void (refused = true) } });
-    const [scrub, used] = [(text: string): string => ctx.registry.scrub(local.scrub(text)), { names: new Set<string>(), n: 1 }];
-    const named = (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, scrub, keys, used), (value as Record<string, unknown>)[key]])));
+    const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => ctx.registry.scrub(local.scrub(text)), keys, used), (value as Record<string, unknown>)[key]])))];
     const scrubbed = (_key: string, value: unknown): unknown =>
       typeof value === "string" ? local.scrub(value) : local.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
     const out = refused ? undefined : JSON.stringify(walkJson(parsed.value, ctx), scan.dropped.length > 0 ? scrubbed : undefined, 2);
