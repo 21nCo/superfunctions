@@ -764,6 +764,15 @@ describe("URL pre-split passes locate spans in the raw text", () => {
       expect(redactOAuthValue(`https://outer.test/?oauthCode=%22test-left${separator}&next=test-right%22&view=ok`))
         .toBe("https://outer.test/?oauthCode=%5BREDACTED%5D&view=ok");
     }
+    const hostAndQuery = "https://h.test;token=%22test-host%22/x?token=%22test-left&next=test-right%22&view=ok";
+    for (const value of [hostAndQuery, new URL(hostAndQuery)]) {
+      expect(redactOAuthValue(value)).toBe('https://h.test;token="[REDACTED]"/x?token=%5BREDACTED%5D&view=ok');
+    }
+    // Userinfo is removed before a quoted credential inside it hides its `@`.
+    const next = withUserinfo("https://", "test-user", "test-left;token=%22test-right&more=test-tail", "host.test/%22");
+    for (const prefix of ["/cb?", "/cb#", "/cb#/r?", "https://app.test/?"]) {
+      expect(redactOAuthValue(`${prefix}next=${next}&view=ok`)).toBe(`${prefix}next=https://host.test/%22&view=ok`);
+    }
     expect(redactOAuthValue("https://h.test;token=%22test-left%22/x?view=ok")).toBe(
       'https://h.test;token="[REDACTED]"/x?view=ok',
     );

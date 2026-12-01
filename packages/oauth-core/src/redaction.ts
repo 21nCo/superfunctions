@@ -43,6 +43,8 @@ const SPECIAL_SCHEMES = new Set(["ftp", "file", "http", "https", "ws", "wss"]);
 // Spaces between a key's `=` and an opening quote, raw or form-encoded.
 const QUOTE_PADDING = /(?:[ \t+]|%20|%09)*/y;
 const RAW_QUOTE_PADDING = /[ \t]*/y;
+// A URL's scheme, slashes and authority, up to its path, query or fragment.
+const URL_AUTHORITY = /^[^:]*:[/\\]*[^/\\?#]*/;
 const ASSIGNMENT_KEY = /(^|[^a-z0-9_-])([a-z0-9_-]+)["']?\s*[=:]/gi;
 // A credential value: a quoted string, or unquoted text that ends where a run
 // of whitespace, `,` or `;` is followed by the next letter-led `key=` or
@@ -788,25 +790,29 @@ function redactWholeUrl(
   redactionMarker: string,
   depth: number,
 ): string | undefined {
-  // Quoted credentials are masked in the raw text before the parser picks the
-  // `?`, as in a relative reference; every other byte keeps its spelling.
-  const prepared = maskQuotedCredentials(value, redactionMarker, depth, true);
-  let url: URL;
-  try {
-    url = new URL(prepared);
-  } catch {
-    // A marker in a host (`h.test;token="…"`) can break the parse: redact the
-    // URL as parsed, as a `URL` object is, whose host assignments are masked.
-    try {
-      url = new URL(value);
-    } catch {
-      return undefined;
-    }
-  }
+  // Embedded userinfo, then quoted credentials, are masked in the raw text
+  // before the parser picks the `?`, as in a relative reference; every other
+  // byte keeps its spelling. A marker in a host (`h.test;token="…"`) can break
+  // the parse, so then the authority is kept as written (redactUrlValue masks
+  // its host assignments) and only the rest is pre-masked.
+  const stripped = stripEmbeddedUserinfo(value);
+  const prepared = maskQuotedCredentials(stripped, redactionMarker, depth, true);
+  const authority = URL_AUTHORITY.exec(stripped)?.[0].length ?? 0;
+  const url = parseUrl(prepared) ??
+    parseUrl(stripped.slice(0, authority) + maskQuotedCredentials(stripped.slice(authority), redactionMarker, depth, true));
+  if (url === undefined) return undefined;
   const redacted = redactUrlValue(url, redactionMarker, depth);
   // A nested value that needed no redaction keeps its original spelling, so
   // the enclosing URL is not re-encoded for a cosmetic normalization.
   return depth > 0 && prepared === value && redacted === url.href ? value : redacted;
+}
+
+function parseUrl(value: string): URL | undefined {
+  try {
+    return new URL(value);
+  } catch {
+    return undefined;
+  }
 }
 
 function redactUrlValue(url: URL, redactionMarker: string, depth: number): string {
@@ -958,7 +964,7 @@ function redactRelativeUrl(
   depth: number,
 ): string {
   // Embedded userinfo is removed before the query or fragment is split at `&`.
-  const value = stripEmbeddedUserinfo(maskQuotedCredentials(reference, redactionMarker, depth));
+  const value = maskQuotedCredentials(stripEmbeddedUserinfo(reference), redactionMarker, depth);
   const hashIndex = value.indexOf("#");
   let redacted = redactPathAndQuery(
     hashIndex === -1 ? value : value.slice(0, hashIndex),
