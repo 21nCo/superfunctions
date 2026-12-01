@@ -27,7 +27,7 @@ from filefn.processing import (
     create_pdf_preview_processor,
     create_thumbnail_processor,
 )
-from filefn.processing.limits import count_pdf_pages
+from filefn.processing.limits import count_pdf_pages, open_image_within_limits
 from filefn.processing.processors.pdf_preview import PdfPreviewProcessor
 from filefn.processing.types import (
     ImageTransformConfig,
@@ -2414,3 +2414,164 @@ async def test_a_refusal_raised_while_an_artifact_is_read_is_terminal(lazy_first
     assert [r.split(":")[0] for r in result["rejections"]] == ["lazy"]
     assert result["errors"] == []
     _assert_refused_job_published_nothing(storage, service, result)
+
+
+# --- Round 9: overlapping cross-reference subsections, truncated GIFs, artifacts
+
+
+def _tree_update(document: bytes, pages: int, table: Any) -> bytes:
+    """An incremental update rewriting the catalog and a `pages`-page tree,
+    indexed by the section `table(offsets, xref_at)` returns, with /Prev."""
+    previous = int(document[document.rfind(b"startxref") + len(b"startxref") :].split()[0])
+    out = document
+    offsets: Dict[int, int] = {}
+    for number, body in _tree(pages):
+        offsets[number] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    xref_at = len(out)
+    return out + table(offsets, xref_at, previous) + b"\nstartxref\n%d\n%%%%EOF\n" % xref_at
+
+
+def _classic_update(document: bytes, pages: int, extra: bytes, extra_first: bool = False) -> bytes:
+    def table(offsets: Dict[int, int], xref_at: int, previous: int) -> bytes:
+        full = _xref_table(offsets)
+        body = full[len(b"xref\n") :]
+        subsections = extra + body if extra_first else body + extra
+        return b"xref\n" + subsections + b"trailer\n<< /Root 1 0 R /Prev %d >>" % previous
+
+    return _tree_update(document, pages, table)
+
+
+def _stream_update(document: bytes, pages: int, index_extra: List[int]) -> bytes:
+    """The same update indexed by a cross-reference stream whose /Index
+    lists every object, then the (start, count) ranges in `index_extra`."""
+
+    def table(offsets: Dict[int, int], xref_at: int, previous: int) -> bytes:
+        entries = {number: (1, offset, 0) for number, offset in offsets.items()}
+        xref_number = max(entries) + 1
+        entries[xref_number] = (1, xref_at, 0)
+        numbers = list(range(xref_number + 1))
+        for position in range(0, len(index_extra), 2):
+            start, count = index_extra[position : position + 2]
+            numbers += range(start, start + count)
+        rows = b"".join(struct.pack(">BII", *entries.get(number, (0, 0, 0))) for number in numbers)
+        index = b" ".join(b"%d" % value for value in [0, xref_number + 1, *index_extra])
+        return (
+            b"%d 0 obj\n<< /Type /XRef /Size %d /W [ 1 4 4 ] /Index [ %s ] /Root 1 0 R /Prev %d /Length %d >>\nstream\n"
+            % (xref_number, xref_number + 1, index, previous, len(rows))
+            + rows
+            + b"\nendstream\nendobj"
+        )
+
+    return _tree_update(document, pages, table)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        # The newest table lists the catalog twice: in its full subsection and
+        # in a second one, after it or before it in the file.
+        lambda base: _classic_update(base, 101, b"1 1\n%010d 00000 n \n" % 9),
+        lambda base: _classic_update(base, 101, b"1 1\n%010d 00000 n \n" % 9, extra_first=True),
+        lambda base: _classic_update(base, 101, b"2 1\n0000000000 00000 f \n"),
+        # A cross-reference stream whose /Index ranges overlap.
+        lambda base: _stream_update(base, 101, [1, 1]),
+        lambda base: _stream_update(base, 101, [5, 10]),
+    ],
+)
+def test_overlapping_subsections_never_resolve_an_object_from_an_older_section(build: Any) -> None:
+    # The superseded revision's one-page tree must not be counted for the
+    # 101-page tree the newest section lists, whatever subsection the bisect lands on.
+    base = _classic_pdf(_tree(1))
+    assert _count_or_refusal(build(base)) is None
+
+
+def test_adjacent_subsections_and_a_tree_at_the_ceiling_still_count() -> None:
+    base = _classic_pdf(_tree(1))
+    assert count_pdf_pages(_classic_update(base, 100, b"")) == 100
+    assert count_pdf_pages(_classic_update(base, 101, b"")) == 101
+    # A subsection that starts where the full one ends does not overlap it.
+    adjacent = _classic_update(base, 100, b"111 1\n0000000000 00000 f \n")
+    assert count_pdf_pages(adjacent) == 100
+    assert count_pdf_pages(_classic_update(base, 100, b"111 1\n0000000000 00000 f \n", extra_first=True)) == 100
+    assert count_pdf_pages(_stream_update(base, 100, [])) == 100
+    assert count_pdf_pages(_stream_update(base, 101, [])) == 101
+    assert count_pdf_pages(_stream_update(base, 100, [500, 2])) == 100
+
+
+@pytest.mark.asyncio
+async def test_a_pdf_with_overlapping_subsections_never_reaches_the_decoder(pdf_opener: Dict[str, Any]) -> None:
+    base = _classic_pdf(_tree(1))
+    for document in (_classic_update(base, 101, b"1 1\n%010d 00000 n \n" % 9), _stream_update(base, 101, [1, 1])):
+        pdf_opener["opened"].clear()
+        result = await _pdf_preview(document)
+        assert result.success is True and pdf_opener["opened"] == [] and pdf_opener["loaded"] == []
+        assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
+
+
+_SMALL_SCREEN = b"GIF89a" + struct.pack("<HHBBB", 1, 1, 0, 0, 0)
+_HUGE_FRAME_ONLY = _SMALL_SCREEN + b"\x2c" + struct.pack("<HHHHB", 0, 0, 60_000, 60_000, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("processor_name", ["thumbnail", "image-transform"])
+@pytest.mark.parametrize(
+    "data",
+    [
+        # A frame descriptor over the ceiling, cut off before its pixel data.
+        _HUGE_FRAME_ONLY,
+        # Only the logical screen's dimensions (10 to 12 bytes of header).
+        b"GIF89a" + struct.pack("<HH", 60_000, 60_000),
+        b"GIF89a" + struct.pack("<HHB", 60_000, 60_000, 0),
+    ],
+)
+async def test_a_truncated_gif_is_refused_by_the_dimensions_read_before_it_ends(
+    processor_name: str, data: bytes, decoder_spy: Dict[str, Any]
+) -> None:
+    processor = (
+        create_thumbnail_processor()
+        if processor_name == "thumbnail"
+        else create_image_transform_processor(
+            ImageTransformConfig(operations=[ImageTransformOperation(operation="resize", options=ResizeOptions(width=4, height=4))])
+        )
+    )
+    storage = ChunkedStorage([data])
+    service = _service(storage, [processor])
+
+    result = await service.run_processing(_input(len(data), "image/gif"), _ctx())
+
+    assert result["rejections"] == [f"{processor.name}: {INPUT_TOO_LARGE_ERROR}"]
+    assert storage.put_calls == [] and result["retryable"] is False
+    assert [event.type for event in service.seen_events] == ["processing.failed"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        _SMALL_SCREEN + b"\x2c" + struct.pack("<HHHHB", 0, 0, 8, 8, 0),
+        b"GIF89a" + struct.pack("<HH", 8, 8),
+    ],
+)
+def test_a_truncated_gif_within_the_ceiling_is_an_ordinary_unreadable_image(data: bytes) -> None:
+    with pytest.raises(ValueError, match="unreadable GIF"):
+        open_image_within_limits(io.BytesIO(data))
+
+
+@pytest.mark.asyncio
+async def test_artifact_fields_are_validated_before_they_are_published() -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    bad = SimpleNamespace(kind="bad", data=12_345, mimeType="application/octet-stream", storageKey=f"{SOURCE_KEY}.bad", metadata=None)
+    text = SimpleNamespace(kind="text", data="ok", mimeType="text/plain", storageKey=f"{SOURCE_KEY}.text", metadata=None)
+    processors: List[Any] = [
+        CatchingProcessor("bad", SimpleNamespace(success=True, artifacts=[bad], error=None)),
+        CatchingProcessor("text", SimpleNamespace(success=True, artifacts=[text], error=None)),
+        DecodingProcessor(),
+    ]
+    service = _service(storage, processors)
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    # Non-bytes data never reaches storage; the processor that returned it fails alone.
+    assert [e.split(":")[0] for e in result["errors"]] == ["bad"]
+    assert storage.put_calls == [f"{SOURCE_KEY}.text", f"{SOURCE_KEY}.decoder"]
+    assert result["rejections"] == [] and result["artifactsCreated"] == 2

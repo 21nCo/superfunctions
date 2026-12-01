@@ -237,17 +237,14 @@ def _result_status(result: Any) -> Tuple[bool, Optional[str], List[Any]]:
 
     Raises for a result that cannot be read as a ProcessorResult; the caller
     lists that as the processor's failure. Each artifact's fields are read
-    here too, inside the processor's refusal scope, so nothing a processor
-    returned is evaluated for the first time while it is published.
+    here too, inside the processor's refusal scope, and validated there, so
+    nothing a processor returned is evaluated for the first time (and no
+    non-bytes data is handed to storage) while it is published.
     """
     if result.success:
         return True, None, [
-            ProcessorOutputArtifact.model_construct(
-                kind=artifact.kind,
-                data=artifact.data,
-                mimeType=artifact.mimeType,
-                storageKey=artifact.storageKey,
-                metadata=artifact.metadata,
+            ProcessorOutputArtifact.model_validate(
+                {field: getattr(artifact, field) for field in ProcessorOutputArtifact.model_fields}
             )
             for artifact in result.artifacts
         ]

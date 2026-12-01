@@ -206,10 +206,11 @@ class _GifReadRecorder:
         return int(self._source.tell())
 
 
-def _gif_first_frame(source: Any) -> bytes:
+def _gif_first_frame(recorder: _GifReadRecorder) -> Optional[Exception]:
     # Runs Pillow's own GIF parser up to the first frame without updating the
     # image: it reads exactly the blocks Image.open will read, but sizes and
-    # fills no canvas. Returns that frame's image descriptor.
+    # fills no canvas. The frame's descriptor is left in `recorder`; a parse
+    # failure is returned, so the dimensions read before it are checked first.
     from PIL import GifImagePlugin
 
     class _Probe(GifImagePlugin.GifImageFile):
@@ -217,38 +218,43 @@ def _gif_first_frame(source: Any) -> bytes:
             super()._seek(frame, update_image=False)
             raise _GifProbeDone()
 
-    recorder = _GifReadRecorder(source)
     try:
         _Probe(recorder)  # type: ignore[arg-type]
     except _GifProbeDone:
         pass
     except Exception as exc:
-        raise ValueError("unreadable GIF") from exc
-    if recorder.descriptor is None or len(recorder.descriptor) < 9:
-        raise ValueError("unreadable GIF image descriptor")
-    return recorder.descriptor
+        return exc
+    return None
 
 
 def _check_gif_header(source: Any, maximum: int) -> None:
     # Pillow's GIF loader sizes the canvas (the logical screen, grown to the
     # first frame's extent) and fills the frame's disposal area while opening,
-    # so both are held to the FileFn ceiling first.
+    # so both are held to the FileFn ceiling first, as soon as each is read,
+    # whatever follows (a truncated file is still refused by its dimensions).
     start = source.tell()
     try:
         head = source.read(13)
         if head[:6] not in (b"GIF87a", b"GIF89a"):
             return
+        width, height = int.from_bytes(head[6:8], "little"), int.from_bytes(head[8:10], "little")
+        if len(head) >= 10:
+            ensure_pixels_within((width, height), maximum)
         if len(head) < 13:
             raise ValueError("unreadable GIF header")
-        width, height = int.from_bytes(head[6:8], "little"), int.from_bytes(head[8:10], "little")
-        # The logical screen is refused as soon as it is read, whatever follows.
-        ensure_pixels_within((width, height), maximum)
         source.seek(start)
-        descriptor = _gif_first_frame(source)
+        recorder = _GifReadRecorder(source)
+        failure = _gif_first_frame(recorder)
     finally:
         source.seek(start)
-    left, top, frame_width, frame_height = (int.from_bytes(descriptor[index : index + 2], "little") for index in range(0, 8, 2))
-    ensure_pixels_within((max(width, left + frame_width), max(height, top + frame_height)), maximum)
+    descriptor = recorder.descriptor
+    if descriptor is not None and len(descriptor) == 9:
+        left, top, frame_width, frame_height = (int.from_bytes(descriptor[index : index + 2], "little") for index in range(0, 8, 2))
+        ensure_pixels_within((max(width, left + frame_width), max(height, top + frame_height)), maximum)
+    if failure is not None:
+        raise ValueError("unreadable GIF") from failure
+    if descriptor is None or len(descriptor) < 9:
+        raise ValueError("unreadable GIF image descriptor")
 
 
 def open_image_within_limits(
@@ -594,12 +600,24 @@ def _unpredict(data: bytes, parms: Any, spend: Callable[[], None]) -> bytes:
     return bytes(out)
 
 
+def _disjoint(ranges: Sequence[Tuple[int, ...]]) -> None:
+    # Sorted (start, count, ...) subsections. Overlapping ones list an object
+    # twice in one section, and readers differ on which entry wins, so the
+    # section is indeterminate rather than resolved to either (or an older one).
+    end = -1
+    for start, count, *_ in ranges:
+        if start < end:
+            raise _Indeterminate()
+        end = start + count
+
+
 class _TableSection:
     """A classic cross-reference table: its subsections, read lazily."""
 
     def __init__(self, buf: bytes, subsections: List[Tuple[int, int, int, int]]):
         self.buf = buf
         subsections.sort()
+        _disjoint(subsections)
         self.starts = [subsection[0] for subsection in subsections]
         self.subsections = subsections
         # A cross-reference stream of a hybrid file, read after this table.
@@ -644,6 +662,7 @@ class _StreamSection:
                 ranges.append((index[position], count, base))
             base += count
         ranges.sort()
+        _disjoint(ranges)
         self.starts = [start for start, _, _ in ranges]
         self.ranges = ranges
 
