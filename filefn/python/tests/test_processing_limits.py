@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import struct
+import threading
 import time
 import tracemalloc
 import warnings
@@ -2758,6 +2759,75 @@ async def test_metadata_that_is_not_plain_json_fails_only_its_processor(bad: Any
     assert [e.split(":")[0] for e in result["errors"]] == ["bad"]
     assert result["rejections"] == [] and result["retryable"] is True
     assert storage.put_calls == [f"{SOURCE_KEY}.decoder"] and result["artifactsCreated"] == 1
+
+
+def _shared_reference_dag(levels: int) -> List[Any]:
+    """A list whose two items are the same list, nested `levels` deep: few
+    objects, but 2**(levels+1) values when visited."""
+    node: List[Any] = [0]
+    for _ in range(levels):
+        node = [node, node]
+    return node
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad",
+    [10**5000, _shared_reference_dag(20), {"k": [0] * 9998}],
+    ids=["int-too-long-to-encode", "shared-reference-dag", "one-value-over-the-ceiling"],
+)
+async def test_metadata_the_row_cannot_store_fails_only_its_processor_before_publication(bad: Any) -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    returned = SimpleNamespace(success=True, artifacts=[_metadata_artifact("bad", {"outer": bad})], error=None)
+    service = _service(storage, [CatchingProcessor("bad", returned), DecodingProcessor()])
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert [e.split(":")[0] for e in result["errors"]] == ["bad"]
+    assert result["rejections"] == [] and result["retryable"] is True
+    assert storage.put_calls == [f"{SOURCE_KEY}.decoder"] and result["artifactsCreated"] == 1
+
+
+@pytest.mark.asyncio
+async def test_metadata_at_the_value_ceiling_is_published_unchanged() -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    # The outer dict, the "outer" dict, its list and 9,997 items: 10,000 values.
+    metadata = {"outer": {"k": [0] * 9997}}
+    returned = SimpleNamespace(success=True, artifacts=[_metadata_artifact("full", metadata)], error=None)
+    service = _service(storage, [CatchingProcessor("full", returned)])
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert result["errors"] == [] and result["artifactsCreated"] == 1
+    [row] = service.db.rows["fileArtifacts"]
+    assert row["metadata"] == metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opaque", [memoryview(b"opaque"), threading.Lock()], ids=["memoryview", "lock"])
+async def test_opaque_input_metadata_reaches_processors_without_a_copy(opaque: Any) -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    seen: List[Any] = []
+
+    class SeeingProcessor:
+        name = "seeing"
+        supportedMimeTypes = ["*/*"]
+
+        async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+            seen.append(input.metadata["opaque"] if input.metadata else None)
+            input.metadata["added"] = True  # type: ignore[index]
+            return ProcessorResult(success=True, artifacts=[])
+
+    service = _service(storage, [SeeingProcessor(), DecodingProcessor(), SeeingProcessor()])
+    job_input = _input(4)
+    job_input.metadata = {"opaque": opaque}
+
+    result = await service.run_processing(job_input, _ctx())
+
+    assert result["errors"] == [] and result["artifactsCreated"] == 1
+    assert storage.put_calls == [f"{SOURCE_KEY}.decoder"]
+    assert seen == [opaque, opaque] and all(item is opaque for item in seen)
+    assert job_input.metadata == {"opaque": opaque}
 
 
 class _Text(str):

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import math
 import secrets
 from datetime import datetime, timezone
@@ -233,17 +234,33 @@ def _independent_failures(exc: BaseException) -> List[BaseException]:
 
 
 _METADATA_DEPTH = 32
+# The most values (containers, keys' values and scalars) one artifact's metadata
+# may hold. Counted as visited, so a value shared by reference counts each time
+# it appears, and a shared-reference structure cannot multiply the work.
+_METADATA_NODES = 10_000
 
 
-def _plain_metadata(value: Any, depth: int = 0) -> Any:
+def _plain_metadata(value: Any) -> Any:
     """A detached copy of artifact metadata made only of exact JSON values: a
-    dict with str keys, list, str, int, float (finite), bool and None.
+    dict with str keys, list, str, int, float (finite), bool and None, which
+    the JSON encoder renders (so no int too long to write out).
 
     Publication stores this copy, so nothing a processor returned is serialized
     (or changed by a later processor) after the processor's refusal scope has
-    closed. A value of any other type is a TypeError, and metadata nested
-    deeper than _METADATA_DEPTH a ValueError.
+    closed. A value of any other type is a TypeError; metadata nested deeper
+    than _METADATA_DEPTH, holding more than _METADATA_NODES values, or that the
+    encoder refuses is a ValueError.
     """
+    budget = [_METADATA_NODES]
+    copied = _plain_metadata_value(value, 0, budget)
+    json.dumps(copied, allow_nan=False)
+    return copied
+
+
+def _plain_metadata_value(value: Any, depth: int, budget: List[int]) -> Any:
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise ValueError(f"artifact metadata holds more than {_METADATA_NODES} values")
     if value is None or type(value) is bool:
         return value
     if depth > _METADATA_DEPTH:
@@ -265,10 +282,10 @@ def _plain_metadata(value: Any, depth: int = 0) -> Any:
             plain_key = str.__str__(key)
             if plain_key in copied:
                 raise ValueError(f"artifact metadata repeats the key {plain_key!r}")
-            copied[plain_key] = _plain_metadata(item, depth + 1)
+            copied[plain_key] = _plain_metadata_value(item, depth + 1, budget)
         return copied
     if isinstance(value, (list, tuple)):
-        return [_plain_metadata(item, depth + 1) for item in list(value)]
+        return [_plain_metadata_value(item, depth + 1, budget) for item in list(value)]
     raise TypeError(f"artifact metadata value of type {type(value).__name__} is not JSON")
 
 
@@ -406,9 +423,15 @@ class ProcessingService:
         if not applicable_processors:
             return {"artifactsCreated": 0, "errors": [], "rejections": [], "retryable": False}
 
+        # The job's identity, read once: the source read, publication and the
+        # job's events use these, never anything a processor can reach.
+        file_id = input.fileId
+        version_id = input.versionId
+        storage_key = input.storageKey
+
         file_data = await self.db.find_one(
             model="files",
-            where=[{"field": "fileId", "operator": "eq", "value": input.fileId}],
+            where=[{"field": "fileId", "operator": "eq", "value": file_id}],
             namespace=self.namespace,
         )
         policy_name = file_data.get("policy") if file_data else None
@@ -430,7 +453,7 @@ class ProcessingService:
             if data_cache is not None:
                 return data_cache
 
-            stream = await self.storage.open_download_stream(key=input.storageKey, target=file_storage_target)
+            stream = await self.storage.open_download_stream(key=storage_key, target=file_storage_target)
             chunks: List[bytes] = []
             total = 0
             over_limit = False
@@ -476,10 +499,14 @@ class ProcessingService:
             malformed: Optional[Exception] = None
             with recording_refusals() as recorder:
                 try:
-                    # Each processor gets its own copy of the input: the job's
-                    # identity (read again for the source, publication and the
-                    # job's events) is never handed to a processor to change.
-                    result = await processor.process(input.model_copy(deep=True), get_data)
+                    # Each processor gets its own shallow copy of the input (and
+                    # of its metadata dict), so one processor's changes to the
+                    # copy reach neither the job nor a later processor. Opaque
+                    # metadata values are shared, never deep-copied.
+                    processor_input = input.model_copy(
+                        update={"metadata": dict(input.metadata) if input.metadata is not None else None}
+                    )
+                    result = await processor.process(processor_input, get_data)
                 except Exception as exc:
                     failure = exc
                     if isinstance(exc, ProcessingLimitError):
@@ -517,7 +544,7 @@ class ProcessingService:
             for processor, artifacts in outputs:
                 try:
                     for artifact in artifacts:
-                        await self._publish_artifact(input, artifact, artifact_storage_target)
+                        await self._publish_artifact(file_id, version_id, artifact, artifact_storage_target)
                         artifacts_created += 1
                 except Exception as exc:
                     processing_errors.append(f"{processor.name}: {str(exc)}")
@@ -532,8 +559,8 @@ class ProcessingService:
                 ProcessingFailedEvent(
                     timestamp=datetime.now(timezone.utc).isoformat(),
                     requestId=ctx.requestId,
-                    fileId=input.fileId,
-                    versionId=input.versionId,
+                    fileId=file_id,
+                    versionId=version_id,
                     error=INPUT_TOO_LARGE_ERROR,
                 ),
             )
@@ -543,8 +570,8 @@ class ProcessingService:
                 ProcessingCompletedEvent(
                     timestamp=datetime.now(timezone.utc).isoformat(),
                     requestId=ctx.requestId,
-                    fileId=input.fileId,
-                    versionId=input.versionId,
+                    fileId=file_id,
+                    versionId=version_id,
                     artifactsCreated=artifacts_created,
                 ),
             )
@@ -563,7 +590,8 @@ class ProcessingService:
 
     async def _publish_artifact(
         self,
-        input: ProcessorInput,
+        file_id: str,
+        version_id: str,
         artifact: ProcessorOutputArtifact,
         artifact_storage_target: str,
     ) -> None:
@@ -577,8 +605,8 @@ class ProcessingService:
         existing_artifact_data = await self.db.find_one(
             model="fileArtifacts",
             where=[
-                {"field": "fileId", "operator": "eq", "value": input.fileId},
-                {"field": "versionId", "operator": "eq", "value": input.versionId},
+                {"field": "fileId", "operator": "eq", "value": file_id},
+                {"field": "versionId", "operator": "eq", "value": version_id},
                 {"field": "kind", "operator": "eq", "value": artifact.kind},
             ],
             namespace=self.namespace,
@@ -607,8 +635,8 @@ class ProcessingService:
                 model="fileArtifacts",
                 data={
                     "artifactId": _generate_id(),
-                    "fileId": input.fileId,
-                    "versionId": input.versionId,
+                    "fileId": file_id,
+                    "versionId": version_id,
                     "kind": artifact.kind,
                     "storageKey": artifact.storageKey,
                     "mimeType": artifact.mimeType,
