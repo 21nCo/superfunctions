@@ -410,8 +410,18 @@ export function createAuthFnRouteMeta(
   };
 }
 
+// First-party global handlers released before the declaration existed, matched by their
+// existing operation IDs so released plugins keep serving discovery and region lookup.
+const RELEASED_GLOBAL_OPERATIONS: Readonly<Record<string, string>> = {
+  'GET /.well-known/oauth-authorization-server': 'oauthAuthorizationServerMetadata',
+  'GET /environment': 'getEnvironment',
+  'POST /regions/lookup': 'lookupRegion'
+};
+
 function isAuthFnGlobalRoute(route: Route): boolean {
-  return route.meta?.[AUTHFN_ROUTING_SCOPE_META] === 'global';
+  if (route.meta?.[AUTHFN_ROUTING_SCOPE_META] === 'global') return true;
+  const operationId = RELEASED_GLOBAL_OPERATIONS[`${route.method} ${route.path}`];
+  return operationId !== undefined && route.meta?.openapi?.operationId === operationId;
 }
 
 export async function readOptionalJson<T extends Record<string, unknown>>(
