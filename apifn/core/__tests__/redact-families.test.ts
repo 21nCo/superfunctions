@@ -2951,4 +2951,55 @@ describe("API-71 coverage: redirect-record-incomplete-sibling-capture", () => {
   it.each(rows.filter(([entry]) => !isTodo(entry)))("%s, %s, %s", (entry, position, sibling) => {
     expect(broken(entry, position, sibling)).toEqual([]);
   });
+
+  // Owner decision 2026-12-01: a throwing redirect getter fails closed. The entry throws in every row, and a valid hop
+  // read before the throw is captured; the values read after it are API-71's (todo rows below).
+  const getters = ["hop url", "hop location", "redirects index"] as const;
+  const entryPoints = ["collectResponse", "finalUrl(request url, redirects)"] as const;
+  type Getter = (typeof getters)[number];
+  type Position = (typeof positions)[number];
+  type Sibling = (typeof siblings)[number];
+  type EntryPoint = (typeof entryPoints)[number];
+  const throwing = (getter: Getter, position: Position, sibling: Sibling, entry: EntryPoint) => {
+    const V2 = fake("valid", "hop");
+    const valid = { url: hopUrl(V2, "v"), location: "https://h.example.test/w" };
+    const thrower = () => {
+      throw new Error("test-getter-throws");
+    };
+    const at = position === "after a valid hop" ? 1 : 0;
+    const redirects: unknown[] = position === "only entry" ? [undefined] : position === "before a valid hop" ? [undefined, valid] : [valid, undefined];
+    if (getter === "redirects index") Object.defineProperty(redirects, String(at), { get: thrower, enumerable: true, configurable: true });
+    else {
+      const hop: Record<string, unknown> = getter === "hop url" ? { location: "https://h.example.test/next" } : { url: "https://h.example.test/hop" };
+      Object.defineProperty(hop, getter === "hop url" ? "url" : "location", { get: thrower, enumerable: true, configurable: true });
+      redirects[at] = hop;
+    }
+    const S = fake("sibling", sibling === "response header x-api-key" ? "key" : "body");
+    const response = sibling === "response header x-api-key"
+      ? { url: "https://h.example.test/final", headers: { "x-api-key": S }, redirects }
+      : { url: "https://h.example.test/final", headers: { "content-type": "application/json" }, body: { access_token: S }, redirects };
+    const registry = createCredentialRegistry();
+    let threw = false;
+    try {
+      if (entry === "collectResponse") registry.collectResponse(response);
+      else finalUrl("https://h.example.test/start", redirects);
+    } catch {
+      threw = true;
+    }
+    return { threw, V2, S, registry };
+  };
+  const getterRows = getters.flatMap((getter) =>
+    positions.flatMap((position) => siblings.flatMap((sibling) => entryPoints.map((entry) => [getter, position, sibling, entry] as const))),
+  );
+  it.each(getterRows)("throwing %s getter, %s, %s, %s: fails closed", (getter, position, sibling, entry) => {
+    const { threw, V2, registry } = throwing(getter, position, sibling, entry);
+    expect(threw).toBe(true);
+    if (entry === "collectResponse" && position === "after a valid hop") expect(registry.scrub(V2)).toBe(REDACTED);
+  });
+  // Failing at 35cb5eec4: collection stops at the throw, so the response's sibling and a valid hop after the throwing
+  // one are never read. finalUrl captures nothing, so it has no capture cells.
+  for (const [getter, position, sibling, entry] of getterRows.filter(([, , , entry]) => entry === "collectResponse")) {
+    todo71(familyId, `throwing ${getter} getter, ${position}, ${sibling}, ${entry}: sibling captured after the throw`);
+    if (position === "before a valid hop") todo71(familyId, `throwing ${getter} getter, ${position}, ${sibling}, ${entry}: valid hop captured after the throw`);
+  }
 });
