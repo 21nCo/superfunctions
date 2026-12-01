@@ -686,15 +686,15 @@ describe("URL parse paths mask no less than free text", () => {
     }
   });
 
-  it("removes an embedded authority through its last @ without making a parameter's tail the host", () => {
-    // The parser reads `host.test&email=test-user` as userinfo, so it goes
-    // (fail closed). The `@` is inside the `email` value, so the domain after
-    // it is that value's tail, not a host, and goes with it.
+  it("removes an embedded authority through its last @, as the URL parser reads it", () => {
+    // An `&key=` before the last `@` cannot be told apart from a password
+    // (`test-user:123&abc=…@host`), so it goes with the userinfo: fail closed.
+    // A public value's tail is kept as the host, so the URL still parses.
     const query = `next=https://host.test&email=test-user${AT}example.test&view=ok`;
     for (const value of [`https://app.test/cb?${query}`, new URL(`https://app.test/cb?${query}`)]) {
-      expect(redactOAuthValue(value)).toBe("https://app.test/cb?next=https://&view=ok");
+      expect(redactOAuthValue(value)).toBe("https://app.test/cb?next=https://example.test&view=ok");
     }
-    expect(redactOAuthValue(`/cb?${query}`)).toBe("/cb?next=https://&view=ok");
+    expect(redactOAuthValue(`/cb?${query}`)).toBe("/cb?next=https://example.test/&view=ok");
     // Without an `@`, an IPv6 host and a host:port before `&key=` are kept.
     for (const value of [
       "https://app.test/cb?next=https://[::1]:8443&view=ok&email=test-user",
@@ -864,6 +864,15 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
     for (const value of paths(`next=https://host.test&code=%22test-left${AT}test-right&next=test-tail%22&view=ok`)) {
       expect(redactOAuthValue(value)).toMatch(/next=https:\/\/&view=ok$/);
     }
+    // The credential runs to the outer parameter's end, past `/` or `?`;
+    // bare and later parameters are kept.
+    for (const tail of ["/test-tail", "?test-tail"]) {
+      for (const value of paths(`next=https://h.test&oauthCode=test-left${AT}test-right${tail}&flag&view=ok`)) {
+        // A fragment with a bare parameter is not a form fragment, so it goes.
+        const expected = String(value).startsWith("/cb#next") ? /^\/cb$/ : /next=https:\/\/&flag&view=ok$/;
+        expect(redactOAuthValue(value)).toMatch(expected);
+      }
+    }
     // A custom marker is never placed inside an authority the parser reads.
     for (const redactionMarker of ["MASK#END", "MASK&END"]) {
       expect(redactOAuthValue(`https://app.test/cb?next=https://host.test&code=test-left${AT}test-right&view=ok`, { redactionMarker }))
@@ -906,11 +915,20 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
       `https://${authority}&token=test-left${AT}test-right/x`,
       `https://test-user&code=test-private${AT}host.test/x`,
       `/cb?next=https://test-user&view=test-private${AT}host.test/x`,
+      `https://${authority}/?view=ok#test-fragment`,
+      `see https://${authority}#test-fragment statusCode=500`,
       `see https://${authority}/x`,
       `/cb?redirect=${encodeURIComponent(`https://${authority}&view=ok`)}`,
       `https://app.test/cb?redirect=${encodeURIComponent(encodeURIComponent(`https://${authority}`))}`,
     ]) {
-      expect(redactOAuthValue(value)).not.toMatch(/test-left|test-right|test-user|test-private/);
+      expect(redactOAuthValue(value)).not.toMatch(/test-left|test-right|test-user|test-private|test-fragment/);
+    }
+  });
+
+  it("keeps a credential assignment after a delimited URL in text", () => {
+    for (const [open, close] of [["<", ">"], ["'", "'"], ['"', '"']]) {
+      expect(redactOAuthValue(`see ${open}https://h.test${close}oauthCode=test-left${AT}test-right/status statusCode=500`))
+        .toBe(`see ${open}https://h.test/${close}oauthCode=[REDACTED] statusCode=500`);
     }
   });
 
