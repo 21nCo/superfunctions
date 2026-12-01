@@ -1,0 +1,75 @@
+billfn/core/src/__tests__/refund-idempotency.test.ts
+  s_4150e53805be22::t_437ae37a14ec60 151-158,413,417-419,421,433-449,452-454,458-459,469-491,622,631-636,642-643,649-694
+billfn/core/src/__tests__/router-subject-refund.test.ts
+  s_66bcf020c8b827::t_d0cc660ae76746 339-365
+billfn/core/src/schema.ts
+  s_66bcf020c8b827::t_55b81b8d09872d 287-300,374
+billfn/core/src/service.ts
+  s_aab99f8c6f0761::t_a33213ff35d7f7 120,1304,4327-4328,4330-4333,4335-4336,4339-4342,4345-4351,4355-4356,4358-4359,4363-4364,4372,4379-4383,4386-4396,4399-4403,4405-4427,4429-4435,4437-4458,4461,4465-4467,4476,4478-4479,4483,4485-4493,4495,4497,4531-4535,4542-4544,4546-4558,4560,4562,4585,4670,4672,4682-4719,4721,4732-4734,4736-4740,4742,4747,4758,4771-4773,4776-4797,4803,4806-4810,4812,4818-4823,4826,4831-4832
+billfn/core/src/types.ts
+  s_66bcf020c8b827::t_acc7e1b940b030 361,363,481-483,522-523
+billfn/docs/content/docs/reference/schema.mdx
+  s_aab99f8c6f0761::t_1052437c29ba48 6,21,62,68
+billfn/docs/content/docs/server/setup.mdx
+  s_c9785063c37385::t_2ea96311d257c4 176-179,200-203,211-213,220,223-229,235-249
+billfn/provider-apple/src/__tests__/refund-settlement.test.ts
+  s_66bcf020c8b827::t_30cc6fa91f1ccc 16-22,33-35,83-91,123-125,152-226
+billfn/provider-apple/src/index.ts
+  s_aab99f8c6f0761::t_e83be460c7fd8d 15,605-608,611-623,637-639,641-651,656-668
+billfn/provider-dodo/src/__tests__/refund-settlement.test.ts
+  s_4150e53805be22::t_d37930ae3b6b19 229-252
+billfn/provider-dodo/src/index.ts
+  s_39a868e1585a27::t_d08cb35376288b 538,550,557-561,567-568,572-577,1141-1142,1144,1146,1152,1162
+billfn/python/billfn/schema.py
+  s_aab99f8c6f0761::t_ddbc05a1fccc52 209-221,440
+billfn/python/tests/test_schema.py
+  s_aab99f8c6f0761::t_dcedd576b7e205 19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2a9ce90e7b72791c1e813c488705bcb4c0484343",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_4150e53805be22": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22cef-4a4c-7932-9fc4-7bd701023b2d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_66bcf020c8b827": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5a25b78b-ccc7-4e93-b022-2ff9a46e4c83",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_aab99f8c6f0761": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8241b7ef-a1f0-4f56-a1ad-d04b294ed7d9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c9785063c37385": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf737b44-1f70-4efa-9688-cbf966e09cac",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

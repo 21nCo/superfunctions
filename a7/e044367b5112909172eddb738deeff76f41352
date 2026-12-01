@@ -1,0 +1,27 @@
+filefn/docs/package.json
+  s_abe9ae86d04166::t_5979bb7f67005e 46
+filefn/processing/container/package.json
+  s_abe9ae86d04166::t_0ef2c4feef42e7 17
+filefn/processing/package.json
+  s_abe9ae86d04166::t_7b9459301825a0 3
+filefn/server/package.json
+  s_abe9ae86d04166::t_419add445da349 51
+package-lock.json
+  s_abe9ae86d04166::t_756c30b561750b 11919,12567,12585,12656
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a7e044367b5112909172eddb738deeff76f41352",
+  "prompts": {},
+  "sessions": {
+    "s_abe9ae86d04166": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e0815caa-ea35-4723-a9c6-410b5c705e9c",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

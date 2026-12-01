@@ -1,0 +1,29 @@
+plugfn/core/README.md
+  s_5d9b0c40a9a7f7::t_d09fa92b6e1c94 258
+plugfn/providers/src/aws-sts/grammar.ts
+  s_5d9b0c40a9a7f7::t_4d2faf0121d376 64-76,78,80-82,84-85,165-170,176,178-180,186-196
+plugfn/providers/src/aws-sts/index.ts
+  s_5d9b0c40a9a7f7::t_fe78a46a5cefbd 12-13
+plugfn/providers/src/aws-sts/minter.ts
+  s_5d9b0c40a9a7f7::t_869b30d6c5b6d1 237-238
+plugfn/providers/tests/aws-sts/grammar.test.ts
+  s_5d9b0c40a9a7f7::t_ed96550804d967 2,119-121,128,134-163
+plugfn/providers/tests/aws-sts/minter.test.ts
+  s_5d9b0c40a9a7f7::t_6876c1177cfca0 213-223
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ca07524cb0e70a68cd5faba1c10d74d609e3f55f",
+  "prompts": {},
+  "sessions": {
+    "s_5d9b0c40a9a7f7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a523b308-aefc-4633-918f-f6050f045ffb",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
