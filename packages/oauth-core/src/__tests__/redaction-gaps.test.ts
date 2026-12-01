@@ -769,10 +769,11 @@ describe("URL pre-split passes locate spans in the raw text", () => {
     for (const value of [hostAndQuery, new URL(hostAndQuery)]) {
       expect(redactOAuthValue(value)).toBe('https://h.test;token="[REDACTED]"/x?token=%5BREDACTED%5D&view=ok');
     }
-    // Userinfo is removed before a quoted credential inside it hides its `@`.
+    // Userinfo is removed before a quoted credential inside it hides its `@`;
+    // the quote holds that `@`, so the credential goes whole with it.
     const next = withUserinfo("https://", "test-user", "test-left;token=%22test-right&more=test-tail", "host.test/%22");
     for (const prefix of ["/cb?", "/cb#", "/cb#/r?", "https://app.test/?"]) {
-      expect(redactOAuthValue(`${prefix}next=${next}&view=ok`)).toBe(`${prefix}next=https://host.test/%22&view=ok`);
+      expect(redactOAuthValue(`${prefix}next=${next}&view=ok`)).toBe(`${prefix}next=https://&view=ok`);
     }
     expect(redactOAuthValue("https://h.test;token=%22test-left%22/x?view=ok")).toBe(
       'https://h.test;token="[REDACTED]"/x?view=ok',
@@ -873,6 +874,13 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
         expect(redactOAuthValue(value)).toMatch(expected);
       }
     }
+    // It stops at the enclosing URL's fragment and keeps a quoted credential
+    // whole, through `&key=` runs inside the quote.
+    expect(redactOAuthValue(`https://app.test/cb?next=https://h&code=test-left${AT}test-right#route&view=test-fragment`))
+      .toBe("https://app.test/cb?next=https://");
+    for (const value of paths(`next=https://h&code=%22test-left&view=test-middle${AT}test-right&data=test-tail%22&statusCode=500`)) {
+      expect(redactOAuthValue(value)).toMatch(/next=https:\/\/&statusCode=500$/);
+    }
     // A custom marker is never placed inside an authority the parser reads.
     for (const redactionMarker of ["MASK#END", "MASK&END"]) {
       expect(redactOAuthValue(`https://app.test/cb?next=https://host.test&code=test-left${AT}test-right&view=ok`, { redactionMarker }))
@@ -930,6 +938,8 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
       expect(redactOAuthValue(`see ${open}https://h.test${close}oauthCode=test-left${AT}test-right/status statusCode=500`))
         .toBe(`see ${open}https://h.test/${close}oauthCode=[REDACTED] statusCode=500`);
     }
+    expect(redactOAuthValue(`see <https://app.test/cb?next=https://h&code=test-left${AT}test-right>statusCode=500`))
+      .toBe("see <https://app.test/cb?next=https://>statusCode=500");
   });
 
   it("ends an authorization scheme check at a decoded line break", () => {
@@ -1106,6 +1116,7 @@ describe("linear-time redaction", () => {
       `see https://h:p${`&a=b;code=a${AT}`.repeat(Math.floor(ONE_MB / 12))}`,
       `/cb?${`next=https://h&code=%22a${AT}`.repeat(Math.floor(ONE_MB / 21))}`,
       `see ${`https://h&code="a${AT} `.repeat(Math.floor(ONE_MB / 18))}`,
+      `/cb?next=https://h&code=%22${"&view=a".repeat(Math.floor(ONE_MB / 7))}${AT}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);

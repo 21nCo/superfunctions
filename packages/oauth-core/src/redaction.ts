@@ -937,9 +937,10 @@ function stripEmbeddedUserinfo(value: string, depth: number, mode: "text" | "ref
     if (schemeStart < cursor || /^file$/i.test(scheme) || (!special && !value.startsWith("//", slashStart))) continue;
     const authorityStart = special ? match.index + match[0].length : slashStart + 2;
     // In text an embedded URL also ends at `<`, `>` or a quote.
-    const delimiters = `${special ? "/\\?#" : "/?#"}${mode === "text" ? `<>"'` : ""}`;
-    // A URL that is a parameter value ends with that value, at `&`.
-    const parameterEnds = value[schemeStart - 1] === "=" ? "&" : "";
+    const textEnds = mode === "text" ? `<>"'` : "";
+    const delimiters = `${special ? "/\\?#" : "/?#"}${textEnds}`;
+    // A URL that is a parameter value ends with that value, at `&` or `#`.
+    const parameterEnds = `${value[schemeStart - 1] === "=" ? "&#" : ""}${textEnds}`;
     const userinfoEnd = findUserinfoEnd(value, authorityStart, delimiters, parameterEnds, depth, mode === "url");
     if (userinfoEnd === -1) continue;
     stripped += `${value.slice(cursor, schemeStart)}${scheme}://`;
@@ -956,7 +957,8 @@ function stripEmbeddedUserinfo(value: string, depth: number, mode: "text" | "ref
  * When that `@` is inside a credential parameter's value, the parser would
  * keep the value's tail as the host, so the removal runs on to the value's
  * end as the enclosing text reads it: whitespace, `parameterEnds`, or the
- * closing quote of a quoted credential, whichever is later.
+ * closing quote of a quoted credential, whichever is later. Inside that
+ * quote, `&key=` does not start another parameter.
  */
 function findUserinfoEnd(
   value: string,
@@ -967,29 +969,33 @@ function findUserinfoEnd(
   wholeUrl: boolean,
 ): number {
   let lastAt = -1;
-  // Where the value of the credential parameter holding the last `@` starts.
-  let secretValueOfAt = -1;
-  let secretValueStart = -1;
+  // Whether the last `@` is in a credential parameter's value, and the end
+  // of that value's quote (-1 when unquoted).
+  let secretAt = false;
+  let quoteEndOfAt = -1;
+  let secret = false;
+  let quoteEnd = -1;
   for (let index = start; index < value.length; index += 1) {
     const character = value[index];
     if (delimiters.includes(character) || /\s/.test(character)) break;
     if (character === "@") {
       lastAt = index;
-      secretValueOfAt = secretValueStart;
-    } else if (character === "&" || character === ";") {
+      secretAt = secret;
+      quoteEndOfAt = secret ? quoteEnd : -1;
+    } else if ((character === "&" || character === ";") && !(secret && index < quoteEnd)) {
+      // A parameter-shaped run inside a quoted credential belongs to it.
       const key = readParameterKey(value, index + 1, delimiters);
       if (key === undefined) continue;
-      const secret = isAssignmentSecretKey(key) ||
+      secret = isAssignmentSecretKey(key) ||
         (depth < MAX_DECODE_LAYERS && isSecretKey(decodeFormComponent(key)));
-      secretValueStart = secret ? index + key.length + 2 : -1;
+      const opening = secret ? findQuoteOpening(value, index + key.length + 2, depth) : undefined;
+      quoteEnd = opening === undefined ? -1 : findQuotedEnd(value, opening, wholeUrl) ?? value.length;
     }
   }
-  if (lastAt === -1 || secretValueOfAt === -1) return lastAt === -1 ? -1 : lastAt + 1;
+  if (lastAt === -1 || !secretAt) return lastAt === -1 ? -1 : lastAt + 1;
   let end = lastAt + 1;
   while (end < value.length && !parameterEnds.includes(value[end]) && !/\s/.test(value[end])) end += 1;
-  const opening = findQuoteOpening(value, secretValueOfAt, depth);
-  const quotedEnd = opening === undefined ? undefined : findQuotedEnd(value, opening, wholeUrl);
-  return quotedEnd === undefined ? end : Math.max(quotedEnd, end);
+  return Math.max(quoteEndOfAt, end);
 }
 
 /** The parameter key that starts at `start` and ends at a `=`, if any. */
