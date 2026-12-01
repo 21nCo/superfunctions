@@ -375,4 +375,3 @@ private struct EmptyData: Decodable {}
 private struct AuthFnEmailVerification: Decodable {
     var verified: Bool
 }
-// TEMP: CodeQL Swift trigger check, revert before merge
