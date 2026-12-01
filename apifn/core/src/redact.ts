@@ -595,7 +595,7 @@ function redactSegments(pathname: View, l: Ledger, depth: number): void {
     }
     const head = credential ? pathname : View.join([pathname.slice(at, at + own.length), pathname.slice(tailAt, tailEnd)]);
     const text = credential ? head : decodedIn(l, head).clean();
-    const nested = /^[\\/]{2}/.test(text.text) ? View.join([View.stub("https:", text.at(0)), text]) : text;
+    const nested = !credential && /^[\\/]{2}/.test(text.text) ? View.join([View.stub("https:", text.at(0)), text]) : text;
     // One the parser reads with userinfo only once decoded (or only as written: u%2FV%40o) is cut whole, the value may hold a slash.
     const parsed = credential || !userinfo ? undefined : safe(() => new URL(nested.text), undefined);
     if (credential || (userinfo && !parsed?.username && !parsed?.password)) {
