@@ -4,12 +4,28 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import ts from "typescript";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   DEFAULT_CONFIG, DEFAULT_POLICY, GENERAL_LENS, GitSlotWorkspaceProvider, LensRegistry, ReviewFnError, applyRepositoryPanelPolicy, buildReviewPrompt, buildSlotPrompt,
   defaultLensRegistry, loadPanelPolicy, parsePanelPolicy, type ChangeHunks, type ChangeSnapshot, type ContextManifest, type PanelPolicy, type PanelSlot,
 } from "../src/index.js";
+
+/** Holds every Git `read-tree` while `gate` is set, so a test can keep a comparison open; otherwise runs Git unchanged. */
+const readTreeHold = vi.hoisted(() => ({ gate: undefined as Promise<void> | undefined, reached: () => {}, count: 0 }));
+vi.mock("../src/panel/git.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../src/panel/git.js")>();
+  return {
+    ...actual,
+    runGit: async (...call: Parameters<typeof actual.runGit>) => {
+      if (call[1].includes("read-tree")) {
+        readTreeHold.count += 1;
+        if (readTreeHold.gate) { readTreeHold.reached(); await readTreeHold.gate; }
+      }
+      return actual.runGit(...call);
+    },
+  };
+});
 
 function slot(id: string, overrides: Partial<PanelSlot> = {}): PanelSlot {
   return { id, stage: 1, harness: { adapter: "codex", version: "0.154.0" }, inference: { provider: "openai", model: "gpt-a", auth: "api-key" }, lens: "general", budget: { timeoutMs: 60_000, maxOutputBytes: 1_000_000 }, ...overrides };
@@ -348,6 +364,36 @@ describe("slot workspaces", () => {
       const checks = await Promise.all(Array.from({ length: 6 }, () => workspace.verify()));
       expect(checks).toEqual(Array.from({ length: 6 }, () => ({ unchanged: true })));
     } finally { await workspace.remove(); }
+  });
+
+  it("reports a comparison stopped while it waits behind another as incomplete at once, and never starts it", async () => {
+    const workspace = await provider().create("xi");
+    let release = () => {};
+    try {
+      const reached = new Promise<void>(resolve => { readTreeHold.reached = resolve; });
+      readTreeHold.gate = new Promise<void>(resolve => { release = resolve; });
+      const before = readTreeHold.count;
+      const first = workspace.verify();
+      await reached;
+      const controller = new AbortController();
+      const waiting = workspace.verify(controller.signal);
+      const alreadyStopped = workspace.verify(AbortSignal.abort());
+      controller.abort();
+      const stopped = { unchanged: false, incomplete: true, reason: expect.stringMatching(/stopped before it finished/) };
+      // Both resolve while the first comparison is still held at read-tree.
+      await expect(waiting).resolves.toMatchObject(stopped);
+      await expect(alreadyStopped).resolves.toMatchObject(stopped);
+      readTreeHold.gate = undefined;
+      release();
+      await expect(first).resolves.toEqual({ unchanged: true });
+      await expect(workspace.verify()).resolves.toEqual({ unchanged: true });
+      // Only the first and the last comparison ran Git.
+      expect(readTreeHold.count - before).toBe(2);
+    } finally {
+      readTreeHold.gate = undefined;
+      release();
+      await workspace.remove();
+    }
   });
 
   it("reports a top-level .git case variant on a case-sensitive filesystem as mutated", async context => {

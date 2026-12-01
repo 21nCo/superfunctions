@@ -140,11 +140,28 @@ class GitSlotWorkspace implements SlotWorkspace {
   /**
    * Comparisons of one checkout run one at a time: a caller may stop waiting for a comparison whose Git is still running
    * (until its stop grace ends), and the next comparison must not seed or unlock the index that Git is still using.
+   * A comparison whose signal stops it while it waits its turn reports incomplete at once and never starts; the queue
+   * still waits for every comparison that did start.
    */
   public verify(signal?: AbortSignal): Promise<WorkspaceCheck> {
-    const result = this.comparison.then(() => this.compare(signal));
-    this.comparison = result.catch(() => undefined);
-    return result;
+    let started = false;
+    const queued = this.comparison.then(() => {
+      if (signal?.aborted) return this.stopped();
+      started = true;
+      return this.compare(signal);
+    });
+    this.comparison = queued.catch(() => undefined);
+    if (!signal) return queued;
+    if (signal.aborted) return Promise.resolve(this.stopped());
+    return new Promise<WorkspaceCheck>((resolve, reject) => {
+      const onAbort = () => { if (!started) resolve(this.stopped()); };
+      signal.addEventListener("abort", onAbort, { once: true });
+      queued.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+    });
+  }
+
+  private stopped(): WorkspaceCheck {
+    return { unchanged: false, incomplete: true, reason: `The comparison with head ${this.headCommit} was stopped before it finished.` };
   }
 
   private async compare(signal?: AbortSignal): Promise<WorkspaceCheck> {
@@ -201,7 +218,7 @@ class GitSlotWorkspace implements SlotWorkspace {
       if (extra.length) return { unchanged: false, reason: `The checkout has directories that head ${this.headCommit} does not: ${listed(extra)}.` };
       return { unchanged: true };
     } catch (error) {
-      if (signal?.aborted) return { unchanged: false, incomplete: true, reason: `The comparison with head ${this.headCommit} was stopped before it finished.` };
+      if (signal?.aborted) return this.stopped();
       if (error instanceof GitOutputLimitError) return { unchanged: false, incomplete: true, reason: `The comparison with head ${this.headCommit} did not finish: ${error.message}` };
       return { unchanged: false, reason: `The checkout could not be compared with head ${this.headCommit}: ${error instanceof Error ? error.message : String(error)}` };
     }
