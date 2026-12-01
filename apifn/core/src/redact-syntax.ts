@@ -656,14 +656,14 @@ export function sameShape(value: object, shape: Shape, now = safe(() => shapeOf(
   return Array.isArray(now) && Array.isArray(shape) ? now.length === shape.length && now.every((key, i) => key === shape[i]) : now === shape;
 }
 
-/** The admitted slots with their values: indices below the admitted length, or the admitted keys while each is still an own enumerable member (else lost, never an inherited value). */
+/** The admitted slots, each read on its own while it is still an own enumerable member: a lost or throwing slot calls lost (an array keeps its position, undefined), never an inherited value. */
 export function entriesOf(value: object, shape: Shape, lost: () => void): Array<[string | number, unknown]> {
-  return typeof shape === "number" ? Array.from({ length: shape }, (_, i) => [i, (value as unknown[])[i]]) : shape.flatMap((key) => (Object.prototype.propertyIsEnumerable.call(value, key) ? [[key, (value as Record<string, unknown>)[key]] as [string, unknown]] : (lost(), [])));
+  const read = (key: string | number): Array<[string | number, unknown]> => { try { if (Object.prototype.propertyIsEnumerable.call(value, key)) return [[key, (value as Record<string | number, unknown>)[key]]]; if (typeof key === "string" || key in value) lost(); } catch { lost(); } return typeof key === "number" ? [[key, undefined]] : []; };
+  return (typeof shape === "number" ? Array.from({ length: shape }, (_, i) => i) : shape).flatMap(read);
 }
 
 /**
- * A member's output name. A key the registry leaves as written keeps it; a masked key takes its masked text or, when a written key or an earlier name holds that,
- * "<masked> (n)" scrubbed again, n from one count per walk that only rises, so no count is tried twice (linear per walk).
+ * A member's output name: a key the registry leaves as written keeps it; a masked key its masked text or, when a written key or an earlier name holds that, "<masked> (n)" scrubbed again, n from one rising count per walk (each tried once).
  */
 export function memberName(key: string, scrub: (text: string) => string, keys: ReadonlySet<string>, used: { names: Set<string>; n: number }): string {
   let name = scrub(key);

@@ -3467,6 +3467,39 @@ describe("PR #553 review round 2: admitted slots only, one naming rule, native H
       expect(unparsed).toBeGreaterThan(0);
       expect(JSON.stringify(redactJsonValue({ list: [make()] }))).not.toContain(hidden);
     });
+
+    it("an earlier getter that deletes a later array index keeps its position, leaks no inherited value and reports capture incomplete", () => {
+      const make = (): unknown[] => {
+        const list: unknown[] = Object.setPrototypeOf([0, "safe"], Object.assign(Object.create(Array.prototype), { 1: hidden }));
+        Object.defineProperty(list, 0, { enumerable: true, get: () => (delete list[1], 1) });
+        return list;
+      };
+      const { out, unparsed } = walked({ list: make() });
+      expect(out).toEqual({ list: [1, undefined] });
+      expect(unparsed).toBeGreaterThan(0);
+      expect(JSON.stringify(redactJsonValue({ list: make() }))).not.toContain(hidden);
+    });
+
+    it("a slot whose descriptor read throws after admission is lost on its own: readable siblings are still masked and captured", () => {
+      const make = (): Loose => {
+        const reads = new Map<PropertyKey, number>();
+        return new Proxy({ broken: "safe", client_secret: other, ok: 1 }, {
+          getOwnPropertyDescriptor: (target, key) => {
+            reads.set(key, (reads.get(key) ?? 0) + 1);
+            if (key === "broken" && reads.get(key)! > 1) throw new Error("unreadable slot");
+            return Reflect.getOwnPropertyDescriptor(target, key);
+          },
+        });
+      };
+      const { out, unparsed } = walked({ data: make() });
+      expect(out).toEqual({ data: { client_secret: REDACTED, ok: 1 } });
+      expect(unparsed).toBeGreaterThan(0);
+      for (const collect of ["collectRequest", "collectResponse"] as const) {
+        const registry = createCredentialRegistry();
+        expect(() => registry[collect]({ url: "https://h.example.test/", body: [make()] } as never)).toThrow(/could not be read completely/);
+        expect(registry.scrub(`echo ${other}`)).toBe(`echo ${REDACTED}`);
+      }
+    });
   });
 
   describe("json-redaction-masked-key-collision: the walker and the dropped-member pass name keys by one rule", () => {
