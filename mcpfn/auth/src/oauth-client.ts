@@ -202,20 +202,29 @@ interface HandedOutRefreshToken {
 
 /**
  * A dispatched refresh answered with a 307 or 308 within its origin, which
- * the SDK's `fetchWithinOrigin()` sends again to `target` with the same
- * request body. Only a request carrying the body of one that received the
- * redirect goes out under the same kept claim, within the SDK's redirect
- * budget; any other request for the grant meets the dispatched claim.
+ * the SDK's `fetchWithinOrigin()` sends on with the same request body. Only
+ * a request carrying the body of one that received the redirect goes out
+ * under the same kept claim, within the SDK's redirect budget; any other
+ * request for the grant meets the dispatched claim.
  */
 interface RedirectedRefresh {
+  /** Where the redirect points, from the URL that received it. */
   target: string;
   /** The redirects followed once this one is. */
   followed: number;
   base: HandedOutRefreshToken;
   /** The kept claim, as last held. */
   claim: McpFnTokenRefreshClaim;
-  /** Started by the first request to the target; any later one for it joins. */
+  /** Started by the first request sent on; the others join it until it settles. */
   flight?: Promise<CoordinatedResult>;
+  /** Its request was answered: a later request is coordinated anew. */
+  settled?: boolean;
+}
+
+/** A request body the SDK sends on to `expected` (the redirect resolved against its own URL). */
+interface RedirectBinding {
+  expected: string;
+  redirect: RedirectedRefresh;
 }
 
 /**
@@ -275,7 +284,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
   private readonly refreshFlights = new Map<string, Promise<CoordinatedResult>>();
   private readonly flightControls = new WeakMap<Promise<CoordinatedResult>, RefreshFlightControl>();
   /** The redirect each refresh request body that received one may be sent on along. */
-  private readonly redirectedRequests = new WeakMap<URLSearchParams, RedirectedRefresh>();
+  private readonly redirectedRequests = new WeakMap<URLSearchParams, RedirectBinding>();
   /**
    * On a store without compare-and-set: refresh flights whose rotation was
    * answered but not yet saved, by the token response the SDK will save.
@@ -410,9 +419,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         // The SDK built the request with the session's registration. It goes out as built.
         const handed = this.handedOut.get(grant.refreshToken);
         const body = init!.body as URLSearchParams;
-        // The SDK sending a redirected request on to its target.
-        const redirect = this.redirectedRequests.get(body);
-        const hop = redirect?.target === hrefOf(url) ? redirect : undefined;
+        const sentTo = urlOf(url);
+        // The SDK sending a redirected request on: it goes to the target the
+        // redirect named for the URL that received it.
+        const bound = this.redirectedRequests.get(body);
+        const hop = bound && !bound.redirect.settled && bound.expected === sentTo?.href ? bound.redirect : undefined;
         const key = handed?.version === undefined ? `token:${grant.refreshToken}` : `version:${handed.version}`;
         let flight = hop ? hop.flight : this.refreshFlights.get(key);
         if (!flight) {
@@ -429,20 +440,23 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
             control.sent = true;
             // Bounded by the flight's signal even when the fetch ignores it.
             // A response that arrives after the flight stopped is cancelled unread.
-            return snapshotOf(await untilAborted(cancelLate(send(url, { ...init, signal }), signal), signal), signal);
+            return snapshotOf(await untilAborted(cancelLate(send(hop ? hop.target : url, { ...init, signal }), signal), signal), signal);
           };
-          // Sent with redirect "manual", as the SDK sends it: the SDK, and
-          // only the SDK, follows a 307 or 308 within its origin. A caller
-          // that chose "manual" itself gets the redirect back.
-          const from = init?.redirect === "manual" ? new URL(url) : undefined;
           const started: Promise<CoordinatedResult> = hop
-            ? this.continueRedirectedRefresh(grant.refreshToken, hop, signal, sendOnce, from)
-            : this.coordinatedRefresh(grant.refreshToken, handed, signal, sendOnce, from);
+            ? this.continueRedirectedRefresh(grant.refreshToken, hop, signal, sendOnce)
+            : this.coordinatedRefresh(grant.refreshToken, handed, signal, sendOnce, sentTo);
           if (hop) {
             hop.flight = started;
-            // Stopped before it was sent: a later request for the target starts anew.
-            // Once sent, it is never sent again; the redirect's requests share its outcome.
-            started.catch(() => { if (!control.sent && hop.flight === started) hop.flight = undefined; });
+            // Once sent, it is never sent again, and its outcome is shared
+            // only until it settles. Stopped before it was sent, a later
+            // request sent on starts it anew.
+            started.then(
+              () => { hop.settled = true; },
+              () => {
+                if (control.sent) hop.settled = true;
+                else if (hop.flight === started) hop.flight = undefined;
+              },
+            );
           } else {
             this.refreshFlights.set(key, started);
           }
@@ -454,7 +468,14 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           flight = started;
         }
         result = await this.awaitFlight(flight, init?.signal ?? undefined);
-        if (result.redirect) this.redirectedRequests.set(body, result.redirect);
+        // Only the SDK, which sends with redirect "manual", sends a 307 or
+        // 308 within its origin on, resolved against its own URL. A caller
+        // that chose "manual" itself gets the redirect back.
+        const expected = result.redirect && init?.redirect === "manual" && sentTo
+          ? sdkRedirectTarget(result.snapshot, sentTo)
+          : undefined;
+        if (expected) this.redirectedRequests.set(body, { expected: expected.href, redirect: result.redirect! });
+        else this.redirectedRequests.delete(body);
       }
       this.recordResult(result, presented);
       return responseOf(result.snapshot);
@@ -1023,7 +1044,6 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     hop: RedirectedRefresh,
     signal: AbortSignal,
     send: () => Promise<TokenResponseSnapshot>,
-    from?: URL,
   ): Promise<CoordinatedResult> {
     const { base } = hop;
     const lease = this.holdClaim(hop.claim);
@@ -1054,7 +1074,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         lease.keep();
         throw error instanceof RefreshNotSent ? error.reason : error;
       }
-      return await this.applyDispatched(snapshot, hop.followed, refreshToken, base, lease, from);
+      return await this.applyDispatched(snapshot, hop.followed, refreshToken, base, lease, urlOf(hop.target));
     } finally {
       signal.removeEventListener("abort", stop);
       await lease.release();
@@ -1102,9 +1122,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     // is kept and no worker presents it again.
     if (!redirected && definiteOAuthError(snapshot)) return { snapshot };
     lease.keep();
-    // A 307 or 308 within the origin of a request sent with redirect
-    // "manual", which the SDK sends on while its budget lasts: that request
-    // goes out under this claim.
+    // A 307 or 308 within the origin of the URL that received it, which the
+    // SDK sends on while its budget lasts: that request goes out under this claim.
     const target = from && followed < SDK_MAX_REDIRECTS ? sdkRedirectTarget(snapshot, from) : undefined;
     return {
       snapshot: withoutClearingError(snapshot),
@@ -1797,11 +1816,11 @@ async function snapshotOf(response: Response, signal: AbortSignal | undefined): 
   };
 }
 
-function hrefOf(url: string | URL): string {
+function urlOf(url: string | URL): URL | undefined {
   try {
-    return new URL(url).href;
+    return new URL(url);
   } catch {
-    return String(url);
+    return undefined;
   }
 }
 

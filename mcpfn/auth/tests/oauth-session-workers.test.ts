@@ -2627,6 +2627,50 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     expect(hops).toEqual([TOKEN_URL, `${TOKEN_URL}-v2`, `${TOKEN_URL}-v2`]);
   });
 
+  it("checks the session again for a request that reuses a finished redirect chain's body, never answering with its pre-sign-out tokens", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const moved: FetchLike = async (url, init) => String(url) === TOKEN_URL
+      ? new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } })
+      : server.fetchFn(url, init);
+    const provider = worker(session());
+    await provider.tokens();
+    const init = refreshRequest("test-refresh-one");
+    const first = await fetchWithinOrigin(provider.coordinateFetch(moved))(TOKEN_URL, init);
+    expect(first.status).toBe(200);
+    await worker(session()).invalidateCredentials("all");
+    const reused = await provider.coordinateFetch(moved)(`${TOKEN_URL}-v2`, { ...init, redirect: "manual" });
+    await expect(reused.json()).resolves.toMatchObject({ error: "invalid_grant" });
+    expect(server.presented).toEqual(["test-refresh-one"]);
+    await expect(worker(session()).tokens()).resolves.toBeUndefined();
+  });
+
+  it("sends a joined SDK request on to the target the redirect named for the URL that received it, under the same claim", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const hops: string[] = [];
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    const relative: FetchLike = async (url, init) => {
+      hops.push(String(url));
+      if (String(url) === TOKEN_URL) {
+        await held;
+        return new Response(null, { status: 307, headers: { location: "next" } });
+      }
+      return server.fetchFn(url, init);
+    };
+    const provider = worker(session(), { refreshClaimTtlMs: 200, clock: () => new Date() });
+    await provider.tokens();
+    const manual = provider.coordinateFetch(relative)(TOKEN_URL, { ...refreshRequest("test-refresh-one"), redirect: "manual" });
+    const joined = fetchWithinOrigin(provider.coordinateFetch(relative))("https://login.example.com/v2/token", refreshRequest("test-refresh-one"));
+    answer();
+    expect((await manual).status).toBe(307);
+    const response = await joined;
+    expect(response.status).toBe(200);
+    expect(hops).toEqual([TOKEN_URL, "https://login.example.com/next"]);
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+  });
+
   it.each([
     ["a redirected 401 invalid_client", true, 401, "invalid_client"],
     ["a redirected unauthorized_client", true, 400, "unauthorized_client"],
