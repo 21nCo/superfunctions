@@ -145,18 +145,22 @@ class GitSlotWorkspace implements SlotWorkspace {
    */
   public verify(signal?: AbortSignal): Promise<WorkspaceCheck> {
     let started = false;
+    // Wait on a signal that follows `signal` and that nothing else listens to, so another listener cannot keep the abort
+    // event from it and a dispatched event that does not abort `signal` does not stop the call. Sources hold it only
+    // weakly, so the queued step below references it to keep it reachable until it runs.
+    const stop = signal && !signal.aborted ? AbortSignal.any([signal]) : undefined;
     const queued = this.comparison.then(() => {
-      if (signal?.aborted) return this.stopped();
+      if (signal?.aborted || stop?.aborted) return this.stopped();
       started = true;
       return this.compare(signal);
     });
     this.comparison = queued.catch(() => undefined);
     if (!signal) return queued;
-    if (signal.aborted) return Promise.resolve(this.stopped());
+    if (!stop) return Promise.resolve(this.stopped());
     return new Promise<WorkspaceCheck>((resolve, reject) => {
-      const onAbort = () => { if (!started) resolve(this.stopped()); };
-      signal.addEventListener("abort", onAbort, { once: true });
-      queued.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+      const onAbort = () => { if (!started && signal.aborted) resolve(this.stopped()); };
+      stop.addEventListener("abort", onAbort, { once: true });
+      queued.then(resolve, reject).finally(() => stop.removeEventListener("abort", onAbort));
     });
   }
 

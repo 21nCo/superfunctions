@@ -378,17 +378,28 @@ describe("slot workspaces", () => {
       const controller = new AbortController();
       const waiting = workspace.verify(controller.signal);
       const alreadyStopped = workspace.verify(AbortSignal.abort());
+      // Another listener of the caller's signal that stops the abort event does not keep the call waiting.
+      const hidden = new AbortController();
+      hidden.signal.addEventListener("abort", event => event.stopImmediatePropagation());
+      const hiddenAbort = workspace.verify(hidden.signal);
+      // A dispatched abort event that does not abort the signal leaves the call queued, and it reports the real result.
+      const live = new AbortController();
+      const stillLive = workspace.verify(live.signal);
+      live.signal.dispatchEvent(new Event("abort"));
       controller.abort();
+      hidden.abort();
       const stopped = { unchanged: false, incomplete: true, reason: expect.stringMatching(/stopped before it finished/) };
-      // Both resolve while the first comparison is still held at read-tree.
+      // These resolve while the first comparison is still held at read-tree.
       await expect(waiting).resolves.toMatchObject(stopped);
       await expect(alreadyStopped).resolves.toMatchObject(stopped);
+      await expect(hiddenAbort).resolves.toMatchObject(stopped);
       readTreeHold.gate = undefined;
       release();
       await expect(first).resolves.toEqual({ unchanged: true });
+      await expect(stillLive).resolves.toEqual({ unchanged: true });
       await expect(workspace.verify()).resolves.toEqual({ unchanged: true });
-      // Only the first and the last comparison ran Git.
-      expect(readTreeHold.count - before).toBe(2);
+      // Only the first, the still-live and the last comparison ran Git.
+      expect(readTreeHold.count - before).toBe(3);
     } finally {
       readTreeHold.gate = undefined;
       release();
