@@ -2805,9 +2805,17 @@ describe("API-71 coverage: url-relative-serialization-inherited-userinfo", () =>
   const isTodo = (refName: string, infoName: Info, entry: Entry) =>
     (entry === "redactUrl" && refs[refName].relative) || (infoName === "percent-encoded" && entry === "collectResponse then scrub");
   const rows = Object.keys(refs).flatMap((ref) => (Object.keys(userinfos) as Info[]).flatMap((info) => entries.map((entry) => [ref, info, entry] as const)));
-  for (const [ref, info, entry] of rows.filter((row) => isTodo(...row))) todo71(familyId, `${ref}, ${info}, ${entry}`);
+  // The clauses those rows break at f35cb9c5e: the written base userinfo parts, or the host the masked pieces cover.
+  const knownFailing = (refName: string, infoName: Info, entry: Entry): string[] =>
+    entry === "redactUrl" && refs[refName].relative
+      ? userinfos[infoName].info().split(":").filter(Boolean).map((part) => `emits base userinfo ${part}`)
+      : isTodo(refName, infoName, entry) ? [`drops host ${refs[refName].host}`] : [];
+  for (const row of rows.filter((candidate) => isTodo(...candidate))) for (const clause of knownFailing(...row)) todo71(familyId, `${row.join(", ")}: ${clause}`);
   it.each(rows.filter((row) => !isTodo(...row)))("%s, base userinfo %s, %s", (ref, info, entry) => {
     expect(broken(ref, info, entry)).toEqual([]);
+  });
+  it.each(rows.filter((row) => isTodo(...row)))("%s, base userinfo %s, %s: every clause but the API-71 ones holds", (ref, info, entry) => {
+    expect(broken(ref, info, entry).filter((clause) => !knownFailing(ref, info, entry).includes(clause))).toEqual([]);
   });
 });
 
@@ -2846,9 +2854,23 @@ describe("API-71 coverage: api41-xml-start-tag-quoted-attribute", () => {
     (carrier === "redactText" && (e === "a='x>'" ? quoting === "double" || following === 'kind="safe"' : quoting === "single" && following !== 'kind="safe"'));
   const rows = (Object.keys(earlier) as Earlier[]).flatMap((e) => credentials.flatMap((credential) => (Object.keys(quotings) as Quoting[]).flatMap((quoting) =>
     (Object.keys(followings) as Following[]).flatMap((following) => (Object.keys(carriers) as Carrier[]).map((carrier) => [e, credential, quoting, following, carrier] as const)))));
-  for (const row of rows.filter((candidate) => isTodo(...candidate))) todo71(familyId, row.join(", "));
+  // The clauses those rows break at f35cb9c5e: an unquoted client_secret's V, another unquoted value at the tag's end
+  // taking the close tag, and the redactText cells a second pass changes.
+  const knownFailing = (e: Earlier, credential: string, quoting: Quoting, following: Following, carrier: Carrier): string[] => {
+    const takesClose = quoting === "unquoted" && following === "none" && credential !== "client_secret";
+    const secondPass = e === "a='x>'" ? quoting === "double" || following === 'kind="safe"' : quoting === "single" && following !== 'kind="safe"';
+    return [
+      ...(quoting === "unquoted" && following !== 'kind="safe"' && credential === "client_secret" ? ["emits V"] : []),
+      ...(takesClose ? ["drops </password>"] : []),
+      ...(carrier === "redactText" && (secondPass || takesClose) ? ["not idempotent"] : []),
+    ];
+  };
+  for (const row of rows.filter((candidate) => isTodo(...candidate))) for (const clause of knownFailing(...row)) todo71(familyId, `${row.join(", ")}: ${clause}`);
   it.each(rows.filter((row) => !isTodo(...row)))("%s then %s, %s value, following %s, %s", (e, credential, quoting, following, carrier) => {
     expect(broken(e, credential, quoting, following, carrier)).toEqual([]);
+  });
+  it.each(rows.filter((row) => isTodo(...row)))("%s then %s, %s value, following %s, %s: every clause but the API-71 ones holds", (e, credential, quoting, following, carrier) => {
+    expect(broken(e, credential, quoting, following, carrier).filter((clause) => !knownFailing(e, credential, quoting, following, carrier).includes(clause))).toEqual([]);
   });
 });
 
@@ -2858,7 +2880,7 @@ describe("API-71 coverage: structured-json-credential-capture", () => {
   // emission never holds V; a safe sibling stays.
   const owners = [["auth", "access_token"], ["access_token", "auth"], ["code", "client_secret"], ["state", "refresh_token"]] as const;
   const sharings = ["two members", "two name/value pairs", "nested and top level", "shared array"] as const;
-  const perturbations = ["getter changes after first read", "throwing getter"] as const;
+  const perturbations = ["getter changes after first read", "throwing getter", "static container"] as const;
   const carriers = ["collectResponse body", "collectRequest body"] as const;
   const broken = (owner: string, sharing: (typeof sharings)[number], perturbation: (typeof perturbations)[number], carrier: (typeof carriers)[number]): string[] => {
     const [a, b] = owner.split(" then ");
@@ -2870,7 +2892,8 @@ describe("API-71 coverage: structured-json-credential-capture", () => {
       return reads <= 1 ? V : "safe text";
     };
     const shared: object = sharing === "shared array" ? [undefined] : {};
-    Object.defineProperty(shared, sharing === "shared array" ? "0" : "v", { enumerable: true, get });
+    if (perturbation === "static container") Object.defineProperty(shared, sharing === "shared array" ? "0" : "v", { enumerable: true, value: V });
+    else Object.defineProperty(shared, sharing === "shared array" ? "0" : "v", { enumerable: true, get });
     const body: Record<string, unknown> =
       sharing === "two name/value pairs" ? { list: [{ name: a, value: shared }, { name: b, value: shared }] }
       : sharing === "nested and top level" ? { [a]: shared, deep: { [b]: shared } }
@@ -2885,7 +2908,7 @@ describe("API-71 coverage: structured-json-credential-capture", () => {
     } catch {
       threw = true;
     }
-    const clauses = reads === 1 ? [] : [`getter read ${reads} times`];
+    const clauses = reads === 1 || perturbation === "static container" ? [] : [`getter read ${reads} times`];
     if (perturbation === "throwing getter") return threw ? clauses : [...clauses, "did not throw"];
     if (!threw && registry.scrub(`echo ${V}`) !== `echo ${REDACTED}`) clauses.push("V not captured");
     const emitted = JSON.stringify(walkJson(body, contextOf({ registry })));
@@ -2896,9 +2919,20 @@ describe("API-71 coverage: structured-json-credential-capture", () => {
   // Failing at f35cb9c5e: every changing-getter row reads the shared container once per owner.
   const isTodo = (_owner: string, _sharing: string, perturbation: string, _carrier: string) => perturbation === "getter changes after first read";
   const rows = owners.flatMap(([a, b]) => sharings.flatMap((sharing) => perturbations.flatMap((perturbation) => carriers.map((carrier) => [`${a} then ${b}`, sharing, perturbation, carrier] as const))));
-  for (const row of rows.filter((candidate) => isTodo(...candidate))) todo71(familyId, row.join(", "));
+  // The clauses those rows break at f35cb9c5e: the second read; for access_token then auth, V's capture (the changed
+  // value is captured instead and masks the safe sibling), and that over-mask in one name/value collectRequest cell.
+  const knownFailing = (owner: string, sharing: string, perturbation: string, carrier: string): string[] =>
+    !isTodo(owner, sharing, perturbation, carrier) ? []
+    : owner === "access_token then auth" ? ["getter read 2 times", "V not captured", "drops safe sibling"]
+    : owner === "code then client_secret" && sharing === "two name/value pairs" && carrier === "collectRequest body" ? ["getter read 2 times", "drops safe sibling"]
+    : ["getter read 2 times"];
+  for (const row of rows.filter((candidate) => isTodo(...candidate))) for (const clause of knownFailing(...row)) todo71(familyId, `${row.join(", ")}: ${clause}`);
   it.each(rows.filter((row) => !isTodo(...row)))("%s, %s, %s, %s", (owner, sharing, perturbation, carrier) => {
     expect(broken(owner, sharing, perturbation, carrier)).toEqual([]);
+  });
+  // The reversed-owner order and every other owner: V captured or the collection threw, no V emitted, sibling kept.
+  it.each(rows.filter((row) => isTodo(...row)))("%s, %s, %s, %s: every clause but the API-71 ones holds", (owner, sharing, perturbation, carrier) => {
+    expect(broken(owner, sharing, perturbation, carrier).filter((clause) => !knownFailing(owner, sharing, perturbation, carrier).includes(clause))).toEqual([]);
   });
 });
 
@@ -2948,9 +2982,14 @@ describe("API-71 coverage: redirect-record-incomplete-sibling-capture", () => {
   // Failing at f35cb9c5e: a string, array, number, null or boolean entry is read through record?.url and skipped.
   const isTodo = (entry: EntryName) => !entry.startsWith("object");
   const rows = (Object.keys(entries) as EntryName[]).flatMap((entry) => positions.flatMap((position) => siblings.map((sibling) => [entry, position, sibling] as const)));
-  for (const row of rows.filter(([entry]) => isTodo(entry))) todo71(familyId, row.join(", "));
+  // The clause those rows break at f35cb9c5e: the entry is skipped instead of throwing (the hops and siblings are captured).
+  const knownFailing = (entry: EntryName): string[] => (isTodo(entry) ? ["non-record entry did not throw"] : []);
+  for (const row of rows.filter(([entry]) => isTodo(entry))) for (const clause of knownFailing(row[0])) todo71(familyId, `${row.join(", ")}: ${clause}`);
   it.each(rows.filter(([entry]) => !isTodo(entry)))("%s, %s, %s", (entry, position, sibling) => {
     expect(broken(entry, position, sibling)).toEqual([]);
+  });
+  it.each(rows.filter(([entry]) => isTodo(entry)))("%s, %s, %s: every clause but the API-71 one holds", (entry, position, sibling) => {
+    expect(broken(entry, position, sibling).filter((clause) => !knownFailing(entry).includes(clause))).toEqual([]);
   });
 
   // Owner decision 2026-12-01: a throwing redirect getter fails closed. The entry throws in every row, and a valid hop
@@ -3031,12 +3070,15 @@ describe("API-71 coverage: redirect-record-incomplete-sibling-capture", () => {
 
 describe("local review round 23: path candidate work stays linear", () => {
   // Per keyed or matrix candidate, the work is its own segment and its cut tail, never the whole pathname, for every
-  // slash or backslash lead. Counted as characters View.join builds, which is deterministic on a loaded machine.
+  // slash or backslash lead. Counted as the characters of every view sliced, joined or stubbed (each candidate's value,
+  // tail and nested reading is one), which is deterministic on a loaded machine; past a cap the run stops (fails).
   const leads = ["/", "//", "///", "/\\", "/%2F"] as const;
   const shapes = {
-    "keyed segments": (n: number) => Array.from({ length: n }, (_, i) => `token=test-v${i}`).join("/"),
-    "keyed matrix": (n: number) => Array.from({ length: n }, (_, i) => `a;token=test-v${i}`).join("/"),
-    "one segment": (n: number) => `a;${Array.from({ length: n }, (_, i) => `token=test-v${i}`).join(";")}`,
+    "credential cuts": (n: number) => Array.from({ length: n }, (_, i) => `token=test-v${i}/x/.`).join("/"),
+    "cuts inside an earlier cut's tail": (n: number) => Array.from({ length: n }, (_, i) => `token=test-v${i}`).join("/"),
+    "matrix credential cuts": (n: number) => Array.from({ length: n }, (_, i) => `a;token=c:/b${i}`).join("/"),
+    "matrix spanning, no credential": (n: number) => Array.from({ length: n }, (_, i) => `a;x=c:/b${i}`).join("/"),
+    "keyed spanning, no credential": (n: number) => Array.from({ length: n }, (_, i) => `next=//h${i}/b`).join("/"),
   };
   const carriers = {
     redactUrl: (url: string) => void redactUrl(url),
@@ -3045,40 +3087,51 @@ describe("local review round 23: path candidate work stays linear", () => {
       try {
         createCredentialRegistry().collectRequest({ url });
       } catch (error) {
-        expect(String(error)).toContain("could not be read completely");
+        if (!String(error).includes("could not be read completely")) throw error;
       }
     },
     "Location with base": (url: string) => void redactHeaders({ location: url }, { base: "https://h.example.test/a/b" }),
     Referer: (url: string) => void redactHeaders({ referer: url }),
   };
-  const joined = (run: () => void): number => {
-    let chars = 0;
-    const join = View.join.bind(View);
-    const spy = vi.spyOn(View, "join").mockImplementation((views) => {
-      const view = join(views);
+  const work = (url: string, run: (url: string) => void): { chars: number; over: boolean } => {
+    const cap = 200 * url.length;
+    let [chars, over] = [0, false];
+    const count = (view: View): View => {
       chars += view.text.length;
+      if (chars > cap) {
+        over = true;
+        throw new Error("test-work-cap");
+      }
       return view;
-    });
+    };
+    const [join, stub, slice] = [View.join, View.stub, View.prototype.slice];
+    const spies = [
+      vi.spyOn(View, "join").mockImplementation((views) => count(join.call(View, views))),
+      vi.spyOn(View, "stub").mockImplementation((text, at) => count(stub.call(View, text, at))),
+      vi.spyOn(View.prototype, "slice").mockImplementation(function (this: View, start: number, end?: number) {
+        return count(slice.call(this, start, end));
+      }),
+    ];
     try {
-      run();
+      run(url);
+    } catch (error) {
+      if (!over) throw error;
     } finally {
-      spy.mockRestore();
+      for (const spy of spies) spy.mockRestore();
     }
-    return chars;
+    return { chars, over };
   };
   const rows = leads.flatMap((lead) => (Object.keys(shapes) as (keyof typeof shapes)[]).flatMap((shape) => (Object.keys(carriers) as (keyof typeof carriers)[]).map((carrier) => [lead, shape, carrier] as const)));
-  it.each(rows)("lead %j, %s, %s: characters joined grow at most linearly", (lead, shape, carrier) => {
-    const [small, large] = [500, 2000].map((n) => {
-      const path = lead + shapes[shape](n);
-      return { path, chars: joined(() => carriers[carrier](`https://h.example.test${path}?ok=1`)) };
-    });
-    // 4x the candidates: linear work grows about 4x (quadratic about 16x); never more than a few joins per path character.
-    expect(large.chars).toBeLessThanOrEqual(6 * Math.max(small.chars, small.path.length));
-    expect(large.chars).toBeLessThanOrEqual(8 * large.path.length);
+  it.each(rows)("lead %j, %s, %s: view characters grow linearly", (lead, shape, carrier) => {
+    const [small, large] = [100, 400].map((n) => work(`https://h.example.test${lead}${shapes[shape](n)}?ok=1`, carriers[carrier]));
+    // 4x the candidates: linear work grows about 4x (quadratic about 16x).
+    expect([small.over, large.over]).toEqual([false, false]);
+    expect(small.chars).toBeGreaterThan(0);
+    expect(large.chars).toBeLessThanOrEqual(6 * small.chars);
   });
 
   // The emitted URL is unchanged by the bound (outputs recorded at 07c9155e3).
-  const fixed: Record<keyof typeof shapes, [string, string]> = {
+  const fixed: Record<"keyed segments" | "keyed matrix" | "one segment", [string, string]> = {
     "keyed segments": [`token=${fake("a")}/token=${fake("b")}/../ok/x`, "token=[REDACTED]/ok/x"],
     "keyed matrix": [`a;token=${fake("a")};ok=1/b/../c;ok=2`, "a;token=[REDACTED];ok=1/c;ok=2"],
     "one segment": [`a;token=${fake("a")};token=${fake("b")};ok=1`, "a;token=[REDACTED];token=[REDACTED];ok=1"],
