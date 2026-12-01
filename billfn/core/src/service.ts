@@ -901,20 +901,39 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   }
 
   /**
-   * After a webhook event job's run failed on a deferred settlement or a held receipt: whether that failure's retry
-   * budget (on its job record, `webhookRetryExhausted`) is spent, or `force`d by the queue's delivery backstop. A spent
-   * deferred history retry is marked `exhausted`.
+   * After a webhook event or replay job's run failed on a deferred settlement or a held receipt: whether that failure's
+   * retry budget (on its job record, `webhookRetryExhausted`) is spent, or `force`d by the queue's delivery backstop. A
+   * spent job is marked on its record before its message is dead-lettered (`retryExhaustedAt`, and a deferred history
+   * retry `exhausted`), so a redelivery is dead-lettered without running (`exhaustedWebhookRetry`).
    */
   async function exhaustWebhookRetry(jobId: string, error: unknown, force: boolean) {
     const job = await getReconciliationJobRecord(deps, jobId);
     if (!job || job.status !== 'failed' || (!force && !webhookRetryExhausted(job, error))) {
       return force;
     }
+    if (typeof job.payload?.retryExhaustedAt !== 'string') {
+      await deps.db.updateMany({
+        model: TABLES.reconciliationJobs,
+        where: [
+          { field: 'id', operator: 'eq', value: job.id },
+          { field: 'status', operator: 'eq', value: 'failed' },
+          { field: 'updatedAt', operator: 'eq', value: job.updatedAt }
+        ],
+        data: { payload: { ...job.payload, retryExhaustedAt: toIsoString(deps.now()) } },
+        namespace: deps.namespace
+      });
+    }
     if (job.deferredHistoryRetry && job.deferredHistoryRetry !== 'exhausted') {
       await setDeferredHistoryRetry(job, 'exhausted');
       deps.metrics.track('refund.settlement.unmatched', { provider: job.provider, jobId, reason: 'deferred_retry_exhausted' });
     }
     return true;
+  }
+
+  /** The job record of a webhook event or replay job already marked spent (`exhaustWebhookRetry`); otherwise null. */
+  async function exhaustedWebhookRetry(jobId: string) {
+    const job = await getReconciliationJobRecord(deps, jobId);
+    return job && (job.deferredHistoryRetry === 'exhausted' || typeof job.payload?.retryExhaustedAt === 'string') ? job : null;
   }
 
   async function setDeferredHistoryRetry(job: BillFnReconciliationJob, value: 'queued' | 'exhausted') {
@@ -2017,8 +2036,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     runReconciliationJob: (jobId: string, onLeaseRenewed?: ReconciliationLeaseGuard) =>
       deps.lifecycle.deliverAfter(() => runReconciliationJobInternal(jobId, onLeaseRenewed)),
     exhaustWebhookRetry,
-    isExhaustedWebhookRetry: async (jobId: string) =>
-      (await getReconciliationJobRecord(deps, jobId))?.deferredHistoryRetry === 'exhausted'
+    exhaustedWebhookRetry
   };
 }
 
@@ -2114,7 +2132,7 @@ function isQueueLeaseLost(error: unknown): boolean {
 }
 
 export function createBillFnReconciliationWorker(config: BillFnConfig) {
-  const { service, now, runReconciliationJob, exhaustWebhookRetry, isExhaustedWebhookRetry } =
+  const { service, now, runReconciliationJob, exhaustWebhookRetry, exhaustedWebhookRetry } =
     createBillFnServiceWithInternals(config);
   const queue = config.queue;
 
@@ -2163,9 +2181,15 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
         }
       };
 
-      if (claimed.payload.type === 'webhook-event' && claimed.payload.jobId && (await isExhaustedWebhookRetry(claimed.payload.jobId))) {
-        await queue.fail(claimed.id, { deadLetter: true, reason: 'Deferred refund settlement retry is exhausted', ...fence });
-        return null;
+      // A redelivered message of a job marked spent before its dead-lettering was interrupted: dead-lettered without
+      // running. Its job record is returned, not null, which would read as an empty queue.
+      const spent =
+        (claimed.payload.type === 'webhook-event' || claimed.payload.type === 'webhook-replay') && claimed.payload.jobId
+          ? await exhaustedWebhookRetry(claimed.payload.jobId)
+          : null;
+      if (spent) {
+        await queue.fail(claimed.id, { deadLetter: true, reason: 'Webhook event retry is exhausted', ...fence });
+        return spent;
       }
       let result: BillFnReconciliationJob | null;
       try {
@@ -2189,7 +2213,7 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             // A webhook event or replay job's retries are bounded by its job record, which keeps its settlement deadline
             // and its receipt contention apart (`webhookRetryExhausted`), not by this message's deliveries, which are
             // only a backstop above both. A spent one is marked before it is dead-lettered; a redelivery of a message
-            // whose dead-lettering was interrupted is dead-lettered without running (`isExhaustedWebhookRetry`).
+            // whose dead-lettering was interrupted is dead-lettered without running (`exhaustedWebhookRetry`).
             const exhausted = await exhaustWebhookRetry(
               claimed.payload.jobId,
               error,
@@ -2289,7 +2313,7 @@ async function processReconciliationJob(
       let deferred: unknown = null;
       if (parsed?.refund) {
         await assertLease();
-        deferred = await settleRefundOrDefer(deps, job.provider, parsed);
+        deferred = await settleRefundOrDefer(deps, job.provider, parsed, receipt.createdAt);
       }
       if (parsed?.billingState) {
         await assertLease();
@@ -2483,7 +2507,7 @@ async function processReconciliationJob(
           let deferred: unknown = null;
           try {
             await assertLease();
-            deferred = await settleRefundOrDefer(deps, job.provider, event);
+            deferred = await settleRefundOrDefer(deps, job.provider, event, (existingReceipt ?? receipt).createdAt);
             await processParsedWebhookEvent(deps, job.provider, event);
           } catch (error) {
             if (!isBillFnNotFoundError(error)) {
@@ -5436,7 +5460,12 @@ async function writeRefundAnswer(deps: ServiceDeps, current: BillFnRefund, data:
  * replaces the dispatch answer's status; a redelivery of the same event, or an event the provider issued before the
  * one that settled the refund, changes nothing in the ledger and only repairs a row write that was lost.
  */
-async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProviderName, event: ParsedProviderEvent) {
+async function settleRefundFromEvent(
+  deps: ServiceDeps,
+  provider: BillingProviderName,
+  event: ParsedProviderEvent,
+  receivedAt: number
+) {
   const settlement = event.refund;
   if (!settlement) {
     return;
@@ -5449,7 +5478,10 @@ async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProvide
   }
   const ledgers = await findSettlementLedgers(deps, provider, event, settlement);
   const now = deps.now().getTime();
-  const results = ledgers.map((ledger) => ({ ledger, result: correlateRefundSettlement(ledger, event, settlement, now) }));
+  const results = ledgers.map((ledger) => ({
+    ledger,
+    result: correlateRefundSettlement(ledger, event, settlement, now, receivedAt)
+  }));
   // A ledger holding the event's refund id is the event's; otherwise the first that names refunds for it.
   const chosen =
     results.find(({ ledger }) => settlement.providerRefundId && findLedgerRefundById(ledger, settlement.providerRefundId)) ??
@@ -5457,7 +5489,7 @@ async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProvide
   if (!chosen) {
     if (results.some(({ result }) => result === 'defer')) {
       deps.metrics.track('refund.settlement.deferred', { provider, providerEventId: event.providerEventId });
-      throw refundSettlementDeferred(settlement, now);
+      throw refundSettlementDeferred(settlement, receivedAt, now);
     }
     deps.metrics.track(results.some(({ result }) => result === 'ambiguous') ? 'refund.settlement.ambiguous' : 'refund.settlement.unmatched', {
       provider,
@@ -5470,9 +5502,9 @@ async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProvide
   let changed = false;
   await updateRefundLedger(deps, key, (ledger) => {
     const decidedAt = deps.now().getTime();
-    const result = correlateRefundSettlement(ledger, event, settlement, decidedAt);
+    const result = correlateRefundSettlement(ledger, event, settlement, decidedAt, receivedAt);
     if (result === 'defer') {
-      throw refundSettlementDeferred(settlement, decidedAt);
+      throw refundSettlementDeferred(settlement, receivedAt, decidedAt);
     }
     settled = Array.isArray(result) ? result : [];
     changed = false;
@@ -5665,27 +5697,46 @@ function awaitsRefundAnswer(entry: RefundLedgerEntry, now: number) {
 }
 
 /**
- * When a deferred settlement of a refund event the provider dated `eventTime` stops being retried: once every dispatch
- * that may be its refund (admitted by `eventTime + REFUND_EVENT_CLOCK_SKEW_MS`) is past its answer window, and one retry
- * later. A dispatch admitted after that never defers the event, so later refunds cannot extend it.
+ * When a deferred settlement of a refund event stops being retried, from its `refundEventBound`: once every dispatch
+ * that may be its refund (admitted by the bound plus `REFUND_EVENT_CLOCK_SKEW_MS`) is past its answer window, and one
+ * retry later. A dispatch admitted after that never defers the event, so later refunds cannot extend it.
  */
-function refundSettleBy(eventTime: number) {
-  return eventTime + REFUND_EVENT_CLOCK_SKEW_MS + REFUND_ANSWER_WINDOW_MS + REFUND_SETTLEMENT_RETRY_MS;
+function refundSettleBy(bound: number) {
+  return bound + REFUND_EVENT_CLOCK_SKEW_MS + REFUND_ANSWER_WINDOW_MS + REFUND_SETTLEMENT_RETRY_MS;
+}
+
+/** Provider times beyond this many milliseconds from the epoch are not used: a date that far cannot be formatted. */
+const MAX_REFUND_EVENT_TIME_MS = 8_000_000_000_000_000;
+
+/** The provider's time for a refund settlement, when it gave a usable one. */
+function refundEventTime(settlement: BillFnParsedRefundSettlement) {
+  const time = settlement.occurredAt ? parseProviderEventTime(settlement.occurredAt) : null;
+  return time !== null && Math.abs(time) <= MAX_REFUND_EVENT_TIME_MS ? time : null;
 }
 
 /**
- * The error deferring a refund event's settlement, with when it was decided (one clock reading) and, when the provider
- * dated the event, its `settleBy` (`refundSettleBy`).
+ * The latest admission (less `REFUND_EVENT_CLOCK_SKEW_MS`) of a refund a refund event may be: the provider's time for
+ * the event, or when BillFn first received it (its receipt, `receivedAt`) if that is earlier or the provider gave no
+ * usable time, since the provider created the refund before either. `null` when neither is known.
  */
-function refundSettlementDeferred(settlement: BillFnParsedRefundSettlement, decidedAt: number) {
-  const eventTime = settlement.occurredAt ? parseProviderEventTime(settlement.occurredAt) : null;
+function refundEventBound(settlement: BillFnParsedRefundSettlement, receivedAt: number) {
+  const bound = Math.min(refundEventTime(settlement) ?? Infinity, Number.isFinite(receivedAt) ? receivedAt : Infinity);
+  return Number.isFinite(bound) ? bound : null;
+}
+
+/**
+ * The error deferring a refund event's settlement, with when it was decided (one clock reading) and its `settleBy`
+ * (`refundSettleBy`) when its bound is known.
+ */
+function refundSettlementDeferred(settlement: BillFnParsedRefundSettlement, receivedAt: number, decidedAt: number) {
+  const bound = refundEventBound(settlement, receivedAt);
   const error = createBillFnError({
     code: 'BILLFN_CONFLICT',
     message: 'The refund event names no single refund while a refund of its charge awaits its answer; the event is retried',
     details: {
       reason: 'refund_settlement_uncorrelated',
       decidedAt: new Date(decidedAt).toISOString(),
-      ...(eventTime === null ? {} : { settleBy: new Date(refundSettleBy(eventTime)).toISOString() })
+      ...(bound === null ? {} : { settleBy: new Date(refundSettleBy(bound)).toISOString() })
     },
     retryable: true
   });
@@ -5701,9 +5752,14 @@ function isRefundSettlementDeferred(error: unknown) {
  * Settles the event's refunds; the error when their settlement is deferred until an answer can name the refund, so
  * the caller still applies the rest of the event and then has it retried. Other errors are thrown.
  */
-async function settleRefundOrDefer(deps: ServiceDeps, provider: BillingProviderName, event: ParsedProviderEvent) {
+async function settleRefundOrDefer(
+  deps: ServiceDeps,
+  provider: BillingProviderName,
+  event: ParsedProviderEvent,
+  receivedAt: string
+) {
   try {
-    await settleRefundFromEvent(deps, provider, event);
+    await settleRefundFromEvent(deps, provider, event, Date.parse(receivedAt));
     return null;
   } catch (error) {
     if (!isRefundSettlementDeferred(error)) {
@@ -5741,7 +5797,8 @@ function correlateRefundSettlement(
   ledger: RefundLedger,
   event: ParsedProviderEvent,
   settlement: BillFnParsedRefundSettlement,
-  now: number
+  now: number,
+  receivedAt: number
 ): string[] | 'defer' | 'unmatched' | 'ambiguous' {
   const byId = settlement.providerRefundId ? findLedgerRefundById(ledger, settlement.providerRefundId) : undefined;
   const named = settlement.billfnRefundId;
@@ -5765,12 +5822,11 @@ function correlateRefundSettlement(
       .map(([id]) => id);
     return named.length > 0 ? named : 'unmatched';
   }
-  // The refunds the event may be: never one admitted after the provider dated the event (beyond the clock skew).
-  const eventTime = settlement.occurredAt ? parseProviderEventTime(settlement.occurredAt) : null;
+  // The refunds the event may be: never one admitted after the provider dated the event or BillFn received it (beyond
+  // the clock skew).
+  const bound = refundEventBound(settlement, receivedAt) ?? Infinity;
   const unnamed = entries.filter(
-    ([, entry]) =>
-      mayBeUnnamedProviderRefund(entry) &&
-      (eventTime === null || (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS <= eventTime)
+    ([, entry]) => mayBeUnnamedProviderRefund(entry) && (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS <= bound
   );
   // An event naming a refund no entry holds may be the one an answer still on its way will name.
   if (unnamed.some(([, entry]) => awaitsRefundAnswer(entry, now))) {
@@ -5783,7 +5839,8 @@ function correlateRefundSettlement(
     return unnamed.length === 0 ? 'unmatched' : 'ambiguous';
   }
   const [id, entry] = unnamed[0]!;
-  if (eventTime === null) {
+  // Only the provider's own time places the refund (`unnamed` already admits none after it).
+  if (refundEventTime(settlement) === null) {
     return 'unmatched';
   }
   const agrees = agreesWithRefundSettlement(ledger, id, entry, settlement);

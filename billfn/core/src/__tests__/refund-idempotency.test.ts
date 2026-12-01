@@ -2956,7 +2956,7 @@ describe('deferred history retries across a queue cutover', () => {
     });
   });
 
-  it('marks a deferred history retry without a queue exhausted by its first deferral decided at its settleBy, and runs it no more', async () => {
+  it('marks a deferred history retry without a queue whose receipt time is unreadable exhausted by its first deferral decided at its settleBy, and runs it no more', async () => {
     let now = Date.parse(ADMITTED_AT);
     const exhausted: unknown[] = [];
     const metrics = {
@@ -2974,6 +2974,7 @@ describe('deferred history retries across a queue cutover', () => {
     env.history.push(undated(refundEvent('evt_history_spent', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 })));
     await backfill(env);
     env.history.length = 0;
+    await unreadableReceiptTimes(env);
     // Refunds of the charge keep a dispatch it may be awaiting its answer, so the event keeps being deferred.
     for (let run = 1; run <= 15; run += 1) {
       for (const [at, amount] of [[6, 200], [13, 100]] as const) {
@@ -3015,6 +3016,14 @@ async function backfill(env: Awaited<ReturnType<typeof setup>>) {
 
 async function deferredRetries(env: Awaited<ReturnType<typeof setup>>) {
   return (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).filter((job) => job.deferredHistoryRetry);
+}
+
+/**
+ * Leaves every receipt's time unreadable, so an undated event's settleBy counts from its job's first deferral: the only
+ * way a deferral can still be decided at or after its settleBy (the exhaustion backstop).
+ */
+async function unreadableReceiptTimes(env: Awaited<ReturnType<typeof setup>>) {
+  await env.db.updateMany({ model: 'webhookReceipts', where: [], data: { createdAt: 'unreadable' }, namespace: 'billfn' });
 }
 
 async function holdReceipts(env: Awaited<ReturnType<typeof setup>>, at: number) {
@@ -3183,9 +3192,11 @@ describe('deferred settlement retries spend a time window, apart from receipt co
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  it('dead-letters a queued history retry and marks it exhausted only by its first deferral decided at its settleBy', async () => {
-    // Without the provider's time, the event's settleBy counts from its job's first deferral (t+15): t+210 (run 14).
+  it('dead-letters a queued history retry whose receipt time is unreadable and marks it exhausted only by its first deferral decided at its settleBy', async () => {
+    // Without the provider's or the receipt's time, the event's settleBy counts from its job's first deferral (t+15):
+    // t+210 (run 14).
     const { env, worker, queue, advance } = await queuedDeferral(false);
+    await unreadableReceiptTimes(env);
     const states: Array<string | undefined> = [];
     for (let run = 1; run <= 15; run += 1) {
       advance(15_000);
@@ -3211,6 +3222,7 @@ describe('deferred settlement retries spend a time window, apart from receipt co
 
   it('keeps a queued retry whose settlement was decided before its settleBy, though its failure is recorded after', async () => {
     const { env, worker, queue, advance } = await queuedDeferral(false);
+    await unreadableReceiptTimes(env);
     for (let run = 1; run <= 10; run += 1) {
       advance(15_000);
       if (run === 6) {
@@ -3506,14 +3518,14 @@ describe("deferred settlement retries end by their event's settleBy, which later
     const answer = heldAnswer(env);
     const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
     await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
-    // Dated t+5: settleBy t+200.
+    // Received at t+0, dated t+5: settleBy t+195.
     await env.deliverRetried([refundEvent('evt_replayed_late', env.charge, { providerRefundId: 'ref_late', outcome: 'failed', amount: 300 }, new Date(at(5)).toISOString())]);
     const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now });
     const queuedConfig = { ...env.billfnConfig, queue };
     const worker = createBillFnReconciliationWorker(queuedConfig);
     await createBillFn(queuedConfig).enqueueReconciliationJob({ kind: 'webhook-replay', provider: 'dodo', providerEventId: 'evt_replayed_late' });
     for (let delivery = 1; delivery <= 8; delivery += 1) {
-      await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated', settleBy: new Date(at(200)).toISOString() } });
+      await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated', settleBy: new Date(at(195)).toISOString() } });
       now += 15_000;
     }
     answer({ operationStatus: 'applied', providerRefundId: 'ref_late' });
@@ -3521,14 +3533,15 @@ describe("deferred settlement retries end by their event's settleBy, which later
     await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-replay', status: 'succeeded' });
     expect((await env.refunds())[0]).toMatchObject({ status: 'failed', providerRefundId: 'ref_late' });
 
-    // An undated replay whose refunds keep awaiting is retried past 12 deliveries until its settleBy (first deferral +
-    // 195 s), then dead-lettered.
+    // An undated replay whose receipt time is unreadable and whose refunds keep awaiting is retried past 12 deliveries
+    // until its settleBy (first deferral + 195 s), then dead-lettered.
     const second = await setup([SUBJECT], { now: () => new Date(now) });
     now = at(0);
     heldAnswer(second);
     void second.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
     await vi.waitFor(() => expect(second.refundCharge).toHaveBeenCalledTimes(1));
     await second.deliverRetried([undated(refundEvent('evt_replayed_undated', second.charge, { providerRefundId: 'ref_x', outcome: 'failed', amount: 300 }))]);
+    await unreadableReceiptTimes(second);
     const secondQueue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now });
     const secondConfig = { ...second.billfnConfig, queue: secondQueue };
     const secondWorker = createBillFnReconciliationWorker(secondConfig);
@@ -3550,6 +3563,7 @@ describe("deferred settlement retries end by their event's settleBy, which later
 
   it('dead-letters a redelivered message of a retry marked exhausted when its dead-lettering was interrupted, without running it', async () => {
     const { env, queue, run, dispatch, set } = await lostAnswerWithEvent(true, null);
+    await unreadableReceiptTimes(env);
     set(15); await run(); // first deferral: settleBy t+210
     set(90); await dispatch(200, 2);
     set(195); await dispatch(100, 3);
@@ -3568,10 +3582,85 @@ describe("deferred settlement retries end by their event's settleBy, which later
     expect(retry).toMatchObject({ deferredHistoryRetry: 'exhausted', status: 'failed' });
 
     set(210 + 16 * 60);
-    await run();
+    // The job record, not null: a worker draining the queue goes on to the next message.
+    await expect(run()).resolves.toMatchObject({ id: retry!.id, status: 'failed' });
     expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'exhausted', status: 'failed', attempts: retry!.attempts });
     set(210 + 40 * 60);
     expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
     expect(env.refundCharge).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([false, true])('(queued=%s) an undated event is never deferred by a refund admitted after BillFn received it, and is decided once the refunds it may be can no longer answer', async (queued) => {
+    const { env, run, dispatch, set } = await lostAnswerWithEvent(queued, null);
+    set(15); await run();
+    set(70); await dispatch(200, 2); // B, admitted 70 s after the receipt; never answers
+    for (const s of [30, 45, 60, 75, 90, 105]) { set(s); await run(); }
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'failed' });
+    // A's answer window ends at +120: the undated event names no refund it can settle, and is processed.
+    set(120); await run();
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'succeeded', deferredHistoryRetry: queued ? 'queued' : 'unqueued' });
+    expect((await env.refunds()).map((row) => row.status)).toEqual(['pending', 'pending']);
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it('dead-letters a redelivered replay message marked spent when its dead-lettering was interrupted, without running it, and a new replay still runs', async () => {
+    let now = at(0);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    heldAnswer(env);
+    void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    await env.deliverRetried([undated(refundEvent('evt_replay_interrupted', env.charge, { providerRefundId: 'ref_x', outcome: 'failed', amount: 300 }))]);
+    await unreadableReceiptTimes(env);
+    const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now });
+    const queuedConfig = { ...env.billfnConfig, queue };
+    const worker = createBillFnReconciliationWorker(queuedConfig);
+    const fail = queue.fail.bind(queue);
+    let interrupted = false;
+    queue.fail = (async (id: string, options: Parameters<typeof fail>[1]) => {
+      if (options?.deadLetter && !interrupted) {
+        interrupted = true;
+        throw new Error('worker stopped');
+      }
+      return fail(id, options);
+    }) as typeof queue.fail;
+    await createBillFn(queuedConfig).enqueueReconciliationJob({ kind: 'webhook-replay', provider: 'dodo', providerEventId: 'evt_replay_interrupted' });
+    // First deferral at t+0: settleBy t+195. A 200 refund admitted at t+90 keeps one awaiting past it.
+    for (let delivery = 1; delivery <= 14; delivery += 1) {
+      if (delivery === 7) {
+        heldAnswer(env);
+        void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 200 });
+        await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(2));
+      }
+      await worker.runNext().catch(() => null);
+      now += 15_000;
+    }
+    expect(interrupted).toBe(true);
+    const replay = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).find((job) => job.kind === 'webhook-replay')!;
+    expect(replay).toMatchObject({ status: 'failed', attempts: 14, payload: expect.objectContaining({ retryExhaustedAt: expect.any(String) }) });
+
+    now += 16 * 60 * 1000;
+    await expect(worker.runNext()).resolves.toMatchObject({ id: replay.id, status: 'failed', attempts: 14 });
+    expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    // An operator's new replay is its own job and runs.
+    await createBillFn(queuedConfig).enqueueReconciliationJob({ kind: 'webhook-replay', provider: 'dodo', providerEventId: 'evt_replay_interrupted' });
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-replay', status: 'succeeded' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it('defers an event whose provider time cannot be represented by its receipt time, and never places a refund by that time', async () => {
+    const now = at(0);
+    let clock = now;
+    const env = await setup([SUBJECT], { now: () => new Date(clock) });
+    heldAnswer(env);
+    void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    const event = refundEvent('evt_far_future', env.charge, { providerRefundId: 'ref_x', outcome: 'failed', amount: 300 }, '9999999999999999');
+    await expect(env.deliverRetried([event])).resolves.toMatchObject({
+      details: { reason: 'refund_settlement_uncorrelated', settleBy: new Date(at(195)).toISOString() }
+    });
+    clock = at(121);
+    await env.deliver([event]);
+    expect((await env.refunds())[0]).toMatchObject({ status: 'pending' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 });
