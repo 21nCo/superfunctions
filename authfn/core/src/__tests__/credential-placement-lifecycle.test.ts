@@ -298,12 +298,13 @@ describe('AuthFn API key credential placements', () => {
     for (const key of [live, legacy]) expect((await harness.call(key.secret)).status).toBe(401);
 
     const first = await backfillAuthFnCredentialPlacements(us.config, { now, pageSize: 2 });
+    // The never-indexed revoked key's hash is left retired, fencing it.
     expect(first).toEqual({
       indexed: 2,
       unchanged: 0,
-      retired: 0,
+      retired: 1,
       conflicts: 0,
-      skipped: { 'expired:api_key': 1, 'revoked:api_key': 1, 'unowned:api_key': 1 }
+      skipped: { 'expired:api_key': 1, 'unowned:api_key': 1 }
     });
     const entries = await Promise.all([live, legacy, expired, revoked, unowned].map((key) => harness.index.resolve(key.record.secretHash)));
     expect(entries).toEqual([
@@ -315,7 +316,13 @@ describe('AuthFn API key credential placements', () => {
     ]);
 
     const second = await backfillAuthFnCredentialPlacements(us.config, { now });
-    expect(second).toEqual({ ...first, indexed: 0, unchanged: 2 });
+    expect(second).toEqual({
+      indexed: 0,
+      unchanged: 2,
+      retired: 0,
+      conflicts: 0,
+      skipped: { 'expired:api_key': 1, 'revoked:api_key': 1, 'unowned:api_key': 1 }
+    });
     expect(await Promise.all([live, legacy, expired, revoked, unowned].map((key) => harness.index.resolve(key.record.secretHash))))
       .toEqual(entries);
     for (const key of [live, legacy]) expect((await harness.call(key.secret)).status).toBe(200);
@@ -417,19 +424,111 @@ describe('AuthFn API key credential placements', () => {
       expiresAt: AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY
     })).rejects.toBeInstanceOf(AuthFnConflictError);
 
-    // An account deletion stops before removing keys whose entries it cannot retire.
-    const kept = await createApiKey(us.config, { userId: ada.id, name: 'kept' }, { now: harness.clock.now });
-    await expect(deleteAccountForUser(us.config, {}, { user: ada })).rejects.toBeInstanceOf(AuthFnPlacementDirectoryUnavailableError);
-    expect((await listApiKeysForUser(us.config, ada.id)).map((key) => key.id)).toContain(kept.keyId);
-    expect((await harness.call(kept.secret)).status).toBe(200);
-
-    // Retrying once the index recovers retires what the failures left.
+    // Retrying once the index recovers retires what the failure left.
     retireFails = false;
     expect((await revoke()).status).toBe(200);
     expect(await harness.call(routed.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
-    await deleteAccountForUser(us.config, {}, { user: ada });
-    expect(await harness.call(kept.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
-    expect(harness.executed).toEqual(['us-east-1']);
+    expect(harness.executed).toEqual([]);
+  });
+
+  it.each(['fail', 'hang'] as const)(
+    'removes keys locally on a claim or deletion when the index retire %ss, and a backfill or retry retires them',
+    async (fault) => {
+      const broken = { value: false };
+      const harness = createHarness({
+        wrapIndex: (working) => ({
+          ...working,
+          retire: async (input) => {
+            if (!broken.value) return working.retire(input);
+            if (fault === 'hang') return new Promise<never>(() => undefined);
+            throw new Error('index connection reset');
+          }
+        })
+      });
+      const us = harness.cell('us-east-1');
+      const ada = await harness.placeUser('us-east-1', 'ada@example.com');
+      const grace = await harness.placeUser('us-east-1', 'grace@example.com');
+      const claimed = await createApiKey(us.config, { userId: ada.id, name: 'pre-verification' }, { now: harness.clock.now });
+      const deleted = await createApiKey(us.config, { userId: grace.id, name: 'deleted-account' }, { now: harness.clock.now });
+      await createApiKey(us.config, {
+        userId: grace.id,
+        name: 'expired',
+        expiresAt: new Date(harness.clock.now().getTime() + 1_000)
+      }, { now: harness.clock.now });
+      harness.clock.advance(2);
+      broken.value = true;
+
+      // Neither waits on the index for long, and neither fails.
+      await removePreVerificationAccess(us.config, ada.id, harness.clock.now());
+      const deletion = await deleteAccountForUser(us.config, {}, { user: grace });
+      expect(deletion.counts).toMatchObject({ apiKeys: 0, apiKeysAwaitingPlacementRetirement: 2, users: 1 });
+      // The keys are revoked at the cell; their entries still route there and are refused.
+      for (const key of [claimed, deleted]) {
+        await expect(authenticateApiKey(us.config, key.secret, { now: harness.clock.now })).rejects.toThrow();
+        expect(await harness.call(key.secret)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+      }
+      expect(harness.executed).toEqual([]);
+
+      // Once the index recovers, a backfill retires the entries the revoked rows
+      // still name (the expired key's entry too, though it no longer routes).
+      broken.value = false;
+      expect(await backfillAuthFnCredentialPlacements(us.config, { now: harness.clock.now }))
+        .toEqual({ indexed: 0, unchanged: 0, retired: 3, conflicts: 0, skipped: {} });
+      for (const key of [claimed, deleted]) {
+        expect(await harness.call(key.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
+      }
+      // A repeated removal then deletes the revoked rows.
+      await removePreVerificationAccess(us.config, ada.id, harness.clock.now());
+      expect((await deleteAccountForUser(us.config, {}, { user: grace })).counts).toMatchObject({ apiKeys: 2 });
+      expect(await listApiKeysForUser(us.config, ada.id)).toEqual([]);
+      expect(await listApiKeysForUser(us.config, grace.id)).toEqual([]);
+    },
+    15_000
+  );
+
+  it('keeps a key revoked while a stale backfill write was in flight unroutable', async () => {
+    const failPuts = { value: false };
+    let hold: { hash: string; reached: () => void; release: Promise<void> } | null = null;
+    const harness = createHarness({
+      wrapIndex: (working) => ({
+        ...working,
+        put: async (input) => {
+          if (hold?.hash === input.credentialHash) {
+            const held = hold;
+            hold = null;
+            held.reached();
+            await held.release;
+          }
+          if (failPuts.value) throw new Error('index connection refused');
+          return working.put(input);
+        }
+      })
+    });
+    const ada = await harness.placeUser('us-east-1', 'ada@example.com');
+    const us = harness.cell('us-east-1');
+    const legacy = await createApiKey(us.config, { userId: ada.id, name: 'legacy' }, { now: harness.clock.now, ...BEFORE_OPT_IN });
+
+    // A backfill reads the key as live and stalls before its write.
+    let release!: () => void;
+    const reached = new Promise<void>((resolve) => {
+      hold = { hash: legacy.record.secretHash, reached: resolve, release: new Promise<void>((done) => { release = done; }) };
+    });
+    const stale = backfillAuthFnCredentialPlacements(us.config, { now: harness.clock.now });
+    await reached;
+
+    // The key is revoked, and its retirement fails before anything reaches the index.
+    failPuts.value = true;
+    await expect(revokeApiKeyById(us.config, legacy.keyId, { now: harness.clock.now }))
+      .rejects.toBeInstanceOf(AuthFnPlacementDirectoryUnavailableError);
+    failPuts.value = false;
+
+    // A fresh backfill leaves the revoked key's hash retired, so the stalled write is refused.
+    expect(await backfillAuthFnCredentialPlacements(us.config, { now: harness.clock.now }))
+      .toMatchObject({ indexed: 0, retired: 1 });
+    release();
+    expect(await stale).toMatchObject({ indexed: 0, conflicts: 1 });
+    expect(await harness.index.resolve(legacy.record.secretHash)).toBeNull();
+    expect(await harness.call(legacy.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
   });
 
   it('leaves a cell that has not opted in unchanged', async () => {

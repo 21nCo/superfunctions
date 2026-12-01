@@ -1,5 +1,5 @@
 import type { AuthFnRuntimeConfig, AuthFnTwoFactorEnrollmentRecord } from '../types.js';
-import { retireAuthFnUserCredentialPlacements } from './credential-placement-lifecycle.js';
+import { removeAuthFnUserApiKeys, retireAuthFnUserOAuthTokenPlacements } from './credential-placement-lifecycle.js';
 import { revokeSessionsForUser } from './sessions.js';
 
 /**
@@ -59,10 +59,10 @@ async function removeAccessOnce(
     await removeTwoFactor(config, userId);
   }
   if (hasPlugin(config, 'apiKey')) {
-    // On an opted-in cell the keys' entries are retired while their hashes
-    // can still be read; an index failure stops here, keys kept, for a retry.
-    await retireAuthFnUserCredentialPlacements(config, userId, now, { apiKeys: true });
-    await deleteMany(config, 'api_keys', 'userId', userId);
+    // On an opted-in cell the keys are revoked first and their rows deleted
+    // once their routing entries are retired; the placement index never holds
+    // back the local removal (see removeAuthFnUserApiKeys).
+    await removeAuthFnUserApiKeys(config, userId, now);
   }
   if (hasPlugin(config, 'oauthProvider')) {
     // Every code and token issued under a grant stops working once the grant
@@ -76,10 +76,11 @@ async function removeAccessOnce(
       data: { revokedAt: now, revokedReason: 'account_claimed', updatedAt: now },
       namespace: namespace(config)
     });
-    // The tokens' rows stay, so a retry or a backfill retires what a failure leaves.
-    await retireAuthFnUserCredentialPlacements(config, userId, now, { oauthTokens: true });
     // Remembered consent would let a client get a new grant without asking.
     await deleteMany(config, 'oauth_provider_consents', 'userId', userId);
+    // After the local revocation: the tokens' rows stay, so the next pass or
+    // a backfill retires an entry this bounded attempt leaves.
+    await retireAuthFnUserOAuthTokenPlacements(config, userId, now);
   }
 }
 

@@ -8,6 +8,7 @@ import {
   type AuthFnCredentialPlacementIndex
 } from 'authfn/core/credential-placement';
 import { backfillAuthFnCredentialPlacements } from 'authfn/core/credential-placement-lifecycle';
+import { removePreVerificationAccess } from 'authfn/core/account-claim';
 import { AuthFnConflictError } from 'authfn/core/errors';
 import { authFnMultiRegionEnvironment } from 'authfn/core/regions';
 import {
@@ -39,6 +40,8 @@ type Provider = Awaited<ReturnType<typeof setupProvider>>;
 
 interface IndexFaults {
   failPuts?: { value: boolean };
+  /** Runs before each put, for example to stall one. */
+  beforePut?: { value: ((credentialHash: string) => Promise<void>) | null };
   /** `fail` rejects every retire; `hang` never settles one. */
   retires?: { value: 'ok' | 'fail' | 'hang' };
 }
@@ -50,6 +53,7 @@ function createIndex(options: IndexFaults = {}) {
   const index: AuthFnCredentialPlacementIndex = {
     ...inner,
     put: async (input) => {
+      await options.beforePut?.value?.(input.credentialHash);
       if (options.failPuts?.value) throw new Error('index connection refused');
       return inner.put(input);
     },
@@ -353,20 +357,13 @@ describe('OAuth provider credential placements', () => {
     const config = { database: cell.database, namespace: 'authfn', plugins: [authFnOAuthProviderPlugin()] } as unknown as AuthFnRuntimeConfig;
     const placement = { index, identityKeyForUserId: idOf };
     const first = await backfillAuthFnCredentialPlacements(config, { placement, now: cell.now, pageSize: 3 });
-    expect(first).toEqual({
-      indexed: 7,
-      unchanged: 0,
-      retired: 0,
-      conflicts: 0,
-      skipped: {
-        'expired:oauth_access_token': 1,
-        'rotated:oauth_refresh_token': 1,
-        'revoked:oauth_access_token': 2,
-        'revoked:oauth_refresh_token': 1,
-        'uncommitted:oauth_access_token': 1,
-        'uncommitted:oauth_refresh_token': 1
-      }
-    });
+    // The unexpired revoked and rotated tokens' hashes are left retired, fencing them.
+    const notIndexed = {
+      'expired:oauth_access_token': 1,
+      'uncommitted:oauth_access_token': 1,
+      'uncommitted:oauth_refresh_token': 1
+    };
+    expect(first).toEqual({ indexed: 7, unchanged: 0, retired: 4, conflicts: 0, skipped: notIndexed });
     const entries = await readBack();
     const owner = idOf(cell.user.id);
     expect(entries.slice(0, valid.length)).toEqual(valid.map((token) => expect.objectContaining({
@@ -376,7 +373,18 @@ describe('OAuth provider credential placements', () => {
     expect(entries.slice(valid.length)).toEqual(invalid.map(() => null));
 
     const second = await backfillAuthFnCredentialPlacements(config, { placement, now: cell.now });
-    expect(second).toEqual({ ...first, indexed: 0, unchanged: 7 });
+    expect(second).toEqual({
+      indexed: 0,
+      unchanged: 7,
+      retired: 0,
+      conflicts: 0,
+      skipped: {
+        ...notIndexed,
+        'rotated:oauth_refresh_token': 1,
+        'revoked:oauth_access_token': 2,
+        'revoked:oauth_refresh_token': 1
+      }
+    });
     expect(await readBack()).toEqual(entries);
 
     // A token revoked on the cell after a backfill loses its entry on the next one.
@@ -385,4 +393,69 @@ describe('OAuth provider credential placements', () => {
     expect(third).toMatchObject({ indexed: 0, unchanged: 6, retired: 1 });
     expect(await index.resolve(hashAuthFnCredential(live.access_token))).toBeNull();
   });
+
+  it('keeps a rotated refresh token unroutable when a stale backfill write lands after its rotation', async () => {
+    const beforePut: NonNullable<IndexFaults['beforePut']> = { value: null };
+    const { index, clock } = createIndex({ beforePut });
+    // Issued and rotated on a cell that maintains no entries, as before it opted in.
+    const cell = await setupProvider();
+    clock.now = cell.now;
+    const tokens = await cell.obtainTokens();
+    const spentHash = hashAuthFnCredential(tokens.refresh_token);
+    const config = { database: cell.database, namespace: 'authfn', plugins: [authFnOAuthProviderPlugin()] } as unknown as AuthFnRuntimeConfig;
+    const placement = { index, identityKeyForUserId: idOf };
+
+    // A backfill reads the refresh token as live and stalls before its write.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const reached = new Promise<void>((resolve) => {
+      beforePut.value = async (credentialHash) => {
+        if (credentialHash !== spentHash) return;
+        beforePut.value = null;
+        resolve();
+        await released;
+      };
+    });
+    const stale = backfillAuthFnCredentialPlacements(config, { placement, now: cell.now });
+    await reached;
+
+    // The token rotates without anything reaching the index; a fresh backfill fences its hash.
+    const rotated = await (await cell.refresh(tokens.refresh_token)).json() as { refresh_token: string };
+    expect(await backfillAuthFnCredentialPlacements(config, { placement, now: cell.now })).toMatchObject({ retired: 1 });
+    release();
+    expect(await stale).toMatchObject({ conflicts: 1 });
+    expect(await index.resolve(spentHash)).toBeNull();
+    expect(await index.resolve(hashAuthFnCredential(rotated.refresh_token))).toMatchObject({ identityKey: idOf(cell.user.id) });
+  });
+
+  it.each(['fail', 'hang'] as const)(
+    'revokes grants locally on an account claim when the index retire %ss, and a backfill retires their tokens',
+    async (fault) => {
+      const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+      const { index, us, call } = await createCells({ retires });
+      const tokens = await us.obtainTokens();
+      const config = {
+        database: us.database,
+        namespace: 'authfn',
+        plugins: [authFnOAuthProviderPlugin(), { name: 'multiRegion' }],
+        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf } })
+      } as unknown as AuthFnRuntimeConfig;
+      retires.value = fault;
+
+      await removePreVerificationAccess(config, us.user.id, us.now());
+      // The grant is revoked at the cell; the token entries still route there and are refused.
+      expect(await call(tokens.access_token)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+      expect(await us.database.findMany({ model: 'oauth_provider_consents', where: [], namespace: 'authfn' })).toEqual([]);
+      const refreshed = await us.refresh(tokens.refresh_token);
+      expect(refreshed.status).toBe(400);
+      expect(await refreshed.json()).toMatchObject({ error: 'invalid_grant' });
+
+      retires.value = 'ok';
+      const placement = { index, identityKeyForUserId: idOf };
+      expect(await backfillAuthFnCredentialPlacements(config, { placement, now: us.now })).toMatchObject({ indexed: 0, retired: 2 });
+      expect(await call(tokens.access_token)).toEqual(challenged);
+      expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
+    },
+    15_000
+  );
 });

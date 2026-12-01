@@ -9,7 +9,7 @@ import type {
 } from '../types.js';
 import { getPasswordCredentialByUserId } from './passwords.js';
 import { hasConfirmedTwoFactorEnrollment } from './two-factor.js';
-import { retireAuthFnUserCredentialPlacements } from './credential-placement-lifecycle.js';
+import { removeAuthFnUserApiKeys, retireAuthFnUserOAuthTokenPlacements } from './credential-placement-lifecycle.js';
 import { listOAuthAccountsForUser, type AuthFnOAuthAccountRecord } from './oauth-accounts.js';
 import { emitAuthEvent, eventRequestId } from './observability.js';
 import {
@@ -133,12 +133,13 @@ export async function deleteAccountForUser(
     if (hasPlugin(config, 'nativeHandoff')) {
       counts.nativeHandoffCodes = await deleteMany(config, 'native_handoff_codes', 'userId', user.id);
     }
-    // On an opted-in cell, the entries of the user's API keys and OAuth tokens
-    // are retired while their hashes can still be read; an index failure
-    // stops the deletion before any key is removed, for a retry.
-    await retireAuthFnUserCredentialPlacements(config, user.id, new Date(), { apiKeys: true, oauthTokens: true });
     if (hasPlugin(config, 'apiKey')) {
-      counts.apiKeys = await deleteMany(config, 'api_keys', 'userId', user.id);
+      // On an opted-in cell the keys are revoked first and deleted once their
+      // routing entries are retired; the placement index never holds back
+      // the deletion. Revoked rows it could not retire stay for a backfill.
+      const keys = await removeAuthFnUserApiKeys(config, user.id, new Date());
+      counts.apiKeys = keys.deleted;
+      if (keys.kept > 0) counts.apiKeysAwaitingPlacementRetirement = keys.kept;
     }
     if (hasPlugin(config, 'socialOAuth')) {
       counts.oauthAccounts = await deleteMany(config, 'oauth_accounts', 'userId', user.id);
@@ -159,6 +160,9 @@ export async function deleteAccountForUser(
 
     counts.sessions = await deleteMany(config, 'sessions', 'userId', user.id);
     counts.users = await deleteMany(config, 'users', 'id', user.id);
+    // Bounded and after the local deletion; the token rows stay for a backfill.
+    const unretiredTokens = await retireAuthFnUserOAuthTokenPlacements(config, user.id, new Date());
+    if (unretiredTokens > 0) counts.oauthTokensAwaitingPlacementRetirement = unretiredTokens;
   } catch (error) {
     try {
       await hooks.afterAccountDeleteFailure?.(hookContext, {
