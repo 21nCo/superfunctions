@@ -333,8 +333,9 @@ settlement) only when every partial-coverage signal Apple signs shows full
 coverage: a `SEATS` subtype or `multiSeatInfo.revokedSeatQuantity` must revoke
 all of the transaction's `quantity` seats, a `revocationType` must be
 `REFUND_FULL`, a `revocationPercentage` must be 100000 (100%), and an
-`advancedCommerceInfo` must give every item a `FULL` refund or refunds adding
-up to its price. Any other value of one of these fields (a seat refund,
+`advancedCommerceInfo` must give every item refunds of a known type with a
+`FULL` refund that reports no smaller amount, or refunds adding up to its
+price. Any other value of one of these fields (a seat refund,
 `REFUND_PRORATED`, a partial percentage, a prorated or custom Advanced Commerce
 refund, or a value that is not well formed) settles no refund; a transaction
 with none of them counts as whole. A whole-transaction `REFUND` settles every full refund of that transaction still
@@ -350,10 +351,11 @@ rest of the event, such as its billing state, is applied, its receipt stays
 unprocessed, and the event is applied again once the answer has named its
 refund. Inline, the provider delivers it again; with a queue, the worker
 delivers its job again every 15 seconds; a notification history backfill goes
-on past it and, with a queue, queues a `webhook-event` reconciliation job for
-its receipt 15 seconds later, which the worker retries like any deferred event.
-Without a queue the backfill keeps its history cursor before that page, so the
-next backfill reads the event again and applies it. After that window an event matching one refund settles it, and
+on past it and records a `webhook-event` reconciliation job for its receipt,
+queued 15 seconds later, which the worker retries like any deferred event.
+Without a queue (where that job runs only through `runReconciliationJob`) the
+backfill also keeps its history cursor at the start of that page, so the next
+backfill reads the event again and applies it. After that window an event matching one refund settles it, and
 one matching none or several changes nothing and is recorded as the
 `refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. The
 event's outcome replaces the status the provider's first answer gave (Dodo

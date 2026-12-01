@@ -1156,8 +1156,10 @@ const WHOLE_TRANSACTION_REVOCATION_PERCENTAGE = 100_000;
  *   every one of the transaction's `quantity` seats revoked;
  * - `revocationType`: REFUND_FULL (REFUND_PRORATED, FAMILY_REVOKE, ASSIGNMENT_REVOKE or anything else is not);
  * - `revocationPercentage`: exactly 100000;
- * - `advancedCommerceInfo`: every item has a FULL refund, or refunds adding up to at least its price.
- * A present signal that is malformed (null, a string, an out-of-range number) is not shown to be whole. Only a
+ * - `advancedCommerceInfo`: every item's refunds are of a known type (FULL, PRORATED, CUSTOM), and either one is FULL
+ *   with no amount below the item's price, or their amounts add up to at least its price.
+ * A present signal that is malformed or contradictory (null, a string, an out-of-range number, more revoked seats than
+ * the transaction has) is not shown to be whole. Only a
  * transaction that carries none of these signals counts as whole by default.
  */
 function refundsWholeTransaction(transaction: Record<string, unknown>, subtype: string | undefined): boolean {
@@ -1187,7 +1189,7 @@ function revokesEverySeat(transaction: Record<string, unknown>, subtype: string 
   }
   const revoked = seatInfo.revokedSeatQuantity;
   const quantity = transaction.quantity;
-  return isPositiveInteger(revoked) && isPositiveInteger(quantity) && revoked >= quantity;
+  return isPositiveInteger(revoked) && isPositiveInteger(quantity) && revoked === quantity;
 }
 
 /** Whether an Advanced Commerce transaction's refunds cover each of its items. */
@@ -1207,10 +1209,21 @@ function refundsEveryAdvancedCommerceItem(value: unknown): boolean {
       return false;
     }
     const refundRecords = entries as Record<string, unknown>[];
-    if (refundRecords.some((entry) => entry.refundType === 'FULL' && entry.revokedSeatQuantity === undefined)) {
-      return true;
+    if (refundRecords.some((entry) => !ADVANCED_COMMERCE_REFUND_TYPES.has(entry.refundType))) {
+      return false;
     }
     const price = record.price;
+    const coversPrice = (amount: unknown) => isPositiveInteger(amount) && isPositiveInteger(price) && amount >= price;
+    if (
+      refundRecords.some(
+        (entry) =>
+          entry.refundType === 'FULL' &&
+          entry.revokedSeatQuantity === undefined &&
+          (entry.refundAmount === undefined || coversPrice(entry.refundAmount))
+      )
+    ) {
+      return true;
+    }
     let refunded = 0;
     for (const entry of refundRecords) {
       if (!isPositiveInteger(entry.refundAmount)) {
@@ -1218,9 +1231,11 @@ function refundsEveryAdvancedCommerceItem(value: unknown): boolean {
       }
       refunded += entry.refundAmount;
     }
-    return isPositiveInteger(price) && refunded >= price;
+    return coversPrice(refunded);
   });
 }
+
+const ADVANCED_COMMERCE_REFUND_TYPES: ReadonlySet<unknown> = new Set(['FULL', 'PRORATED', 'CUSTOM']);
 
 function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;

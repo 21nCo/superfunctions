@@ -944,6 +944,29 @@ describe('refund events that do not identify one refund', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps a timed-out full refund for an event matching only what a partial refund admitted after it would leave', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    env.refundCharge.mockImplementation(async (input) => {
+      await input.recordChargeTotal?.(1200);
+      if (input.mode === 'full') {
+        throw unknownOutcome();
+      }
+      return { operationStatus: 'applied', providerRefundId: 'ref_partial_later' };
+    });
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
+    now += 1000;
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    now += 180_000;
+
+    // Another provider refund of 900 fails: it is not the full refund, which would have returned 1200.
+    await env.deliver([refundEvent('evt_other_900', env.charge, { providerRefundId: 'ref_other', outcome: 'failed', amount: 900 })]);
+
+    const rows = await env.refunds();
+    expect(rows.find((row) => row.mode === 'full')).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
+    expect(rows.find((row) => row.mode === 'custom')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_partial_later' });
+  });
+
   it('releases a timed-out full refund by its failed event for the whole charge, after a partial refund sent later succeeded', async () => {
     const env = await setup();
     env.refundCharge.mockImplementation(async (input) => {
@@ -1228,7 +1251,6 @@ describe('refund events deferred for an answer on every processing path', () => 
 
     await backfill();
     expect(await env.rows('reconciliationCursors')).toEqual([]);
-    expect(await env.rows('reconciliationJobs')).not.toContainEqual(expect.objectContaining({ kind: 'webhook-event' }));
 
     answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
     await refund;
@@ -1239,6 +1261,35 @@ describe('refund events deferred for an answer on every processing path', () => 
       metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_unqueued' }) }
     });
     expect(await env.rows('reconciliationCursors')).toEqual([expect.objectContaining({ cursor: HISTORY_END })]);
+  });
+
+  it('moves the history cursor back to a page an explicit backfill left a deferred refund event on, without a queue', async () => {
+    const env = await setup([SUBJECT], { now: () => new Date('2026-11-30T09:00:00.000Z') });
+    const backfill = async (cursor?: string) => {
+      const enqueued = await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo', cursor });
+      if (!enqueued.ok) {
+        throw new Error('expected a job');
+      }
+      const ran = await env.billfn.runReconciliationJob({ jobId: enqueued.data.job.id });
+      expect(ran.ok && ran.data.job.status).toBe('succeeded');
+    };
+    await backfill();
+    expect(await env.rows('reconciliationCursors')).toEqual([expect.objectContaining({ cursor: HISTORY_END })]);
+    const answer = heldAnswer(env);
+    const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    env.history.push(refundEvent('evt_history_older', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
+
+    await backfill('history-older-page');
+    expect(await env.rows('reconciliationCursors')).toEqual([expect.objectContaining({ cursor: 'history-older-page' })]);
+
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
+    await refund;
+    await backfill();
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_older' }) }
+    });
   });
 
   it('retries a refund event a notification history backfill deferred as its own job, after the cursor moved on', async () => {
