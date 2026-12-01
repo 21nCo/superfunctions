@@ -1,16 +1,17 @@
 /**
  * DATA-98: `eraseNamespace` removes everything DataFn stores for one
- * namespace (records, KV, change log, revisions, idempotency rows, sync
- * metadata, public links and grants in both directions), leaves every other
- * namespace untouched, completes on retry after an interrupted call, and the
- * erased namespace's public links stop resolving.
+ * namespace (records, KV, change-log payloads, revisions, idempotency rows,
+ * public links and grants in both directions), leaves every other namespace
+ * untouched, completes on retry after an interrupted call, and the erased
+ * namespace's public links stop resolving. What stays is the namespace's
+ * sequence counter and id-only delete changes for its clients.
  */
 import { PGlite } from "@electric-sql/pglite";
 import { Kysely, PostgresDialect, type PostgresPool, type PostgresPoolClient, type PostgresQueryResult } from "kysely";
 import { createMemoryIndexedDirectoryStore, kyselyAdapter, memoryAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
 import type { DatafnSchema } from "@datafn/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createDatafnPublicLinksPlugin,
   createDatafnServer,
@@ -19,6 +20,8 @@ import {
   type DatafnServer,
 } from "../src/index.js";
 import { ensureInternalTable, listNamespacedInternalTables } from "../src/execution/internal-tables.js";
+import { actorIdsFor, childrenFirst } from "../src/namespace-erase.js";
+import type { SearchProvider } from "../src/search-provider.js";
 
 type Ctx = { actorId: string | null; publicLink: DatafnPublicLinkPrincipal | null };
 type Row = Record<string, unknown>;
@@ -67,7 +70,7 @@ const MODELS = [
   "__datafn_principal_hierarchy",
 ];
 
-async function setup(database: Adapter = memoryAdapter()) {
+async function setup(database: Adapter = memoryAdapter(), extra: { searchProvider?: SearchProvider } = {}) {
   await database.initialize();
   const directory = createMemoryIndexedDirectoryStore();
   const publicLinks = createDatafnPublicLinksPlugin<{ actorId: string }>({
@@ -84,6 +87,7 @@ async function setup(database: Adapter = memoryAdapter()) {
     schema,
     database,
     publicLinks,
+    ...extra,
     allowUnknownResources: true,
     observability: { events: (event) => { events.push(event as DataFnEvent); } },
     context: async (request) => ({
@@ -153,6 +157,19 @@ async function dump(database: Adapter): Promise<Array<{ table: string; row: Row 
   return rows;
 }
 
+/** What an erase keeps of a namespace: its sequence counter and id-only delete changes. */
+const isResidue = ({ table, row }: { table: string; row: Row }) =>
+  table === "__datafn_meta" || (table === "__datafn_changes" && row.op === "delete" && row.record == null);
+
+/** Record ids the erased namespace's id-only delete changes name, by resource. */
+const tombstonesOf = (rows: Array<{ table: string; row: Row }>, namespace: string) =>
+  rows
+    .filter(({ table, row }) => table === "__datafn_changes" && row.namespace === namespace && row.op === "delete")
+    .map(({ row }) => `${row.resource}/${row.record_id}`)
+    .sort();
+
+const key = (entry: { table: string; row: Row }) => JSON.stringify(entry);
+
 /** A row the erased namespace owns, or a grant or edge one of its principals holds. */
 const belongsTo = (namespace: string, actorId: string) => ({ row }: { row: Row }) =>
   row.__ns === namespace ||
@@ -196,15 +213,41 @@ describe("DATA-98 eraseNamespace", () => {
       const result = await server.eraseNamespace(ALICE);
 
       const after = await dump(database);
-      expect(after.filter(belongsTo(ALICE, "alice"))).toEqual([]);
-      expect(after).toEqual(others);
-      expect(result.total).toBe(aliceBefore.length);
+      // Only the sequence counter and id-only delete changes stay of alice.
+      expect(after.filter(belongsTo(ALICE, "alice")).filter((entry) => !isResidue(entry))).toEqual([]);
+      expect(tombstonesOf(after, ALICE)).toEqual(["kv/kv:alice-theme", "note/note:alice", "task/task:alice"]);
+      expect(result.tombstones).toBe(3);
+      expect(result.total).toBe(aliceBefore.filter((entry) => !isResidue(entry)).length);
+      expect(result.pendingDirectoryTasks).toBe(0);
       expect(await directory.get(`datafn:publicLink:${aliceLinkIds[0]}`)).toBeNull();
+
+      // bob's rows are all still there; his change log gained the delete of
+      // the grant alice held in his namespace, as an unshare records it, and
+      // his sequence counter moved past it.
+      const isMeta = (entry: { table: string }) => entry.table === "__datafn_meta";
+      const afterOthers = after.filter((entry) => !belongsTo(ALICE, "alice")(entry));
+      const afterKeys = new Set(afterOthers.map(key));
+      expect(others.filter((entry) => !isMeta(entry) && !afterKeys.has(key(entry)))).toEqual([]);
+      const nextSeq = (rows: typeof after) => rows.find((entry) => isMeta(entry) && entry.row.namespace === BOB)?.row.next_server_seq;
+      expect(nextSeq(afterOthers)).toBe(Number(nextSeq(others)) + 1);
+      const othersKeys = new Set(others.map(key));
+      const added = afterOthers.filter((entry) => !isMeta(entry) && !othersKeys.has(key(entry)));
+      expect(added).toHaveLength(1);
+      expect(added[0]).toMatchObject({
+        table: "__datafn_changes",
+        row: { namespace: BOB, resource: "__datafn_permissions_global", op: "delete", record_id: `note:${BOB}:note:bob:${ALICE}` },
+      });
+      expect(JSON.parse(String(added[0].row.record))).toMatchObject({ principalId: ALICE, resourceNs: BOB });
 
       const erased = events.filter((event) => event.type === "datafn.namespace.erased");
       expect(erased).toHaveLength(1);
-      expect(erased[0].metadata).toMatchObject({ namespace: ALICE, total: aliceBefore.length });
-      expect(erased[0].metadata.deleted).toEqual(result.deleted);
+      expect(erased[0].metadata).toMatchObject({
+        namespace: ALICE,
+        total: result.total,
+        tombstones: 3,
+        pendingDirectoryTasks: 0,
+      });
+      expect(erased[0].metadata.deleted).toEqual({ ...result.deleted });
 
       // The erased namespace's public link is refused; bob's still serves.
       const refused = await post(server, "/datafn/public-links/resolve", { token: aliceToken }, {});
@@ -216,38 +259,46 @@ describe("DATA-98 eraseNamespace", () => {
 
       // Idempotent: a second call finds nothing and changes nothing.
       const again = await server.eraseNamespace(ALICE);
-      expect(again.total).toBe(0);
-      expect(await dump(database)).toEqual(others);
+      expect(again).toMatchObject({ total: 0, tombstones: 0 });
+      expect(await dump(database)).toEqual(after);
     } finally {
       await server.close();
     }
   });
 
-  it("completes on retry after an erase interrupted after its first table", async () => {
+  /** A memory database whose `deleteMany` fails once on the call `failOn` picks. */
+  function interruptible() {
     const inner = memoryAdapter();
-    let deletes = 0;
-    let failAt: number | null = null;
+    const state: { deletes: number; failOn: ((params: Parameters<Adapter["deleteMany"]>[0], call: number) => boolean) | null } = {
+      deletes: 0,
+      failOn: null,
+    };
     const database = new Proxy(inner, {
       get(target, property, receiver) {
         if (property !== "deleteMany") return Reflect.get(target, property, receiver);
         return async (params: Parameters<Adapter["deleteMany"]>[0]) => {
-          deletes += 1;
-          if (failAt !== null && deletes === failAt) throw new Error("connection lost");
+          state.deletes += 1;
+          if (state.failOn?.(params, state.deletes)) {
+            state.failOn = null;
+            throw new Error("connection lost");
+          }
           return target.deleteMany(params);
         };
       },
     }) as Adapter;
+    return { inner, database, state };
+  }
+
+  it("completes on retry after an erase interrupted after its first table", async () => {
+    const { inner, database, state } = interruptible();
     const { server, events } = await setup(database);
     try {
       const aliceToken = await seed(server, "alice");
       await seed(server, "bob");
-      const before = await dump(inner);
-      const others = before.filter((entry) => !belongsTo(ALICE, "alice")(entry));
 
-      deletes = 0;
-      failAt = 2;
+      state.deletes = 0;
+      state.failOn = (_params, call) => call === 2;
       await expect(server.eraseNamespace(ALICE)).rejects.toThrow("connection lost");
-      failAt = null;
       const partial = await dump(inner);
       // The first table (public links) is gone; the records are not yet.
       expect(partial.some(({ table, row }) => table === "publicLink" && row.__ns === ALICE)).toBe(false);
@@ -257,8 +308,43 @@ describe("DATA-98 eraseNamespace", () => {
 
       await server.eraseNamespace(ALICE);
       const after = await dump(inner);
-      expect(after.filter(belongsTo(ALICE, "alice"))).toEqual([]);
-      expect(after).toEqual(others);
+      expect(after.filter(belongsTo(ALICE, "alice")).filter((entry) => !isResidue(entry))).toEqual([]);
+      expect(tombstonesOf(after, ALICE)).toEqual(["kv/kv:alice-theme", "note/note:alice", "task/task:alice"]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps the delete changes of tables erased before an interruption", async () => {
+    const { inner, database, state } = interruptible();
+    const { server } = await setup(database);
+    try {
+      await seed(server, "alice");
+      // note is erased (tombstoned, then deleted); the erase fails on task.
+      state.failOn = (params) => params.model === "task" && params.namespace === ALICE;
+      await expect(server.eraseNamespace(ALICE)).rejects.toThrow("connection lost");
+      const partial = await dump(inner);
+      expect(partial.some(({ table, row }) => table === "note" && row.__ns === ALICE)).toBe(false);
+      expect(partial.some(({ table, row }) => table === "task" && row.__ns === ALICE)).toBe(true);
+
+      await server.eraseNamespace(ALICE);
+      const after = await dump(inner);
+      expect(after.filter(belongsTo(ALICE, "alice")).filter((entry) => !isResidue(entry))).toEqual([]);
+      // The retry's change-log sweep kept note's delete change.
+      expect(tombstonesOf(after, ALICE)).toEqual(expect.arrayContaining(["note/note:alice", "task/task:alice"]));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("leaves only the sequence counter with tombstones turned off", async () => {
+    const { server, database } = await setup();
+    try {
+      await seed(server, "alice");
+      const result = await server.eraseNamespace(ALICE, { tombstones: false });
+      expect(result.tombstones).toBe(0);
+      const left = (await dump(database)).filter(belongsTo(ALICE, "alice"));
+      expect(left.map(({ table }) => table)).toEqual(["__datafn_meta"]);
     } finally {
       await server.close();
     }
@@ -279,6 +365,117 @@ describe("DATA-98 eraseNamespace", () => {
     } finally {
       await server.close();
     }
+  });
+
+  it("matches a colon principal's own actor only, never a distinct actor its suffix names", async () => {
+    expect(actorIdsFor(["user:alice"]).sort()).toEqual(["alice", "user:alice"]);
+    expect(actorIdsFor(["user:idp:alice"])).toEqual(["user:idp:alice"]);
+
+    const { server, database } = await setup();
+    try {
+      const memberships = "__datafn_principal_memberships";
+      for (const [id, actorId] of [["m-colon-principal", "user:idp:alice"], ["m-distinct-actor", "idp:alice"]]) {
+        await database.create({ model: memberships, data: { id, __ns: BOB, actorId, principalId: "org:acme" } });
+      }
+      await database.create({ model: "__datafn_permissions_note", data: { id: "legacy-idp", __ns: BOB, userId: "idp:alice" } });
+
+      await server.eraseNamespace("user:idp:alice");
+
+      expect((await database.findMany<Row>({ model: memberships, where: [] })).map((row) => row.id))
+        .toEqual(["m-distinct-actor"]);
+      expect(await database.findMany<Row>({ model: "__datafn_permissions_note", where: [] })).toHaveLength(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("erases legacy grant tables of resources that are not shareable", async () => {
+    const { server, database } = await setup();
+    try {
+      const table = "__datafn_permissions_task";
+      await database.create({ model: table, data: { id: "issued", __ns: ALICE, userId: "bob" } });
+      await database.create({ model: table, data: { id: "held", __ns: BOB, userId: "alice" } });
+      await database.create({ model: table, data: { id: "other", __ns: BOB, userId: "carol" } });
+
+      const result = await server.eraseNamespace(ALICE);
+
+      expect((await database.findMany<Row>({ model: table, where: [] })).map((row) => row.id)).toEqual(["other"]);
+      expect(result.deleted[table]).toBe(2);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("counts resources named like Object.prototype members as numbers", async () => {
+    const database = memoryAdapter();
+    const reserved = ["constructor", "__proto__", "toString"].map((name) => ({
+      name,
+      version: 1,
+      fields: [{ name: "title", type: "string" as const, required: false }],
+    }));
+    const server = await createDatafnServer<Ctx>({
+      schema: { resources: reserved, relations: [] } as DatafnSchema,
+      database,
+      allowUnknownResources: true,
+      namespaceProvider: { getNamespace: () => ALICE, getActorId: () => "alice" },
+    });
+    try {
+      for (const { name } of reserved) {
+        await database.create({ model: name, data: { id: `${name}-1`, __ns: ALICE, title: "x" } });
+      }
+      const result = await server.eraseNamespace(ALICE, { tombstones: false });
+      expect(typeof result.total).toBe("number");
+      expect(result.total).toBe(3);
+      for (const { name } of reserved) {
+        expect(Object.hasOwn(result.deleted, name), name).toBe(true);
+        expect(result.deleted[name], name).toBe(1);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("de-indexes every resource the mutation path indexes, not only those with search indices", async () => {
+    const updateIndices = vi.fn<SearchProvider["updateIndices"]>(async () => {});
+    const searchProvider = { name: "test-search", search: async () => [], updateIndices } as unknown as SearchProvider;
+    const { server } = await setup(memoryAdapter(), { searchProvider });
+    try {
+      await seed(server, "alice");
+      updateIndices.mockClear();
+
+      await server.eraseNamespace(ALICE);
+
+      const removed = updateIndices.mock.calls
+        .map(([call]) => call)
+        .filter((call) => call.operation === "delete")
+        .flatMap((call) => call.records.map((record) => `${call.resource}/${String(record.id)}@${String(record.__ns)}`))
+        .sort();
+      // task and kv declare no search indices; the mutation path indexed them anyway.
+      expect(removed).toEqual([`kv/kv:alice-theme@${ALICE}`, `note/note:alice@${ALICE}`, `task/task:alice@${ALICE}`]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("orders resources so rows that reference another resource go before it", () => {
+    const resource = (name: string) => ({ name, version: 1, fields: [] });
+    const order = childrenFirst({
+      resources: ["org", "project", "task", "comment", "folder", "a", "b"].map(resource),
+      relations: [
+        { from: "task", to: "project", type: "many-one", relation: "project" },
+        { from: "org", to: "project", type: "one-many", relation: "projects" },
+        { from: "task", to: "comment", type: "one-many", relation: "comments" },
+        { from: "folder", to: "folder", type: "htree", relation: "parent" },
+        { from: "a", to: "b", type: "many-one", relation: "b" },
+        { from: "b", to: "a", type: "many-one", relation: "a" },
+      ],
+    } as unknown as DatafnSchema);
+    const before = (child: string, parent: string) => expect(order.indexOf(child), `${child} before ${parent}`)
+      .toBeLessThan(order.indexOf(parent));
+    before("comment", "task");
+    before("task", "project");
+    before("project", "org");
+    expect([...order].sort()).toEqual(["a", "b", "comment", "folder", "org", "project", "task"]);
   });
 
   it("refuses an empty namespace and a database without namespace isolation", async () => {
@@ -320,8 +517,27 @@ function pgliteAsPool(pg: PGlite): PostgresPool {
   };
 }
 
+/** Rows of `namespace` in `tables` and the internal tables, past the erase's residue. */
+async function countRows(database: Adapter, tables: readonly string[], namespace: string): Promise<number> {
+  let total = 0;
+  for (const table of tables) {
+    total += Number((await database.rawSql!.query(`SELECT count(*)::int AS n FROM "${table}" WHERE "__ns" = ?`, [namespace]))[0].n);
+  }
+  for (const table of listNamespacedInternalTables()) {
+    if (table === "__datafn_meta") continue;
+    await ensureInternalTable(database, table);
+    total += Number((await database.rawSql!.query(
+      table === "__datafn_changes"
+        ? `SELECT count(*)::int AS n FROM "${table}" WHERE "namespace" = ? AND NOT (op = 'delete' AND record IS NULL)`
+        : `SELECT count(*)::int AS n FROM "${table}" WHERE "namespace" = ?`,
+      [namespace],
+    ))[0].n);
+  }
+  return total;
+}
+
 describe("DATA-98 eraseNamespace on PostgreSQL (PGlite)", { timeout: 60_000 }, () => {
-  it("erases one namespace's rows when sharing tables were never created", async () => {
+  it("erases one namespace's rows when sharing and public-link tables were never created", async () => {
     const pg = new PGlite();
     const kysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
     const plainSchema = { resources: [schema.resources[1], { ...schema.resources[1], name: "note", idPrefix: "note" }], relations: [] };
@@ -336,9 +552,17 @@ describe("DATA-98 eraseNamespace on PostgreSQL (PGlite)", { timeout: 60_000 }, (
         `CREATE TABLE "${table}" (id text, "__ns" text, title text, value jsonb, timezone text, "effectiveFrom" bigint, "recordedAt" bigint, PRIMARY KEY ("__ns", id))`,
       );
     }
+    // The plugin is installed, but its publicLink table was never created.
+    const publicLinks = createDatafnPublicLinksPlugin<{ actorId: string }>({
+      authenticateOwner: () => null,
+      getOwnerActorId: (session) => session.actorId,
+      getOwnerNamespace: (actorId) => `user:${actorId}`,
+      directory: createMemoryIndexedDirectoryStore(),
+    });
     const server = await createDatafnServer<Ctx>({
       schema: plainSchema as DatafnSchema,
       database,
+      publicLinks,
       allowUnknownResources: true,
       context: (request) => ({ actorId: request.headers.get("x-actor"), publicLink: null }),
       namespaceProvider: { getNamespace: (ctx) => `user:${ctx.actorId}`, getActorId: (ctx) => ctx.actorId ?? undefined },
@@ -355,25 +579,74 @@ describe("DATA-98 eraseNamespace on PostgreSQL (PGlite)", { timeout: 60_000 }, (
         }, { "x-actor": actor });
         expect(pushed.body.ok, JSON.stringify(pushed.body)).toBe(true);
       }
-      const count = async (namespace: string) => {
-        let total = 0;
-        for (const table of tables) {
-          total += Number((await database.rawSql!.query(`SELECT count(*)::int AS n FROM "${table}" WHERE "__ns" = ?`, [namespace]))[0].n);
-        }
-        for (const table of listNamespacedInternalTables()) {
-          await ensureInternalTable(database, table);
-          total += Number((await database.rawSql!.query(`SELECT count(*)::int AS n FROM "${table}" WHERE "namespace" = ?`, [namespace]))[0].n);
-        }
-        return total;
-      };
+      const count = (namespace: string) => countRows(database, tables, namespace);
       const bobBefore = await count(BOB);
       expect(await count(ALICE)).toBeGreaterThan(3);
 
       const result = await server.eraseNamespace(ALICE);
       expect(result.deleted.__datafn_permissions_global).toBe(0);
+      expect(result.deleted.publicLink ?? 0).toBe(0);
+      expect(result.tombstones).toBe(3);
       expect(await count(ALICE)).toBe(0);
       expect(await count(BOB)).toBe(bobBefore);
       expect((await server.eraseNamespace(ALICE)).total).toBe(0);
+    } finally {
+      await server.close();
+      await kysely.destroy();
+    }
+  });
+  it("erases a parent declared before the child that references it under an enforced foreign key", async () => {
+    const pg = new PGlite();
+    const kysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
+    const tables = ["project", "task"];
+    const database = kyselyAdapter({
+      db: kysely,
+      dialect: "postgres",
+      schema: Object.fromEntries(tables.map((table) => [table, table])),
+    }) as Adapter;
+    await database.rawSql!.execute(`CREATE TABLE "project" (id text, "__ns" text, title text, PRIMARY KEY ("__ns", id))`);
+    // The namespace-qualified, non-cascading key drizzle-codegen emits for a many-one relation.
+    await database.rawSql!.execute(
+      `CREATE TABLE "task" (id text, "__ns" text, title text, "projectId" text, PRIMARY KEY ("__ns", id), ` +
+        `FOREIGN KEY ("__ns", "projectId") REFERENCES "project" ("__ns", id))`,
+    );
+    const relationalSchema = {
+      resources: [
+        { name: "project", version: 1, idPrefix: "project", fields: [{ name: "title", type: "string", required: false }] },
+        {
+          name: "task",
+          version: 1,
+          idPrefix: "task",
+          fields: [
+            { name: "title", type: "string", required: false },
+            { name: "projectId", type: "string", required: false },
+          ],
+        },
+      ],
+      relations: [{ from: "task", to: "project", type: "many-one", relation: "project", fkField: "projectId" }],
+    } as unknown as DatafnSchema;
+    const server = await createDatafnServer<Ctx>({
+      schema: relationalSchema,
+      database,
+      allowUnknownResources: true,
+      context: (request) => ({ actorId: request.headers.get("x-actor"), publicLink: null }),
+      namespaceProvider: { getNamespace: (ctx) => `user:${ctx.actorId}`, getActorId: (ctx) => ctx.actorId ?? undefined },
+    });
+    try {
+      for (const actor of ["alice", "bob"]) {
+        for (const statement of [
+          `INSERT INTO "project" (id, "__ns", title) VALUES ('project:1', 'user:${actor}', 'p')`,
+          `INSERT INTO "task" (id, "__ns", title, "projectId") VALUES ('task:1', 'user:${actor}', 't', 'project:1')`,
+        ]) {
+          await database.rawSql!.execute(statement);
+        }
+      }
+
+      const result = await server.eraseNamespace(ALICE);
+
+      expect(result.deleted).toMatchObject({ project: 1, task: 1 });
+      expect(await countRows(database, tables, ALICE)).toBe(0);
+      expect(await countRows(database, tables, BOB)).toBe(2);
     } finally {
       await server.close();
       await kysely.destroy();

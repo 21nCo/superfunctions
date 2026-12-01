@@ -51,6 +51,10 @@ export interface DataFnNamespaceErasedMetadata extends Record<string, unknown> {
   /** Rows removed per model or internal table. */
   deleted: Record<string, number>;
   total: number;
+  /** Id-only delete changes recorded for the namespace's clients. */
+  tombstones: number;
+  /** Permission-directory tasks left for their drainer. */
+  pendingDirectoryTasks: number;
 }
 
 export type DataFnAuthorizationDeniedEvent = ObservationEvent<

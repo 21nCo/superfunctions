@@ -453,11 +453,17 @@ export interface DatafnServer<TContext = any> {
   };
   /**
    * DATA-98: erases everything DataFn stores for one namespace: resource rows
-   * (including KV and other built-ins), join rows, the change log, revisions,
-   * idempotency and seed rows, sync metadata, public links, the grants and
+   * (including KV and other built-ins), join rows, the change log's payloads,
+   * revisions, idempotency and seed rows, public links, the grants and
    * sharing edges the namespace issued, and those its principals hold in other
    * namespaces. Idempotent: a call after a partial failure completes the erase.
    * Emits `datafn.namespace.erased` with the counts removed.
+   *
+   * Clients are told as for any delete: each erased record gets an id-only
+   * delete change (see `options.tombstones`), and each grant or membership
+   * removed from another namespace gets the delete change an unshare records
+   * there. The namespace's sequence counter is kept, so a reused namespace id
+   * never repeats a sequence number a client holds as its cursor.
    *
    * Stop accepting the namespace's requests first (for example by revoking its
    * sessions): a write that commits while the erase runs can leave rows that a
@@ -1155,6 +1161,7 @@ export async function createDatafnServer<TContext = any>(
   let db = configuredDatabase;
   const crossNamespaceDb = configuredDatabase;
   let namespaceIsolated = false;
+  let namespaceColumn = "__ns";
   const schemaIsNamespaced = isNamespaced(validatedSchema);
   const adapterHasSchemaConstraints = db?.capabilities?.schema?.constraints === true;
   const hasNamespaceProvider = !!config.namespaceProvider;
@@ -1170,6 +1177,7 @@ export async function createDatafnServer<TContext = any>(
       const internal = db.internal; // preserve original internal (already bypassed by wrapper, but be explicit)
       db = wrapWithRowLevelNamespace(db, rlnConfig);
       namespaceIsolated = true;
+      namespaceColumn = rlnConfig.columnName ?? namespaceColumn;
       // Ensure internal is the original unwrapped internal
       (db as any).internal = internal;
     }
@@ -2630,15 +2638,25 @@ export async function createDatafnServer<TContext = any>(
       options,
       db,
       crossNamespaceDb,
+      namespaceColumn,
       schema: schemaWithBuiltins,
-      searchResources: validatedSchema.resources
-        .filter((resource) => isIndexConfig(resource.indices) && (resource.indices.search ?? []).length > 0)
-        .map((resource) => resource.name),
       searchProvider: config.searchProvider,
       searchRegionId: multiRegionRuntime?.regionId,
       pluginHooks: plugins.flatMap((plugin) =>
         plugin.eraseNamespace ? [plugin.eraseNamespace.bind(plugin)] : []),
       directories: permissionDirectoryRetryRuntimes,
+      recordDeletes: async (changeNamespace, changes) => {
+        const changeTracking = new ChangeTrackingService(db!, changeNamespace, sequenceStore);
+        const seqs = await changeTracking.getNextServerSeqBatch(changes.length);
+        await changeTracking.recordChanges(changes.map((change, index) => ({
+          serverSeq: seqs[index],
+          resource: change.resource,
+          id: change.id,
+          op: "delete" as const,
+          record: change.record,
+        })));
+      },
+      logger,
     });
     logger.info("Erased namespace", {
       operation: "namespace-erase",
@@ -2650,7 +2668,13 @@ export async function createDatafnServer<TContext = any>(
       type: "datafn.namespace.erased",
       severity: "info",
       outcome: "ok",
-      metadata: { namespace, deleted: { ...result.deleted }, total: result.total },
+      metadata: {
+        namespace,
+        deleted: { ...result.deleted },
+        total: result.total,
+        tombstones: result.tombstones,
+        pendingDirectoryTasks: result.pendingDirectoryTasks,
+      },
     });
     return result;
   };

@@ -791,23 +791,46 @@ app.use("/", toExpress(server.router));
 for one namespace, for example from an account-deletion job:
 
 ```typescript
-const { deleted, total } = await server.eraseNamespace("user:alice");
+const { deleted, total, tombstones, pendingDirectoryTasks } =
+  await server.eraseNamespace("user:alice");
 ```
 
 It removes the namespace's resource rows (including KV and other built-ins),
-many-many join rows, change log, revisions, idempotency and seed rows, sync
-metadata and permission-directory outbox rows; its public links (with their
-directory entries) and the grants and sharing edges it issued; and the
+many-many join rows, change-log payloads, revisions, idempotency and seed
+rows; its public links (with their directory entries) and the grants and
+sharing edges it issued, legacy per-resource grant tables included; and the
 grants, memberships and hierarchy edges its principals hold in other
 namespaces. The namespace itself is taken as its principal (`user:alice`);
 pass `{ principalIds: ["user:alice"] }` when the namespace is not one.
-Searchable records are removed from the search provider first.
+Every resource's records are removed from the search provider first.
+
+What clients see:
+
+- Each erased record gets an id-only delete change (no payload), so every
+  device that still syncs the namespace, its own or a grantee's, drops the
+  record on its next pull. Pass `{ tombstones: false }` to keep nothing in
+  the change log when no client can sync the namespace again.
+- A grant or membership removed from another namespace gets the delete change
+  an unshare records there, so members of an erased principal lose what it
+  was granted.
+- The namespace's sequence counter (`__datafn_meta`, or the atomic store's
+  key) is kept: a reused namespace id continues above every cursor a client
+  holds, instead of restarting at 1.
+
+Behavior:
 
 - Idempotent: each step deletes by predicate, so a call after a partial
-  failure completes the erase, and a later call returns `total: 0`.
+  failure completes the erase, and a later call returns `total: 0`. Records
+  are tombstoned before they are deleted, and a retry keeps the tombstones.
 - Public links and grants go first, so an interrupted erase stops serving
-  them before it reaches the records.
-- Emits `datafn.namespace.erased` with the rows removed per table.
+  them before it reaches the records. Join rows go before records, and a
+  record that references another resource's record goes before it, so
+  database-enforced relations hold.
+- Pending permission-directory work of the namespace is applied, not
+  discarded. A task another drainer holds (or one waiting to retry) is left
+  to it and counted in `pendingDirectoryTasks`; a later call settles it too.
+- Emits `datafn.namespace.erased` with the rows removed per table, the
+  tombstones written and the pending directory tasks.
 - Stop accepting the namespace's requests first (for example by revoking its
   sessions): a write that commits during the erase can leave rows that a
   second call removes.

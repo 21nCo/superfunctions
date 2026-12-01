@@ -7,18 +7,26 @@
  * describe: a failure between the two leaves the rows, and the next call
  * finds and removes both. Public links and grants go first, so an
  * interrupted erase stops serving links before it reaches the records.
+ *
+ * Clients learn of the erase through the change log, as they learn of any
+ * delete: every erased record gets an id-only delete change (no payload)
+ * before its row goes, and each grant or membership removed from a
+ * surviving namespace gets the delete change an unshare records there. The
+ * namespace's sequence counter is kept, so those changes, and any written
+ * after the namespace id is reused, sort after every cursor a client holds.
  */
 
 import {
   endpointList,
   getRelationJoinTableName,
-  resolveCapabilities,
   type DatafnSchema,
 } from "@datafn/core";
 import type { Adapter, DeleteManyParams } from "@superfunctions/db";
 
 import { ensureInternalTable, listNamespacedInternalTables } from "./execution/internal-tables.js";
 import { getLegacyPermissionsTable } from "./execution/migration/spv2.js";
+import { drainNamespacePermissionDirectoryOutbox } from "./execution/mutation/permission-directory-outbox.js";
+import type { DatafnLogger } from "./logger.js";
 import {
   deleteDatafnPermissionGrant,
   type DatafnMultiRegionRuntimeConfig,
@@ -28,9 +36,11 @@ import type { SearchProvider } from "./search-provider.js";
 const GLOBAL_PERMISSIONS_TABLE = "__datafn_permissions_global";
 const PRINCIPAL_MEMBERSHIPS_TABLE = "__datafn_principal_memberships";
 const PRINCIPAL_HIERARCHY_TABLE = "__datafn_principal_hierarchy";
-/** Sequence metadata goes last, so a retry still finds an incomplete namespace's state. */
+const CHANGES_TABLE = "__datafn_changes";
+const OUTBOX_TABLE = "__datafn_permission_directory_outbox";
+/** Holds only the namespace's sequence counter, which the erase keeps. */
 const SYNC_META_TABLE = "__datafn_meta";
-const SEARCH_BATCH_SIZE = 500;
+const PAGE_SIZE = 500;
 
 export interface DatafnNamespaceEraseOptions {
   /**
@@ -40,6 +50,13 @@ export interface DatafnNamespaceEraseOptions {
    * the namespace's owner (for example `user:alice`).
    */
   principalIds?: readonly string[];
+  /**
+   * Record an id-only delete change for every erased record, so devices
+   * that still sync the namespace (its own, or grantees') drop their copies.
+   * Default `true`. With `false`, nothing of the namespace stays in the
+   * change log: use it only when no client can sync the namespace again.
+   */
+  tombstones?: boolean;
 }
 
 export interface DatafnNamespaceEraseResult {
@@ -48,6 +65,14 @@ export interface DatafnNamespaceEraseResult {
   deleted: Record<string, number>;
   /** Sum of `deleted`. Zero on a call that found nothing left to erase. */
   total: number;
+  /** Id-only delete changes recorded in the erased namespace in this call. */
+  tombstones: number;
+  /**
+   * Permission-directory tasks of the namespace left for their drainer (held
+   * by another drainer, waiting to retry, or owned by another region). Each
+   * removes its directory entry when it runs; a later call settles them too.
+   */
+  pendingDirectoryTasks: number;
 }
 
 export type DatafnNamespaceEraseErrorCode =
@@ -70,6 +95,13 @@ export type DatafnNamespaceEraseHook = (input: {
   namespace: string;
 }) => Promise<Record<string, number>>;
 
+/** An id-only delete change for the change log of `namespace`. */
+export interface NamespaceEraseChange {
+  resource: string;
+  id: string;
+  record: Record<string, unknown> | null;
+}
+
 export interface NamespaceEraseInput {
   namespace: string;
   options?: DatafnNamespaceEraseOptions;
@@ -77,14 +109,18 @@ export interface NamespaceEraseInput {
   db: Adapter;
   /** The unwrapped adapter, for grants the namespace holds in other namespaces. */
   crossNamespaceDb: Adapter;
+  /** The row-level namespace column of `crossNamespaceDb` rows. */
+  namespaceColumn: string;
   /** Schema with built-in and plugin-owned resources. */
   schema: DatafnSchema;
-  /** Resources the search provider indexes. */
-  searchResources: readonly string[];
+  /** When set, every resource is de-indexed, as the mutation path indexes every resource. */
   searchProvider?: SearchProvider;
   searchRegionId?: string;
   pluginHooks: readonly DatafnNamespaceEraseHook[];
   directories: readonly DatafnMultiRegionRuntimeConfig[];
+  /** Records delete changes in `namespace`'s change log with fresh sequence numbers. */
+  recordDeletes: (namespace: string, changes: readonly NamespaceEraseChange[]) => Promise<void>;
+  logger?: DatafnLogger;
 }
 
 export function assertErasableNamespace(namespace: unknown): asserts namespace is string {
@@ -98,7 +134,7 @@ export function assertErasableNamespace(namespace: unknown): asserts namespace i
 
 /**
  * True for the error raised for a table that was never created, or a model
- * the adapter has no table for (Kysely and Drizzle). Such a table holds no
+ * the adapter has no table for (Kysely, Drizzle and Prisma). Such a table holds no
  * rows this adapter can reach, so there is nothing to erase in it.
  */
 function isMissingRelationError(error: unknown): boolean {
@@ -106,7 +142,7 @@ function isMissingRelationError(error: unknown): boolean {
     const code = (current as { code?: unknown }).code;
     if (code === "42P01" || code === "P2021") return true;
     const message = current instanceof Error ? current.message : String(current);
-    if (/relation "[^"]+" does not exist|no such table|no table mapping for model/i.test(message)) return true;
+    if (/relation "[^"]+" does not exist|no such table|no table mapping for model|no model mapping for/i.test(message)) return true;
     current = (current as { cause?: unknown }).cause;
   }
   return false;
@@ -122,14 +158,6 @@ async function onDemand<T>(work: () => Promise<T>, empty: T): Promise<T> {
   }
 }
 
-function isShareable(schema: DatafnSchema, resourceName: string): boolean {
-  const resource = schema.resources.find((entry) => entry.name === resourceName);
-  if (!resource) return false;
-  return resolveCapabilities(schema.capabilities, resource.capabilities).some(
-    (entry) => typeof entry === "object" && entry !== null && "shareable" in entry,
-  );
-}
-
 function joinTables(schema: DatafnSchema): string[] {
   const tables = new Set<string>();
   for (const relation of schema.relations ?? []) {
@@ -141,13 +169,57 @@ function joinTables(schema: DatafnSchema): string[] {
   return [...tables].sort();
 }
 
-/** Actor IDs whose canonical principal is one of `principals` (`alice` is `user:alice`). */
-function actorIdsFor(principals: readonly string[]): string[] {
+/**
+ * Resources ordered so every row that may reference another resource's row
+ * (a many-one `from`, a one-many or htree `to`) is deleted before the row it
+ * references. Resources in a reference cycle keep their schema order.
+ */
+export function childrenFirst(schema: DatafnSchema): string[] {
+  const names = schema.resources.map((resource) => resource.name);
+  const known = new Set(names);
+  const parentsOf = new Map<string, Set<string>>(names.map((name) => [name, new Set<string>()]));
+  for (const relation of schema.relations ?? []) {
+    let children: string[];
+    let parents: string[];
+    if (relation.type === "many-one") {
+      children = endpointList(relation.from);
+      parents = endpointList(relation.to);
+    } else if (relation.type === "one-many" || relation.type === "htree") {
+      children = endpointList(relation.to);
+      parents = endpointList(relation.from);
+    } else {
+      continue;
+    }
+    for (const child of children) {
+      for (const parent of parents) {
+        if (child !== parent && known.has(child) && known.has(parent)) parentsOf.get(child)!.add(parent);
+      }
+    }
+  }
+  const ordered: string[] = [];
+  const remaining = new Set(names);
+  const unreferenced = (name: string) =>
+    ![...remaining].some((other) => parentsOf.get(other)!.has(name));
+  while (remaining.size > 0) {
+    const next = [...remaining].find(unreferenced) ?? [...remaining][0];
+    ordered.push(next);
+    remaining.delete(next);
+  }
+  return ordered;
+}
+
+/**
+ * Actor IDs whose canonical principal is one of `principals`: `user:alice`
+ * is the principal of actor `alice`. An actor ID containing a colon is its
+ * own principal (canonicalizeActorPrincipal), so `user:idp:alice` maps to no
+ * other actor and the distinct actor `idp:alice` is not matched.
+ */
+export function actorIdsFor(principals: readonly string[]): string[] {
   const actors = new Set<string>(principals);
   for (const principal of principals) {
-    if (principal.startsWith("user:") && principal.length > "user:".length) {
-      actors.add(principal.slice("user:".length));
-    }
+    if (!principal.startsWith("user:")) continue;
+    const actor = principal.slice("user:".length).trim();
+    if (actor.length > 0 && !actor.includes(":")) actors.add(actor);
   }
   return [...actors];
 }
@@ -165,134 +237,204 @@ export async function eraseDatafnNamespace(
     ),
   ];
   const actors = actorIdsFor(principals);
-  const deleted: Record<string, number> = {};
+  const writeTombstones = input.options?.tombstones !== false;
+  // Resource names are arbitrary strings (`__proto__`, `constructor`).
+  const counts = new Map<string, number>();
   const add = (key: string, count: number) => {
-    deleted[key] = (deleted[key] ?? 0) + count;
+    counts.set(key, (counts.get(key) ?? 0) + count);
   };
+  let tombstones = 0;
 
-  // Directory first, rows second: see the module comment.
-  const eraseGrants = async (
-    adapter: Adapter,
-    params: Omit<DeleteManyParams, "model">,
-  ): Promise<number> => {
-    if (input.directories.length > 0) {
-      const grants = await onDemand(
-        () => adapter.findMany<Record<string, unknown>>({ model: GLOBAL_PERMISSIONS_TABLE, ...params }),
-        [],
-      );
-      for (const grant of grants) {
-        if (typeof grant.id !== "string") continue;
-        for (const directory of input.directories) {
-          await deleteDatafnPermissionGrant({
-            id: grant.id,
-            resourceType: String(grant.resourceType ?? ""),
-            resourceNs: String(grant.resourceNs ?? ""),
-            resourceId: typeof grant.resourceId === "string" ? grant.resourceId : null,
-            principalId: String(grant.principalId ?? ""),
-          }, directory);
-        }
-      }
+  const removeDirectoryEntry = async (grant: Record<string, unknown>) => {
+    if (typeof grant.id !== "string") return;
+    for (const directory of input.directories) {
+      await deleteDatafnPermissionGrant({
+        id: grant.id,
+        resourceType: String(grant.resourceType ?? ""),
+        resourceNs: String(grant.resourceNs ?? ""),
+        resourceId: typeof grant.resourceId === "string" ? grant.resourceId : null,
+        principalId: String(grant.principalId ?? ""),
+      }, directory);
     }
-    return onDemand(() => adapter.deleteMany({ model: GLOBAL_PERMISSIONS_TABLE, ...params }), 0);
   };
 
   // 1. Plugin-owned storage: public links stop resolving here.
   for (const hook of input.pluginHooks) {
-    for (const [key, count] of Object.entries(await hook({ database: db, namespace }))) {
-      add(key, count);
-    }
+    const removed = await onDemand(() => hook({ database: db, namespace }), {});
+    for (const [key, count] of Object.entries(removed)) add(key, count);
   }
 
-  // 2. Grants the namespace issued, and its sharing edges.
-  add(GLOBAL_PERMISSIONS_TABLE, await eraseGrants(db, { where: [], namespace }));
-  const shareable = schema.resources.filter((resource) => isShareable(schema, resource.name));
-  for (const resource of shareable) {
-    const table = getLegacyPermissionsTable(resource.name);
-    add(table, await onDemand(() => db.deleteMany({ model: table, where: [], namespace }), 0));
+  // 2. Grants the namespace issued (directory first), and its sharing edges.
+  // The namespace's own records are tombstoned below, which revokes them for
+  // every grantee that syncs the namespace.
+  if (input.directories.length > 0) {
+    const grants = await onDemand(
+      () => db.findMany<Record<string, unknown>>({ model: GLOBAL_PERMISSIONS_TABLE, where: [], namespace }),
+      [],
+    );
+    for (const grant of grants) await removeDirectoryEntry(grant);
   }
-  for (const table of [PRINCIPAL_MEMBERSHIPS_TABLE, PRINCIPAL_HIERARCHY_TABLE]) {
+  add(GLOBAL_PERMISSIONS_TABLE, await onDemand(
+    () => db.deleteMany({ model: GLOBAL_PERMISSIONS_TABLE, where: [], namespace }),
+    0,
+  ));
+  // Legacy per-resource grant tables of every resource, shareable or not
+  // (a resource may have stopped being shareable); absent tables are empty.
+  const legacyTables = [...new Set(schema.resources.map((resource) => getLegacyPermissionsTable(resource.name)))];
+  for (const table of [...legacyTables, PRINCIPAL_MEMBERSHIPS_TABLE, PRINCIPAL_HIERARCHY_TABLE]) {
     add(table, await onDemand(() => db.deleteMany({ model: table, where: [], namespace }), 0));
   }
 
-  // 3. Grants and edges the namespace's principals hold in other namespaces.
+  // 3. Settle the namespace's permission-directory outbox now that its grants
+  // are gone: each task applies the directory delete its grant now needs.
+  // Tasks another drainer holds stay, so a drainer whose directory write
+  // lands after this erase keeps its retry. Without a directory nothing can
+  // apply them.
+  for (const directory of input.directories) {
+    await drainNamespacePermissionDirectoryOutbox(db, namespace, directory, input.logger);
+  }
+  await ensureInternalTable(db, OUTBOX_TABLE);
+  if (input.directories.length === 0) {
+    add(OUTBOX_TABLE, await db.internal.delete(OUTBOX_TABLE, [{ field: "namespace", op: "eq", value: namespace }]));
+  }
+  const pendingDirectoryTasks = input.directories.length === 0
+    ? 0
+    : (await db.internal.findMany(OUTBOX_TABLE, [{ field: "namespace", op: "eq", value: namespace }])).length;
+
+  // 4. Grants and edges the namespace's principals hold in other namespaces.
+  // Each is removed as an unshare removes it: its delete change is recorded
+  // in the surviving namespace first (memberships before the grants they
+  // conferred, so a member's pull revokes what the membership granted), then
+  // the directory entry, then the row.
   if (principals.length > 0) {
-    add(GLOBAL_PERMISSIONS_TABLE, await eraseGrants(crossNamespaceDb, {
-      where: [{ field: "principalId", operator: "in", value: principals }],
-    }));
-    for (const resource of shareable) {
-      const table = getLegacyPermissionsTable(resource.name);
+    const held: Array<[string, string, readonly string[]]> = [
+      [PRINCIPAL_MEMBERSHIPS_TABLE, "actorId", actors],
+      [PRINCIPAL_MEMBERSHIPS_TABLE, "principalId", principals],
+      [PRINCIPAL_HIERARCHY_TABLE, "principalId", principals],
+      [PRINCIPAL_HIERARCHY_TABLE, "parentPrincipalId", principals],
+      [GLOBAL_PERMISSIONS_TABLE, "principalId", principals],
+    ];
+    for (const [table, field, values] of held) {
+      add(table, await eraseHeldRows(input, table, field, values, removeDirectoryEntry));
+    }
+    for (const table of legacyTables) {
       add(table, await onDemand(() => crossNamespaceDb.deleteMany({
         model: table,
         where: [{ field: "userId", operator: "in", value: actors }],
       }), 0));
     }
-    const edges: Array<[string, string, string[]]> = [
-      [PRINCIPAL_MEMBERSHIPS_TABLE, "actorId", actors],
-      [PRINCIPAL_MEMBERSHIPS_TABLE, "principalId", principals],
-      [PRINCIPAL_HIERARCHY_TABLE, "principalId", principals],
-      [PRINCIPAL_HIERARCHY_TABLE, "parentPrincipalId", principals],
-    ];
-    for (const [table, field, values] of edges) {
-      add(table, await onDemand(() => crossNamespaceDb.deleteMany({
-        model: table,
-        where: [{ field, operator: "in", value: values }],
-      }), 0));
-    }
   }
 
-  // 4. Resource rows (application, KV and other built-ins) and join rows.
-  const searchResources = new Set(input.searchProvider ? input.searchResources : []);
-  for (const resource of schema.resources) {
-    add(resource.name, await onDemand(() => searchResources.has(resource.name)
-      ? eraseIndexedModel(input, resource.name)
-      : db.deleteMany({ model: resource.name, where: [], namespace }), 0));
-  }
+  // 5. Join rows, then resource rows with every row that references another
+  // deleted before it, so database-enforced relations hold at each step.
   for (const table of joinTables(schema)) {
     add(table, await onDemand(() => db.deleteMany({ model: table, where: [], namespace }), 0));
   }
-
-  // 5. Change log, revisions, idempotency, seed, outbox; sequence metadata last.
-  const internalTables = listNamespacedInternalTables().filter((table) => table !== SYNC_META_TABLE);
-  for (const table of [...internalTables, SYNC_META_TABLE]) {
-    await ensureInternalTable(db, table);
-    add(table, await db.internal.delete(table, [{ field: "namespace", op: "eq", value: namespace }]));
+  for (const resource of childrenFirst(schema)) {
+    const erased = await onDemand(() => eraseResource(input, resource, writeTombstones), null);
+    add(resource, erased?.deleted ?? 0);
+    tombstones += erased?.tombstones ?? 0;
   }
 
-  const total = Object.values(deleted).reduce((sum, count) => sum + count, 0);
-  return { namespace, deleted, total };
+  // 6. Change log (payload rows; id-only deletes stay as the clients'
+  // tombstones unless tombstones are off), revisions, idempotency and seed
+  // rows. The sequence counter (__datafn_meta, or the atomic store's key)
+  // stays: a reused namespace id continues above every cursor ever issued.
+  const internalTables = listNamespacedInternalTables()
+    .filter((table) => table !== SYNC_META_TABLE && table !== OUTBOX_TABLE);
+  for (const table of internalTables) {
+    await ensureInternalTable(db, table);
+    add(table, await db.internal.delete(table, [
+      { field: "namespace", op: "eq", value: namespace },
+      ...(table === CHANGES_TABLE && writeTombstones ? [{ field: "op", op: "ne" as const, value: "delete" }] : []),
+    ]));
+  }
+
+  const deleted: Record<string, number> = Object.create(null);
+  let total = 0;
+  for (const [key, count] of counts) {
+    deleted[key] = count;
+    total += count;
+  }
+  return { namespace, deleted, total, tombstones, pendingDirectoryTasks };
 }
 
-/** Removes a searchable resource's rows from the index before the database, batch by batch. */
-async function eraseIndexedModel(input: NamespaceEraseInput, model: string): Promise<number> {
-  const { db, namespace, searchProvider } = input;
-  let total = 0;
-  for (;;) {
-    const rows = await db.findMany<Record<string, unknown>>({
-      model,
-      where: [],
-      namespace,
-      select: ["id"],
-      limit: SEARCH_BATCH_SIZE,
+/**
+ * Removes the rows of `table` in any namespace whose `field` is one of
+ * `values`, recording each removal in the row's namespace first.
+ */
+async function eraseHeldRows(
+  input: NamespaceEraseInput,
+  table: string,
+  field: string,
+  values: readonly string[],
+  removeDirectoryEntry: (grant: Record<string, unknown>) => Promise<void>,
+): Promise<number> {
+  const rows = await onDemand(() => input.crossNamespaceDb.findMany<Record<string, unknown>>({
+    model: table,
+    where: [{ field, operator: "in", value: [...values] }],
+  }), []);
+  let removed = 0;
+  for (const row of rows) {
+    const rowNamespace = row[input.namespaceColumn];
+    if (typeof row.id !== "string" || typeof rowNamespace !== "string") continue;
+    if (rowNamespace !== input.namespace) {
+      const { [input.namespaceColumn]: _ns, ...record } = row;
+      await input.recordDeletes(rowNamespace, [{ resource: table, id: row.id, record }]);
+    }
+    if (table === GLOBAL_PERMISSIONS_TABLE) await removeDirectoryEntry(row);
+    removed += await input.db.deleteMany({
+      model: table,
+      where: [{ field: "id", operator: "eq", value: row.id }],
+      namespace: rowNamespace,
     });
-    const ids = rows.map((row) => row.id).filter((id): id is string => typeof id === "string");
-    if (ids.length === 0) break;
-    await searchProvider!.updateIndices({
-      resource: model,
-      records: ids.map((id) => ({
-        id,
-        __ns: namespace,
-        ...(input.searchRegionId ? { __region: input.searchRegionId } : {}),
-      })),
-      operation: "delete",
-    });
-    const removed = await db.deleteMany({
-      model,
-      where: [{ field: "id", operator: "in", value: ids }],
-      namespace,
-    });
-    total += removed;
-    if (removed === 0 || rows.length < SEARCH_BATCH_SIZE) break;
   }
-  // Rows without a string id are not indexed; remove whatever remains.
-  return total + await db.deleteMany({ model, where: [], namespace });
+  return removed;
+}
+
+/**
+ * Tombstones and de-indexes a resource's rows page by page, then deletes them
+ * in one statement (so self-references hold). Rows are deleted only after
+ * every one of them is tombstoned, so a retry never loses a tombstone.
+ */
+async function eraseResource(
+  input: NamespaceEraseInput,
+  model: string,
+  writeTombstones: boolean,
+): Promise<{ deleted: number; tombstones: number }> {
+  const { db, namespace, searchProvider } = input;
+  let tombstones = 0;
+  if (writeTombstones || searchProvider) {
+    let after: string | undefined;
+    for (;;) {
+      const rows = await db.findMany<Record<string, unknown>>({
+        model,
+        where: after === undefined ? [] : [{ field: "id", operator: "gt", value: after }],
+        namespace,
+        select: ["id"],
+        orderBy: [{ field: "id", direction: "asc" }],
+        limit: PAGE_SIZE,
+      });
+      const ids = rows.map((row) => row.id).filter((id): id is string => typeof id === "string");
+      if (ids.length > 0 && searchProvider) {
+        await searchProvider.updateIndices({
+          resource: model,
+          records: ids.map((id) => ({
+            id,
+            __ns: namespace,
+            ...(input.searchRegionId ? { __region: input.searchRegionId } : {}),
+          })),
+          operation: "delete",
+        });
+      }
+      if (ids.length > 0 && writeTombstones) {
+        await input.recordDeletes(namespace, ids.map((id) => ({ resource: model, id, record: null })));
+        tombstones += ids.length;
+      }
+      if (rows.length < PAGE_SIZE || ids.length === 0) break;
+      after = ids[ids.length - 1];
+    }
+  }
+  const deleted = await db.deleteMany({ model, where: [], namespace } satisfies DeleteManyParams);
+  return { deleted, tombstones };
 }
