@@ -656,9 +656,9 @@ export function sameShape(value: object, shape: Shape, now = safe(() => shapeOf(
   return Array.isArray(now) && Array.isArray(shape) ? now.length === shape.length && now.every((key, i) => key === shape[i]) : now === shape;
 }
 
-/** The admitted slots, each read on its own while it is still an own enumerable member: a lost or throwing slot calls lost (an array keeps its position, undefined), never an inherited value. */
+/** The admitted slots, each read only while it is still an own enumerable member: a lost slot or a throwing membership check calls lost (an array keeps its position, undefined), never an inherited value; a throwing getter still ends the walk. */
 export function entriesOf(value: object, shape: Shape, lost: () => void): Array<[string | number, unknown]> {
-  const read = (key: string | number): Array<[string | number, unknown]> => { try { if (Object.prototype.propertyIsEnumerable.call(value, key)) return [[key, (value as Record<string | number, unknown>)[key]]]; if (typeof key === "string" || key in value) lost(); } catch { lost(); } return typeof key === "number" ? [[key, undefined]] : []; };
+  const read = (key: string | number): Array<[string | number, unknown]> => { let own = false; try { own = Object.prototype.propertyIsEnumerable.call(value, key); if (!own && (typeof key === "string" || key in value)) lost(); } catch { lost(); } return own ? [[key, (value as Record<string | number, unknown>)[key]]] : typeof key === "number" ? [[key, undefined]] : []; };
   return (typeof shape === "number" ? Array.from({ length: shape }, (_, i) => i) : shape).flatMap(read);
 }
 
