@@ -391,7 +391,8 @@ const AUTHFN_ROUTING_SCOPE_META = 'authfnRoutingScope';
 /**
  * `routing.scope: 'global'` declares a first-party AuthFn global handler (discovery, region
  * lookup), which a regional cell serves without a gateway routing assertion. Every other route
- * on a cell needs a verified routing assertion.
+ * on a cell needs a verified routing assertion. First-party plugins pin core exactly and are
+ * released with it, so their global handlers carry this declaration.
  */
 export function createAuthFnRouteMeta(
   operationId: string,
@@ -410,18 +411,8 @@ export function createAuthFnRouteMeta(
   };
 }
 
-// First-party global handlers released before the declaration existed, matched by their
-// existing operation IDs so released plugins keep serving discovery and region lookup.
-const RELEASED_GLOBAL_OPERATIONS: Readonly<Record<string, string>> = {
-  'GET /.well-known/oauth-authorization-server': 'oauthAuthorizationServerMetadata',
-  'GET /environment': 'getEnvironment',
-  'POST /regions/lookup': 'lookupRegion'
-};
-
 function isAuthFnGlobalRoute(route: Route): boolean {
-  if (route.meta?.[AUTHFN_ROUTING_SCOPE_META] === 'global') return true;
-  const operationId = RELEASED_GLOBAL_OPERATIONS[`${route.method} ${route.path}`];
-  return operationId !== undefined && route.meta?.openapi?.operationId === operationId;
+  return route.meta?.[AUTHFN_ROUTING_SCOPE_META] === 'global';
 }
 
 export async function readOptionalJson<T extends Record<string, unknown>>(

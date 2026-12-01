@@ -1115,6 +1115,64 @@ describe('AuthFn gateway resource failure settling', () => {
     expect(JSON.stringify(body)).not.toContain('executionStarted');
   });
 
+  it('keeps a claim fenced through the last second the cell accepts its assertion', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const directory = createInMemoryAuthFnPlacementDirectory([placement('person:ada', 'us-east-1', 1)]);
+    // A shared store that expires a claim once its clock reaches the supplied second.
+    const claims = new Map<string, number>();
+    const replayStore = {
+      async claim(nonce: string, expiresAt: number) {
+        const current = Math.floor(Date.now() / 1000);
+        for (const [key, expiry] of claims) if (expiry <= current) claims.delete(key);
+        if (claims.has(nonce)) return false;
+        claims.set(nonce, expiresAt);
+        return true;
+      }
+    };
+    const middleware = createAuthFnCellPlacementMiddleware({ basePath: '/auth' }, {
+      routing: {
+        mode: 'gateway',
+        publicAuthority: AUTHORITY,
+        placementDirectory: directory,
+        identityKeyForIdentifier: (identifier) => identifier,
+        identityKeyForUserId: (userId) => userId,
+        cell: { regionId: 'us-east-1', audience: 'cell:us-east-1', keyring, replayStore }
+      }
+    }, { unsignedGlobalRoutes: 'none' })!;
+    let executions = 0;
+    const handler = async () => { executions += 1; return Response.json({ ok: true }); };
+    const gateway = createAuthFnCanonicalGateway<Middleware>({
+      publicAuthority: AUTHORITY,
+      placementDirectory: directory,
+      keyring,
+      resolveIdentity: () => ({ identityKey: 'person:ada' }),
+      selectInitialRegion: () => 'us-east-1',
+      resolveCell: (regionId) => ({ regionId, audience: `cell:${regionId}`, target: middleware }),
+      async dispatch(target, request) {
+        // The first delivery runs and its response is lost; the redelivery arrives in the last
+        // second the cell accepts (expiresAt plus the default 5-second skew).
+        await target(request.clone(), {} as never, handler);
+        const token = request.headers.get('x-authfn-routing-assertion')!;
+        const { expiresAt } = JSON.parse(Buffer.from(token.split('.')[0]!, 'base64url').toString('utf8')) as {
+          expiresAt: number;
+        };
+        vi.setSystemTime((expiresAt + 5) * 1000);
+        return target(request, {} as never, handler);
+      },
+      resourceRoutes: { classify: () => 'api', resolveIdentity: () => ({ identityKey: 'person:ada' }), challenge }
+    });
+    const response = await gateway.handle(new Request(`${AUTHORITY}/v1/demo/items`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-bearer-ada' },
+      body: '{}'
+    }));
+    expect(executions).toBe(1);
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: 'AUTHFN_ROUTING_CELL_UNAVAILABLE', retryable: false }
+    });
+  });
+
   it('never reports a request as unexecuted when the replay store cannot claim its nonce', async () => {
     const directory = createInMemoryAuthFnPlacementDirectory([placement('person:ada', 'us-east-1', 1)]);
     const middleware = createAuthFnCellPlacementMiddleware({ basePath: '/auth' }, {

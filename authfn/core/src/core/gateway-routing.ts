@@ -979,7 +979,9 @@ export function createAuthFnCellPlacementMiddleware(
       if (assertion.kind !== 'request') throw new AuthFnRoutingAssertionInvalidError();
       await validateRequestAssertion(assertion, request, cell.audience);
       unclaimed = true;
-      if (!await cell.replayStore.claim(assertion.nonce, assertion.expiresAt + skew)) {
+      // Retain the claim one second past the last second the cell accepts this assertion, so a
+      // store that expires a claim at its expiry second still fences every accepted redelivery.
+      if (!await cell.replayStore.claim(assertion.nonce, assertion.expiresAt + skew + 1)) {
         throw new AuthFnRoutingAssertionInvalidError('Gateway routing assertion was replayed');
       }
       // The window can close while the body is validated; a claim made after it closed cannot

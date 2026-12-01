@@ -240,7 +240,8 @@ describe('AuthFn canonical gateway routing', () => {
     });
 
     expect((await gateway.handle(identityRequest())).status).toBe(200);
-    expect(replayExpiries).toEqual([Math.floor(fixedNow / 1000) + 25]);
+    // The last accepted second is expiresAt + skew; the claim outlasts it by one second.
+    expect(replayExpiries).toEqual([Math.floor(fixedNow / 1000) + 26]);
     expect(forwardedRequest).toBeDefined();
     expect((await cell.handle(forwardedRequest!)).status).toBe(401);
     expect(effects).toEqual(['us-east-1']);
@@ -849,22 +850,6 @@ describe('AuthFn canonical runtime', () => {
           hostRuns += 1;
           return Response.json({ plugin: true });
         }
-      },
-      {
-        // A released OAuth provider registers discovery without the declaration.
-        method: 'GET',
-        path: '/.well-known/oauth-authorization-server',
-        meta: createAuthFnRouteMeta('oauthAuthorizationServerMetadata', 'Released metadata', { mode: 'none' }),
-        handler: () => Response.json({ released: true })
-      },
-      {
-        method: 'GET',
-        path: '/.well-known/openid-configuration',
-        meta: createAuthFnRouteMeta('oauthAuthorizationServerMetadata', 'Reused operation ID', { mode: 'none' }),
-        handler: () => {
-          hostRuns += 1;
-          return Response.json({ plugin: true });
-        }
       }
     ]);
     router.addRoute({
@@ -876,15 +861,12 @@ describe('AuthFn canonical runtime', () => {
       }
     });
 
-    const released = await router.handle(new Request('https://eu.internal.example.com/auth/.well-known/oauth-authorization-server'));
-    expect(released.status).toBe(200);
     const own = await router.handle(new Request('https://eu.internal.example.com/auth/.well-known/authfn-test'));
     expect(own.status).toBe(200);
     await expect(own.json()).resolves.toEqual({ authfn: true });
     for (const request of [
       new Request('https://eu.internal.example.com/auth/.well-known/host-resource'),
       new Request('https://eu.internal.example.com/auth/.well-known/plugin-resource'),
-      new Request('https://eu.internal.example.com/auth/.well-known/openid-configuration'),
       new Request('https://eu.internal.example.com/auth/regions/lookup', { method: 'POST', body: '{}' })
     ]) {
       const refused = await router.handle(request);
