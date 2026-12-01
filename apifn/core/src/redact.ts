@@ -584,12 +584,12 @@ function redactSegments(pathname: View, l: Ledger, depth: number): void {
     const parsed = credential || !userinfo ? undefined : safe(() => new URL(nested.text), undefined);
     if (credential || (userinfo && !parsed?.username && !parsed?.password)) {
       if (start === 0) cut.add(keyed);
-      const pieces = [percentDecode(own), own, percentDecode(segments[keyed].slice(eq + 1)), segments[keyed].slice(eq + 1)];
-      // A cut inside an earlier one's tail records its own value; the tail ends at a dot segment.
+      // A cut inside an earlier one's tail records its own value only (its tail is the earlier cut's, decoded once); the tail ends at a dot segment.
       if (at < cutTo) {
-        mask(ctx, key, pieces);
+        mask(ctx, key, () => [percentDecode(own), own]);
         continue;
       }
+      const pieces = [percentDecode(own), own, percentDecode(segments[keyed].slice(eq + 1)), segments[keyed].slice(eq + 1)];
       let end = keyed + 1;
       while (end < segments.length && !isDot(segments[end])) end += 1;
       const tail = pathname.slice(at, (cutTo = end < segments.length ? offsets[end] - 1 : pathname.text.length));
@@ -661,6 +661,9 @@ function redactComponent(view: View, l: Ledger, depth: number): void {
 function hostHasKnown(registry: CredentialRegistry, host: string): boolean {
   return registry instanceof Registry ? registry.inHost(host) : registry.scrub(host) !== host;
 }
+/** A host name known as written, decoded or width-folded (each view the host check reads), so its mask ends where that name ends. */
+const knownHost = (registry: CredentialRegistry, name: string): boolean =>
+  name.length >= MIN_VALUE_LENGTH - 1 && [name, percentDecode(name), percentDecode(name).normalize("NFKC")].some((host) => hostHasKnown(registry, host));
 
 /**
  * A reference read as the parser resolves it against base (one with none, a special scheme without slashes, both on its
@@ -731,7 +734,7 @@ function readUrl(v: View, l: Ledger, depth: number, base: string | undefined, pa
     // A URL spanning a path's segments (the outer reading reads its path) loses its userinfo (above) and a known host as written
     // (KNOWN:00443;m=1, a port the parser rejects, keeps its port and the outer matrix parameter).
     const name = t.slice(hostStart, hostEnd).replace(/[:;].*$/, "");
-    if (path && auth) return put(l, v, hostStart, name.length >= MIN_VALUE_LENGTH - 1 && hostHasKnown(ctx.registry, percentDecode(name)) ? hostStart + name.length : hostStart, quiet(ctx));
+    if (path && auth) return put(l, v, hostStart, knownHost(ctx.registry, name) ? hostStart + name.length : hostStart, quiet(ctx));
     const prefix = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]*|^[\\/]{2}/.exec(t)?.[0].length ?? t.search(/[:@?#\;=]/);
     return void (prefix >= 0 && put(l, v, prefix, t.length, quiet(ctx)));
   }
@@ -742,9 +745,9 @@ function readUrl(v: View, l: Ledger, depth: number, base: string | undefined, pa
   // So does a known value crossing the userinfo's @ into the host (u:V@h, V@h registered): the userinfo removal wins over its marker.
   const crosses = auth !== undefined && at >= auth[0] && knownSpans(ctx.registry, t.slice(auth[0], hostEnd)).some(([start, end]) => start <= at - auth[0] && end > at + 1 - auth[0]);
   if (auth && !marked && url.hostname.length >= MIN_VALUE_LENGTH - 1 && (crosses || hosts.some((host) => host.length >= MIN_VALUE_LENGTH - 1 && hostHasKnown(ctx.registry, host)))) {
-    // In a path, a ; after a known host (https:/H;m=1, which the parser reads as the host) starts the outer path's matrix parameter: it stays.
+    // In a path, a ; after a known host (https:/H;m=1, which the parser reads as the host, written or encoded) starts the outer path's matrix parameter: it stays.
     const semi = path ? written.indexOf(";") : -1;
-    const end = semi > 0 && hostHasKnown(ctx.registry, written.slice(0, semi)) ? hostStart + semi : hostEnd;
+    const end = semi > 0 && knownHost(ctx.registry, written.slice(0, semi)) ? hostStart + semi : hostEnd;
     if (depth === 0) l.host = [...v.span(hostStart, end), mask(ctx, undefined, [url.hostname])];
     else put(l, v, hostStart, end, mask(ctx, undefined, [url.hostname]));
   }

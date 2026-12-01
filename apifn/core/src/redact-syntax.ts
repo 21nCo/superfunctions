@@ -251,7 +251,7 @@ export function safe<T, F>(work: () => T, fallback: F): T | F {
 
 /**
  * How a decoded parameter value is read: as a URL reference when it is rooted as one (a scheme with slashes, a
- * leading slash, ? or #) or the WHATWG parser reads it as an absolute URL (a special scheme then userinfo without slashes, a leading space or tab,
+ * leading slash, ? or #, or a dot-relative ./ or ../ as free text reads one) or the WHATWG parser reads it as an absolute URL (a special scheme then userinfo without slashes, a leading space or tab,
  * which the parser strips); such an absolute URL with an = is read as a parameter list too ("both", the union of
  * the two readings). Otherwise it is a parameter list when it has an = (email=u@x&access_token=V is a list, whatever
  * @ ? # it holds), a relative reference when it has @ ? or # (userinfo before a host), else not nested.
@@ -262,7 +262,7 @@ export function nestedKind(value: string): "url" | "params" | "both" | undefined
   // A special scheme alone (https:) never parses: not read, so a run of them costs no parser errors.
   if (schemeOf(text) && !(BARE_SCHEME.test(text) && SPECIAL_SCHEMES.has(text.toLowerCase())) && safe(() => new URL(value), undefined)) return value.includes("=") ? "both" : "url";
   // Leading C0 controls, spaces, tabs and newlines, which the parser removes, never hide a rooted reference (a space before // and userinfo).
-  if (!LEAD.test(text) && /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/?#]/.test(text)) return "url";
+  if (!LEAD.test(text) && /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^(?:\.\.?)?[\\/]|^[?#]/.test(text)) return "url";
   if (value.includes("=")) return "params";
   return /[@?#]/.test(value) ? "url" : undefined;
 }
