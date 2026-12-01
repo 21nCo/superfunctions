@@ -29,8 +29,10 @@ from filefn.server import (
     build_proxy_download_response,
     content_disposition,
     create_file_fn,
+    is_anonymous_principal,
     is_inline_safe_content_type,
 )
+from filefn.server.models import FileProviderContext
 
 PARITY_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "download_headers_parity.json"
 PARITY_CASES: List[Dict[str, Any]] = json.loads(PARITY_FIXTURE.read_text(encoding="utf-8"))["cases"]
@@ -153,18 +155,20 @@ def mount(fn: FileFn) -> Callable[[Dict[str, Any], Any, Any], Awaitable[None]]:
     async def app(scope: Dict[str, Any], receive: Any, send: Any) -> None:
         assert scope["type"] == "http"
         headers = {name.decode("latin-1"): value.decode("latin-1") for name, value in scope["headers"]}
-        principal = headers.get("x-test-principal")
-        ctx = SimpleNamespace(principalId=principal or "anonymous", tenantId="org_123", requestId="req_http")
+        # Mirrors the README adoption example: the host's auth leaves principalId as
+        # given (None when signed out) and every auth decision uses is_anonymous_principal.
+        ctx = FileProviderContext(principalId=headers.get("x-test-principal"), tenantId="org_123", requestId="req_http")
+        signed_in = not is_anonymous_principal(ctx.principalId)
         parts = scope["path"].strip("/").split("/")
         try:
             if parts[:2] == ["proxy", "files"] and parts[-1] == "download":
-                if not principal:
+                if not signed_in:
                     raise FileFnError("FILEFN_AUTH_REQUIRED", "Authentication required", 401)
                 version_id = parts[4] if len(parts) == 6 and parts[3] == "versions" else None
                 response = await fn.get_file_download_response({"fileId": parts[2], "versionId": version_id}, ctx)
             elif parts[:2] == ["proxy", "share-links"] and len(parts) == 4 and parts[3] == "download":
                 response = await fn.get_share_link_download_response(
-                    {"token": parts[2], "isAuthenticated": bool(principal)}, ctx
+                    {"token": parts[2], "isAuthenticated": signed_in}, ctx
                 )
             else:
                 raise FileFnError("FILEFN_NOT_FOUND", "Not found", 404)
@@ -346,6 +350,25 @@ async def test_share_route_keeps_link_checks_and_counts_nothing_it_refuses(serve
     signed_in = await served.client.get(f"/proxy/share-links/{share['token']}/download", headers=alice())
     assert_attachment(signed_in, "logo.svg")
     assert await share_downloads(served.db) == [1]
+
+
+@pytest.mark.parametrize(
+    "caller_headers",
+    [{}, {"x-test-principal": ""}, {"x-test-principal": "anonymous"}],
+    ids=["no-principal", "empty-principal", "anonymous-principal"],
+)
+async def test_documented_share_mount_refuses_every_unauthenticated_caller(
+    served: Any, caller_headers: Dict[str, str]
+) -> None:
+    # The README derives isAuthenticated with is_anonymous_principal; a default
+    # FileProviderContext() (principalId None) must not pass a requiresAuth link.
+    assert FileProviderContext().principalId is None
+    owner = SimpleNamespace(principalId="alice", tenantId="org_123")
+    share = await served.fn.create_share_link({"fileId": "png", "requiresAuth": True}, owner)
+    response = await served.client.get(f"/proxy/share-links/{share['token']}/download", headers=caller_headers)
+    assert response.status_code == 401
+    assert served.storage.opened == []
+    assert await share_downloads(served.db) == [0]
 
 
 async def test_share_headers_are_built_before_storage_opens_or_the_link_counts(served: Any) -> None:

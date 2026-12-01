@@ -1,3 +1,4 @@
+from .authz.ownership import ANONYMOUS_PRINCIPAL_ID, is_anonymous_principal
 from .core import (
     AuthConfig,
     DedupConfig,
@@ -74,4 +75,6 @@ __all__ = [
     "is_inline_safe_content_type",
     "INLINE_SAFE_CONTENT_TYPES",
     "MAX_CONTENT_DISPOSITION_LENGTH",
+    "is_anonymous_principal",
+    "ANONYMOUS_PRINCIPAL_ID",
 ]

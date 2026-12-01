@@ -1,6 +1,6 @@
 {
  "source": "filefn/server/src/download-headers.ts buildDownloadHeaders",
- "generatedFrom": "5789aeb4a3c02cd73856108a64bd4a9edbda6e10",
+ "generator": "filefn/server/src/__tests__/download-headers-python-parity.test.ts",
  "cases": [
   {
    "contentType": "image/png",

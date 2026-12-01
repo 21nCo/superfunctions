@@ -135,6 +135,7 @@ response helpers rather than the raw streams:
 ```python
 from fastapi import Request
 from fastapi.responses import StreamingResponse
+from filefn.server import is_anonymous_principal
 
 @app.get("/proxy/files/{file_id}/download")
 async def proxy_file(file_id: str, request: Request):
@@ -144,12 +145,17 @@ async def proxy_file(file_id: str, request: Request):
 
 @app.get("/proxy/share-links/{token}/download")
 async def proxy_share(token: str, request: Request):
-    ctx = await optional_auth(request)
+    ctx = await optional_auth(request)  # principalId is None for a signed-out caller
     download = await filefn.get_share_link_download_response(
-        {"token": token, "isAuthenticated": ctx.principalId != "anonymous"}, ctx
+        {"token": token, "isAuthenticated": not is_anonymous_principal(ctx.principalId)}, ctx
     )
     return StreamingResponse(download.stream, status_code=download.status, headers=download.headers)
 ```
+
+Derive `isAuthenticated` with `is_anonymous_principal`, never by comparing
+`principalId` with one value: a missing (`None`), empty or `"anonymous"` principal is
+unauthenticated, and a link created with `requiresAuth` must then answer 401. Leaving
+`isAuthenticated` out treats the caller as unauthenticated.
 
 Map a `FileFnError` to its `status` as you do for other FileFn calls. Each helper
 returns a `ProxyDownloadResponse` (`status`, `headers`, `stream`); send its headers
