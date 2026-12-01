@@ -769,11 +769,10 @@ describe("URL pre-split passes locate spans in the raw text", () => {
     for (const value of [hostAndQuery, new URL(hostAndQuery)]) {
       expect(redactOAuthValue(value)).toBe('https://h.test;token="[REDACTED]"/x?token=%5BREDACTED%5D&view=ok');
     }
-    // Userinfo is removed before a quoted credential inside it hides its `@`;
-    // the quote holds that `@`, so the credential goes whole with it.
+    // Userinfo is removed before a quoted credential inside it hides its `@`.
     const next = withUserinfo("https://", "test-user", "test-left;token=%22test-right&more=test-tail", "host.test/%22");
     for (const prefix of ["/cb?", "/cb#", "/cb#/r?", "https://app.test/?"]) {
-      expect(redactOAuthValue(`${prefix}next=${next}&view=ok`)).toBe(`${prefix}next=https://&view=ok`);
+      expect(redactOAuthValue(`${prefix}next=${next}&view=ok`)).toBe(`${prefix}next=https://host.test/%22&view=ok`);
     }
     expect(redactOAuthValue("https://h.test;token=%22test-left%22/x?view=ok")).toBe(
       'https://h.test;token="[REDACTED]"/x?view=ok',
@@ -925,11 +924,12 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
       `/cb?next=https://test-user&view=test-private${AT}host.test/x`,
       `https://${authority}/?view=ok#test-fragment`,
       `see https://${authority}#test-fragment statusCode=500`,
+      `https://app.test/cb?next=https://h&code=test-left;view=test-middle${AT}test-right&statusCode=500`,
       `see https://${authority}/x`,
       `/cb?redirect=${encodeURIComponent(`https://${authority}&view=ok`)}`,
       `https://app.test/cb?redirect=${encodeURIComponent(encodeURIComponent(`https://${authority}`))}`,
     ]) {
-      expect(redactOAuthValue(value)).not.toMatch(/test-left|test-right|test-user|test-private|test-fragment/);
+      expect(redactOAuthValue(value)).not.toMatch(/test-left|test-right|test-middle|test-user|test-private|test-fragment/);
     }
   });
 
@@ -1117,6 +1117,7 @@ describe("linear-time redaction", () => {
       `/cb?${`next=https://h&code=%22a${AT}`.repeat(Math.floor(ONE_MB / 21))}`,
       `see ${`https://h&code="a${AT} `.repeat(Math.floor(ONE_MB / 18))}`,
       `/cb?next=https://h&code=%22${"&view=a".repeat(Math.floor(ONE_MB / 7))}${AT}`,
+      `/cb?${'next=https://h&%63ode="a"x/'.repeat(Math.floor(ONE_MB / 26))}&view=a${AT}b`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);

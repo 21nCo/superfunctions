@@ -969,33 +969,33 @@ function findUserinfoEnd(
   wholeUrl: boolean,
 ): number {
   let lastAt = -1;
-  // Whether the last `@` is in a credential parameter's value, and the end
-  // of that value's quote (-1 when unquoted).
-  let secretAt = false;
-  let quoteEndOfAt = -1;
-  let secret = false;
-  let quoteEnd = -1;
   for (let index = start; index < value.length; index += 1) {
     const character = value[index];
     if (delimiters.includes(character) || /\s/.test(character)) break;
-    if (character === "@") {
-      lastAt = index;
-      secretAt = secret;
-      quoteEndOfAt = secret ? quoteEnd : -1;
-    } else if ((character === "&" || character === ";") && !(secret && index < quoteEnd)) {
-      // A parameter-shaped run inside a quoted credential belongs to it.
-      const key = readParameterKey(value, index + 1, delimiters);
-      if (key === undefined) continue;
-      secret = isAssignmentSecretKey(key) ||
-        (depth < MAX_DECODE_LAYERS && isSecretKey(decodeFormComponent(key)));
-      const opening = secret ? findQuoteOpening(value, index + key.length + 2, depth) : undefined;
-      quoteEnd = opening === undefined ? -1 : findQuotedEnd(value, opening, wholeUrl) ?? value.length;
-    }
+    if (character === "@") lastAt = index;
   }
-  if (lastAt === -1 || !secretAt) return lastAt === -1 ? -1 : lastAt + 1;
+  if (lastAt === -1) return -1;
+  // Whether the parameter holding the last `@` is a credential, and the end
+  // of its value's quote (-1 when unquoted). Only openers before the `@` are
+  // read, so a quote scan stays within the removed text or this authority.
+  // A URL that is a query value splits parameters at `&` only.
+  const separators = parameterEnds.includes("&") ? "&" : "&;";
+  let secret = false;
+  let quoteEnd = -1;
+  for (let index = start; index < lastAt; index += 1) {
+    if (!separators.includes(value[index]) || (secret && index < quoteEnd)) continue;
+    // A parameter-shaped run inside a quoted credential belongs to it.
+    const key = readParameterKey(value, index + 1, delimiters);
+    if (key === undefined) continue;
+    secret = isAssignmentSecretKey(key) ||
+      (depth < MAX_DECODE_LAYERS && isSecretKey(decodeFormComponent(key)));
+    const opening = secret ? findQuoteOpening(value, index + key.length + 2, depth) : undefined;
+    quoteEnd = opening === undefined ? -1 : findQuotedEnd(value, opening, wholeUrl) ?? value.length;
+  }
+  if (!secret) return lastAt + 1;
   let end = lastAt + 1;
   while (end < value.length && !parameterEnds.includes(value[end]) && !/\s/.test(value[end])) end += 1;
-  return Math.max(quoteEndOfAt, end);
+  return Math.max(quoteEnd, end);
 }
 
 /** The parameter key that starts at `start` and ends at a `=`, if any. */
