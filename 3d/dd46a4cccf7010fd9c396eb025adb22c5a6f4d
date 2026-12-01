@@ -1,0 +1,61 @@
+reviewfn/cli/src/execution.ts
+  s_568b3f6804f511::t_2123f0c42932ca 6,12-18,21-33,37-38,40-58,93-94,101,106-107,109,112-114,116
+reviewfn/cli/src/panel.ts
+  s_39a868e1585a27::t_fd43c2f5ee6547 325-327,359,367-368,386,406-409
+reviewfn/core/src/panel/coordinator.ts
+  s_39a868e1585a27::t_848f53b481b5d8 12-13,161-162,353-354,380,812-844,856,862,874-875,877-886,985-995
+reviewfn/core/src/panel/gates.ts
+  s_39a868e1585a27::t_bee6eba6cd035b 14-20,72-73,96-97,122-127,129,135-139,144-158,199-206,209-211,216,251-252,268-290,293,303,342-346,349-353,356-358,361,363,382-386,388-392,394,396,400-402,420-421,425-426,471,474-475,477,489,492,495-497,532,534-538,544,566-610
+reviewfn/core/src/panel/sarif.ts
+  s_568b3f6804f511::t_82ee281d8f41f4 14,27-29,31,151-154,164,300,307-333,339-342,346-353,395-398,403-405,415-418,427-428,461-466,502-503,822-823
+reviewfn/core/src/panel/validate.ts
+  s_39a868e1585a27::t_0200b0b54d68f2 6,8,627-628,630-655,737,739,742,744-745,820,856,858
+reviewfn/core/src/redaction.ts
+  s_568b3f6804f511::t_c6ba508b3a74dd 8-10,13-15
+reviewfn/core/test/gates.test.ts
+  s_39a868e1585a27::t_d856c863b8c9bb 4,152-154,313-314,437-440,467-468,473-474,942,1138-1310
+reviewfn/docs/gates.md
+  s_568b3f6804f511::t_8938ef7e55c491 40,55-56,61,63,73-74,87,89-91,95,99,105
+reviewfn/docs/panel-report-schema.md
+  s_568b3f6804f511::t_57363ad51f6220 57
+reviewfn/testing/test/panel-gates.test.ts
+  s_568b3f6804f511::t_fdb4cc62360a0d 9-10,104-114,188,268-345,375
+reviewfn/cli/test/cli.test.ts
+  s_39a868e1585a27::t_c33776e35c09e5 7,9,89-131
+reviewfn/cli/test/panel.test.ts
+  s_39a868e1585a27::t_23a51772978ce2 140-155
+reviewfn/core/src/artifacts.ts
+  s_39a868e1585a27::t_d8b8168de1d940 147-155,157,285-286
+reviewfn/core/src/safe-files.ts
+  s_39a868e1585a27::t_697fd832200a49 7,10-12,18-19,22
+reviewfn/docs/content/docs/reference/gates.md
+  s_39a868e1585a27::t_04580d7bf13457 43,58-59,64,66,76-77,90,92-94,98,102,108
+reviewfn/docs/content/docs/reference/panel-report-schema.md
+  s_39a868e1585a27::t_982078e52a3a57 60
+reviewfn/docs/static/llms-full.txt
+  s_39a868e1585a27::t_0a55ab713adb0d 210,225-226,231,233,243-244,257,259-261,265,269,275,389
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3ddd46a4cccf7010fd9c396eb025adb22c5a6f4d",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_568b3f6804f511": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a226c3-c026-7713-bea5-426e40aea741",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

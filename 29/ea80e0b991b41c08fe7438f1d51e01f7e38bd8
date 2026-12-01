@@ -1,0 +1,25 @@
+mcpfn/auth/README.md
+  s_30a984699a8b00::t_0850cb2e921c70 242-243,332-334,336-339,341,422-425
+mcpfn/auth/src/oauth-client.ts
+  s_30a984699a8b00::t_9e663751dac2b4 356-357,359,375-382,1139-1144,1146-1158,1269-1270,1274-1275,1332-1335,1519-1520,1535-1549
+mcpfn/auth/src/oauth-session-store.ts
+  s_30a984699a8b00::t_01945ce53d72b8 68-70,85-87,134-135,289,315-316,325,343,471-475,477,551-552,561,570-571,714,724-728,902-903,905,907,914,923,929,1155,1196
+mcpfn/auth/tests/oauth-session-workers.test.ts
+  s_30a984699a8b00::t_dcad1845f9fbc9 1813-1829,3454-3457,3491-3492,3507-3515,3535,3543,3545
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "29ea80e0b991b41c08fe7438f1d51e01f7e38bd8",
+  "prompts": {},
+  "sessions": {
+    "s_30a984699a8b00": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4e632c10-a857-4bf3-980b-0f23e18fe31a",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

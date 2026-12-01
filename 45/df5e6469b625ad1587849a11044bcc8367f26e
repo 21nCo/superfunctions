@@ -1,0 +1,19 @@
+reviewfn/core/test/gates.test.ts
+  s_a4864a80b7629e::t_70a9c6b7122f58 1101-1103,1108
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "45df5e6469b625ad1587849a11044bcc8367f26e",
+  "prompts": {},
+  "sessions": {
+    "s_a4864a80b7629e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9ef5c505-8c5b-44f1-b5dd-d3dcb7650871",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

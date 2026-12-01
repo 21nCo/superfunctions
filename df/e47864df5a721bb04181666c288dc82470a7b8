@@ -1,0 +1,21 @@
+reviewfn/core/src/panel/workspace.ts
+  s_3579b1fdd89500::t_770077b036fc20 143-144,147-164,221
+reviewfn/core/test/panel-orchestrator.test.ts
+  s_3579b1fdd89500::t_34811495654972 7,14-29,369-398
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dfe47864df5a721bb04181666c288dc82470a7b8",
+  "prompts": {},
+  "sessions": {
+    "s_3579b1fdd89500": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c596b184-d67b-4463-b821-dc94626ea3e1",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
