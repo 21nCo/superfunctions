@@ -551,6 +551,59 @@ describe("code and camelCase credential keys", () => {
   });
 });
 
+describe("URL parse paths mask no less than free text", () => {
+  it("reads a URL followed by whitespace or a control as free text", () => {
+    for (const separator of ["\n", " ", "\t", "\r\n"]) {
+      expect(redactOAuthValue(`https://app.test/cb${separator}code=${CODE} statusCode=500`)).toBe(
+        `https://app.test/cb${separator}code=[REDACTED] statusCode=500`,
+      );
+    }
+    const redirect = encodeURIComponent(`https://h.test/cb\ntoken=${LINK}`);
+    expect(redactOAuthValue(`https://app.test/cb?redirect=${redirect}`)).toBe(
+      "https://app.test/cb?redirect=https%3A%2F%2Fh.test%2Fcb%0Atoken%3D%5BREDACTED%5D",
+    );
+  });
+
+  it("masks a quoted credential under an escaped key whole", () => {
+    for (const key of ["%74oken", "o%61uthCode", "access%5Ftoken", "Token"]) {
+      expect(redactOAuthValue(`/cb?${key}="test-left&test-right"&view=ok`)).toBe(
+        `/cb?${key}=[REDACTED]&view=ok`,
+      );
+    }
+    expect(redactOAuthValue("/cb#%63ode='test-left&test-right'&view=ok")).toBe(
+      "/cb#%63ode=[REDACTED]&view=ok",
+    );
+    expect(redactOAuthValue('https://app.test/cb?%74oken="test-left&test-right"&view=ok')).toBe(
+      "https://app.test/cb?%74oken=%5BREDACTED%5D&view=ok",
+    );
+  });
+
+  it("removes embedded userinfo from an absolute query before splitting it", () => {
+    const next = withUserinfo("https://", "test-user", "test-left&test-right", "host.test/");
+    for (const prefix of ["", "see "]) {
+      expect(redactOAuthValue(`${prefix}https://app.test/cb?next=${next}&view=ok&code=${CODE}`)).toBe(
+        `${prefix}https://app.test/cb?next=https://host.test/&view=ok&code=%5BREDACTED%5D`,
+      );
+    }
+    expect(redactOAuthValue(new URL(`https://app.test/cb?next=${next}&view=ok`))).toBe(
+      "https://app.test/cb?next=https://host.test/&view=ok",
+    );
+  });
+
+  it("keeps the public text after a URL whose fragment held an authorization", () => {
+    for (const key of ["authorization", "proxy-authorization"]) {
+      expect(redactOAuthValue(`see https://app.test/#${key}=${LINK} statusCode=500`)).toBe(
+        "see https://app.test/ statusCode=500",
+      );
+    }
+    expect(redactOAuthValue("see https://app.test/#authorization=Basic test-left test-right")).toBe(
+      "see https://app.test/ [REDACTED]",
+    );
+    expect(redactOAuthValue(`authorization: Basic ${LINK} https://h.test/x test-right\nstatusCode=500`))
+      .toBe("authorization: [REDACTED]\nstatusCode=500");
+  });
+});
+
 describe("malformed input", () => {
   const loneSurrogate = String.fromCharCode(0xd800);
 
@@ -672,6 +725,13 @@ describe("linear-time redaction", () => {
       `/cb?${"next=https:///a&b@".repeat(Math.floor(ONE_MB / 18))}`,
       `/cb?x=${"2.".repeat(ONE_MB / 2)}https:/a@b`,
       `see ${"-.".repeat(ONE_MB / 2)}x`,
+      `token="x"y${"\t".repeat(ONE_MB)}a=`,
+      `token="x"y${"\ta".repeat(ONE_MB / 2)}:`,
+      `token="x"y${"\t\ta=b".repeat(Math.floor(ONE_MB / 5))}`,
+      `see ${"https://h.test/cb\ttoken=a ".repeat(Math.floor(ONE_MB / 27))}`,
+      `https://app.test/cb?${"next=https://a&b@".repeat(Math.floor(ONE_MB / 17))}`,
+      `/cb?${'%74oken="a&'.repeat(Math.floor(ONE_MB / 11))}`,
+      `/cb?x=${"%".repeat(ONE_MB)}a="b`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);

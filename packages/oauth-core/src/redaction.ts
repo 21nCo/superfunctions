@@ -59,8 +59,6 @@ const CREDENTIAL_VALUE = new RegExp(
 );
 // Scans text glued to a closing quote: a line break, or the next key.
 const GLUED_SCAN = /([\r\n])|(^|[^a-z0-9_-])([a-z0-9_-]+)["']?\s*[=:]/gi;
-// Where an unquoted value ends: a separator run before a letter-led key.
-const VALUE_TERMINATOR = /[ \t,;]+[a-z][a-z0-9_-]*\b["']?\s*[=:]/iy;
 /**
  * URL parameter values are decoded at most this many times: once by the URL
  * parser (or form decoding of a relative URL) and once more for a
@@ -74,6 +72,11 @@ const PERCENT_ESCAPE_RUN = /(?:%[0-9a-f]{2})+/gi;
 const FORM_PARAMETER = /^[^=?/#\s]+=/;
 const RELATIVE_URL_REFERENCE = /^\.{0,2}\/(?!\/)\S*$/;
 const LONE_SURROGATE = /[\uD800-\uDFFF]/;
+// ASCII whitespace and C0 controls, which the URL parser strips or encodes.
+// eslint-disable-next-line no-control-regex
+const URL_REWRITTEN_CHARACTER = /[\u0000-\u0020]/;
+// Characters that end a raw URL parameter key when walking back over it.
+const PARAMETER_KEY_DELIMITERS = "&?#=:/;\"' \t\r\n";
 
 export interface OAuthRedactionOptions {
   maxDepth?: number;
@@ -359,8 +362,10 @@ function findSchemeStart(candidate: string): number {
 }
 
 function redactFreeText(value: string, redactionMarker: string, depth: number): string {
-  const text = redactAuthorizationLines(value, redactionMarker);
-  if (!text.includes(":/")) return redactAssignments(text, redactionMarker);
+  const text = value;
+  if (!text.includes(":/")) {
+    return redactAssignments(redactAuthorizationLines(text, redactionMarker), redactionMarker);
+  }
   const urlSpans: UrlSpan[] = [];
   let redacted = "";
   let cursor = 0;
@@ -392,8 +397,14 @@ function redactFreeText(value: string, redactionMarker: string, depth: number): 
   // `view;state=…`) masks its value through the free-text extent, which can
   // run past the URL's end. Only the URL's own structure is skipped: its
   // scheme, its port and its query parameter keys, whose values the URL
-  // redaction already masked up to the next `&`.
-  return redactAssignments(redacted + text.slice(cursor), redactionMarker, urlSpans);
+  // redaction already masked up to the next `&`. Authorization lines are
+  // masked last, as base did after its URL pass, so an `#authorization=…`
+  // fragment the URL redaction removed no longer swallows the public text
+  // after the URL, while a line outside a URL is still masked to its end.
+  return redactAuthorizationLines(
+    redactAssignments(redacted + text.slice(cursor), redactionMarker, urlSpans),
+    redactionMarker,
+  );
 }
 
 /** Offsets of a redacted URL inside the text the assignment scan reads. */
@@ -651,16 +662,31 @@ function gluedValueEnd(text: string, start: number): number {
     const keyStart = match.index + match[2].length;
     GLUED_SCAN.lastIndex = match.index + match[0].length - 1;
     if (isAssignmentSecretKey(match[3])) return keyStart;
-    if (" \t,;".includes(match[2]) && match[2] !== "") {
-      let separatorStart = match.index;
-      while (separatorStart > start && " \t,;".includes(text[separatorStart - 1])) {
-        separatorStart -= 1;
-      }
-      VALUE_TERMINATOR.lastIndex = separatorStart;
-      if (VALUE_TERMINATOR.test(text)) return separatorStart;
+    // An unquoted value ends at a separator run before a letter-led key whose
+    // run ends in a word character, as UNQUOTED_VALUE reads it. GLUED_SCAN
+    // already matched that key, so no pattern is re-run over the separators.
+    if (match[2] !== "" && " \t,;".includes(match[2]) && isValueTerminatorKey(match[3])) {
+      return separatorRunStart(text, match.index, start);
     }
   }
   return text.length;
+}
+
+/** Whether a key run can end an unquoted value (`[a-z][a-z0-9_-]*\b`). */
+function isValueTerminatorKey(key: string): boolean {
+  return /^[a-z]/i.test(key) && !key.endsWith("-");
+}
+
+/**
+ * The start of the separator run that ends at `index`, not before `floor`.
+ * Each run lies between two keys, so it is walked once.
+ */
+function separatorRunStart(text: string, index: number, floor: number): number {
+  let separatorStart = index;
+  while (separatorStart > floor && " \t,;".includes(text[separatorStart - 1])) {
+    separatorStart -= 1;
+  }
+  return separatorStart;
 }
 
 function maybeRedactUrl(
@@ -669,18 +695,28 @@ function maybeRedactUrl(
   depth: number,
 ): string | undefined {
   const scheme = /^([a-z][a-z0-9+.-]*):\//i.exec(value)?.[1];
-  // `token:/…` is a credential assignment, not a URL.
-  if (scheme === undefined || isSecretKey(scheme)) return undefined;
+  // `token:/…` is a credential assignment, not a URL. The URL parser removes
+  // tabs and line breaks and encodes spaces, which would glue the text after
+  // them (`/cb\ncode=…`) onto the path, so such a value is free text.
+  if (scheme === undefined || isSecretKey(scheme) || URL_REWRITTEN_CHARACTER.test(value)) {
+    return undefined;
+  }
+  // The query and fragment get the passes a relative reference gets before
+  // they are split at `&`, while their quotes are not yet percent-encoded.
+  const queryIndex = value.indexOf("?");
+  const prepared = queryIndex === -1
+    ? value
+    : `${value.slice(0, queryIndex + 1)}${maskQuotedCredentials(value.slice(queryIndex + 1), redactionMarker)}`;
   let url: URL;
   try {
-    url = new URL(value);
+    url = new URL(prepared);
   } catch {
     return undefined;
   }
   const redacted = redactUrlValue(url, redactionMarker, depth);
   // A nested value that needed no redaction keeps its original spelling, so
   // the enclosing URL is not re-encoded for a cosmetic normalization.
-  return depth > 0 && redacted === url.href ? value : redacted;
+  return depth > 0 && prepared === value && redacted === url.href ? value : redacted;
 }
 
 function redactUrlValue(url: URL, redactionMarker: string, depth: number): string {
@@ -691,6 +727,13 @@ function redactUrlValue(url: URL, redactionMarker: string, depth: number): strin
   // Path parameters such as `/reset;token=…` are masked as they are in text.
   const path = redactAssignments(copy.pathname, redactionMarker);
   if (path !== copy.pathname) copy.pathname = path;
+  // Embedded URL userinfo is removed before the query is split at `&`, as in
+  // a relative reference, so a raw `&` in a password stays with its `@`.
+  if (copy.search) {
+    const query = copy.search.slice(1);
+    const stripped = stripEmbeddedUserinfo(query);
+    if (stripped !== query) copy.search = stripped;
+  }
   if (copy.search && depth >= MAX_DECODE_LAYERS) {
     // Parsing this query would decode a third layer: scan it as raw text.
     const query = copy.search.slice(1);
@@ -732,7 +775,7 @@ function redactQueryParameters(query: string, redactionMarker: string, depth: nu
       const keyInRawKey = scan.firstKeyStart !== -1 &&
         (separator === -1 || scan.firstKeyStart < separator);
       if (keyInRawKey && !keyIsAssignment) return scan.text;
-      if (keyIsAssignment || isSecretKey(decodeFormComponent(rawKey))) {
+      if (keyIsAssignment || isParameterSecretKey(rawKey)) {
         const value = separator === -1 ? "" : decodeFormComponent(parameter.slice(separator + 1));
         return value === redactionMarker
           ? parameter
@@ -763,7 +806,7 @@ function redactRawParameters(parameters: string, redactionMarker: string): strin
       const valueStart = text.indexOf("=") + 1;
       if (valueStart === 0) return text;
       const rawKey = text.slice(0, valueStart - 1);
-      return isSecretKey(rawKey) || isSecretKey(decodeFormComponent(rawKey))
+      return isParameterSecretKey(rawKey)
         ? `${rawKey}=${redactionMarker}`
         : text;
     })
@@ -836,7 +879,10 @@ function maskQuotedCredentials(value: string, redactionMarker: string): string {
     const valueStart = match.index + match[0].length;
     ASSIGNMENT_KEY.lastIndex = valueStart - 1;
     const quote = value.charAt(valueStart);
-    if ((quote !== '"' && quote !== "'") || !isAssignmentSecretKey(match[2])) continue;
+    if (quote !== '"' && quote !== "'") continue;
+    const keyStart = match.index + match[1].length;
+    const keyEnd = keyStart + match[2].length;
+    if (!isParameterSecretKey(value.slice(parameterKeyStart(value, keyStart), keyEnd))) continue;
     const credential = matchCredentialValue(value, valueStart);
     if (credential === undefined) continue;
     masked += `${value.slice(cursor, valueStart)}${quote}${redactionMarker}${quote}`;
@@ -844,6 +890,29 @@ function maskQuotedCredentials(value: string, redactionMarker: string): string {
     ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
   }
   return masked + value.slice(cursor);
+}
+
+/**
+ * Where the parameter key holding the key run at `keyStart` begins: a run led
+ * by an escape or `+` (`%74oken`, `o%61uthCode`) extends back to the previous
+ * delimiter, so its decoded form is classified as the URL parameter passes
+ * classify it. Each walk ends at the previous match's `=` or `:` at the
+ * latest, so the scan stays linear.
+ */
+function parameterKeyStart(value: string, keyStart: number): number {
+  let start = keyStart;
+  if (!"%+".includes(value.charAt(start - 1)) || start === 0) return start;
+  while (start > 0 && !PARAMETER_KEY_DELIMITERS.includes(value[start - 1])) start -= 1;
+  return start;
+}
+
+/**
+ * Whether a raw URL parameter key names a credential, as an assignment key
+ * (`1-state`) or in its form-decoded spelling (`%74oken`). The quote pre-pass
+ * and every parameter pass share it, so none masks less than another.
+ */
+function isParameterSecretKey(rawKey: string): boolean {
+  return isAssignmentSecretKey(rawKey) || isSecretKey(decodeFormComponent(rawKey));
 }
 
 /** Every `&`-separated part of the fragment is empty or a `key=value` pair. */
@@ -891,7 +960,7 @@ function redactFormParameter(
   const valueStart = text.indexOf("=") + 1;
   if (valueStart === 0) return text;
   const rawKey = text.slice(0, valueStart - 1);
-  if (isSecretKey(rawKey) || isSecretKey(decodeFormComponent(rawKey))) {
+  if (isParameterSecretKey(rawKey)) {
     return `${rawKey}=${redactionMarker}`;
   }
   if (depth >= MAX_DECODE_LAYERS) return text;
