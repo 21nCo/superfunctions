@@ -384,9 +384,9 @@ describe("local review round 3: capture invariants", () => {
 
     it("keeps a non-special scheme's path with an @ as written, and cuts a spanning userinfo URL whole", () => {
       expect(redactUrl("https://h.example.test/a;next=custom:/users@example.test/profile")).toBe("https://h.example.test/a;next=custom:/users@example.test/profile");
-      for (const url of [`https://h.example.test/a;next=//u:${V}@o.example.test/x`, `https://h.example.test/a;next=https://u%2F${V}%40o.example.test/x`]) {
-        expect(redactUrl(url)).toBe(`https://h.example.test/a;next=${REDACTED}`);
-      }
+      expect(redactUrl(`https://h.example.test/a;next=https://u%2F${V}%40o.example.test/x`)).toBe(`https://h.example.test/a;next=${REDACTED}`);
+      // Round 14 (redirect-target-encoded-segment-rewrite): a scheme-relative one the parser reads loses only its userinfo, in place.
+      expect(redactUrl(`https://h.example.test/a;next=//u:${V}@o.example.test/x`)).toBe("https://h.example.test/a;next=//o.example.test/x");
       // The password of a userinfo the parser reads is captured, and the source is complete.
       const registry = createCredentialRegistry();
       registry.collectRequest({ url: `https://h.example.test/a;next=//u:${V}@o.example.test/x` });
@@ -903,7 +903,8 @@ describe("local review round 8: shared invariants", () => {
       expect(out.results[1].error).toBe(`echo ${REDACTED}`);
     });
     it("keeps the outer matrix parameter after the nested URL it masks", () => {
-      expect(redactUrl(`https://h.example.test/x;next=%2F;mode=1/u:${V}@other.example.test/t`)).toBe("https://h.example.test/x;next=%2F%2Fother.example.test%2Ft;mode=1");
+      // Round 14: the userinfo is removed in place, so every segment (;mode=1 too) stays where it was.
+      expect(redactUrl(`https://h.example.test/x;next=%2F;mode=1/u:${V}@other.example.test/t`)).toBe("https://h.example.test/x;next=%2F;mode=1/other.example.test/t");
     });
     it("guard: an encoded slash in an earlier matrix value with nothing to mask stays as written and complete", () => {
       const registry = createCredentialRegistry();
@@ -1732,6 +1733,169 @@ describe("local review round 13: shared invariants", () => {
       expect(after).toHaveLength(before.length);
       before.forEach((segment, i) => (after[i].includes(encodeURIComponent(REDACTED)) || after[i].includes(REDACTED) ? undefined : expect(after[i]).toBe(segment)));
       if (form.includes(";")) expect(out).toContain(form.includes("mode") ? ";next=https:;mode=stable//safe.test/" : ";next=https:;a=1;b=2//safe.test/");
+    });
+  });
+});
+
+describe("local review round 14: shared invariants", () => {
+  const word = (...parts: string[]): string => parts.join("-");
+  const hidden = word("test", "hidden", "value");
+  const password = word("test", "password");
+  const accessToken = ["access", "token"].join("_");
+  const hop = "https://example.test/a/b/c";
+  const registryOf = (...values: string[]): CredentialRegistry => {
+    const registry = createCredentialRegistry();
+    for (const value of values) registry.add(value);
+    return registry;
+  };
+  const jsonHeaders = { "content-type": "application/json" };
+  const location = (value: string, registry?: CredentialRegistry): string => redactHeaders({ location: value }, { base: hop, registry }).location;
+
+  describe("structured-url-credential-provenance: a reading that changes nothing never stops a later spanning candidate", () => {
+    const earlier = ["", ";next=custom:", ";next=mailto:x", ";next=https:"];
+    const spanning = [";other=%2F", ";other=//", ";other=%5C", ";other=https:"];
+    const tails = [`u:${password}@other.example.test/p`, `other.example.test/cb?${accessToken}=${password}`];
+    const cases = earlier.flatMap((first) => spanning.flatMap((value) => tails.flatMap((tail) => (["absolute path", "relative Location"] as const).map((position): [string, string, string, string] => [first || "(none)", value, tail, position]))));
+
+    it.each(cases)("earlier %s, spanning %s, tail %s, %s: nothing of P emitted and P captured", (first, value, tail, position) => {
+      // ;mode=ok sits before the spanning value: after a literal // it would be the nested URL's host (//;mode=ok/u:P@h has no userinfo).
+      const path = `a${first === "(none)" ? "" : first};mode=ok${value}/${tail}`;
+      const registry = createCredentialRegistry();
+      if (position === "absolute path") {
+        const url = `https://h.example.test/${path}`;
+        expect(redactUrl(url)).not.toContain(password);
+        registry.collectResponse({ status: 200, url, headers: {} });
+      } else {
+        expect(location(`../${path}`)).not.toContain(password);
+        registry.collectResponse({ status: 302, url: hop, headers: { location: `../${path}` } });
+      }
+      expect(registry.scrub(`echo ${password}`)).toBe(`echo ${REDACTED}`);
+    });
+
+    it("guard: past 16 unchanged candidates the path is cut (fail closed), in linear work", () => {
+      const path = (k: number) => `https://h.example.test/a;${Array.from({ length: k }, (_, i) => `x${i}=custom:`).join(";")};other=%2F;mode=ok/u:${password}@other.example.test/p`;
+      for (const k of [1, 16, 17, 40]) expect(redactUrl(path(k))).not.toContain(password);
+      expect(redactUrl(path(3))).toContain(";x2=custom:;other=%2F;mode=ok/other.example.test/p");
+    });
+  });
+
+  describe("redirect-target-encoded-segment-rewrite: a nested reading's masks are mapped onto the written path, so the target keeps its segments", () => {
+    const leads = ["https:", "https:/", "https://", "https%3A", "https%3A%2F%2F"];
+    const contents: Array<[string, string, boolean]> = [
+      ["userinfo", `u:${hidden}@h.example.test`, false],
+      ["registered host in another case", "HOST.example.test", true],
+      ["query credential", `h.example.test/cb%3f${accessToken}%3d${hidden}%26r%3da%2fb`, false],
+      ["registered host and query credential", `HOST.example.test:00443/cb%3f${accessToken}%3d${hidden}%26r%3da%2fb`, true],
+    ];
+    const positions: Array<[string, (lead: string, content: string, suffix: string) => string]> = [
+      ["matrix value then ;m=1", (lead, content, suffix) => `../x;next=${lead}${content};m=1${suffix}`],
+      ["keyed head", (lead, content, suffix) => `../next=${lead}${content}${suffix}`],
+      // With its slashes before ;mode=stable a lead gives the parser the host ;mode=stable (the rest is a path): only https: and https%3A span here.
+      ["matrix value then ;mode=stable before //", (lead, content, suffix) => `../x;next=${lead};mode=stable//${content}${suffix}`],
+    ];
+    const cases = leads.flatMap((lead) => contents.flatMap(([content]) => positions.flatMap(([position]) => ["", "/tail"].map((suffix): [string, string, string, string] => [lead, content, position, suffix])))).filter(([lead, , position]) => !position.endsWith("//") || ["https:", "https%3A"].includes(lead));
+    const segments = (ref: string): string[] => new URL(ref, hop).pathname.split("/");
+
+    it.each(cases)("lead %s, %s, %s, suffix '%s': the same resolved segments, each masked or as written", (lead, content, position, suffix) => {
+      const [, text, host] = contents.find(([name]) => name === content)!;
+      const written = positions.find(([name]) => name === position)![1](lead, text, suffix);
+      const out = location(written, host ? registryOf("host.example.test") : undefined);
+      expect(out).not.toContain(hidden);
+      expect(decodeURIComponentLoose(out).toLowerCase()).not.toContain("host.example.test");
+      const [before, after] = [segments(written), segments(out)];
+      expect(after).toHaveLength(before.length);
+      after.forEach((segment, i) => (segment === before[i] || segment.includes(REDACTED) || segment.includes(encodeURIComponent(REDACTED)) || before[i].includes(hidden) || /host\.example/i.test(before[i]) ? undefined : expect(segment).toBe(before[i])));
+      if (position === "matrix value then ;m=1") expect(out).toContain(";m=1");
+      if (position.endsWith("//")) expect(out).toContain(";mode=stable");
+    });
+
+    it("keeps a scheme-relative nested URL's segments, its userinfo removed in place", () => {
+      expect(location(`../x;next=%2F;mode=1/u:${hidden}@other.example.test/t`)).toBe("../x;next=%2F;mode=1/other.example.test/t");
+      expect(location(`../x;next=https:u:${hidden}@h.example.test;m=1/tail`)).toBe("../x;next=https:h.example.test;m=1/tail");
+    });
+  });
+
+  describe("url-registry-raw-decoded-span-union: known values are read on the written component and every normalized reading", () => {
+    const separators = ["&", "\\", ";", "?", "="];
+    const valueOf = (separator: string, name: string): string => `test-prefix${separator}${name}=test-inner-value`;
+    const positions: Array<[string, (value: string, registry: CredentialRegistry) => string, boolean]> = [
+      ["opaque path", (value, registry) => redactUrl(`mailto:note=${value}?r=a%2fb`, { registry }), false],
+      ["relative Location path", (value, registry) => location(`../${value}/callback?r=a%2fb`, registry), false],
+      ["absolute path", (value, registry) => redactUrl(`https://h.example.test/${value}/callback?r=a%2fb`, { registry }), false],
+      ["query", (value, registry) => redactUrl(`https://h.example.test/cb?${value}&r=a%2fb`, { registry }), true],
+      ["fragment", (value, registry) => redactUrl(`https://h.example.test/cb#${value}&r=a%2fb`, { registry }), true],
+    ];
+    const cases = separators.flatMap((separator) => positions.flatMap(([position]) => ["token", "note"].map((name): [string, string, string] => [separator, position, name])));
+
+    it.each(cases)("a registered value holding %s in a %s, inner name %s: no byte of it emitted, r=a%2fb kept", (separator, position, name) => {
+      const value = valueOf(separator, name);
+      const out = positions.find(([label]) => label === position)![1](value, registryOf(value));
+      const shown = decodeURIComponentLoose(out.split(REDACTED).join(""));
+      expect(shown).not.toContain("test-prefix");
+      expect(shown).not.toContain("test-inner");
+      // A ? written in a path starts the query, so r=a%2fb then belongs to the registered value's own parameter (split on & only).
+      if (separator !== "?" || positions.find(([label]) => label === position)![2]) expect(out).toContain("r=a%2fb");
+    });
+
+    it("keeps a relative path's backslash when nothing in the path is masked", () => {
+      expect(location(`..\\cb?${accessToken}=${hidden}`)).toBe(`..\\cb?${accessToken}=${REDACTED}`);
+    });
+  });
+
+  describe("structured-json-credential-capture: each alias's policy is tried until one accepts the value, whatever the order or shape", () => {
+    const pairs: Array<[string, string, string]> = [
+      ["strong count-name + configured", "x-auth-token-count", "X-Credential-Count"],
+      ["configured + weak", "X-Credential-Count", "state"],
+      ["strong count-name + code in a code exchange", "x-auth-token-count", "code"],
+    ];
+    const values: Array<[string, unknown]> = [
+      ["number", 123456789],
+      ["numeric string", "123456789"],
+      ["object {x:N}", { x: 123456789 }],
+      ["array [N]", [123456789]],
+    ];
+    const cases = (["name first", "param first"] as const).flatMap((order) => pairs.flatMap(([pair]) => values.flatMap(([shape]) => (["request", "response"] as const).map((side): [string, string, string, string] => [order, pair, shape, side]))));
+    const collect = (side: string, body: object): CredentialRegistry => {
+      const registry = createCredentialRegistry(["X-Credential-Count"]);
+      const text = JSON.stringify({ ...body, grant_type: "authorization_code" });
+      if (side === "request") registry.collectRequest({ url: "https://h.example.test/token", headers: jsonHeaders, body: text });
+      else registry.collectResponse({ status: 200, headers: jsonHeaders, body: text });
+      return registry;
+    };
+    const echoed = (registry: CredentialRegistry): boolean => registry.scrub("echo 123456789") !== "echo 123456789";
+
+    it.each(cases)("%s, %s, %s, %s: captured exactly when a direct member under either alias is", (order, pair, shape, side) => {
+      const [, first, second] = pairs.find(([name]) => name === pair)!;
+      const [, value] = values.find(([name]) => name === shape)!;
+      const body = order === "name first" ? { name: first, param: second, value } : { param: second, name: first, value };
+      const control = echoed(collect(side, { [first]: value })) || echoed(collect(side, { [second]: value }));
+      expect(echoed(collect(side, body))).toBe(control);
+      if (pair !== "strong count-name + code in a code exchange" || side === "request") expect(control).toBe(true);
+    });
+  });
+
+  describe("json-body-serialization-after-registry-scrub: a number is compared by its written spelling and the integer it denotes", () => {
+    const digits = "123456789012345678901";
+    const numbers = [digits, `-${digits}`, `${digits.slice(0, 1)}.${digits.slice(1)}e20`, `${digits}.0`];
+    const sources = ["header", "JSON string member", "text"] as const;
+    const collected = (source: string): CredentialRegistry => {
+      const registry = createCredentialRegistry();
+      if (source === "header") registry.collectRequest({ url: "https://h.example.test/", headers: { authorization: `Bearer ${digits}` } });
+      else if (source === "JSON string member") registry.collectResponse({ status: 200, headers: jsonHeaders, body: JSON.stringify({ [accessToken]: digits }) });
+      else registry.collectResponse({ status: 200, headers: { "content-type": "text/plain" }, body: `${accessToken}=${digits}` });
+      return registry;
+    };
+    const cases = numbers.flatMap((number) => sources.flatMap((source) => (["registry", "stateless with an in-body credential member"] as const).map((mode): [string, string, string] => [number, source, mode])));
+
+    it.each(cases)("%s, registered from a %s, %s: the output parses and no 16-digit prefix is emitted", (number, source, mode) => {
+      const out = mode === "registry" ? redactBodyIn(`{"echo":${number}}`, contextOf({ registry: collected(source) }), "application/json") : redactBodyIn(`{"${accessToken}":${number}}`, contextOf(), "application/json");
+      expect(() => JSON.parse(out)).not.toThrow();
+      expect(out).not.toContain(digits.slice(0, 16));
+    });
+
+    it("guard: an unregistered number, a number inside a string and a key are kept", () => {
+      const out = redactBodyIn(`{"count":42,"label":"${digits} in text","${digits}":1}`, contextOf({ registry: registryOf("99999999999") }), "application/json");
+      expect(JSON.parse(out)).toEqual({ count: 42, label: `${digits} in text`, [digits]: 1 });
     });
   });
 });

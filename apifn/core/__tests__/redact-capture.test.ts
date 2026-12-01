@@ -121,7 +121,7 @@ describe("capture through the mask() choke point", () => {
       /^const ENCODED_REDACTED = encodeURIComponent\(REDACTED\);$/,
       /\.split\(ENCODED_REDACTED\)\.join\(REDACTED\)/, // a marker kept through percent-encoding
       /\\\[REDACTED\\\]/, // a regex reading the input's own marker
-      /\}\/\/\$\{REDACTED\}\$\{inner\.slice/, // the input's own host marker written back
+      /\}\$\{marked\[2\]\}\$\{REDACTED\}\$\{inner\.slice/, // the input's own host marker written back
     ];
     for (const use of uses) expect(allowed.some((pattern) => pattern.test(use)), use).toBe(true);
     expect(uses.filter((use) => use === "return REDACTED;")).toHaveLength(1);
