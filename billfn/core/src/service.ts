@@ -919,9 +919,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       // Nothing to mark: a backstop drops a message whose job is gone or done, and retries one that runs again.
       return force && job?.status !== 'pending' && job?.status !== 'running';
     }
-    const attempt = failedRunAttempts.get(error as object);
-    if (!force && ((attempt !== undefined && attempt !== job.attempts) || !webhookRetryExhausted(job, error))) {
-      // A later run's failure, with its own budget, is not judged by this one's: the message is retried and meets it.
+    if (failedRunAttempts.get(error as object) !== job.attempts || (!force && !webhookRetryExhausted(job, error))) {
+      // Only the failure this run recorded is judged: when its claim or record was lost, or a later run's failure
+      // replaced it (with its own budget), the message is retried and meets that run's outcome, at the backstop too.
       return false;
     }
     const marked = await deps.db.updateMany({
@@ -1002,6 +1002,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       where: [
         { field: 'id', operator: 'eq', value: job.id },
         { field: 'status', operator: 'eq', value: job.status },
+        // A spent mark is written only on a failed record of this attempt, and moves its `updatedAt` past the one read
+        // here: claims raise `attempts`, so that record never repeats, whatever clock wrote it.
+        { field: 'attempts', operator: 'eq', value: job.attempts },
         { field: 'updatedAt', operator: 'eq', value: job.updatedAt }
       ],
       data: {
