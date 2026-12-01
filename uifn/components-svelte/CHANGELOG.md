@@ -2,7 +2,7 @@
 
 ## 0.0.3 - 2026-11-30
 
-- Depends on `@uifn/svelte` 0.0.5. No other changes.
+- Depends on `@uifn/svelte` 0.0.5. Pins its `svelte` (5.56.10) and `svelte-check` (4.7.6) development dependencies to the versions locked for this package, so the release build type-checks the same way as the workspace build. No other changes.
 
 ## 0.0.2 - 2026-11-03
 
