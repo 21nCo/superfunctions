@@ -3,7 +3,9 @@
 The stored content type is whatever the uploader declared, so only types a
 browser cannot run script from are served inline; every other type is a
 download labelled ``application/octet-stream``, and every response carries
-``nosniff`` and a sandboxing Content-Security-Policy.
+``nosniff`` and a sandboxing Content-Security-Policy. A ProxyDownloadResponse
+also carries ``Cache-Control: private, no-store``; build_download_headers itself
+keeps exact parity with the TypeScript reference and does not add it.
 
 This module follows the TypeScript server's ``download-headers.ts``
 (``buildDownloadHeaders``) as its parity reference: the same inline list, media
@@ -20,6 +22,7 @@ from urllib.parse import quote
 __all__ = [
     "INLINE_SAFE_CONTENT_TYPES",
     "MAX_CONTENT_DISPOSITION_LENGTH",
+    "PROXY_DOWNLOAD_CACHE_CONTROL",
     "ProxyDownloadResponse",
     "build_download_headers",
     "build_proxy_download_response",
@@ -280,15 +283,29 @@ def build_download_headers(
     }
 
 
+#: Cache-Control on every proxy download response. The bytes are served after an
+#: authorization or share-link check, so no shared cache may store them and no
+#: cache may replay them after access is revoked, a link expires or its download
+#: limit is reached.
+PROXY_DOWNLOAD_CACHE_CONTROL = "private, no-store"
+
+
 @dataclass(frozen=True)
 class ProxyDownloadResponse:
     """A framework-neutral proxy download: send ``status`` and ``headers``, then
     the bytes of ``stream`` as the body. Do not add or override Content-Type,
-    Content-Disposition or the protective headers."""
+    Content-Disposition, Cache-Control or the protective headers.
+
+    ``headers`` always carries ``Cache-Control: private, no-store``."""
 
     stream: Any
     headers: Dict[str, str] = field(default_factory=dict)
     status: int = 200
+
+    def __post_init__(self) -> None:
+        headers = {name: value for name, value in self.headers.items() if name.lower() != "cache-control"}
+        headers["Cache-Control"] = PROXY_DOWNLOAD_CACHE_CONTROL
+        object.__setattr__(self, "headers", headers)
 
 
 def build_proxy_download_response(download: Mapping[str, Any]) -> ProxyDownloadResponse:

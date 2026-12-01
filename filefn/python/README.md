@@ -174,6 +174,10 @@ unchanged and do not add your own `Content-Type` or `Content-Disposition`:
 - Every response has `X-Content-Type-Options: nosniff` and a sandboxing
   `Content-Security-Policy` (PDF gets the same policy without `sandbox`, which the
   browsers' PDF viewers refuse).
+- Every `ProxyDownloadResponse` has `Cache-Control: private, no-store`
+  (`PROXY_DOWNLOAD_CACHE_CONTROL`), so no shared cache stores an authorized download and
+  no cache replays a share download after the link is revoked, expires or reaches its
+  download limit. `build_download_headers` alone does not add it.
 - `Content-Disposition` carries an ASCII `filename` and an RFC 5987 `filename*`,
   capped at `MAX_CONTENT_DISPOSITION_LENGTH` (512) characters with the extension kept.
 - The file route reads under the same rules as `get_file` (authorizer and read

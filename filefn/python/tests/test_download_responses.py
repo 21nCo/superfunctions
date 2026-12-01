@@ -199,8 +199,17 @@ def test_build_proxy_download_response_wraps_a_stream_result() -> None:
     assert isinstance(response, ProxyDownloadResponse)
     assert response.status == 200
     assert response.stream is stream
-    assert response.headers == build_download_headers("text/html", 3, "page.html")
+    reference = build_download_headers("text/html", 3, "page.html")
+    # The parity headers stay exactly the TypeScript reference; the response layer adds caching.
+    assert "Cache-Control" not in reference
+    assert response.headers == {**reference, "Cache-Control": "private, no-store"}
     assert response.headers["Content-Disposition"].startswith('attachment; filename="page.html"')
+
+
+def test_every_proxy_download_response_is_private_and_not_stored() -> None:
+    response = ProxyDownloadResponse(stream=object(), headers={"cache-control": "public, max-age=3600", "X-A": "1"})
+    assert response.headers == {"X-A": "1", "Cache-Control": "private, no-store"}
+    assert ProxyDownloadResponse(stream=object()).headers == {"Cache-Control": "private, no-store"}
 
 
 # --- In-process HTTP mount -------------------------------------------------
@@ -359,6 +368,7 @@ def assert_attachment(response: httpx.Response, ascii_name: str) -> None:
     assert response.headers["content-disposition"].startswith(f'attachment; filename="{ascii_name}"')
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["content-security-policy"] == SANDBOX_CSP
+    assert response.headers["cache-control"] == "private, no-store"
 
 
 async def test_file_route_serves_a_raster_image_inline(served: Any) -> None:
@@ -370,6 +380,7 @@ async def test_file_route_serves_a_raster_image_inline(served: Any) -> None:
     assert response.headers["content-disposition"] == "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png"
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["content-security-policy"] == SANDBOX_CSP
+    assert response.headers["cache-control"] == "private, no-store"
 
 
 @pytest.mark.parametrize(
@@ -396,6 +407,7 @@ async def test_file_route_encodes_the_stored_name(served: Any) -> None:
         "inline; filename=\"r_sum_ _x_.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9%20%22x%22.pdf"
     )
     assert response.headers["content-security-policy"] == PDF_CSP
+    assert response.headers["cache-control"] == "private, no-store"
 
 
 async def test_versioned_route_labels_the_served_version_by_its_own_type(served: Any) -> None:
@@ -406,6 +418,7 @@ async def test_versioned_route_labels_the_served_version_by_its_own_type(served:
     current = await served.client.get("/proxy/files/mixed/versions/mixed_v1/download", headers=alice())
     assert current.headers["content-type"] == "image/png"
     assert current.headers["content-disposition"].startswith("inline;")
+    assert current.headers["cache-control"] == "private, no-store"
 
 
 async def test_file_route_reads_under_get_file_rules_before_opening_storage(served: Any) -> None:
@@ -437,6 +450,7 @@ async def test_share_route_serves_a_raster_image_inline(served: Any) -> None:
     assert response.headers["content-disposition"] == "inline; filename=\"photo.png\"; filename*=UTF-8''photo.png"
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["content-security-policy"] == SANDBOX_CSP
+    assert response.headers["cache-control"] == "private, no-store"
 
 
 async def test_share_route_keeps_link_checks_and_counts_nothing_it_refuses(served: Any) -> None:

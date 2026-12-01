@@ -13,6 +13,7 @@ from .core import (
 from .downloads import (
     INLINE_SAFE_CONTENT_TYPES,
     MAX_CONTENT_DISPOSITION_LENGTH,
+    PROXY_DOWNLOAD_CACHE_CONTROL,
     ProxyDownloadResponse,
     build_download_headers,
     build_proxy_download_response,
@@ -75,6 +76,7 @@ __all__ = [
     "is_inline_safe_content_type",
     "INLINE_SAFE_CONTENT_TYPES",
     "MAX_CONTENT_DISPOSITION_LENGTH",
+    "PROXY_DOWNLOAD_CACHE_CONTROL",
     "is_anonymous_principal",
     "ANONYMOUS_PRINCIPAL_ID",
 ]
