@@ -71,7 +71,11 @@ export function logRequest(metadata: RequestLogMetadata, logger?: DatafnLogger) 
 /** Operation names the request routes log for themselves. */
 const ROUTE_OPERATIONS = new Set(["batch", "query", "clone", "pull", "push", "reconcile", "transact"]);
 
-function knownOperation(operation: unknown): string | undefined {
+/**
+ * `operation` when it is a DFQL mutation operation or a route's own operation
+ * name, otherwise undefined: a console fallback names only known operations.
+ */
+export function knownOperation(operation: unknown): string | undefined {
   if (isMutationOperation(operation)) return operation;
   return typeof operation === "string" && ROUTE_OPERATIONS.has(operation) ? operation : undefined;
 }

@@ -4,6 +4,7 @@
  */
 
 import { describeError, logWithoutFailing } from "../logger.js";
+import { knownOperation } from "../logging.js";
 
 /**
  * Timing event emitted after each operation completes.
@@ -82,7 +83,8 @@ export function createTimingEmitter(config?: {
     ((event: ExecutionTimingEvent) =>
       logWithoutFailing(logger, "debug", "[datafn:timing]", event as unknown as Record<string, unknown>, {
         message: "DataFn logger failed to record timing",
-        context: { endpoint: event.endpoint, operation: event.operation },
+        // A single /mutation's event carries its request body's operation.
+        context: { endpoint: event.endpoint, operation: knownOperation(event.operation) },
       }));
 
   const reportHandlerError = (e: unknown) =>

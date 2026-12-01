@@ -16,13 +16,19 @@ const MARKER = "test-client-marker";
 
 const schema = { resources: [{ name: "note", version: 1, fields: [] }] };
 
-async function serve(info: (message: string, context?: Record<string, unknown>) => unknown) {
+type Level = (message: string, context?: Record<string, unknown>) => unknown;
+
+async function serve(info: Level, options: { debug?: Level; plugins?: unknown[] } = {}) {
   const server = await createDatafnServer({
     schema,
     db: memoryAdapter() as Adapter,
     authorize: async () => true,
     allowUnknownResources: true,
-    observability: { logger: { info, error: () => {}, warn: () => {}, debug: () => {} } },
+    ...(options.plugins ? { plugins: options.plugins } : {}),
+    observability: {
+      logger: { info, error: () => {}, warn: () => {}, debug: options.debug ?? (() => {}) },
+      ...(options.debug ? { timing: true } : {}),
+    },
   } as any);
   return async (body: unknown) => {
     const res = await server.router.handle(
@@ -92,6 +98,34 @@ describe("Request log fallback with a failing logger", () => {
       const reports = requestReports(consoleError);
       expect(reports).toHaveLength(1);
       expect(JSON.parse(reports[0]!)).toMatchObject({ endpoint: "/datafn/mutation", operation: "insert" });
+    });
+
+    it("keeps the body's operation off the console when a hook rewrites it and timing's logger fails", async () => {
+      // The timing event names the request body's operation, which a
+      // beforeMutation hook may have replaced with a valid one.
+      const rewrite = {
+        name: "test-rewrite",
+        runsOn: ["server"],
+        beforeMutation: async (_ctx: unknown, mutation: any) => ({ ...mutation, operation: "insert", record: {} }),
+      };
+      const body = { version: 1, clientId: "c", mutationId: "m1", resource: "note", operation: { marker: MARKER }, id: "n1" };
+      const expected = await (await serve(() => undefined, { debug: () => undefined, plugins: [rewrite] }))(body);
+
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      const res = await (await serve(fail, { debug: fail, plugins: [rewrite] }))(body);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(res).toEqual(expected);
+      expect(res.body.result?.ok, JSON.stringify(res.body)).toBe(true);
+      const timingReports = consoleError.mock.calls
+        .map((args) => args.map((arg) => String(arg)).join(" "))
+        .filter((entry) => entry.includes("DataFn logger failed to record timing"));
+      expect(timingReports).toHaveLength(1);
+      expect(JSON.parse(timingReports[0]!)).toMatchObject({ endpoint: "/datafn/mutation" });
+      expect(JSON.parse(timingReports[0]!)).not.toHaveProperty("operation");
+      for (const call of consoleError.mock.calls) {
+        expect(JSON.stringify(call)).not.toContain(MARKER);
+      }
     });
   });
 });
