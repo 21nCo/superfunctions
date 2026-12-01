@@ -746,7 +746,11 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       this.lastIssuedState = undefined;
     }
     // A cleared registration is never bound to a later request from memory.
-    if (scope === "all" || scope === "client") this.registrations.clear();
+    if (scope === "all" || scope === "client") {
+      // Rotations saved before the clear keep no registration for a later save.
+      this.registrations.clear();
+      this.rotationClients.clear();
+    }
     return this.store.clear(scope);
   }
 
@@ -1023,7 +1027,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         // a new authorization): its tokens win over this response.
         return this.answerWithCurrent(base, await this.store.getTokenRecord!());
       }
-      if (oauthErrorOf(snapshot) === "invalid_grant") {
+      if (oauthErrorOf(snapshot) === "invalid_grant" && definiteOAuthError(snapshot)) {
         const after = await this.store.getTokenRecord!();
         if (after.version !== version && after.tokens) return this.answerWithCurrent(base, after);
         return { snapshot, rejection: { kind: "refresh", version } };
@@ -1032,8 +1036,10 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       // it. Only a well-formed OAuth error releases the claim: after any
       // other (a malformed success or error body, say), the server may have
       // consumed the refresh token, so the dispatched claim is kept and no
-      // worker presents it again.
-      if (!definiteOAuthError(snapshot)) lease.keep();
+      // worker presents it again. A redirect was not answered: the SDK
+      // follows it with the same grant, which then needs the claim.
+      const redirected = snapshot.status >= 300 && snapshot.status <= 399;
+      if (!definiteOAuthError(snapshot) && !redirected) lease.keep();
       return { snapshot };
     } finally {
       signal.removeEventListener("abort", stop);

@@ -2417,6 +2417,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
   it.each([
     ["a success", 200, { access_token: "test-access-malformed", refresh_token: 5, expires_in: "soon" }],
     ["an error", 502, { error: "bad_gateway", error_description: 42 }],
+    ["an invalid_grant", 502, { error: "invalid_grant", error_description: 42 }],
   ] as const)("keeps the dispatched claim after %s it cannot read, so no other worker presents the refresh token again", async (_label, status, answer) => {
     const session = await authorized();
     const server = authorizationServer();
@@ -2430,6 +2431,18 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     const first = await worker(session(), options).coordinateFetch(unreadable)(TOKEN_URL, refreshRequest("test-refresh-one"));
     expect(first.status).toBe(status);
     await expect(sdkRefresh(worker(session(), options), server.fetchFn)).resolves.toBe("INVALID_GRANT");
+    expect(server.presented).toEqual(["test-refresh-one"]);
+  });
+
+  it("releases the claim after a redirect, which the SDK follows with the same grant", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    let ticks = 0;
+    const options = { refreshClaimTtlMs: 40, clock: () => new Date(START + 5 * ticks++) };
+    const redirecting: FetchLike = async () => new Response(null, { status: 307, headers: { location: TOKEN_URL } });
+    const first = await worker(session(), options).coordinateFetch(redirecting)(TOKEN_URL, refreshRequest("test-refresh-one"));
+    expect(first.status).toBe(307);
+    await expect(sdkRefresh(worker(session(), options), server.fetchFn)).resolves.toBe("AUTHORIZED");
     expect(server.presented).toEqual(["test-refresh-one"]);
   });
 
@@ -4051,6 +4064,21 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         await expect(session().getTokenRecord!()).resolves.toMatchObject({ clientInformation: { client_id: "test-client-a" } });
       },
     );
+
+    it.skipIf(kind !== "encrypted-unversioned")("forgets the registrations of earlier rotations on a client clear", async () => {
+      const session = sharedSession(kind);
+      const server = sdkAuthorizationServer(["none"]);
+      await signIn(session, "test-client-a", server.fetchFn);
+      const provider = worker(session());
+      await expect(sdkAuth(provider, server.fetchFn)).resolves.toBe("AUTHORIZED");
+      const rotation = await provider.tokens();
+      await expect(session().getTokenRecord!()).resolves.toMatchObject({ clientInformation: { client_id: "test-client-a" } });
+      await provider.invalidateCredentials("client");
+      await provider.saveClientInformation(client("test-client-b"));
+      // A later save of the same token fields is not that rotation.
+      await provider.saveTokens(rotation!);
+      await expect(session().getTokenRecord!()).resolves.not.toHaveProperty("clientInformation");
+    });
 
     it("removes the registration stored with the tokens on a client clear, so a refresh presents the new registration", async () => {
       const session = sharedSession(kind);
