@@ -409,7 +409,8 @@ export interface BillFnReconciliationJob {
    * budget is spent: its
    * settlement deferred at or after its event's deadline (the earlier of the provider's event time and its receipt's
    * time, or else its first deferral, `firstDeferredAt`, plus the clock skew, the answer window and one retry), or held
-   * receipts refusing it too often (`receiptConflicts`), never a run count.
+   * receipts refusing it too often (`receiptConflicts`), never a run count. A job marked `exhausted` is never claimed
+   * to run again, by any caller.
    */
   deferredHistoryRetry?: 'queued' | 'unqueued' | 'exhausted';
   createdAt: string;

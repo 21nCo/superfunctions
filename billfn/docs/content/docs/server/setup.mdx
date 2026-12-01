@@ -332,8 +332,9 @@ id Dodo carries back in the refund's metadata. BillFn cannot tell which
 balance Dodo refunded when it ran a full refund after another refund of the
 charge reached Dodo, since a pending refund holds part of the balance whatever
 its later outcome. So an event without the BillFn refund id agrees with a full
-refund only when no other refund of the charge (including one stored before
-ledgers existed) may have reached the provider, and then only when its amount
+refund only when no other refund of the charge that BillFn admitted by the
+event's time (the same bound and skew as above; a refund stored before ledgers
+existed always counts) may have reached the provider, and then only when its amount
 is the charge total the provider reported, or, without an amount or a reported
 total, when the event does not call itself partial. With any such other refund
 the event is ambiguous: it settles nothing, is not retried and is recorded as
@@ -395,8 +396,10 @@ held receipt stops it after 5 refusals, each counted only
 once the claim the previous one met may have expired (15 minutes). Neither
 spends the other. A job that reaches either bound is dead-lettered with a
 queue, after one write sets its `deferredHistoryRetry` to `exhausted` (no
-backfill runs it again, a redelivered message of it is dead-lettered without
-running, and a new replay is its own job and runs) and records it as
+backfill, worker, `runReconciliationJob` call or redelivered message runs it
+again: that write and the claim of a run are fenced on the same job record, so a
+job is either run again or marked spent, never both; a new replay is its own job
+and runs) and records it as
 `refund.settlement.unmatched`, leaving its event unprocessed for an operator.
 A job's retry budget and that mark are kept by BillFn: the payload of a job
 enqueued through the API cannot set them. After that window an event matching one refund settles it, and

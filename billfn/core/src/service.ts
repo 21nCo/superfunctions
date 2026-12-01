@@ -904,18 +904,38 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * After a webhook event or replay job's run failed on a deferred settlement or a held receipt: whether that failure's
    * retry budget (on its job record, `webhookRetryExhausted`) is spent, or `force`d by the queue's delivery backstop. A
    * spent job is marked `exhausted` (`deferredHistoryRetry`, one write) before its message is dead-lettered, so no
-   * backfill runs it again and a redelivery is dead-lettered without running (`exhaustedWebhookRetry`).
+   * backfill runs it again and a redelivery is dead-lettered without running (`exhaustedWebhookRetry`). The mark is
+   * written only on the failed record it judged, and moves its `updatedAt`, which the claim of a run fences on
+   * (`runReconciliationJobInternal`), so a job is either claimed again or marked spent, never both. When a run claimed
+   * it first, its own failure is judged instead.
    */
   async function exhaustWebhookRetry(jobId: string, error: unknown, force: boolean) {
     const job = await getReconciliationJobRecord(deps, jobId);
     if (!job || job.status !== 'failed' || (!force && !webhookRetryExhausted(job, error))) {
       return force;
     }
-    if (job.deferredHistoryRetry !== 'exhausted') {
-      await setDeferredHistoryRetry(job, 'exhausted');
-      deps.metrics.track('refund.settlement.unmatched', { provider: job.provider, jobId, reason: 'deferred_retry_exhausted' });
+    if (job.deferredHistoryRetry === 'exhausted') {
+      return true;
     }
-    return true;
+    const marked = await deps.db.updateMany({
+      model: TABLES.reconciliationJobs,
+      where: [
+        { field: 'id', operator: 'eq', value: job.id },
+        { field: 'status', operator: 'eq', value: 'failed' },
+        { field: 'updatedAt', operator: 'eq', value: job.updatedAt }
+      ],
+      data: {
+        deferredHistoryRetry: 'exhausted',
+        // Always a different value than the one a claimant read, even on a clock that did not move.
+        updatedAt: toIsoString(new Date(Math.max(deps.now().getTime(), (Date.parse(job.updatedAt) || 0) + 1)))
+      },
+      namespace: deps.namespace
+    });
+    if (marked === 1) {
+      deps.metrics.track('refund.settlement.unmatched', { provider: job.provider, jobId, reason: 'deferred_retry_exhausted' });
+      return true;
+    }
+    return force || (await exhaustedWebhookRetry(jobId)) !== null;
   }
 
   /** The job record of a webhook event or replay job already marked spent (`exhaustWebhookRetry`); otherwise null. */
@@ -924,7 +944,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     return job?.deferredHistoryRetry === 'exhausted' ? job : null;
   }
 
-  async function setDeferredHistoryRetry(job: BillFnReconciliationJob, value: 'queued' | 'exhausted') {
+  async function setDeferredHistoryRetry(job: BillFnReconciliationJob, value: 'queued') {
     await deps.db.updateMany({
       model: TABLES.reconciliationJobs,
       where: [
@@ -950,6 +970,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     }
     if (job.status === 'succeeded') {
       return job;
+    }
+    if (job.deferredHistoryRetry === 'exhausted') {
+      // A spent webhook retry is never run again, whoever asks (`exhaustWebhookRetry`); the claim below fences on the
+      // `updatedAt` its marking moves, so one marked after this read is not claimed either.
+      throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'Webhook event retry is exhausted' });
     }
     const claimTime = deps.now();
     const previousUpdatedAt = Date.parse(job.updatedAt);
@@ -5837,11 +5862,7 @@ function correlateRefundSettlement(
   // The refunds the event may be: never one admitted after the provider dated the event or BillFn received it (beyond
   // the clock skew). A legacy refund's time is when its row was written, after its answer, so it is always counted.
   const bound = refundEventBound(settlement, receivedAt) ?? Infinity;
-  const unnamed = entries.filter(
-    ([, entry]) =>
-      mayBeUnnamedProviderRefund(entry) &&
-      (entry.legacy || (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS <= bound)
-  );
+  const unnamed = entries.filter(([, entry]) => mayBeUnnamedProviderRefund(entry) && admittedByRefundEvent(entry, bound));
   // An event naming a refund no entry holds may be the one an answer still on its way will name.
   if (unnamed.some(([, entry]) => awaitsRefundAnswer(entry, now))) {
     return 'defer';
@@ -5857,11 +5878,20 @@ function correlateRefundSettlement(
   if (eventTime === null || eventTime < (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS) {
     return 'unmatched';
   }
-  const agrees = agreesWithRefundSettlement(ledger, id, entry, settlement);
+  const agrees = agreesWithRefundSettlement(ledger, id, entry, settlement, bound);
   if (agrees === 'ambiguous') {
     return 'ambiguous';
   }
   return agrees ? [id] : 'unmatched';
+}
+
+/**
+ * Whether a refund was admitted by an unknown-id event's `refundEventBound` (plus `REFUND_EVENT_CLOCK_SKEW_MS`), so it
+ * may be that event's refund or have preceded it at the provider. A legacy refund's time is when its row was written,
+ * after its answer, so it always counts. One admitted later never does.
+ */
+function admittedByRefundEvent(entry: RefundLedgerEntry, bound: number) {
+  return entry.legacy === true || (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS <= bound;
 }
 
 /**
@@ -5884,7 +5914,9 @@ function awaitsRefundSettlement(entry: RefundLedgerEntry) {
  * BillFn refund the provider's record names, or a whole-transaction scope); BillFn cannot tell what balance the provider
  * refunded when it ran, since another refund of the charge that reached the provider may have held or taken part of it
  * whatever its later outcome. So an unmarked event agrees with a full refund only when no other refund of the charge
- * (legacy refunds included) may have reached the provider, and then only with the charge total the provider reported or,
+ * that the event's `bound` admitted (`admittedByRefundEvent`, the same bound as the refunds the event may be; legacy
+ * refunds included) may have reached the provider; one admitted after the event cannot have preceded it. It then agrees
+ * only with the charge total the provider reported or,
  * without an amount or a reported total, when the event does not call itself partial. With any such other refund the
  * answer is `ambiguous`: nothing is settled or retried, and the full refund stays pending, holding later full refunds at
  * 409, until its own marked event settles it (recovering an ambiguous one is deferred to BILL-16).
@@ -5893,12 +5925,17 @@ function agreesWithRefundSettlement(
   ledger: RefundLedger,
   refundId: string,
   entry: RefundLedgerEntry,
-  settlement: BillFnParsedRefundSettlement
+  settlement: BillFnParsedRefundSettlement,
+  bound: number
 ): boolean | 'ambiguous' {
   if (entry.mode !== 'full') {
     return settlement.amount !== undefined && entry.amount === settlement.amount;
   }
-  if (Object.entries(ledger.entries).some(([id, other]) => id !== refundId && reachedProvider(other))) {
+  if (
+    Object.entries(ledger.entries).some(
+      ([id, other]) => id !== refundId && reachedProvider(other) && admittedByRefundEvent(other, bound)
+    )
+  ) {
     return 'ambiguous';
   }
   if (settlement.amount === undefined || ledger.chargeTotal === undefined) {

@@ -3102,6 +3102,62 @@ describe('unmarked full refund events after another refund of the charge reached
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
+  /** A full refund whose answer is lost at t+0, then a 300 partial refund answered with its provider id `gapMs` later. */
+  async function partialAfterLostFullAnswer(env: Awaited<ReturnType<typeof setup>>, advance: (ms: number) => void, gapMs: number) {
+    env.refundCharge.mockImplementation(async (input) => {
+      await input.recordChargeTotal?.(1200);
+      if (input.mode === 'full') {
+        return new Promise<BillFnProviderOperationResult>(() => undefined);
+      }
+      return { operationStatus: 'applied', providerRefundId: 'ref_partial_300' };
+    });
+    void env.billfn.refundCharge({ subject: SUBJECT });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    advance(gapMs);
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    advance(180_000);
+  }
+
+  // Pullfrog PRRT_kwDOP-e7KM6-D7B3: a refund admitted after the event cannot have preceded it at the provider.
+  it('settles a lost-answer full refund by its unmarked failure dated before a later partial refund was admitted', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    await partialAfterLostFullAnswer(env, (ms) => (now += ms), 90_000);
+    await env.deliver([refundEvent('evt_full_failed', env.charge, { providerRefundId: 'ref_full_failed', outcome: 'failed', amount: 1200 }, at(5))]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'failed', providerRefundId: 'ref_full_failed' });
+    expect((await env.refunds()).find((row) => row.mode === 'custom')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_partial_300' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a lost-answer full refund pending for an unmarked event when a later partial refund was admitted within the clock skew of it', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    await partialAfterLostFullAnswer(env, (ms) => (now += ms), 30_000);
+    await env.deliver([refundEvent('evt_full_failed', env.charge, { providerRefundId: 'ref_full_failed', outcome: 'failed', amount: 1200 }, at(5))]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a lost-answer full refund pending for an unmarked event when a legacy refund of the charge is stored, whatever its row time', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    // Written by an earlier release after its answer, so its row time says nothing about when it reached the provider.
+    await storeLegacyRefund(env, { id: 'rfd_legacy_300', mode: 'custom', amount: 300, providerRefundId: 'ref_legacy_300', createdAt: at(170), updatedAt: at(170) });
+    env.refundCharge.mockImplementation(async (input) => {
+      await input.recordChargeTotal?.(1200);
+      return new Promise<BillFnProviderOperationResult>(() => undefined);
+    });
+    void env.billfn.refundCharge({ subject: SUBJECT });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    now += 180_000;
+    await env.deliver([refundEvent('evt_full_failed', env.charge, { providerRefundId: 'ref_full_failed', outcome: 'failed', amount: 1200 }, at(5))]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'full' && row.id !== 'rfd_legacy_300')).toMatchObject({ status: 'pending' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['as the only refund of the charge', undefined],
     ['after a partial refund recorded as never sent', 'not_sent']
@@ -3587,6 +3643,87 @@ describe("deferred settlement retries end by their event's settleBy, which later
     expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'exhausted', status: 'failed', attempts: retry!.attempts });
     set(210 + 40 * 60);
     expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    expect(env.refundCharge).toHaveBeenCalledTimes(3);
+  });
+
+  // Pullfrog PRRT_kwDOP-e7KM6-Hky4: the spent mark is fenced at the claim, not only by runNext's check.
+  it('never claims a retry marked exhausted: not a run that read it just before the mark, nor runNext, worker.run or the by-ID route, while a new replay runs', async () => {
+    const { env, queue, run, dispatch, set } = await lostAnswerWithEvent(true, null);
+    await unreadableReceiptTimes(env);
+    set(15); await run(); // first deferral: settleBy t+210
+    set(90); await dispatch(200, 2);
+    set(195); await dispatch(100, 3);
+    for (const s of [30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, 195]) { set(s); await run(); }
+    const [pending] = await deferredRetries(env);
+    expect(pending).toMatchObject({ status: 'failed', deferredHistoryRetry: 'queued' });
+    const message = { type: 'webhook-event' as const, jobId: pending!.id, provider: 'dodo' as const, providerEventId: 'evt_a_failed' };
+    const other = createBillFnReconciliationWorker(env.billfnConfig);
+
+    // A second runner reads the failed record after the deciding run recorded it, and claims it once the mark is written.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let atClaim!: () => void;
+    const otherAtClaim = new Promise<void>((resolve) => (atClaim = resolve));
+    let phase: 'armed' | 'racing' | 'done' = 'armed';
+    let racing: Promise<unknown> | undefined;
+    env.hooks.beforeUpdateMany = async (args) => {
+      if (args.model !== 'reconciliationJobs') {
+        return;
+      }
+      if (phase === 'armed' && args.data?.deferredHistoryRetry === 'exhausted') {
+        phase = 'racing';
+        racing = other.run(message).then(
+          () => 'ran',
+          (error: unknown) => error
+        );
+        await otherAtClaim;
+      } else if (phase === 'racing' && args.data?.status === 'running') {
+        phase = 'done';
+        atClaim();
+        await gate;
+      }
+    };
+    set(210); await run();
+    release();
+    await expect(racing).resolves.toMatchObject({ code: 'BILLFN_CONFLICT', message: 'Reconciliation job was claimed by another runner' });
+    env.hooks.beforeUpdateMany = undefined;
+    const [spent] = await deferredRetries(env);
+    expect(spent).toMatchObject({ status: 'failed', deferredHistoryRetry: 'exhausted' });
+
+    set(210 + 16 * 60);
+    await expect(other.run(message)).rejects.toMatchObject({ code: 'BILLFN_CONFLICT', message: 'Webhook event retry is exhausted' });
+    await expect(createBillFn(env.billfnConfig).runReconciliationJob({ jobId: spent!.id })).rejects.toMatchObject({
+      message: 'Webhook event retry is exhausted'
+    });
+    await queue!.enqueue('billfn-reconciliation', message);
+    await expect(other.runNext()).resolves.toMatchObject({ id: spent!.id, status: 'failed' });
+    expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'failed', deferredHistoryRetry: 'exhausted', attempts: spent!.attempts });
+
+    // An operator's new replay is its own job and runs.
+    await createBillFn(env.billfnConfig).enqueueReconciliationJob({ kind: 'webhook-replay', provider: 'dodo', providerEventId: 'evt_a_failed' });
+    await expect(other.runNext()).resolves.toMatchObject({ kind: 'webhook-replay', status: 'succeeded', attempts: 1 });
+    expect(env.refundCharge).toHaveBeenCalledTimes(3);
+  });
+
+  it('never claims a retry marked exhausted without a queue: a backfill, worker.run and the by-ID route leave it as marked', async () => {
+    const { env, run, dispatch, set } = await lostAnswerWithEvent(false, null);
+    await unreadableReceiptTimes(env);
+    set(15); await run();
+    set(90); await dispatch(200, 2);
+    set(195); await dispatch(100, 3);
+    for (const s of [30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, 195, 210]) { set(s); await run(); }
+    const [spent] = await deferredRetries(env);
+    expect(spent).toMatchObject({ status: 'failed', deferredHistoryRetry: 'exhausted' });
+
+    set(210 + 16 * 60);
+    const message = { type: 'webhook-event' as const, jobId: spent!.id, provider: 'dodo' as const, providerEventId: 'evt_a_failed' };
+    await expect(createBillFnReconciliationWorker(env.billfnConfig).run(message)).rejects.toMatchObject({ message: 'Webhook event retry is exhausted' });
+    await expect(createBillFn(env.billfnConfig).runReconciliationJob({ jobId: spent!.id })).rejects.toMatchObject({
+      message: 'Webhook event retry is exhausted'
+    });
+    await run();
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'failed', deferredHistoryRetry: 'exhausted', attempts: spent!.attempts });
     expect(env.refundCharge).toHaveBeenCalledTimes(3);
   });
 
