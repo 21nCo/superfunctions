@@ -162,6 +162,18 @@ async def _close_stream(stream: Any) -> None:
         pass
 
 
+def _limit_error_in(exc: BaseException) -> Optional[ProcessingLimitError]:
+    # The limit refusal an exception is, or was raised from or while handling.
+    seen: Set[int] = set()
+    current: Optional[BaseException] = exc
+    while current is not None and id(current) not in seen and len(seen) < 32:
+        if isinstance(current, ProcessingLimitError):
+            return current
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
+
+
 def _build_processing_idempotency_key(file_id: str, version_id: str, processors: List[Processor]) -> str:
     processor_key = ",".join(sorted(processor.name for processor in processors))
     return f"processing:{file_id}:{version_id}:{processor_key}"
@@ -317,8 +329,16 @@ class ProcessingService:
                 refused_before = refused_reads
                 try:
                     result = await processor.process(input, get_data)
-                except ProcessingLimitError as exc:
-                    rejections.append(f"{processor.name}: {exc}")
+                except Exception as exc:
+                    # A limit refusal stays terminal even when the processor
+                    # wraps it, and so does any failure of a processor whose
+                    # source read was refused.
+                    limit = _limit_error_in(exc)
+                    if limit is None and refused_reads > refused_before:
+                        limit = source_rejection
+                    if limit is None:
+                        raise
+                    rejections.append(f"{processor.name}: {limit}")
                     continue
                 if source_rejection is not None and refused_reads > refused_before:
                     # Whatever the processor made of a refused source, it was
