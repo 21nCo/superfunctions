@@ -662,9 +662,10 @@ export async function eraseDatafnNamespace(
   // the erase has finished (see namespace-erase-state.ts).
   const erase = await beginNamespaceErase(db, namespace);
   const { startSeq } = erase;
-  // Rows are deleted only while this call still owns the erase: a call that
-  // took it over after this one tombstoned would let a clone hold a row past
-  // that tombstone once it finished (see namespace-erase-state.ts).
+  // Rows are tombstoned and deleted only while this call still owns the
+  // erase: once a call that took it over has finished, a clone may hold a
+  // row this one would delete past its tombstone, or a row written since
+  // that it would tombstone (see namespace-erase-state.ts).
   const assertEraseOwner = async () => {
     if (await namespaceEraseGeneration(db, namespace) !== erase.generation) {
       throw new DatafnNamespaceEraseError("DATAFN_NAMESPACE_ERASE_SUPERSEDED", "another call took this erase over; retry to complete it");
@@ -679,7 +680,7 @@ export async function eraseDatafnNamespace(
   // cascading foreign key cannot remove a row this call has not reported.
   const plan = planResourceErase(schema);
   for (const resource of plan.order) {
-    tombstones += await tombstoneResource(input, resource, writeTombstones, startSeq);
+    tombstones += await tombstoneResource(input, resource, writeTombstones, startSeq, assertEraseOwner);
   }
   await assertEraseOwner();
   for (const { resource, field } of plan.detach) {
@@ -1038,12 +1039,20 @@ async function eraseJoinTable(
       // delete counts only for the pair it names.
       for (const resource of new Set(changes.map((change) => change.resource))) {
         const ofResource = changes.filter((change) => change.resource === resource);
-        const latest = await latestDeletesSince(input, resource, ofResource.map((change) => change.id), startSeq);
+        const edgeKey = (id: string, edge: string | null) => `${id}\u0000${edge}`;
+        const done = await deletedSince(
+          input,
+          resource,
+          ofResource.map((change) => ({ id: change.id, key: edgeKey(change.id, JSON.stringify(change.record)) })),
+          startSeq,
+          (change) => edgeKey(String(change.record_id), joinEdge(change.record)),
+        );
         for (const change of ofResource) {
-          if (joinEdge(latest.get(change.id)?.record) !== JSON.stringify(change.record)) pending.push(change);
+          if (!done.has(edgeKey(change.id, JSON.stringify(change.record)))) pending.push(change);
         }
       }
       if (pending.length > 0) {
+        await assertEraseOwner();
         await input.recordDeletes(namespace, pending);
         tombstones += pending.length;
       }
@@ -1079,11 +1088,13 @@ async function scrubDeleteChanges(input: NamespaceEraseInput): Promise<void> {
     if (joinKeys.length === 0) return;
   }
   const joinKeySet = new Set(joinKeys);
+  // Progress holds only for the join keys it was made under.
+  const scope = digestOf([...joinKeys].sort(compareStrings).join("\u0000"));
   await forEachChangePage(db, [
     { field: "namespace", op: "eq", value: namespace },
     { field: "op", op: "eq", value: "delete" },
     ...(fitsOneStatement ? [{ field: "resource", op: "in" as const, value: joinKeys }] : []),
-  ], await namespaceEraseScrubCursor(db, namespace), async (page) => {
+  ], await namespaceEraseScrubCursor(db, namespace, scope), async (page) => {
     const stripped: unknown[] = [];
     for (const change of page) {
       if (change.record == null) continue;
@@ -1098,7 +1109,7 @@ async function scrubDeleteChanges(input: NamespaceEraseInput): Promise<void> {
     if (stripped.length > 0) {
       await db.internal.update(CHANGES_TABLE, [{ field: "id", op: "in", value: stripped }], { record: null });
     }
-  }, (serverSeq) => saveNamespaceEraseScrubCursor(db, namespace, serverSeq));
+  }, (serverSeq) => saveNamespaceEraseScrubCursor(db, namespace, scope, serverSeq));
 }
 
 /**
@@ -1140,15 +1151,24 @@ async function forEachChangePage(
   }
 }
 
+/** FNV-1a, as a short stable name for a set of join keys. */
+function digestOf(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193) >>> 0;
+  }
+  return hash.toString(36);
+}
+
 /** A join delete's payload as pull reads it, its endpoints only (null when it names none). */
 function joinEdge(record: unknown): string | null {
-  let parsed: Record<string, unknown> = {};
+  let parsed: Record<string, unknown> | null = null;
   try {
-    parsed = JSON.parse(String(record)) as Record<string, unknown>;
+    parsed = JSON.parse(String(record)) as Record<string, unknown> | null;
   } catch {
     // Not a payload pull can read: drop it.
   }
-  return typeof parsed.from === "string" && typeof parsed.to === "string"
+  return parsed !== null && typeof parsed === "object" && typeof parsed.from === "string" && typeof parsed.to === "string"
     ? JSON.stringify({ from: parsed.from, to: parsed.to })
     : null;
 }
@@ -1171,6 +1191,7 @@ async function tombstoneResource(
   model: string,
   writeTombstones: boolean,
   startSeq: number,
+  assertEraseOwner: () => Promise<void>,
 ): Promise<number> {
   const { db, namespace, searchProvider } = input;
   let tombstones = 0;
@@ -1199,9 +1220,12 @@ async function tombstoneResource(
         operation: "delete",
       });
     }
-    const done = writeTombstones ? await latestDeletesSince(input, model, read, startSeq) : new Map<string, unknown>();
+    const done = writeTombstones
+      ? await deletedSince(input, model, read.map((id) => ({ id, key: id })), startSeq)
+      : new Set<string>();
     const ids = read.filter((id) => !done.has(id));
     if (ids.length > 0 && writeTombstones) {
+      await assertEraseOwner();
       await input.recordDeletes(namespace, ids.map((id) => ({ resource: model, id, record: null })));
       tombstones += ids.length;
     }
@@ -1211,35 +1235,44 @@ async function tombstoneResource(
 }
 
 /**
- * The latest change after `startSeq` of each of `ids` of `model`, where that
- * change is a delete. Read newest first, a page at a time, and each record
- * leaves the lookup once its latest change is seen, so no read grows with how
- * often a record changed since.
+ * The keys (`keyOf`: a record id, or a join edge) among `keys` whose latest
+ * change after `startSeq` is a delete. Read newest first, a page at a time;
+ * a record leaves the lookup once the latest change of each of its keys is
+ * seen, so no read grows with how often a record changed since.
  */
-async function latestDeletesSince(
+async function deletedSince(
   input: NamespaceEraseInput,
   model: string,
-  ids: readonly string[],
+  keys: ReadonlyArray<{ id: string; key: string }>,
   startSeq: number,
-): Promise<Map<string, Record<string, unknown>>> {
-  const deletes = new Map<string, Record<string, unknown>>();
-  for (const chunk of inChunks([...new Set(ids)])) {
+  keyOf: (change: Record<string, unknown>) => string = (change) => String(change.record_id),
+): Promise<Set<string>> {
+  const deleted = new Set<string>();
+  const wanted = new Map<string, Set<string>>();
+  for (const { id, key } of keys) wanted.set(id, (wanted.get(id) ?? new Set()).add(key));
+  for (const chunk of inChunks([...wanted.keys()])) {
     const open = new Set(chunk);
-    while (open.size > 0) {
+    for (let below: number | undefined; open.size > 0;) {
       const page = await input.db.internal.findMany(CHANGES_TABLE, [
         { field: "namespace", op: "eq", value: input.namespace },
         { field: "resource", op: "eq", value: model },
         { field: "record_id", op: "in", value: [...open] },
         { field: "server_seq", op: "gt", value: startSeq },
+        ...(below === undefined ? [] : [{ field: "server_seq", op: "lt" as const, value: below }]),
       ], { orderBy: "-server_seq", limit: LATEST_PAGE_SIZE });
       for (const change of page) {
         const id = String(change.record_id);
-        if (open.delete(id) && change.op === "delete") deletes.set(id, change);
+        const pending = wanted.get(id);
+        const key = keyOf(change);
+        if (!pending?.delete(key)) continue;
+        if (change.op === "delete") deleted.add(key);
+        if (pending.size === 0) open.delete(id);
       }
       if (page.length < LATEST_PAGE_SIZE) break;
+      below = Number(page[page.length - 1]?.server_seq);
     }
   }
-  return deletes;
+  return deleted;
 }
 
 /**

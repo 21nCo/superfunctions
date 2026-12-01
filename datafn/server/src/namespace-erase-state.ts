@@ -12,9 +12,10 @@
  *   stood at when the erase began, carried to each later call's generation.
  *   Changes above it are the erase's own (and any written since), so a retry
  *   reads only those.
- * - `erase-scrub:<ns>`: the last delete change whose payload an erase has
- *   stripped (see scrubDeleteChanges). A stripped payload stays stripped, so
- *   it is kept, and every later erase continues from it.
+ * - `erase-scrub:<scope>:<ns>`: the last delete change whose payload an
+ *   erase has stripped under the schema's join keys `scope` (see
+ *   scrubDeleteChanges). A stripped payload stays stripped, so it is kept and
+ *   a later erase under the same join keys continues from it.
  *
  * The kind (and generation) come before the namespace, which may hold colons,
  * so no namespace's row id equals another's.
@@ -27,13 +28,16 @@
  */
 import type { Adapter } from "@superfunctions/db";
 import { ensureInternalTable } from "./execution/internal-tables.js";
+import { withAdapterNamespaceLock } from "./execution/sync/namespace-lock.js";
 
 const META_TABLE = "__datafn_meta";
 const CHANGES_TABLE = "__datafn_changes";
 
 const generationId = (namespace: string) => `erase:${namespace}`;
 const startId = (namespace: string, generation: number) => `erase-start:${generation}:${namespace}`;
-const scrubId = (namespace: string) => `erase-scrub:${namespace}`;
+const scrubId = (namespace: string, scope: string) => `erase-scrub:${scope}:${namespace}`;
+/** Serializes this process's state transitions (the memory adapter's create replaces a row). */
+const lockKey = (namespace: string) => `\u0000namespace-erase:${namespace}`;
 
 /** One call's erase of a namespace: its generation and the sequence the erase began at. */
 export interface RunningNamespaceErase {
@@ -72,47 +76,55 @@ export async function namespaceEraseGeneration(db: Adapter, namespace: string): 
  */
 export async function beginNamespaceErase(db: Adapter, namespace: string): Promise<RunningNamespaceErase> {
   await ensureInternalTable(db, META_TABLE);
-  for (;;) {
-    const generation = (await readValue(db, generationId(namespace))) ?? 0;
-    let startSeq: number;
-    if (generation % 2 === 1) {
-      startSeq = (await readValue(db, startId(namespace, generation))) ?? 0;
-    } else {
-      await ensureInternalTable(db, CHANGES_TABLE);
-      const [latest] = await db.internal.findMany(CHANGES_TABLE, [{ field: "namespace", op: "eq", value: namespace }], {
-        orderBy: "-server_seq",
-        limit: 1,
-      });
-      startSeq = Number(latest?.server_seq ?? 0);
-      if (!Number.isFinite(startSeq)) startSeq = 0;
-    }
-    const next = generation % 2 === 1 ? generation + 2 : generation + 1;
-    await writeValue(db, startId(namespace, next), startSeq);
-    // Compare-and-set, so each call owns the generation it took.
-    if (generation === 0) {
-      try {
-        await db.internal.create(META_TABLE, { id: generationId(namespace), namespace: null, next_server_seq: next });
-        return { generation: next, startSeq };
-      } catch (error) {
-        // Another call took it first.
-        if ((await readValue(db, generationId(namespace))) === undefined) throw error;
+  return await withAdapterNamespaceLock(db, lockKey(namespace), async () => {
+    for (;;) {
+      const generation = (await readValue(db, generationId(namespace))) ?? 0;
+      let startSeq: number;
+      if (generation % 2 === 1) {
+        // Missing (its claimant stopped before writing it): 0 reads more, never less.
+        startSeq = (await readValue(db, startId(namespace, generation))) ?? 0;
+      } else {
+        await ensureInternalTable(db, CHANGES_TABLE);
+        const [latest] = await db.internal.findMany(CHANGES_TABLE, [{ field: "namespace", op: "eq", value: namespace }], {
+          orderBy: "-server_seq",
+          limit: 1,
+        });
+        startSeq = Number(latest?.server_seq ?? 0);
+        if (!Number.isFinite(startSeq)) startSeq = 0;
       }
-    } else if (await db.internal.update(META_TABLE, [
-      { field: "id", op: "eq", value: generationId(namespace) },
-      { field: "next_server_seq", op: "eq", value: generation },
-    ], { next_server_seq: next }) > 0) {
-      return { generation: next, startSeq };
+      const next = generation % 2 === 1 ? generation + 2 : generation + 1;
+      // Compare-and-set, so each call owns the generation it took; only the
+      // call that took it writes its start.
+      let took = false;
+      if (generation === 0) {
+        try {
+          await db.internal.create(META_TABLE, { id: generationId(namespace), namespace: null, next_server_seq: next });
+          took = true;
+        } catch (error) {
+          // Another call took it first.
+          if ((await readValue(db, generationId(namespace))) === undefined) throw error;
+        }
+      } else {
+        took = await db.internal.update(META_TABLE, [
+          { field: "id", op: "eq", value: generationId(namespace) },
+          { field: "next_server_seq", op: "eq", value: generation },
+        ], { next_server_seq: next }) > 0;
+      }
+      if (took) {
+        await writeValue(db, startId(namespace, next), startSeq);
+        return { generation: next, startSeq };
+      }
     }
-  }
+  });
 }
 
 /** The last delete change an erase's payload scrub has finished (-1: none). */
-export async function namespaceEraseScrubCursor(db: Adapter, namespace: string): Promise<number> {
-  return (await readValue(db, scrubId(namespace))) ?? -1;
+export async function namespaceEraseScrubCursor(db: Adapter, namespace: string, scope: string): Promise<number> {
+  return (await readValue(db, scrubId(namespace, scope))) ?? -1;
 }
 
-export async function saveNamespaceEraseScrubCursor(db: Adapter, namespace: string, serverSeq: number): Promise<void> {
-  await writeValue(db, scrubId(namespace), serverSeq);
+export async function saveNamespaceEraseScrubCursor(db: Adapter, namespace: string, scope: string, serverSeq: number): Promise<void> {
+  await writeValue(db, scrubId(namespace, scope), serverSeq);
 }
 
 /**
@@ -120,6 +132,10 @@ export async function saveNamespaceEraseScrubCursor(db: Adapter, namespace: stri
  * Returns false when a later call took the erase over (it finishes it).
  */
 export async function endNamespaceErase(db: Adapter, namespace: string, erase: RunningNamespaceErase): Promise<boolean> {
+  return await withAdapterNamespaceLock(db, lockKey(namespace), () => endErase(db, namespace, erase));
+}
+
+async function endErase(db: Adapter, namespace: string, erase: RunningNamespaceErase): Promise<boolean> {
   const ended = await db.internal.update(META_TABLE, [
     { field: "id", op: "eq", value: generationId(namespace) },
     { field: "next_server_seq", op: "eq", value: erase.generation },

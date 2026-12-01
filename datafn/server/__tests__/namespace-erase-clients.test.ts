@@ -268,8 +268,12 @@ describe("DATA-98 eraseNamespace and syncing clients", () => {
       await mutate(server, "alice", "user:alice", { operation: "insert", id: "note_late", record: { title: "late" } });
       release();
 
-      // The first call tombstones the new note but keeps it: it no longer owns the erase.
+      // The first call neither tombstones nor deletes the new note: it no longer owns the erase.
       await expect(first).rejects.toThrow("DATAFN_NAMESPACE_ERASE_SUPERSEDED");
+      expect(await inner.internal.findMany("__datafn_changes", [
+        { field: "record_id", op: "eq", value: "note_late" },
+        { field: "op", op: "eq", value: "delete" },
+      ])).toEqual([]);
       const clone = await cloneNotes(server);
       expect(clone.ok).toBe(true);
       expect(clone.result.data.notes.map((row: { id: string }) => row.id)).toEqual(["note_late"]);

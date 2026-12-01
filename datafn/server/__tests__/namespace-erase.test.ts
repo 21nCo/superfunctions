@@ -11,7 +11,7 @@ import BetterSqlite3 from "better-sqlite3";
 import { Kysely, PostgresDialect, SqliteDialect, type PostgresPool, type PostgresPoolClient, type PostgresQueryResult } from "kysely";
 import { createMemoryIndexedDirectoryStore, kyselyAdapter, memoryAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
-import { getRelationJoinTableName, resolveJoinStoreResources, type DatafnSchema } from "@datafn/core";
+import { getJoinStoreKey, getRelationJoinTableName, resolveJoinStoreResources, type DatafnSchema } from "@datafn/core";
 import { describe, expect, it, vi } from "vitest";
 import {
   createDatafnPublicLinksPlugin,
@@ -1285,13 +1285,13 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     const table = getRelationJoinTableName(joinSchema.relations![0]!, "a");
     const inner = memoryAdapter();
     await inner.initialize();
-    let failJoinDelete = true;
+    let failJoinDeletes = 2;
     const database = new Proxy(inner, {
       get(target, property, receiver) {
         if (property !== "deleteMany") return Reflect.get(target, property, receiver);
         return async (params: Parameters<Adapter["deleteMany"]>[0]) => {
-          if (failJoinDelete && params.model === table) {
-            failJoinDelete = false;
+          if (failJoinDeletes > 0 && params.model === table) {
+            failJoinDeletes -= 1;
             throw new Error("connection lost");
           }
           return target.deleteMany(params);
@@ -1304,12 +1304,18 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
       await inner.create({ model: table, data: { from: "a:1", to: "b:2:b:3", __ns: ALICE } });
       await expect(server.eraseNamespace(ALICE)).rejects.toThrow("connection lost");
       await inner.create({ model: table, data: { from: "a:1:b:2", to: "b:3", __ns: ALICE } });
+      // A payload-free delete with that id (a detach) proves neither edge gone.
+      await inner.internal.create("__datafn_changes", {
+        id: "detach", namespace: ALICE, server_seq: 1_000_000, resource: getJoinStoreKey("a", "links", "b"), record_id: "a:1:b:2:b:3", op: "delete", record: null, created_at: "2026-12-01T00:00:00.000Z",
+      });
+      await expect(server.eraseNamespace(ALICE)).rejects.toThrow("connection lost");
 
+      // Each edge's own delete counts once written: the last attempt writes none.
       const retry = await server.eraseNamespace(ALICE);
 
-      expect(retry.tombstones).toBe(1);
+      expect(retry.tombstones).toBe(0);
       const edges = (await inner.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: ALICE }]))
-        .map((change) => change.record).sort();
+        .map((change) => change.record).filter((record) => record != null).sort();
       expect(edges).toEqual([JSON.stringify({ from: "a:1", to: "b:2:b:3" }), JSON.stringify({ from: "a:1:b:2", to: "b:3" })]);
     } finally {
       await server.close();
