@@ -859,11 +859,12 @@ function sqliteDatabase(tables: readonly string[]) {
   return { sqlite, kysely, database };
 }
 
-function serverFor(schemaInput: DatafnSchema, database: Adapter) {
+function serverFor(schemaInput: DatafnSchema, database: Adapter, events: DataFnEvent[] = []) {
   return createDatafnServer<Ctx>({
     schema: schemaInput,
     database,
     allowUnknownResources: true,
+    observability: { events: (event) => { events.push(event as DataFnEvent); } },
     context: (request) => ({ actorId: request.headers.get("x-actor"), publicLink: null }),
     namespaceProvider: { getNamespace: (ctx) => `user:${ctx.actorId}`, getActorId: (ctx) => ctx.actorId ?? undefined },
   });
@@ -943,6 +944,103 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
         detach: [{ resource: "folder", field: "parentId" }, { resource: "c", field: "dId" }],
         leavesFirst: [{ resource: "step", field: "prevId" }],
       });
+    } finally {
+      await server.close();
+      await kysely.destroy();
+    }
+  });
+
+  it("deletes the rows of a non-null self-reference that reference each other in a cycle, and a retry finds nothing", async () => {
+    const { sqlite, kysely, database } = sqliteDatabase(["step"]);
+    sqlite.exec(`CREATE TABLE step (id text, "__ns" text, "prevId" text NOT NULL, PRIMARY KEY ("__ns", id), ` +
+      `FOREIGN KEY ("__ns", "prevId") REFERENCES step ("__ns", id) ON DELETE RESTRICT)`);
+    const server = await serverFor({
+      resources: [{ name: "step", version: 1, idPrefix: "step", fields: [{ name: "prevId", type: "string", required: true }] }],
+      relations: [{ from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId", onDelete: "restrict" }],
+      relationIntegrity: "database",
+    } as unknown as DatafnSchema, database);
+    try {
+      for (const ns of [ALICE, BOB]) {
+        // step:a -> step:b -> step:a (no leaf), and step:c -> step:a outside the cycle.
+        sqlite.exec(`INSERT INTO step VALUES ('step:a', '${ns}', 'step:a'), ('step:b', '${ns}', 'step:a'), ('step:c', '${ns}', 'step:a')`);
+        sqlite.exec(`UPDATE step SET "prevId" = 'step:b' WHERE id = 'step:a' AND "__ns" = '${ns}'`);
+      }
+      const rowsOf = (ns: string) => sqlite.prepare(`SELECT * FROM step WHERE "__ns" = ? ORDER BY id`).all(ns);
+      const bobBefore = rowsOf(BOB);
+
+      const result = await server.eraseNamespace(ALICE);
+
+      expect(result.deleted.step).toBe(3);
+      expect(rowsOf(ALICE)).toEqual([]);
+      expect(rowsOf(BOB)).toEqual(bobBefore);
+      expect((await server.eraseNamespace(ALICE)).total).toBe(0);
+    } finally {
+      await server.close();
+      await kysely.destroy();
+    }
+  });
+
+  it("erases the legacy grant table of a resource whose name is not an SQL identifier, on the memory adapter and SQLite", async () => {
+    const resource = "client-notes";
+    const legacy = `__datafn_permissions_${resource}`;
+    const hyphenSchema = {
+      resources: [{ name: resource, version: 1, idPrefix: "cn", fields: [{ name: "title", type: "string", required: false }] }],
+      relations: [],
+    } as unknown as DatafnSchema;
+    const rows = [
+      { id: "issued", __ns: ALICE, userId: "bob" },
+      { id: "held", __ns: BOB, userId: "alice" },
+      { id: "other", __ns: BOB, userId: "carol" },
+    ];
+
+    const memory = memoryAdapter();
+    await memory.initialize();
+    const memoryServer = await serverFor(hyphenSchema, memory);
+    try {
+      for (const data of rows) await memory.create({ model: legacy, data });
+      const result = await memoryServer.eraseNamespace(ALICE);
+      expect((await memory.findMany<Row>({ model: legacy, where: [] })).map((row) => row.id)).toEqual(["other"]);
+      expect(result.deleted[legacy]).toBe(2);
+    } finally {
+      await memoryServer.close();
+    }
+
+    const { sqlite, kysely, database } = sqliteDatabase([resource, legacy]);
+    sqlite.exec(`CREATE TABLE "${resource}" (id text, "__ns" text, title text, PRIMARY KEY ("__ns", id))`);
+    sqlite.exec(`CREATE TABLE "${legacy}" (id text, "__ns" text, "userId" text, PRIMARY KEY ("__ns", id))`);
+    const sqliteServer = await serverFor(hyphenSchema, database);
+    try {
+      const insert = sqlite.prepare(`INSERT INTO "${legacy}" VALUES (?, ?, ?)`);
+      for (const row of rows) insert.run(row.id, row.__ns, row.userId);
+      const result = await sqliteServer.eraseNamespace(ALICE);
+      expect(sqlite.prepare(`SELECT id FROM "${legacy}" ORDER BY id`).all()).toEqual([{ id: "other" }]);
+      expect(result.deleted[legacy]).toBe(2);
+      expect((await sqliteServer.eraseNamespace(ALICE)).total).toBe(0);
+    } finally {
+      await sqliteServer.close();
+      await kysely.destroy();
+    }
+  });
+
+  it("fails, with no event, when a trigger on an erased table references a missing table, and keeps the rows", async () => {
+    const { sqlite, kysely, database } = sqliteDatabase(["note"]);
+    sqlite.exec(`CREATE TABLE note (id text, "__ns" text, title text, PRIMARY KEY ("__ns", id))`);
+    sqlite.exec(`CREATE TABLE note_audit (id text)`);
+    sqlite.exec(`CREATE TRIGGER note_audit_delete BEFORE DELETE ON note BEGIN INSERT INTO note_audit VALUES (old.id); END`);
+    // The trigger outlives the table it writes to.
+    sqlite.exec(`DROP TABLE note_audit`);
+    const events: DataFnEvent[] = [];
+    const server = await serverFor({
+      resources: [{ name: "note", version: 1, idPrefix: "note", fields: [{ name: "title", type: "string", required: false }] }],
+      relations: [],
+    } as unknown as DatafnSchema, database, events);
+    try {
+      sqlite.exec(`INSERT INTO note VALUES ('note:1', '${ALICE}', 'mine')`);
+
+      await expect(server.eraseNamespace(ALICE)).rejects.toThrow("note_audit");
+
+      expect(events.some((event) => event.type === "datafn.namespace.erased")).toBe(false);
+      expect(sqlite.prepare(`SELECT id FROM note WHERE "__ns" = ?`).all(ALICE)).toEqual([{ id: "note:1" }]);
     } finally {
       await server.close();
       await kysely.destroy();

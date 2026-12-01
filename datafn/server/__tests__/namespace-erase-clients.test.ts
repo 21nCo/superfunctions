@@ -238,15 +238,21 @@ describe("DATA-98 eraseNamespace and the members of an erased principal", () => 
     return { server, database };
   }
 
-  /** Where `actor` stands once it has synced bob's namespace, on both protocols. */
-  async function synced(server: DatafnServer<Ctx>, actor: string) {
+  /** Where `actor` stands once it has synced bob's namespace, on both protocols, seeing `visible` or nothing. */
+  async function synced(server: DatafnServer<Ctx>, actor: string, visible: string | null = "note_team") {
     const global = await pull(server, actor, "user:bob", "0");
-    expect(global.changes.some((change) => change.id === "note_team" && change.op !== "delete")).toBe(true);
+    const globalIds = global.changes.filter((change) => change.op !== "delete").map((change) => change.id);
     const canonical = await call(server, "pull", actor, "user:bob", {
       clientId: `client-${actor}`,
       cursors: { notes: "0", __datafn_actor_feed__: "0" },
     });
-    expect(canonical.result.records.notes?.map((row: { id: string }) => row.id)).toContain("note_team");
+    const canonicalIds = (canonical.result.records.notes ?? []).map((row: { id: string }) => row.id);
+    if (visible) {
+      expect(globalIds).toContain(visible);
+      expect(canonicalIds).toContain(visible);
+    } else {
+      expect([...globalIds, ...canonicalIds]).toEqual([]);
+    }
     return { cursor: global.nextCursor, cursors: canonical.result.cursors as Record<string, string> };
   }
 
@@ -291,6 +297,91 @@ describe("DATA-98 eraseNamespace and the members of an erased principal", () => 
         // dave keeps team:x; only the edge to the erased principal is gone.
         expect(await database.findMany({ model: "__datafn_principal_memberships", where: [], namespace: "user:bob" }))
           .toEqual([expect.objectContaining({ id: "membership-dave" })]);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it.each(["global", "canonical"] as const)(
+    "sends a member of only the parent principal no tombstone for what the erased child principal held, on %s pull",
+    async (protocol) => {
+      const { server, database } = await setup();
+      try {
+        await mutate(server, "bob", "user:bob", { operation: "insert", id: "note_child", record: { title: "Child only" } });
+        await mutate(server, "bob", "user:bob", {
+          operation: "share",
+          id: "note_child",
+          shareWith: { principalId: "team:child", level: "viewer" },
+        });
+        await database.create({
+          model: "__datafn_principal_memberships",
+          data: { id: "membership-erin", __ns: "user:bob", actorId: "erin", principalId: "org:parent" },
+        });
+        await database.create({
+          model: "__datafn_principal_hierarchy",
+          data: { id: "edge-child-parent", __ns: "user:bob", principalId: "team:child", parentPrincipalId: "org:parent" },
+        });
+        // erin (org:parent only) never reached note_child: its id is private.
+        const from = await synced(server, "erin", null);
+
+        await server.eraseNamespace("team:child");
+
+        expect(await revokedNotes(server, "erin", protocol, from)).toEqual([]);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it.each(["global", "canonical"] as const)(
+    "revokes, on %s pull, what a member reached through the erased principal's parent after an erase interrupted between hierarchy edges",
+    async (protocol) => {
+      const inner = memoryAdapter();
+      let interrupt = false;
+      const database = new Proxy(inner, {
+        get(target, property, receiver) {
+          if (property !== "deleteMany") return Reflect.get(target, property, receiver);
+          return async (params: Parameters<Adapter["deleteMany"]>[0]) => {
+            const removed = await target.deleteMany(params);
+            // The first held edge goes, then the process dies.
+            if (interrupt && params.model === "__datafn_principal_hierarchy" && params.namespace === "user:bob") {
+              interrupt = false;
+              throw new Error("connection lost");
+            }
+            return removed;
+          };
+        },
+      }) as Adapter;
+      const { server } = await setup({}, database);
+      try {
+        await mutate(server, "bob", "user:bob", { operation: "insert", id: "note_parent", record: { title: "Parent" } });
+        await mutate(server, "bob", "user:bob", {
+          operation: "share",
+          id: "note_parent",
+          shareWith: { principalId: "org:parent", level: "viewer" },
+        });
+        await inner.create({
+          model: "__datafn_principal_memberships",
+          data: { id: "membership-dave", __ns: "user:bob", actorId: "dave", principalId: "team:x" },
+        });
+        // team:x -> org:acme -> org:parent: dave reaches note_parent through acme.
+        await inner.create({
+          model: "__datafn_principal_hierarchy",
+          data: { id: "edge-x-acme", __ns: "user:bob", principalId: "team:x", parentPrincipalId: "org:acme" },
+        });
+        await inner.create({
+          model: "__datafn_principal_hierarchy",
+          data: { id: "edge-acme-parent", __ns: "user:bob", principalId: "org:acme", parentPrincipalId: "org:parent" },
+        });
+        const from = await synced(server, "dave", "note_parent");
+
+        interrupt = true;
+        await expect(server.eraseNamespace("org:acme")).rejects.toThrow("connection lost");
+        await server.eraseNamespace("org:acme");
+
+        expect(await inner.findMany({ model: "__datafn_principal_hierarchy", where: [] })).toEqual([]);
+        expect(await revokedNotes(server, "dave", protocol, from)).toContain("note_parent");
       } finally {
         await server.close();
       }

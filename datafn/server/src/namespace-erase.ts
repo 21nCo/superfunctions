@@ -50,8 +50,8 @@ import type { DatafnMultiRegionRuntimeConfig } from "./plugins/multi-region.js";
 import type { SearchProvider } from "./search-provider.js";
 
 const GLOBAL_PERMISSIONS_TABLE = "__datafn_permissions_global";
-const LEGACY_PERMISSIONS_TABLE_RE = /^__datafn_permissions_(?!global$)[A-Za-z0-9_]+$/;
-const SQL_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// getLegacyPermissionsTable interpolates any resource name (`client-notes`).
+const LEGACY_PERMISSIONS_PREFIX = "__datafn_permissions_";
 const PRINCIPAL_MEMBERSHIPS_TABLE = "__datafn_principal_memberships";
 const PRINCIPAL_HIERARCHY_TABLE = "__datafn_principal_hierarchy";
 const CHANGES_TABLE = "__datafn_changes";
@@ -124,12 +124,14 @@ export class DatafnNamespaceEraseError extends Error {
 /**
  * A plugin that stores namespace data of its own (public links) erases it
  * here. Wrap each read or delete of a table that may never have been created
- * in `whenTableExists`; every other failure must propagate.
+ * in `whenTableExists` with that table's model: only that table's absence
+ * counts as empty; every other failure must propagate.
  */
 export type DatafnNamespaceEraseHook = (input: {
   database: Adapter;
   namespace: string;
-  whenTableExists: <T>(work: () => Promise<T>, empty: T) => Promise<T>;
+  /** Runs a read or delete of `model`; a missing `model` table yields `empty`. */
+  whenTableExists: <T>(model: string, work: () => Promise<T>, empty: T) => Promise<T>;
 }) => Promise<Record<string, number>>;
 
 /** A delete change for the change log of `namespace`. */
@@ -200,24 +202,41 @@ function isMissingColumnError(error: unknown): boolean {
   );
 }
 
-/** Runs one read or delete of a table that may not exist: an absent table yields `empty`. */
-export async function whenTableExists<T>(work: () => Promise<T>, empty: T): Promise<T> {
+/** A read of the one table (or its columns) an erase step works on. */
+type TableProbe = { probe: () => Promise<unknown>; columns?: boolean };
+
+/** Probes `model` in `namespace` (all namespaces without one), reading `columns` when given. */
+function tableOf(db: Adapter, model: string, namespace?: string, columns?: string[]): TableProbe {
+  return {
+    probe: () => db.findMany({ model, where: [], limit: 1, ...(namespace === undefined ? {} : { namespace }), ...(columns ? { select: columns } : {}) }),
+    columns: columns !== undefined,
+  };
+}
+
+/**
+ * Runs one read or delete of a table that may not exist: `empty` when it
+ * fails as a missing table (or, for a probe of columns, a missing column)
+ * AND a plain read of that same table fails the same way. A trigger, view or
+ * other relation the step touches that is missing fails the step instead.
+ */
+async function whenTargetExists<T>(target: TableProbe, work: () => Promise<T>, empty: T): Promise<T> {
+  const absent = (error: unknown) => isMissingTableError(error) || (target.columns === true && isMissingColumnError(error));
   try {
     return await work();
   } catch (error) {
-    if (isMissingTableError(error)) return empty;
+    if (!absent(error)) throw error;
+    try {
+      await target.probe();
+    } catch (probeError) {
+      if (absent(probeError)) return empty;
+    }
     throw error;
   }
 }
 
-/** As `whenTableExists`, for storage the schema implies but DataFn did not create (a column). */
-async function whenStorageExists<T>(work: () => Promise<T>, empty: T): Promise<T> {
-  try {
-    return await work();
-  } catch (error) {
-    if (isMissingTableError(error) || isMissingColumnError(error)) return empty;
-    throw error;
-  }
+/** `whenTargetExists` for `model` of the namespace-scoped `db`, as plugin hooks receive it. */
+export function whenTableExists<T>(db: Adapter, model: string, namespace: string | undefined, work: () => Promise<T>, empty: T): Promise<T> {
+  return whenTargetExists(tableOf(db, model, namespace), work, empty);
 }
 
 /** One join table per many-many relation endpoint, with the relation that owns it. */
@@ -394,8 +413,10 @@ function grantIdentity(row: Record<string, unknown>): DatafnErasedPermissionGran
   };
 }
 
+/** Quotes any table or column name, doubling the dialect's quote character. */
 function quoteIdentifier(raw: RawSqlExecutor, identifier: string): string {
-  return raw.dialect === "mysql" ? `\`${identifier}\`` : `"${identifier}"`;
+  const quote = raw.dialect === "mysql" ? "`" : '"';
+  return `${quote}${identifier.split(quote).join(quote + quote)}${quote}`;
 }
 
 /** Deletes the rows of `table` whose `column` is one of `values`, through raw SQL. */
@@ -407,7 +428,7 @@ async function rawDelete(
 ): Promise<number> {
   if (values.length === 0) return 0;
   const where = `${quoteIdentifier(raw, column)} IN (${values.map(() => "?").join(", ")})`;
-  return whenTableExists(async () => {
+  return whenTargetExists({ probe: () => raw.query(`SELECT 1 FROM ${quoteIdentifier(raw, table)} LIMIT 1`) }, async () => {
     const [row] = await raw.query(`SELECT count(*) AS n FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, values);
     await raw.execute(`DELETE FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, values);
     return Number(row?.n ?? 0);
@@ -454,7 +475,8 @@ async function legacyPermissionTables(
     ...(input.schema.relations ?? []).filter((relation) => relation.type === "many-many")
       .map((relation) => getRelationJoinTableName(relation)),
   ]);
-  const isLegacy = (table: string) => LEGACY_PERMISSIONS_TABLE_RE.test(table) && !schemaTables.has(table);
+  const isLegacy = (table: string) => table.startsWith(LEGACY_PERMISSIONS_PREFIX) &&
+    table !== GLOBAL_PERMISSIONS_TABLE && !schemaTables.has(table);
   const fromSchema = [...new Set(input.schema.resources.map((resource) => getLegacyPermissionsTable(resource.name)))]
     .filter(isLegacy);
   const raw = input.crossNamespaceDb.rawSql;
@@ -465,7 +487,6 @@ async function legacyPermissionTables(
     .sort();
   const installed: InstalledLegacyTable[] = [];
   for (const table of installedNames) {
-    if (!SQL_IDENTIFIER_RE.test(table)) continue;
     const columns = await tableColumns(raw, table);
     const userColumn = physicalColumnOf(columns, "userId");
     const namespaceColumn = physicalColumnOf(columns, input.namespaceColumn);
@@ -507,7 +528,11 @@ export async function eraseDatafnNamespace(
 
   // 1. Plugin-owned storage: public links stop resolving here.
   for (const hook of input.pluginHooks) {
-    const removed = await hook({ database: db, namespace, whenTableExists });
+    const removed = await hook({
+      database: db,
+      namespace,
+      whenTableExists: (model, work, empty) => whenTableExists(db, model, namespace, work, empty),
+    });
     for (const [key, count] of Object.entries(removed)) add(key, count);
   }
 
@@ -516,15 +541,19 @@ export async function eraseDatafnNamespace(
   const issued = input.directories.length === 0
     ? []
     : await whenTableExists(
+      db,
+      GLOBAL_PERMISSIONS_TABLE,
+      namespace,
       () => db.findMany<Record<string, unknown>>({ model: GLOBAL_PERMISSIONS_TABLE, where: [], namespace }),
       [],
     );
   add(GLOBAL_PERMISSIONS_TABLE, await withDirectoryCleanup(input, namespace, issued, unsettled, () =>
-    whenTableExists(() => db.deleteMany({ model: GLOBAL_PERMISSIONS_TABLE, where: [], namespace }), 0)));
+    whenTableExists(db, GLOBAL_PERMISSIONS_TABLE, namespace,
+      () => db.deleteMany({ model: GLOBAL_PERMISSIONS_TABLE, where: [], namespace }), 0)));
   const legacy = await legacyPermissionTables(input);
   const raw = crossNamespaceDb.rawSql;
   for (const table of [...legacy.adapter, PRINCIPAL_MEMBERSHIPS_TABLE, PRINCIPAL_HIERARCHY_TABLE]) {
-    add(table, await whenTableExists(() => db.deleteMany({ model: table, where: [], namespace }), 0));
+    add(table, await whenTableExists(db, table, namespace, () => db.deleteMany({ model: table, where: [], namespace }), 0));
   }
   for (const { table, namespaceColumn } of legacy.raw) {
     add(table, await rawDelete(raw!, table, namespaceColumn, [namespace]));
@@ -548,8 +577,10 @@ export async function eraseDatafnNamespace(
     const held: Array<[string, string, readonly string[]]> = [
       [PRINCIPAL_MEMBERSHIPS_TABLE, "actorId", actors],
       [PRINCIPAL_MEMBERSHIPS_TABLE, "principalId", principals],
-      [PRINCIPAL_HIERARCHY_TABLE, "principalId", principals],
+      // Incoming edges before outgoing ones: a retry computes what an
+      // incoming edge's members lose by walking the outgoing edges left.
       [PRINCIPAL_HIERARCHY_TABLE, "parentPrincipalId", principals],
+      [PRINCIPAL_HIERARCHY_TABLE, "principalId", principals],
       [GLOBAL_PERMISSIONS_TABLE, "principalId", principals],
     ];
     const lostGrants = new Map<string, Promise<Record<string, unknown>[]>>();
@@ -562,7 +593,7 @@ export async function eraseDatafnNamespace(
     }
     // A colon-free principal (`acme`) has no actor: `in ()` is not SQL.
     for (const table of actors.length > 0 ? legacy.adapter : []) {
-      add(table, await whenTableExists(() => crossNamespaceDb.deleteMany({
+      add(table, await whenTableExists(crossNamespaceDb, table, undefined, () => crossNamespaceDb.deleteMany({
         model: table,
         where: [{ field: "userId", operator: "in", value: actors }],
       }), 0));
@@ -589,7 +620,8 @@ export async function eraseDatafnNamespace(
     tombstones += await tombstoneResource(input, resource, writeTombstones);
   }
   for (const { resource, field } of plan.detach) {
-    await whenStorageExists(
+    await whenTargetExists(
+      tableOf(db, resource, namespace, [field]),
       () => db.updateMany({ model: resource, where: [], data: { [field]: null }, namespace }),
       0,
     );
@@ -676,7 +708,7 @@ async function grantsLostWith(
 ): Promise<Record<string, unknown>[]> {
   const reached = new Set(principals);
   for (let frontier = [...principals]; frontier.length > 0;) {
-    const edges = await whenTableExists(() => input.db.findMany<Record<string, unknown>>({
+    const edges = await whenTableExists(input.db, PRINCIPAL_HIERARCHY_TABLE, heldNamespace, () => input.db.findMany<Record<string, unknown>>({
       model: PRINCIPAL_HIERARCHY_TABLE,
       where: [{ field: "principalId", operator: "in", value: frontier }],
       namespace: heldNamespace,
@@ -690,7 +722,7 @@ async function grantsLostWith(
       }
     }
   }
-  const grants = await whenTableExists(() => input.db.findMany<Record<string, unknown>>({
+  const grants = await whenTableExists(input.db, GLOBAL_PERMISSIONS_TABLE, heldNamespace, () => input.db.findMany<Record<string, unknown>>({
     model: GLOBAL_PERMISSIONS_TABLE,
     where: [{ field: "principalId", operator: "in", value: [...reached] }],
     namespace: heldNamespace,
@@ -719,7 +751,7 @@ async function eraseHeldRows(
   lostGrantsIn: (heldNamespace: string) => Promise<Record<string, unknown>[]>,
 ): Promise<number> {
   if (values.length === 0) return 0;
-  const rows = await whenTableExists(() => input.crossNamespaceDb.findMany<Record<string, unknown>>({
+  const rows = await whenTableExists(input.crossNamespaceDb, table, undefined, () => input.crossNamespaceDb.findMany<Record<string, unknown>>({
     model: table,
     where: [{ field, operator: "in", value: [...values] }],
   }), []);
@@ -734,7 +766,7 @@ async function eraseHeldRows(
         .filter((key) => row[key] !== undefined)
         .map((key) => [key, row[key]]));
       if (table !== GLOBAL_PERMISSIONS_TABLE) record.lostGrants = await lostGrantsIn(rowNamespace);
-      const revoked = await whenStorageExists(async () => {
+      const revoked = await whenTargetExists(tableOf(input.db, table, rowNamespace, ["revokedAt"]), async () => {
         await input.db.updateMany({ model: table, where: byId, data: { revokedAt: Date.now() }, namespace: rowNamespace });
         return true;
       }, false);
@@ -798,7 +830,7 @@ async function eraseJoinTable(
         : resolveEndpointResource(endpoint, id, schema);
     };
     for (let offset = 0; ; offset += PAGE_SIZE) {
-      const rows = await whenTableExists(() => db.findMany<Record<string, unknown>>({
+      const rows = await whenTableExists(db, table, namespace, () => db.findMany<Record<string, unknown>>({
         model: table,
         where: [],
         namespace,
@@ -828,7 +860,7 @@ async function eraseJoinTable(
       if (rows.length < PAGE_SIZE) break;
     }
   }
-  const deleted = await whenTableExists(() => db.deleteMany({ model: table, where: [], namespace }), 0);
+  const deleted = await whenTableExists(db, table, namespace, () => db.deleteMany({ model: table, where: [], namespace }), 0);
   return { deleted, tombstones };
 }
 
@@ -884,7 +916,7 @@ async function tombstoneResource(
   if (!writeTombstones && !searchProvider) return 0;
   let after: string | undefined;
   for (;;) {
-    const rows = await whenTableExists(() => db.findMany<Record<string, unknown>>({
+    const rows = await whenTableExists(db, model, namespace, () => db.findMany<Record<string, unknown>>({
       model,
       where: after === undefined ? [] : [{ field: "id", operator: "gt", value: after }],
       namespace,
@@ -930,7 +962,7 @@ async function deleteResourceRows(
     const parents = new Map<string, string[]>();
     for (let after: string | undefined; ;) {
       // Without the table or the column there is no key: the bulk delete below.
-      const rows = await whenStorageExists(() => db.findMany<Record<string, unknown>>({
+      const rows = await whenTargetExists(tableOf(db, model, namespace, ["id", ...selfReferences]), () => db.findMany<Record<string, unknown>>({
         model,
         where: after === undefined ? [] : [{ field: "id", operator: "gt", value: after }],
         namespace,
@@ -973,6 +1005,17 @@ async function deleteResourceRows(
       for (const id of leaves) parents.delete(id);
       leaves = next;
     }
+    // Rows left reference each other in a cycle (a -> b -> a, written by an
+    // update): point each at itself, which the key accepts and a delete of
+    // the row satisfies, then delete them together.
+    for (const id of parents.keys()) {
+      await db.updateMany({
+        model,
+        where: [{ field: "id", operator: "eq", value: id }],
+        data: Object.fromEntries(selfReferences.map((field) => [field, id])),
+        namespace,
+      });
+    }
   }
-  return deleted + await whenTableExists(() => db.deleteMany({ model, where: [], namespace }), 0);
+  return deleted + await whenTableExists(db, model, namespace, () => db.deleteMany({ model, where: [], namespace }), 0);
 }

@@ -677,8 +677,9 @@ async function buildActorFeedEffects(params: {
       });
 
       // DATA-98: an erased principal's hierarchy edge carries the grants
-      // members below it reached through it.
-      if (change.op === "delete") {
+      // members below it reached through it; an actor above the edge (only
+      // the parent's) never reached them and gets nothing of them.
+      if (change.op === "delete" && currentPrincipals.has(principalId)) {
         for (const grant of carriedLostGrants(change.record)) {
           visibilityChanges.push(
             ...(await materializeRevokeTombstones(

@@ -804,8 +804,9 @@ namespaces. Legacy `__datafn_permissions_<resource>` tables are covered for
 every schema resource and, on SQL adapters with raw SQL (Kysely, Drizzle),
 for every such table the database lists, including those of resources no
 longer in the schema, by its `userId` or `user_id` column (a listed table
-with neither fails the call); on other adapters only schema resources'
-tables are. A schema resource or join table whose name has the prefix is
+with neither fails the call), whatever characters the resource name holds
+(`client-notes`); on other adapters only schema resources' tables are. A
+schema resource or join table whose name has the prefix is
 never treated as a grant table. The namespace itself is taken as its principal (`user:alice`);
 pass `{ principalIds: ["user:alice"] }` when the namespace is not one.
 Every resource's records are removed from the search provider first.
@@ -825,7 +826,10 @@ What clients see:
   (those of the erased principal and the principals above it), so a member
   of the erased principal, or of a principal below it, gets the revocation
   on whatever pull page that change lands, whether it pulls during the
-  erase or after, on global or per-table pull.
+  erase or after, on global or per-table pull. A hierarchy edge's carried
+  grants reach only actors below the edge, never a member of the parent
+  alone. Edges into the erased principal go before edges out of it, so a
+  retry still knows what the principals above it conferred.
 - The namespace's sequence counter (`__datafn_meta`, or the atomic store's
   key) is kept: a reused namespace id continues above every cursor a client
   holds, instead of restarting at 1.
@@ -843,7 +847,8 @@ Behavior:
   dropping application-only and cascading references from the order, then
   by clearing the namespace's nullable references that close it; a blocking
   self-reference is cleared first, or its rows are deleted leaves first when
-  its column is not nullable.
+  its column is not nullable; rows left in a cycle then point at
+  themselves before they are deleted.
 - A grant's permission-directory entry is removed by a durable outbox task
   written before the grant row is deleted and applied after, so a drainer
   writing the entry back concurrently cannot revive it, and a task an
@@ -857,8 +862,10 @@ Behavior:
   sessions): a write that commits during the erase can leave rows that a
   second call removes.
 - Only a table that does not exist (PostgreSQL, MySQL, SQLite, or a model
-  the adapter does not map) counts as empty; any other failure, including
-  one from the search provider or a directory, fails the call.
+  the adapter does not map) counts as empty, and only when a plain read of
+  that step's own table fails the same way: a trigger or view that
+  references a missing table, the search provider or a directory fails the
+  call.
 - Requires row-level namespace isolation; otherwise it throws
   `DatafnNamespaceEraseError` with code `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`.
 - FileFn files and bytes are not DataFn data; delete them through FileFn.
