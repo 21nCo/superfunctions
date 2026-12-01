@@ -2763,14 +2763,14 @@ describe("API-71 coverage: url-relative-serialization-inherited-userinfo", () =>
     "percent-encoded": { parts: ["test-user%40x", "test%3Abase", "test-user@x", "test:base"], info: () => ["test-user%40x", "test%3Abase"].join(":") },
   };
   type Info = keyof typeof userinfos;
-  const refs: Record<string, { ref: string; host: string; path: string; relative: boolean; safe?: string; registered?: string }> = {
-    "path-relative": { ref: "c?access_token=x1&ok=1", host: "h.example.test", path: "/a/c", relative: true, safe: "ok=1" },
-    "dot-relative": { ref: "../cb?access_token=x1&ok=1", host: "h.example.test", path: "/cb", relative: true, safe: "ok=1" },
-    "query-only": { ref: "?client_secret=x1&ok=1", host: "h.example.test", path: "/a/b", relative: true, safe: "ok=1" },
-    "fragment-only": { ref: "#access_token=x1", host: "h.example.test", path: "/a/b", relative: true },
-    "registered value in path": { ref: `c/${fake("echoed")}/d?ok=1`, host: "h.example.test", path: "/d", relative: true, safe: "ok=1", registered: fake("echoed") },
-    "absolute same-origin": { ref: "https://h.example.test/x?access_token=x1&ok=1", host: "h.example.test", path: "/x", relative: false, safe: "ok=1" },
-    "scheme-relative": { ref: "//h2.example.test/x?access_token=x1&ok=1", host: "h2.example.test", path: "/x", relative: false, safe: "ok=1" },
+  const refs: Record<string, { ref: string; host: string; relative: boolean; safe?: string; registered?: string }> = {
+    "path-relative": { ref: "c?access_token=x1&ok=1", host: "h.example.test", relative: true, safe: "ok=1" },
+    "dot-relative": { ref: "../cb?access_token=x1&ok=1", host: "h.example.test", relative: true, safe: "ok=1" },
+    "query-only": { ref: "?client_secret=x1&ok=1", host: "h.example.test", relative: true, safe: "ok=1" },
+    "fragment-only": { ref: "#access_token=x1", host: "h.example.test", relative: true },
+    "registered value in path": { ref: `c/${fake("echoed")}/d?ok=1`, host: "h.example.test", relative: true, safe: "ok=1", registered: fake("echoed") },
+    "absolute same-origin": { ref: "https://h.example.test/x?access_token=x1&ok=1", host: "h.example.test", relative: false, safe: "ok=1" },
+    "scheme-relative": { ref: "//h2.example.test/x?access_token=x1&ok=1", host: "h2.example.test", relative: false, safe: "ok=1" },
   };
   const entries = ["redactUrl", "Location", "Content-Location", "collectResponse then scrub"] as const;
   type Entry = (typeof entries)[number];
@@ -2791,21 +2791,28 @@ describe("API-71 coverage: url-relative-serialization-inherited-userinfo", () =>
     const clauses = info.parts.filter((part) => out.includes(part)).map((part) => `emits base userinfo ${part}`);
     if (out.includes("x1")) clauses.push("emits the reference's credential");
     if (spec.registered && out.includes(spec.registered)) clauses.push("emits the registered value");
-    if (spec.safe && !out.includes(spec.safe)) clauses.push(`drops ${spec.safe}`);
-    if ((entry === "Location" || entry === "Content-Location") && spec.relative) {
-      if (/^[a-z]+:/i.test(out)) clauses.push("relative reference made absolute");
-      // It keeps its target: resolved against the hop, it reaches the reference's host and path (the masked
-      // registered segment aside).
-      const hop = "https://h.example.test/a/b";
-      const [got, want] = [new URL(out, hop), new URL(spec.ref, hop)];
-      const segments = (url: URL) => url.pathname.split("/");
-      const masked = spec.registered ? segments(want).indexOf(spec.registered) : -1;
-      const keep = (url: URL) => segments(url).filter((_, at) => at !== masked).join("/");
-      if (got.host !== want.host) clauses.push(`changes host to ${got.host}`);
-      if (segments(got).length !== segments(want).length || keep(got) !== keep(want)) clauses.push(`changes path to ${keep(got)}`);
-    } else {
-      if (!out.includes(spec.host)) clauses.push(`drops host ${spec.host}`);
-      if (!spec.registered && !out.includes(spec.path)) clauses.push(`drops path ${spec.path}`);
+    if ((entry === "Location" || entry === "Content-Location") && spec.relative && /^[a-z]+:/i.test(out)) clauses.push("relative reference made absolute");
+    // Every entry keeps its target, by parsed comparison: resolved against the userinfo-free hop, the output reaches
+    // the reference's host, its path segment for segment (only the masked registered segment aside) and its safe
+    // parameter. An output whose authority no longer parses is read after its authority.
+    const hop = "https://h.example.test/a/b";
+    const want = new URL(spec.ref, hop);
+    let got: URL;
+    try {
+      got = new URL(out, hop);
+    } catch {
+      const [, authority = "", rest = out] = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)(.*)$/is.exec(out) ?? [];
+      got = new URL(rest, "https://unparsable.invalid");
+      got.host = authority.slice(authority.lastIndexOf("@") + 1).replace(/[^a-z0-9.-]/gi, "_") || "unparsable.invalid";
+    }
+    const segments = (url: URL) => url.pathname.split("/");
+    const masked = spec.registered ? segments(want).indexOf(spec.registered) : -1;
+    const keep = (url: URL) => segments(url).filter((_, at) => at !== masked).join("/");
+    if (got.host !== want.host) clauses.push(`drops host ${spec.host}`);
+    if (segments(got).length !== segments(want).length || keep(got) !== keep(want)) clauses.push(`changes path to ${keep(got)}`);
+    if (spec.safe) {
+      const [name, value] = spec.safe.split("=");
+      if (got.searchParams.get(name) !== value) clauses.push(`drops ${spec.safe}`);
     }
     return clauses;
   };
