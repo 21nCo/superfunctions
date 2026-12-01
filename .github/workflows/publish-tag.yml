@@ -114,6 +114,13 @@ jobs:
         if: '!inputs.channel_only'
         run: node ./scripts/assert-bare-release.mjs "${RELEASE_TAG}"
 
+      # npm 10's arborist crashes resolving some packages' peer sets in this isolated install
+      # ("Cannot read properties of null (reading 'edgesOut')", seen on @uifn/svelte with vitest 4).
+      # Use the same npm the publish job uses.
+      - name: Setup npm
+        if: '!inputs.channel_only'
+        run: npm install --global npm@11.21.0 --ignore-scripts --registry=https://registry.npmjs.org
+
       - name: Install package dependencies
         if: '!inputs.channel_only'
         working-directory: ${{ steps.resolve.outputs.pkg_path }}
