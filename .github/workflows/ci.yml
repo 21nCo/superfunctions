@@ -184,7 +184,9 @@ jobs:
     # An 8 vCPU, 32 GB Blacksmith runner: this job is the longest required check, and a full run takes about 11 minutes
     # there against 30-48 on a GitHub-hosted runner. Blacksmith serves actions/cache (the npm and Turbo caches) from its
     # own cache store, so the steps are the same as on a GitHub-hosted runner.
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    # The nightly run (schedule) uses the Latchkey runner (latchkey-large, 8 vCPU, 30 GB; about 2.3x slower than
+    # Blacksmith: 25.5 min against 11.2); pull request, push and manual runs stay on Blacksmith.
+    runs-on: ${{ github.event_name == 'schedule' && 'latchkey-large' || 'blacksmith-8vcpu-ubuntu-2404' }}
     # Turbo reads and writes only the local cache this job restores and saves, even if a Turbo remote cache is ever
     # switched on for the runner (Blacksmith offers one): a push run must run every task, never replay another run's.
     env:
@@ -213,8 +215,19 @@ jobs:
       - name: Ensure Rollup native package
         run: node scripts/ci-install-rollup-native.mjs
 
+      # The Latchkey image keeps rustup and cargo outside ~/.rustup and ~/.cargo (RUSTUP_HOME, CARGO_HOME), and Turbo's
+      # strict env mode drops those variables, so cargo inside a Turbo task finds no toolchain. Where they are set to
+      # another place, link the default homes to them and pick a default toolchain. A no-op on the other runners.
       - name: Install Rust WASM target
-        run: rustup target add wasm32-unknown-unknown
+        run: |
+          if [ -n "${RUSTUP_HOME:-}" ] && [ "$RUSTUP_HOME" != "$HOME/.rustup" ] && [ ! -e "$HOME/.rustup" ]; then
+            ln -s "$RUSTUP_HOME" "$HOME/.rustup"
+            rustup default stable
+          fi
+          if [ -n "${CARGO_HOME:-}" ] && [ "$CARGO_HOME" != "$HOME/.cargo" ] && [ ! -e "$HOME/.cargo" ]; then
+            ln -s "$CARGO_HOME" "$HOME/.cargo"
+          fi
+          rustup target add wasm32-unknown-unknown
 
       - name: Show plan
         run: |
