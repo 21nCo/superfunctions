@@ -1015,18 +1015,26 @@ function findUserinfoEnd(
   // Whether the parameter holding the last `@` is a credential, and the end
   // of its value's quote (-1 when unquoted). Only openers before the `@` are
   // read, so a quote scan stays within the removed text or this authority.
-  // A URL that is a query value splits parameters at `&` only.
-  const separators = parameterEnds.includes("&") ? "&" : "&;";
+  // A URL that is a parameter is split at `&` as the enclosing query reads
+  // it, and also at `;` as the free-text scan reads its assignments
+  // (`?https://h;token=a@b`); a credential under either reading counts.
   let valueStart = -1;
   let quoteEnd = -1;
-  for (let index = start; index < lastAt; index += 1) {
-    if (!separators.includes(value[index]) || (valueStart !== -1 && index < quoteEnd)) continue;
-    // A parameter-shaped run inside a quoted credential belongs to it.
-    const key = readParameterKey(value, index + 1, delimiters);
-    if (key === undefined) continue;
-    valueStart = isCredentialParameterKey(key, depth < MAX_DECODE_LAYERS) ? index + key.length + 2 : -1;
-    const opening = valueStart === -1 ? undefined : findQuoteOpening(value, valueStart, depth);
-    quoteEnd = opening === undefined ? -1 : findQuotedEnd(value, opening, wholeUrl) ?? value.length;
+  for (const separators of parameterEnds.includes("&") ? ["&", "&;"] : ["&;"]) {
+    let readingStart = -1;
+    let readingQuoteEnd = -1;
+    for (let index = start; index < lastAt; index += 1) {
+      if (!separators.includes(value[index]) || (readingStart !== -1 && index < readingQuoteEnd)) continue;
+      // A parameter-shaped run inside a quoted credential belongs to it.
+      const key = readParameterKey(value, index + 1, delimiters);
+      if (key === undefined) continue;
+      readingStart = isCredentialParameterKey(key, depth < MAX_DECODE_LAYERS) ? index + key.length + 2 : -1;
+      const opening = readingStart === -1 ? undefined : findQuoteOpening(value, readingStart, depth);
+      readingQuoteEnd = opening === undefined ? -1 : findQuotedEnd(value, opening, wholeUrl) ?? value.length;
+    }
+    if (readingStart === -1) continue;
+    if (valueStart === -1) valueStart = readingStart;
+    quoteEnd = Math.max(quoteEnd, readingQuoteEnd);
   }
   if (valueStart === -1) return { end: lastAt + 1, valueStart };
   let end = lastAt + 1;
@@ -1119,13 +1127,16 @@ function maskQuotedCredentials(
       : matchCredentialValue(value, quoteIndex, false)?.close ?? -1;
     if (close === -1 && quoteIndex === ambiguousOpening) {
       // An unclosed quote that a value's closing quote may have opened is
-      // not read as a quote. A URL's parameter rules mask its value; in text
-      // it is masked as the free-text scan reads unquoted text, so an escaped
-      // key (`%74oken`) that scan does not know still has its value masked.
-      if (mode !== "text") continue;
-      const unquoted = matchCredentialValue(value, quoteIndex)?.end ?? quoteIndex;
+      // not read as a quote. Its value is masked as the scans that follow
+      // read unquoted text: in a URL to the parameter's end (`&` or `#`), in
+      // text to its free-text extent. So a key those scans would not know,
+      // escaped (`%74oken`) or respelled by the URL parser (`state =`), still
+      // has its value masked.
+      let unquoted = quoteIndex;
+      if (mode === "text") unquoted = Math.max(matchCredentialValue(value, quoteIndex)?.end ?? quoteIndex, quoteIndex);
+      else while (unquoted < value.length && value[unquoted] !== "&" && value[unquoted] !== "#") unquoted += 1;
       masked += `${value.slice(cursor, quoteIndex)}${redactionMarker}`;
-      cursor = Math.max(unquoted, quoteIndex);
+      cursor = unquoted;
       ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
       continue;
     }

@@ -770,9 +770,11 @@ describe("URL pre-split passes locate spans in the raw text", () => {
       expect(redactOAuthValue(value)).toBe('https://h.test;token="[REDACTED]"/x?token=%5BREDACTED%5D&view=ok');
     }
     // Userinfo is removed before a quoted credential inside it hides its `@`.
+    // Read as `;` assignments, the quoted `token` value runs past the `@` to
+    // its closing quote, so that whole extent goes too.
     const next = withUserinfo("https://", "test-user", "test-left;token=%22test-right&more=test-tail", "host.test/%22");
     for (const prefix of ["/cb?", "/cb#", "/cb#/r?", "https://app.test/?"]) {
-      expect(redactOAuthValue(`${prefix}next=${next}&view=ok`)).toBe(`${prefix}next=https://host.test/%22&view=ok`);
+      expect(redactOAuthValue(`${prefix}next=${next}&view=ok`)).toBe(`${prefix}next=https://&view=ok`);
     }
     expect(redactOAuthValue("https://h.test;token=%22test-left%22/x?view=ok")).toBe(
       'https://h.test;token="[REDACTED]"/x?view=ok',
@@ -995,6 +997,14 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
       .toBe("/cb?https://&view=ok#state=[REDACTED]");
     expect(redactOAuthValue(`/cb?a=1&https://host.test&code=test-left${AT}test-right&view=ok`))
       .toBe("/cb?a=1&https://&view=ok");
+    // A `;key=` assignment in the nested URL still names the credential.
+    for (const query of [`https://host.test;token=test-left${AT}test-right&view=ok`, `next=https://host.test;token=test-left${AT}test-right&view=ok`]) {
+      for (const value of [`/cb?${query}`, `https://app.test/cb?${query}`, new URL(`https://app.test/cb?${query}`), `see https://app.test/cb?${query} statusCode=500`]) {
+        const redacted = redactOAuthValue(value) as string;
+        expect(redacted).not.toMatch(/test-left|test-right/);
+        expect(redacted).toMatch(/https:\/\/&view=ok( statusCode=500)?$/);
+      }
+    }
   });
 
   it("never lets a quoted value swallow a later credential key whose value its closing quote opens", () => {
@@ -1021,6 +1031,16 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
     for (const separator of ["?", "#"]) {
       expect(redactOAuthValue(`see https://app.test/cb${separator}%74oken=%22 %74oken=%22${LINK} statusCode=500`))
         .toMatch(/ %74oken=\[REDACTED\] statusCode=500$/);
+    }
+    // A URL respells a later key (`state =` to `state%20=`), so its value is
+    // masked before the parse.
+    for (const value of [
+      `https://app.test/cb?%74oken=%22test-first&status+state =%22${LINK}&view=ok`,
+      `/cb?%74oken=%22test-first&status+state=%22${LINK}&view=ok`,
+    ]) {
+      const redacted = redactOAuthValue(value) as string;
+      expect(redacted).not.toMatch(/test-first|test-link-token/);
+      expect(redacted).toMatch(/&view=ok$/);
     }
     // Text glued to a raw quote in a path is still part of the credential.
     for (const value of [`/cb;%74oken="test-first"${LINK}?view=ok`, `https://app.test/cb;%74oken="test-first"${LINK}`]) {
