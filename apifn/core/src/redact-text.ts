@@ -326,60 +326,92 @@ function utf8Units(bytes: number[]): number[] {
 }
 
 /**
- * Spans found in a percent-encoded text's decoded form (exactly percentDecode's), masked in its written text (one unit
- * per decoded character: a UTF-8 sequence of escapes, or a malformed one's maximal subpart): every unmasked byte (a %2F)
- * stays as written, so a path names the same target.
+ * A text a reader parses, each character mapped to the written range it came from (one unit of a percent-decoding: a
+ * UTF-8 sequence of escapes, or a malformed one's maximal subpart), so what a reader masks in it is masked in the written
+ * text, whatever the view: decoded, joined from pieces, or with the characters the URL parser removes left out.
  */
-export function maskDecoded(written: string, spansOf: (decoded: string) => Array<[number, number]>, form = false): string {
-  return applySpans(written, decodedSpans(written, spansOf, form));
-}
+export class View {
+  constructor(readonly text: string, readonly from: Int32Array, readonly to: Int32Array) {}
 
-/** The written spans maskDecoded masks. */
-export function decodedSpans(written: string, spansOf: (decoded: string) => Array<[number, number]>, form = false): Array<[number, number]> {
-  const units: Array<[number, number, number, boolean]> = []; // written start, decoded start and end, literal
-  let decoded = "";
-  for (const { 0: run, index = 0 } of written.matchAll(/(?:%[0-9a-f]{2})+|[^%]+|%/gi)) {
-    if (run[0] !== "%" || run.length === 1) units.push([index, decoded.length, (decoded += form ? run.replace(/\+/g, " ") : run).length, true]);
-    else {
+  static of(text: string): View {
+    const from = Int32Array.from({ length: text.length }, (_, i) => i);
+    return new View(text, from, Int32Array.from(from, (i) => i + 1));
+  }
+
+  /** A text no written character holds (https: before a scheme-relative reading), at written position at. */
+  static stub(text: string, at: number): View {
+    const at_ = new Int32Array(text.length).fill(at);
+    return new View(text, at_, at_);
+  }
+
+  static join(views: View[]): View {
+    const [from, to] = [new Int32Array(views.reduce((n, view) => n + view.text.length, 0)), new Int32Array(views.reduce((n, view) => n + view.text.length, 0))];
+    views.reduce((at, view) => (from.set(view.from, at), to.set(view.to, at), at + view.text.length), 0);
+    return new View(views.map((view) => view.text).join(""), from, to);
+  }
+
+  slice(start: number, end = this.text.length): View {
+    return new View(this.text.slice(start, end), this.from.subarray(start, end), this.to.subarray(start, end));
+  }
+
+  /** The written range of [start, end), end > start. */
+  span(start: number, end: number): [number, number] {
+    return [this.from[start], this.to[end - 1]];
+  }
+
+  /** Where character i starts in the written text (past the end: where the last one ends). */
+  at(i: number): number {
+    return i < this.text.length ? this.from[i] : (this.to[this.text.length - 1] ?? 0);
+  }
+
+  /** The same characters with a same-length rewrite (a backslash read as a slash). */
+  as(text: string): View {
+    return new View(text, this.from, this.to);
+  }
+
+  /** The text as the URL parser reads it (urlText): tabs and newlines left out, leading and trailing C0 controls and spaces cut. */
+  clean(): View {
+    const keep = /[\t\n\r]/.test(this.text) ? Array.from({ length: this.text.length }, (_, i) => i).filter((i) => !"\t\n\r".includes(this.text[i])) : undefined;
+    const view = keep ? new View(keep.map((i) => this.text[i]).join(""), Int32Array.from(keep, (i) => this.from[i]), Int32Array.from(keep, (i) => this.to[i])) : this;
+    let [start, end] = [0, view.text.length];
+    while (start < end && view.text.charCodeAt(start) <= 32) start += 1;
+    while (end > start && view.text.charCodeAt(end - 1) <= 32) end -= 1;
+    return start === 0 && end === view.text.length ? view : view.slice(start, end);
+  }
+
+  /** Percent-decoded exactly as percentDecode (form: formDecode, + is a space); the same view when nothing decodes. */
+  decode(form = false): View {
+    const text = this.text;
+    if (!text.includes("%") && !(form && text.includes("+"))) return this;
+    let out = "";
+    const [from, to]: [number[], number[]] = [[], []];
+    for (const { 0: run, index = 0 } of text.matchAll(/(?:%[0-9a-f]{2})+|[^%]+|%/gi)) {
+      if (run[0] !== "%" || run.length === 1) {
+        out += form ? run.replace(/\+/g, " ") : run;
+        for (let k = 0; k < run.length; k += 1) void (from.push(this.from[index + k]), to.push(this.to[index + k]));
+        continue;
+      }
       let at = index;
       for (const n of utf8Units(Array.from({ length: run.length / 3 }, (_, k) => Number.parseInt(run.slice(3 * k + 1, 3 * k + 3), 16)))) {
-        units.push([at, decoded.length, (decoded += percentDecode(written.slice(at, at + 3 * n))).length, false]);
+        const piece = percentDecode(text.slice(at, at + 3 * n));
+        out += piece;
+        for (let k = 0; k < piece.length; k += 1) void (from.push(this.from[at]), to.push(this.to[at + 3 * n - 1]));
         at += 3 * n;
       }
     }
+    return new View(out, Int32Array.from(from), Int32Array.from(to));
   }
-  let u = 0;
-  // The union of the matches as written and decoded (test-auth as written inside test-auth%2Dtoken never hides the longer decoded one).
-  const mapped = decoded === written ? [] : spansOf(decoded).map(([start, end]): [number, number] => {
-    while (units[u][2] <= start) u += 1;
-    const from = units[u][3] ? units[u][0] + start - units[u][1] : units[u][0];
-    while (units[u][2] < end) u += 1;
-    return [from, units[u][3] ? units[u][0] + end - units[u][1] : (units[u + 1]?.[0] ?? written.length)];
-  });
-  return [...spansOf(written), ...mapped];
 }
 
-/**
- * A split component joined from its pieces' outputs ([start, end, output] in text), with the union rule: a known value
- * read on the whole text (as written and decoded) before any nested pass that crosses a piece's edge is no longer whole
- * in the joined output once a nested pass changed a piece it touches, so every piece it touches is masked whole.
- */
-export function unitePieces(text: string, pieces: Array<[number, number, string]>, form: boolean, spansOf: (decoded: string) => Array<[number, number]>, whole: (piece: string) => string): string {
-  let p = 0;
-  for (const [start, end] of mergeSpans(decodedSpans(text, spansOf, form))) {
-    while (p < pieces.length && pieces[p][1] <= start) p += 1;
-    let q = p;
-    while (q < pieces.length && pieces[q][0] < end) q += 1;
-    if (q === p || (q - p === 1 && pieces[p][0] <= start && end <= pieces[p][1])) continue;
-    if (pieces.slice(p, q).some(([from, to, out]) => out !== text.slice(from, to))) for (let k = p; k < q; k += 1) pieces[k][2] = whole(text.slice(pieces[k][0], pieces[k][1]));
-    else {
-      // Pieces no nested pass changed (test-prefix=V%2D, only the whole registered) become one, masked as written.
-      const to = pieces[q - 1][1];
-      pieces[p] = [pieces[p][0], to, maskDecoded(text.slice(pieces[p][0], to), spansOf, form)];
-      for (let k = p + 1; k < q; k += 1) pieces[k] = [to, to, ""];
-    }
+/** The parts of a view between separator characters, in order (an empty part included). */
+export function partsOf(view: View, separators: string): View[] {
+  const out: View[] = [];
+  for (let [start, i] = [0, 0]; i <= view.text.length; i += 1) {
+    if (i < view.text.length && !separators.includes(view.text[i])) continue;
+    out.push(view.slice(start, i));
+    start = i + 1;
   }
-  return pieces.reduce((out, [start, end, piece], k) => `${out}${text.slice(k === 0 ? 0 : pieces[k - 1][1], start)}${piece}`, "") + text.slice(pieces.at(-1)?.[1] ?? 0);
+  return out;
 }
 
 /** Sorted disjoint spans split by sorted disjoint pieces: the parts outside every piece, and each piece's parts in its own offsets (one sweep). */

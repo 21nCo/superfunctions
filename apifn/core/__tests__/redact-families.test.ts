@@ -303,7 +303,8 @@ describe("local review round 2: capture before emit", () => {
   it("never registers URL syntax while collecting diagnostics (the URL is collected structurally)", () => {
     const url = `https://h.example.test/token=https://u:${V}@o.example.test/cb`;
     const out = engineResult({ name: "n", status: "failed", url, response: { status: 200, headers: {}, body: `echo ${V}` }, assertions: [{ name: "echo", passed: false, actual: V }] } as never) as { url: string };
-    expect(out.url).toBe(`https://h.example.test/token=${REDACTED}`);
+    // Architecture reset (local round 15): each segment of a cut tail is masked on its own, so the target keeps its segments.
+    expect(out.url).toBe(`https://h.example.test/token=${REDACTED}//${REDACTED}/${REDACTED}`);
   });
 
   it("captures a code when any grant_type member makes the body an exchange (structured-json-credential-capture)", () => {
@@ -384,7 +385,7 @@ describe("local review round 3: capture invariants", () => {
 
     it("keeps a non-special scheme's path with an @ as written, and cuts a spanning userinfo URL whole", () => {
       expect(redactUrl("https://h.example.test/a;next=custom:/users@example.test/profile")).toBe("https://h.example.test/a;next=custom:/users@example.test/profile");
-      expect(redactUrl(`https://h.example.test/a;next=https://u%2F${V}%40o.example.test/x`)).toBe(`https://h.example.test/a;next=${REDACTED}`);
+      expect(redactUrl(`https://h.example.test/a;next=https://u%2F${V}%40o.example.test/x`)).toBe(`https://h.example.test/a;next=${REDACTED}//${REDACTED}/${REDACTED}`);
       // Round 14 (redirect-target-encoded-segment-rewrite): a scheme-relative one the parser reads loses only its userinfo, in place.
       expect(redactUrl(`https://h.example.test/a;next=//u:${V}@o.example.test/x`)).toBe("https://h.example.test/a;next=//o.example.test/x");
       // The password of a userinfo the parser reads is captured, and the source is complete.
@@ -829,7 +830,8 @@ describe("local review round 7: shared invariants", () => {
       expect(out).not.toContain("s%65ven");
       // Every byte outside the mask is as written, so the target keeps its host and segments.
       const [head, tail] = location.split(location.includes("s%65ven") ? S.replace("seven", "s%65ven") : S);
-      expect(out).toBe(`${head}${REDACTED}${tail}`);
+      // Architecture reset (local round 15): a mask keeps the separators it covers, so each of the value's segments is masked on its own.
+      expect(out).toBe(`${head}${S.split("/").map(() => REDACTED).join("/")}${tail}`);
       expect(new URL(out, base).host).toBe(new URL(location, base).host);
     });
   });
@@ -960,11 +962,12 @@ describe("local review round 8: shared invariants", () => {
     const registry = createCredentialRegistry();
     registry.add(S);
     it.each([
-      ["starts inside an escape run", `/a/%41${enc("test secret")}/value/tail`, `/a/%41${REDACTED}/tail`],
-      ["ends inside an escape run", `/a/${enc("test secret")}/valu%65%42/tail`, `/a/${REDACTED}%42/tail`],
-      ["crosses literal boundaries", `/a/%41te%73t%20secret/value%42`, `/a/%41${REDACTED}%42`],
-      ["follows a multi-byte character", `/a/%C3%A9${enc("test secret")}/value`, `/a/%C3%A9${REDACTED}`],
-      ["sits at the run's edges", `/a/${enc("test secret")}/value`, `/a/${REDACTED}`],
+      // Architecture reset (local round 15): the mask keeps the / inside the value, so the path keeps its segments.
+      ["starts inside an escape run", `/a/%41${enc("test secret")}/value/tail`, `/a/%41${REDACTED}/${REDACTED}/tail`],
+      ["ends inside an escape run", `/a/${enc("test secret")}/valu%65%42/tail`, `/a/${REDACTED}/${REDACTED}%42/tail`],
+      ["crosses literal boundaries", `/a/%41te%73t%20secret/value%42`, `/a/%41${REDACTED}/${REDACTED}%42`],
+      ["follows a multi-byte character", `/a/%C3%A9${enc("test secret")}/value`, `/a/%C3%A9${REDACTED}/${REDACTED}`],
+      ["sits at the run's edges", `/a/${enc("test secret")}/value`, `/a/${REDACTED}/${REDACTED}`],
     ])("%s", (_label, path, expected) => {
       expect(redactUrl(`https://h.example.test${path}`, { registry })).toBe(`https://h.example.test${expected}`);
     });

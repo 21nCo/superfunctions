@@ -61,65 +61,14 @@ export function urlLead(text: string, leading: boolean): string {
   return out;
 }
 
-/**
- * A spanning nested URL's host where it is written in a path's segments: after the value's scheme (segments[at] from
- * from, length long), or in the value when relative, then past every written slash (/ \\ %2F %5C), tab and newline,
- * and leading spaces. When known(host as written, its port left out), the host's segment and the text before and after
- * it (the port kept). Work bounded by the text up to the host's end.
- */
-export function spanningHostAt(segments: string[], at: number, from: number, length: number, relative: boolean, known: (name: string) => boolean): [number, string, string] | undefined {
-  const unit = (s: string, i: number): [number, string] => (/^%[0-7][0-9a-f]/i.test(s.slice(i, i + 3)) ? [3, String.fromCharCode(Number.parseInt(s.slice(i + 1, i + 3), 16))] : [1, s[i]]);
-  let [h, p, end, lead] = [at, relative ? from : from + length, from + length, true];
-  while (p < end || ((h += 1) < segments.length && ([p, end, lead] = [0, segments[h].length, false]))) {
-    if (p >= end) continue;
-    const [n, c] = unit(segments[h], p);
-    if (!("/\\\t\n\r".includes(c) || (lead && c.charCodeAt(0) <= 32))) break;
-    lead &&= !"/\\".includes(c);
-    p += n;
-  }
-  if (h >= segments.length || p >= end) return undefined;
-  let q = p;
-  while (q < end && !"/\\?#".includes(unit(segments[h], q)[1])) q += unit(segments[h], q)[0];
-  q -= /:\d*$/.exec(segments[h].slice(p, q))?.[0].length ?? 0;
-  // A known host before a ; (the parser reads https:/H;m=1 as the host H;m=1) is masked alone: the outer matrix parameter stays.
-  const semi = segments[h].indexOf(";", p);
-  if (semi >= p && semi < q && known(segments[h].slice(p, semi))) q = semi;
-  return known(segments[h].slice(p, q)) ? [h, segments[h].slice(0, p), segments[h].slice(q)] : undefined;
-}
-
 /** The scheme of a reference (lowercased, with its colon), if it names one. */
 export const schemeOf = (ref: string): string | undefined => /^[A-Za-z][A-Za-z0-9+.-]*:/.exec(urlText(ref))?.[0].toLowerCase();
 
 /** A scheme and its colon alone, as a path split at / leaves of a URL value (;access_token=https: then // and the rest of the URL). */
 export const BARE_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:$/;
 
-/** For a URL that does not parse (after the parser's whitespace stripping): its scheme and slashes, or the text before : @ ? # \ ; =. */
-export function failClosedUrl(ref: string): string {
-  const trimmed = urlText(ref);
-  const prefix = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]*|^[\\/]{2}/.exec(trimmed);
-  if (prefix) return prefix[0] + REDACTED;
-  const cut = trimmed.search(/[:@?#\\;=]/);
-  return cut < 0 ? trimmed : trimmed.slice(0, cut) + REDACTED;
-}
-
-/** A dot segment (. or .., percent-encoded or not) in a path as written, its separators read as /. */
-export const DOT_SEGMENT = /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i;
 /** The schemes whose paths the WHATWG parser also splits on a backslash. */
 export const SPECIAL_SCHEMES = new Set(["http:", "https:", "ws:", "wss:", "ftp:", "file:"]);
-
-/**
- * The path of a reference as the WHATWG parser tokenizes it, before it drops dot segments: leading and trailing C0
- * controls and spaces and every tab and newline removed, no scheme, authority, query or fragment, and for a special
- * scheme each backslash read as a slash (token=V\..\safe is token=V/../safe).
- */
-export function rawPath(ref: string, special: boolean): string {
-  const text = urlText(ref);
-  const end = text.search(/[?#]/);
-  const head = end < 0 ? text : text.slice(0, end);
-  const authority = special ? /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?(?:[\\/]{2}[^\\/]*)?/ : /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?(?:\/\/[^/]*)?/;
-  const path = head.slice(authority.exec(head)![0].length);
-  return special ? path.replace(/\\/g, "/") : path;
-}
 
 /**
  * Whether a reference is relative to a base of scheme baseScheme, from its own syntax as the WHATWG parser reads it
@@ -543,30 +492,6 @@ export function shortPieces(value: string, key?: string): string[] {
   return [value, ...tokens.slice(scheme), ...contents].filter((piece) => piece.length === 3);
 }
 
-/**
- * A path's . and .. segments resolved as the parser resolves them, relative or not: a .. with nothing before it stays
- * in a relative path (it climbs the base) and is dropped at an absolute root; the result resolves to the same target.
- */
-export function resolveDots(path: string): string {
-  const absolute = path.startsWith("/");
-  const parts = path.split("/");
-  const out: string[] = [];
-  parts.forEach((segment, i) => {
-    const dots = /^(?:\.|%2e){1,2}$/i.test(segment) ? percentDecode(segment) : undefined;
-    if (dots === undefined) return void out.push(segment);
-    if (dots === "..") {
-      if (out.length > (absolute ? 1 : 0) && out[out.length - 1] !== "..") out.pop();
-      else if (!absolute) out.push("..");
-    }
-    if (i === parts.length - 1) out.push("");
-  });
-  const resolved = out.join("/");
-  // A leading empty segment stays a segment (not root-relative, not an authority): ./ or /. keeps the parser's target.
-  if (resolved.startsWith(absolute ? "//" : "/")) return absolute ? `/.${resolved}` : `./${resolved}`;
-  // A relative result that starts with a space or control character the parser would strip (or is empty) starts with ./, so it stays in the path.
-  return absolute || !/^[\x00-\x20]|^$/.test(resolved) ? resolved : `./${resolved}`;
-}
-
 /** Where the URL scheme and its colon text ends in starts (x;next=https:), read back from the end once (linear); -1 if none. */
 export function schemeStart(text: string): number {
   if (!text.endsWith(":")) return -1;
@@ -575,7 +500,6 @@ export function schemeStart(text: string): number {
   while (k < text.length - 1 && !/[A-Za-z]/.test(text[k])) k += 1;
   return k < text.length - 1 ? k : -1;
 }
-
 
 /**
  * The numbers of a JSON text written in a spelling other than their decoded one (123456e1, 1.50, -0), as [written,
@@ -605,30 +529,15 @@ export function respelledNumbers(json: string): Array<[string, string]> {
   return out;
 }
 
-/**
- * The host of an absolute URL as written (before the parser's IDNA, case and width mapping), its userinfo and port
- * removed, or "" when the text names none: what a registered spelling is compared with before serialization turns
- * a host label into Punycode (test-crédential-value is xn--test-crdential-value-h2b to the parser).
- */
-export function writtenHost(ref: string): string {
-  const text = urlText(ref);
-  // A special scheme's authority follows any run of / and \ (///host on an https hop, as the parser skips them).
-  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]*/.exec(text)?.[0].length ?? (/^[\\/]{2,}/.exec(text)?.[0].length ?? 0);
-  if (authority === 0) return "";
-  let end = authority;
-  while (end < text.length && !"/\\?#".includes(text[end])) end += 1;
-  const host = text.slice(text.lastIndexOf("@", end - 1) + 1 || authority, end);
-  return host.replace(/:\d*$/, "");
-}
-
 /** redact.ts's stand-in base (DUMMY_BASE), against which a scheme-relative reading is parsed. */
 export const STAND_IN_HOST = "redaction.invalid";
 export const STAND_IN_BASE = `https://${STAND_IN_HOST}/`;
 /**
- * Where a path is cut, as [segment, key start, =, cut by userinfo whole]: a credential-keyed segment (/x/token=V), or a keyed head or matrix
- * value that starts a URL spanning segments (/a;access_token=https: then // and a URL's userinfo, host and path).
+ * Every place a path is cut or read as a nested URL, in order, as [segment, key start, =, read with userinfo]: a credential-keyed segment (/x/token=V), or a keyed
+ * head or matrix value that starts a URL spanning segments (/a;access_token=https: then // and a URL's userinfo, host and path).
  */
-export function keyedCut(segments: string[], names: ReadonlySet<string>, skip = 0): [number, number, number, boolean] | undefined {
+export function keyedCuts(segments: string[], names: ReadonlySet<string>): Array<[number, number, number, boolean]> {
+  const out: Array<[number, number, number, boolean]> = [];
   let userinfo = false;
   const credential = (key: string): boolean => key !== "" && (isBaseBodyKey(key) || isParamName(key, names));
   // A value that is only a scheme (as the parser reads it: htt%09ps:), or one ending its segment that starts a scheme-relative
@@ -652,13 +561,12 @@ export function keyedCut(segments: string[], names: ReadonlySet<string>, skip = 
     const urls = [joined, percentDecode(joined)].map((text) => safe(() => new URL(text, scheme === "" ? STAND_IN_BASE : undefined), undefined));
     return urls[0] === undefined || urls.some((url) => url !== undefined && (url.username !== "" || url.password !== ""));
   };
-  // The first skip candidates are passed over (a caller whose reading of them changed nothing reads the later ones).
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i];
     const head = segment.split(";")[0];
     const eq = head.indexOf("=");
+    if (eq >= 0 && head.slice(eq + 1) !== REDACTED && ((eq > 0 && credential(percentDecode(head.slice(0, eq)))) || (userinfo = spansUserinfo(head.slice(eq + 1), i)) || spans(head.slice(eq + 1), i, head === segment))) out.push([i, 0, eq, userinfo]);
     userinfo = false;
-    if (eq >= 0 && head.slice(eq + 1) !== REDACTED && ((eq > 0 && credential(percentDecode(head.slice(0, eq)))) || (userinfo = spansUserinfo(head.slice(eq + 1), i)) || spans(head.slice(eq + 1), i, head === segment)) && skip-- <= 0) return [i, 0, eq, userinfo];
     // Every matrix value, not only the last, gets the userinfo, scheme and scheme-relative readings (;next=%2F;mode=1/u:V@h); the
     // userinfo one parses only an empty or scheme value, once per distinct one, and past 16 of them cuts (fail closed).
     const readings = new Map<string, boolean>();
@@ -670,10 +578,10 @@ export function keyedCut(segments: string[], names: ReadonlySet<string>, skip = 
       if (last < start) continue;
       const scheme = urlText(percentDecode(value));
       userinfo = (scheme === "" || BARE_SCHEME.test(scheme)) && parsed(value);
-      if ((userinfo || spans(value, i, true)) && skip-- <= 0) return [i, start, last, userinfo];
+      if (userinfo || spans(value, i, true)) out.push([i, start, last, userinfo]);
     }
   }
-  return undefined;
+  return out;
 }
 
 /** A JSON number's spellings: as written, unsigned, and the integer it denotes (15.0 and 1.5e1 are 15), signed and not. */

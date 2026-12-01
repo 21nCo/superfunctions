@@ -21,16 +21,17 @@ export const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
 const MIN_VALUE_LENGTH = 4;
 /** Longest value the registry collects (64 KiB). */
 const MAX_VALUE_LENGTH = 65_536;
+/** A count's spellings the registry would match: as written, trimmed (" 123 "), and the integer it denotes. */
+const countSpellings = (value: unknown): string[] => ((text) => [String(value), text, ...(/^\d+$/.test(text) ? numberForms(text) : [])])(String(value).trim());
 
 import { redactCookie } from "./redact-cookie.js";
 import { buildAutomaton, spansOf, type Automaton } from "./redact-automaton.js";
 import { urlTokens } from "./redact-scan.js";
 import { readHeaderMap } from "./header-map.js";
-import { splitParams, urlText, schemeOf, BARE_SCHEME, failClosedUrl, DOT_SEGMENT, SPECIAL_SCHEMES, rawPath, isRelativeRef, derivePieces, dropScan, keyedCut, shortPieces,
-  safe, nestedKind, isRootedUrl, suffixOf, isFormBody, resolveDots, schemeStart, respelledNumbers, writtenHost, urlLead, spanningHostAt, finalUrl, headerValue,
-  setMember, numberForms, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
+import { splitParams, urlText, schemeOf, BARE_SCHEME, SPECIAL_SCHEMES, isRelativeRef, derivePieces, dropScan, keyedCuts, shortPieces, safe, nestedKind, isRootedUrl, suffixOf,
+  isFormBody, schemeStart, respelledNumbers, finalUrl, headerValue, setMember, numberForms, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
 export { finalUrl, headerValue } from "./redact-syntax.js";
-import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, applyEdits, applySpans, blankMarkers, maskDecoded, decodedSpans, keywordSpans, mergeSpans, unitePieces, partitionSpans, withoutMarkers, type UrlRange } from "./redact-text.js";
+import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, View, applyEdits, applySpans, blankMarkers, keywordSpans, mergeSpans, partitionSpans, partsOf, withoutMarkers, type UrlRange } from "./redact-text.js";
 import {
   REDACTED,
   isCodeGrant, capturePolicy, collectableBy, isLeafShaped, URL_HEADERS, isBaseBodyKey, collectable, collectableParam, formDecode, isCount,
@@ -80,8 +81,6 @@ export interface Context {
   names: ReadonlySet<string>;
   registry: CredentialRegistry;
   capture?: Capture;
-  /** The run's registry while a nested reading masks with an empty one (hostHasKnown); hostRead: a spanning reading's own host, which the caller masks in place. */
-  hosts?: CredentialRegistry; hostRead?: boolean;
 }
 
 /** @internal Shared with report-redaction.ts. */
@@ -418,90 +417,61 @@ export function danglingPrefix(registry: CredentialRegistry, text: string): numb
 // ---------------------------------------------------------------------------
 
 const MAX_NESTING = 3;
+/** Most nested readings of path candidates per top-level reference; past it, each further candidate's range is masked (fail closed). */
+const MAX_READINGS = 64;
 /**
  * A collecting context for the list reading of a value the URL reading parsed whole: it records values only, and a
  * piece of it that does not parse on its own (the scheme and user before an = in the password) does not make the source incomplete.
  */
 const recordOnly = (ctx: Context): Context => (ctx.capture ? { ...ctx, capture: { found: ctx.capture.found, unparsed: () => undefined } } : ctx);
-const ENCODED_REDACTED = encodeURIComponent(REDACTED);
-/** A nested reading's context: known values are masked in place by the outer pass, hosts are compared against the run's registry. */
-const nestedCtx = (ctx: Context, hostRead?: boolean): Context => ({ ...ctx, registry: (EMPTY ??= new Registry()), hosts: ctx.hosts ?? ctx.registry, hostRead });
-/** A piece percent-encoded with its markers kept; one that cannot be encoded (a lone surrogate) is masked. */
-const encodePiece = (text: string, ctx: Context): string => safe(() => encodeURIComponent(text).split(ENCODED_REDACTED).join(REDACTED), undefined) ?? mask(ctx, undefined, [text]);
-
-/** A nested reading's masks (as a recording capture saw them) mapped onto the written text, so separators, literals and escape
- * spellings stay; when a reading of that still changes anything (userinfo, a value too short to match), the fallback. */
-function inPlace(written: string, ctx: Context, unchanged: (decoded: string, c: Context) => boolean, fallback: () => string): string {
-  const out = masksOf(written, ctx, (c) => unchanged(percentDecode(written), c));
-  return out !== written && unchanged(percentDecode(out), nestedCtx(ctx)) ? out : fallback();
-}
-
-/** The written text with what a structure-only reading masks (its capture's values) and extra (known values) united; with extra, only when a known
- * value holds a part of what the reading masks (test-prefix:?access_token=V), else (the order is safe) its output with known values masked. */
-function masksOf(written: string, ctx: Context, read: (c: Context) => unknown, extra?: (text: string) => Array<[number, number]>, form = false): string {
-  const local = new Registry();
-  const out = read({ ...nestedCtx(ctx), capture: { found: (_key, values) => values.forEach((value) => local.add(value, 1)), unparsed: () => undefined } });
-  const part = (text: string, s = local.spans(text)): boolean => s.length > 1 || (s.length === 1 && (s[0][0] > 0 || s[0][1] < text.length));
-  if (extra && !mergeSpans(decodedSpans(written, extra, form)).some(([a, b]) => part((form ? formDecode : percentDecode)(written.slice(a, b))))) return scrubPiece(String(out), ctx, formDecode);
-  return maskDecoded(written, (text) => mergeSpans([...local.spans(text), ...(extra?.(text) ?? [])]), form);
-}
-
-/** A whole reference's known values (test-prefix?token=V across its path and query, test-prefix&token=V in a keyed segment) united with what its structure
- * and names mask, before a component reading cuts them; read again on that result. Undefined when no known value holds a part of what the reading masks. */
-function wholeRef(ref: string, ctx: Context, read: (text: string, c: Context) => string): string | undefined {
-  // A reading's masks start and end at delimiters, so a known value of unreserved characters only is never cut inside.
-  const known = mergeSpans(decodedSpans(ref, spansIn(ctx), false)).filter(([a, b]) => /[^\w.~-]/.test(percentDecode(ref.slice(a, b))));
-  if (known.length === 0) return undefined;
-  const local = new Registry();
-  read(ref, { ...nestedCtx(ctx), capture: { found: (_key, values) => values.forEach((value) => local.add(value, 1)), unparsed: () => undefined } });
-  const masked = mergeSpans(decodedSpans(ref, (text) => local.spans(text), false));
-  // A known value the reading masks only a part of, or masks past (test-prefix?token=V then the rest of the query), as written offsets.
-  if (!known.some(([a, b]) => masked.some(([c, d]) => c < b && a < d && !(c <= a && b <= d)))) return undefined;
-  return read(maskDecoded(ref, (text) => mergeSpans([...local.spans(text), ...spansIn(ctx)(text)])), { ...ctx, capture: undefined });
-}
-
-/** Known values' ranges in text (a registry not this module's own: the whole text when it scrubs anything). */
-const spansIn = (ctx: Context) => (text: string): Array<[number, number]> => (ctx.registry instanceof Registry ? ctx.registry.spans(text) : ctx.registry.scrub(text) === text ? [] : [[0, text.length]]);
-
-/** A split component joined from its pieces' outputs, with the union rule (unitePieces); a piece masked whole goes through mask(). */
-const unite = (text: string, ctx: Context, pieces: Array<[number, number, string]>, form: boolean): string => unitePieces(text, pieces, form, spansIn(ctx), (piece) => mask(ctx, undefined, [piece]));
-
-/** A URL component piece with every known value masked: the union of its matches as written and decoded, mapped to written spans (the rest stays as written). */
-function scrubPiece(written: string, ctx: Context, decode: (text: string) => string): string {
-  return written.length < MIN_VALUE_LENGTH ? written : maskDecoded(written, spansIn(ctx), decode === formDecode);
-}
+const isDot = (segment: string): boolean => /^(?:\.|%2e){1,2}$/i.test(segment);
 
 /**
- * A parameter value (or a part without =): a URL or parameter list nested in it first (up to MAX_NESTING levels),
- * then known values in the result, so a known value never hides the syntax the structured pass needs.
+ * One top-level reference's mask ledger. Readers append edits in its written offsets (a marker, or "" for userinfo) and
+ * never return text for another reader to parse; every view a reader derives (decoded, joined, a backslash read as a
+ * slash, dot segments resolved) has its known values matched here and mapped back. Candidates are read once each
+ * (read, by written offset) within one bound (budget); host: the reference's own known host (a placeholder when serialized);
+ * paths and marks: the written path ranges and the reference's own ? and #, which a mask keeps (and a path's dot segments), so a target keeps its segments.
  */
-function redactPiece(written: string, ctx: Context, depth: number, united = false): string {
-  if (written === "" || written === REDACTED) return written;
-  const decoded = formDecode(written);
-  const kind = nestedKind(decoded);
-  if (kind && depth >= MAX_NESTING) {
-    // Past the cap the value is masked whole; what it nests is not read, so derived diagnostics are withheld.
-    ctx.capture?.unparsed();
-    return mask(ctx, undefined, [decoded, written]);
-  }
-  const read = (c: Context): string => {
-    let nested = kind === "params" ? redactParams(decoded, c, depth + 1) : redactRef(decoded, c, depth + 1);
-    if (kind === "both") {
-      // The union: the list reading of what the URL reading left, and (for the registry) of the value as written.
-      // The URL reading read the whole value (and marks what it cannot read): the list readings only add values.
-      if (c.capture) redactParams(decoded, recordOnly(c), depth + 1, true);
-      nested = redactParams(nested, recordOnly(c), depth + 1, true);
+interface Ledger { ctx: Context; edits: Edit[]; read: Set<number>; budget: { left: number }; host?: Edit; paths: Array<[number, number, boolean]>; marks: number[] }
+/** [start, end, marker or "", masked whole: a cut tail, one value however many segments it covers]. */
+type Edit = [number, number, string, boolean?];
+
+const ledgerOf = (ctx: Context): Ledger => ({ ctx, edits: [], read: new Set(), budget: { left: MAX_READINGS }, paths: [], marks: [] });
+/** Masks [start, end) of a view where it is written; text: the marker mask() returned (and reported; quiet: nothing to report), or "" for userinfo. */
+const put = (l: Ledger, view: View, start: number, end: number, text: string, whole = false): void => void (end > start && l.edits.push([...view.span(start, end), text, whole]));
+const quiet = (ctx: Context): string => mask({ ...ctx, capture: undefined }, undefined, []);
+/** Known values in a view, masked where they are written (the registry already holds them: nothing is captured). */
+function known(l: Ledger, view: View): View {
+  const registry = l.ctx.registry;
+  const spans = registry instanceof Registry ? registry.spans(view.text) : registry.scrub(view.text) === view.text ? [] : [[0, view.text.length]];
+  for (const [start, end] of spans) put(l, view, start, end, quiet(l.ctx));
+  return view;
+}
+/** A view percent- or form-decoded, its known values matched (a nested value decodes again: next=https%3A%2F%2Fh%2Fx%3Ftoken%3Dtest%252Dvalue). */
+const decodedIn = (l: Ledger, view: View, form = false): View => ((out) => (out === view ? view : known(l, out)))(view.decode(form));
+
+/**
+ * A parameter value (or a part without =): a URL or parameter list nested in it (up to MAX_NESTING levels), read in place;
+ * known values are the ledger's, so a known value never hides the syntax the structured pass needs.
+ */
+function redactPiece(view: View, l: Ledger, depth: number): void {
+  const { ctx } = l;
+  const written = view.text;
+  if (written === "" || written === REDACTED) return;
+  const decoded = decodedIn(l, view, true);
+  const kind = nestedKind(decoded.text);
+  if (kind) {
+    if (depth >= MAX_NESTING) {
+      // Past the cap the value is masked whole; what it nests is not read, so derived diagnostics are withheld.
+      ctx.capture?.unparsed();
+      return put(l, view, 0, written.length, mask(ctx, undefined, [decoded.text, written]));
     }
-    return nested === decoded ? written : decoded === written ? nested : encodePiece(nested, c);
-  };
-  const out = kind ? read(ctx) : written;
-  // A URL reading that cut a known value read on the whole value (test-prefix:V, a scheme and a path, its V masked first) gives way to the
-  // union on the written value: what the structure and names mask and the original's known values; then the full reading of what that left.
-  if (!united && kind && kind !== "params" && out !== written && decodedSpans(written, spansIn(ctx), true).length > 0) {
-    const outer = masksOf(written, ctx, read, spansIn(ctx), true);
-    if (outer !== written) return redactPiece(outer, { ...ctx, capture: undefined }, depth, true);
+    if (kind === "params") redactParams(decoded, l, depth + 1);
+    else redactRef(decoded, l, depth + 1);
+    // The union: the list reading of the value too; the URL reading read the whole value (and marks what it cannot read).
+    if (kind === "both") redactParams(decoded, { ...l, ctx: recordOnly(ctx) }, depth + 1, true);
   }
-  return scrubPiece(out, ctx, formDecode);
 }
 
 /**
@@ -509,27 +479,27 @@ function redactPiece(written: string, ctx: Context, depth: number, united = fals
  * literal). A part without =, a part that is an absolute or scheme-relative URL (unless split: a URL reading read it)
  * and every other key's value go through redactPiece (next=/cb?code=V, a fragment URL with userinfo).
  */
-function redactParams(raw: string, ctx: Context, depth = 0, split = false): string {
-  const pieces: Array<[number, number, string]> = [];
-  let at = 0;
-  for (const part of raw.split("&")) {
-    pieces.push(...((): Array<[number, number, string]> => {
-      const eq = part.indexOf("=");
-      if (eq < 0 || (!split && isRootedUrl(formDecode(part)))) return [[at, at + part.length, redactPiece(part, ctx, depth)]];
-      const key = part.slice(0, eq);
-      const value = part.slice(eq + 1);
-      // A key is a piece too: a URL with userinfo in it (a fragment URL before ?code=1) loses the userinfo whatever the value.
-      const name = formDecode(key);
-      ctx.capture?.leaf?.(formDecode(value));
-      // A key the base runner's body rule masked (passcode, totp) is masked in every position, URLs included.
-      const credential = value !== "" && value !== REDACTED && (isParamName(name, ctx.names) || isBaseBodyKey(name));
-      // A URL or list nested in a credential's value (access_token=/cb?client_secret=V): its own leaves are recorded too.
-      if (credential && ctx.capture) redactPiece(value, ctx, depth);
-      return [[at, at + eq, redactPiece(key, ctx, depth)], [at + eq + 1, at + part.length, credential ? mask(ctx, name, () => [formDecode(value), value]) : redactPiece(value, ctx, depth)]];
-    })());
-    at += part.length + 1;
+function redactParams(raw: View, l: Ledger, depth = 0, split = false): void {
+  const { ctx } = l;
+  for (const piece of partsOf(raw, "&")) {
+    const part = piece.text;
+    const eq = part.indexOf("=");
+    if (eq < 0 || (!split && isRootedUrl(formDecode(part)))) {
+      redactPiece(piece, l, depth);
+      continue;
+    }
+    const key = part.slice(0, eq);
+    const value = part.slice(eq + 1);
+    // A key is a piece too: a URL with userinfo in it (a fragment URL before ?code=1) loses the userinfo whatever the value.
+    const name = formDecode(key);
+    ctx.capture?.leaf?.(formDecode(value));
+    redactPiece(piece.slice(0, eq), l, depth);
+    // A key the base runner's body rule masked (passcode, totp) is masked in every position, URLs included.
+    const credential = value !== "" && value !== REDACTED && (isParamName(name, ctx.names) || isBaseBodyKey(name));
+    // A URL or list nested in a credential's value (access_token=/cb?client_secret=V): its own leaves are recorded too.
+    if (!credential || ctx.capture) redactPiece(piece.slice(eq + 1), l, depth);
+    if (credential) put(l, piece, eq + 1, part.length, mask(ctx, name, () => [formDecode(value), value]));
   }
-  return unite(raw, ctx, pieces, true);
 }
 
 /**
@@ -537,365 +507,347 @@ function redactParams(raw: string, ctx: Context, depth = 0, split = false): stri
  * (;passcode=V) loses its value, and any other value gets a query value's nested readings (a URL or list in it,
  * depth-bounded); with capture, a credential value's nested values are recorded too.
  */
-function redactPathParam(part: string, ctx: Context, depth: number, decode: (text: string) => string): string {
+function redactPathParam(view: View, l: Ledger, depth: number, decode: (text: string) => string): void {
+  const { ctx } = l;
+  const part = view.text;
   const eq = part.indexOf("=");
   const value = part.slice(eq + 1);
-  if (value === "" || value === REDACTED) return part;
+  if (value === "" || value === REDACTED) return;
   const key = eq > 0 ? decode(part.slice(0, eq)) : "";
   // A part with no key or an empty key that holds an absolute URL (;<encoded URL>, ;=<encoded URL>) gets a value's
   // nested readings; other keyless text (an opaque path's \\user@host, which its parser reads as a path) stays.
-  if (eq <= 0 && !schemeOf(formDecode(value))) return part;
-  if (eq <= 0 || !(isParamName(key, ctx.names) || isBaseBodyKey(key))) {
-    // A URL value read whole (;next=https:u:V@h) keeps its written separators: userinfo removed, a known host masked, its path's segments read.
-    const read = redactPiece(value, ctx, depth);
-    const url = read !== value && value === percentDecode(value) && depth < MAX_NESTING ? safe(() => new URL(value), undefined) : undefined;
-    const kept = url?.host ? withoutUserinfo(value, url, ctx, depth) : undefined;
-    const redacted = kept !== undefined && redactPiece(kept, nestedCtx(ctx), depth) === kept ? kept : read;
-    return redacted === value ? part : unite(part, ctx, [...(eq > 0 ? [[0, eq, part.slice(0, eq)] as [number, number, string]] : []), [eq + 1, part.length, redacted]], decode === formDecode);
-  }
-  if (ctx.capture) redactPiece(value, ctx, depth);
-  return unite(part, ctx, [[0, eq, part.slice(0, eq)], [eq + 1, part.length, mask(ctx, key, () => [decode(value), value])]], decode === formDecode);
+  if (eq <= 0 && !schemeOf(formDecode(value))) return;
+  const credential = eq > 0 && (isParamName(key, ctx.names) || isBaseBodyKey(key));
+  if (!credential || ctx.capture) redactPiece(view.slice(eq + 1), l, depth);
+  if (credential) put(l, view, eq + 1, part.length, mask(ctx, key, () => [decode(value), value]));
 }
 
 /** Path matrix parameters (/x;jsessionid=V), each read as a path key=value part. */
-function redactMatrix(segment: string, ctx: Context, depth: number): string {
-  if (!segment.includes(";") && !segment.includes("=")) return segment;
-  let at = 0;
-  const pieces = segment.split(";").map((part, k): [number, number, string] => [at, (at += part.length + 1) - 1, k > 0 || part.includes("=") ? redactPathParam(part, ctx, depth, percentDecode) : part]);
-  return unite(segment, ctx, pieces, false);
+function redactMatrix(segment: View, l: Ledger, depth: number): void {
+  if (!segment.text.includes(";") && !segment.text.includes("=")) return;
+  partsOf(segment, ";").forEach((part, k) => (k > 0 || part.text.includes("=")) && redactPathParam(part, l, depth, percentDecode));
 }
 
 /**
  * The parts of an opaque path (mailto:token=V&x=1), each read as a path key=value part and masked to the next &;
  * with capture, the parts split on ; too are recorded (urn:x:token=V;client_secret=V2), so each value is captured on its own.
  */
-function redactOpaquePath(path: string, ctx: Context, depth: number): string {
-  if (ctx.capture) for (const part of path.split(/[&;]/)) redactPathParam(part, recordOnly(ctx), depth, formDecode);
-  let at = 0;
-  // The whole path's known values (test-prefix&token=V) are read before its & split, and united with the parts' readings.
-  return unite(path, ctx, path.split("&").map((part): [number, number, string] => [at, (at += part.length + 1) - 1, redactPathParam(part, ctx, depth, formDecode)]), true);
+function redactOpaquePath(path: View, l: Ledger, depth: number): void {
+  if (l.ctx.capture) for (const part of partsOf(path, "&;")) redactPathParam(part, { ...l, ctx: recordOnly(l.ctx) }, depth, formDecode);
+  for (const part of partsOf(path, "&")) redactPathParam(part, l, depth, formDecode);
 }
 
 /**
  * A hierarchical path's segments redacted: a keyed segment (/x/token=V, as the base's token= rule withheld it) loses
- * its value and the rest of the path, since the value may contain a slash; matrix parameters are split first, so
- * app;jsessionid=V;version=2 is matrix, not a keyed segment. Then known values in each segment and in the decoded
- * whole path (test/auth pass in /test/auth%20pass).
+ * its value and the rest of the path up to a dot segment (each segment masked on its own), since the value may contain a slash; matrix parameters are split first, so
+ * app;jsessionid=V;version=2 is matrix, not a keyed segment. Every keyed head or matrix value that starts a URL spanning
+ * segments (next=https:, ;a=%2F then //u:V@h) is read once, whatever any other one's reading found. Then each segment's
+ * matrix parameters, a segment that holds a reference (x%3Faccess_token%3DV), and a known host after a scheme.
  */
-function redactSegments(pathname: string, ctx: Context, depth = 0, skip = 0): string {
-  const segments = pathname.split("/");
+function redactSegments(pathname: View, l: Ledger, depth: number): void {
+  const { ctx } = l;
+  const views = partsOf(pathname, "/");
+  const segments = views.map((segment) => segment.text);
   const offsets = segments.map(((at) => (segment: string) => (at += segment.length + 1) - segment.length - 1)(0));
-  let cut = keyedCut(segments, ctx.names, skip);
-  const [keyed, start, eq, userinfo] = cut ?? [0, 0, 0, false];
-  const rest = cut ? [segments[keyed].slice(eq + 1), ...segments.slice(keyed + 1)] : [];
-  const tail = rest.join("/");
-  const key = percentDecode(segments[keyed].slice(start, eq));
-  // A URL under a key that names no credential (a ;next= value with userinfo) keeps its host, path and parts, its userinfo
-  // and credentials redacted as a URL's are. The outer reader still reads the cut segment's own matrix parameters (next=https:;session=V/...): one it masks cuts the tail whole.
-  // With capture, every segment after a cut is also read on its own (/password=A/access_token=V2, x%3Faccess_token%3DV/more).
-  for (let j = keyed + 1; cut && ctx.capture && j < segments.length; j += 1) {
-    redactSegments(segments[j], ctx, depth);
-    redactParams(segments[j], ctx, depth);
-  }
-  const plain = cut !== undefined && depth < MAX_NESTING && !(isBaseBodyKey(key) || isParamName(key, ctx.names));
-  // The nested URL is the value and the segments after it; matrix parameters after the value (;mode=1) are the outer path's.
-  const matrix = cut ? rest[0].replace(/^[^;]*/, "") : "";
-  const reading = [rest[0]?.slice(0, rest[0].length - matrix.length), ...rest.slice(1)].join("/");
-  // An encoded scheme or slashes (https%3A then //u:V@h, %2F then /u:V@h, scheme-relative against a stand-in) are read decoded and written back as they were.
-  const lead = /^(?:[A-Za-z][A-Za-z0-9+.-]*%3A|(?:%2F|%5C)+)/i.exec(reading)?.[0] ?? "";
-  const text = percentDecode(lead) + reading.slice(lead.length);
-  const nested = plain ? safe(() => new URL(text), undefined) ?? safe(() => new URL(text, DUMMY_BASE), undefined) : undefined;
-  let kept = nested && (nested.username !== "" || nested.password !== "") ? withoutUserinfo(text, nested, ctx, depth) : undefined;
-  kept &&= lead + kept.slice(lead.length - (reading.length - text.length));
-  if (matrix !== "" && redactMatrix(matrix, ctx, depth) !== matrix) kept = undefined;
-  else if (plain && (kept !== undefined || !userinfo)) {
-    // The one nested-URL reading of a spanning value, decoded and by structure (known values are masked in place below; a scheme-relative one
-    // under a stand-in scheme its output drops): its encoded output replaces the tail when it masks anything, and is final; else the path stays as written.
-    const decoded = percentDecode(kept ?? reading);
-    const text = urlText(decoded);
-    const relative = /^[\\/]{2}/.test(text);
-    const read = urlIn(relative ? `https:${text}` : decoded, nestedCtx(ctx, true), undefined, depth + 1).replace(relative ? /^https:/ : /^(?!)/, "");
-    // Its host as urlIn compares one (without case, decoded, width-folded) whatever spells the slashes: masked in place, or cut whole when the reading changes more.
-    const parsed = kept === undefined ? safe(() => new URL(relative ? `https:${text}` : text).hostname, "") : "";
-    const host = parsed.length >= MIN_VALUE_LENGTH - 1 ? spanningHostAt(segments, keyed, eq + 1, rest[0].length - matrix.length, relative, (name) => !MARKERS.includes(name) && [parsed, percentDecode(parsed), name, percentDecode(name), percentDecode(name).normalize("NFKC")].some((item) => hostHasKnown(ctx, item))) : undefined;
-    const unchanged = (value: string, c: Context): boolean => urlIn(/^[\\/]{2}/.test(urlText(value)) ? `https:${urlText(value)}` : value, c, undefined, depth + 1) === (/^[\\/]{2}/.test(urlText(value)) ? `https:${urlText(value)}` : value);
-    // With outer matrix parameters (;next=https:;mode=1//h/x), masks are mapped onto the written tail, so each keeps its own segment.
-    const flat = read !== (relative ? text : decoded) && matrix !== "" && kept === undefined && host === undefined ? inPlace(tail, ctx, (value, c) => unchanged(value.replace(/^([^;/]*);[^/]*/, "$1"), c), () => tail).split("/") : [];
-    if (flat.length === rest.length && flat.join("/") !== tail) cut = void flat.forEach((part, j) => (segments[keyed + j] = j === 0 ? segments[keyed].slice(0, eq + 1) + part : part));
-    // A known host is masked in place first; the path is then read again, so the reading's other masks are mapped as an unknown host's are.
-    else if (read !== (relative ? text : decoded) && host !== undefined) return redactSegments(Object.assign([...segments], { [host[0]]: `${host[1]}${mask(ctx, undefined, [parsed])}${host[2]}` }).join("/"), ctx, depth, skip);
-    else if (read !== (relative ? text : decoded)) kept = host === undefined ? inPlace(kept ?? reading, { ...ctx, hostRead: true }, unchanged, () => encodePiece(read, ctx)) : undefined;
-    // A reading that changes nothing (custom:) never stops a later candidate (;other=%2F then //u:V@h); past 16 of them the cut stays (fail closed).
-    else if (kept === undefined && host === undefined && skip < 16) return redactSegments(pathname, ctx, depth, skip + 1);
-    else if (kept === undefined && host !== undefined) [cut, segments[host[0]]] = [undefined, `${host[1]}${mask(ctx, undefined, [parsed])}${host[2]}`];
-  }
-  if (kept !== undefined) {
-    // With outer matrix parameters (;next=https:;mode=1//u:V@h/x), each of the kept URL's segments stays in its own segment.
-    const parts = matrix !== "" ? kept.split("/") : [];
-    const flat = parts.length === rest.length;
-    segments[keyed] = `${redactMatrix(segments[keyed].slice(0, start), ctx, depth)}${segments[keyed].slice(start, eq + 1)}${flat ? parts[0] : kept}${matrix}`;
-    if (flat) parts.forEach((part, j) => void (j > 0 && (segments[keyed + j] = part)));
-    else segments.length = keyed + 1;
-  } else if (cut) {
-    const own = rest[0].split(";")[0];
-    // A tail that is a URL (/token= followed by a URL with userinfo) is one value: its first segment is only its scheme.
-    const pieces = (): string[] => (isRootedUrl(percentDecode(tail)) ? [] : [percentDecode(own), own, percentDecode(rest[0]), rest[0]]);
-    // What the cut removes is masked and captured whole (its pieces derived by the registry), and read with the
-    // readings an uncut value gets: the keyed segment's matrix parameters (/token=A;sid=V2), every later keyed segment
-    // (/password=A/access_token=V2), and the tail as a nested list or URL (/token=a&client_secret=V).
-    if (ctx.capture) {
-      redactMatrix(segments[keyed].slice(eq + 1 + own.length), ctx, depth);
-      redactPiece(tail, ctx, depth);
-    }
-    segments[keyed] = `${segments[keyed].slice(0, eq + 1)}${mask(ctx, key, () => [...pieces(), percentDecode(tail), tail])}`;
-    segments.length = keyed + 1;
-  } else {
-    // A nested URL a pass already kept (;next=https://Host/x, its userinfo removed) has no cut on a later pass: its
-    // host is still compared without case; the written port stays. Only a host the parser reads (https:/H) is one: x:/Name is a path.
-    for (let i = 0; i + 1 < segments.length; i += 1) {
-      const scheme = schemeStart(segments[i]);
-      if (scheme < 0) continue;
-      let h = i + 1;
-      while (h < segments.length && segments[h] === "") h += 1;
-      if (h >= segments.length) break;
-      const parsed = safe(() => new URL([segments[i].slice(scheme), ...segments.slice(i + 1, h + 1)].join("/")).hostname, "");
-      const port = /:\d*$/.exec(segments[h])?.[0] ?? "";
-      const hostname = segments[h].slice(0, segments[h].length - port.length);
-      // As written, decoded, and as the URL parser canonicalizes it (a fullwidth or percent-encoded host).
-      const known = parsed !== "" && hostname.length >= MIN_VALUE_LENGTH - 1 && !MARKERS.includes(hostname) && [hostname, percentDecode(hostname), parsed].some((name) => hostHasKnown(ctx, name.toLowerCase()));
-      if (known) segments[h] = `${mask(ctx, undefined, [hostname])}${port}`;
-      i = h - 1;
+  const [cut, seen, authority] = [new Set<number>(), new Set<string>(), [] as number[]];
+  // From each segment, the first that is not only slashes (a nested URL's authority), or the last: one pass from the end.
+  for (let k = segments.length - 1; k >= 0; k -= 1) authority[k] = k + 1 < segments.length && /^[\\/]*$/.test(percentDecode(segments[k])) ? authority[k + 1] : k;
+  let cutTo = -1;
+  for (const [keyed, start, eq, userinfo] of keyedCuts(segments, ctx.names)) {
+    const key = percentDecode(segments[keyed].slice(start, eq));
+    const at = offsets[keyed] + eq + 1;
+    const close = segments[keyed].indexOf(";", eq + 1);
+    const own = segments[keyed].slice(eq + 1, close < 0 ? undefined : close);
+    const credential = key !== "" && (isBaseBodyKey(key) || isParamName(key, ctx.names));
+    // A URL under a key that names no credential: its scheme and authority, the value (its segment's later matrix parameters
+    // are the outer path's) and the segments after it through the first that is not only slashes; its path is this one's.
+    if (!credential && seen.has(`${keyed}:${own}`)) continue;
+    seen.add(`${keyed}:${own}`);
+    const h = credential ? keyed : authority[keyed + 1];
+    const head = credential ? pathname : View.join([pathname.slice(at, at + own.length), pathname.slice(offsets[keyed] + segments[keyed].length, h < segments.length ? offsets[h] + segments[h].length : undefined)]);
+    const text = credential ? head : decodedIn(l, head).clean();
+    const nested = /^[\\/]{2}/.test(text.text) ? View.join([View.stub("https:", text.at(0)), text]) : text;
+    // One the parser reads with userinfo only once decoded (or only as written: u%2FV%40o) is cut whole, the value may hold a slash.
+    const parsed = credential || !userinfo ? undefined : safe(() => new URL(nested.text), undefined);
+    if (credential || (userinfo && !parsed?.username && !parsed?.password)) {
+      if (start === 0) cut.add(keyed);
+      const pieces = [percentDecode(own), own, percentDecode(segments[keyed].slice(eq + 1)), segments[keyed].slice(eq + 1)];
+      // A cut inside an earlier one's tail records its own value; the tail ends at a dot segment.
+      if (at < cutTo) {
+        mask(ctx, key, pieces);
+        continue;
+      }
+      let end = keyed + 1;
+      while (end < segments.length && !isDot(segments[end])) end += 1;
+      const tail = pathname.slice(at, (cutTo = end < segments.length ? offsets[end] - 1 : pathname.text.length));
+      // What the cut removes is masked and captured whole (its pieces derived by the registry), and read with the
+      // readings an uncut value gets: the keyed segment's matrix parameters (/token=A;sid=V2), every later keyed segment
+      // (/password=A/access_token=V2), and the tail as a nested list or URL (/token=a&client_secret=V).
+      if (ctx.capture) {
+        redactMatrix(views[keyed].slice(eq + 1 + own.length), l, depth);
+        redactPiece(tail, l, depth);
+        for (let j = keyed + 1; j < end; j += 1) redactParams(views[j], l, depth);
+      }
+      // A tail that is a URL (/token= followed by a URL with userinfo) is one value: its first segment is only its scheme.
+      put(l, pathname, at, offsets[keyed] + segments[keyed].length, mask(ctx, key, () => [...(isRootedUrl(percentDecode(tail.text)) ? [] : pieces), percentDecode(tail.text), tail.text]));
+      for (let j = keyed + 1; j < end; j += 1) put(l, views[j], 0, segments[j].length, mask(ctx, key, []));
+    } else if (!l.read.has(pathname.at(at))) {
+      l.read.add(pathname.at(at));
+      if (depth >= MAX_NESTING || --l.budget.left < 0) void (ctx.capture?.unparsed(), put(l, head, 0, head.text.length, quiet(ctx)));
+      else redactRef(nested, l, depth + 1, undefined, true);
     }
   }
-  // Known values read as written and decoded across the segments (their union); a registry without spans masks the whole path.
-  const pieces = segments.map((segment, i): [number, number, string] => [offsets[i], i + 1 < segments.length ? offsets[i + 1] - 1 : pathname.length, kept !== undefined && i === keyed ? segment : segmentRef(redactMatrix(segment, ctx, depth), ctx, depth)]);
-  return maskDecoded(unite(pathname, ctx, pieces, false), spansIn(ctx));
+  // A cut keyed head is not a matrix parameter too (token=https: would record its scheme).
+  views.forEach((segment, i) => void (redactMatrix(cut.has(i) ? segment.slice(segments[i].split(";")[0].length) : segment, l, depth), segmentRef(segment, l, depth)));
+  // A nested URL's host (x/https://Host/y) is still compared without case, decoded; the written port stays.
+  for (let i = 0; i + 1 < segments.length; i += 1) {
+    const scheme = schemeStart(segments[i]);
+    if (scheme < 0) continue;
+    let h = i + 1;
+    while (h < segments.length && segments[h] === "") h += 1;
+    if (h >= segments.length) break;
+    const canonical = safe(() => new URL([segments[i].slice(scheme), ...segments.slice(i + 1, h + 1)].join("/")).hostname, "");
+    // A known host before a ; is masked alone (H;m=1: the parser's host, but the outer path's matrix parameter).
+    const hostname = [segments[h].split(";")[0], segments[h].replace(/:\d*$/, "")].find((name) => name.length >= MIN_VALUE_LENGTH - 1 && !MARKERS.includes(name) && [name, percentDecode(name), canonical].some((item) => hostHasKnown(ctx.registry, item.toLowerCase())));
+    if (canonical !== "" && hostname !== undefined) put(l, views[h], 0, hostname.replace(/:\d*$/, "").length, mask(ctx, undefined, [hostname]));
+    i = h - 1;
+  }
 }
 
-/** A segment whose decoded text holds a query or fragment with a parameter (x%3Faccess_token%3DV), or is an encoded URL with an authority, is read as that reference too, whatever was decided before it. */
-function segmentRef(segment: string, ctx: Context, depth: number): string {
-  const decoded = percentDecode(segment);
-  const mark = decoded.search(/[?#]/);
-  const relative = decoded !== segment && /^[\\/]{2}/.test(urlText(decoded));
+/** A segment whose decoded text holds a query or fragment with a parameter (x%3Faccess_token%3DV), or is an encoded URL with an authority, is read as that reference too. */
+function segmentRef(segment: View, l: Ledger, depth: number): void {
+  const decoded = decodedIn(l, segment);
+  const mark = decoded.text.search(/[?#]/);
+  const relative = decoded !== segment && /^[\\/]{2}/.test(urlText(decoded.text));
   // An authority as the parser reads one: any scheme then //, or a special scheme then any run of / and \ (https:H, https:/H), written or encoded.
-  const authority = relative || /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]{2}|^(?:https?|wss?|ftp):(?![\\/]*$)/i.test(urlText(decoded));
-  if ((mark < 0 || !decoded.includes("=", mark)) && !authority) return segment;
-  if (depth >= MAX_NESTING) return (ctx.capture?.unparsed(), mask(ctx, undefined, [decoded, segment]));
-  const reading = (text: string, c: Context): string => (relative ? urlIn(`https:${urlText(text)}`, c, undefined, depth + 1).replace(/^https:/, "") : redactRef(text, c, depth + 1));
-  const read = reading(decoded, nestedCtx(ctx));
-  return read === (relative ? urlText(decoded) : decoded) ? segment : inPlace(segment, ctx, (text, c) => reading(text, c) === (relative ? urlText(text) : text), () => encodePiece(read, ctx));
+  const authority = relative || /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]{2}|^(?:https?|wss?|ftp):(?![\\/]*$)/i.test(urlText(decoded.text));
+  if ((mark < 0 || !decoded.text.includes("=", mark)) && !authority) return;
+  if (depth >= MAX_NESTING) {
+    l.ctx.capture?.unparsed();
+    return put(l, segment, 0, segment.text.length, mask(l.ctx, undefined, [decoded.text, segment.text]));
+  }
+  redactRef(relative ? View.join([View.stub("https:", decoded.at(0)), decoded.clean()]) : decoded, l, depth + 1);
 }
 
 /**
- * A nested URL's written text with only its userinfo removed (its pieces captured as urlIn's are), so the outer path
- * keeps the host's casing and an explicit port; its path is read as a path's segments. Undefined (the caller cuts and
- * masks the whole tail) when the written authority does not give the parser's host.
+ * A query or fragment: read as a URL when it is one (absolute or scheme-relative, = in its password) and as a
+ * parameter list (the union of both readings), so an = in its userinfo never decides the URL reading. Any other
+ * component is a parameter list.
  */
-function withoutUserinfo(tail: string, nested: URL, ctx: Context, depth: number): string | undefined {
-  const authority = /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?[\\/]*/.exec(tail)?.[0].length ?? 0;
-  let end = authority;
-  while (end < tail.length && !"/\\?#".includes(tail[end])) end += 1;
-  const at = Math.max(tail.lastIndexOf("@", end - 1), authority - 1);
-  const written = `${tail.slice(0, authority)}${tail.slice(at + 1)}`;
-  // Without a written @, only a URL the parser gives no userinfo is kept (its known host masked, its path read).
-  if ((at < authority && `${nested.username}${nested.password}` !== "") || safe(() => new URL(written, nested.href).host, undefined) !== nested.host) return undefined;
-  const userinfo = tail.slice(authority, at);
-  const colon = userinfo.indexOf(":");
-  const [user, password] = colon < 0 ? [userinfo, ""] : [userinfo.slice(0, colon), userinfo.slice(colon + 1)];
-  // As written, decoded, and in the parser's spellings (test%2dfoo:bar is test%2dfoo%3Abar to it).
-  const parsed = [nested.password, percentDecode(nested.password), nested.username, percentDecode(nested.username)];
-  ctx.capture?.found(undefined, [percentDecode(password), password, percentDecode(user), user, ...percentDecode(password).split("=").slice(1), ...parsed]);
-  // A known value in the parsed host (compared without case, as urlIn does) replaces the host; the written port stays.
-  const host = tail.slice(at + 1, end);
-  const own = host.replace(/:\d*$/, "");
-  const known = nested.hostname.length >= MIN_VALUE_LENGTH - 1 && [nested.hostname, percentDecode(nested.hostname), own, percentDecode(own).normalize("NFKC")].some((name) => hostHasKnown(ctx, name));
-  const kept = known ? `${mask(ctx, undefined, [nested.hostname])}${/:\d*$/.exec(host)?.[0] ?? ""}` : host;
-  return `${tail.slice(0, authority)}${kept}${redactSegments(tail.slice(end), ctx, depth + 1)}`;
-}
-
-/**
- * A query or fragment: read as a URL first when it is one (absolute or scheme-relative, = in its password), then as a
- * parameter list of what that reading left (the union of both readings; with capture, of the original too), so an =
- * in its userinfo never splits it before the URL reading. Any other component is a parameter list.
- */
-function redactComponent(raw: string, ctx: Context, depth: number, united = false): string {
+function redactComponent(view: View, l: Ledger, depth: number): void {
+  const { ctx } = l;
+  const raw = view.text;
   const kind = nestedKind(raw);
-  if (kind !== "url" && kind !== "both") return redactParams(raw, ctx, depth);
+  if (kind !== "url" && kind !== "both") return redactParams(view, l, depth);
   if (depth >= MAX_NESTING) {
     ctx.capture?.unparsed();
-    return mask(ctx, undefined, [raw]);
+    return put(l, view, 0, raw.length, mask(ctx, undefined, [raw]));
   }
-  if (ctx.capture) redactParams(raw, recordOnly(ctx), depth, true);
-  const out = redactParams(redactRef(raw, ctx, depth + 1), recordOnly(ctx), depth, true);
-  // As redactPiece: the whole component's known values (?test-prefix:V&r=1) are masked before a reading with the live registry cuts them.
-  if (united || out === raw || decodedSpans(raw, spansIn(ctx), true).length === 0) return out;
-  const outer = masksOf(raw, ctx, (c) => redactComponent(raw, c, depth, true), spansIn(ctx), true);
-  return outer === raw ? out : redactComponent(outer, { ...ctx, capture: undefined }, depth, true);
+  redactRef(view, l, depth + 1);
+  redactParams(view, { ...l, ctx: recordOnly(ctx) }, depth, true);
 }
 
-/** Whether a host holds a known value (the run's, in a nested reading); this module's registry compares without case, as hosts are. */
-function hostHasKnown(ctx: Context, host: string): boolean {
-  const registry = ctx.hosts ?? ctx.registry;
+/** Whether a host holds a known value; this module's registry compares without case, as hosts are. */
+function hostHasKnown(registry: CredentialRegistry, host: string): boolean {
   return registry instanceof Registry ? registry.inHost(host) : registry.scrub(host) !== host;
 }
 
+/**
+ * A reference read as the parser resolves it against base (one with none, a special scheme without slashes, both on its
+ * own, for its userinfo and host, and against its scheme, as a path: https:u:p@host, https:/token=V).
+ */
+function redactRef(view: View, l: Ledger, depth: number, base?: string, path = false): void {
+  const ref = view.clean();
+  const scheme = schemeOf(ref.text);
+  const special = scheme !== undefined && SPECIAL_SCHEMES.has(scheme);
+  // Without a base, https:u:p@host and https:/token=V are read both ways (on their own: userinfo and host; against
+  // their scheme: a path), into one ledger.
+  if (base === undefined && special && !/^[\\/]{2}/.test(ref.text.slice(scheme.length))) readUrl(ref, l, depth, undefined, path);
+  const root = base ?? (special ? `${scheme}//${STAND_IN_HOST}/` : DUMMY_BASE);
+  readUrl(ref, l, depth, root, path);
+}
+
+/**
+ * A reference's parts where the WHATWG parser splits them, read in place: userinfo removed (its pieces captured), a known
+ * host masked, the path's segments (or an opaque path's parts), the query and the fragment. One the parser rejects fails
+ * closed: after its scheme and slashes (or its first delimiter) when it is the reference read, on its authority when it is
+ * a URL spanning a path's segments (path: the outer reading reads those segments).
+ */
+function readUrl(v: View, l: Ledger, depth: number, base: string | undefined, path = false): void {
+  const { ctx } = l;
+  const t = v.text;
+  if (MARKERS.includes(t)) return;
+  const baseScheme = base === undefined ? undefined : schemeOf(base);
+  const relative = base !== undefined && isRelativeRef(t, baseScheme);
+  const own = schemeOf(t);
+  const kind = (relative ? baseScheme : own) ?? baseScheme;
+  const special = kind !== undefined && SPECIAL_SCHEMES.has(kind);
+  let i = own !== undefined && (relative || own === kind) ? own.length : 0;
+  let auth: [number, number] | undefined;
+  // A special scheme's authority follows any run of / and \ (none: https:h; a scheme-relative one: two or more), another's //.
+  const slashes = /^[\\/]*/.exec(t.slice(i))![0].length;
+  if (!relative && special && ((own !== undefined && own !== "file:") || slashes >= 2)) auth = [i + slashes, 0];
+  else if (!relative && t.startsWith("//", i)) auth = [i + 2, 0];
+  if (auth) {
+    for (i = auth[0]; i < t.length && !(special ? "/\\?#" : "/?#").includes(t[i]); i += 1);
+    auth[1] = i;
+  }
+  const query = t.indexOf("?", i);
+  const hash = t.indexOf("#", i);
+  const pathEnd = [query, hash].filter((k) => k >= 0).reduce((a, b) => Math.min(a, b), t.length);
+  const at = auth ? t.lastIndexOf("@", auth[1] - 1) : -1;
+  const hostStart = auth ? Math.max(at + 1, auth[0]) : 0;
+  const hostEnd = auth ? auth[1] - (/:\d*$/.exec(t.slice(hostStart, auth[1]))?.[0].length ?? 0) : 0;
+  // A host this module already replaced (https://[REDACTED]:8443/x) is parsed as a placeholder; it is not masked again.
+  const marked = auth !== undefined && t.slice(hostStart, hostEnd) === REDACTED;
+  const url = safe(() => new URL(marked ? t.slice(0, hostStart) + STAND_IN_HOST + t.slice(hostEnd) : t, base), undefined);
+  if (auth && at >= auth[0]) {
+    // Userinfo the parser could not read (a host like [bad) is still userinfo: its pieces are captured.
+    // A password holding = also gives the pieces a parameter-list reading of it would take as values.
+    const userinfo = t.slice(auth[0], at);
+    const colon = userinfo.indexOf(":");
+    const [user, password] = colon < 0 ? [userinfo, ""] : [userinfo.slice(0, colon), userinfo.slice(colon + 1)];
+    const parsed = url ? [url.password, percentDecode(url.password), url.username, percentDecode(url.username)] : [];
+    ctx.capture?.found(undefined, [percentDecode(password), password, percentDecode(user), user, ...percentDecode(password).split("=").slice(1), ...parsed]);
+    put(l, v, auth[0], at + 1, "");
+  }
+  if (!url) {
+    ctx.capture?.unparsed();
+    // A URL spanning a path's segments (the outer reading reads its path) loses its userinfo (above) and a known host as written
+    // (KNOWN:00443;m=1, a port the parser rejects, keeps its port and the outer matrix parameter).
+    const name = t.slice(hostStart, hostEnd).replace(/[:;].*$/, "");
+    if (path && auth) return put(l, v, hostStart, name.length >= MIN_VALUE_LENGTH - 1 && hostHasKnown(ctx.registry, percentDecode(name)) ? hostStart + name.length : hostStart, quiet(ctx));
+    const prefix = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]*|^[\\/]{2}/.exec(t)?.[0].length ?? t.search(/[:@?#\;=]/);
+    return void (prefix >= 0 && put(l, v, prefix, t.length, quiet(ctx)));
+  }
+  // The host as the parser decodes it (https://%74oken.example.test is token.example.test): a known value in it
+  // replaces the whole host; as written, decoded and width-folded too (the parser's Punycode would hide a registered label).
+  const written = t.slice(hostStart, hostEnd);
+  const hosts = [url.hostname, percentDecode(url.hostname), written, percentDecode(written), percentDecode(written).normalize("NFKC")];
+  if (auth && !marked && url.hostname.length >= MIN_VALUE_LENGTH - 1 && hosts.some((host) => host.length >= MIN_VALUE_LENGTH - 1 && hostHasKnown(ctx.registry, host))) {
+    // In a path, a ; after a known host (https:/H;m=1, which the parser reads as the host) starts the outer path's matrix parameter: it stays.
+    const semi = path ? written.indexOf(";") : -1;
+    const end = semi > 0 && hostHasKnown(ctx.registry, written.slice(0, semi)) ? hostStart + semi : hostEnd;
+    if (depth === 0) l.host = [...v.span(hostStart, end), mask(ctx, undefined, [url.hostname])];
+    else put(l, v, hostStart, end, mask(ctx, undefined, [url.hostname]));
+  }
+  const pathView = v.slice(i, pathEnd);
+  if (relative || url.pathname.startsWith("/")) {
+    // A special scheme's path splits on a backslash too; its dot segments resolved are a view of their own (known values).
+    const segments = special ? pathView.as(pathView.text.replace(/\\/g, "/")) : pathView;
+    if (depth === 0 && pathView.text !== "") l.paths.push([...pathView.span(0, pathView.text.length), special]);
+    if (depth === 0) l.marks.push(...[query, hash].filter((k) => k >= 0).map((k) => v.at(k)));
+    if (segments !== pathView && segments.text !== pathView.text) known(l, segments);
+    if (/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(segments.text)) decodedIn(l, known(l, resolved(segments)));
+    redactSegments(segments, l, depth);
+  } else {
+    // An opaque path (mailto:token=V?subject=x, urn:x:token=V): its key=value pairs are read as parameters; one that
+    // is itself an absolute URL with slashes (custom: before an https URL with userinfo) gets the URL reading, depth-bounded.
+    const rooted = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]/.test(urlText(percentDecode(pathView.text)));
+    if (rooted) redactPiece(pathView, l, depth);
+    else redactOpaquePath(pathView, l, depth);
+  }
+  if (query >= 0 && (hash < 0 || query < hash)) redactComponent(v.slice(query + 1, hash > query ? hash : t.length), l, depth);
+  if (hash >= 0) redactComponent(v.slice(hash + 1), l, depth);
+}
+
+/** A path's dot segments resolved as the parser resolves them, each kept segment mapped to where it is written. */
+function resolved(path: View): View {
+  const out: View[] = [];
+  const parts = partsOf(path, "/");
+  parts.forEach((segment, k) => {
+    if (!isDot(segment.text)) return void out.push(segment);
+    if (percentDecode(segment.text) === ".." && out.length > 1) out.pop();
+    if (k === parts.length - 1) out.push(segment.slice(0, 0));
+  });
+  return View.join(out.flatMap((segment, k) => (k === 0 ? [segment] : [View.stub("/", segment.at(0)), segment])));
+}
+
+/** A top-level reference read into one ledger: known values on the written text and its views (cleaned, decoded), then the readers. */
+function readTop(ref: string, ctx: Context, read: (view: View, l: Ledger) => void): Ledger {
+  const l = ledgerOf(ctx);
+  const view = View.of(ref);
+  for (const v of new Set([view, view.clean()])) [known(l, v), decodedIn(l, v), decodedIn(l, v, true)];
+  read(view, l);
+  return l;
+}
+
+/**
+ * The ledger merged once (sorted, swept) and written over the reference: each merged span replaced by a marker (or removed:
+ * userinfo); in a path, a span keeps the separators and dot segments it covers, so a target keeps its segments.
+ */
+function emit(ref: string, l: Ledger, extra: Edit[] = []): string {
+  const inPath = new Uint8Array(ref.length);
+  for (const [start, end, special] of l.paths) inPath.fill(special ? 2 : 1, start, end);
+  for (const k of l.marks) inPath[k] = 3;
+  const sep = (k: number): boolean => inPath[k] === 3 || (inPath[k] > 0 && (ref[k] === "/" || (inPath[k] === 2 && ref[k] === "\\")));
+  const edits: Edit[] = [];
+  for (const [start, end, text, whole] of [...l.edits, ...extra]) {
+    if (text === "" || whole) {
+      edits.push([start, end, text]);
+      continue;
+    }
+    for (let from = start, k = start; k <= end; k += 1) {
+      if (k < end && !sep(k)) continue;
+      // A whole dot segment stays (its separators or the path's edges on both sides).
+      const whole = (from === start ? from === 0 || !inPath[from - 1] || sep(from - 1) : true) && (k === end ? k === ref.length || !inPath[k] || sep(k) : true);
+      if (k > from && !(inPath[from] && whole && isDot(ref.slice(from, k).replace(/[\t\n\r]/g, "")))) edits.push([from, k, text]);
+      from = k + 1;
+    }
+  }
+  edits.sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number, string]> = [];
+  for (const [start, end, text] of edits) {
+    const last = merged[merged.length - 1];
+    if (last && (start < last[1] || (start === last[1] && text !== "" && last[2] !== ""))) [last[1], last[2]] = [Math.max(last[1], end), last[2] || text];
+    else merged.push([start, end, text]);
+  }
+  return applyEdits(ref, merged);
+}
+
+/**
+ * An absolute reference's output: as written when nothing is masked, else the masked text serialized (dot segments and
+ * escapes normalized only on text already masked), a known host as a marker (a host has no syntax for one). Known values
+ * the serialization itself spells (a view that cannot be mapped) are masked in it; masked text that no longer parses is emitted as written.
+ */
+function serialize(ref: string, l: Ledger, base: string | undefined): string {
+  if (l.edits.length === 0 && !l.host) return ref;
+  const host = l.host;
+  const url = safe(() => new URL(emit(ref, l, host ? [[host[0], host[1], STAND_IN_HOST, true]] : []), base), undefined);
+  if (!url) return emit(ref, l, host ? [host] : []);
+  const out = host ? `${url.protocol}//${host[2]}${url.port ? `:${url.port}` : ""}${url.pathname}${suffixOf(url)}` : url.href;
+  return l.ctx.registry.scrub(out);
+}
+
 /** @internal Shared with report-redaction.ts. Userinfo, credential parameters and known values (as written or decoded) in any component. */
-export function urlIn(ref: string, ctx: Context, base: string | undefined, depth = 0, united = depth > 0): string {
+export function urlIn(ref: string, ctx: Context, base: string | undefined): string {
   // A marker this module emits passes through every later pass unchanged.
   if (MARKERS.includes(ref)) return ref;
-  const whole = united ? undefined : wholeRef(ref, ctx, (text, c) => urlIn(text, c, base, depth, true));
-  if (whole !== undefined) return whole;
-  const hostRead = ctx.hostRead === true;
-  ctx = hostRead ? { ...ctx, hostRead: undefined } : ctx;
   // A base an earlier pass masked (https://[REDACTED]/x) resolves nothing but its scheme: a reference is read against
   // a stand-in of that scheme (a relative one was sanitized against the raw base in that pass and stays relative).
   if (base !== undefined && !safe(() => new URL(base), undefined)) {
     const scheme = schemeOf(base);
-    return redactRef(ref, ctx, depth, scheme !== undefined && SPECIAL_SCHEMES.has(scheme) ? `${scheme}//${STAND_IN_HOST}/` : undefined);
+    return refIn(ref, ctx, scheme !== undefined && SPECIAL_SCHEMES.has(scheme) ? `${scheme}//${STAND_IN_HOST}/` : DUMMY_BASE);
   }
-  const url = safe(() => (base === undefined ? new URL(ref) : new URL(ref, base)), undefined);
-  if (!url) {
-    // A host this function already replaced (https://[REDACTED]:8443/x, https:/[REDACTED]/x): the rest of the URL is read with a placeholder host.
-    const marked = /^([A-Za-z][A-Za-z0-9+.-]*:)([\\/]*)\[REDACTED\](?=[:/?#\\]|$)/.exec(ref);
-    if (marked) {
-      const placeholder = `${marked[1].toLowerCase()}//redaction.invalid`;
-      const inner = urlIn(placeholder + ref.slice(marked[0].length), ctx, undefined, depth);
-      // The input's own marker is written back, not a new one over input.
-      if (inner.startsWith(placeholder)) return `${marked[1].toLowerCase()}${marked[2]}${REDACTED}${inner.slice(placeholder.length)}`;
-    }
-    const closed = failClosedUrl(ref);
-    if (closed !== ref) {
-      // Userinfo the parser could not read (a host like [bad) is still userinfo: its pieces are captured.
-      const userinfo = /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?[\\/]*([^\\/?#]*)@/.exec(urlText(ref))?.[1];
-      if (userinfo !== undefined) {
-        const colon = userinfo.indexOf(":");
-        const [user, password] = colon < 0 ? [userinfo, ""] : [userinfo.slice(0, colon), userinfo.slice(colon + 1)];
-        ctx.capture?.found(undefined, [percentDecode(password), password, percentDecode(user), user, ...percentDecode(password).split("=").slice(1)]);
-      }
-      ctx.capture?.unparsed();
-    }
-    return ctx.registry.scrub(closed);
-  }
-  let changed = false;
-  if (url.username || url.password) {
-    // A password holding = also gives the pieces a parameter-list reading of it would take as values.
-    const pieces = percentDecode(url.password).split("=").slice(1);
-    ctx.capture?.found(undefined, [percentDecode(url.password), url.password, percentDecode(url.username), url.username, ...pieces]);
-    url.username = "";
-    url.password = "";
-    changed = true;
-  }
-  let opaque: string | undefined;
-  if (!url.pathname.startsWith("/")) {
-    // An opaque path (mailto:token=V?subject=x, urn:x:token=V): its key=value pairs are read as parameters; one that
-    // is itself an absolute URL with slashes (custom: before an https URL with userinfo) gets the URL reading, depth-bounded.
-    const rooted = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]/.test(urlText(percentDecode(url.pathname)));
-    const path = rooted ? redactPiece(url.pathname, ctx, depth) : redactOpaquePath(url.pathname, ctx, depth);
-    if (scrubPiece(path, ctx, percentDecode) !== path) return url.protocol + mask(ctx, undefined, [url.pathname]);
-    if (path !== url.pathname) [opaque, changed] = [path, true];
-  } else {
-    const path = redactSegments(url.pathname, ctx, depth);
-    // The parser drops dot segments (/token=V/../safe is /safe): the path as written is read too, so a position
-    // only the raw spelling holds is found (and its values recorded); the serialized URL then no longer has it.
-    const raw = rawPath(ref, SPECIAL_SCHEMES.has(url.protocol));
-    if (DOT_SEGMENT.test(raw) && redactSegments(raw, ctx, depth) !== raw) changed = true;
-    if (path !== url.pathname) {
-      url.pathname = path;
-      changed = true;
-    }
-  }
-  for (const [part, delimiter] of [["search", "?"], ["hash", "#"]] as const) {
-    const raw = url[part].slice(1);
-    const redacted = redactComponent(raw, ctx, depth);
-    if (redacted !== raw) {
-      // The setter drops one leading delimiter: it is given back, so a component that starts with ? or #
-      // (cb??access_token=V, x=1##access_token=V) keeps it.
-      url[part] = delimiter + redacted;
-      changed = true;
-    }
-  }
-  const href = opaque === undefined ? url.href : `${url.protocol}${opaque}${suffixOf(url)}`;
-  // The host as the parser decodes it (https://%74oken.example.test is token.example.test): a known value in it
-  // replaces the whole host, which has no syntax for a marker.
-  // The host as written too, decoded and width-folded: the parser's Punycode (xn--) form would expose a registered label.
-  const written = url.hostname === "" ? "" : writtenHost(ref);
-  const hosts = [url.hostname, percentDecode(url.hostname), written, percentDecode(written), percentDecode(written).normalize("NFKC")];
-  if (!hostRead && url.hostname.length >= MIN_VALUE_LENGTH - 1 && hosts.some((host) => host.length >= MIN_VALUE_LENGTH - 1 && hostHasKnown(ctx, host))) {
-    return ctx.registry.scrub(`${url.protocol}//${mask(ctx, undefined, [url.hostname])}${url.port ? `:${url.port}` : ""}${url.pathname}${suffixOf(url)}`);
-  }
-  return ctx.registry.scrub(changed ? href : ref);
+  return serialize(ref, readTop(ref, ctx, (view, l) => readUrl(view.clean(), l, 0, base)), base);
 }
 
 /**
  * A reference in work and output linear in it: a relative one is read against the base's scheme and kept relative
  * (as the base runner emitted Location); without a base it is read on its own and fails closed.
+ * The output is the reference's own text with the masked spans replaced, so it resolves to the original target.
  */
 function refIn(ref: string, ctx: Context, short: string | undefined): string {
-  return short === undefined ? (ctx.capture ? redactRef(ref, ctx, 0) : urlIn(ref, ctx, undefined)) : redactRef(ref, ctx, 0, short);
-}
-
-/**
- * A reference read exactly as the parser resolves it against base (a nested one, which has none, against a stand-in
- * of its own special scheme too, so https:/token=V is a path): an absolute one is redacted whole; a relative one is
- * emitted as its own text with only the masked spans replaced (relativeIn), so it resolves to the original target.
- */
-function redactRef(ref: string, ctx: Context, depth: number, base?: string, united = depth > 0): string {
+  if (short === undefined && !ctx.capture) return urlIn(ref, ctx, undefined);
   const scheme = schemeOf(ref);
   const special = scheme !== undefined && SPECIAL_SCHEMES.has(scheme);
-  if (base === undefined && special && !/^[\\/]{2}/.test(urlText(ref).slice(scheme.length))) {
-    // Without a base, https:u:p@host and https:/token=V are read both ways (on their own: userinfo and host; against
-    // their scheme: a path); both readings are captured, and the one that redacts is emitted.
-    const own = urlIn(ref, ctx, undefined, depth);
-    const relative = redactRef(ref, ctx, depth, `${scheme}//${STAND_IN_HOST}/`);
-    return own === ref && relative !== ref ? relative : own;
-  }
-  const root = base ?? (special ? `${scheme}//${STAND_IN_HOST}/` : DUMMY_BASE);
+  const root = short ?? (special ? `${scheme}//${STAND_IN_HOST}/` : DUMMY_BASE);
   const rootScheme = schemeOf(root);
-  if (!isRelativeRef(ref, rootScheme)) return urlIn(ref, ctx, root, depth);
-  const whole = united ? undefined : wholeRef(ref, ctx, (text, c) => redactRef(text, c, depth, base, true));
-  if (whole !== undefined) return whole;
-  // The stand-in only classifies the reference: with capture, its resolved reading is recorded too (dot segments
-  // removed). The output is the reference's own text (as the parser reads it) with the masked spans replaced, which
-  // covers everything the resolved reading holds; it is never rebuilt from the stand-in.
-  if (ctx.capture) urlIn(ref, ctx, root, depth);
-  const text = urlText(ref);
-  const rest = scheme === undefined ? text : text.slice(scheme.length);
-  const out = relativeIn(rest, ctx, depth, rootScheme !== undefined && SPECIAL_SCHEMES.has(rootScheme));
-  return out === undefined ? ref : (scheme ?? "") + out;
-}
-
-/**
- * A relative reference's text (after its scheme, if it names the base's) with only the masked spans replaced: the
- * path's keyed segments, matrix values and known values (redactSegments, which keeps . and .. segments as written),
- * and the query and fragment parameters. Undefined when nothing in it changes.
- */
-function relativeIn(rest: string, ctx: Context, depth: number, special: boolean): string | undefined {
-  const end = rest.search(/[?#]/);
-  const written = end < 0 ? rest : rest.slice(0, end);
-  // The parser reads a backslash as a slash in a special scheme's path. A known value only the written path holds (test-left\\test-right) is masked
-  // on it first; a path the passes leave unchanged is emitted as written (..\\cb keeps its backslash).
-  const normal = (text: string): string => (special ? text.replace(/\\/g, "/") : text);
-  const known = (text: string): string => maskDecoded(text, spansIn(ctx));
-  const pre = normal(written) !== written && normal(known(written)) !== known(normal(written)) ? known(written) : written;
-  const path = normal(pre);
-  let out = path === "" ? "" : redactSegments(path, ctx, depth);
-  // A cut a later .. removes (/token=V/../../safe) would change the target: the dot-resolved path is emitted instead.
-  if (out !== path && DOT_SEGMENT.test(path)) out = redactSegments(resolveDots(path), ctx, depth);
+  const l = readTop(ref, ctx, (view, l) => redactRef(view, l, 0, short));
+  if (!isRelativeRef(ref, rootScheme)) return serialize(ref, l, root);
+  const out = emit(ref, l);
   // A first segment with a colon would read as a scheme: ./ keeps it a path.
-  if (out !== path && /^[^/?#]*:/.test(out)) out = `./${out}`;
-  if (out === path) out = pre;
-  let tail = end < 0 ? "" : rest.slice(end);
-  let redactedTail = "";
-  while (tail !== "") {
-    // The query runs to the first #; the fragment to the end.
-    const mark = tail[0];
-    const stop = mark === "?" ? tail.indexOf("#") : -1;
-    const raw = stop < 0 ? tail.slice(1) : tail.slice(1, stop);
-    redactedTail += mark + redactComponent(raw, ctx, depth);
-    tail = stop < 0 ? "" : tail.slice(stop);
-  }
-  const emitted = ctx.registry.scrub(out + redactedTail);
-  return emitted === rest ? undefined : emitted;
+  return scheme === undefined && schemeOf(out) !== undefined ? `./${out}` : out;
 }
 
 /**
@@ -992,7 +944,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       if (outer !== undefined && object && !owns(value, outer)) void (ownedCount >= MAX_JSON_NODES ? ctx.capture!.unparsed() : (own(value, outer), pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth: depth + 1, key: outer })));
       if (credential && (!object || !ctx.capture)) {
         // A configured name (X-Credential-Count) is a credential before the count rule, as collectable reads it.
-        next = isCount(String(key), value) && !ctx.names.has(String(key).trim().toLowerCase()) && !ctx.registry.has(value) ? value : mask(ctx, owner, [value], "member");
+        next = isCount(String(key), value) && !ctx.names.has(String(key).trim().toLowerCase()) && !countSpellings(value).some((form) => ctx.registry.has(form)) ? value : mask(ctx, owner, [value], "member");
         // A pair is captured under each of its aliases ({"name":"state","param":"code"} in a code exchange), whatever their order.
         if (owner === named && !isArray) aliases.forEach((alias) => alias !== owner && next !== value && ctx.capture?.found(alias, [value], "member"));
       } else if (object) {
@@ -1052,7 +1004,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
     const out = refused ? undefined : JSON.stringify(walkJson(parsed.value, ctx), scan.dropped.length > 0 ? scrubbed : undefined, 2);
     return out ?? mask(ctx, undefined, [body]);
   }
-  if (isFormBody(body, contentType)) return ctx.registry.scrub(redactParams(body, ctx));
+  if (isFormBody(body, contentType)) return emit(body, readTop(body, ctx, (view, l) => redactParams(view, l)));
   return redactTextIn(body, ctx);
 }
 
