@@ -981,7 +981,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
   const walkAs = (value: object, owner: string, depth: number, shape = ownedCount < MAX_JSON_NODES ? admit(value) : undefined): void =>
     shape === undefined ? ctx.capture!.unparsed() : void (own(value, owner), pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth, shape, key: owner }));
   while (pending.length > 0) {
-    const [{ source, target, depth, shape, key: inherited }, used] = [pending.pop()!, new Map<string, number>()];
+    const [{ source, target, depth, shape, key: inherited }, used] = [pending.pop()!, { names: new Set<string>(), n: 1 }];
     const isArray = Array.isArray(source);
     const aliases: string[] = [];
     // One snapshot per container (its admitted slots: indices below its length, or its keys, each read once) classifies, names, captures and emits it.

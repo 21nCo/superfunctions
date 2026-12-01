@@ -638,22 +638,22 @@ export function setMember(target: Record<string, unknown>, key: string, value: u
 export type Shape = number | string[];
 const shapeOf = (value: object): Shape => (Array.isArray(value) ? value.length : Object.keys(value));
 
-/** One walk's slot budget: a container is admitted with its shape (read once) and its width reserved; one past it is rejected and remembered, never measured again. */
+/** One walk's slot budget: a container is admitted with its shape (read once) and its width reserved; one past it, or unreadable (a throwing key read, a length that is not a whole number), is rejected and remembered. */
 export function slotBudget(limit: number): (value: object) => Shape | undefined {
   const rejected = new Set<object>();
   let used = 0;
   return (value) => {
-    const shape = rejected.has(value) ? undefined : shapeOf(value);
-    const width = shape === undefined ? Infinity : typeof shape === "number" ? shape : shape.length;
-    if (used + width > limit) return void rejected.add(value);
+    const shape = rejected.has(value) ? undefined : safe(() => shapeOf(value), undefined);
+    const width = typeof shape === "number" ? shape : Array.isArray(shape) ? shape.length : NaN;
+    if (!(Number.isSafeInteger(width) && width >= 0 && used + width <= limit)) return void rejected.add(value);
     used += width;
     return shape;
   };
 }
 
 /** Whether a container still has its admitted shape (one length or key read, no getter run). */
-export function sameShape(value: object, shape: Shape, now = shapeOf(value)): boolean {
-  return typeof now === "number" || typeof shape === "number" ? now === shape : now.length === shape.length && now.every((key, i) => key === shape[i]);
+export function sameShape(value: object, shape: Shape, now = safe(() => shapeOf(value), undefined)): boolean {
+  return Array.isArray(now) && Array.isArray(shape) ? now.length === shape.length && now.every((key, i) => key === shape[i]) : now === shape;
 }
 
 /** The admitted slots with their values: indices below the admitted length, or the admitted keys. Nothing else is read. */
@@ -663,11 +663,10 @@ export function entriesOf(value: object, shape: Shape): Array<[string | number, 
 
 /**
  * A member's output name. A key the registry leaves as written keeps it; a masked key takes its masked text or, when a written key or an earlier name holds that,
- * "<masked> (2)", "(3)", ... scrubbed again. used keeps the names given and each masked text's last count (linear per container).
+ * "<masked> (n)" scrubbed again, n from one count per container that only rises, so no count is tried twice (linear per container).
  */
-export function memberName(key: string, scrub: (text: string) => string, keys: ReadonlySet<string>, used: Map<string, number>): string {
-  const masked = scrub(key);
-  let name = masked;
-  for (let n = used.get(masked) ?? 1; masked !== key && (keys.has(name) || used.has(name)); used.set(masked, n)) name = scrub(`${masked} (${(n += 1)})`);
-  return masked === key ? key : (used.set(name, 1), name);
+export function memberName(key: string, scrub: (text: string) => string, keys: ReadonlySet<string>, used: { names: Set<string>; n: number }): string {
+  let name = scrub(key);
+  for (const masked = name; masked !== key && (keys.has(name) || used.names.has(name)); ) name = scrub(`${masked} (${(used.n += 1)})`);
+  return name === key ? key : (used.names.add(name), name);
 }

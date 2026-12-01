@@ -3297,6 +3297,24 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
       expect(unparsed).toBeGreaterThan(0);
     }, 60_000);
 
+    // Second delta review: an invalid length is rejected (never reserved), and a child whose keys throw is withheld, its siblings still read.
+    it.each([["NaN", NaN], ["a negative length", -1_000_000], ["a fraction", 1.5], ["a string", "3"], ["Infinity", Infinity]] as const)(
+      "an array whose length reads %s is withheld and the budget still holds for a sparse sibling",
+      (_length, length) => {
+        const { out, unparsed } = walked([lengths([length as number], [1]), sparse(1_000_001)]);
+        expect(out).toEqual([TOO_LARGE, TOO_LARGE]);
+        expect(unparsed).toBeGreaterThan(0);
+      },
+    );
+
+    it("a child whose keys cannot be read is withheld; a later credential sibling is still captured and masked", () => {
+      const make = (): Loose => ({ broken: new Proxy({}, { ownKeys: () => { throw new Error("unreadable keys"); } }), client_secret: hidden, ok: 1 });
+      expect(redactJsonValue(make())).toEqual({ broken: TOO_LARGE, client_secret: REDACTED, ok: 1 });
+      const registry = createCredentialRegistry();
+      expect(() => registry.collectResponse({ body: [make()] } as never)).toThrow(/could not be read completely/);
+      expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
+    });
+
     it("guard: dense containers within the budget are walked whole, capture complete", () => {
       const { out, unparsed } = walked({ list: Array.from({ length: 1000 }, (_, i) => i), nested: { a: [1, { b: 2 }] } });
       expect((out as Loose).list).toHaveLength(1000);
@@ -3327,6 +3345,7 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
       ["an object with forEach only", () => new OnlyForEach()],
       ["a Headers-like whose forEach passes one argument", () => new OneArgument()],
       ["a WeakMap", () => new WeakMap()],
+      ["a Set carrying get and append", () => Object.assign(new Set(["authorization", `Bearer ${hidden}`]), { get: () => undefined, append: () => undefined })],
     ] as const)("%s is incomplete and its elements are withheld", (_shape, make) => {
       const map = readHeaderMap(make());
       expect(map.complete).toBe(false);
@@ -3341,10 +3360,10 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
       ["a cross-realm Map", () => runInNewContext(`new Map([["x-a", "1"], ["authorization", "Bearer " + v]])`, { v: hidden })],
       ["a Map whose own forEach misreports", () => Object.assign(new Map([["x-a", "1"], ["authorization", `Bearer ${hidden}`]]), { forEach: (visit: (value: string, name: string) => void) => visit("2", "x-a") })],
       ["a Headers", () => new Headers([["x-a", "1"], ["authorization", `Bearer ${hidden}`]])],
-      ...(["get", "append", "forEach"] as const).map((member) => [
-        `a Map whose own ${member} accessor throws`,
-        () => Object.defineProperty(new Map([["x-a", "1"], ["authorization", `Bearer ${hidden}`]]), member, { get: () => { throw new Error("unreadable member"); } }),
-      ] as const),
+      ...(["Map", "Headers"] as const).flatMap((kind) => (["get", "append", "forEach"] as const).map((member) => [
+        `a ${kind} whose own ${member} accessor throws`,
+        () => Object.defineProperty(kind === "Map" ? new Map([["x-a", "1"], ["authorization", `Bearer ${hidden}`]]) : new Headers([["x-a", "1"], ["authorization", `Bearer ${hidden}`]]), member, { get: () => { throw new Error("unreadable member"); } }),
+      ] as const)),
     ] as const)("%s is read complete through its brand's forEach", (_shape, make) => {
       const map = readHeaderMap(make());
       expect(map.complete).toBe(true);
@@ -3382,6 +3401,20 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
           for (const value of [hidden, other, ...extra]) expect(Object.keys(out).join("\n")).not.toContain(value);
         }
       }
+    });
+
+    it("masked-key groups whose suffixes the registry masks are named in linear work", () => {
+      const scrubs = (groups: number): number => {
+        const registry = registryOf(hidden, other, word("test", "third", "value"), ...Array.from({ length: groups + 2 }, (_, n) => ` (${n + 2})`));
+        let calls = 0;
+        const scrub = registry.scrub.bind(registry);
+        registry.scrub = (text: string) => ((calls += 1), scrub(text));
+        const body = Object.fromEntries(Array.from({ length: groups }, (_, g) => [hidden, other, word("test", "third", "value")].map((value, k) => [`g${g}!${value}`, `safe-${g}-${k}`])).flat());
+        const out = redactJsonValue(body, { registry }) as Loose;
+        expect(Object.keys(out)).toHaveLength(groups * 3);
+        return calls;
+      };
+      expect(scrubs(320) / scrubs(40)).toBeLessThan(8 * 2);
     });
 
     it("guard: a key no registry value touches keeps its name", () => {
