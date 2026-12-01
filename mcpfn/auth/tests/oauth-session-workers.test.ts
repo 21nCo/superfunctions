@@ -1,6 +1,6 @@
 import { derivePkceS256Challenge } from "@superfunctions/oauth-core";
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
-import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { fetchWithinOrigin, type FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { OAuthClientInformationFull, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { describe, expect, it, vi } from "vitest";
 
@@ -2420,6 +2420,7 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     ["an invalid_grant", 400, { error: "invalid_grant", error_description: 42 }],
     ["a gateway's JSON error", 502, { error: "bad_gateway" }],
     ["a gateway's JSON invalid_grant", 503, { error: "invalid_grant", error_description: "upstream" }],
+    ["a 401 invalid_grant", 401, { error: "invalid_grant" }],
     ["a redirect the fetch did not follow", 307, null],
   ] as const)("keeps the dispatched claim after %s, so no other worker presents the refresh token again", async (_label, status, answer) => {
     const session = await authorized();
@@ -2452,6 +2453,47 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
       .resolves.toBe("dispatched");
   });
 
+  it("follows a same-origin 307 the SDK would follow inside its flight, so its rotation is stored and no other worker presents the grant", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const hops: string[] = [];
+    const moved: FetchLike = async (url, init) => {
+      hops.push(String(url));
+      if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } });
+      return server.fetchFn(url, init);
+    };
+    const provider = worker(session());
+    await provider.tokens();
+    // As the SDK sends a token request: redirect "manual", same-origin 307/308 sent again.
+    const response = await fetchWithinOrigin(provider.coordinateFetch(moved))(TOKEN_URL, {
+      ...refreshRequest("test-refresh-one"),
+      redirect: "manual",
+    });
+    expect(response.status).toBe(200);
+    expect(hops).toEqual([TOKEN_URL, `${TOKEN_URL}-v2`]);
+    await provider.saveTokens({ refresh_token: "test-refresh-one", ...await response.json(), issuer: ISSUER } as never);
+    await expect(sdkRefresh(worker(session()), server.fetchFn)).resolves.toBe("AUTHORIZED");
+    expect(server.presented).toEqual(["test-refresh-one", rotated(2).refresh_token]);
+  });
+
+  it("keeps the dispatched claim on a redirect to another origin, which the SDK does not follow", async () => {
+    const session = await authorized();
+    const store = session();
+    const elsewhere: FetchLike = async () =>
+      new Response(null, { status: 307, headers: { location: "https://elsewhere.example.com/token" } });
+    const provider = worker(store);
+    await provider.tokens();
+    const response = await fetchWithinOrigin(provider.coordinateFetch(elsewhere))(TOKEN_URL, {
+      ...refreshRequest("test-refresh-one"),
+      redirect: "manual",
+    });
+    expect(response.status).toBe(307);
+    const { version } = await store.getTokenRecord!();
+    const now = Date.now() + 600_000;
+    await expect(store.claimTokenRefresh!({ holder: "test-other-holder", tokenVersion: version!, expiresAt: now + 30_000 }, now))
+      .resolves.toBe("dispatched");
+  });
+
   it("stores the rotation a fetch-followed redirect answers, and no other worker presents the grant", async () => {
     const session = await authorized();
     const server = authorizationServer();
@@ -2467,12 +2509,15 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     expect(server.presented).toEqual(["test-refresh-one", rotated(2).refresh_token]);
   });
 
-  it("releases the claim after a well-formed invalid_grant, so a later worker's claim is not refused as dispatched", async () => {
+  it.each([
+    [400, "invalid_grant"],
+    [401, "invalid_client"],
+  ] as const)("releases the claim after a well-formed %i %s, so a later worker's claim is not refused as dispatched", async (status, error) => {
     const session = await authorized();
     const store = session();
-    const rejecting: FetchLike = async () => json(400, { error: "invalid_grant" });
+    const rejecting: FetchLike = async () => json(status, { error });
     const first = await worker(store).coordinateFetch(rejecting)(TOKEN_URL, refreshRequest("test-refresh-one"));
-    expect(first.status).toBe(400);
+    expect(first.status).toBe(status);
     const { version } = await store.getTokenRecord!();
     const now = Date.now() + 600_000;
     await expect(store.claimTokenRefresh!({ holder: "test-other-holder", tokenVersion: version!, expiresAt: now + 30_000 }, now))

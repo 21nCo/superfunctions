@@ -403,7 +403,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
               control.sent = true;
               // Bounded by the flight's signal even when the fetch ignores it.
               // A response that arrives after the flight stopped is cancelled unread.
-              return snapshotOf(await untilAborted(cancelLate(send(url, { ...init, signal }), signal), signal), signal);
+              const sendOnce = async (target: string | URL) =>
+                untilAborted(cancelLate(send(target, { ...init, signal }), signal), signal);
+              return snapshotOf(await followWithinFlight(sendOnce, url, init, await sendOnce(url)), signal);
             },
           );
           this.flightControls.set(started, control);
@@ -1697,6 +1699,44 @@ async function bodyText(response: Response, signal: AbortSignal | undefined): Pr
   }
 }
 
+const MAX_TOKEN_REDIRECTS = 5;
+
+/**
+ * The SDK sends a token request with `redirect: "manual"` and sends the same
+ * grant again to a 307 or 308 target within the request's origin (at most 5
+ * times). A refresh follows those here, inside its flight and under its
+ * claim, so the SDK gets the final answer; any other redirect is the answer.
+ */
+async function followWithinFlight(
+  sendOnce: (target: string | URL) => Promise<Response>,
+  url: string | URL,
+  init: RequestInit | undefined,
+  response: Response,
+): Promise<Response> {
+  if (init?.redirect !== "manual") return response;
+  let from = new URL(url);
+  for (let followed = 0; followed < MAX_TOKEN_REDIRECTS; followed += 1) {
+    const location = response.headers.get("location");
+    if ((response.status !== 307 && response.status !== 308) || !location) return response;
+    let target: URL;
+    try {
+      target = new URL(location, from);
+    } catch {
+      return response;
+    }
+    const sameOrigin = from.protocol === target.protocol && from.hostname === target.hostname && from.port === target.port;
+    const upgraded = from.hostname === target.hostname && from.protocol === "http:" && from.port === "" &&
+      target.protocol === "https:" && target.port === "";
+    const addsUserinfo = (target.username || target.password) &&
+      (target.username !== from.username || target.password !== from.password);
+    if (addsUserinfo || !(sameOrigin || upgraded)) return response;
+    await response.body?.cancel().catch(() => undefined);
+    response = await sendOnce(target);
+    from = target;
+  }
+  return response;
+}
+
 /** Cancels the body of a response that arrives after `signal` aborted: it is never read. */
 function cancelLate(sent: Promise<Response>, signal: AbortSignal | undefined): Promise<Response> {
   return sent.then((response) => {
@@ -1828,12 +1868,13 @@ function oauthErrorOf(snapshot: TokenResponseSnapshot): string | undefined {
 
 /**
  * A well-formed OAuth error response from the token endpoint (RFC 6749
- * section 5.2: status 400, or 401 for client authentication): the server
- * refused the request. A redirect or a gateway's error is not one, whatever
- * its body.
+ * section 5.2: status 400, or 401 with `invalid_client`): the server refused
+ * the request. A redirect, a gateway's error or another 401 is not one,
+ * whatever its body.
  */
 function definiteOAuthError(snapshot: TokenResponseSnapshot): boolean {
-  if ((snapshot.status !== 400 && snapshot.status !== 401) || oauthErrorOf(snapshot) === undefined) return false;
+  const error = oauthErrorOf(snapshot);
+  if (error === undefined || !(snapshot.status === 400 || (snapshot.status === 401 && error === "invalid_client"))) return false;
   const body = parseBody(snapshot)!;
   return [body.error_description, body.error_uri].every((value) => value === undefined || typeof value === "string");
 }
