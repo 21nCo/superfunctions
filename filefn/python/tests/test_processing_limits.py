@@ -3118,3 +3118,140 @@ async def test_a_later_processor_cannot_change_what_an_earlier_one_publishes() -
     assert row["metadata"] == {"nested": {"page": 1, "ops": ["resize"]}}
     assert opened == [SOURCE_KEY]
     assert [(e.type, e.fileId, e.versionId) for e in service.seen_events] == [("processing.completed", "file_1", "ver_1")]
+
+
+# --- Source read lifetime ---------------------------------------------------
+
+
+class YieldingStorage(ChunkedStorage):
+    """Serves each chunk after a yield to the event loop, as a network stream would."""
+
+    async def open_download_stream(self, key: str, target: Optional[str] = None) -> Any:
+        self.opens += 1
+        storage = self
+
+        async def stream() -> Any:
+            try:
+                for chunk in storage.chunks:
+                    await asyncio.sleep(0)
+                    storage.chunks_served += 1
+                    yield chunk
+            finally:
+                storage.closed = True
+
+        return stream()
+
+
+class DetachedReader:
+    """Starts a source read it does not await, keeps the reader, and returns an artifact."""
+
+    name = "detached"
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self) -> None:
+        self.kept: Any = None
+        self.reads: List[Any] = []
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        self.kept = get_data
+        self.reads.append(asyncio.ensure_future(get_data()))
+        await asyncio.sleep(0)
+        return ProcessorResult(
+            success=True,
+            artifacts=[
+                ProcessorOutputArtifact(
+                    kind="detached-out",
+                    data=b"out",
+                    mimeType="application/octet-stream",
+                    storageKey=f"{input.storageKey}.detached",
+                )
+            ],
+        )
+
+
+class KeepingReader(DetachedReader):
+    """Keeps its reader without ever calling it."""
+
+    name = "keeper"
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        self.kept = get_data
+        return ProcessorResult(success=True, artifacts=[])
+
+
+def _settle_detached(reader: DetachedReader) -> List[Any]:
+    # The job waited for every read it started, so each one is already done.
+    assert all(read.done() for read in reader.reads)
+    return [read.exception() for read in reader.reads]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_decoder_first", [False, True])
+async def test_a_detached_over_limit_read_refuses_the_job_before_anything_is_published(with_decoder_first: bool) -> None:
+    # Declared within the limit, actually over it, found only on the second chunk.
+    storage = YieldingStorage([b"a" * 6, b"b" * 6])
+    reader = DetachedReader()
+    processors: List[Any] = [reader]
+    if with_decoder_first:
+        processors = [MetadataProcessor(), reader]
+    service = _service(storage, processors, max_file_bytes=10)
+
+    result = await service.run_processing(_input(10), _ctx())
+
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert result["retryable"] is False and result["errors"] == []
+    assert result["rejections"] == ["detached: FILEFN_PROCESSING_INPUT_TOO_LARGE: processing input exceeds the bytes limit (over 10)"]
+    assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", "FILEFN_PROCESSING_INPUT_TOO_LARGE")]
+    [error] = _settle_detached(reader)
+    assert isinstance(error, ProcessingLimitError)
+
+
+@pytest.mark.asyncio
+async def test_a_detached_over_limit_read_beside_a_decoder_publishes_neither() -> None:
+    storage = YieldingStorage([b"a" * 6, b"b" * 6])
+    reader = DetachedReader()
+    decoder = DecodingProcessor()
+    service = _service(storage, [reader, decoder], max_file_bytes=10)
+
+    result = await service.run_processing(_input(10), _ctx())
+
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert decoder.decoded == []
+    assert result["retryable"] is False and result["errors"] == []
+    assert sorted(r.split(":")[0] for r in result["rejections"]) == ["decoder", "detached"]
+    assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", "FILEFN_PROCESSING_INPUT_TOO_LARGE")]
+    assert [type(error) for error in _settle_detached(reader)] == [ProcessingLimitError]
+
+
+@pytest.mark.asyncio
+async def test_the_job_waits_for_a_detached_in_limit_read_and_publishes() -> None:
+    storage = YieldingStorage([b"a" * 4, b"b" * 4, b"c" * 2])
+    reader = DetachedReader()
+    service = _service(storage, [reader], max_file_bytes=10)
+
+    result = await service.run_processing(_input(10), _ctx())
+
+    assert result == {"artifactsCreated": 1, "errors": [], "rejections": [], "retryable": False}
+    assert storage.put_calls == [f"{SOURCE_KEY}.detached"]
+    assert storage.chunks_served == 3
+    assert _settle_detached(reader) == [None]
+    assert reader.reads[0].result() == b"a" * 4 + b"b" * 4 + b"c" * 2
+    assert [e.type for e in service.seen_events] == ["processing.completed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader_class", [DetachedReader, KeepingReader])
+async def test_a_reader_kept_past_the_job_neither_opens_storage_nor_returns_bytes(reader_class: Any) -> None:
+    storage = YieldingStorage([b"a" * 4])
+    reader = reader_class()
+    service = _service(storage, [reader], max_file_bytes=10)
+
+    result = await service.run_processing(_input(4), _ctx())
+    assert result["retryable"] is False and result["rejections"] == []
+    opens = storage.opens
+
+    with pytest.raises(RuntimeError, match="job has ended") as raised:
+        await reader.kept()
+
+    assert not isinstance(raised.value, ProcessingLimitError)
+    assert storage.opens == opens

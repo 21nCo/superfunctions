@@ -535,7 +535,33 @@ class ProcessingService:
         # processor opens it again.
         source_rejection: Optional[ProcessingLimitError] = None
 
-        async def get_data() -> bytes:
+        # Source reads belong to the job. Every read a processor starts while
+        # the processors run is counted until it settles (returns, is refused,
+        # fails or is cancelled), and the job waits for all of them before it
+        # decides what to publish, so a read a processor left running (for
+        # example in a task it did not await) cannot find the source over the
+        # limit after its artifacts were stored. Once the processors have
+        # finished the read phase is closed: a reader kept past that point
+        # raises without opening storage or returning the bytes read.
+        reads_open = True
+        reads_in_flight = 0
+        reads_settled = asyncio.Event()
+        reads_settled.set()
+
+        async def read_source() -> bytes:
+            nonlocal reads_in_flight
+            if not reads_open:
+                raise RuntimeError("the processing job has ended; its source can no longer be read")
+            reads_in_flight += 1
+            reads_settled.clear()
+            try:
+                return await read_source_once()
+            finally:
+                reads_in_flight -= 1
+                if reads_in_flight == 0:
+                    reads_settled.set()
+
+        async def read_source_once() -> bytes:
             nonlocal data_cache, source_rejection
             if source_rejection is not None:
                 # Recorded for the processor reading it now, as when first found.
@@ -571,55 +597,86 @@ class ProcessingService:
         # Every processor runs before anything is published: once the job has
         # found its input over a limit, no processor's output is stored.
         outputs: List[Tuple[Processor, List[Any]]] = []
+        # Processors (by position) refused in their own call, and those whose
+        # source read was refused, including a read that settled after the
+        # processor returned.
+        rejected_positions: Set[int] = set()
+        refused_readers: List[int] = []
 
-        for processor in applicable_processors:
-            result: Optional[ProcessorResult] = None
-            failure: Optional[Exception] = None
-            # Every limit check records its refusal with the processor running
-            # where it is detected, so a refusal counts however the processor
-            # then wraps, groups, replaces or swallows it, or raises while its
-            # result is read.
-            status: Optional[Tuple[bool, Optional[str], List[Any]]] = None
-            malformed: Optional[Exception] = None
-            with recording_refusals() as recorder:
+        def reader_for(position: int) -> Callable[[], Awaitable[bytes]]:
+            async def get_data() -> bytes:
                 try:
-                    # Each processor gets its own shallow copy of the input (and
-                    # of its metadata dict), so one processor's changes to the
-                    # copy reach neither the job nor a later processor. Opaque
-                    # metadata values are shared, never deep-copied.
-                    processor_input = input.model_copy(
-                        update={"metadata": dict(input.metadata) if input.metadata is not None else None}
-                    )
-                    result = await processor.process(processor_input, get_data)
-                except Exception as exc:
-                    failure = exc
-                    if isinstance(exc, ProcessingLimitError):
-                        # Raised as is, even if created where no recorder was.
-                        record_refusal(exc)
-                if failure is None:
+                    return await read_source()
+                except BaseException:
+                    # Including a refused read whose stream close was then
+                    # interrupted: the refusal was recorded before the close.
+                    if source_rejection is not None:
+                        refused_readers.append(position)
+                    raise
+
+            return get_data
+
+        try:
+            for position, processor in enumerate(applicable_processors):
+                result: Optional[ProcessorResult] = None
+                failure: Optional[Exception] = None
+                # Every limit check records its refusal with the processor running
+                # where it is detected, so a refusal counts however the processor
+                # then wraps, groups, replaces or swallows it, or raises while its
+                # result is read.
+                status: Optional[Tuple[bool, Optional[str], List[Any]]] = None
+                malformed: Optional[Exception] = None
+                with recording_refusals() as recorder:
                     try:
-                        status = _result_status(result)
+                        # Each processor gets its own shallow copy of the input (and
+                        # of its metadata dict), so one processor's changes to the
+                        # copy reach neither the job nor a later processor. Opaque
+                        # metadata values are shared, never deep-copied.
+                        processor_input = input.model_copy(
+                            update={"metadata": dict(input.metadata) if input.metadata is not None else None}
+                        )
+                        result = await processor.process(processor_input, reader_for(position))
                     except Exception as exc:
-                        # A malformed result fails this processor alone, unless a
-                        # refusal was recorded, which decides whatever was returned.
-                        malformed = exc
+                        failure = exc
                         if isinstance(exc, ProcessingLimitError):
+                            # Raised as is, even if created where no recorder was.
                             record_refusal(exc)
-            reported_too_large = status is not None and status[1] == INPUT_TOO_LARGE_ERROR
-            if recorder.refusal is not None or reported_too_large:
-                rejections.append(f"{processor.name}: {INPUT_TOO_LARGE_ERROR if reported_too_large else recorder.refusal}")
-                for problem in (failure, malformed):
-                    if problem is not None:
-                        processing_errors.extend(f"{processor.name}: {other}" for other in _independent_failures(problem))
-                continue
-            if status is None:
-                processing_errors.append(f"{processor.name}: {str(failure if failure is not None else malformed)}")
-                continue
-            succeeded, error, artifacts = status
-            if error:
-                processing_errors.append(f"{processor.name}: {error}")
-            if succeeded:
-                outputs.append((processor, artifacts))
+                    if failure is None:
+                        try:
+                            status = _result_status(result)
+                        except Exception as exc:
+                            # A malformed result fails this processor alone, unless a
+                            # refusal was recorded, which decides whatever was returned.
+                            malformed = exc
+                            if isinstance(exc, ProcessingLimitError):
+                                record_refusal(exc)
+                reported_too_large = status is not None and status[1] == INPUT_TOO_LARGE_ERROR
+                if recorder.refusal is not None or reported_too_large:
+                    rejected_positions.add(position)
+                    rejections.append(f"{processor.name}: {INPUT_TOO_LARGE_ERROR if reported_too_large else recorder.refusal}")
+                    for problem in (failure, malformed):
+                        if problem is not None:
+                            processing_errors.extend(f"{processor.name}: {other}" for other in _independent_failures(problem))
+                    continue
+                if status is None:
+                    processing_errors.append(f"{processor.name}: {str(failure if failure is not None else malformed)}")
+                    continue
+                succeeded, error, artifacts = status
+                if error:
+                    processing_errors.append(f"{processor.name}: {error}")
+                if succeeded:
+                    outputs.append((processor, artifacts))
+        finally:
+            reads_open = False
+        # Every read the processors started settles before anything is decided.
+        # Reads are not cancelled: each one stays capped at the byte limit.
+        await reads_settled.wait()
+        data_cache = None
+        for position in dict.fromkeys(refused_readers):
+            if position not in rejected_positions:
+                # A refusal found by a read that settled after its processor
+                # returned refuses that processor too.
+                rejections.append(f"{applicable_processors[position].name}: {source_rejection}")
 
         # A refused source is refused for every processor, including one that
         # never read it.
