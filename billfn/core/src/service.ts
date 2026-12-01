@@ -2321,6 +2321,14 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
               await queue.fail(claimed.id, { retryAt: now().getTime() + delayMs, reason, ...fence });
             }
           } else if (
+            (claimed.payload.type === 'webhook-event' || claimed.payload.type === 'webhook-replay') &&
+            isRefundLedgerContended(error) &&
+            claimed.attempt < WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS
+          ) {
+            // The event's refund settlement kept meeting newer writes to its charge's ledger: its receipt stays
+            // unprocessed and the message is delivered again, bounded by the delivery cap, past which it is dead-lettered.
+            await queue.fail(claimed.id, { retryAt: now().getTime() + REFUND_SETTLEMENT_RETRY_MS, reason, ...fence });
+          } else if (
             isReconciliationLeaseConflict(error) &&
             claimed.attempt < RECONCILIATION_QUEUE_MAX_LEASE_CONFLICT_ATTEMPTS
           ) {
@@ -4854,7 +4862,8 @@ async function readRefundLedgerOrLegacy(deps: ServiceDeps, key: RefundLedgerKey)
  * error it throws is the caller's answer. Correctness rests on this single-record write alone, not on transactions.
  * `change` is also given the clock read before this pass read the ledger (`readAt`): the ledger holds everything
  * written by then, so a decision that judges time by it never misses a write that landed during the read. With
- * `confirmUnchanged`, a pass that writes nothing ends only if the ledger's revision is still the one it read.
+ * `confirmUnchanged`, a pass that writes nothing ends only if the ledger reads as it did, by its revision and the
+ * legacy refunds folded into it (`refundLedgerReadIdentity`).
  */
 async function updateRefundLedger(
   deps: ServiceDeps,
@@ -4871,9 +4880,11 @@ async function updateRefundLedger(
     // decision sees them, and concurrent writers converge on one record that includes them.
     const next: RefundLedger = current ? structuredClone(current) : { ...key, entries: {}, revision: 0, createdAt: now, updatedAt: now };
     const folded = foldLegacyRefundEntries(next, legacy);
+    const readIdentity = options.confirmUnchanged ? refundLedgerReadIdentity(next) : '';
     if (!change(next, readAt) && !folded) {
-      // `confirmUnchanged`: a decision to write nothing stands only on the revision it read; otherwise it is made again.
-      if (options.confirmUnchanged && ((await readRefundLedger(deps, key.id))?.revision ?? 0) !== (current?.revision ?? 0)) {
+      // `confirmUnchanged`: a decision to write nothing stands only on the ledger it read, legacy refunds included
+      // (`refundLedgerReadIdentity`); otherwise it is made again.
+      if (options.confirmUnchanged && refundLedgerReadIdentity(await readRefundLedgerOrLegacy(deps, key)) !== readIdentity) {
         continue;
       }
       return current ?? next;
@@ -4885,12 +4896,36 @@ async function updateRefundLedger(
       return next;
     }
   }
-  throw createBillFnError({
-    code: 'BILLFN_CONFLICT',
-    message: "The charge's refunds kept changing while this one was recorded; retry",
-    details: { reason: 'refund_ledger_contended' },
-    retryable: true
-  });
+  throw refundLedgerContended("The charge's refunds kept changing while this one was recorded; retry");
+}
+
+/**
+ * What a decision on a refund ledger read rests on: its id and persisted revision, and the legacy refunds folded into
+ * it (`foldLegacyRefundEntries`), which an earlier release writes as rows without moving the revision. Two reads with
+ * the same identity hold the same entries.
+ */
+function refundLedgerReadIdentity(ledger: RefundLedger) {
+  const legacy = Object.keys(ledger.entries)
+    .filter((refundId) => ledger.entries[refundId]!.legacy)
+    .sort(compareCodeUnits)
+    .map((refundId) => `${refundId}=${stableJson(ledger.entries[refundId])}`);
+  return `${ledger.id}@${ledger.revision}[${legacy.join(',')}]`;
+}
+
+const refundLedgerContentions = new WeakSet<object>();
+
+/**
+ * The retryable error of a refund ledger decision that kept meeting newer writes. A webhook event or replay job that
+ * meets it is delivered again (`runNext`), within its message's delivery cap.
+ */
+function refundLedgerContended(message: string) {
+  const error = createBillFnError({ code: 'BILLFN_CONFLICT', message, details: { reason: 'refund_ledger_contended' }, retryable: true });
+  refundLedgerContentions.add(error);
+  return error;
+}
+
+function isRefundLedgerContended(error: unknown) {
+  return typeof error === 'object' && error !== null && refundLedgerContentions.has(error);
 }
 
 /** Creates the charge's first ledger record; false when a concurrent writer created it first. */
@@ -5588,6 +5623,8 @@ async function settleRefundFromEvent(
   for (let pass = 0; ; pass += 1) {
     const now = deps.now().getTime();
     const ledgers = await findSettlementLedgers(deps, provider, event, settlement);
+    // Taken as read: a later read may fold legacy refunds into the same entries.
+    const readIdentity = settlementLedgerIdentities(ledgers);
     results = ledgers.map((ledger) => ({
       ledger,
       result: correlateRefundSettlement(ledger, event, settlement, now, receivedAt)
@@ -5600,18 +5637,14 @@ async function settleRefundFromEvent(
       deps.metrics.track('refund.settlement.deferred', { provider, providerEventId: event.providerEventId });
       throw refundSettlementDeferred(settlement, receivedAt, now);
     }
-    // A terminal ambiguous or unmatched decision writes nothing, so it stands only on ledgers no write changed since
-    // they were read (such as an answer naming the event's refund); otherwise it is made again on a fresh read.
-    if (chosen || settlementLedgerRevisions(await findSettlementLedgers(deps, provider, event, settlement)) === settlementLedgerRevisions(ledgers)) {
+    // A terminal ambiguous or unmatched decision writes nothing, so it stands only on ledgers that read as they did
+    // (`refundLedgerReadIdentity`): no write changed them, such as an answer naming the event's refund, and no legacy
+    // refund was stored or changed by an earlier release; otherwise it is made again on a fresh read.
+    if (chosen || settlementLedgerIdentities(await findSettlementLedgers(deps, provider, event, settlement)) === readIdentity) {
       break;
     }
     if (pass + 1 >= REFUND_LEDGER_WRITE_ATTEMPTS) {
-      throw createBillFnError({
-        code: 'BILLFN_CONFLICT',
-        message: "The charge's refunds kept changing while this refund event was decided; retry",
-        details: { reason: 'refund_ledger_contended' },
-        retryable: true
-      });
+      throw refundLedgerContended("The charge's refunds kept changing while this refund event was decided; retry");
     }
   }
   if (!chosen) {
@@ -5659,9 +5692,9 @@ async function settleRefundFromEvent(
   }
 }
 
-/** The ledgers a refund event decision read, by id and revision, to tell whether any changed since. */
-function settlementLedgerRevisions(ledgers: RefundLedger[]) {
-  return ledgers.map((ledger) => `${ledger.id}@${ledger.revision}`).join(',');
+/** The ledgers a refund event decision read, by their read identity, to tell whether any changed since. */
+function settlementLedgerIdentities(ledgers: RefundLedger[]) {
+  return ledgers.map(refundLedgerReadIdentity).join(',');
 }
 
 /**
