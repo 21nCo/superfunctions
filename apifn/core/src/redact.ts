@@ -111,9 +111,9 @@ class Registry implements CredentialRegistry {
   /** The longest registered spelling (an encoded form may be up to 9 times its value's length). */
   private longest = 0;
   /**
-   * The values in log-structured automata: a value added since the last scan waits in pending, and a scan builds
-   * pending into a level and merges it with each newer level no larger than it (a binary counter), so each value is
-   * rebuilt O(log n) times and a scan runs O(log n) automata, however adds and scrubs interleave.
+   * The values in log-structured automata: a value added since the last scan waits in pending, and a scan merges it
+   * with each newer level at most twice its merged size, so every level is more than twice the next newer one: a scan
+   * runs O(log n) automata and each value is rebuilt O(log n) times, whatever the batch sizes and interleaving.
    */
   private levels: Array<{ values: Map<string, boolean>; automaton: Automaton; lower?: Automaton }> = [];
   private pending = new Map<string, boolean>();
@@ -342,7 +342,7 @@ class Registry implements CredentialRegistry {
     if (this.pending.size > 0) {
       let values = this.pending;
       this.pending = new Map();
-      while (this.levels.length > 0 && this.levels[this.levels.length - 1].values.size <= values.size) {
+      while (this.levels.length > 0 && this.levels[this.levels.length - 1].values.size <= 2 * values.size) {
         values = new Map([...this.levels.pop()!.values, ...values]);
       }
       this.levels.push({ values, automaton: buildAutomaton(values) });
@@ -976,13 +976,15 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     const isArray = Array.isArray(source);
     const aliases: string[] = [];
     const named = isArray ? undefined : credentialNameOf(source as Record<string, unknown>, ctx.names, aliases);
-    const container = isArray ? isCredentialPair(source as unknown[], ctx.names) : named !== undefined;
     const entries: Array<[string | number, unknown]> = isArray ? [...(source as unknown[]).entries()] : Object.entries(source);
+    // A pair is classified and named from the one snapshot its slots are walked from (a slot getter is read once).
+    const slots = entries.map(([, value]) => value);
+    const container = isArray ? isCredentialPair(slots, ctx.names) : named !== undefined;
     for (const [key, value] of entries) {
       let next: unknown;
       const credential = isArray ? container && key === 1 : isCredentialMember(key as string, container, ctx.names);
       // The name a value is reported under: its member's own credential name, a name/value object's or pair's name, or an enclosing masked member's.
-      const owner = credential ? (isArray ? ((source as unknown[])[0] as string) : isParamName(key as string, ctx.names, true) ? (key as string) : named) : inherited;
+      const owner = credential ? (isArray ? (slots[0] as string) : isParamName(key as string, ctx.names, true) ? (key as string) : named) : inherited;
       const object = value !== null && typeof value === "object";
       // A masked container's owner covers every leaf whatever weaker name a descendant carries ({"access_token":{"code":V}}): reported under both.
       const outer = ctx.capture && credential && inherited !== undefined && policy(inherited) !== policy(owner!) ? inherited : undefined;
