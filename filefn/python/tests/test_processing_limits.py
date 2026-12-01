@@ -548,7 +548,9 @@ def _xref_stream_pdf(
     """A PDF 1.5 document indexed by a cross-reference stream.
 
     `streams` maps an object stream's number to (content, first, held object
-    numbers, filter name or b"" for none, extra dictionary entries).
+    numbers, filter name or b"" for none, extra dictionary entries). A held
+    number's entry gives its position in that list as its index; a None
+    position has no entry, and a (number, index) pair gives that index.
     """
     out = b"%PDF-1.5\n"
     entries: Dict[int, Any] = {}
@@ -557,7 +559,10 @@ def _xref_stream_pdf(
         out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
     for number, (content, first, held, filter_name, extra) in (streams or {}).items():
         for index, inner in enumerate(held):
-            entries[inner] = (2, number, index)
+            if isinstance(inner, tuple):
+                inner, index = inner
+            if inner is not None:
+                entries[inner] = (2, number, index)
         payload = zlib.compress(content) if b"/FlateDecode" in filter_name else content
         filter_entry = b"/Filter %s " % filter_name if filter_name else b""
         entries[number] = (1, len(out), 0)
@@ -569,15 +574,15 @@ def _xref_stream_pdf(
         )
     xref_number = max(entries, default=0) + 1
     entries[xref_number] = (1, len(out), 0)
-    rows = b"".join(struct.pack(">BIH", *entries.get(number, (0, 0, 0))) for number in range(xref_number + 1))
-    entries_data = _up_rows(rows, 7) if predictor else rows
+    rows = b"".join(struct.pack(">BII", *entries.get(number, (0, 0, 0))) for number in range(xref_number + 1))
+    entries_data = _up_rows(rows, 9) if predictor else rows
     data = zlib.compress(entries_data) if compress_xref else entries_data
-    parms = b"/DecodeParms << /Columns 7 /Predictor 12 >> " if predictor else b""
+    parms = b"/DecodeParms << /Columns 9 /Predictor 12 >> " if predictor else b""
     flate = b"/Filter /FlateDecode " if compress_xref else b""
     xref_at = len(out)
     return (
         out
-        + b"%d 0 obj\n<< /Type /XRef /Size %d /W [ 1 4 2 ] /Root %d 0 R %s%s/Length %d >>\nstream\n"
+        + b"%d 0 obj\n<< /Type /XRef /Size %d /W [ 1 4 4 ] /Root %d 0 R %s%s/Length %d >>\nstream\n"
         % (xref_number, xref_number + 1, root, flate, parms, len(data))
         + data
         + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % xref_at
@@ -2223,7 +2228,8 @@ async def test_a_refusal_decides_the_outcome_whatever_malformed_result_follows_i
     result = await service.run_processing(_input(5), _ctx())
 
     assert [r.split(":")[0] for r in result["rejections"]] == ["catching", "decoder"]
-    assert result["errors"] == []
+    # The unreadable result is still listed, as any failure beside a refusal is.
+    assert [e.split(":")[0] for e in result["errors"]] == ["catching"]
     _assert_refused_job_published_nothing(storage, service, result)
 
 
@@ -2278,7 +2284,7 @@ def _padded_object_stream_pdf(padding: int, padding_body: bytes, real: List[Any]
         pairs.append(b"%d %d" % (number, len(body)))
         body += text + b"\n"
     header = b" ".join(pairs) + b" "
-    held = [number for number, _ in real]
+    held = [None] * padding + [number for number, _ in real]
     return _xref_stream_pdf(streams={10: (header + body, len(header), held, b"/FlateDecode", b"")})
 
 
@@ -2302,7 +2308,7 @@ def test_object_stream_bookkeeping_does_not_grow_with_its_entry_count(padding: i
     assert peak < 64 * 1024 * 1024
 
 
-def test_a_normal_object_stream_counts_and_a_duplicate_number_keeps_its_first_entry() -> None:
+def test_an_object_stream_entry_is_read_at_the_index_its_cross_reference_entry_gives() -> None:
     assert _count_or_refusal(_object_stream_pdf(3, 3)) == 3
     two_pages = [
         (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
@@ -2311,12 +2317,18 @@ def test_a_normal_object_stream_counts_and_a_duplicate_number_keeps_its_first_en
         (4, b"<< /Type /Page >>"),
     ]
     later = (2, b"<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>")
-    content, first, held = _held(two_pages + [later])
-    document = _xref_stream_pdf(streams={10: (content, first, held[:4], b"/FlateDecode", b"")})
-    assert _count_or_refusal(document) == 2
-    content, first, held = _held([later] + two_pages)
-    document = _xref_stream_pdf(streams={10: (content, first, [2, 1, 3, 4], b"/FlateDecode", b"")})
-    assert _count_or_refusal(document) == 1
+    content, first, _ = _held(two_pages + [later])
+    # Object 2 is listed twice; the entry's index decides which copy is read,
+    # whichever comes first in the header.
+    for index, pages in ((1, 2), (4, 1)):
+        held = [1, (2, index), 3, 4]
+        document = _xref_stream_pdf(streams={10: (content, first, held, b"/FlateDecode", b"")})
+        assert _count_or_refusal(document) == pages
+    # An index whose header entry lists another object, or past the header,
+    # resolves nothing.
+    for index in (0, 5):
+        document = _xref_stream_pdf(streams={10: (content, first, [1, (2, index), 3, 4], b"/FlateDecode", b"")})
+        assert _count_or_refusal(document) is None
 
 
 class LazyRefusalResult:
@@ -2336,6 +2348,65 @@ class LazyRefusalResult:
 async def test_a_refusal_raised_while_a_result_is_read_is_terminal(lazy_first: bool) -> None:
     storage = ChunkedStorage([b"a" * 4])
     processors: List[Any] = [CatchingProcessor("lazy", LazyRefusalResult()), DecodingProcessor()]
+    service = _service(storage, processors if lazy_first else processors[::-1])
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert [r.split(":")[0] for r in result["rejections"]] == ["lazy"]
+    assert result["errors"] == []
+    _assert_refused_job_published_nothing(storage, service, result)
+
+
+# --- Round 9: failures beside a refusal raised while a result is read ---------
+
+
+class GroupedRefusalResult:
+    """A result whose `success` fails with a refusal beside a storage error."""
+
+    artifacts: List[Any] = []
+    error = None
+
+    @property
+    def success(self) -> bool:
+        try:
+            _pixel_check()
+        except ProcessingLimitError as refusal:
+            raise ExceptionGroup("read", [refusal, ConnectionError("storage went away")]) from None
+        return True
+
+
+@pytest.mark.asyncio
+async def test_a_failure_beside_a_refusal_raised_while_a_result_is_read_stays_listed() -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    service = _service(storage, [CatchingProcessor("grouped", GroupedRefusalResult()), DecodingProcessor()])
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert [r.split(":")[0] for r in result["rejections"]] == ["grouped"]
+    assert result["errors"] == ["grouped: storage went away"]
+    _assert_refused_job_published_nothing(storage, service, result)
+
+
+class LazyDataArtifact:
+    """An artifact whose `data` hits a limit only when it is read."""
+
+    kind = "lazy"
+    mimeType = "application/octet-stream"
+    storageKey = f"{SOURCE_KEY}.lazy"
+    metadata = None
+
+    @property
+    def data(self) -> bytes:
+        _pixel_check()
+        return b"never"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lazy_first", [True, False])
+async def test_a_refusal_raised_while_an_artifact_is_read_is_terminal(lazy_first: bool) -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    lazy = SimpleNamespace(success=True, artifacts=[LazyDataArtifact()], error=None)
+    processors: List[Any] = [CatchingProcessor("lazy", lazy), DecodingProcessor()]
     service = _service(storage, processors if lazy_first else processors[::-1])
 
     result = await service.run_processing(_input(4), _ctx())

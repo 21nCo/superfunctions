@@ -864,7 +864,7 @@ class _PdfDocument:
             value, _ = self._indirect(number, first)
             node = _pdf_object(value)
         elif kind == 2:
-            node = self._held_object(first, number)
+            node = self._held_object(first, second, number)
         else:
             raise _Indeterminate()  # a free entry: the object does not exist
         self.objects[number] = node
@@ -946,15 +946,13 @@ class _PdfDocument:
         self.object_streams[number] = (content, numbers, offsets)
         return content, numbers, offsets
 
-    def _held_object(self, stream: int, number: int) -> Optional[_PdfObject]:
+    def _held_object(self, stream: int, index: int, number: int) -> Optional[_PdfObject]:
         content, numbers, offsets = self._object_stream(stream)
-        # The first entry with this number counts; the search is charged per entry.
-        try:
-            index = numbers.index(number)
-        except ValueError:
-            self.charge(len(numbers))
-            raise _Indeterminate() from None
-        self.charge(index + 1)
+        # The cross-reference entry names the object's index in the stream
+        # (ISO 32000-1 7.5.8.3), and the header must list the object there.
+        self.spend()
+        if index >= len(numbers) or numbers[index] != number:
+            raise _Indeterminate()
         stop = offsets[index + 1] if index + 1 < len(offsets) else len(content)
         try:
             value, _ = self._read_value(content, offsets[index], stop)

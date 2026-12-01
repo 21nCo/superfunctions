@@ -236,10 +236,21 @@ def _result_status(result: Any) -> Tuple[bool, Optional[str], List[Any]]:
     the artifacts it holds to publish.
 
     Raises for a result that cannot be read as a ProcessorResult; the caller
-    lists that as the processor's failure.
+    lists that as the processor's failure. Each artifact's fields are read
+    here too, inside the processor's refusal scope, so nothing a processor
+    returned is evaluated for the first time while it is published.
     """
     if result.success:
-        return True, None, list(result.artifacts)
+        return True, None, [
+            ProcessorOutputArtifact.model_construct(
+                kind=artifact.kind,
+                data=artifact.data,
+                mimeType=artifact.mimeType,
+                storageKey=artifact.storageKey,
+                metadata=artifact.metadata,
+            )
+            for artifact in result.artifacts
+        ]
     error = result.error
     return False, str(error) if error else None, []
 
@@ -433,8 +444,9 @@ class ProcessingService:
             reported_too_large = status is not None and status[1] == INPUT_TOO_LARGE_ERROR
             if recorder.refusal is not None or reported_too_large:
                 rejections.append(f"{processor.name}: {INPUT_TOO_LARGE_ERROR if reported_too_large else recorder.refusal}")
-                if failure is not None:
-                    processing_errors.extend(f"{processor.name}: {other}" for other in _independent_failures(failure))
+                for problem in (failure, malformed):
+                    if problem is not None:
+                        processing_errors.extend(f"{processor.name}: {other}" for other in _independent_failures(problem))
                 continue
             if status is None:
                 processing_errors.append(f"{processor.name}: {str(failure if failure is not None else malformed)}")
