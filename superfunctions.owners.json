@@ -250,6 +250,7 @@
     "superfunctions-storage-r2": "public",
     "superfunctions-storage-s3": "public",
     "superfunctions-webhooks": "public",
+    "uifn": "public",
     "uifn-adapter-kit": "public",
     "uifn-components": "public",
     "uifn-components-react": "public",
