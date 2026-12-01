@@ -211,6 +211,12 @@ function heldAnswer(env: { refundCharge: ReturnType<typeof vi.fn<RefundImpl>> })
   return (result: BillFnProviderOperationResult) => answer(result);
 }
 
+/** The event without the provider's own time for its refund settlement. */
+function undated(event: BillFnParsedWebhookEvent): BillFnParsedWebhookEvent {
+  const { occurredAt: _ignored, ...refund } = event.refund!;
+  return { ...event, refund };
+}
+
 function refused() {
   return createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'refused', details: { refundDispatch: 'refused' } });
 }
@@ -2950,19 +2956,26 @@ describe('deferred history retries across a queue cutover', () => {
     });
   });
 
-  it('marks a deferred history retry without a queue exhausted once its final attempt after the answer window is deferred too, and runs it no more', async () => {
+  it('marks a deferred history retry without a queue exhausted by its first deferral decided at its settleBy, and runs it no more', async () => {
     let now = Date.parse(ADMITTED_AT);
-    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    const exhausted: unknown[] = [];
+    const metrics = {
+      track: (event: string, properties?: Record<string, unknown>) => {
+        if (event.endsWith('refund.settlement.unmatched') && properties?.reason === 'deferred_retry_exhausted') {
+          exhausted.push(properties);
+        }
+      }
+    };
+    const env = await setup([SUBJECT], { now: () => new Date(now), metrics: metrics as never });
     heldAnswer(env);
     void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
     await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
-    env.history.push(refundEvent('evt_history_spent', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
+    // Without the provider's time, the event's settleBy counts from its job's first deferral (t+15): t+210.
+    env.history.push(undated(refundEvent('evt_history_spent', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 })));
     await backfill(env);
     env.history.length = 0;
-    // Refunds of the charge keep a dispatch awaiting its answer, so the event keeps being deferred: past its window (run
-    // 10) its last attempt waits for the 200 refund's answer window (run 14), which a 100 refund outlasts.
+    // Refunds of the charge keep a dispatch it may be awaiting its answer, so the event keeps being deferred.
     for (let run = 1; run <= 15; run += 1) {
-      now += 15_000;
       for (const [at, amount] of [[6, 200], [13, 100]] as const) {
         if (run === at) {
           heldAnswer(env);
@@ -2970,17 +2983,23 @@ describe('deferred history retries across a queue cutover', () => {
           await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(run === 6 ? 2 : 3));
         }
       }
+      if (run === 14) {
+        // One tick before its settleBy it is still retried.
+        now = Date.parse(ADMITTED_AT) + 210_000 - 1;
+        await backfill(env);
+        expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'unqueued' });
+        expect(exhausted).toHaveLength(0);
+      }
+      now = Date.parse(ADMITTED_AT) + run * 15_000;
       await backfill(env);
       const [retry] = await deferredRetries(env);
       expect(retry).toMatchObject({ deferredHistoryRetry: run < 14 ? 'unqueued' : 'exhausted' });
     }
 
     const [retry] = await deferredRetries(env);
-    expect(retry).toMatchObject({ status: 'failed', attempts: 14 });
-    expect(retry!.payload).toMatchObject({
-      firstDeferredAt: new Date(Date.parse(ADMITTED_AT) + 15_000).toISOString(),
-      finalAttemptAt: new Date(Date.parse(ADMITTED_AT) + 210_000).toISOString()
-    });
+    expect(retry).toMatchObject({ status: 'failed', attempts: 15 });
+    expect(retry!.payload).toMatchObject({ firstDeferredAt: new Date(Date.parse(ADMITTED_AT) + 15_000).toISOString() });
+    expect(exhausted).toHaveLength(1);
     expect(env.refundCharge).toHaveBeenCalledTimes(3);
   });
 });
@@ -3125,7 +3144,7 @@ describe('deferred settlement retries spend a time window, apart from receipt co
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  async function queuedDeferral() {
+  async function queuedDeferral(dated = true) {
     let now = Date.parse(ADMITTED_AT);
     const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now });
     const env = await setup([SUBJECT], { queue, now: () => new Date(now) });
@@ -3133,7 +3152,8 @@ describe('deferred settlement retries spend a time window, apart from receipt co
     const answer = heldAnswer(env);
     const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
     await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
-    env.history.push(refundEvent('evt_history_queued', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
+    const event = refundEvent('evt_history_queued', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 });
+    env.history.push(dated ? event : undated(event));
     await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
     await worker.runNext();
     env.history.length = 0;
@@ -3163,8 +3183,9 @@ describe('deferred settlement retries spend a time window, apart from receipt co
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  it('dead-letters a queued history retry and marks it exhausted only once its final attempt after the answer window is deferred too', async () => {
-    const { env, worker, queue, advance } = await queuedDeferral();
+  it('dead-letters a queued history retry and marks it exhausted only by its first deferral decided at its settleBy', async () => {
+    // Without the provider's time, the event's settleBy counts from its job's first deferral (t+15): t+210 (run 14).
+    const { env, worker, queue, advance } = await queuedDeferral(false);
     const states: Array<string | undefined> = [];
     for (let run = 1; run <= 15; run += 1) {
       advance(15_000);
@@ -3183,12 +3204,13 @@ describe('deferred settlement retries spend a time window, apart from receipt co
     expect(states).toEqual([...Array.from({ length: 13 }, () => 'queued'), 'exhausted', 'exhausted']);
     const [retry] = await deferredRetries(env);
     expect(retry).toMatchObject({ status: 'failed', attempts: 14 });
+    expect(retry!.payload).toMatchObject({ firstDeferredAt: new Date(Date.parse(ADMITTED_AT) + 15_000).toISOString() });
     expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
     expect(env.refundCharge).toHaveBeenCalledTimes(3);
   });
 
-  it('keeps a queued retry whose settlement was decided before its final attempt was due, though its failure is recorded after', async () => {
-    const { env, worker, queue, advance } = await queuedDeferral();
+  it('keeps a queued retry whose settlement was decided before its settleBy, though its failure is recorded after', async () => {
+    const { env, worker, queue, advance } = await queuedDeferral(false);
     for (let run = 1; run <= 10; run += 1) {
       advance(15_000);
       if (run === 6) {
@@ -3198,9 +3220,9 @@ describe('deferred settlement retries spend a time window, apart from receipt co
       }
       await worker.runNext().catch(() => null);
     }
-    // Run 10 (t+150) set the final attempt for the 200 refund's answer window (t+210). This run decides at t+205 and
-    // records its failure at t+215.
-    expect((await deferredRetries(env))[0]!.payload).toMatchObject({ finalAttemptAt: new Date(Date.parse(ADMITTED_AT) + 210_000).toISOString() });
+    // The event's settleBy is t+210 (first deferral t+15). This run decides at t+205, while the 200 refund still awaits
+    // its answer, and records its failure at t+215.
+    expect((await deferredRetries(env))[0]!.payload).toMatchObject({ firstDeferredAt: new Date(Date.parse(ADMITTED_AT) + 15_000).toISOString() });
     advance(55_000);
     let crossed = false;
     env.hooks.beforeUpdateMany = (args) => {
@@ -3243,7 +3265,7 @@ describe('deferred settlement retries spend a time window, apart from receipt co
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  it('settles a queued history retry by its final attempt once a refund admitted late in its window has answered', async () => {
+  it('settles a queued history retry once a refund admitted late in its window has answered', async () => {
     const { env, worker, advance } = await queuedDeferral();
     let answerLate!: (result: BillFnProviderOperationResult) => void;
     for (let run = 1; run <= 11; run += 1) {
@@ -3342,5 +3364,214 @@ describe('deferred settlement retries spend a time window, apart from receipt co
     await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated' } });
 
     expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'queued', payload: expect.objectContaining({ firstDeferredAt }) });
+  });
+});
+
+describe("deferred settlement retries end by their event's settleBy, which later refunds never move", () => {
+  const at = (seconds: number) => Date.parse(ADMITTED_AT) + seconds * 1000;
+
+  /**
+   * Refund A (300) loses its answer; its own failure event (dated t+5 unless `eventAt` says otherwise, `null` for none)
+   * is read by a history backfill at t+0.
+   */
+  async function lostAnswerWithEvent(queued: boolean, eventAt: string | null = new Date(at(5)).toISOString()) {
+    let now = at(0);
+    let bumpOnDeferral = 0;
+    // Fires between the settlement decision (its clock reading) and the failure record (a later reading).
+    const metrics = {
+      track: (event: string) => {
+        if (event.endsWith('refund.settlement.deferred') && bumpOnDeferral) {
+          now += bumpOnDeferral;
+          bumpOnDeferral = 0;
+        }
+      }
+    };
+    const queue = queued ? new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now }) : undefined;
+    const env = await setup([SUBJECT], { now: () => new Date(now), metrics: metrics as never, ...(queue ? { queue } : {}) });
+    const worker = queue ? createBillFnReconciliationWorker(env.billfnConfig) : undefined;
+    heldAnswer(env);
+    void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    const event = refundEvent('evt_a_failed', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }, eventAt ?? undefined);
+    env.history.push(eventAt === null ? undated(event) : event);
+    if (worker) {
+      await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+      await worker.runNext();
+    } else {
+      await backfill(env);
+    }
+    env.history.length = 0;
+    const run = async () => (worker ? worker.runNext().catch(() => null) : backfill(env));
+    const dispatch = async (amount: number, calls: number) => {
+      const answer = heldAnswer(env);
+      void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount });
+      await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(calls));
+      return answer;
+    };
+    return {
+      env,
+      queue,
+      run,
+      dispatch,
+      set: (seconds: number) => (now = at(seconds)),
+      bumpOnDeferral: (ms: number) => (bumpOnDeferral = ms),
+      pendingBump: () => bumpOnDeferral
+    };
+  }
+
+  async function expectEventApplied(env: Awaited<ReturnType<typeof setup>>) {
+    const a = (await env.refunds()).find((row) => row.amount === 300)!;
+    expect(a).toMatchObject({ status: 'failed', metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_a_failed' }) } });
+  }
+
+  // Pullfrog PRRT_kwDOP-e7KM6-D7Bn: decided before the old window closed, recorded after it.
+  it('without a queue, a deferral decided at +149 s and recorded at +151 s does not exhaust the retry, and a later dispatch never defers it', async () => {
+    const { env, run, dispatch, set, bumpOnDeferral, pendingBump } = await lostAnswerWithEvent(false);
+    set(15); await run();
+    set(30); const answerC = await dispatch(100, 2); // C, admitted by the event's time + 60 s: awaits until +150
+    for (const s of [30, 45, 60, 75, 90, 105, 120, 134]) { set(s); await run(); }
+    set(149);
+    bumpOnDeferral(2_000); // decided at +149 s, recorded at +151 s
+    await run();
+    expect(pendingBump()).toBe(0);
+    expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'unqueued', status: 'failed' });
+    set(155); answerC({ operationStatus: 'applied', providerRefundId: 'ref_c' });
+    set(160); const answerD = await dispatch(200, 3); // D, admitted after the event's time + 60 s
+    set(211); await run();
+    set(225); answerD({ operationStatus: 'applied', providerRefundId: 'ref_d' });
+    for (const s of [240, 300, 400]) { set(s); await run(); }
+    await expectEventApplied(env);
+    expect(env.refundCharge).toHaveBeenCalledTimes(3);
+  });
+
+  it('without a queue, the same fixture decided and recorded at +149 s settles A from its event', async () => {
+    const { env, run, dispatch, set } = await lostAnswerWithEvent(false);
+    set(15); await run();
+    set(30); const answerC = await dispatch(100, 2);
+    for (const s of [30, 45, 60, 75, 90, 105, 120, 134, 149]) { set(s); await run(); }
+    set(155); answerC({ operationStatus: 'applied', providerRefundId: 'ref_c' });
+    set(160); const answerD = await dispatch(200, 3);
+    set(211); await run();
+    set(225); answerD({ operationStatus: 'applied', providerRefundId: 'ref_d' });
+    for (const s of [240, 300, 400]) { set(s); await run(); }
+    await expectEventApplied(env);
+    expect(env.refundCharge).toHaveBeenCalledTimes(3);
+  });
+
+  // Delta sibling refund-deferred-retry-premature-exhaustion: a deadline fixed from an earlier snapshot.
+  it.each([false, true])('(queued=%s) a dispatch admitted late in the retries does not exhaust them before it can answer', async (queued) => {
+    const { env, run, dispatch, set } = await lostAnswerWithEvent(queued);
+    set(15); await run();
+    for (const s of [30, 45, 60, 75, 90]) { set(s); await run(); }
+    set(100); const answerC = await dispatch(100, 2);
+    for (const s of [105, 120, 135, 150, 165, 180, 195]) { set(s); await run(); }
+    set(198); answerC({ operationStatus: 'applied', providerRefundId: 'ref_c' });
+    set(200); const answerD = await dispatch(200, 3);
+    set(225); await run();
+    set(240); answerD({ operationStatus: 'applied', providerRefundId: 'ref_d' });
+    for (const s of [255, 330, 400, 500]) { set(s); await run(); }
+    await expectEventApplied(env);
+    expect(env.refundCharge).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([false, true])('(queued=%s) without the later dispatch the event settles A', async (queued) => {
+    const { env, run, dispatch, set } = await lostAnswerWithEvent(queued);
+    set(15); await run();
+    for (const s of [30, 45, 60, 75, 90]) { set(s); await run(); }
+    set(100); const answerC = await dispatch(100, 2);
+    for (const s of [105, 120, 135, 150, 165, 180, 195]) { set(s); await run(); }
+    set(198); answerC({ operationStatus: 'applied', providerRefundId: 'ref_c' });
+    for (const s of [225, 255, 330]) { set(s); await run(); }
+    await expectEventApplied(env);
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])('(queued=%s) a refund admitted after the event time + 60 s never defers the event, which settles once A can no longer answer', async (queued) => {
+    const { env, run, dispatch, set } = await lostAnswerWithEvent(queued);
+    set(15); await run();
+    set(70); await dispatch(200, 2); // B, admitted 65 s after the event's time; never answers
+    for (const s of [30, 45, 60, 75, 90, 105]) { set(s); await run(); }
+    expect((await env.refunds()).find((row) => row.amount === 300)).toMatchObject({ status: 'pending' });
+    // A's answer window ends at +120; B still awaits its answer (until +190), but cannot be the event's refund.
+    set(120); await run();
+    await expectEventApplied(env);
+    expect((await env.refunds()).find((row) => row.amount === 200)).toMatchObject({ status: 'pending' });
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'succeeded' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it('dead-letters a queued webhook replay at its settleBy rather than after a count of deliveries, and settles a late-named one', async () => {
+    let now = at(0);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    const answer = heldAnswer(env);
+    const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    // Dated t+5: settleBy t+200.
+    await env.deliverRetried([refundEvent('evt_replayed_late', env.charge, { providerRefundId: 'ref_late', outcome: 'failed', amount: 300 }, new Date(at(5)).toISOString())]);
+    const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now });
+    const queuedConfig = { ...env.billfnConfig, queue };
+    const worker = createBillFnReconciliationWorker(queuedConfig);
+    await createBillFn(queuedConfig).enqueueReconciliationJob({ kind: 'webhook-replay', provider: 'dodo', providerEventId: 'evt_replayed_late' });
+    for (let delivery = 1; delivery <= 8; delivery += 1) {
+      await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated', settleBy: new Date(at(200)).toISOString() } });
+      now += 15_000;
+    }
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_late' });
+    await refund;
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-replay', status: 'succeeded' });
+    expect((await env.refunds())[0]).toMatchObject({ status: 'failed', providerRefundId: 'ref_late' });
+
+    // An undated replay whose refunds keep awaiting is retried past 12 deliveries until its settleBy (first deferral +
+    // 195 s), then dead-lettered.
+    const second = await setup([SUBJECT], { now: () => new Date(now) });
+    now = at(0);
+    heldAnswer(second);
+    void second.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(second.refundCharge).toHaveBeenCalledTimes(1));
+    await second.deliverRetried([undated(refundEvent('evt_replayed_undated', second.charge, { providerRefundId: 'ref_x', outcome: 'failed', amount: 300 }))]);
+    const secondQueue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now });
+    const secondConfig = { ...second.billfnConfig, queue: secondQueue };
+    const secondWorker = createBillFnReconciliationWorker(secondConfig);
+    await createBillFn(secondConfig).enqueueReconciliationJob({ kind: 'webhook-replay', provider: 'dodo', providerEventId: 'evt_replayed_undated' });
+    for (let delivery = 1; delivery <= 14; delivery += 1) {
+      if (delivery === 7) {
+        heldAnswer(second);
+        void second.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 200 });
+        await vi.waitFor(() => expect(second.refundCharge).toHaveBeenCalledTimes(2));
+      }
+      await expect(secondWorker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated' } });
+      now += 15_000;
+    }
+    const replay = (await second.rows<BillFnReconciliationJob>('reconciliationJobs')).find((job) => job.kind === 'webhook-replay');
+    expect(replay).toMatchObject({ status: 'failed', attempts: 14, payload: expect.objectContaining({ firstDeferredAt: new Date(at(0)).toISOString() }) });
+    expect(await secondQueue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    expect(second.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it('dead-letters a redelivered message of a retry marked exhausted when its dead-lettering was interrupted, without running it', async () => {
+    const { env, queue, run, dispatch, set } = await lostAnswerWithEvent(true, null);
+    set(15); await run(); // first deferral: settleBy t+210
+    set(90); await dispatch(200, 2);
+    set(195); await dispatch(100, 3);
+    const fail = queue!.fail.bind(queue);
+    let interrupted = false;
+    queue!.fail = (async (id: string, options: Parameters<typeof fail>[1]) => {
+      if (options?.deadLetter && !interrupted) {
+        interrupted = true;
+        throw new Error('worker stopped');
+      }
+      return fail(id, options);
+    }) as typeof queue.fail;
+    for (const s of [30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, 195, 210]) { set(s); await run(); }
+    expect(interrupted).toBe(true);
+    const [retry] = await deferredRetries(env);
+    expect(retry).toMatchObject({ deferredHistoryRetry: 'exhausted', status: 'failed' });
+
+    set(210 + 16 * 60);
+    await run();
+    expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'exhausted', status: 'failed', attempts: retry!.attempts });
+    set(210 + 40 * 60);
+    expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    expect(env.refundCharge).toHaveBeenCalledTimes(3);
   });
 });

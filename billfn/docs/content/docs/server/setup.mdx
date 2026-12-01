@@ -362,8 +362,10 @@ refund id is Apple's request reference), repeated requests left to the
 customer, and a refund sent against the subscription's reference because no
 charge was stored (`dispatchReference`, the original transaction Apple
 revokes, which its `REFUND` names). An event that names a refund id no row
-holds while a refund of its charge is still waiting for its provider answer
-(up to two minutes after the refund was admitted) is deferred with a
+holds while a refund it may be is still waiting for its provider answer
+(up to two minutes after the refund was admitted; a refund admitted more than
+a minute after the provider dated the event is never the event's and never
+defers it) is deferred with a
 retryable `409 BILLFN_CONFLICT` (`refund_settlement_uncorrelated`): the
 rest of the event, such as its billing state, is applied, its receipt stays
 unprocessed, and the event is applied again once the answer has named its
@@ -379,17 +381,20 @@ was interrupted or whose receipt another runner held) and its cursor moves on
 as usual. Once a queue is configured, a backfill puts the jobs recorded
 without one on the queue. A job whose receipt another runner holds fails and
 runs again (with a queue, once that claim may have expired) rather than
-completing with its event unprocessed. A webhook event job's retries are
-bounded by its job record, the same with or without a queue and across the
-move onto one, never by how often it ran: its settlement is retried for 2
-minutes 15 seconds after it was first deferred (past the answer window, then
-once more); a deferral after that grants one last attempt once the answers it
-waited for can no longer arrive, and only a deferral of that attempt stops it.
-A held receipt stops it after 5 refusals, each counted only
+completing with its event unprocessed. A webhook event or replay job's retries
+are bounded by its event, the same with or without a queue and across the
+move onto one, never by how often it ran: its settlement is retried until 3
+minutes 15 seconds after the time the provider dated the event (the clock skew
+allowed, the answer window, then one retry), by when that deferral was decided
+whenever its failure is recorded, and later refunds of the charge never extend
+it. An event the provider did not date is retried for as long after its first
+deferral. A webhook event job's held receipt stops it after 5 refusals, each counted only
 once the claim the previous one met may have expired (15 minutes). Neither
 spends the other. A job that reaches either bound is dead-lettered with a
-queue; a marked one is set to `exhausted` and recorded as
-`refund.settlement.unmatched`, leaving its event unprocessed for an operator. After that window an event matching one refund settles it, and
+queue; a marked one is set to `exhausted` (before it is dead-lettered, and a
+redelivered message of an exhausted job is dead-lettered without running) and
+recorded as `refund.settlement.unmatched`, leaving its event unprocessed for an
+operator. After that window an event matching one refund settles it, and
 one matching none or several changes nothing and is recorded as the
 `refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. The
 event's outcome replaces the status the provider's first answer gave (Dodo
