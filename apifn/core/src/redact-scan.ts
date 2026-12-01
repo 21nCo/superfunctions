@@ -382,21 +382,22 @@ const isSchemeCode = (c: number): boolean => (isWordCode(c) && c !== 95) || c ==
 const isTokenStop = (c: number): boolean => c === 32 || isLineBreak(c);
 
 /**
- * A URL token found in free text: [start, end) of a token with @ ? or # (from scheme: or a pair of slashes to a
- * space or line break; schemeLess for the latter), or, with cut set, an authority that runs to the end of the line
+ * A URL token found in free text: [start, end) of a token (from scheme: or a pair of slashes to a space or line
+ * break; schemeLess for the latter; relative for a path), or, with cut set, an authority that runs to the end of the line
  * with the next line starting at @ (userinfo cut by a line break), whose [cut, end) the caller masks.
  */
 export interface UrlToken {
   start: number;
   end: number;
   schemeLess: boolean;
+  /** A root- or dot-relative path (/cb/x, ../x) after a boundary: read against a base and emitted relative. */
+  relative?: boolean;
   cut?: number;
 }
 
-/** Pass 3's tokenizer (moved from redact.ts with no behavior change): the URL tokens in text, in order. Linear. */
+/** Pass 3's tokenizer: the URL tokens in text, in order, each read into a ledger as redactUrl reads it. Linear. */
 export function urlTokens(text: string): UrlToken[] {
   const edits: UrlToken[] = [];
-  if (!/[@?#]/.test(text)) return edits;
   let termAt = -1;
   let lastAt = -1;
   let i = 0;
@@ -415,6 +416,12 @@ export function urlTokens(text: string): UrlToken[] {
     } else if ((c === 47 || c === 92) && /^[\\/][\t\r\n]*[\\/]/.test(text.slice(i, i + 8))) {
       prefixEnd = i + 1;
       schemeLess = true;
+    } else if ((c === 46 || c === 47) && /[\s"'=(<,]/.test(text[i - 1] ?? " ") && /^\.{0,2}\/(?![\\/\s])/.test(text.slice(i, i + 4))) {
+      let end = i;
+      while (end < text.length && !isTokenStop(text.charCodeAt(end))) end += 1;
+      edits.push({ start: i, end: i + trimUrlToken(text.slice(i, end)).length, schemeLess, relative: true });
+      i = end;
+      continue;
     } else {
       i += 1;
       continue;
@@ -447,7 +454,8 @@ export function urlTokens(text: string): UrlToken[] {
       i = termAt;
       continue;
     }
-    if (/[@?#]/.test(token)) edits.push({ start: i, end: i + token.length, schemeLess });
+    // Every token, with or without a query, fragment or userinfo: its decoded and dot-resolved views hold known values too.
+    if (token !== "") edits.push({ start: i, end: i + token.length, schemeLess });
     i = Math.max(end, i + 1);
   }
   return edits;

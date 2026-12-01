@@ -66,6 +66,8 @@ export const schemeOf = (ref: string): string | undefined => /^[A-Za-z][A-Za-z0-
 
 /** A scheme and its colon alone, as a path split at / leaves of a URL value (;access_token=https: then // and the rest of the URL). */
 export const BARE_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:$/;
+/** A scheme then only slashes, as decoded (https:, demo:%2F, https:%5C): no URL alone, but an authority with the segments after it. */
+const LEAD = /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]*$/;
 
 /** The schemes whose paths the WHATWG parser also splits on a backslash. */
 export const SPECIAL_SCHEMES = new Set(["http:", "https:", "ws:", "wss:", "ftp:", "file:"]);
@@ -260,7 +262,7 @@ export function nestedKind(value: string): "url" | "params" | "both" | undefined
   // A special scheme alone (https:) never parses: not read, so a run of them costs no parser errors.
   if (schemeOf(text) && !(BARE_SCHEME.test(text) && SPECIAL_SCHEMES.has(text.toLowerCase())) && safe(() => new URL(value), undefined)) return value.includes("=") ? "both" : "url";
   // Leading C0 controls, spaces, tabs and newlines, which the parser removes, never hide a rooted reference (a space before // and userinfo).
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/?#]/.test(text)) return "url";
+  if (!LEAD.test(text) && /^[A-Za-z][A-Za-z0-9+.-]*:[\\/]|^[\\/?#]/.test(text)) return "url";
   if (value.includes("=")) return "params";
   return /[@?#]/.test(value) ? "url" : undefined;
 }
@@ -546,12 +548,12 @@ export function keyedCuts(segments: string[], names: ReadonlySet<string>): Array
   const after = new Map<number, string>();
   const following = (i: number): string => after.get(i) ?? after.set(i, urlLead(percentDecode(segments.slice(i + 1, i + 3).join("/")), false)).get(i)!;
   const spans = (value: string, i: number, ends: boolean): boolean =>
-    i + 1 < segments.length && (BARE_SCHEME.test(urlText(percentDecode(value))) || (ends && /^[\\/]{2}/.test(`${urlLead(percentDecode(value), true)}/${following(i)}`.slice(0, 2))));
+    i + 1 < segments.length && (LEAD.test(urlText(percentDecode(value))) || (ends && /^[\\/]{2}/.test(`${urlLead(percentDecode(value), true)}/${following(i)}`.slice(0, 2))));
   // A value that is only a scheme (then any empty segments) or empty (then //), which the parser reads (a
   // scheme-relative one against a stand-in) as having userinfo, starts a URL spanning segments under any key: cut.
   const spansUserinfo = (value: string, i: number): boolean => {
     const scheme = urlText(percentDecode(value));
-    if (scheme !== "" && !BARE_SCHEME.test(scheme)) return false;
+    if (scheme !== "" && !LEAD.test(scheme)) return false;
     let next = i + 1;
     while (next < segments.length && segments[next] === "") next += 1;
     // Read as written (a %2F in the password) and decoded (a %40 for its @): either with userinfo cuts, and so does
@@ -577,7 +579,7 @@ export function keyedCuts(segments: string[], names: ReadonlySet<string>): Array
       const value = segment.slice(last + 1, close < 0 ? undefined : close);
       if (last < start) continue;
       const scheme = urlText(percentDecode(value));
-      userinfo = (scheme === "" || BARE_SCHEME.test(scheme)) && parsed(value);
+      userinfo = (scheme === "" || LEAD.test(scheme)) && parsed(value);
       if (userinfo || spans(value, i, true)) out.push([i, start, last, userinfo]);
     }
   }
