@@ -874,7 +874,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     });
     const retries = waiting
       .filter((retry) => retry.payload?.[DEFERRED_HISTORY_RETRY] === true)
-      .sort((a, b) => compareCodeUnits(a.createdAt, b.createdAt))
+      // Least recently tried first: one that fails, or that a runner holds, moves behind the others.
+      .sort((a, b) => compareCodeUnits(a.updatedAt, b.updatedAt))
       .slice(0, DEFERRED_HISTORY_RETRY_LIMIT);
     for (const retry of retries) {
       await assertLease();
@@ -4515,8 +4516,9 @@ interface RefundLedgerEntry {
   /** A refund stored before ledgers existed (a row without `dispatchReference`), copied from its row. */
   legacy?: boolean;
   /**
-   * For a full refund: the ids of the charge's other refunds in the ledger when it was admitted, replaced (once, by its
-   * answer or failure) by those in it when its dispatch ended. Only these could have reached the provider before it
+   * For a full refund: the ids of the charge's other refunds in the ledger when it was admitted, replaced by those in it
+   * when it read the charge total just before it was sent, and (once, by its answer or failure) by those in it when its
+   * dispatch ended. Only these, admitted no later than the provider dates the event, could have reached the provider before it
    * ran the full refund, so only they decide what it may have refunded when its event names no refund BillFn knows
    * (`agreesWithRefundSettlement`).
    */
@@ -5063,7 +5065,7 @@ async function reconcileStoredRefund(deps: ServiceDeps, stored: BillFnRefund): P
  * never sent meanwhile) it throws a not-sent 409. For a full refund the same ledger write decides again whether the
  * charge's other live partial refunds cover that total (which refunds stored before ledgers existed could not say at
  * admission): if they do, the refund is recorded as never sent and the call answers 409 before the adapter sends
- * anything.
+ * anything; if not, the refunds in the ledger then are recorded as the full refund's `predecessorIds`.
  */
 async function recordRefundChargeTotal(deps: ServiceDeps, key: RefundLedgerKey, refund: BillFnRefund, amount: unknown) {
   const total = readPositiveAmount(amount);
@@ -5102,6 +5104,12 @@ async function recordRefundChargeTotal(deps: ServiceDeps, key: RefundLedgerKey, 
         ledger.entries[refund.id] = { ...unsentLedgerEntry(refund, deps.now(), covered), sentAt: entry.sentAt };
         refusal = covered;
         return true;
+      }
+      // The last write before the adapter sends it: every refund admitted by now may reach the provider first.
+      const predecessorIds = Object.keys(ledger.entries).filter((id) => id !== refund.id);
+      if (entry.predecessorIds?.join() !== predecessorIds.join()) {
+        entry.predecessorIds = predecessorIds;
+        changed = true;
       }
       return changed;
     });
@@ -5643,7 +5651,7 @@ function awaitsRefundSettlement(entry: RefundLedgerEntry) {
  * whichever of them the provider had refunded or still held then. The answer depends on neither the order in which
  * their own events arrive nor when they arrive; one admitted after the full refund's dispatch ended never counts.
  * Without a reported charge total, an event the provider calls partial is not a full refund's. `undecided` when the
- * subsets to search exceed `REFUND_REMAINDER_LIMIT`.
+ * search would exceed `REFUND_REMAINDER_LIMIT`.
  */
 function agreesWithRefundSettlement(
   ledger: RefundLedger,
@@ -5663,48 +5671,53 @@ function agreesWithRefundSettlement(
   if (total === undefined) {
     return settlement.partial !== true;
   }
-  // Whether some of the predecessors add up to what the event's amount leaves of the total.
-  const target = total - settlement.amount;
+  return addsUpTo(fullRefundPredecessors(ledger, refundId, entry, eventTime), total - settlement.amount);
+}
+
+/** How much work a full refund's remainder search may do before its event is retried instead. */
+const REFUND_REMAINDER_LIMIT = 50_000_000;
+
+/** Whether some of `amounts` (positive integers) add up to `target`; `undecided` when that is too costly to search. */
+function addsUpTo(amounts: number[], target: number): boolean | 'undecided' {
   if (target <= 0) {
     return target === 0;
   }
-  const sums = new Set([0]);
-  for (const amount of fullRefundPredecessors(ledger, refundId, entry, eventTime)) {
-    for (const sum of [...sums]) {
-      if (sum + amount === target) {
-        return true;
+  if (amounts.reduce((sum, amount) => sum + amount, 0) === target) {
+    return true;
+  }
+  if (!Number.isSafeInteger(target) || amounts.length * target > REFUND_REMAINDER_LIMIT) {
+    return 'undecided';
+  }
+  const reachable = new Uint8Array(target + 1);
+  reachable[0] = 1;
+  for (const amount of amounts) {
+    for (let sum = target - amount; sum >= 0; sum -= 1) {
+      if (reachable[sum]) {
+        reachable[sum + amount] = 1;
       }
-      if (sum + amount < target) {
-        sums.add(sum + amount);
-      }
-    }
-    if (sums.size > REFUND_REMAINDER_LIMIT) {
-      return 'undecided';
     }
   }
-  return false;
+  return reachable[target] === 1;
 }
-
-/** How many partial sums a full refund's remainder is searched over before its event is retried instead. */
-const REFUND_REMAINDER_LIMIT = 65_536;
 
 /**
  * The charge's partial refunds that could have reached the provider before it ran a full refund: those in the ledger
- * when its dispatch ended, or those in it when it was admitted while no answer was recorded (`predecessorIds`); for a
- * refund stored without them, those admitted no later than the event's provider time. A refund recorded as never sent,
- * or refused without being created, did not reach it.
+ * when it was last recorded (`predecessorIds`: at its admission, its charge-total read or its first answer; every
+ * refund for one stored without them) that were admitted no later than the provider dates the event. A refund recorded
+ * as never sent, or refused without being created, did not reach it.
  */
 function fullRefundPredecessors(ledger: RefundLedger, refundId: string, entry: RefundLedgerEntry, eventTime: number) {
-  const ids =
-    entry.predecessorIds ??
-    Object.keys(ledger.entries).filter((id) => id !== refundId && (Date.parse(ledger.entries[id]!.sentAt) || 0) <= eventTime);
+  const ids = entry.predecessorIds ?? Object.keys(ledger.entries).filter((id) => id !== refundId);
   return ids.flatMap((id) => {
     const other = ledger.entries[id];
-    const dispatchError = asRecord(other?.dispatchError);
+    if (!other || (Date.parse(other.sentAt) || 0) > eventTime) {
+      return [];
+    }
+    const dispatchError = asRecord(other.dispatchError);
     const reached =
       dispatchError?.refundDispatch !== 'not_sent' &&
       (dispatchError?.refundDispatch !== 'refused' || dispatchError.providerRefundCreated === true);
-    return other && other.mode !== 'full' && typeof other.amount === 'number' && other.amount > 0 && reached ? [other.amount] : [];
+    return other.mode !== 'full' && typeof other.amount === 'number' && other.amount > 0 && reached ? [other.amount] : [];
   });
 }
 
