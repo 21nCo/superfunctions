@@ -3130,6 +3130,19 @@ describe('unmarked full refund events after another refund of the charge reached
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps a lost-answer full refund pending for an unmarked event that calls itself partial, even for the whole amount, and refuses another full refund', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    await partialAfterLostFullAnswer(env, (ms) => (now += ms), 90_000);
+    await env.deliver([
+      refundEvent('evt_other_partial', env.charge, { providerRefundId: 'ref_other', outcome: 'failed', amount: 1200, partial: true }, at(5))
+    ]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a lost-answer full refund pending for an unmarked event when a later partial refund was admitted within the clock skew of it', async () => {
     let now = Date.parse(ADMITTED_AT);
     const env = await setup([SUBJECT], { now: () => new Date(now) });

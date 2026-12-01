@@ -334,9 +334,9 @@ charge reached Dodo, since a pending refund holds part of the balance whatever
 its later outcome. So an event without the BillFn refund id agrees with a full
 refund only when no other refund of the charge that BillFn admitted by the
 event's time (the same bound and skew as above; a refund stored before ledgers
-existed always counts) may have reached the provider, and then only when its amount
-is the charge total the provider reported, or, without an amount or a reported
-total, when the event does not call itself partial. With any such other refund
+existed always counts) may have reached the provider, and then only when the
+event does not call itself partial and its amount is the charge total the
+provider reported (or it has no amount, or there is no reported total). With any such other refund
 the event is ambiguous: it settles nothing, is not retried and is recorded as
 `refund.settlement.ambiguous`, and the full refund stays `pending` (refusing
 later full refunds with `409`) until its own marked event settles it. A Dodo event without a refund id settles

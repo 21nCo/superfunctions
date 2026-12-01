@@ -5933,8 +5933,8 @@ function awaitsRefundSettlement(entry: RefundLedgerEntry) {
  * whatever its later outcome. So an unmarked event agrees with a full refund only when no other refund of the charge
  * that the event's `bound` admitted (`admittedByRefundEvent`, the same bound as the refunds the event may be; legacy
  * refunds included) may have reached the provider; one admitted after the event cannot have preceded it. It then agrees
- * only with the charge total the provider reported or,
- * without an amount or a reported total, when the event does not call itself partial. With any such other refund the
+ * only when the event does not call itself partial, and then with the charge total the provider reported (or without
+ * an amount or a reported total). With any such other refund the
  * answer is `ambiguous`: nothing is settled or retried, and the full refund stays pending, holding later full refunds at
  * 409, until its own marked event settles it (recovering an ambiguous one is deferred to BILL-16).
  */
@@ -5955,10 +5955,11 @@ function agreesWithRefundSettlement(
   ) {
     return 'ambiguous';
   }
-  if (settlement.amount === undefined || ledger.chargeTotal === undefined) {
-    return settlement.partial !== true;
+  // An event that calls itself partial is never a full refund's, even for the whole amount.
+  if (settlement.partial === true) {
+    return false;
   }
-  return settlement.amount === ledger.chargeTotal;
+  return settlement.amount === undefined || ledger.chargeTotal === undefined || settlement.amount === ledger.chargeTotal;
 }
 
 /** Whether a refund may exist at the provider: not recorded as never sent, nor refused without being created. */
