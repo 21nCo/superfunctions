@@ -18,6 +18,8 @@ import { findSystemFieldWrite, normalizeRelationFkRecord, resolveCapabilities } 
 import {
   applyInactivePropagation,
   applyRelationDeletePolicies,
+  publicReplayErrors,
+  logRelationRefusal,
   collectInactivePropagationSeeds,
   executeRelate,
   executeModifyRelation,
@@ -508,6 +510,14 @@ async function executeMutationCore(
             namespace,
           );
           if (!relationPolicyResult.ok) {
+            // The restricted row's identity goes to the server's logs only, and a
+            // failing logger cannot change the refusal.
+            logRelationRefusal(
+              logger,
+              "Mutation delete refused by a relation policy",
+              { operation: "delete", resource: mutation.resource, code: relationPolicyResult.code },
+              relationPolicyResult,
+            );
             opResult = {
               ok: false,
               code: relationPolicyResult.code,
@@ -1319,6 +1329,8 @@ export async function executeMutation(
       const rev = replayedRevision(cached, mutation);
       return {
         ...replayed,
+        // A refusal stored by an earlier release may name a private row.
+        errors: publicReplayErrors(schema, cached.errors),
         ...(rev !== undefined && issuesRevisions(schema, mutation.resource) ? { rev } : {}),
         deduped: true,
       };

@@ -14,7 +14,7 @@ import { executePush, type PostWriteRowReader } from "../execution/sync/push.js"
 import { executeReconcile } from "../execution/sync/reconcile.js";
 import { runBeforeSync, runAfterSync } from "../plugins/run-hooks.js";
 import { logRequest } from "../logging.js";
-import type { DatafnLogger } from "../logger.js";
+import { logWithoutFailing, type DatafnLogger } from "../logger.js";
 import { ExecutionTimer, type TimingEmitter } from "../middleware/timing.js";
 import { buildSchemaIndex, validatePushMutations } from "../validation/index.js";
 import { validateMutationAuthz } from "../validation/authz.js";
@@ -409,11 +409,14 @@ export function createPushHandler(
         });
         if (!validationResult.valid) {
           const firstError = validationResult.errors[0];
-          logger?.warn("Push validation rejected", {
+          logWithoutFailing(logger, "warn", "Push validation rejected", {
             operation: "push",
             clientId: payload.clientId,
             count: payload.mutations.length,
             error: firstError,
+          }, {
+            message: "DataFn logger failed to record a push rejection",
+            context: { operation: "push", code: firstError.code },
           });
           // VAL-009: In production (debug: false), strip field/schema details from messages
           const debug = handlerOpts?.debug ?? false;
@@ -482,11 +485,14 @@ export function createPushHandler(
         timer?.startPhase("changeLog");
         // If validation failed at the request level, return error response
         if (!result.ok && result.errors.length > 0) {
-        logger?.warn("Push execution rejected", {
+        logWithoutFailing(logger, "warn", "Push execution rejected", {
             operation: "push",
             clientId: body?.clientId,
             count: body?.mutations?.length,
             error: result.errors[0],
+        }, {
+            message: "DataFn logger failed to record a push rejection",
+            context: { operation: "push", code: result.errors[0].code },
         });
         return new Response(JSON.stringify({
           ok: false,

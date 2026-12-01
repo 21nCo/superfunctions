@@ -26,6 +26,8 @@ import { canReadEveryField, isPrivateShareableResource, resolveAccessLevel } fro
 import {
   applyInactivePropagation,
   applyRelationDeletePolicies,
+  publicReplayErrors,
+  logRelationRefusal,
   collectInactivePropagationSeeds,
   executeRelate,
   executeModifyRelation,
@@ -802,6 +804,14 @@ export async function executePush(
           namespace,
         );
         if (!relationPolicyResult.ok) {
+          // The restricted row's identity goes to the server's logs only, and a
+          // failing logger cannot change the refusal.
+          logRelationRefusal(
+            logger,
+            "Push delete refused by a relation policy",
+            { operation: "delete", resource: mut.resource, code: relationPolicyResult.code },
+            relationPolicyResult,
+          );
           return relationPolicyResult;
         }
         await targetDb.delete({ model: mut.resource, where: [{ field: "id", operator: "eq", value: mut.id }], namespace });
@@ -1309,7 +1319,9 @@ export async function executePush(
         cached.errors?.length &&
         !isRetryableMutationResult(cached)
       ) {
-        errors.push({ mutationId: mut.mutationId, code: cached.errors[0].code, message: cached.errors[0].message, path: cached.errors[0].path || "$", retryable: false });
+        // A refusal stored by an earlier release may name a private row.
+        const [error] = publicReplayErrors(schema, cached.errors);
+        errors.push({ mutationId: mut.mutationId, code: error.code, message: error.message, path: error.path || "$", retryable: false });
         batchLocalSeen.set(batchKey, false);
         continue;
       }
