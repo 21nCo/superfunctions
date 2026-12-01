@@ -866,7 +866,7 @@ describe('refund events that do not identify one refund', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
-  it('settles a timed-out full refund of what partial refunds left by an event the provider calls partial', async () => {
+  it('keeps a timed-out full refund after partial refunds pending for an unmarked event the provider calls partial, and settles it by its marked one', async () => {
     const env = await setup();
     env.refundCharge.mockImplementation(async (input) => {
       await input.recordChargeTotal?.(1200);
@@ -878,8 +878,9 @@ describe('refund events that do not identify one refund', () => {
     await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
     const rest = refundEvent('evt_rest', env.charge, { providerRefundId: 'ref_rest', outcome: 'succeeded', amount: 300, partial: true });
 
-    // Until the partial refunds' own events settle them, what the full refund refunded is not known.
-    await env.deliverRetried([rest]);
+    // Partial refunds reached the provider before it, so what the full refund refunded is not known: the unmarked
+    // event is ambiguous, before and after their own events settle them, and is not retried.
+    await env.deliver([rest]);
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
     for (const amount of [500, 400]) {
       await env.deliver([
@@ -887,11 +888,23 @@ describe('refund events that do not identify one refund', () => {
       ]);
     }
     await env.deliver([rest]);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
+    const billfnRefundId = await fullRefundId(env);
+    await env.deliver([
+      refundEvent('evt_rest_marked', env.charge, {
+        providerRefundId: 'ref_rest',
+        outcome: 'succeeded',
+        amount: 300,
+        partial: true,
+        billfnRefundId
+      })
+    ]);
 
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({
       status: 'succeeded',
       providerRefundId: 'ref_rest'
     });
+    expect(env.refundCharge).toHaveBeenCalledTimes(3);
   });
 
   it('does not release a timed-out full refund for a failed event of a partial refund it does not match', async () => {
@@ -943,7 +956,7 @@ describe('refund events that do not identify one refund', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(3);
   });
 
-  it('settles a timed-out full refund by its event for the whole charge, when a partial refund pending at its dispatch failed', async () => {
+  it('keeps a timed-out full refund pending for an unmarked whole-charge event when a partial refund before it failed, and settles it by its marked one', async () => {
     const env = await setup();
     env.refundCharge.mockImplementation(async (input) => {
       await input.recordChargeTotal?.(1200);
@@ -956,8 +969,14 @@ describe('refund events that do not identify one refund', () => {
     await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
     await env.deliver([refundEvent('evt_partial_failed', env.charge, { providerRefundId: 'ref_partial', outcome: 'failed', amount: 300 })]);
 
-    // The partial refund failed before the provider ran the full refund, which refunded the whole 1200.
-    await env.deliver([refundEvent('evt_full_whole', env.charge, { providerRefundId: 'ref_full_whole', outcome: 'succeeded', amount: 1200 })]);
+    // The partial refund reached the provider and may have held 300 of the balance when the full refund ran, whatever
+    // its later outcome, so an unmarked whole-charge event is ambiguous.
+    await env.deliver([refundEvent('evt_unmarked_whole', env.charge, { providerRefundId: 'ref_other', outcome: 'succeeded', amount: 1200 })]);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
+    const billfnRefundId = await fullRefundId(env);
+    await env.deliver([
+      refundEvent('evt_full_whole', env.charge, { providerRefundId: 'ref_full_whole', outcome: 'succeeded', amount: 1200, billfnRefundId })
+    ]);
 
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({
       status: 'succeeded',
@@ -993,7 +1012,7 @@ describe('refund events that do not identify one refund', () => {
     expect(rows.find((row) => row.mode === 'custom')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_partial_later' });
   });
 
-  it('releases a timed-out full refund by its failed event for the whole charge, after a partial refund sent later succeeded', async () => {
+  it('keeps a timed-out full refund pending for an unmarked failed event after a partial refund sent later, and releases it by its marked one', async () => {
     const env = await setup();
     env.refundCharge.mockImplementation(async (input) => {
       await input.recordChargeTotal?.(1200);
@@ -1005,11 +1024,18 @@ describe('refund events that do not identify one refund', () => {
     await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
     await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
 
-    await env.deliver([refundEvent('evt_full_failed', env.charge, { providerRefundId: 'ref_full_unknown', outcome: 'failed', amount: 1200 })]);
+    // The partial refund reached the provider too, so the unmarked event is ambiguous.
+    await env.deliver([refundEvent('evt_unmarked_failed', env.charge, { providerRefundId: 'ref_unmarked', outcome: 'failed', amount: 1200 })]);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
+    const billfnRefundId = await fullRefundId(env);
+    await env.deliver([
+      refundEvent('evt_full_failed', env.charge, { providerRefundId: 'ref_full_unknown', outcome: 'failed', amount: 1200, billfnRefundId })
+    ]);
 
     const rows = await env.refunds();
     expect(rows.find((row) => row.mode === 'full')).toMatchObject({ status: 'failed', providerRefundId: 'ref_full_unknown' });
     expect(rows.find((row) => row.mode === 'custom')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_partial' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
   it('keeps an event naming another refund while the only refund in flight awaits its answer', async () => {
@@ -2417,7 +2443,7 @@ describe('full refund remainder settlement in any delivery order', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(3);
   });
 
-  it('settles a timed-out full refund by its event for the whole charge delivered before the failure of a partial refund', async () => {
+  it('keeps a timed-out full refund pending for an unmarked whole-charge event in either order with a partial failure, and settles it by its marked one', async () => {
     const env = await setup();
     env.refundCharge.mockImplementation(async (input) => {
       await input.recordChargeTotal?.(1200);
@@ -2429,12 +2455,18 @@ describe('full refund remainder settlement in any delivery order', () => {
     await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
     await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
 
-    // The partial refund failed before the provider ran the full refund, but its event arrives after the full refund's,
-    // which is retried until the partial refund is settled.
-    const whole = refundEvent('evt_full_whole', env.charge, { providerRefundId: 'ref_full_whole', outcome: 'succeeded', amount: 1200 });
-    await env.deliverRetried([whole]);
+    // The partial refund reached the provider, so whether it held part of the balance when the full refund ran is not
+    // known: the unmarked whole-charge event is ambiguous before and after the partial refund's failure, and not retried.
+    const whole = refundEvent('evt_unmarked_whole', env.charge, { providerRefundId: 'ref_unmarked', outcome: 'succeeded', amount: 1200 });
+    await env.deliver([whole]);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
     await env.deliver([refundEvent('evt_partial_failed', env.charge, { providerRefundId: 'ref_partial', outcome: 'failed', amount: 300 })]);
     await env.deliver([whole]);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
+    const billfnRefundId = await fullRefundId(env);
+    await env.deliver([
+      refundEvent('evt_full_whole', env.charge, { providerRefundId: 'ref_full_whole', outcome: 'succeeded', amount: 1200, billfnRefundId })
+    ]);
 
     const rows = await env.refunds();
     expect(rows.find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full_whole' });
@@ -2526,19 +2558,19 @@ describe('full refund remainder settlement in any delivery order', () => {
     now += 180_000;
 
     const at = new Date(Date.parse(ADMITTED_AT) + 10_000).toISOString();
-    // The partial refund has no settlement yet: the event is retried rather than settling the full refund.
+    // The partial refund reached the provider: the event is ambiguous, settling nothing and not retried.
     const other = refundEvent('evt_other_900', env.charge, { providerRefundId: 'ref_other', outcome: 'failed', amount: 900 }, at);
-    await env.deliverRetried([other]);
+    await env.deliver([other]);
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
 
-    // Once it succeeded, it may still have come after the event: 1200 less 300 is no remainder the event can be.
+    // Nor once it succeeded: it may still have come after the event.
     await env.deliver([refundEvent('evt_p300', env.charge, { providerRefundId: 'ref_partial_later', outcome: 'succeeded', amount: 300 })]);
     await env.deliver([other]);
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
     await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({ details: { reason: 'charge_fully_refunded' } });
   });
 
-  it('settles a full refund whose answer was lost by what a partial refund finished before its charge-total read left', async () => {
+  it('keeps a lost-answer full refund pending for an unmarked remainder of a partial refund finished before its charge-total read, and settles it by its marked one', async () => {
     let now = Date.parse(ADMITTED_AT);
     const env = await setup([SUBJECT], { now: () => new Date(now) });
     let resume!: () => void;
@@ -2563,13 +2595,18 @@ describe('full refund remainder settlement in any delivery order', () => {
     now += 180_000;
 
     await env.deliver([refundEvent('evt_p200', env.charge, { providerRefundId: 'ref_partial_200', outcome: 'succeeded', amount: 200 })]);
-    await env.deliver([refundEvent('evt_full_1000', env.charge, { providerRefundId: 'ref_full_1000', outcome: 'succeeded', amount: 1000 })]);
+    await env.deliver([refundEvent('evt_unmarked_1000', env.charge, { providerRefundId: 'ref_unmarked', outcome: 'succeeded', amount: 1000 })]);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
+    const billfnRefundId = await fullRefundId(env);
+    await env.deliver([
+      refundEvent('evt_full_1000', env.charge, { providerRefundId: 'ref_full_1000', outcome: 'succeeded', amount: 1000, billfnRefundId })
+    ]);
 
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full_1000' });
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
-  it('settles a timed-out full refund of a large charge by what the partial refund still live left', async () => {
+  it('keeps a timed-out full refund of a large charge pending for an unmarked remainder, and settles it by its marked one', async () => {
     const env = await setup();
     env.refundCharge.mockImplementation(async (input) => {
       await input.recordChargeTotal?.(100_000_000);
@@ -2588,15 +2625,21 @@ describe('full refund remainder settlement in any delivery order', () => {
       refundEvent('evt_p30m', env.charge, { providerRefundId: 'ref_partial_30000000', outcome: 'succeeded', amount: 30_000_000 })
     ]);
 
-    await env.deliver([refundEvent('evt_full_70m', env.charge, { providerRefundId: 'ref_full_70m', outcome: 'succeeded', amount: 70_000_000 })]);
+    await env.deliver([refundEvent('evt_unmarked_70m', env.charge, { providerRefundId: 'ref_unmarked', outcome: 'succeeded', amount: 70_000_000 })]);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
+    const billfnRefundId = await fullRefundId(env);
+    await env.deliver([
+      refundEvent('evt_full_70m', env.charge, { providerRefundId: 'ref_full_70m', outcome: 'succeeded', amount: 70_000_000, billfnRefundId })
+    ]);
 
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full_70m' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(3);
   });
 
   it.each([
     ['13', 20_000, 12],
     ['18', 400_000, 17]
-  ])('settles a timed-out full refund by the remainder of %s partial refunds', async (_count, total, top) => {
+  ])('keeps a timed-out full refund after %s partial refunds pending for an unmarked remainder, and settles it by its marked one', async (_count, total, top) => {
     const env = await setup();
     env.refundCharge.mockImplementation(async (input) => {
       await input.recordChargeTotal?.(total);
@@ -2614,11 +2657,15 @@ describe('full refund remainder settlement in any delivery order', () => {
       await env.deliver([refundEvent(`evt_p${amount}`, env.charge, { providerRefundId: `ref_partial_${amount}`, outcome: 'succeeded', amount })]);
     }
 
-    // The provider refunded what all the partial refunds left; less than that is no remainder of them.
+    // The provider refunded what all the partial refunds left; unmarked, neither that nor another amount settles it.
     const rest = total - (2 ** (top + 1) - 1);
     await env.deliver([refundEvent('evt_other', env.charge, { providerRefundId: 'ref_other', outcome: 'succeeded', amount: rest - 1 })]);
+    await env.deliver([refundEvent('evt_unmarked_rest', env.charge, { providerRefundId: 'ref_unmarked', outcome: 'succeeded', amount: rest })]);
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
-    await env.deliver([refundEvent('evt_full_rest', env.charge, { providerRefundId: 'ref_full_rest', outcome: 'succeeded', amount: rest })]);
+    const billfnRefundId = await fullRefundId(env);
+    await env.deliver([
+      refundEvent('evt_full_rest', env.charge, { providerRefundId: 'ref_full_rest', outcome: 'succeeded', amount: rest, billfnRefundId })
+    ]);
 
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full_rest' });
     expect(env.refundCharge).toHaveBeenCalledTimes(top + 2);
@@ -2645,9 +2692,10 @@ describe('full refund events correlated by the BillFn refund the provider record
     const behind = new Date(Date.parse(ADMITTED_AT) + 1_000 - 15_000).toISOString();
     const full = refundEvent('evt_full_900', env.charge, { providerRefundId: 'ref_full_900', outcome: 'succeeded', amount: 900 }, behind);
 
-    // Delivered before the partial refund's own event, it is retried. After it, the partial refund admitted within the
-    // clock skew of the event may have come before or after it, so the unmarked event names no refund.
-    await env.deliverRetried([full]);
+    // The partial refund reached the provider before it, so the unmarked event is ambiguous whether it is delivered
+    // before or after the partial refund's own event, and is not retried.
+    await env.deliver([full]);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
     await env.deliver([refundEvent('evt_p300', env.charge, { providerRefundId: 'ref_partial_300', outcome: 'succeeded', amount: 300 })]);
     await env.deliver([full]);
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
@@ -2662,7 +2710,7 @@ describe('full refund events correlated by the BillFn refund the provider record
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
-  it('settles a lost-answer full refund by an unmarked event the provider dated after the success of the partial refund before it', async () => {
+  it('keeps a lost-answer full refund pending for an unmarked event the provider dated after the partial refund before it succeeded, and settles it by the marked one', async () => {
     let now = Date.parse(ADMITTED_AT);
     const env = await setup([SUBJECT], { now: () => new Date(now) });
     env.refundCharge.mockImplementation(async (input) => {
@@ -2680,8 +2728,13 @@ describe('full refund events correlated by the BillFn refund the provider record
     await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(2));
     now += 180_000;
 
-    // Both provider times order the partial refund's success before the event, within the clock skew of its admission.
-    await env.deliver([refundEvent('evt_full_900', env.charge, { providerRefundId: 'ref_full_900', outcome: 'succeeded', amount: 900 }, at(20))]);
+    // Provider dates are no proof of the balance the full refund ran against: the unmarked event is ambiguous.
+    await env.deliver([refundEvent('evt_unmarked_900', env.charge, { providerRefundId: 'ref_unmarked', outcome: 'succeeded', amount: 900 }, at(20))]);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
+    const billfnRefundId = await fullRefundId(env);
+    await env.deliver([
+      refundEvent('evt_full_900', env.charge, { providerRefundId: 'ref_full_900', outcome: 'succeeded', amount: 900, billfnRefundId }, at(20))
+    ]);
 
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full_900' });
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
@@ -2708,7 +2761,7 @@ describe('full refund events correlated by the BillFn refund the provider record
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['marked', 'unmarked'])('settles a lost-answer full refund after 60 partial refunds by a %s event', async (kind) => {
+  it.each(['before', 'after'])('settles a lost-answer full refund after 60 partial refunds by its marked event, an unmarked one %s their settlements leaving it pending', async (kind) => {
     const env = await setup();
     env.refundCharge.mockImplementation(async (input) => {
       await input.recordChargeTotal?.(2_000_000);
@@ -2722,29 +2775,30 @@ describe('full refund events correlated by the BillFn refund the provider record
       await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount });
     }
     await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
-    if (kind === 'unmarked') {
-      // The 500,001 and 14 of the 20,000 refunds failed; 45 succeeded.
-      for (const [index, amount] of amounts.entries()) {
-        const outcome = index < 15 ? 'failed' : 'succeeded';
-        await env.deliver([refundEvent(`evt_p${index}`, env.charge, { providerRefundId: `ref_partial_${index + 1}`, outcome, amount })]);
-      }
+    const unmarked = refundEvent('evt_unmarked', env.charge, { providerRefundId: 'ref_unmarked', outcome: 'succeeded', amount: 1_100_000 });
+    if (kind === 'before') {
+      await env.deliver([unmarked]);
     }
+    // The 500,001 and 14 of the 20,000 refunds failed; 45 succeeded.
+    for (const [index, amount] of amounts.entries()) {
+      const outcome = index < 15 ? 'failed' : 'succeeded';
+      await env.deliver([refundEvent(`evt_p${index}`, env.charge, { providerRefundId: `ref_partial_${index + 1}`, outcome, amount })]);
+    }
+    if (kind === 'after') {
+      await env.deliver([unmarked]);
+    }
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
 
-    const billfnRefundId = kind === 'marked' ? await fullRefundId(env) : undefined;
+    const billfnRefundId = await fullRefundId(env);
     await env.deliver([
-      refundEvent('evt_full', env.charge, {
-        providerRefundId: 'ref_full',
-        outcome: 'succeeded',
-        amount: 1_100_000,
-        ...(billfnRefundId ? { billfnRefundId } : {})
-      })
+      refundEvent('evt_full', env.charge, { providerRefundId: 'ref_full', outcome: 'succeeded', amount: 1_100_000, billfnRefundId })
     ]);
 
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full' });
     expect(env.refundCharge).toHaveBeenCalledTimes(61);
   });
 
-  it('decides an unmarked event for a full refund with 10,000 settled partial refunds before it within a second', async () => {
+  it('decides an unmarked event for a full refund with 10,000 settled partial refunds before it as ambiguous within a second', async () => {
     const env = await setup();
     env.refundCharge.mockImplementation(async (input) => {
       await input.recordChargeTotal?.(20_000_000);
@@ -2753,9 +2807,9 @@ describe('full refund events correlated by the BillFn refund the provider record
     await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
     const [ledger] = await env.rows<{ id: string; entries: Record<string, Record<string, unknown>> }>('refundLedgers');
     const refundId = await fullRefundId(env);
-    const predecessorIds = Array.from({ length: 10_000 }, (_, index) => `rfd_p${index}`);
+    const partialIds = Array.from({ length: 10_000 }, (_, index) => `rfd_p${index}`);
     const entries: Record<string, Record<string, unknown>> = {};
-    for (const [index, id] of predecessorIds.entries()) {
+    for (const [index, id] of partialIds.entries()) {
       entries[id] = {
         mode: 'custom',
         amount: 1,
@@ -2767,14 +2821,19 @@ describe('full refund events correlated by the BillFn refund the provider record
         settlement: { providerEventId: `evt_p${index}`, outcome: 'succeeded', occurredAt: '2026-11-30T08:00:00.000Z' }
       };
     }
-    entries[refundId] = { ...ledger!.entries[refundId], predecessorIds };
+    entries[refundId] = ledger!.entries[refundId]!;
     await env.db.updateMany({ model: 'refundLedgers', where: [{ field: 'id', operator: 'eq', value: ledger!.id }], data: { entries }, namespace: 'billfn' });
 
     const started = performance.now();
-    await env.deliver([refundEvent('evt_full', env.charge, { providerRefundId: 'ref_full', outcome: 'succeeded', amount: 19_990_000 })]);
+    await env.deliver([refundEvent('evt_unmarked', env.charge, { providerRefundId: 'ref_unmarked', outcome: 'succeeded', amount: 19_990_000 })]);
 
     expect(performance.now() - started).toBeLessThan(1_000);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
+    await env.deliver([
+      refundEvent('evt_full', env.charge, { providerRefundId: 'ref_full', outcome: 'succeeded', amount: 19_990_000, billfnRefundId: refundId })
+    ]);
     expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
   it("settles nothing by an event naming another charge's refund or another billing account, and the full refund by its own", async () => {
@@ -2891,31 +2950,308 @@ describe('deferred history retries across a queue cutover', () => {
     });
   });
 
-  it('stops running a deferred history retry without a queue after its last attempt', async () => {
-    const env = await setup();
-    await env.db.create({
-      model: 'reconciliationJobs',
-      data: {
-        id: 'rcj_spent',
-        kind: 'webhook-event',
-        status: 'failed',
-        provider: 'dodo',
-        providerEventId: 'evt_never_settles',
-        attempts: 12,
-        payload: { settlementDeferrals: 12 },
-        deferredHistoryRetry: 'unqueued',
-        createdAt: '2026-11-29T00:00:00.000Z',
-        updatedAt: '2026-11-29T00:00:00.000Z'
-      },
-      namespace: 'billfn'
-    });
-    const enqueued = await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
-    await env.billfn.runReconciliationJob({ jobId: enqueued.ok ? enqueued.data.job.id : '' });
+  it('marks a deferred history retry without a queue exhausted once its settlement has waited past the answer window, and runs it no more', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    heldAnswer(env);
+    void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    env.history.push(refundEvent('evt_history_spent', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
+    await backfill(env);
+    env.history.length = 0;
+    // Refunds of the charge keep a dispatch awaiting its answer, so the event keeps being deferred.
+    for (let run = 1; run <= 11; run += 1) {
+      now += 15_000;
+      if (run === 6) {
+        heldAnswer(env);
+        void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 200 });
+        await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(2));
+      }
+      await backfill(env);
+      const [retry] = await deferredRetries(env);
+      expect(retry).toMatchObject({ deferredHistoryRetry: run < 10 ? 'unqueued' : 'exhausted' });
+    }
 
-    expect((await env.rows<BillFnReconciliationJob>('reconciliationJobs')).find((job) => job.id === 'rcj_spent')).toMatchObject({
-      attempts: 12,
-      status: 'failed',
-      deferredHistoryRetry: 'exhausted'
+    const [retry] = await deferredRetries(env);
+    expect(retry).toMatchObject({ status: 'failed', attempts: 10 });
+    expect(Date.parse(String(retry!.payload?.firstDeferredAt))).toBe(Date.parse(ADMITTED_AT) + 15_000);
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+});
+
+/** Runs one notification history backfill without a queue. */
+async function backfill(env: Awaited<ReturnType<typeof setup>>) {
+  const enqueued = await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+  if (!enqueued.ok) {
+    throw new Error('expected a job');
+  }
+  await env.billfn.runReconciliationJob({ jobId: enqueued.data.job.id });
+}
+
+async function deferredRetries(env: Awaited<ReturnType<typeof setup>>) {
+  return (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).filter((job) => job.deferredHistoryRetry);
+}
+
+async function holdReceipts(env: Awaited<ReturnType<typeof setup>>, at: number) {
+  await env.db.updateMany({
+    model: 'webhookReceipts',
+    where: [],
+    data: { processingJobId: 'job_interrupted', processingClaimedAt: new Date(at).toISOString() },
+    namespace: 'billfn'
+  });
+}
+
+describe('unmarked full refund events after another refund of the charge reached the provider', () => {
+  const at = (seconds: number) => new Date(Date.parse(ADMITTED_AT) + seconds * 1_000).toISOString();
+  /** A 300 partial refund answered applied, then a full refund whose answer is lost, `gapMs` after it. */
+  async function lostAnswerAfterPartial(env: Awaited<ReturnType<typeof setup>>, advance: (ms: number) => void, gapMs: number) {
+    env.refundCharge.mockImplementation(async (input) => {
+      await input.recordChargeTotal?.(1200);
+      if (input.mode === 'full') {
+        return new Promise<BillFnProviderOperationResult>(() => undefined);
+      }
+      return { operationStatus: 'applied', providerRefundId: 'ref_partial_300' };
     });
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    advance(gapMs);
+    void env.billfn.refundCharge({ subject: SUBJECT });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(2));
+    advance(180_000);
+  }
+
+  it('keeps the full refund pending when a partial refund admitted 90 s before it succeeded after the event by provider time', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    await lostAnswerAfterPartial(env, (ms) => (now += ms), 90_000);
+    await env.deliver([refundEvent('evt_p300', env.charge, { providerRefundId: 'ref_partial_300', outcome: 'succeeded', amount: 300 }, at(115))]);
+    await env.deliver([refundEvent('evt_unmarked_900', env.charge, { providerRefundId: 'ref_unmarked_900', outcome: 'succeeded', amount: 900 }, at(95))]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
+    const billfnRefundId = await fullRefundId(env);
+    await env.deliver([
+      refundEvent('evt_full', env.charge, { providerRefundId: 'ref_full', outcome: 'succeeded', amount: 900, billfnRefundId }, at(95))
+    ]);
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_full' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the full refund pending for a whole-charge event when a partial refund that reached the provider later failed', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    await lostAnswerAfterPartial(env, (ms) => (now += ms), 10_000);
+    await env.deliver([refundEvent('evt_p300_failed', env.charge, { providerRefundId: 'ref_partial_300', outcome: 'failed', amount: 300 }, at(200))]);
+    await env.deliver([refundEvent('evt_unmarked_1200', env.charge, { providerRefundId: 'ref_unmarked_1200', outcome: 'succeeded', amount: 1200 }, at(20))]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it('decides an unmarked event while the partial refund before it is unresolved without retrying it', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    await lostAnswerAfterPartial(env, (ms) => (now += ms), 10_000);
+    await env.deliver([refundEvent('evt_unmarked_900', env.charge, { providerRefundId: 'ref_unmarked_900', outcome: 'succeeded', amount: 900 }, at(20))]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'pending' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it('settles the full refund by its marked failure whatever the partial refund before it did', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    await lostAnswerAfterPartial(env, (ms) => (now += ms), 90_000);
+    await env.deliver([refundEvent('evt_p300', env.charge, { providerRefundId: 'ref_partial_300', outcome: 'succeeded', amount: 300 }, at(115))]);
+    const billfnRefundId = await fullRefundId(env);
+    await env.deliver([refundEvent('evt_full', env.charge, { providerRefundId: 'ref_full', outcome: 'failed', amount: 1200, billfnRefundId }, at(95))]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'failed', providerRefundId: 'ref_full' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['as the only refund of the charge', undefined],
+    ['after a partial refund recorded as never sent', 'not_sent']
+  ])('settles a lost-answer full refund by an unmarked whole-charge event %s', async (_case, phase) => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    env.refundCharge.mockImplementation(async (input) => {
+      await input.recordChargeTotal?.(1200);
+      if (input.mode !== 'full') {
+        throw createBillFnError({ code: 'BILLFN_PROVIDER_ERROR', message: 'not sent', details: { refundDispatch: phase } });
+      }
+      return new Promise<BillFnProviderOperationResult>(() => undefined);
+    });
+    if (phase) {
+      await expect(env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 })).rejects.toBeDefined();
+    }
+    void env.billfn.refundCharge({ subject: SUBJECT });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(phase ? 2 : 1));
+    now += 180_000;
+    await env.deliver([refundEvent('evt_whole', env.charge, { providerRefundId: 'ref_whole', outcome: 'succeeded', amount: 1200 }, at(5))]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_whole' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(phase ? 2 : 1);
+  });
+});
+
+describe('deferred settlement retries spend a time window, apart from receipt contention', () => {
+  it.each([1_000, 15_000])('settles a history refund event without a queue after backfills %i ms apart before the answer', async (spacing) => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    const answer = heldAnswer(env);
+    const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    env.history.push(refundEvent('evt_history_rapid', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
+    const runs = Math.ceil(14_000 / spacing);
+    for (let run = 0; run < runs; run += 1) {
+      await backfill(env);
+      now += spacing;
+    }
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
+    await refund;
+    now += 15_000;
+    await backfill(env);
+
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_rapid' }) }
+    });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  async function queuedDeferral() {
+    let now = Date.parse(ADMITTED_AT);
+    const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now });
+    const env = await setup([SUBJECT], { queue, now: () => new Date(now) });
+    const worker = createBillFnReconciliationWorker(env.billfnConfig);
+    const answer = heldAnswer(env);
+    const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    env.history.push(refundEvent('evt_history_queued', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
+    await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+    await worker.runNext();
+    env.history.length = 0;
+    return { env, worker, queue, answer, refund, advance: (ms: number) => (now += ms), now: () => now };
+  }
+
+  it('settles a queued history retry deferred six times that then meets a held receipt, once the claim expires', async () => {
+    const { env, worker, answer, refund, advance, now } = await queuedDeferral();
+    for (let run = 0; run < 6; run += 1) {
+      advance(15_000);
+      await worker.runNext().catch(() => null);
+    }
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
+    await refund;
+    await holdReceipts(env, now());
+    advance(15_000);
+    await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+    for (let run = 0; run < 2; run += 1) {
+      advance(20 * 60 * 1000);
+      await worker.runNext().catch(() => null);
+    }
+
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_queued' }) }
+    });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('dead-letters a queued history retry and marks it exhausted only once its settlement has waited past the answer window', async () => {
+    const { env, worker, queue, advance } = await queuedDeferral();
+    const states: Array<string | undefined> = [];
+    for (let run = 1; run <= 11; run += 1) {
+      advance(15_000);
+      if (run === 6) {
+        // A second refund of the charge keeps a dispatch awaiting its answer past the first one's window.
+        heldAnswer(env);
+        void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 200 });
+        await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(2));
+      }
+      await worker.runNext().catch(() => null);
+      states.push((await deferredRetries(env))[0]!.deferredHistoryRetry);
+    }
+
+    expect(states).toEqual([...Array.from({ length: 9 }, () => 'queued'), 'exhausted', 'exhausted']);
+    const [retry] = await deferredRetries(env);
+    expect(retry).toMatchObject({ status: 'failed', attempts: 10 });
+    expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops a queued retry after five held receipts, each once the last claim may have expired, whatever its settlement window', async () => {
+    const { env, worker, queue, answer, refund, advance, now } = await queuedDeferral();
+    advance(15_000);
+    await worker.runNext().catch(() => null);
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
+    await refund;
+    const conflicts: number[] = [];
+    for (let run = 0; run < 5; run += 1) {
+      advance(run === 0 ? 15_000 : 15 * 60 * 1000);
+      // An interrupted runner keeps refreshing its claim on the receipt.
+      await holdReceipts(env, now());
+      await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+      conflicts.push(Number((await deferredRetries(env))[0]!.payload?.receiptConflicts));
+    }
+
+    expect(conflicts).toEqual([1, 2, 3, 4, 5]);
+    const [retry] = await deferredRetries(env);
+    expect(retry).toMatchObject({ status: 'failed', deferredHistoryRetry: 'exhausted' });
+    expect(Date.parse(String(retry!.payload?.firstDeferredAt))).toBe(Date.parse(ADMITTED_AT) + 15_000);
+    expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    expect((await env.refunds())[0]).toMatchObject({ status: 'succeeded' });
+  });
+
+  it('counts receipts held in a burst of backfills without a queue once per claim lease', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    const answer = heldAnswer(env);
+    const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    env.history.push(refundEvent('evt_history_burst', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
+    await backfill(env);
+    env.history.length = 0;
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
+    await refund;
+    await holdReceipts(env, now);
+    for (let run = 0; run < 10; run += 1) {
+      now += 1_000;
+      await backfill(env);
+    }
+    expect(await deferredRetries(env)).toEqual([
+      expect.objectContaining({ deferredHistoryRetry: 'unqueued', payload: expect.objectContaining({ receiptConflicts: 1 }) })
+    ]);
+
+    now += 16 * 60 * 1000;
+    await backfill(env);
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_burst' }) }
+    });
+  });
+
+  it('keeps the settlement window a retry recorded without a queue once it is moved onto one', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    heldAnswer(env);
+    void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    env.history.push(refundEvent('evt_history_window', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
+    await backfill(env);
+    env.history.length = 0;
+    now += 1_000;
+    await backfill(env);
+    const firstDeferredAt = (await deferredRetries(env))[0]!.payload?.firstDeferredAt;
+    expect(firstDeferredAt).toBe(new Date(Date.parse(ADMITTED_AT) + 1_000).toISOString());
+
+    const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now });
+    const queuedConfig = { ...env.billfnConfig, queue };
+    const worker = createBillFnReconciliationWorker(queuedConfig);
+    now += 15_000;
+    await createBillFn(queuedConfig).enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+    await worker.runNext();
+    await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated' } });
+
+    expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'queued', payload: expect.objectContaining({ firstDeferredAt }) });
   });
 });

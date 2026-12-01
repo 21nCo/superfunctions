@@ -862,8 +862,10 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * The jobs a history backfill recorded for events whose refund settlement it deferred, least recently tried first
    * (one that fails, or that a runner holds, moves behind the others), read by their own index. Without a queue nothing
    * else runs them, so every backfill runs them first, whatever its cursor: one still deferred, or whose receipt another
-   * runner holds, fails and waits for the next, until its last attempt. With a queue, a backfill puts those recorded
-   * while there was none on it.
+   * runner holds, fails and waits for the next. Its budget is held on its job record and spent by time, not by runs
+   * (`webhookRetryExhausted`), so backfills close together spend none of it; it is marked exhausted only once that
+   * budget is spent (`exhaustWebhookRetry`). With a queue, a backfill puts those recorded while there was none on it,
+   * keeping their budget.
    */
   async function runDeferredHistoryRetries(provider: BillingProviderName, assertLease: ReconciliationLeaseGuard) {
     const retries = await deps.db.findMany<BillFnReconciliationJob>({
@@ -888,26 +890,31 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         await setDeferredHistoryRetry(retry, 'queued');
         continue;
       }
-      // Only runs that reached the settlement count: one whose receipt another runner held is tried again.
-      const deferrals = typeof retry.payload?.settlementDeferrals === 'number' ? retry.payload.settlementDeferrals : 0;
-      if (deferrals >= REFUND_SETTLEMENT_MAX_QUEUE_ATTEMPTS) {
-        // As a queue dead-letters it: the event stays unprocessed and its refund unsettled, for an operator.
-        await setDeferredHistoryRetry(retry, 'exhausted');
-        deps.metrics.track('refund.settlement.unmatched', { provider, jobId: retry.id, reason: 'deferred_retry_exhausted' });
-        continue;
-      }
       await runReconciliationJobInternal(retry.id).catch(async (error: unknown) => {
         deps.metrics.track('reconciliation.event.skipped', { provider, jobId: retry.id, reason: 'deferred_retry_pending' });
-        if (isRefundSettlementDeferred(error)) {
-          await deps.db.updateMany({
-            model: TABLES.reconciliationJobs,
-            where: [{ field: 'id', operator: 'eq', value: retry.id }],
-            data: { payload: { ...retry.payload, settlementDeferrals: deferrals + 1 } },
-            namespace: deps.namespace
-          });
+        if (isRefundSettlementDeferred(error) || isReconciliationLeaseConflict(error)) {
+          // As a queue dead-letters it: the event stays unprocessed and its refund unsettled, for an operator.
+          await exhaustWebhookRetry(retry.id, error, false);
         }
       });
     }
+  }
+
+  /**
+   * After a webhook event job's run failed on a deferred settlement or a held receipt: whether that failure's retry
+   * budget (on its job record, `webhookRetryExhausted`) is spent, or `force`d by the queue's delivery backstop. A spent
+   * deferred history retry is marked `exhausted`.
+   */
+  async function exhaustWebhookRetry(jobId: string, error: unknown, force: boolean) {
+    const job = await getReconciliationJobRecord(deps, jobId);
+    if (!job || job.status !== 'failed' || (!force && !webhookRetryExhausted(job, error, deps.now().getTime()))) {
+      return force;
+    }
+    if (job.deferredHistoryRetry && job.deferredHistoryRetry !== 'exhausted') {
+      await setDeferredHistoryRetry(job, 'exhausted');
+      deps.metrics.track('refund.settlement.unmatched', { provider: job.provider, jobId, reason: 'deferred_retry_exhausted' });
+    }
+    return true;
   }
 
   async function setDeferredHistoryRetry(job: BillFnReconciliationJob, value: 'queued' | 'exhausted') {
@@ -1024,6 +1031,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     } catch (error) {
       let failed = 0;
       try {
+        const failedAt = toIsoString(deps.now());
+        const payload = job.kind === 'webhook-event' ? webhookRetryPayload(job, error, failedAt) : undefined;
         failed = await deps.db.updateMany({
           model: TABLES.reconciliationJobs,
           where: [
@@ -1034,7 +1043,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           data: {
             status: 'failed',
             error: error instanceof Error ? error.message : String(error),
-            updatedAt: toIsoString(deps.now())
+            updatedAt: failedAt,
+            ...(payload ? { payload } : {})
           },
           namespace: deps.namespace
         });
@@ -2004,7 +2014,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     service: deliveringLifecycleEvents(deps.lifecycle, service),
     now,
     runReconciliationJob: (jobId: string, onLeaseRenewed?: ReconciliationLeaseGuard) =>
-      deps.lifecycle.deliverAfter(() => runReconciliationJobInternal(jobId, onLeaseRenewed))
+      deps.lifecycle.deliverAfter(() => runReconciliationJobInternal(jobId, onLeaseRenewed)),
+    exhaustWebhookRetry
   };
 }
 
@@ -2100,7 +2111,7 @@ function isQueueLeaseLost(error: unknown): boolean {
 }
 
 export function createBillFnReconciliationWorker(config: BillFnConfig) {
-  const { service, now, runReconciliationJob } = createBillFnServiceWithInternals(config);
+  const { service, now, runReconciliationJob, exhaustWebhookRetry } = createBillFnServiceWithInternals(config);
   const queue = config.queue;
 
   async function runQueuedJob(job: BillFnQueuedJob, onLeaseRenewed?: ReconciliationLeaseGuard) {
@@ -2162,6 +2173,25 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             await queue.enqueue(RECONCILIATION_QUEUE, claimed.payload);
             await queue.ack(claimed.id, fence);
           } else if (
+            claimed.payload.type === 'webhook-event' &&
+            claimed.payload.jobId &&
+            (isReconciliationLeaseConflict(error) || isRefundSettlementDeferred(error))
+          ) {
+            // A webhook event job's retries are bounded by its job record, which keeps its settlement window and its
+            // receipt contention apart (`webhookRetryExhausted`), not by this message's deliveries, which are only a
+            // backstop above both.
+            const exhausted = await exhaustWebhookRetry(
+              claimed.payload.jobId,
+              error,
+              claimed.attempt >= WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS
+            );
+            if (exhausted) {
+              await queue.fail(claimed.id, { deadLetter: true, reason, ...fence });
+            } else {
+              const delayMs = isRefundSettlementDeferred(error) ? REFUND_SETTLEMENT_RETRY_MS : RECONCILIATION_JOB_CLAIM_LEASE_MS;
+              await queue.fail(claimed.id, { retryAt: now().getTime() + delayMs, reason, ...fence });
+            }
+          } else if (
             isReconciliationLeaseConflict(error) &&
             claimed.attempt < RECONCILIATION_QUEUE_MAX_LEASE_CONFLICT_ATTEMPTS
           ) {
@@ -2171,9 +2201,6 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
               reason,
               ...fence
             });
-          } else if (isRefundSettlementDeferred(error) && claimed.attempt < REFUND_SETTLEMENT_MAX_QUEUE_ATTEMPTS) {
-            // The event's refund settlement waits for a dispatch answer; it is deferred for at most the answer window.
-            await queue.fail(claimed.id, { retryAt: now().getTime() + REFUND_SETTLEMENT_RETRY_MS, reason, ...fence });
           } else {
             // Failed runs, including domain conflicts, are not redelivered; the
             // reconciliation job record keeps its own status.
@@ -4554,14 +4581,6 @@ interface RefundLedgerEntry {
   settlement?: { providerEventId?: string; outcome: 'succeeded' | 'failed'; occurredAt?: string; source?: 'provider_read' };
   /** A refund stored before ledgers existed (a row without `dispatchReference`), copied from its row. */
   legacy?: boolean;
-  /**
-   * For a full refund: the ids of the charge's other refunds in the ledger when it was admitted, replaced by those in it
-   * when it read the charge total just before it was sent, and (once, by its answer or failure) by those in it when its
-   * dispatch ended. Only these could have reached the provider before it ran the full refund, so only their settled
-   * outcomes decide what it refunded when its event names neither a refund id BillFn knows nor a BillFn refund
-   * (`agreesWithRefundSettlement`).
-   */
-  predecessorIds?: string[];
 }
 
 interface RefundLedgerKey {
@@ -5015,8 +5034,7 @@ async function admitRefund(deps: ServiceDeps, key: RefundLedgerKey, refund: Bill
         ...(refund.amount !== undefined ? { amount: refund.amount } : {}),
         status: 'pending',
         operationStatus: 'unknown',
-        sentAt: toIsoString(deps.now()),
-        ...(refund.mode === 'full' ? { predecessorIds: Object.keys(ledger.entries) } : {})
+        sentAt: toIsoString(deps.now())
       };
       return true;
     });
@@ -5102,7 +5120,7 @@ async function reconcileStoredRefund(deps: ServiceDeps, stored: BillFnRefund): P
  * never sent meanwhile) it throws a not-sent 409. For a full refund the same ledger write decides again whether the
  * charge's other live partial refunds cover that total (which refunds stored before ledgers existed could not say at
  * admission): if they do, the refund is recorded as never sent and the call answers 409 before the adapter sends
- * anything; if not, the refunds in the ledger then are recorded as the full refund's `predecessorIds`.
+ * anything.
  */
 async function recordRefundChargeTotal(deps: ServiceDeps, key: RefundLedgerKey, refund: BillFnRefund, amount: unknown) {
   const total = readPositiveAmount(amount);
@@ -5141,12 +5159,6 @@ async function recordRefundChargeTotal(deps: ServiceDeps, key: RefundLedgerKey, 
         ledger.entries[refund.id] = { ...unsentLedgerEntry(refund, deps.now(), covered), sentAt: entry.sentAt };
         refusal = covered;
         return true;
-      }
-      // The last write before the adapter sends it: every refund admitted by now may reach the provider first.
-      const predecessorIds = Object.keys(ledger.entries).filter((id) => id !== refund.id);
-      if (entry.predecessorIds?.join() !== predecessorIds.join()) {
-        entry.predecessorIds = predecessorIds;
-        changed = true;
       }
       return changed;
     });
@@ -5218,7 +5230,6 @@ async function recordRefundDispatchFailure(deps: ServiceDeps, key: RefundLedgerK
       if (!entry || entry.answered) {
         return false;
       }
-      recordPredecessorsAtAnswer(ledger, refund.id, entry);
       entry.answered = true;
       entry.dispatchError = {
         ...describeDispatchError(error),
@@ -5239,13 +5250,6 @@ async function recordRefundDispatchFailure(deps: ServiceDeps, key: RefundLedgerK
     // Reported below.
   }
   deps.metrics.track('refund.failure_not_recorded', { provider: refund.provider });
-}
-
-/** With a full refund's first answer, records which other refunds of the charge it could have followed at the provider. */
-function recordPredecessorsAtAnswer(ledger: RefundLedger, refundId: string, entry: RefundLedgerEntry) {
-  if (entry.mode === 'full' && !entry.answered) {
-    entry.predecessorIds = Object.keys(ledger.entries).filter((id) => id !== refundId);
-  }
 }
 
 function describeDispatchError(error: unknown): Record<string, unknown> {
@@ -5280,7 +5284,6 @@ async function recordRefundDispatchResult(
         deps.metrics.track('refund.settlement.misattributed', { provider: refund.provider });
         delete entry.settlement;
       }
-      recordPredecessorsAtAnswer(ledger, refund.id, entry);
       entry.answered = true;
       if (!entry.settlement) {
         entry.status = status;
@@ -5578,7 +5581,55 @@ function findLedgerRefundById(ledger: RefundLedger, providerRefundId: string) {
 const REFUND_ANSWER_WINDOW_MS = 120_000;
 /** When a queued event whose refund settlement was deferred is delivered again, and how often at most. */
 const REFUND_SETTLEMENT_RETRY_MS = 15_000;
-const REFUND_SETTLEMENT_MAX_QUEUE_ATTEMPTS = 12;
+/** How long after its first deferred settlement a webhook event job is retried: past the answer window, then once more. */
+const REFUND_SETTLEMENT_RETRY_WINDOW_MS = REFUND_ANSWER_WINDOW_MS + REFUND_SETTLEMENT_RETRY_MS;
+/**
+ * Runs of a webhook event job refused by a held receipt before it stops. One counts only once the claim the last one met
+ * may have expired (`WEBHOOK_RECEIPT_CLAIM_LEASE_MS`), so the bound outlasts a held claim several times over.
+ */
+const WEBHOOK_EVENT_MAX_RECEIPT_CONFLICTS = 5;
+/** Deliveries of a webhook event job's queue message before it is dead-lettered whatever its budget: above both bounds. */
+const WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS = 40;
+
+/**
+ * A webhook event job's retry budget, held on its job record so it survives a move between the paths that run it:
+ * when its refund settlement was first deferred, and how many runs a held receipt refused (and when the last was).
+ */
+function webhookRetryBudget(job: BillFnReconciliationJob) {
+  const payload = job.payload ?? {};
+  return {
+    firstDeferredAt: typeof payload.firstDeferredAt === 'string' ? Date.parse(payload.firstDeferredAt) : Number.NaN,
+    receiptConflicts: typeof payload.receiptConflicts === 'number' ? payload.receiptConflicts : 0,
+    receiptConflictAt: typeof payload.receiptConflictAt === 'string' ? Date.parse(payload.receiptConflictAt) : Number.NaN
+  };
+}
+
+/**
+ * Whether a webhook event job has spent the retries of the failure it just met: a deferred settlement once it has been
+ * deferred for `REFUND_SETTLEMENT_RETRY_WINDOW_MS`, a held receipt once held receipts refused it
+ * `WEBHOOK_EVENT_MAX_RECEIPT_CONFLICTS` times. Neither spends the other's budget, and how often it ran does not count.
+ */
+function webhookRetryExhausted(job: BillFnReconciliationJob, error: unknown, now: number) {
+  const budget = webhookRetryBudget(job);
+  return isRefundSettlementDeferred(error)
+    ? now - budget.firstDeferredAt >= REFUND_SETTLEMENT_RETRY_WINDOW_MS
+    : budget.receiptConflicts >= WEBHOOK_EVENT_MAX_RECEIPT_CONFLICTS;
+}
+
+/** A webhook event job's payload with a failed run recorded in its retry budget; none when the failure spends neither. */
+function webhookRetryPayload(job: BillFnReconciliationJob, error: unknown, at: string) {
+  if (isRefundSettlementDeferred(error)) {
+    return typeof job.payload?.firstDeferredAt === 'string' ? undefined : { ...job.payload, firstDeferredAt: at };
+  }
+  if (isReconciliationLeaseConflict(error)) {
+    const budget = webhookRetryBudget(job);
+    if (Date.parse(at) - budget.receiptConflictAt < WEBHOOK_RECEIPT_CLAIM_LEASE_MS) {
+      return undefined;
+    }
+    return { ...job.payload, receiptConflicts: budget.receiptConflicts + 1, receiptConflictAt: at };
+  }
+  return undefined;
+}
 const refundSettlementDeferrals = new WeakSet<object>();
 
 function refundSettlementDeferred() {
@@ -5628,10 +5679,11 @@ const REFUND_EVENT_CLOCK_SKEW_MS = 60_000;
  * settles, for succeeded and failed alike, an entry only when it is the ledger's single unsettled refund without a
  * provider refund id that may have reached the provider (whatever its mode, amount or status; two or more are
  * `ambiguous`), its dispatch answered (or
- * its answer window passed), its amount agrees with the event's and the event's provider time
- * (`settlement.occurredAt`) precedes its admission by no more than `REFUND_EVENT_CLOCK_SKEW_MS`. A redelivery names the
- * refunds the event already settled. `defer` while a dispatch of the charge still awaits the answer that may name the
- * event's refund.
+ * its answer window passed), its amount agrees with the event's (`agreesWithRefundSettlement`; a full refund that
+ * another refund of the charge may have preceded at the provider is `ambiguous` and stays pending until its own marked
+ * event settles it) and the event's provider time (`settlement.occurredAt`) precedes its admission by no more than
+ * `REFUND_EVENT_CLOCK_SKEW_MS`. A redelivery names the refunds the event already settled. `defer` while a dispatch of
+ * the charge still awaits the answer that may name the event's refund.
  */
 function correlateRefundSettlement(
   ledger: RefundLedger,
@@ -5676,13 +5728,12 @@ function correlateRefundSettlement(
   }
   const [id, entry] = unnamed[0]!;
   const eventTime = settlement.occurredAt ? parseProviderEventTime(settlement.occurredAt) : null;
-  const agrees =
-    eventTime !== null &&
-    eventTime >= (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS &&
-    agreesWithRefundSettlement(ledger, id, entry, settlement, eventTime);
-  // A full refund whose remainder waits on another refund's settlement is retried rather than dropped.
-  if (agrees === 'undecided') {
-    return 'defer';
+  if (eventTime === null || eventTime < (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS) {
+    return 'unmatched';
+  }
+  const agrees = agreesWithRefundSettlement(ledger, id, entry, settlement);
+  if (agrees === 'ambiguous') {
+    return 'ambiguous';
   }
   return agrees ? [id] : 'unmatched';
 }
@@ -5703,58 +5754,31 @@ function awaitsRefundSettlement(entry: RefundLedgerEntry) {
 
 /**
  * Whether a refund could be the one a refund event naming an unknown refund id (and no BillFn refund) reports. A
- * partial refund agrees only by the event's amount; an event without an amount, succeeded or failed alike, agrees only
- * with a full refund it does not call partial. A full refund agrees with one amount only: the charge total the provider
- * reported less the partial refunds that could have reached the provider before it ran the full refund
- * (`predecessorIds`, admitted no later than the event's provider time plus `REFUND_EVENT_CLOCK_SKEW_MS`) and that it
- * settled succeeded; one it settled failed is not subtracted, and one that succeeded within that skew of the event's
- * time, which may have come before or after it, leaves no remainder the event can be matched to unless the provider
- * dated its success before the event. While any of them has no
- * settlement the answer is `undecided`, and the event is retried until their own events settle them. Without a reported
- * charge total, an event the provider calls partial is not a full refund's.
+ * partial refund agrees only by the event's amount. A full refund settles by identity (its provider refund id, the
+ * BillFn refund the provider's record names, or a whole-transaction scope); BillFn cannot tell what balance the provider
+ * refunded when it ran, since another refund of the charge that reached the provider may have held or taken part of it
+ * whatever its later outcome. So an unmarked event agrees with a full refund only when no other refund of the charge
+ * (legacy refunds included) may have reached the provider, and then only with the charge total the provider reported or,
+ * without an amount or a reported total, when the event does not call itself partial. With any such other refund the
+ * answer is `ambiguous`: nothing is settled or retried, and the full refund stays pending, holding later full refunds at
+ * 409, until its own marked event settles it (recovering an ambiguous one is deferred to BILL-16).
  */
 function agreesWithRefundSettlement(
   ledger: RefundLedger,
   refundId: string,
   entry: RefundLedgerEntry,
-  settlement: BillFnParsedRefundSettlement,
-  eventTime: number
-): boolean | 'undecided' {
-  const full = entry.mode === 'full';
-  if (settlement.amount === undefined) {
-    return full && settlement.partial !== true;
+  settlement: BillFnParsedRefundSettlement
+): boolean | 'ambiguous' {
+  if (entry.mode !== 'full') {
+    return settlement.amount !== undefined && entry.amount === settlement.amount;
   }
-  if (!full) {
-    return entry.amount === settlement.amount;
+  if (Object.entries(ledger.entries).some(([id, other]) => id !== refundId && reachedProvider(other))) {
+    return 'ambiguous';
   }
-  const total = ledger.chargeTotal;
-  if (total === undefined) {
+  if (settlement.amount === undefined || ledger.chargeTotal === undefined) {
     return settlement.partial !== true;
   }
-  let refunded = 0;
-  for (const id of entry.predecessorIds ?? Object.keys(ledger.entries).filter((other) => other !== refundId)) {
-    const other = ledger.entries[id];
-    if (!other || other.mode === 'full' || typeof other.amount !== 'number' || !reachedProvider(other)) {
-      continue;
-    }
-    const admittedAt = Date.parse(other.sentAt) || 0;
-    // One admitted later than the provider dates the event, allowing for clock skew, came after it.
-    if (admittedAt - REFUND_EVENT_CLOCK_SKEW_MS > eventTime) {
-      continue;
-    }
-    const outcome = settledOutcome(other);
-    if (!outcome) {
-      return 'undecided';
-    }
-    // Within the clock skew of the event either order is possible, unless the provider dated its success earlier, so a
-    // refunded one leaves no single remainder.
-    const settledAt = other.settlement?.occurredAt ? parseProviderEventTime(other.settlement.occurredAt) : null;
-    if (outcome === 'succeeded' && admittedAt + REFUND_EVENT_CLOCK_SKEW_MS > eventTime && !(settledAt !== null && settledAt < eventTime)) {
-      return false;
-    }
-    refunded += outcome === 'succeeded' ? other.amount : 0;
-  }
-  return settlement.amount === total - refunded;
+  return settlement.amount === ledger.chargeTotal;
 }
 
 /** Whether a refund may exist at the provider: not recorded as never sent, nor refused without being created. */
@@ -5764,20 +5788,6 @@ function reachedProvider(entry: RefundLedgerEntry) {
     dispatchError?.refundDispatch !== 'not_sent' &&
     (dispatchError?.refundDispatch !== 'refused' || dispatchError.providerRefundCreated === true)
   );
-}
-
-/**
- * A refund's outcome at the provider as far as BillFn knows it: its settlement, a dispatch that failed, or what a
- * refund stored before ledgers existed records; none while the provider has not settled it.
- */
-function settledOutcome(entry: RefundLedgerEntry): 'succeeded' | 'failed' | undefined {
-  if (entry.settlement) {
-    return entry.settlement.outcome;
-  }
-  if (entry.status === 'failed' || (entry.legacy && entry.status === 'succeeded')) {
-    return entry.status;
-  }
-  return undefined;
 }
 
 async function createSubscriptionChangeRequestRecord(

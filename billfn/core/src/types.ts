@@ -405,7 +405,8 @@ export interface BillFnReconciliationJob {
   /**
    * Set on the webhook event job a history backfill records for an event whose refund settlement it deferred:
    * `queued` once it is on the queue, `unqueued` while only a backfill without a queue runs it (a backfill with a queue
-   * moves it onto the queue), `exhausted` after its last attempt.
+   * moves it onto the queue), `exhausted` once the retry budget its payload holds is spent: its settlement deferred past
+   * the answer window (`firstDeferredAt`), or held receipts refusing it too often (`receiptConflicts`), never a run count.
    */
   deferredHistoryRetry?: 'queued' | 'unqueued' | 'exhausted';
   createdAt: string;
@@ -504,7 +505,9 @@ export interface BillFnParsedRefundSettlement {
   /**
    * When the provider issued the event, on the provider's clock: it orders the refund's settlements (an event without
    * it is undated, and a failed one never replaces a succeeded one), and an event naming a refund id BillFn does not know settles a refund only with it,
-   * and only one admitted no later than this time (allowing 60 seconds of clock skew).
+   * and only one admitted no later than this time (allowing 60 seconds of clock skew). Such an event without
+   * `billfnRefundId` settles a full refund only when no other refund of its charge may have reached the provider and it
+   * reports the whole charge; otherwise it is ambiguous and the full refund waits for its own marked event.
    */
   occurredAt?: string;
   /**
