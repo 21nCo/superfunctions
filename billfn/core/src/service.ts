@@ -888,15 +888,25 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         await setDeferredHistoryRetry(retry, 'queued');
         continue;
       }
-      if (retry.attempts >= REFUND_SETTLEMENT_MAX_QUEUE_ATTEMPTS) {
+      // Only runs that reached the settlement count: one whose receipt another runner held is tried again.
+      const deferrals = typeof retry.payload?.settlementDeferrals === 'number' ? retry.payload.settlementDeferrals : 0;
+      if (deferrals >= REFUND_SETTLEMENT_MAX_QUEUE_ATTEMPTS) {
         // As a queue dead-letters it: the event stays unprocessed and its refund unsettled, for an operator.
         await setDeferredHistoryRetry(retry, 'exhausted');
         deps.metrics.track('refund.settlement.unmatched', { provider, jobId: retry.id, reason: 'deferred_retry_exhausted' });
         continue;
       }
-      await runReconciliationJobInternal(retry.id).catch(() =>
-        deps.metrics.track('reconciliation.event.skipped', { provider, jobId: retry.id, reason: 'deferred_retry_pending' })
-      );
+      await runReconciliationJobInternal(retry.id).catch(async (error: unknown) => {
+        deps.metrics.track('reconciliation.event.skipped', { provider, jobId: retry.id, reason: 'deferred_retry_pending' });
+        if (isRefundSettlementDeferred(error)) {
+          await deps.db.updateMany({
+            model: TABLES.reconciliationJobs,
+            where: [{ field: 'id', operator: 'eq', value: retry.id }],
+            data: { payload: { ...retry.payload, settlementDeferrals: deferrals + 1 } },
+            namespace: deps.namespace
+          });
+        }
+      });
     }
   }
 
@@ -5698,7 +5708,8 @@ function awaitsRefundSettlement(entry: RefundLedgerEntry) {
  * reported less the partial refunds that could have reached the provider before it ran the full refund
  * (`predecessorIds`, admitted no later than the event's provider time plus `REFUND_EVENT_CLOCK_SKEW_MS`) and that it
  * settled succeeded; one it settled failed is not subtracted, and one that succeeded within that skew of the event's
- * time, which may have come before or after it, leaves no remainder the event can be matched to. While any of them has no
+ * time, which may have come before or after it, leaves no remainder the event can be matched to unless the provider
+ * dated its success before the event. While any of them has no
  * settlement the answer is `undecided`, and the event is retried until their own events settle them. Without a reported
  * charge total, an event the provider calls partial is not a full refund's.
  */
@@ -5735,8 +5746,10 @@ function agreesWithRefundSettlement(
     if (!outcome) {
       return 'undecided';
     }
-    // Within the clock skew of the event either order is possible, so a refunded one leaves no single remainder.
-    if (outcome === 'succeeded' && admittedAt + REFUND_EVENT_CLOCK_SKEW_MS > eventTime) {
+    // Within the clock skew of the event either order is possible, unless the provider dated its success earlier, so a
+    // refunded one leaves no single remainder.
+    const settledAt = other.settlement?.occurredAt ? parseProviderEventTime(other.settlement.occurredAt) : null;
+    if (outcome === 'succeeded' && admittedAt + REFUND_EVENT_CLOCK_SKEW_MS > eventTime && !(settledAt !== null && settledAt < eventTime)) {
       return false;
     }
     refunded += outcome === 'succeeded' ? other.amount : 0;
