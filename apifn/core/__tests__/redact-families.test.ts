@@ -2177,3 +2177,152 @@ describe("local review round 15: one written-offset mask ledger per reference", 
     });
   });
 });
+
+/**
+ * Local review round 16, on the ledger reset: a spanning candidate's encoded slashes, read and budget decided before any
+ * view work, a userinfo removal over an overlapping marker, a file URL's authority as the parser reads it, and a URL
+ * token in text or a body leaf read into a ledger whether or not it has a query, fragment or userinfo.
+ */
+describe("local review round 16: ledger cells", () => {
+  const word = (...parts: string[]): string => parts.join("-");
+  const hop = "https://example.test/a/b/c";
+  const P = fake("private");
+  const registryOf = (...values: string[]): CredentialRegistry => {
+    const registry = createCredentialRegistry();
+    for (const value of values) registry.add(value);
+    return registry;
+  };
+  const location = (ref: string, registry?: CredentialRegistry): string => redactHeaders({ location: ref }, { registry, base: hop }).location;
+  const collected = (ref: string): string => {
+    const registry = createCredentialRegistry();
+    registry.collectResponse({ status: 302, url: hop, headers: { location: ref } });
+    return registry.scrub(`echo ${P}`);
+  };
+  const segments = (ref: string): number => new URL(ref, hop).pathname.split("/").length;
+
+  describe("structured-url-credential-provenance: a scheme then any written or encoded slashes starts a spanning URL", () => {
+    const cases = ["demo:", "https:", "custom:"].flatMap((lead) =>
+      ["%2F", "%2f%2f", "%2F/", "/", "%5C"].flatMap((slashes) => ["matrix value", "keyed head", "after an unchanged candidate"].map((position) => [lead, slashes, position] as const)),
+    );
+
+    it.each(cases)("%s%s as a %s: the userinfo is removed and captured, and the target keeps its segments", (lead, slashes, position) => {
+      const value = `${lead}${slashes}/u:${P}@other.example.test/p`;
+      const ref = position === "matrix value" ? `../x;other=${value}` : position === "keyed head" ? `../x/other=${value}` : `../x;next=custom:;other=${value}`;
+      const out = location(ref);
+      expect(out).not.toContain(P);
+      expect(segments(out)).toBe(segments(ref));
+      expect(collected(ref)).toBe(`echo ${REDACTED}`);
+    });
+  });
+
+  describe("redirect-target-encoded-segment-rewrite: a userinfo removal wins over a marker it overlaps", () => {
+    const user = word("test", "user", "name");
+    const values: Array<[string, string]> = [["password", P], ["user", user], ["user:password", `${user}:${P}`], ["a value crossing @ into the host", `${P}@other`]];
+    const cases = values.flatMap(([label]) => ["absolute", "scheme-relative", "relative with a nested URL"].flatMap((form) => ["", ":00443", ":8443"].map((port) => [label, form, port] as const)));
+
+    it.each(cases)("%s registered, %s Location, port %j: it parses to the same host, port and path, minus the userinfo", (label, form, port) => {
+      const core = `//${user}:${P}@other.example.test${port}/cb`;
+      const ref = form === "absolute" ? `https:${core}?x=1` : form === "scheme-relative" ? `${core}?x=1` : `../x/next=https:${core}?x=1`;
+      const out = location(ref, registryOf(values.find(([name]) => name === label)![1]));
+      expect(out).not.toContain(P);
+      expect(out).not.toContain(user);
+      if (form === "relative with a nested URL") return void expect(segments(out)).toBe(segments(ref));
+      // A value crossing into the host masks the host whole, as a known host is masked; the port stays as written.
+      if (label.startsWith("a value")) return void expect(out).toMatch(/^(?:https:)?\/\/\[REDACTED\](?::00443|:8443)?\/cb\?x=1$/);
+      const [before, after] = [new URL(ref, hop), new URL(out, hop)];
+      expect([after.host, after.pathname, after.search]).toEqual([before.host, before.pathname, before.search]);
+    });
+  });
+
+  describe("url-file-authority-boundary: a file URL's host and userinfo only where the parser reads them", () => {
+    const cases = [2, 3, 4].flatMap((slashes) => ["redactUrl", "Location", "capture"].map((entry) => [slashes, entry] as const));
+
+    it.each(cases)("file: then %i slashes and @ in the first path segment, %s", (slashes, entry) => {
+      const name = word("readme", "text");
+      const ref = `file:${"/".repeat(slashes)}${name}@example.test/data`;
+      const parsed = (() => {
+        try {
+          return new URL(ref);
+        } catch {
+          return undefined;
+        }
+      })();
+      if (entry === "capture") {
+        const registry = createCredentialRegistry();
+        let complete = true;
+        try {
+          registry.collectResponse({ status: 302, url: hop, headers: { location: ref } });
+        } catch {
+          complete = false;
+        }
+        // A path is never a credential; a URL the parser rejects (file://name@host) fails closed.
+        return void expect(complete ? registry.scrub(`${name} here`) : "rejected").toBe(parsed ? `${name} here` : "rejected");
+      }
+      const out = entry === "redactUrl" ? redactUrl(ref) : location(ref);
+      if (!parsed) return void expect(out).not.toContain(name);
+      expect(out).toBe(ref);
+      expect(new URL(out).pathname).toBe(parsed.pathname);
+    });
+  });
+
+  describe("path-nested-url-reading-cost: read and budget are decided before any per-candidate view work", () => {
+    const time = (work: () => void): number => {
+      const start = performance.now();
+      work();
+      return performance.now() - start;
+    };
+    const shapes: Array<[string, (n: number) => string]> = [
+      ["distinct matrix candidates then a slash run", (n) => `https://h.example.test/a${Array.from({ length: n }, (_, k) => `;x=c${k}:`).join("")}${"/".repeat(n)}h.example.test/p`],
+      ["distinct matrix candidates then a long authority", (n) => `https://h.example.test/a${Array.from({ length: n }, (_, k) => `;x=c${k}:`).join("")}//${"h".repeat(4 * n)}.example.test/p`],
+      ["distinct keyed heads then a slash run", (n) => `https://h.example.test${Array.from({ length: n }, (_, k) => `/next=c${k}:`).join("")}${"/".repeat(n)}h/p`],
+    ];
+
+    it.each(shapes)("%s: 4x the input takes well under 16x the time", (_, shape) => {
+      for (const n of [500, 2_000]) redactUrl(shape(n));
+      const [small, large] = [time(() => redactUrl(shape(4_000))), time(() => redactUrl(shape(16_000)))];
+      expect(large / Math.max(small, 1)).toBeLessThan(10);
+    });
+
+    it("fails closed past the bound without capturing as complete", () => {
+      const ref = `https://h.example.test/a${Array.from({ length: 80 }, (_, k) => `;x=c${k}:`).join("")}//u:${P}@o.example.test/p`;
+      expect(redactUrl(ref)).not.toContain(P);
+      expect(() => createCredentialRegistry().collectRequest({ url: ref })).toThrow();
+    });
+  });
+
+  describe("url-registry-raw-decoded-span-union: a URL token in text or a body leaf gets redactUrl's ledger reading", () => {
+    const V = fake("hidden");
+    const spellings: Array<[string, string, string, string[]]> = [
+      ["an encoded escape", V, V.replace(/-/g, "%2D"), ["hidden"]],
+      ["a mixed-case escape", V, V.replace("-", "%2d").replace(/-/g, "%2D"), ["hidden"]],
+      ["%2F inside", word("test", "left") + "/" + word("test", "right"), `${word("test", "left")}%2F${word("test", "right")}`, ["left", "right"]],
+      ["a %2e%2E dot segment", `${word("test", "left")}/../${word("test", "right")}`, `${word("test", "left")}/%2e%2E/${word("test", "right")}`, ["left", "right"]],
+    ];
+    const cases = ["https://h.example.test/a/", "//h.example.test/a/", "/a/"].flatMap((lead) =>
+      spellings.flatMap(([spelling]) => ["", "/x", "?r=1"].flatMap((suffix) => ["redactText", "JSON string leaf", "form value"].map((carrier) => [lead, spelling, suffix, carrier] as const))),
+    );
+
+    it.each(cases)("%s + %s + %j in a %s: no part of the value is emitted, the suffix stays", (lead, spelling, suffix, carrier) => {
+      const [, value, written, parts] = spellings.find(([name]) => name === spelling)!;
+      const ref = lead + written + suffix;
+      const registry = registryOf(value);
+      const out =
+        carrier === "redactText"
+          ? redactText(`see ${ref} done`, { registry })
+          : carrier === "JSON string leaf"
+            ? redactBodyIn(JSON.stringify({ next: ref }), contextOf({ registry }), "application/json")
+            : decodeURIComponent(redactBodyIn(`next=${encodeURIComponent(ref)}&x=1`, contextOf({ registry }), "application/x-www-form-urlencoded"));
+      const decoded = decodeURIComponent(out.replace(/%(?![0-9a-f]{2})/gi, "%25"));
+      for (const part of parts) expect(decoded).not.toContain(part);
+      if (suffix !== "") expect(out).toContain(suffix.replace("?", ""));
+      for (const part of parts) expect(redactUrl(ref, { registry, base: "https://e.test/" })).not.toContain(part);
+    });
+
+    it("guard: a plain URL or path in text with nothing known stays as written, and prose never reads as unread", () => {
+      const text = "see https://h.example.test/a/b and /cb/x or ../up then https: alone";
+      expect(redactText(text, { registry: registryOf(V) })).toBe(text);
+      const registry = createCredentialRegistry();
+      expect(() => registry.collectResponse({ status: 200, headers: { "content-type": "text/plain" }, body: text })).not.toThrow();
+    });
+  });
+});
