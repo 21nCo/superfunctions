@@ -187,47 +187,67 @@ async def _close_stream(stream: Any) -> None:
             task.cancel()
 
 
-# How far _limit_error_in looks: exceptions along one cause/context chain,
+# How far _classify_failure looks: exceptions along one cause/context chain,
 # nested exception groups, and exceptions examined in all.
 _LIMIT_CHAIN_DEPTH = 32
 _LIMIT_GROUP_DEPTH = 8
 _LIMIT_EXAMINED = 256
 
 
-def _limit_error_in(exc: BaseException) -> Optional[ProcessingLimitError]:
-    """The limit refusal an exception is, or was raised from or while handling.
+class _FailureParts:
+    """A processor failure split into the limit refusal it holds and the rest."""
 
-    An exception group (such as an asyncio.TaskGroup failure) is a refusal only
-    when every exception in it is one: a group that also holds any other
-    failure stays a failure that may pass on another attempt.
+    def __init__(self) -> None:
+        self.limit: Optional[ProcessingLimitError] = None
+        # Failures beside the refusal: the members of any exception group that
+        # neither are nor hold one.
+        self.independent: List[BaseException] = []
+        self.grouped = False
+
+
+def _classify_failure(exc: BaseException) -> _FailureParts:
+    """The limit refusal a processor failure holds, and the failures beside it.
+
+    A refusal counts when the exception is one, or was raised from or while
+    handling one, or when any member of an exception group (such as an
+    asyncio.TaskGroup failure) is or holds one. Every other member of a group
+    is an independent failure and stays reported. How far this looks is
+    bounded; what it does not examine counts as an independent failure.
     """
+    parts = _FailureParts()
     examined = 0
 
-    def find(error: BaseException, group_depth: int) -> Optional[ProcessingLimitError]:
+    def find(error: BaseException, group_depth: int) -> bool:
+        # Whether `error` is or holds a refusal; group members that do not are
+        # collected as independent failures.
         nonlocal examined
         seen: Set[int] = set()
         current: Optional[BaseException] = error
         while current is not None and id(current) not in seen and len(seen) < _LIMIT_CHAIN_DEPTH:
             examined += 1
             if examined > _LIMIT_EXAMINED:
-                return None
+                break
             if isinstance(current, ProcessingLimitError):
-                return current
+                parts.limit = parts.limit or current
+                return True
             if isinstance(current, BaseExceptionGroup):
                 if group_depth >= _LIMIT_GROUP_DEPTH:
-                    return None
-                found: Optional[ProcessingLimitError] = None
+                    break
+                parts.grouped = True
+                held = False
                 for member in current.exceptions:
-                    limit = find(member, group_depth + 1)
-                    if limit is None:
-                        return None
-                    found = found or limit
-                return found
+                    if find(member, group_depth + 1):
+                        held = True
+                    elif not isinstance(member, BaseExceptionGroup):
+                        parts.independent.append(member)
+                return held
             seen.add(id(current))
             current = current.__cause__ or current.__context__
-        return None
+        return False
 
-    return find(exc, 0)
+    if not find(exc, 0) and not parts.grouped:
+        parts.independent.append(exc)
+    return parts
 
 
 def _build_processing_idempotency_key(file_id: str, version_id: str, processors: List[Processor]) -> str:
@@ -356,9 +376,6 @@ class ProcessingService:
             if data_cache is not None:
                 return data_cache
 
-            # A declared size over the limit is refused before storage is opened.
-            if input.size > max_bytes:
-                raise refuse(ProcessingLimitError("bytes", max_bytes, input.size))
             stream = await self.storage.open_download_stream(key=input.storageKey, target=file_storage_target)
             chunks: List[bytes] = []
             total = 0
@@ -387,6 +404,13 @@ class ProcessingService:
         # found its input over a limit, no processor's output is stored.
         outputs: List[Tuple[Processor, ProcessorResult]] = []
 
+        if input.size > max_bytes:
+            # A declared size over the limit refuses the job before storage is
+            # opened or any processor runs, including one that never reads.
+            source_rejection = ProcessingLimitError("bytes", max_bytes, input.size)
+            rejections.extend(f"{processor.name}: {source_rejection}" for processor in applicable_processors)
+            applicable_processors = []
+
         for processor in applicable_processors:
             try:
                 refused_before = refused_reads
@@ -394,14 +418,23 @@ class ProcessingService:
                     result = await processor.process(input, get_data)
                 except Exception as exc:
                     # A limit refusal stays terminal even when the processor
-                    # wraps it, and so does any failure of a processor whose
-                    # source read was refused.
-                    limit = _limit_error_in(exc)
+                    # wraps it or a task group raises it beside other failures
+                    # (those stay listed), and so does any failure of a
+                    # processor whose source read was refused.
+                    parts = _classify_failure(exc)
+                    limit = parts.limit
+                    independent = parts.independent
                     if limit is None and refused_reads > refused_before:
+                        # The processor read a refused source: a plain failure
+                        # is its account of that refusal; the other members of
+                        # a group stay listed.
                         limit = source_rejection
+                        if not parts.grouped:
+                            independent = []
                     if limit is None:
                         raise
                     rejections.append(f"{processor.name}: {limit}")
+                    processing_errors.extend(f"{processor.name}: {failure}" for failure in independent)
                     continue
                 if source_rejection is not None and refused_reads > refused_before:
                     # Whatever the processor made of a refused source, it was
@@ -418,8 +451,8 @@ class ProcessingService:
             except Exception as exc:
                 processing_errors.append(f"{processor.name}: {str(exc)}")
 
-        # A source refused by its declared size is refused for every processor,
-        # including one that never read it.
+        # A refused source is refused for every processor, including one that
+        # never read it.
         refused = bool(rejections) or source_rejection is not None
         if not refused:
             for processor, result in outputs:

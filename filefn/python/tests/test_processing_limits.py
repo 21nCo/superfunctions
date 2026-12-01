@@ -433,20 +433,24 @@ async def test_a_service_job_over_the_pixel_ceiling_is_terminal_and_publishes_no
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("run", [_thumbnail, _transform])
-async def test_pillows_bomb_warning_never_decides_the_outcome_even_as_an_error(
+async def test_a_host_that_makes_pillows_bomb_warning_an_error_gets_the_same_terminal_refusal(
     run: Any, decoder_spy: Dict[str, Any]
 ) -> None:
-    # 90 million pixels: within the FileFn ceiling, above Pillow's warning threshold.
+    # 90 million pixels: within the FileFn ceiling, above Pillow's warning
+    # threshold. The host's warning policy is kept as it is, so where it makes
+    # the warning an error the image is refused, as the pixel limit and never
+    # as a decoder failure.
     assert Image.MAX_IMAGE_PIXELS is not None and 10_000 * 9_000 > Image.MAX_IMAGE_PIXELS
     with warnings.catch_warnings():
         warnings.simplefilter("error")
+        host_filters = list(warnings.filters)
         within = await run(_png_header_only(10_000, 9_000))
         over = await run(_png_header_only(10_001, 10_000))
+        assert warnings.filters == host_filters
 
-    assert decoder_spy["sizes"][:1] == [(10_000, 9_000)]
-    assert within.error != INPUT_TOO_LARGE_ERROR
+    assert (within.success, within.error, within.artifacts) == (False, INPUT_TOO_LARGE_ERROR, [])
     assert (over.success, over.error, over.artifacts) == (False, INPUT_TOO_LARGE_ERROR, [])
-    assert (10_001, 10_000) not in decoder_spy["sizes"]
+    assert decoder_spy["sizes"] == []
 
 
 @pytest.mark.asyncio
@@ -513,28 +517,84 @@ def _pillow_pdf(pages: int) -> bytes:
     return out.getvalue()
 
 
-def _object_stream_pdf(page_count: int, declared_count: int, filter_name: bytes = b"/FlateDecode") -> bytes:
+def _held(objects: List[Any]) -> Any:
+    """An object stream's content, its /First, and the objects it holds."""
+    header = b""
+    body = b""
+    for number, text in objects:
+        header += b"%d %d " % (number, len(body))
+        body += text + b"\n"
+    return header + body, len(header), [number for number, _ in objects]
+
+
+def _up_rows(rows: bytes, width: int) -> bytes:
+    """Rows encoded with the PNG "Up" predictor, as cross-reference streams usually are."""
+    out = b""
+    previous = bytes(width)
+    for at in range(0, len(rows), width):
+        row = rows[at : at + width]
+        out += b"\x02" + bytes((value - above) & 0xFF for value, above in zip(row, previous, strict=True))
+        previous = row
+    return out
+
+
+def _xref_stream_pdf(
+    objects: Any = (),
+    streams: Optional[Dict[int, Any]] = None,
+    root: int = 1,
+    predictor: bool = False,
+    compress_xref: bool = True,
+) -> bytes:
+    """A PDF 1.5 document indexed by a cross-reference stream.
+
+    `streams` maps an object stream's number to (content, first, held object
+    numbers, filter name or b"" for none, extra dictionary entries).
+    """
+    out = b"%PDF-1.5\n"
+    entries: Dict[int, Any] = {}
+    for number, body in objects:
+        entries[number] = (1, len(out), 0)
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    for number, (content, first, held, filter_name, extra) in (streams or {}).items():
+        for index, inner in enumerate(held):
+            entries[inner] = (2, number, index)
+        payload = zlib.compress(content) if b"/FlateDecode" in filter_name else content
+        filter_entry = b"/Filter %s " % filter_name if filter_name else b""
+        entries[number] = (1, len(out), 0)
+        out += (
+            b"%d 0 obj\n<< /Type /ObjStm /N %d /First %d %s%s/Length %d >>\nstream\n"
+            % (number, len(held), first, filter_entry, extra, len(payload))
+            + payload
+            + b"\nendstream\nendobj\n"
+        )
+    xref_number = max(entries, default=0) + 1
+    entries[xref_number] = (1, len(out), 0)
+    rows = b"".join(struct.pack(">BIH", *entries.get(number, (0, 0, 0))) for number in range(xref_number + 1))
+    entries_data = _up_rows(rows, 7) if predictor else rows
+    data = zlib.compress(entries_data) if compress_xref else entries_data
+    parms = b"/DecodeParms << /Columns 7 /Predictor 12 >> " if predictor else b""
+    flate = b"/Filter /FlateDecode " if compress_xref else b""
+    xref_at = len(out)
+    return (
+        out
+        + b"%d 0 obj\n<< /Type /XRef /Size %d /W [ 1 4 2 ] /Root %d 0 R %s%s/Length %d >>\nstream\n"
+        % (xref_number, xref_number + 1, root, flate, parms, len(data))
+        + data
+        + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % xref_at
+    )
+
+
+def _object_stream_pdf(
+    page_count: int, declared_count: int, filter_name: bytes = b"/FlateDecode", predictor: bool = False, extra: bytes = b""
+) -> bytes:
     """Catalog, page tree and pages all live in one compressed object stream."""
     kids = b" ".join(b"%d 0 R" % (3 + index) for index in range(page_count))
     objects = [
         (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
         (2, b"<< /Type /Pages /Count %d /Kids [ %s ] >>" % (declared_count, kids)),
     ] + [(3 + index, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>") for index in range(page_count)]
-    body = b""
-    header = b""
-    for number, text in objects:
-        header += b"%d %d " % (number, len(body))
-        body += text + b"\n"
-    content = header + body
-    payload = zlib.compress(content) if filter_name == b"/FlateDecode" else content
-    stream_object = b"%d 0 obj\n<< /Type /ObjStm /N %d /First %d /Filter %s /Length %d >>\nstream\n" % (
-        100,
-        len(objects),
-        len(header),
-        filter_name,
-        len(payload),
-    )
-    return b"%PDF-1.5\n" + stream_object + payload + b"\nendstream\nendobj\n%%EOF\n"
+    content, first, held = _held(objects)
+    return _xref_stream_pdf(streams={10_000: (content, first, held, filter_name, extra)}, predictor=predictor)
 
 
 def test_pdf_pages_are_counted_from_the_page_tree_and_page_objects() -> None:
@@ -632,12 +692,45 @@ def test_the_page_ceiling_rejects_invalid_values() -> None:
 # --- PDF page counting: structure, bounded work ---------------------------------
 
 
+def _xref_table(offsets: Dict[int, int]) -> bytes:
+    size = max(offsets, default=0) + 1
+    rows = [b"0000000000 65535 f \n"] + [
+        b"%010d 00000 n \n" % offsets[number] if number in offsets else b"0000000000 00000 f \n" for number in range(1, size)
+    ]
+    return b"xref\n0 %d\n" % size + b"".join(rows)
+
+
 def _classic_pdf(objects: List[Any], trailer: bytes = b"<< /Root 1 0 R >>") -> bytes:
-    """A PDF from (number, body) objects; a body may carry its own stream."""
+    """A PDF from (number, body) objects, with a cross-reference table; a body
+    may carry its own stream, and a later object of the same number is the
+    one the table lists."""
     out = b"%PDF-1.4\n"
+    offsets: Dict[int, int] = {}
     for number, body in objects:
+        offsets[number] = len(out)
         out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
-    return out + b"trailer\n" + trailer + b"\n%%EOF\n"
+    return out + _xref_table(offsets) + b"trailer\n" + trailer + b"\nstartxref\n%d\n%%%%EOF\n" % len(out)
+
+
+def _append_revision(document: bytes, objects: List[Any], root: int = 1) -> bytes:
+    """An incremental update: new object revisions, their cross-reference
+    section, and a trailer naming the catalog and the previous section."""
+    previous = int(document[document.rfind(b"startxref") + len(b"startxref") :].split()[0])
+    out = document
+    offsets: Dict[int, int] = {}
+    for number, body in objects:
+        offsets[number] = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    rows = b"".join(b"%d 1\n%010d 00000 n \n" % (number, offset) for number, offset in sorted(offsets.items()))
+    return out + b"xref\n" + rows + b"trailer\n<< /Root %d 0 R /Prev %d >>\nstartxref\n%d\n%%%%EOF\n" % (root, previous, len(out))
+
+
+def _raw_object_pdf(raw: bytes) -> bytes:
+    """A PDF whose catalog entry points at `raw`, whatever it holds."""
+    out = b"%PDF-1.4\n"
+    offset = len(out)
+    out += raw + b"\nendobj\n"
+    return out + _xref_table({1: offset}) + b"trailer\n<< /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % len(out)
 
 
 def _tree(pages: int, page_type: bytes = b"/Type /Page", declared: Optional[int] = None) -> List[Any]:
@@ -677,8 +770,11 @@ def test_only_pages_in_the_active_tree_are_counted() -> None:
     assert count_pdf_pages(_classic_pdf(_tree(1) + orphans)) == 1
     # An incremental update that replaces the page tree counts its new revision.
     original = _classic_pdf(_tree(150))
-    update = b"2 0 obj\n<< /Type /Pages /Count 1 /Kids [ 10 0 R ] >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"
-    assert count_pdf_pages(original + update) == 1
+    update = _append_revision(original, [(2, b"<< /Type /Pages /Count 1 /Kids [ 10 0 R ] >>")])
+    assert count_pdf_pages(update) == 1
+    # Objects appended without a cross-reference section are no revision.
+    unindexed = original + b"2 0 obj\n<< /Type /Pages /Count 1 /Kids [ 10 0 R ] >>\nendobj\n%%EOF\n"
+    assert count_pdf_pages(unindexed) == 150
     # A tree that cannot be walked is an unknown count, never a guess.
     cyclic = _tree(1) + [(2, b"<< /Type /Pages /Count 1 /Kids [ 2 0 R ] >>")]
     assert count_pdf_pages(_classic_pdf(cyclic)) is None
@@ -713,18 +809,21 @@ def _count_or_refusal(data: bytes) -> Any:
 def test_page_counting_work_is_linear_on_adversarial_input() -> None:
     size = 4 * 1024 * 1024
     inputs = [
+        _raw_object_pdf(b"1 0 obj " + b"7" * size),
+        _raw_object_pdf(b"1" + b" " * size + b"0 obj 1"),
+        _raw_object_pdf(b"1 0 obj << /Count " + b"\n" * size + b"1 >>"),
+        _raw_object_pdf(b"1 0 obj " + b"(" * size),
+        _raw_object_pdf(b"1 0 obj " + b"<<" * (size // 2)),
         b"%PDF-1.4\n" + b"7" * size,
-        b"%PDF-1.4\n1" + b" " * size + b"0 obj",
-        b"%PDF-1.4\n1 0 obj << /Count " + b"\n" * size + b"1 >>",
-        b"%PDF-1.4\n" + b"(" * size,
-        b"%PDF-1.4\n" + b"<<" * (size // 2),
+        b"%PDF-1.4\nxref\n" + b"0 0\n" * (size // 4) + b"startxref\n9\n",
+        b"%PDF-1.4\n" + b"startxref " * (size // 10),
     ]
     started = time.monotonic()
     results = [_count_or_refusal(data) for data in inputs]
 
     # Millions of nested string openers spend the token budget, so that PDF is
     # over a limit; the others are structurally unreadable.
-    assert results == [None, None, None, "pdf-tokens", None]
+    assert results == [None, None, None, "pdf-tokens", None, None, None, None]
     # A quadratic scan takes hours on these; a linear one takes about a second.
     assert time.monotonic() - started < 15
 
@@ -750,15 +849,6 @@ class _InflateSpy:
                 return out
 
         return Inflater()
-
-
-def _object_stream(number: int, content: bytes, first: int, flate: bool) -> Any:
-    payload = zlib.compress(content) if flate else content
-    filter_entry = b"/Filter /FlateDecode " if flate else b""
-    return (
-        number,
-        b"<< /Type /ObjStm /N 1 /First %d %s/Length %d >>\nstream\n%s\nendstream" % (first, filter_entry, len(payload), payload),
-    )
 
 
 async def _service_pdf_job(document: bytes) -> Any:
@@ -787,20 +877,23 @@ async def test_unfiltered_object_streams_are_charged_to_the_object_stream_budget
     monkeypatch.setattr(limits, "zlib", spy)
     header = b"1 0 "
     catalog = header + b"<< /Type /Catalog /Pages 2 0 R >>"
-    bomb = _object_stream(101, b"2 0 " + b" " * (8 * 1024 * 1024), 4, flate=True)
+    # The page tree's root node is held in an object stream that inflates
+    # past any budget; the catalog in a stored one.
+    bomb = (b"2 0 " + b" " * (8 * 1024 * 1024), 4, [2], b"/FlateDecode", b"")
+    page = [(10, b"<< /Type /Page /Parent 2 0 R >>")]
 
     # A stored stream within the budget leaves the rest of it to inflation, and
     # inflating past what is left is over the shared limit.
-    small = _object_stream(100, catalog, len(header), flate=False)
-    shared = _classic_pdf(_tree(1)[1:] + [small, bomb])
+    small = (catalog, len(header), [1], b"", b"")
+    shared = _xref_stream_pdf(page, {100: small, 101: bomb}, compress_xref=False)
     assert _count_or_refusal(shared) == "pdf-object-streams"
-    assert spy.caps == [budget - len(catalog) + 1]
-    assert max(spy.outputs) <= budget - len(catalog) + 1
+    assert len(spy.caps) == 1 and 0 < spy.caps[0] <= budget - len(catalog) + 1
+    assert max(spy.outputs) <= spy.caps[0]
 
     # One bigger than the whole budget is refused before anything else is read.
     spy.caps.clear()
-    unfiltered = _object_stream(100, catalog + b" " * (budget * 2), len(header), flate=False)
-    document = _classic_pdf(_tree(1)[1:] + [unfiltered, bomb])
+    unfiltered = (catalog + b" " * (budget * 2), len(header), [1], b"", b"")
+    document = _xref_stream_pdf(page, {100: unfiltered, 101: bomb}, compress_xref=False)
     assert _count_or_refusal(document) == "pdf-object-streams"
     assert spy.caps == []
 
@@ -814,8 +907,9 @@ async def test_unfiltered_object_streams_are_charged_to_the_object_stream_budget
 async def test_a_flate_object_stream_past_the_budget_is_a_terminal_refusal(render_spy: List[Any]) -> None:
     # A small file: a one-page tree, and an object stream that inflates past
     # the whole 16 MiB budget.
-    inflating = _object_stream(100, b"2 0 " + b" " * (17 * 1024 * 1024), 4, flate=True)
-    document = _classic_pdf(_tree(1) + [inflating])
+    inflating = (b"2 0 " + b" " * (17 * 1024 * 1024), 4, [2], b"/FlateDecode", b"")
+    tree = _tree(1)
+    document = _xref_stream_pdf([tree[0], tree[2]], {100: inflating})
     assert len(document) < 64 * 1024
     assert _count_or_refusal(document) == "pdf-object-streams"
     _assert_terminal_pdf_refusal(*await _service_pdf_job(document))
@@ -832,7 +926,9 @@ async def test_a_pdf_past_the_token_budget_is_a_terminal_refusal(
     tree = _tree(2)
     within = _classic_pdf(tree)
     assert count_pdf_pages(within) == 2
-    padded = _classic_pdf(tree + [(90, b"[ " + b"0 " * 400 + b"]")])
+    # Unread objects cost nothing; the ones the page tree needs are read.
+    assert count_pdf_pages(_classic_pdf(tree + [(90, b"[ " + b"0 " * 400 + b"]")])) == 2
+    padded = _classic_pdf([(1, b"<< /Type /Catalog /Pages 2 0 R /Pad [ " + b"0 " * 400 + b"] >>")] + tree[1:])
     assert _count_or_refusal(padded) == "pdf-tokens"
     _assert_terminal_pdf_refusal(*await _service_pdf_job(padded))
     assert render_spy == []
@@ -864,10 +960,10 @@ def _peak_allocation(data: bytes) -> int:
 def test_object_stream_headers_are_read_without_materializing_them() -> None:
     # A multi-MiB header of short numbers: every pair names an object at the
     # same offset, so it is all header and nothing to count.
-    header = b"10 " * (2 * 1024 * 1024)
+    header = b"10 " * (1024 * 1024)
     for flate in (False, True):
-        number, body = _object_stream(100, header + b"<< /Type /Page >>", len(header), flate=flate)
-        document = _classic_pdf([(number, body)])
+        held = (header + b"<< /Type /Page >>", len(header), [1], b"/FlateDecode" if flate else b"", b"")
+        document = _xref_stream_pdf(streams={100: held})
         # Bounded by the decoded stream itself (zlib holds its output blocks
         # once while inflating), not by a list of its millions of tokens.
         assert _peak_allocation(document) < (4 if flate else 2) * len(header)
@@ -875,7 +971,7 @@ def test_object_stream_headers_are_read_without_materializing_them() -> None:
 
 def test_deeply_nested_containers_are_not_followed() -> None:
     for opener in (b"[", b"<<"):
-        document = b"%PDF-1.4\n1 0 obj\n" + opener * (1024 * 1024)
+        document = _raw_object_pdf(b"1 0 obj\n" + opener * (1024 * 1024))
         assert _peak_allocation(document) < 1024 * 1024
     nested = b"<< /Type /Catalog /Pages 2 0 R /Deep " + b"[" * 64 + b"]" * 64 + b" >>"
     assert count_pdf_pages(_classic_pdf([(1, nested)] + _tree(1)[1:])) is None
@@ -907,21 +1003,76 @@ async def test_a_page_tree_with_indirect_kids_is_counted_and_refused_over_the_ce
     assert result["retryable"] is False
 
 
-def test_only_a_trailer_or_cross_reference_stream_names_the_catalog() -> None:
+def test_only_the_newest_trailer_or_cross_reference_stream_names_the_catalog() -> None:
     decoy = [(50, b"<< /Type /Catalog /Pages 51 0 R >>"), (51, b"<< /Type /Pages /Count 1 /Kids [ 52 0 R ] >>"), (52, b"<< /Type /Page >>")]
-    xref_stream = (70, b"<< /Type /XRef /Root 1 0 R /Size 71 /W [ 1 2 1 ] /Length 4 >>\nstream\n\x01\x00\x00\x00\nendstream")
-    ordinary = (80, b"<< /Root 50 0 R >>")
-    stream_dict = (81, b"<< /Root 50 0 R /Length 2 >>\nstream\nxx\nendstream")
-    body = b"%PDF-1.5\n" + b"".join(
-        b"%d 0 obj\n%s\nendobj\n" % entry for entry in _tree(2) + decoy + [xref_stream, ordinary, stream_dict]
-    )
+    classic = _classic_pdf(_tree(2) + decoy + [(80, b"<< /Root 50 0 R >>")])
+    # A /Root in an ordinary object, or in a trailer no startxref leads to,
+    # changes nothing.
+    assert count_pdf_pages(classic) == 2
+    assert count_pdf_pages(classic + b"trailer\n<< /Root 50 0 R >>\n%%EOF\n") == 2
+    # A cross-reference stream names the catalog the same way.
+    assert count_pdf_pages(_xref_stream_pdf(_tree(2) + decoy)) == 2
+    assert count_pdf_pages(_xref_stream_pdf(_tree(2) + decoy, root=50)) == 1
 
-    assert count_pdf_pages(body + b"startxref\n0\n%%EOF\n") == 2
-    # A later trailer naming another catalog adds its tree; it never hides one.
-    assert count_pdf_pages(body + b"trailer\n<< /Root 50 0 R >>\n%%EOF\n") == 2
-    # And a /Root after the last trailer, outside one, changes nothing.
-    classic = _classic_pdf(_tree(2) + decoy)
-    assert count_pdf_pages(classic + b"90 0 obj\n<< /Root 50 0 R >>\nendobj\n") == 2
+
+def test_the_newest_revision_decides_the_catalog_and_its_tree() -> None:
+    small_tree = [
+        (500, b"<< /Type /Catalog /Pages 501 0 R >>"),
+        (501, b"<< /Type /Pages /Count 1 /Kids [ 502 0 R ] >>"),
+        (502, b"<< /Type /Page /Parent 501 0 R >>"),
+    ]
+    # A valid update to a one-page catalog: the superseded 101-page catalog
+    # still in the file does not count.
+    assert count_pdf_pages(_append_revision(_classic_pdf(_tree(101)), small_tree, root=500)) == 1
+    assert count_pdf_pages(_append_revision(_pillow_pdf(101), small_tree, root=500)) == 1
+    # An update to a 101-page catalog is counted, whatever the old one held,
+    # and so is one that reuses the old catalog's number for something else.
+    grown = _append_revision(_classic_pdf(small_tree, trailer=b"<< /Root 500 0 R >>"), _tree(101), root=1)
+    assert count_pdf_pages(grown) == 101
+    reused = _append_revision(_classic_pdf(_tree(1)), [(1, b"<< /Type /Font >>"), *_shifted_tree(101, 600)], root=600)
+    assert count_pdf_pages(reused) == 101
+    # A named catalog that does not resolve leaves the count unknown.
+    assert count_pdf_pages(_append_revision(_classic_pdf(_tree(2)), [(7, b"<< /Type /Font >>")], root=600)) is None
+
+
+def _shifted_tree(pages: int, base: int) -> List[Any]:
+    """A catalog at `base`, its page tree at base+1 and its pages after it."""
+    kids = b" ".join(b"%d 0 R" % (base + 2 + index) for index in range(pages))
+    return [
+        (base, b"<< /Type /Catalog /Pages %d 0 R >>" % (base + 1)),
+        (base + 1, b"<< /Type /Pages /Count %d /Kids [ %s ] >>" % (pages, kids)),
+    ] + [(base + 2 + index, b"<< /Type /Page /Parent %d 0 R >>" % (base + 1)) for index in range(pages)]
+
+
+def test_hybrid_files_and_short_cross_reference_entries_are_read() -> None:
+    # A classic table whose trailer points at a cross-reference stream that
+    # locates the page tree held in an object stream (a hybrid file).
+    content, first, held = _held(_tree(3)[1:])
+    out = b"%PDF-1.5\n"
+    catalog_at = len(out)
+    out += b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+    stream_at = len(out)
+    payload = zlib.compress(content)
+    out += b"100 0 obj\n<< /Type /ObjStm /N %d /First %d /Filter /FlateDecode /Length %d >>\nstream\n" % (len(held), first, len(payload))
+    out += payload + b"\nendstream\nendobj\n"
+    rows = b"".join(struct.pack(">BIH", 2, 100, index) for index in range(len(held)))
+    index = b" ".join(b"%d 1" % number for number in held)
+    xref_stream_at = len(out)
+    out += b"101 0 obj\n<< /Type /XRef /Size 102 /W [ 1 4 2 ] /Index [ %s ] /Length %d >>\nstream\n" % (index, len(rows))
+    out += rows + b"\nendstream\nendobj\n"
+    table_at = len(out)
+    out += _xref_table({1: catalog_at, 100: stream_at})
+    hybrid = out + b"trailer\n<< /Root 1 0 R /XRefStm %d >>\nstartxref\n%d\n%%%%EOF\n" % (xref_stream_at, table_at)
+    assert count_pdf_pages(hybrid) == 3
+    # Entries written with one end-of-line byte (19 bytes) are read as well.
+    short = _classic_pdf(_tree(4)).replace(b" n \n", b" n\n").replace(b" f \n", b" f\n")
+    short = short[: short.rfind(b"startxref")] + b"startxref\n%d\n%%%%EOF\n" % short.index(b"xref\n")
+    assert count_pdf_pages(short) == 4
+    # A chain of more incremental sections than allowed is over a limit.
+    chained = _classic_pdf(_tree(1))
+    for _ in range(1025):
+        chained = _append_revision(chained, [(10, b"<< /Type /Page /Parent 2 0 R >>")])
+    assert _count_or_refusal(chained) == "pdf-xref-sections"
 
 
 class _BlockingCloseStream:
@@ -1036,39 +1187,19 @@ async def test_without_a_registered_pdf_decoder_no_image_loader_renders_a_pdf() 
     assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
 
 
-def test_every_catalog_a_trailer_names_counts_toward_the_ceiling() -> None:
-    # A 101-page document, then a second catalog with a one-page tree and a
-    # trailer naming it, appended after %%EOF.
-    appended = (
-        b"500 0 obj\n<< /Type /Catalog /Pages 501 0 R >>\nendobj\n"
-        b"501 0 obj\n<< /Type /Pages /Count 1 /Kids [ 502 0 R ] >>\nendobj\n"
-        b"502 0 obj\n<< /Type /Page /Parent 501 0 R >>\nendobj\n"
-        b"trailer\n<< /Root 500 0 R >>\n%%EOF\n"
-    )
-    assert count_pdf_pages(_classic_pdf(_tree(101)) + appended) == 101
-    assert count_pdf_pages(_pillow_pdf(101) + b"\n" + appended) == 101
-    # A named catalog that does not resolve leaves the count unknown.
-    assert count_pdf_pages(_classic_pdf(_tree(2)) + b"trailer\n<< /Root 600 0 R >>\n%%EOF\n") is None
-
-
 @pytest.mark.asyncio
-async def test_a_pdf_appended_with_a_smaller_catalog_is_refused_before_rasterization(
-    pdf_opener: Dict[str, Any], render_spy: List[Any]
+async def test_a_pdf_appended_with_an_unindexed_smaller_catalog_is_refused_before_rasterization(
+    render_spy: List[Any],
 ) -> None:
+    # A trailer and a one-page catalog appended without a cross-reference
+    # section: no reader follows them, so the 101-page tree still counts, and
+    # no PDF decoder is needed to refuse it.
     appended = b"500 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\ntrailer\n<< /Root 500 0 R >>\n%%EOF\n"
     one_page_revision = b"2 0 obj\n<< /Type /Pages /Count 1 /Kids [ 10 0 R ] >>\nendobj\n"
-    # A replaced tree object is not seen by the preflight; the decoder's count decides.
     document = _classic_pdf(_tree(101)) + one_page_revision + appended
-    assert count_pdf_pages(document) == 1
-    pdf_opener["n_frames"] = 101
-    storage = ChunkedStorage([document])
-    service = _service(storage, [create_pdf_preview_processor()])
-    result = await service.run_processing(_input(len(document), "application/pdf"), _ctx())
-
-    assert len(pdf_opener["opened"]) == 1 and render_spy == ["small"]
-    assert storage.put_calls == []
-    assert result["rejections"] == [f"pdf-preview: {INPUT_TOO_LARGE_ERROR}"]
-    assert result["errors"] == [] and result["retryable"] is False
+    assert count_pdf_pages(document) == 101
+    _assert_terminal_pdf_refusal(*await _service_pdf_job(document))
+    assert render_spy == []
 
 
 @pytest.mark.asyncio
@@ -1112,6 +1243,8 @@ def _gif_header_only(screen: Any, frame: Any, before_frame: bytes = b"") -> byte
         ((1, 1), (10_001, 10_000), b""),
         # Bytes that start no block are skipped, by Pillow and by the check.
         ((1, 1), (10_001, 10_000), b"\x00\x07"),
+        # A frame placed beyond a small logical screen grows the canvas.
+        ((1, 1), (1, 1), b"\x2c" + struct.pack("<HHHHB", 9_999, 9_999, 2, 2, 0) + b"\x02\x02\x44\x01\x00"),
     ],
 )
 async def test_a_gif_canvas_over_the_ceiling_is_refused_before_pillow_opens_it(
@@ -1123,7 +1256,9 @@ async def test_a_gif_canvas_over_the_ceiling_is_refused_before_pillow_opens_it(
     original = GifImagePlugin.GifImageFile._open
 
     def spy_open(self: Any) -> None:
-        opened.append(True)
+        # Pillow's GIF loader proper, not the size check's dry run of its parser.
+        if type(self) is GifImagePlugin.GifImageFile:
+            opened.append(True)
         original(self)
 
     monkeypatch.setattr(GifImagePlugin.GifImageFile, "_open", spy_open)
@@ -1159,15 +1294,30 @@ def _embedded_endstream_pdf(pages: int) -> bytes:
     first "endstream" reads it as a later one-page revision of object 2.
     """
     decoy = b"endstream\nendobj\n2 0 obj\n<< /Type /Pages /Count 1 /Kids [ 10 0 R ] >>\nendobj\n"
-    stream = (50, b"<< /Length 51 0 R >>\nstream\n" + decoy + b"\nendstream")
-    return _classic_pdf(_tree(pages) + [stream, (51, b"%d" % len(decoy))])
+    stream = (900, b"<< /Length 901 0 R >>\nstream\n" + decoy + b"\nendstream")
+    return _classic_pdf(_tree(pages) + [stream, (901, b"%d" % len(decoy))])
 
 
 @pytest.mark.asyncio
-async def test_a_pdf_the_preflight_undercounts_is_refused_by_the_decoder_count(
+async def test_a_stream_with_an_indirect_length_hides_no_pages_without_a_pdf_decoder(render_spy: List[Any]) -> None:
+    document = _embedded_endstream_pdf(101)
+    assert count_pdf_pages(document) == 101
+    _assert_terminal_pdf_refusal(*await _service_pdf_job(document))
+    assert render_spy == []
+    assert count_pdf_pages(_embedded_endstream_pdf(100)) == 100
+
+
+def _unresolvable(document: bytes) -> bytes:
+    """The same document with no startxref: the preflight cannot resolve it,
+    though a reader that rebuilds the cross-reference data could."""
+    return document.replace(b"startxref", b"%tartxref")
+
+
+@pytest.mark.asyncio
+async def test_a_pdf_the_decoder_counts_over_the_ceiling_is_refused_whatever_the_preflight_counted(
     pdf_opener: Dict[str, Any], render_spy: List[Any]
 ) -> None:
-    document = _embedded_endstream_pdf(101)
+    document = _classic_pdf(_tree(1))
     assert count_pdf_pages(document) == 1
     pdf_opener["n_frames"] = 101
     storage, service, result = await _service_pdf_job(document)
@@ -1178,9 +1328,15 @@ async def test_a_pdf_the_preflight_undercounts_is_refused_by_the_decoder_count(
     # The decoder's count within the ceiling still renders the page.
     pdf_opener["n_frames"] = 100
     pdf_opener["opened"].clear()
-    control = await _pdf_preview(_embedded_endstream_pdf(100))
+    control = await _pdf_preview(document)
     assert control.success is True and len(pdf_opener["loaded"]) == 3
     assert {artifact.metadata["renderMode"] for artifact in control.artifacts} == {"page-rasterized"}
+
+    # A document the preflight cannot resolve is never handed to the decoder.
+    pdf_opener["opened"].clear()
+    unresolved = await _pdf_preview(_unresolvable(_classic_pdf(_tree(101))))
+    assert unresolved.success is True and pdf_opener["opened"] == []
+    assert {artifact.metadata["renderMode"] for artifact in unresolved.artifacts} == {"placeholder"}
 
 
 _DECOY_FRAME = b"\x2c" + struct.pack("<HHHHB", 0, 0, 1, 1, 0) + b"\x02\x02\x44\x01\x00"
@@ -1232,23 +1388,16 @@ def canvas_fill_spy(monkeypatch: pytest.MonkeyPatch) -> List[Any]:
 @pytest.mark.parametrize("run", [_thumbnail, _transform])
 @pytest.mark.parametrize("extension", sorted(_DECOY_EXTENSIONS))
 @pytest.mark.parametrize("host_limit", ["default", None])
-@pytest.mark.parametrize("walk", ["walk", "no-walk"])
 async def test_a_gif_frame_pillow_reaches_past_a_decoy_is_refused_before_its_canvas_is_filled(
     run: Any,
     extension: str,
     host_limit: Any,
-    walk: str,
     canvas_fill_spy: List[Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import filefn.processing.limits as limits
-
     if host_limit is None:
         monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", None)
     expected_limit = Image.MAX_IMAGE_PIXELS
-    if walk == "no-walk":
-        # Pillow's own bomb check must hold even where the header walk misreads.
-        monkeypatch.setattr(limits, "_check_gif_header", lambda source, maximum: None)
     data = _gif_behind_a_skipped_decoy(_DECOY_EXTENSIONS[extension], (13_000, 13_000))
     with Image.open(io.BytesIO(_gif_behind_a_skipped_decoy(_DECOY_EXTENSIONS[extension], (2, 3)))) as probe:
         assert probe.size == (2, 3)  # Pillow does reach the frame behind the decoy
@@ -1261,37 +1410,59 @@ async def test_a_gif_frame_pillow_reaches_past_a_decoy_is_refused_before_its_can
     assert Image.MAX_IMAGE_PIXELS == expected_limit
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run", [_thumbnail, _transform])
+async def test_a_gif_logical_screen_over_the_ceiling_is_refused_whatever_follows_it(run: Any) -> None:
+    # The screen alone is over the ceiling; the frame descriptor after it is cut short.
+    truncated = b"GIF89a" + struct.pack("<HHBBB", 10_001, 10_000, 0, 0, 0) + b"\x2c\x00\x00"
+    result = await run(truncated)
+    assert (result.success, result.error, result.artifacts) == (False, INPUT_TOO_LARGE_ERROR, [])
+
+
 @pytest.mark.parametrize("host_limit", ["default", None, 30_000_000])
-def test_pillows_bomb_threshold_is_tightened_only_while_opening_and_always_restored(
-    host_limit: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_pillows_process_wide_policy_is_read_never_changed(host_limit: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import GifImagePlugin, PngImagePlugin
+
     from filefn.processing.limits import open_image_within_limits
 
     if host_limit != "default":
         monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", host_limit)
     before = Image.MAX_IMAGE_PIXELS
+    # What unrelated host code would see while FileFn's open is under way:
+    # the threshold, and the host's own warning filter list, unchanged.
+    host: Dict[str, Any] = {}
     seen: List[Any] = []
-    original = Image._decompression_bomb_check
+    for plugin in (PngImagePlugin.PngImageFile, GifImagePlugin.GifImageFile):
+        original = plugin._open
 
-    def spy(size: Any, **kwargs: Any) -> None:
-        seen.append(Image.MAX_IMAGE_PIXELS)
-        original(size, **kwargs)
+        def spy(self: Any, original: Any = original) -> None:
+            seen.append((Image.MAX_IMAGE_PIXELS, warnings.filters is host["filters"], list(warnings.filters) == host["entries"]))
+            original(self)
 
-    monkeypatch.setattr(Image, "_decompression_bomb_check", spy)
+        monkeypatch.setattr(plugin, "_open", spy)
 
+    def open_as_host(data: bytes) -> Any:
+        host["filters"], host["entries"] = warnings.filters, list(warnings.filters)
+        return open_image_within_limits(io.BytesIO(data))
+
+    small_gif = io.BytesIO()
+    Image.new("P", (8, 8)).save(small_gif, format="GIF")
+    with open_as_host(small_gif.getvalue()) as gif:
+        assert gif.size == (8, 8)
     if host_limit == 30_000_000:
         # A stricter host threshold is kept, so it refuses below the ceiling.
         with pytest.raises(ProcessingLimitError):
-            open_image_within_limits(io.BytesIO(_png_header_only(10_000, 10_000)))
+            open_as_host(_png_header_only(10_000, 10_000))
     else:
-        with open_image_within_limits(io.BytesIO(_png_header_only(10_000, 10_000))) as exact:
-            assert exact.size == (10_000, 10_000)
-    assert Image.MAX_IMAGE_PIXELS == before
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # the host's own choice for this check
+            with open_as_host(_png_header_only(10_000, 10_000)) as exact:
+                assert exact.size == (10_000, 10_000)
     with pytest.raises(ProcessingLimitError):
-        open_image_within_limits(io.BytesIO(_png_header_only(10_001, 10_000)))
+        open_as_host(_png_header_only(10_001, 10_000))
+
+    assert len(seen) >= 3 and all(entry == (before, True, True) for entry in seen)
     assert Image.MAX_IMAGE_PIXELS == before
-    # The FileFn ceiling, or the host's stricter threshold, was in force.
-    assert set(seen) == {min(MAX_INPUT_PIXELS // 2, before or MAX_INPUT_PIXELS)}
 
 
 class TaskGroupProcessor:
@@ -1344,15 +1515,48 @@ async def test_a_group_of_only_limit_refusals_is_a_terminal_rejection() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_group_holding_another_failure_stays_retryable() -> None:
+@pytest.mark.parametrize("sibling_first", [True, False])
+async def test_a_group_holding_a_refusal_and_another_failure_is_refused_and_keeps_that_failure_listed(
+    sibling_first: bool,
+) -> None:
     mixed = ExceptionGroup("mixed", [_refusal(), ExceptionGroup("inner", [ConnectionError("storage unavailable")])])
     storage = ChunkedStorage([b"a"])
-    service = _service(storage, [GroupProcessor("mixed", mixed)])
+    processors: List[Any] = [MetadataProcessor(), GroupProcessor("mixed", mixed)]
+    service = _service(storage, processors if sibling_first else processors[::-1])
 
     result = await service.run_processing(_input(1), _ctx())
 
-    assert result["rejections"] == [] and len(result["errors"]) == 1
-    assert result["retryable"] is True
+    refusal = f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the pages limit (101 > 100)"
+    assert result["rejections"] == [f"mixed: {refusal}"]
+    assert result["errors"] == ["mixed: storage unavailable"]
+    # The refused input is refused again on every attempt, so nothing is
+    # published and no retry is asked for.
+    _assert_refused_job_published_nothing(storage, service, result)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_read_beside_a_storage_failure_in_one_group_keeps_both() -> None:
+    class ReadingGroupProcessor:
+        name = "reading-group"
+        supportedMimeTypes = ["*/*"]
+
+        async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+            async def fail() -> None:
+                raise ConnectionError("cache unavailable")
+
+            async with asyncio.TaskGroup() as group:
+                group.create_task(get_data())
+                group.create_task(fail())
+            raise AssertionError("the task group should have failed")
+
+    storage = ChunkedStorage([b"a" * 11])
+    service = _service(storage, [ReadingGroupProcessor()], max_file_bytes=10)
+
+    result = await service.run_processing(_input(5), _ctx())
+
+    assert result["rejections"] == [f"reading-group: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the bytes limit (over 10)"]
+    assert result["errors"] == ["reading-group: cache unavailable"]
+    assert storage.put_calls == [] and result["retryable"] is False
 
 
 # --- Job-level refusal: nothing is published for an over-limit input ---------
@@ -1429,6 +1633,18 @@ async def test_a_processor_that_never_reads_publishes_nothing_for_a_refused_sour
     _assert_refused_job_published_nothing(storage, service, result)
     assert storage.opens == (0 if declared_over else 1)
     assert result["errors"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_declared_size_over_the_limit_refuses_a_job_no_processor_reads() -> None:
+    storage = ChunkedStorage([b"a"])
+    service = _service(storage, [MetadataProcessor()], max_file_bytes=10)
+
+    result = await service.run_processing(_input(11), _ctx())
+
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert storage.opens == 0
+    assert result["rejections"] == [f"metadata: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the bytes limit (11 > 10)"]
 
 
 @pytest.mark.asyncio
@@ -1525,11 +1741,27 @@ async def test_cancelling_a_job_while_its_refused_stream_closes_propagates() -> 
 
 def test_a_null_decode_parms_is_the_same_as_none_for_an_object_stream() -> None:
     def with_parms(pages: int, parms: bytes) -> bytes:
-        return _object_stream_pdf(pages, pages).replace(b"/Filter /FlateDecode", b"/Filter /FlateDecode /DecodeParms " + parms, 1)
+        return _object_stream_pdf(pages, pages, extra=b"/DecodeParms " + parms + b" ")
 
     # A null entry is an absent one (ISO 32000-1 7.3.9), so the stream is read
     # and charged to the object-stream budget like any other.
     assert count_pdf_pages(with_parms(3, b"null")) == 3
     assert count_pdf_pages(with_parms(60, b"null")) == 60
-    # Real decode parameters are still not interpreted.
+    # So is a null in a one-filter parameter array, or an array of one filter.
+    assert count_pdf_pages(with_parms(4, b"[ null ]")) == 4
+    one_filter = _object_stream_pdf(5, 5, filter_name=b"[ /FlateDecode ]", extra=b"/DecodeParms [ null ] ")
+    assert count_pdf_pages(one_filter) == 5
+    # The PNG "Up" predictor cross-reference streams use is read; parameters
+    # that do not match the data leave the count unknown.
+    assert count_pdf_pages(_object_stream_pdf(6, 6, predictor=True)) == 6
     assert count_pdf_pages(with_parms(3, b"<< /Predictor 12 >>")) is None
+
+
+@pytest.mark.asyncio
+async def test_a_null_decode_parms_array_cannot_skip_the_stream_budget(render_spy: List[Any]) -> None:
+    held = (b"2 0 " + b" " * (17 * 1024 * 1024), 4, [2], b"[ /FlateDecode ]", b"/DecodeParms [ null ] ")
+    tree = _tree(1)
+    document = _xref_stream_pdf([tree[0], tree[2]], {100: held})
+    assert _count_or_refusal(document) == "pdf-object-streams"
+    _assert_terminal_pdf_refusal(*await _service_pdf_job(document))
+    assert render_spy == []

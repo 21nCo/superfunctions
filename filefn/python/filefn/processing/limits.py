@@ -6,11 +6,11 @@ and never asks for a retry.
 """
 
 import re
-import threading
-import warnings
 import zlib
 from array import array
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from bisect import bisect_right
+from itertools import accumulate
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 # The processing source is read into memory whole; larger sources are refused
 # while they are read. Matches the TypeScript service's `maxFileBytes` default.
@@ -31,22 +31,18 @@ IMAGE_FORMATS: Tuple[str, ...] = ("PNG", "JPEG", "WEBP", "GIF", "TIFF")
 # Pillow under this format ID. Never the image loaders above.
 PDF_FORMATS: Tuple[str, ...] = ("PDF",)
 
-# Object streams are read only to find the objects they hold. A PDF whose
-# object streams hold more than this many bytes (inflated or stored) is refused
-# as over a limit, before anything is rasterized.
+# Object streams and cross-reference streams are read only to find the
+# objects they locate or hold. A PDF whose page count needs more than this many
+# decoded stream bytes (inflated or stored) is refused as over a limit, before
+# anything is rasterized.
 _PDF_OBJECT_STREAM_BUDGET = 16 * 1024 * 1024
-# Page counting reads object syntax token by token and skips stream bodies. A
-# PDF that needs more tokens is refused as over a limit: well-formed documents
-# keep their content in streams and stay far below it.
+# Page counting reads object syntax token by token, and only the objects the
+# page tree needs. A PDF that needs more tokens is refused as over a limit:
+# well-formed documents stay far below it.
 _PDF_TOKEN_BUDGET = 4_000_000
 # Longest integer the counter reads as a number; a longer digit run is
 # treated as an unknown value.
 _PDF_MAX_INT_DIGITS = 18
-# Most GIF blocks and data sub-blocks read to find the first frame's size
-# before the file is treated as unreadable.
-_GIF_MAX_BLOCKS = 1_000_000
-# Serializes the temporary change to Pillow's process-wide bomb threshold.
-_PIXEL_LIMIT_LOCK = threading.Lock()
 
 
 class ProcessingLimitError(Exception):
@@ -101,78 +97,81 @@ def _check_webp_header(source: Any, maximum: int) -> None:
     ensure_pixels_within(size, maximum)
 
 
-def _gif_data(source: Any) -> Optional[bytes]:
-    # One GIF data sub-block, read as Pillow's GifImageFile.data() reads it.
-    size = source.read(1)
-    if size and size[0]:
-        return bytes(source.read(size[0]))
-    return None
+class _GifProbeDone(Exception):
+    """Pillow's GIF parser has found the first frame; nothing was allocated."""
 
 
-def _gif_canvas_size(source: Any) -> Tuple[int, int]:
-    # The canvas a GIF's first frame needs: the logical screen, grown to the
-    # first image descriptor's extent. Read without decoding, consuming blocks
-    # exactly as Pillow 13's GifImageFile._seek does for the first frame.
-    screen = source.read(13)
-    if len(screen) < 13:
-        raise ValueError("unreadable GIF header")
-    width, height = int.from_bytes(screen[6:8], "little"), int.from_bytes(screen[8:10], "little")
-    if screen[10] & 0x80:  # a global color table
-        source.seek(3 << ((screen[10] & 7) + 1), 1)
-    reads = 0
+class _GifReadRecorder:
+    """A read-through view of a file that remembers the first frame's descriptor.
 
-    def data() -> Optional[bytes]:
-        nonlocal reads
-        reads += 1
-        if reads > _GIF_MAX_BLOCKS:
-            raise ValueError("unreadable GIF header")
-        return _gif_data(source)
+    Pillow's GIF parser reads an image separator (",") as one byte and the
+    image descriptor after it as nine; no other nine-byte read follows a ","
+    read, so the last such pair is the frame Pillow found.
+    """
 
-    while True:
-        introducer = source.read(1)
-        if introducer in (b"", b"\x3b"):  # the end of the data, or the trailer
-            return width, height
-        if introducer == b"\x2c":  # the first image descriptor
-            descriptor = source.read(9)
-            if len(descriptor) < 9:
-                raise ValueError("unreadable GIF image descriptor")
-            left, top, frame_width, frame_height = (
-                int.from_bytes(descriptor[index : index + 2], "little") for index in range(0, 8, 2)
-            )
-            return max(width, left + frame_width), max(height, top + frame_height)
-        if introducer != b"\x21":  # any other byte is skipped, as Pillow skips it
-            reads += 1
-            if reads > _GIF_MAX_BLOCKS:
-                raise ValueError("unreadable GIF header")
-            continue
-        label = source.read(1)
-        if not label:
-            raise ValueError("unreadable GIF extension")
-        block = data()
-        if label == b"\xfe":  # a comment: its sub-blocks, up to an empty one
-            while block:
-                block = data()
-            continue
-        if label == b"\xff" and block is not None and block.startswith(b"NETSCAPE2.0"):
-            data()  # the loop sub-block, read even when it is empty
-        # Every other extension: further sub-blocks up to an empty one, even
-        # after an empty first sub-block, as Pillow reads them.
-        while data():
-            pass
+    def __init__(self, source: Any):
+        self._source = source
+        self._after_separator = False
+        self.descriptor: Optional[bytes] = None
+
+    def read(self, size: int = -1) -> bytes:
+        data = bytes(self._source.read(size))
+        if self._after_separator and size == 9:
+            self.descriptor = data
+        self._after_separator = size == 1 and data == b","
+        return data
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        self._after_separator = False
+        return int(self._source.seek(offset, whence))
+
+    def tell(self) -> int:
+        return int(self._source.tell())
+
+
+def _gif_first_frame(source: Any) -> bytes:
+    # Runs Pillow's own GIF parser up to the first frame without updating the
+    # image: it reads exactly the blocks Image.open will read, but sizes and
+    # fills no canvas. Returns that frame's image descriptor.
+    from PIL import GifImagePlugin
+
+    class _Probe(GifImagePlugin.GifImageFile):
+        def _seek(self, frame: int, update_image: bool = True) -> None:
+            super()._seek(frame, update_image=False)
+            raise _GifProbeDone()
+
+    recorder = _GifReadRecorder(source)
+    try:
+        _Probe(recorder)  # type: ignore[arg-type]
+    except _GifProbeDone:
+        pass
+    except Exception as exc:
+        raise ValueError("unreadable GIF") from exc
+    if recorder.descriptor is None or len(recorder.descriptor) < 9:
+        raise ValueError("unreadable GIF image descriptor")
+    return recorder.descriptor
 
 
 def _check_gif_header(source: Any, maximum: int) -> None:
-    # Pillow's GIF loader allocates the first frame's disposal canvas while
-    # opening, so the FileFn ceiling is applied to that canvas first.
+    # Pillow's GIF loader sizes the canvas (the logical screen, grown to the
+    # first frame's extent) and fills the frame's disposal area while opening,
+    # so both are held to the FileFn ceiling first.
     start = source.tell()
     try:
-        if source.read(6) not in (b"GIF87a", b"GIF89a"):
+        head = source.read(13)
+        if head[:6] not in (b"GIF87a", b"GIF89a"):
             return
+        if len(head) < 13:
+            raise ValueError("unreadable GIF header")
+        width, height = int.from_bytes(head[6:8], "little"), int.from_bytes(head[8:10], "little")
+        # The logical screen is refused as soon as it is read, whatever follows.
+        ensure_pixels_within((width, height), maximum)
         source.seek(start)
-        size = _gif_canvas_size(source)
+        descriptor = _gif_first_frame(source)
     finally:
         source.seek(start)
-    ensure_pixels_within(size, maximum)
+    left, top, frame_width, frame_height = (int.from_bytes(descriptor[index : index + 2], "little") for index in range(0, 8, 2))
+    ensure_pixels_within((max(width, left + frame_width), max(height, top + frame_height)), maximum)
 
 
 def open_image_within_limits(
@@ -183,12 +182,13 @@ def open_image_within_limits(
     """Opens an image lazily (header only) and refuses one over the pixel ceiling.
 
     `source` is a seekable binary file. Only the loaders in `formats` are
-    tried. While Pillow opens the file, its own decompression-bomb check is set
-    to refuse any canvas over `maximum` (or the host's stricter threshold), so a
-    loader that sizes a canvas while opening (GIF frames) is refused before it
-    fills one. That refusal is reported as the same limit, and the bomb warning
-    never decides the outcome (even where warnings are errors), so an oversized
-    image is never treated as a decoder failure.
+    tried. A loader that sizes a canvas while opening (WebP, GIF frames) is
+    refused from the file's header before Pillow opens it, and every image is
+    checked again once opened, before any pixel is decoded. Pillow's own
+    process-wide settings (`Image.MAX_IMAGE_PIXELS`, warning filters) are read,
+    never changed: when the host's stricter decompression-bomb policy refuses an
+    image, that refusal is reported as the same pixel limit, never as a decoder
+    failure.
     """
     from PIL import Image
 
@@ -196,24 +196,8 @@ def open_image_within_limits(
         _check_webp_header(source, maximum)
     if "GIF" in formats:
         _check_gif_header(source, maximum)
-    # Pillow refuses a canvas over twice MAX_IMAGE_PIXELS, so half the FileFn
-    # ceiling refuses exactly the canvases over it (for an odd ceiling, one
-    # pixel more, which the size check below still refuses). The threshold is
-    # process-wide: it is changed under a lock, always restored, and only ever
-    # tightens what the host set.
-    ours = (maximum + 1) // 2
     try:
-        with _PIXEL_LIMIT_LOCK:
-            host_limit = Image.MAX_IMAGE_PIXELS
-            Image.MAX_IMAGE_PIXELS = ours if host_limit is None else min(host_limit, ours)
-            try:
-                with warnings.catch_warnings():
-                    # The FileFn ceiling decides; Pillow's lower warning
-                    # threshold must not turn a within-limit image into a failure.
-                    warnings.simplefilter("ignore", Image.DecompressionBombWarning)
-                    image = Image.open(source, formats=list(formats))
-            finally:
-                Image.MAX_IMAGE_PIXELS = host_limit
+        image = Image.open(source, formats=list(formats))
     except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise ProcessingLimitError("pixels", maximum) from exc
     try:
@@ -226,13 +210,21 @@ def open_image_within_limits(
 
 # --- PDF page counting ----------------------------------------------------------
 #
-# A single forward pass over PDF object syntax. Every pattern below is anchored
-# at the current position and made of single character-class runs, so each byte
-# is examined a bounded number of times: the work is linear in the input, and
-# the token budget caps it further. Memory is bounded as well: only the few
-# dictionary entries a page count reads are kept, arrays only as compact lists
-# of object numbers, containers nest at most _PDF_MAX_DEPTH deep, and object
-# streams are read within one shared byte budget.
+# Pages are counted the way a PDF reader finds them. The cross-reference
+# sections are read from the last `startxref`, newest first along /Prev; the
+# catalog is the one the newest trailer names; and each object the page tree
+# needs is read at the offset its newest cross-reference entry gives, or from
+# the object stream that entry names. Bytes no entry points to (stream bodies,
+# superseded revisions, unreferenced or appended objects) are never read as
+# objects, so they can neither hide pages nor add them.
+#
+# Work is bounded: every token read, cross-reference lookup and page-tree node
+# spends one unit of a token budget, the tokenizer's patterns are anchored and
+# made of single character-class runs (each byte is examined a bounded number
+# of times), containers nest at most _PDF_MAX_DEPTH deep, only the few
+# dictionary entries a page count reads are kept, and every decoded stream
+# (object streams and cross-reference streams) is charged to one shared byte
+# budget before it is parsed.
 
 _REGULAR = rb"[^\x00\t\n\f\r ()<>\[\]{}/%]"
 _TOKEN = re.compile(
@@ -246,20 +238,37 @@ _TOKEN = re.compile(
 )
 _STRING_SPECIAL = re.compile(rb"[()\\]")
 _NAME_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
+_SPACE = rb"[\x00\t\n\f\r ]"
+# "n g obj" at the offset a cross-reference entry gives.
+_OBJECT_HEADER = re.compile(_SPACE + rb"*([0-9]{1,10})" + _SPACE + rb"+[0-9]{1,5}" + _SPACE + rb"+obj(?!" + _REGULAR + rb")")
+_STARTXREF = re.compile(rb"startxref" + _SPACE + rb"+([0-9]{1,18})")
+_XREF_KEYWORD = re.compile(_SPACE + rb"*xref(?!" + _REGULAR + rb")")
+# A cross-reference subsection header ("first count"), and one of its entries.
+# Entries are 20 bytes (ISO 32000-1 7.5.4); writers that end them with one
+# end-of-line byte make 19, so each subsection's entry size is that of its
+# first entry, and every entry read must have it.
+_XREF_SUBSECTION = re.compile(_SPACE + rb"*([0-9]{1,10}) +([0-9]{1,10}) *(?:\r\n|\r|\n)")
+_XREF_ENTRY = re.compile(rb"([0-9]{10}) ([0-9]{5}) ([nf])(?: \r\n| \r| \n|\r\n|\r|\n)")
 # One "object-number offset" pair of an object stream's header, and the
 # whitespace that may end the header.
-_HEADER_PAIR = re.compile(rb"[\x00\t\n\f\r ]*([0-9]+)[\x00\t\n\f\r ]+([0-9]+)")
-_HEADER_SPACE = re.compile(rb"[\x00\t\n\f\r ]*")
-_END_STREAM = b"endstream"
+_HEADER_PAIR = re.compile(_SPACE + rb"*([0-9]+)" + _SPACE + rb"+([0-9]+)")
+_HEADER_SPACE = re.compile(_SPACE + rb"*")
+_END_STREAM = re.compile(_SPACE + rb"{0,4}endstream")
 # Deepest container nesting the counter follows; a document nested deeper is
 # not one it can count.
 _PDF_MAX_DEPTH = 64
-# Distinct catalogs the trailers may name; incremental updates add few.
-_PDF_MAX_ROOTS = 1024
+# Cross-reference sections (incremental updates) a document may chain.
+_PDF_MAX_XREF_SECTIONS = 1024
 # The only dictionary entries a page count reads; every other value is dropped.
-_KEPT_KEYS = frozenset((b"Type", b"Count", b"Kids", b"Pages", b"Root", b"Length", b"First", b"Filter", b"DecodeParms"))
-# The entries whose array values are read (as object numbers, or one name).
-_ARRAY_KEYS = frozenset((b"Kids", b"Filter"))
+_KEPT_KEYS = frozenset(
+    b"Type Count Kids Pages Root Length First Filter DecodeParms Prev XRefStm Size W Index"
+    b" Predictor Columns Colors BitsPerComponent".split()
+)
+# Entries whose array values are kept, and those read as arrays of integers.
+_ARRAY_KEYS = frozenset((b"Kids", b"Filter", b"DecodeParms", b"W", b"Index"))
+_NUMBER_ARRAY_KEYS = frozenset((b"W", b"Index"))
+# Keywords that end an object; inside a value they mean the syntax is broken.
+_STRUCTURE_KEYWORDS = frozenset((b"obj", b"endobj", b"stream", b"endstream", b"xref", b"trailer", b"startxref"))
 
 
 class _Name(bytes):
@@ -283,29 +292,56 @@ class _WorkLimit(Exception):
         self.maximum = maximum
 
 
-# A value the counter does not keep: a string, a keyword, a nested container,
-# or an array that is neither a list of references nor a single name.
+# A value the counter does not keep: a string, a keyword, a real number, or a
+# nested container it does not read.
 _OTHER = object()
 # The null object. A dictionary entry whose value is null is the same as an
 # absent entry (ISO 32000-1 7.3.9).
 _NULL = object()
 
 
+class _PdfArray:
+    """What the counter keeps of an array: its references, its integers, its first item."""
+
+    __slots__ = ("refs", "numbers", "first", "size")
+
+    def __init__(self, refs: Optional["array[int]"], numbers: Optional["array[int]"], first: Any, size: int):
+        self.refs = refs
+        self.numbers = numbers
+        self.first = first
+        self.size = size
+
+
 class _Container:
     """An open dictionary or array whose value the counter keeps."""
 
-    __slots__ = ("is_dict", "entries", "key", "ints", "refs", "size", "name")
+    __slots__ = ("is_dict", "role", "entries", "key", "ints", "refs", "numbers", "size", "first")
 
-    def __init__(self, is_dict: bool):
+    def __init__(self, is_dict: bool, role: Optional[bytes] = None):
         self.is_dict = is_dict
+        # The dictionary key this container is the value of, if any.
+        self.role = role
         self.entries: Dict[bytes, Any] = {}
         self.key: Optional[bytes] = None
         # Up to two integers that may start an "n g R" reference.
         self.ints: List[int] = []
-        # An array's references, dropped at its first item that is not one.
+        # An array's references, and (under /W or /Index) its integers, each
+        # dropped at the first item that is not one.
         self.refs: Optional["array[int]"] = None if is_dict else array("q")
+        self.numbers: Optional["array[int]"] = array("q") if not is_dict and role in _NUMBER_ARRAY_KEYS else None
         self.size = 0
-        self.name: Optional[_Name] = None
+        self.first: Any = None
+
+    def keeps(self, is_dict: bool) -> bool:
+        # Whether a container opened inside this one is kept: an array under
+        # a kept array key, decode parameters, or the one decode-parameter
+        # dictionary an array of them holds.
+        if self.is_dict:
+            return self.key == b"DecodeParms" or (not is_dict and self.key in _ARRAY_KEYS)
+        return is_dict and self.role == b"DecodeParms" and self.size == 0 and not self.ints
+
+    def child_role(self) -> Optional[bytes]:
+        return self.key if self.is_dict else self.role
 
     def _commit(self, item: Any) -> None:
         if self.is_dict:
@@ -320,13 +356,18 @@ class _Container:
                 self.key = None
             return
         self.size += 1
+        if self.size == 1:
+            self.first = item
         if self.refs is not None:
             if isinstance(item, _Ref):
                 self.refs.append(item)
             else:
                 self.refs = None
-        if self.size == 1 and isinstance(item, _Name):
-            self.name = item
+        if self.numbers is not None:
+            if type(item) is int:
+                self.numbers.append(item)
+            else:
+                self.numbers = None
 
     def flush(self) -> None:
         for held in self.ints:
@@ -354,11 +395,7 @@ class _Container:
         self.flush()
         if self.is_dict:
             return self.entries
-        if self.refs is not None:
-            return self.refs
-        if self.size == 1 and self.name is not None:
-            return (self.name,)
-        return _OTHER
+        return _PdfArray(self.refs, self.numbers, self.first, self.size)
 
 
 class _PdfObject:
@@ -380,8 +417,8 @@ _PAGE = _PdfObject(b"Page")
 
 def _pdf_object(value: Any) -> Optional[_PdfObject]:
     # What the page count needs of an object's value, or None when it needs nothing.
-    if isinstance(value, array):
-        return _PdfObject(refs=value)
+    if isinstance(value, _PdfArray):
+        return _PdfObject(refs=value.refs)
     if not isinstance(value, dict):
         return None
     kind = value.get(b"Type")
@@ -399,8 +436,8 @@ def _pdf_object(value: Any) -> Optional[_PdfObject]:
         count = value.get(b"Count")
         node.count = count if type(count) is int else None
         kids = value.get(b"Kids")
-        if isinstance(kids, array):
-            node.kids = kids
+        if isinstance(kids, _PdfArray):
+            node.kids = kids.refs
         elif isinstance(kids, _Ref):
             node.kids_ref = int(kids)
         return node
@@ -414,47 +451,155 @@ def _name(token: bytes) -> _Name:
     return _Name(raw)
 
 
-class _PdfScan:
-    """Collects the latest revision of each page-tree object and the document root."""
+def _single(value: Any) -> Any:
+    # A filter or decode-parameter entry: the value itself, or the only item
+    # of a one-item array (a one-filter chain).
+    if isinstance(value, _PdfArray):
+        if value.size != 1:
+            raise _Indeterminate()
+        return None if value.first is _NULL else value.first
+    return value
 
-    def __init__(self) -> None:
-        # Only objects the page tree can use; a later revision that is not one
-        # removes the earlier revision.
-        self.objects: Dict[int, _PdfObject] = {}
-        # Every catalog a trailer or cross-reference stream names, in any revision.
-        self.roots: Dict[int, None] = {}
+
+def _low_byte(value: int) -> int:
+    return value & 0xFF
+
+
+def _unpredict(data: bytes, parms: Any, spend: Callable[[], None]) -> bytes:
+    # Undoes the PNG "None" and "Up" row predictors of a Flate stream
+    # (ISO 32000-1 7.4.4.4); other predictors are not read. Each run of rows
+    # and column spends one unit of the token budget.
+    if parms is None:
+        return data
+    if not isinstance(parms, dict):
+        raise _Indeterminate()
+    predictor = parms.get(b"Predictor", 1)
+    if predictor == 1:
+        return data
+    if type(predictor) is not int or not 10 <= predictor <= 15:
+        raise _Indeterminate()
+    colors, bits, columns = (parms.get(key, default) for key, default in ((b"Colors", 1), (b"BitsPerComponent", 8), (b"Columns", 1)))
+    if any(type(value) is not int for value in (colors, bits, columns)) or not (
+        1 <= colors <= 32 and bits in (1, 2, 4, 8, 16) and 1 <= columns <= 1 << 20
+    ):
+        raise _Indeterminate()
+    width = (colors * bits * columns + 7) // 8
+    stride = width + 1
+    rows = len(data) // stride
+    tags = data[0 : rows * stride : stride]
+    if tags.translate(None, b"\x00\x02"):
+        raise _Indeterminate()  # Sub, Average or Paeth rows
+    out = bytearray(rows * width)
+    # Each column is a running byte sum down its "Up" rows, restarted at each
+    # "None" row; computed a run of rows at a time.
+    runs: List[Tuple[int, int]] = []
+    at = 0
+    while at < rows:
+        spend()
+        stop = tags.find(b"\x00", at + 1)
+        stop = rows if stop < 0 else stop
+        runs.append((at, stop))
+        at = stop
+    for first, stop in runs:
+        for column in range(width):
+            spend()
+            source = data[first * stride + 1 + column : stop * stride : stride]
+            out[first * width + column : stop * width : width] = bytes(map(_low_byte, accumulate(source)))
+    return bytes(out)
+
+
+class _TableSection:
+    """A classic cross-reference table: its subsections, read lazily."""
+
+    def __init__(self, buf: bytes, subsections: List[Tuple[int, int, int, int]]):
+        self.buf = buf
+        subsections.sort()
+        self.starts = [subsection[0] for subsection in subsections]
+        self.subsections = subsections
+        # A cross-reference stream of a hybrid file, read after this table.
+        self.hybrid: Optional["_StreamSection"] = None
+
+    def lookup(self, number: int) -> Optional[Tuple[int, int, int]]:
+        found = self._table(number)
+        if found is not None and found[0] == 1:
+            return found
+        if self.hybrid is not None:
+            extra = self.hybrid.lookup(number)
+            if extra is not None:
+                return extra
+        return found
+
+    def _table(self, number: int) -> Optional[Tuple[int, int, int]]:
+        index = bisect_right(self.starts, number) - 1
+        if index < 0:
+            return None
+        start, count, data, size = self.subsections[index]
+        if number >= start + count:
+            return None
+        entry = _XREF_ENTRY.match(self.buf, data + (number - start) * size)
+        if entry is None or entry.end() - entry.start() != size:
+            raise _Indeterminate()
+        return (1 if entry.group(3) == b"n" else 0, int(entry.group(1)), int(entry.group(2)))
+
+
+class _StreamSection:
+    """A cross-reference stream's decoded entries, read lazily."""
+
+    def __init__(self, rows: bytes, widths: Tuple[int, int, int], index: List[int]):
+        self.rows = rows
+        self.widths = widths
+        self.row_size = sum(widths)
+        ranges: List[Tuple[int, int, int]] = []
+        base = 0
+        for position in range(0, len(index), 2):
+            ranges.append((index[position], index[position + 1], base))
+            base += index[position + 1]
+        ranges.sort()
+        self.starts = [start for start, _, _ in ranges]
+        self.ranges = ranges
+
+    def lookup(self, number: int) -> Optional[Tuple[int, int, int]]:
+        index = bisect_right(self.starts, number) - 1
+        if index < 0:
+            return None
+        start, count, base = self.ranges[index]
+        if number >= start + count:
+            return None
+        at = (base + number - start) * self.row_size
+        if at + self.row_size > len(self.rows):
+            raise _Indeterminate()
+        fields = []
+        for width in self.widths:
+            fields.append(int.from_bytes(self.rows[at : at + width], "big"))
+            at += width
+        kind = fields[0] if self.widths[0] else 1
+        return (kind if kind in (1, 2) else 0, fields[1], fields[2])
+
+
+class _PdfDocument:
+    """Reads a PDF's page tree through its cross-reference sections."""
+
+    def __init__(self, buf: bytes) -> None:
+        self.buf = buf
+        self.sections: List[Union[_TableSection, _StreamSection]] = []
+        self.root: Optional[int] = None
+        self.objects: Dict[int, Optional[_PdfObject]] = {}
+        self.object_streams: Dict[int, Dict[int, Optional[_PdfObject]]] = {}
         self.tokens = _PDF_TOKEN_BUDGET
-        # Object-stream bytes read, inflated or stored unfiltered.
-        self.object_stream_budget = _PDF_OBJECT_STREAM_BUDGET
+        # Decoded stream bytes (object and cross-reference streams), inflated
+        # or stored unfiltered.
+        self.stream_budget = _PDF_OBJECT_STREAM_BUDGET
 
     def spend(self) -> None:
         self.tokens -= 1
         if self.tokens < 0:
             raise _WorkLimit("pdf-tokens", _PDF_TOKEN_BUDGET)
 
-    def _finish(self, number: Optional[int], value: Any) -> None:
-        if number is None:
-            return
-        node = _pdf_object(value)
-        if node is None:
-            self.objects.pop(number, None)
-        else:
-            self.objects[number] = node
+    # -- syntax ---------------------------------------------------------------
 
-    def parse(self, buf: bytes, start: int, end: int, inner_number: Optional[int] = None) -> None:
-        """Parses objects in buf[start:end]; inner_number names a compressed object."""
-        # Open containers: a _Container when its value is kept, otherwise only
-        # whether it is a dictionary.
+    def _read_value(self, buf: bytes, pos: int, end: int) -> Tuple[Any, int]:
+        """Reads one complete value at buf[pos:end]; returns it and where it ends."""
         stack: List[Any] = []
-        # The last two tokens, as integers where they are ones ("n g obj").
-        before_last: Optional[int] = None
-        last: Optional[int] = None
-        number = inner_number
-        value: Any = None
-        top_level = inner_number is None
-        trailer = False
-        pos = start
-
         while pos < end:
             self.spend()
             match = _TOKEN.match(buf, pos, end)
@@ -464,13 +609,8 @@ class _PdfScan:
             name, delimiter, word = match.group(1, 2, 3)
             if name is None and delimiter is None and word is None and buf[match.start()] in b"\x00\t\n\f\r %":
                 continue  # whitespace or a comment
-            integer: Optional[int] = None
-            if word is not None and word.isdigit():
-                integer = int(word) if len(word) <= _PDF_MAX_INT_DIGITS else None
-            pair = (before_last, last)
-            before_last, last = last, integer
-            item: Any = _OTHER
             top = stack[-1] if stack else None
+            item: Any = _OTHER
             if name is not None:
                 item = _name(name)
             elif delimiter == b"(":
@@ -479,56 +619,59 @@ class _PdfScan:
                 if len(stack) >= _PDF_MAX_DEPTH:
                     raise _Indeterminate()
                 is_dict = delimiter == b"<<"
-                keep = top is None
-                if isinstance(top, _Container):
+                if top is None:
+                    stack.append(_Container(is_dict))
+                elif isinstance(top, _Container) and top.keeps(is_dict):
                     top.flush()
-                    keep = top.is_dict and not is_dict and top.key in _ARRAY_KEYS
-                stack.append(_Container(is_dict) if keep else is_dict)
+                    stack.append(_Container(is_dict, top.child_role()))
+                else:
+                    if isinstance(top, _Container):
+                        top.flush()
+                    stack.append(is_dict)
                 continue
             elif delimiter is not None:  # ">>" or "]"
                 is_dict = delimiter == b">>"
-                if top is None or (top.is_dict if isinstance(top, _Container) else top) != is_dict:
+                if top is None:
+                    raise _Indeterminate()
+                if (top.is_dict if isinstance(top, _Container) else top) != is_dict:
                     continue  # an unmatched closer
                 stack.pop()
                 item = top.close() if isinstance(top, _Container) else _OTHER
                 if not stack:
-                    value = item
-                    # Only a trailer or a cross-reference stream names the
-                    # catalog; a /Root anywhere else has no effect.
-                    if top_level and isinstance(item, dict) and (trailer or item.get(b"Type") == b"XRef"):
-                        root = item.get(b"Root")
-                        if isinstance(root, _Ref):
-                            self.roots[int(root)] = None
-                            if len(self.roots) > _PDF_MAX_ROOTS:
-                                raise _WorkLimit("pdf-catalogs", _PDF_MAX_ROOTS)
-                    trailer = False
-                    continue
+                    return item, pos
                 top = stack[-1]  # the closed value belongs to the enclosing container
             elif word is not None and word.isdigit():
-                item = _OTHER if integer is None else integer
+                item = int(word) if len(word) <= _PDF_MAX_INT_DIGITS else _OTHER
             elif word == b"null":
                 item = _NULL
             elif word == b"R":
+                if not isinstance(top, (_Container, bool)):
+                    raise _Indeterminate()
                 if isinstance(top, _Container):
                     top.reference()
                 continue
-            elif top_level and word in (b"obj", b"endobj", b"stream", b"trailer"):
-                if word == b"obj":
-                    if type(pair[0]) is int and type(pair[1]) is int:
-                        self._finish(number, value)
-                        number, value, stack, trailer = pair[0], None, [], False
-                elif word == b"endobj":
-                    self._finish(number, value)
-                    number, value, stack = None, None, []
-                elif word == b"stream":
-                    pos = self._stream(buf, pos, end, value)
-                    stack = []
-                else:
-                    trailer, stack = True, []
-                continue
+            elif word in _STRUCTURE_KEYWORDS:
+                raise _Indeterminate()
+            if top is None:
+                return item, pos
             if isinstance(top, _Container):
                 top.add(item)
-        self._finish(number, value)
+        raise _Indeterminate()
+
+    def _keyword(self, buf: bytes, pos: int, end: int) -> Tuple[Optional[bytes], int]:
+        # The next token, when it is a keyword or number, and where it ends.
+        while pos < end:
+            self.spend()
+            match = _TOKEN.match(buf, pos, end)
+            if match is None:
+                break
+            pos = match.end()
+            if match.group(3) is not None:
+                return match.group(3), pos
+            if match.group(1) is None and match.group(2) is None and buf[match.start()] in b"\x00\t\n\f\r %":
+                continue
+            break
+        return None, pos
 
     def _skip_string(self, buf: bytes, pos: int, end: int) -> int:
         depth = 1
@@ -536,7 +679,7 @@ class _PdfScan:
             self.spend()
             special = _STRING_SPECIAL.search(buf, pos, end)
             if special is None:
-                return end
+                raise _Indeterminate()
             pos = special.end()
             char = buf[special.start()]
             if char == 0x5C:  # backslash: the next byte is escaped
@@ -547,63 +690,112 @@ class _PdfScan:
                 depth -= 1
         return min(pos, end)
 
-    def _stream(self, buf: bytes, pos: int, end: int, dictionary: Any) -> int:
-        # Skips a stream body, reading it only when it is an object stream.
-        if buf.startswith(b"\r\n", pos):
-            pos += 2
-        elif buf.startswith(b"\n", pos) or buf.startswith(b"\r", pos):
-            pos += 1
-        if not isinstance(dictionary, dict):
-            dictionary = {}
-        length = dictionary.get(b"Length")
-        stop = -1
-        if type(length) is int and pos + length <= end:
-            after = pos + length
-            gap = after
-            while gap < end and gap - after < 4 and buf[gap] in b"\r\n \t":
-                gap += 1
-            if buf.startswith(_END_STREAM, gap):
-                stop = after
-        if stop < 0:
-            found = buf.find(_END_STREAM, pos, end)
-            stop = found if found >= 0 else end
-        if dictionary.get(b"Type") == b"ObjStm":
-            self._object_stream(buf, pos, stop, dictionary)
-        return min(stop + len(_END_STREAM), end)
+    # -- objects --------------------------------------------------------------
 
-    def _object_stream(self, buf: bytes, start: int, stop: int, dictionary: Dict[bytes, Any]) -> None:
+    def _indirect(self, number: Optional[int], offset: int, stream: bool = True) -> Tuple[Any, Optional[Tuple[int, int]]]:
+        """The object at a cross-reference offset, and its stream body's span."""
+        buf = self.buf
+        end = len(buf)
+        header = _OBJECT_HEADER.match(buf, offset) if 0 <= offset < end else None
+        if header is None or (number is not None and int(header.group(1)) != number):
+            raise _Indeterminate()
+        value, pos = self._read_value(buf, header.end(), end)
+        keyword, after = self._keyword(buf, pos, end)
+        if keyword == b"endobj":
+            return value, None
+        if keyword != b"stream" or not stream or not isinstance(value, dict):
+            raise _Indeterminate()
+        if buf.startswith(b"\r\n", after):
+            after += 2
+        elif buf.startswith(b"\n", after):
+            after += 1
+        length = value.get(b"Length")
+        if isinstance(length, _Ref):
+            length = self._integer(int(length))
+        if type(length) is not int or after + length > end or not _END_STREAM.match(buf, after + length):
+            raise _Indeterminate()
+        return value, (after, after + length)
+
+    def _integer(self, number: int) -> int:
+        # An integer object, such as a stream's indirect /Length.
+        kind, offset, _ = self._entry(number)
+        if kind != 1:
+            raise _Indeterminate()
+        value, _ = self._indirect(number, offset, stream=False)
+        if type(value) is not int:
+            raise _Indeterminate()
+        return value
+
+    def _entry(self, number: int) -> Tuple[int, int, int]:
+        # The newest cross-reference entry for an object.
+        for section in self.sections:
+            self.spend()
+            found = section.lookup(number)
+            if found is not None:
+                return found
+        raise _Indeterminate()
+
+    def object(self, number: int) -> Optional[_PdfObject]:
+        if number in self.objects:
+            return self.objects[number]
+        kind, first, second = self._entry(number)
+        if kind == 1:
+            value, _ = self._indirect(number, first)
+            node = _pdf_object(value)
+        elif kind == 2:
+            held = self._object_stream(first)
+            if number not in held:
+                raise _Indeterminate()
+            node = held[number]
+        else:
+            raise _Indeterminate()  # a free entry: the object does not exist
+        self.objects[number] = node
+        return node
+
+    def _decode(self, dictionary: Dict[bytes, Any], span: Tuple[int, int]) -> bytes:
+        # A stream body, decoded within the shared stream budget.
+        start, stop = span
+        filters = _single(dictionary.get(b"Filter"))
+        parms = _single(dictionary.get(b"DecodeParms"))
+        over_budget = _WorkLimit("pdf-object-streams", _PDF_OBJECT_STREAM_BUDGET)
+        if filters is None:
+            if parms is not None:
+                raise _Indeterminate()
+            if stop - start > self.stream_budget:
+                raise over_budget
+            self.stream_budget -= stop - start
+            return self.buf[start:stop]
+        if filters != b"FlateDecode":
+            raise _Indeterminate()
+        # Never inflate without a positive output cap: a zero cap means
+        # "unlimited" to zlib, and a negative one raises.
+        if self.stream_budget <= 0:
+            raise over_budget
+        try:
+            content = zlib.decompressobj().decompress(memoryview(self.buf)[start:stop], self.stream_budget + 1)
+        except (zlib.error, ValueError):
+            raise _Indeterminate() from None
+        if len(content) > self.stream_budget:
+            raise over_budget
+        self.stream_budget -= len(content)
+        return _unpredict(content, parms, self.spend)
+
+    def _object_stream(self, number: int) -> Dict[int, Optional[_PdfObject]]:
+        if number in self.object_streams:
+            return self.object_streams[number]
+        kind, offset, _ = self._entry(number)
+        if kind != 1:
+            raise _Indeterminate()
+        dictionary, span = self._indirect(number, offset)
+        if span is None or dictionary.get(b"Type") != b"ObjStm":
+            raise _Indeterminate()
         first = dictionary.get(b"First")
         if type(first) is not int:
             raise _Indeterminate()
-        filters = dictionary.get(b"Filter")
-        if isinstance(filters, tuple):  # a one-name array
-            filters = filters[0]
-        if b"DecodeParms" in dictionary:
-            raise _Indeterminate()
-        # Every object stream, stored or inflated, is charged to one budget
-        # before it is copied or parsed; a document past it is over a limit.
-        over_budget = _WorkLimit("pdf-object-streams", _PDF_OBJECT_STREAM_BUDGET)
-        if filters is None:
-            if stop - start > self.object_stream_budget:
-                raise over_budget
-            self.object_stream_budget -= stop - start
-            content = buf[start:stop]
-        elif filters == b"FlateDecode":
-            # Never inflate without a positive output cap: a zero cap means
-            # "unlimited" to zlib, and a negative one raises.
-            if self.object_stream_budget <= 0:
-                raise over_budget
-            try:
-                content = zlib.decompressobj().decompress(memoryview(buf)[start:stop], self.object_stream_budget + 1)
-            except (zlib.error, ValueError):
-                raise _Indeterminate() from None
-            if len(content) > self.object_stream_budget:
-                raise over_budget
-            self.object_stream_budget -= len(content)
-        else:
-            raise _Indeterminate()
+        content = self._decode(dictionary, span)
         if first > len(content):
             raise _Indeterminate()
+        held: Dict[int, Optional[_PdfObject]] = {}
         # The header is read one pair at a time. Offsets increase (ISO 32000
         # 7.5.7), so each object runs to the next one's offset and nothing but
         # the previous pair is held.
@@ -623,45 +815,132 @@ class _PdfScan:
             if entry[1] > body or (previous is not None and entry[1] < previous[1]):
                 raise _Indeterminate()
             if previous is not None:
-                self.parse(content, previous[1], entry[1], inner_number=previous[0])
+                self._held_object(held, content, previous, entry[1])
             previous = entry
         space = _HEADER_SPACE.match(content, at, first)
         if space is None or space.end() != first:
             raise _Indeterminate()
         if previous is not None:
-            self.parse(content, previous[1], body, inner_number=previous[0])
+            self._held_object(held, content, previous, body)
+        self.object_streams[number] = held
+        return held
+
+    def _held_object(self, held: Dict[int, Optional[_PdfObject]], content: bytes, entry: Tuple[int, int], stop: int) -> None:
+        if entry[0] in held:
+            return
+        try:
+            value, _ = self._read_value(content, entry[1], stop)
+        except _Indeterminate:
+            value = None  # an object the page tree may not need
+        held[entry[0]] = _pdf_object(value)
+
+    # -- cross-reference sections ----------------------------------------------
+
+    def load(self) -> None:
+        buf = self.buf
+        at = buf.rfind(b"startxref")
+        match = _STARTXREF.match(buf, at) if at >= 0 else None
+        if match is None or len(match.group(1)) > _PDF_MAX_INT_DIGITS:
+            raise _Indeterminate()
+        offset: Optional[int] = int(match.group(1))
+        seen = set()
+        while offset is not None:
+            if offset in seen:
+                raise _Indeterminate()  # a /Prev cycle
+            seen.add(offset)
+            if len(seen) > _PDF_MAX_XREF_SECTIONS:
+                raise _WorkLimit("pdf-xref-sections", _PDF_MAX_XREF_SECTIONS)
+            section, trailer = self._section(offset)
+            self.sections.append(section)
+            root = trailer.get(b"Root")
+            if self.root is None and isinstance(root, _Ref):
+                self.root = int(root)
+            previous = trailer.get(b"Prev")
+            if previous is not None and type(previous) is not int:
+                raise _Indeterminate()
+            offset = previous
+
+    def _section(self, offset: int) -> Tuple[Union[_TableSection, "_StreamSection"], Dict[bytes, Any]]:
+        buf = self.buf
+        keyword = _XREF_KEYWORD.match(buf, offset) if 0 <= offset < len(buf) else None
+        if keyword is None:
+            return self._stream_section(offset)
+        subsections: List[Tuple[int, int, int, int]] = []
+        pos = keyword.end()
+        while True:
+            self.spend()
+            header = _XREF_SUBSECTION.match(buf, pos)
+            if header is None:
+                break
+            start, count = int(header.group(1)), int(header.group(2))
+            size = 20
+            if count:
+                first = _XREF_ENTRY.match(buf, header.end())
+                if first is None:
+                    raise _Indeterminate()
+                size = first.end() - first.start()
+            subsections.append((start, count, header.end(), size))
+            pos = header.end() + count * size
+            if pos > len(buf):
+                raise _Indeterminate()
+        word, pos = self._keyword(buf, pos, len(buf))
+        if word != b"trailer":
+            raise _Indeterminate()
+        trailer, _ = self._read_value(buf, pos, len(buf))
+        if not isinstance(trailer, dict):
+            raise _Indeterminate()
+        section = _TableSection(buf, subsections)
+        hybrid = trailer.get(b"XRefStm")
+        if hybrid is not None:
+            if type(hybrid) is not int:
+                raise _Indeterminate()
+            section.hybrid, _ = self._stream_section(hybrid)
+        return section, trailer
+
+    def _stream_section(self, offset: int) -> Tuple["_StreamSection", Dict[bytes, Any]]:
+        dictionary, span = self._indirect(None, offset)
+        if span is None or dictionary.get(b"Type") != b"XRef":
+            raise _Indeterminate()
+        widths = dictionary.get(b"W")
+        size = dictionary.get(b"Size")
+        if type(size) is not int or not isinstance(widths, _PdfArray) or widths.numbers is None or len(widths.numbers) != 3:
+            raise _Indeterminate()
+        if any(not 0 <= width <= 8 for width in widths.numbers) or not widths.numbers[1]:
+            raise _Indeterminate()
+        index_value = dictionary.get(b"Index")
+        if index_value is None:
+            index = [0, size]
+        elif isinstance(index_value, _PdfArray) and index_value.numbers is not None and len(index_value.numbers) % 2 == 0:
+            index = list(index_value.numbers)
+        else:
+            raise _Indeterminate()
+        rows = self._decode(dictionary, span)
+        first, second, third = widths.numbers
+        return _StreamSection(rows, (first, second, third), index), dictionary
+
+    # -- the page tree -----------------------------------------------------------
 
     def page_count(self) -> int:
-        if self.roots:
-            # Every revision's catalog counts: an appended trailer cannot hide
-            # pages a reader that follows another revision would render.
-            catalogs = [self.objects.get(root) for root in self.roots]
-        else:
-            catalogs = [obj for obj in self.objects.values() if obj.type == b"Catalog"]
-            if len(catalogs) != 1:
-                raise _Indeterminate()
-        counted: Dict[int, int] = {}
-        for catalog in catalogs:
-            if catalog is None or catalog.type != b"Catalog" or catalog.pages is None:
-                raise _Indeterminate()
-            if catalog.pages not in counted:
-                counted[catalog.pages] = self._tree_count(catalog.pages)
-        return max(counted.values())
-
-    def _tree_count(self, pages: int) -> int:
-        top = self.objects.get(pages)
+        self.load()
+        if self.root is None:
+            raise _Indeterminate()
+        catalog = self.object(self.root)
+        if catalog is None or catalog.type != b"Catalog" or catalog.pages is None:
+            raise _Indeterminate()
+        pages = catalog.pages
+        top = self.object(pages)
         if top is None or top.type != b"Pages":
             raise _Indeterminate()
         pending = [pages]
         seen = set()
         leaves = 0
         while pending:
-            self.spend()  # the walks of all catalogs share the token budget
+            self.spend()
             number = pending.pop()
             if number in seen:  # a cycle or a shared node: not a tree
                 raise _Indeterminate()
             seen.add(number)
-            node = self.objects.get(number)
+            node = self.object(number)
             if node is None:
                 raise _Indeterminate()
             if node.type == b"Page":
@@ -672,7 +951,7 @@ class _PdfScan:
             kids = node.kids
             if kids is None and node.kids_ref is not None:
                 # /Kids held in an array object of its own.
-                held = self.objects.get(node.kids_ref)
+                held = self.object(node.kids_ref)
                 kids = held.refs if held is not None else None
             if kids is None:
                 raise _Indeterminate()
@@ -684,24 +963,25 @@ class _PdfScan:
 def count_pdf_pages(data: bytes) -> Optional[int]:
     """Counts a PDF's pages without rendering it, or returns None when unsure.
 
-    Raises ProcessingLimitError when counting needs more work than its budgets
-    allow (object-stream bytes, syntax tokens, or catalogs named): the same
-    document is refused the same way every time, so it is over a limit, not
-    merely uncountable.
+    The count is that of the page tree under the catalog the newest trailer
+    (or cross-reference stream) names, read as a PDF reader reads it: each
+    object at the offset of its newest cross-reference entry (classic tables,
+    cross-reference streams and hybrid files, along /Prev), or inside the
+    object stream that entry names, with /Kids held in array objects followed.
+    It is the larger of the tree's leaves and its declared `/Count`.
 
-    The count is the largest page tree of any catalog a trailer or
-    cross-reference stream names (in any revision), using the latest revision of each object (including
-    objects inside object streams, and /Kids held in array objects) and the
-    larger of the tree's leaves and its declared `/Count`. Strings, comments
-    and stream bodies are skipped, and escaped names are decoded. Time and
-    memory are bounded and linear in the input, and nothing else is raised:
-    None means the structure is unknown (no catalog, a cycle, a missing node,
-    nesting too deep, unreadable syntax) and the caller must not rasterize.
+    Raises ProcessingLimitError when counting needs more work than its budgets
+    allow (decoded stream bytes, syntax tokens, or chained cross-reference
+    sections): the same document is refused the same way every time, so it is
+    over a limit, not merely uncountable. Otherwise nothing is raised: None
+    means the structure cannot be resolved (no usable cross-reference data or
+    catalog, a free or missing object, a cycle, nesting too deep, an
+    unsupported filter or predictor, unreadable syntax), and the caller must
+    not rely on a count.
     """
-    scan = _PdfScan()
+    document = _PdfDocument(data)
     try:
-        scan.parse(data, 0, len(data))
-        return scan.page_count()
+        return document.page_count()
     except _WorkLimit as exc:
         work_limit = exc
     except Exception:  # _Indeterminate, or anything a malformed document provokes
