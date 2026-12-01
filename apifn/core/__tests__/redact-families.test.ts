@@ -3,9 +3,10 @@
  * tokenizer, shared JSON objects walked under the capture gate's own policy, and the nested-host comparison only for a
  * host the URL parser reads. Fake values are assembled at runtime, so no committed literal has a detector's shape.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { REDACTED, createCredentialRegistry, redactBody, redactHeaders, redactText, redactUrl } from "../src/index.js";
 import { WITHHELD, contextOf, finalUrl, headerValue, readHeaderMap, redactBodyIn, redactHeaderMap, redactTextIn, urlIn, walkJson, type RedactionOptions } from "../src/redact.js";
+import { View } from "../src/redact-text.js";
 
 type CredentialRegistry = ReturnType<typeof createCredentialRegistry>;
 /** A report sanitized with its own registry, kept on the output (not enumerable) so capture is checked where the output withholds. */
@@ -3002,4 +3003,89 @@ describe("API-71 coverage: redirect-record-incomplete-sibling-capture", () => {
     todo71(familyId, `throwing ${getter} getter, ${position}, ${sibling}, ${entry}: sibling captured after the throw`);
     if (position === "before a valid hop") todo71(familyId, `throwing ${getter} getter, ${position}, ${sibling}, ${entry}: valid hop captured after the throw`);
   }
+
+  // Round 23: a throwing response.redirects getter is on the same read path; it is reached and collectResponse throws.
+  const redirectsSiblings = ["none", ...siblings] as const;
+  it.each(redirectsSiblings)("throwing response.redirects getter, sibling %s, collectResponse: fails closed", (sibling) => {
+    const S = fake("sibling", "redirects");
+    const response: Record<string, unknown> = sibling === "response header x-api-key"
+      ? { url: "https://h.example.test/final", headers: { "x-api-key": S } }
+      : sibling === "response body access_token"
+        ? { url: "https://h.example.test/final", headers: { "content-type": "application/json" }, body: { access_token: S } }
+        : { url: "https://h.example.test/final", headers: { accept: "*/*" } };
+    let reached = 0;
+    Object.defineProperty(response, "redirects", {
+      get() {
+        reached += 1;
+        throw new Error("test-getter-throws");
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    expect(() => createCredentialRegistry().collectResponse(response)).toThrow();
+    expect(reached).toBeGreaterThan(0);
+  });
+  // Failing at 07c9155e3: the collection stops at the throw, so the response's header or body sibling is not captured.
+  for (const sibling of siblings) todo71(familyId, `throwing response.redirects getter, sibling ${sibling}, collectResponse: sibling captured after the throw`);
+});
+
+describe("local review round 23: path candidate work stays linear", () => {
+  // Per keyed or matrix candidate, the work is its own segment and its cut tail, never the whole pathname, for every
+  // slash or backslash lead. Counted as characters View.join builds, which is deterministic on a loaded machine.
+  const leads = ["/", "//", "///", "/\\", "/%2F"] as const;
+  const shapes = {
+    "keyed segments": (n: number) => Array.from({ length: n }, (_, i) => `token=test-v${i}`).join("/"),
+    "keyed matrix": (n: number) => Array.from({ length: n }, (_, i) => `a;token=test-v${i}`).join("/"),
+    "one segment": (n: number) => `a;${Array.from({ length: n }, (_, i) => `token=test-v${i}`).join(";")}`,
+  };
+  const carriers = {
+    redactUrl: (url: string) => void redactUrl(url),
+    // Past its read bound a collection fails closed (throws); the work up to that point is what is counted.
+    "collectRequest url": (url: string) => {
+      try {
+        createCredentialRegistry().collectRequest({ url });
+      } catch (error) {
+        expect(String(error)).toContain("could not be read completely");
+      }
+    },
+    "Location with base": (url: string) => void redactHeaders({ location: url }, { base: "https://h.example.test/a/b" }),
+    Referer: (url: string) => void redactHeaders({ referer: url }),
+  };
+  const joined = (run: () => void): number => {
+    let chars = 0;
+    const join = View.join.bind(View);
+    const spy = vi.spyOn(View, "join").mockImplementation((views) => {
+      const view = join(views);
+      chars += view.text.length;
+      return view;
+    });
+    try {
+      run();
+    } finally {
+      spy.mockRestore();
+    }
+    return chars;
+  };
+  const rows = leads.flatMap((lead) => (Object.keys(shapes) as (keyof typeof shapes)[]).flatMap((shape) => (Object.keys(carriers) as (keyof typeof carriers)[]).map((carrier) => [lead, shape, carrier] as const)));
+  it.each(rows)("lead %j, %s, %s: characters joined grow at most linearly", (lead, shape, carrier) => {
+    const [small, large] = [500, 2000].map((n) => {
+      const path = lead + shapes[shape](n);
+      return { path, chars: joined(() => carriers[carrier](`https://h.example.test${path}?ok=1`)) };
+    });
+    // 4x the candidates: linear work grows about 4x (quadratic about 16x); never more than a few joins per path character.
+    expect(large.chars).toBeLessThanOrEqual(6 * Math.max(small.chars, small.path.length));
+    expect(large.chars).toBeLessThanOrEqual(8 * large.path.length);
+  });
+
+  // The emitted URL is unchanged by the bound (outputs recorded at 07c9155e3).
+  const fixed: Record<keyof typeof shapes, [string, string]> = {
+    "keyed segments": [`token=${fake("a")}/token=${fake("b")}/../ok/x`, "token=[REDACTED]/ok/x"],
+    "keyed matrix": [`a;token=${fake("a")};ok=1/b/../c;ok=2`, "a;token=[REDACTED];ok=1/c;ok=2"],
+    "one segment": [`a;token=${fake("a")};token=${fake("b")};ok=1`, "a;token=[REDACTED];token=[REDACTED];ok=1"],
+  };
+  const written = { "/": "/", "//": "//", "///": "///", "/\\": "//", "/%2F": "/%2F" } as const;
+  it.each(leads.flatMap((lead) => (Object.keys(fixed) as (keyof typeof fixed)[]).map((shape) => [lead, shape] as const)))("lead %j, %s: redactUrl output unchanged", (lead, shape) => {
+    const [path, out] = fixed[shape];
+    expect(redactUrl(`https://h.example.test${lead}${path}?ok=3`)).toBe(`https://h.example.test${written[lead]}${out}?ok=3`);
+  });
 });
