@@ -17,11 +17,12 @@ on:
 
 permissions: {}
 
-# Only pull request runs share a group (a new commit cancels the older run).
-# Every push, scheduled and manual run gets its own group, so no dev commit is
-# dropped from a queue.
+# Only first attempts of pull request runs share a group (a new commit cancels
+# the older run). Pushes, scheduled and manual runs, and re-runs get their own
+# group, so no dev commit is dropped from a queue and re-running an older
+# commit never cancels the latest scan.
 concurrency:
-  group: codeql-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  group: codeql-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -58,21 +59,23 @@ jobs:
           # parent is the base branch, so the diff is exactly what the PR
           # changes at this commit (re-runs of older commits included).
           # --no-renames lists both the old and the new path of a rename.
-          if ! files=$(git diff --no-renames --name-only HEAD^1 HEAD); then
+          # -z prints raw NUL-separated paths (no quoting of unusual names).
+          if ! git diff -z --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/pr-files"; then
             echo "Could not diff the merge commit; running the Swift analysis."
             echo "changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed=false
-          while IFS= read -r f; do
+          while IFS= read -r -d '' f; do
             [ -n "$f" ] || continue
             # In case patterns `*` also matches `/`, so these match at any depth.
             # The two example app folders are Xcode synchronized folders: any
             # file added there (an asset catalog, a plist) joins the build.
+            # searchfn/swift-package is a symlink a Swift manifest resolves.
             # Edits to this workflow alone don't count: the push to dev after
             # merge always runs the full Swift analysis with them.
             case "$f" in
-              *.swift | *Package.resolved | */swift/* | \
+              *.swift | *Package.resolved | */swift/* | */swift-package | \
               *.xcodeproj/* | *.xcworkspace/* | *.xcassets/* | *.xcconfig | \
               *.xcprivacy | *.entitlements | *.modulemap | *.plist | *.storekit | \
               uifn/examples/swiftui-workbench/* | datafn/examples/apple-webview-host/* | \
@@ -81,7 +84,7 @@ jobs:
                 changed=true
                 ;;
             esac
-          done <<< "$files"
+          done < "$RUNNER_TEMP/pr-files"
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           echo "Swift analysis needed: $changed"
 
