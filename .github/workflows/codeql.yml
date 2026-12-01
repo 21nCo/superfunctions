@@ -17,29 +17,36 @@ on:
 
 permissions: {}
 
+# Only pull request runs share a group (a new commit cancels the older run).
+# Every push, scheduled and manual run gets its own group, so no dev commit is
+# dropped from a queue.
 concurrency:
-  group: codeql-${{ github.event.pull_request.number || github.ref }}
+  group: codeql-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   swift-changes:
     name: Detect Swift changes
+    # Like default setup, pull requests from forks are not scanned.
+    if: github.repository == '21nCo/superfunctions' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
-      pull-requests: read
     outputs:
       changed: ${{ steps.detect.outputs.changed }}
     steps:
+      - name: Checkout the pull request merge commit and its base
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
       - name: Check whether the Swift analysis is needed
         id: detect
         env:
-          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
         run: |
           set -uo pipefail
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -47,15 +54,12 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # The PR files API lists at most 3000 files; run the analysis
-          # rather than guess when a PR is larger than that.
-          if [ "${CHANGED_FILES:-0}" -ge 3000 ]; then
-            echo "PR changes $CHANGED_FILES files; running the Swift analysis."
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" --jq '.[] | .filename, (.previous_filename // empty)'); then
-            echo "Could not list the PR's files; running the Swift analysis."
+          # The checkout is the merge commit this run analyzes; its first
+          # parent is the base branch, so the diff is exactly what the PR
+          # changes at this commit (re-runs of older commits included).
+          # --no-renames lists both the old and the new path of a rename.
+          if ! files=$(git diff --no-renames --name-only HEAD^1 HEAD); then
+            echo "Could not diff the merge commit; running the Swift analysis."
             echo "changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -63,11 +67,16 @@ jobs:
           while IFS= read -r f; do
             [ -n "$f" ] || continue
             # In case patterns `*` also matches `/`, so these match at any depth.
+            # The two example app folders are Xcode synchronized folders: any
+            # file added there (an asset catalog, a plist) joins the build.
+            # Edits to this workflow alone don't count: the push to dev after
+            # merge always runs the full Swift analysis with them.
             case "$f" in
               *.swift | *Package.resolved | */swift/* | \
-              *.xcodeproj/* | *.xcworkspace/* | *.xcconfig | *.xcprivacy | \
-              *.entitlements | *.modulemap | *.plist | *.storekit | \
-              .swift-version | .github/workflows/codeql.yml)
+              *.xcodeproj/* | *.xcworkspace/* | *.xcassets/* | *.xcconfig | \
+              *.xcprivacy | *.entitlements | *.modulemap | *.plist | *.storekit | \
+              uifn/examples/swiftui-workbench/* | datafn/examples/apple-webview-host/* | \
+              .swift-version)
                 echo "Swift-relevant change: $f"
                 changed=true
                 ;;
@@ -79,9 +88,12 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     needs: swift-changes
+    # Runs even when change detection fails or times out: only an explicit
+    # "false" skips the Swift leg, and the other languages never depend on it.
+    if: github.repository == '21nCo/superfunctions' && (!cancelled() && needs.swift-changes.result != 'skipped')
     # A Swift leg with nothing to analyze takes a Linux runner and skips its
     # steps, so it finishes green without waiting for a macOS runner.
-    runs-on: ${{ (matrix.language == 'swift' && needs.swift-changes.outputs.changed == 'true') && 'macos-latest' || 'ubuntu-latest' }}
+    runs-on: ${{ (matrix.language == 'swift' && needs.swift-changes.outputs.changed != 'false') && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 120
     permissions:
       actions: read
@@ -89,7 +101,7 @@ jobs:
       packages: read
       security-events: write
     env:
-      RUN_ANALYSIS: ${{ matrix.language != 'swift' || needs.swift-changes.outputs.changed == 'true' }}
+      RUN_ANALYSIS: ${{ matrix.language != 'swift' || needs.swift-changes.outputs.changed != 'false' }}
     strategy:
       fail-fast: false
       matrix:
