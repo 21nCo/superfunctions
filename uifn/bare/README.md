@@ -14,7 +14,8 @@ npx uifn list
 `import ... from "uifn"` gives uifn's framework-agnostic behavior controllers (`@uifn/core`). The `uifn` command runs
 uifn's registry CLI, which installs components into your project as source, at exactly this package's version: the copy
 installed in the project when there is one, or else one npm fetches the first time, as `npx` would. Installing `uifn`
-as a library installs only the controllers, not the CLI.
+as a library installs only the controllers, not the CLI. The controllers support Node 20 to 24; the `uifn` command
+follows `@uifn/registry`'s engine range, Node 18 to 22.
 
 To render a controller, add the headless adapter for your framework (`@uifn/react`, `@uifn/svelte` or `@uifn/solid`),
 or a styled `@uifn/components-*` package. The controllers' subpaths, such as `@uifn/core/primitives/select`, come from
