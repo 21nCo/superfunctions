@@ -823,7 +823,8 @@ What clients see:
   revoked (`revokedAt`), then gets the delete change an unshare records
   there, with only the fields pull reads, then is deleted. A membership or
   hierarchy edge's change also carries the grants its removal takes away
-  (those of the erased principal and the principals above it), so a member
+  (those of the membership's principal, or the edge's parent, and the
+  principals above it; never another erased principal's), so a member
   of the erased principal, or of a principal below it, gets the revocation
   on whatever pull page that change lands, whether it pulls during the
   erase or after, on global or per-table pull. A hierarchy edge's carried

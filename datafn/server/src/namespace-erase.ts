@@ -583,10 +583,14 @@ export async function eraseDatafnNamespace(
       [PRINCIPAL_HIERARCHY_TABLE, "principalId", principals],
       [GLOBAL_PERMISSIONS_TABLE, "principalId", principals],
     ];
+    // Per held namespace and principal: a removed row carries only what its
+    // own principal (and those above it) held, never another erased
+    // principal's grants, which its members could not see.
     const lostGrants = new Map<string, Promise<Record<string, unknown>[]>>();
-    const lostGrantsIn = (heldNamespace: string) => {
-      if (!lostGrants.has(heldNamespace)) lostGrants.set(heldNamespace, grantsLostWith(input, heldNamespace, principals));
-      return lostGrants.get(heldNamespace)!;
+    const lostGrantsIn = (heldNamespace: string, principal: string) => {
+      const key = JSON.stringify([heldNamespace, principal]);
+      if (!lostGrants.has(key)) lostGrants.set(key, grantsLostWith(input, heldNamespace, [principal]));
+      return lostGrants.get(key)!;
     };
     for (const [table, field, values] of held) {
       add(table, await eraseHeldRows(input, table, field, values, unsettled, lostGrantsIn));
@@ -695,11 +699,10 @@ async function withDirectoryCleanup<T>(
 }
 
 /**
- * The grants of `heldNamespace` that members of the erased principals, or
- * of principals below them, reach through them: those held by an erased
- * principal or by a principal above one (hierarchy), read before this call
- * removes any of them. Revoked or not: pull revokes only what an actor can
- * no longer see.
+ * The grants of `heldNamespace` that a removed membership or edge reached:
+ * those held by `principals` (the row's principal, or an edge's parent) or
+ * by a principal above them (hierarchy), read before this call removes any
+ * of them. Revoked or not: pull revokes only what an actor can no longer see.
  */
 async function grantsLostWith(
   input: NamespaceEraseInput,
@@ -748,7 +751,7 @@ async function eraseHeldRows(
   field: string,
   values: readonly string[],
   unsettled: { tasks: number },
-  lostGrantsIn: (heldNamespace: string) => Promise<Record<string, unknown>[]>,
+  lostGrantsIn: (heldNamespace: string, principal: string) => Promise<Record<string, unknown>[]>,
 ): Promise<number> {
   if (values.length === 0) return 0;
   const rows = await whenTableExists(input.crossNamespaceDb, table, undefined, () => input.crossNamespaceDb.findMany<Record<string, unknown>>({
@@ -765,7 +768,11 @@ async function eraseHeldRows(
       const record: Record<string, unknown> = Object.fromEntries((HELD_CHANGE_FIELDS[table] ?? ["id"])
         .filter((key) => row[key] !== undefined)
         .map((key) => [key, row[key]]));
-      if (table !== GLOBAL_PERMISSIONS_TABLE) record.lostGrants = await lostGrantsIn(rowNamespace);
+      // A membership loses its principal's grants; an edge, its parent's.
+      const reached = table === PRINCIPAL_HIERARCHY_TABLE ? row.parentPrincipalId : row.principalId;
+      if (table !== GLOBAL_PERMISSIONS_TABLE) {
+        record.lostGrants = typeof reached === "string" ? await lostGrantsIn(rowNamespace, reached) : [];
+      }
       const revoked = await whenTargetExists(tableOf(input.db, table, rowNamespace, ["revokedAt"]), async () => {
         await input.db.updateMany({ model: table, where: byId, data: { revokedAt: Date.now() }, namespace: rowNamespace });
         return true;

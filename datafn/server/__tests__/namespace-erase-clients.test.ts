@@ -335,6 +335,53 @@ describe("DATA-98 eraseNamespace and the members of an erased principal", () => 
   );
 
   it.each(["global", "canonical"] as const)(
+    "revokes only what a member reached through its own erased principal when the erase names two, on %s pull",
+    async (protocol) => {
+      const { server, database } = await setup();
+      try {
+        for (const [id, principalId] of [["note_a", "org:a"], ["note_b", "org:b"]]) {
+          await mutate(server, "bob", "user:bob", { operation: "insert", id, record: { title: id } });
+          await mutate(server, "bob", "user:bob", { operation: "share", id, shareWith: { principalId, level: "viewer" } });
+        }
+        await mutate(server, "bob", "user:bob", { operation: "insert", id: "note_private", record: { title: "Private" } });
+        // A type-wide grant to org:b reaches every note, note_private included.
+        const [grantB] = await database.findMany<Record<string, unknown>>({
+          model: "__datafn_permissions_global",
+          where: [{ field: "principalId", operator: "eq", value: "org:b" }],
+          namespace: "user:bob",
+        });
+        await database.create({
+          model: "__datafn_permissions_global",
+          data: { ...grantB, id: "grant-b-notes", resourceId: null },
+        });
+        // frank is a member of org:a; gail reaches org:a through team:y.
+        await database.create({
+          model: "__datafn_principal_memberships",
+          data: { id: "membership-frank", __ns: "user:bob", actorId: "frank", principalId: "org:a" },
+        });
+        await database.create({
+          model: "__datafn_principal_memberships",
+          data: { id: "membership-gail", __ns: "user:bob", actorId: "gail", principalId: "team:y" },
+        });
+        await database.create({
+          model: "__datafn_principal_hierarchy",
+          data: { id: "edge-y-a", __ns: "user:bob", principalId: "team:y", parentPrincipalId: "org:a" },
+        });
+        const fromFrank = await synced(server, "frank", "note_a");
+        const fromGail = await synced(server, "gail", "note_a");
+
+        await server.eraseNamespace("org:a", { principalIds: ["org:a", "org:b"] });
+
+        // org:b's grants are private to its members: frank and gail lose note_a only.
+        expect([...new Set(await revokedNotes(server, "frank", protocol, fromFrank))]).toEqual(["note_a"]);
+        expect([...new Set(await revokedNotes(server, "gail", protocol, fromGail))]).toEqual(["note_a"]);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it.each(["global", "canonical"] as const)(
     "revokes, on %s pull, what a member reached through the erased principal's parent after an erase interrupted between hierarchy edges",
     async (protocol) => {
       const inner = memoryAdapter();
