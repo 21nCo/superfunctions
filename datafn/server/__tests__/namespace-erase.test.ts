@@ -7,7 +7,8 @@
  * sequence counter and id-only delete changes for its clients.
  */
 import { PGlite } from "@electric-sql/pglite";
-import { Kysely, PostgresDialect, type PostgresPool, type PostgresPoolClient, type PostgresQueryResult } from "kysely";
+import BetterSqlite3 from "better-sqlite3";
+import { Kysely, PostgresDialect, SqliteDialect, type PostgresPool, type PostgresPoolClient, type PostgresQueryResult } from "kysely";
 import { createMemoryIndexedDirectoryStore, kyselyAdapter, memoryAdapter } from "@superfunctions/db/adapters";
 import type { Adapter } from "@superfunctions/db";
 import type { DatafnSchema } from "@datafn/core";
@@ -222,18 +223,18 @@ describe("DATA-98 eraseNamespace", () => {
       expect(await directory.get(`datafn:publicLink:${aliceLinkIds[0]}`)).toBeNull();
 
       // bob's rows are all still there; his change log gained the delete of
-      // the grant alice held in his namespace, as an unshare records it (before
-      // the row delete and again after it), with only the fields pull reads,
-      // and his sequence counter moved past both.
+      // the grant alice held in his namespace, as an unshare records it (once,
+      // after the grant is revoked and before its row goes), with only the
+      // fields pull reads, and his sequence counter moved past it.
       const isMeta = (entry: { table: string }) => entry.table === "__datafn_meta";
       const afterOthers = after.filter((entry) => !belongsTo(ALICE, "alice")(entry));
       const afterKeys = new Set(afterOthers.map(key));
       expect(others.filter((entry) => !isMeta(entry) && !afterKeys.has(key(entry)))).toEqual([]);
       const nextSeq = (rows: typeof after) => rows.find((entry) => isMeta(entry) && entry.row.namespace === BOB)?.row.next_server_seq;
-      expect(nextSeq(afterOthers)).toBe(Number(nextSeq(others)) + 2);
+      expect(nextSeq(afterOthers)).toBe(Number(nextSeq(others)) + 1);
       const othersKeys = new Set(others.map(key));
       const added = afterOthers.filter((entry) => !isMeta(entry) && !othersKeys.has(key(entry)));
-      expect(added).toHaveLength(2);
+      expect(added).toHaveLength(1);
       for (const entry of added) {
         expect(entry).toMatchObject({
           table: "__datafn_changes",
@@ -759,9 +760,10 @@ describe("DATA-98 eraseNamespace on PostgreSQL (PGlite)", { timeout: 60_000 }, (
         { from: "a", to: "b", type: "many-one", relation: "b", fkField: "bId" },
         { from: "b", to: "a", type: "many-one", relation: "a", fkField: "aId" },
       ],
+      relationIntegrity: "database",
     } as unknown as DatafnSchema;
     // One cleared reference breaks the cycle: a.bId, then b goes before a.
-    expect(planResourceErase(cyclicSchema)).toEqual({ order: ["b", "a"], detach: [{ resource: "a", field: "bId" }] });
+    expect(planResourceErase(cyclicSchema)).toEqual({ order: ["b", "a"], detach: [{ resource: "a", field: "bId" }], leavesFirst: [] });
     const server = await createDatafnServer<Ctx>({
       schema: cyclicSchema,
       database,
@@ -837,6 +839,186 @@ describe("DATA-98 eraseNamespace on PostgreSQL (PGlite)", { timeout: 60_000 }, (
       expect(await database.rawSql!.query(`SELECT id FROM "${retired}" ORDER BY id`)).toEqual([{ id: "other" }]);
       expect(result.deleted[retired]).toBe(2);
       expect((await server.eraseNamespace(ALICE)).total).toBe(0);
+    } finally {
+      await server.close();
+      await kysely.destroy();
+    }
+  });
+});
+
+/** An in-memory SQLite database with enforced foreign keys, behind the Kysely adapter. */
+function sqliteDatabase(tables: readonly string[]) {
+  const sqlite = new BetterSqlite3(":memory:");
+  sqlite.pragma("foreign_keys = ON");
+  const kysely = new Kysely<any>({ dialect: new SqliteDialect({ database: sqlite }) });
+  const database = kyselyAdapter({
+    db: kysely,
+    dialect: "sqlite",
+    schema: Object.fromEntries(tables.map((table) => [table, table])),
+  }) as Adapter;
+  return { sqlite, kysely, database };
+}
+
+function serverFor(schemaInput: DatafnSchema, database: Adapter) {
+  return createDatafnServer<Ctx>({
+    schema: schemaInput,
+    database,
+    allowUnknownResources: true,
+    context: (request) => ({ actorId: request.headers.get("x-actor"), publicLink: null }),
+    namespaceProvider: { getNamespace: (ctx) => `user:${ctx.actorId}`, getActorId: (ctx) => ctx.actorId ?? undefined },
+  });
+}
+
+describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen emits", { timeout: 60_000 }, () => {
+  it("deletes self-references, application-only cycles and nullable required cycles in an order the keys accept, and a retry finds nothing", async () => {
+    const tables = ["folder", "step", "a", "b", "c", "d"];
+    const { sqlite, kysely, database } = sqliteDatabase(tables);
+    const fk = (column: string, target: string, action = "") =>
+      `FOREIGN KEY ("__ns", "${column}") REFERENCES "${target}" ("__ns", id)${action}`;
+    for (const statement of [
+      // An optional self-reference with ON DELETE RESTRICT, checked row by row.
+      `CREATE TABLE folder (id text, "__ns" text, "parentId" text, PRIMARY KEY ("__ns", id), ${fk("parentId", "folder", " ON DELETE RESTRICT")})`,
+      // A non-null self-reference: a root points at itself.
+      `CREATE TABLE step (id text, "__ns" text, "prevId" text NOT NULL, PRIMARY KEY ("__ns", id), ${fk("prevId", "step", " ON DELETE RESTRICT")})`,
+      // a.bId is application-only (no key); b.aId is a database key.
+      `CREATE TABLE a (id text, "__ns" text, "bId" text NOT NULL, PRIMARY KEY ("__ns", id))`,
+      `CREATE TABLE b (id text, "__ns" text, "aId" text NOT NULL, PRIMARY KEY ("__ns", id), ${fk("aId", "a")})`,
+      // Required but nullable references in both directions, both keys.
+      `CREATE TABLE c (id text, "__ns" text, "dId" text, PRIMARY KEY ("__ns", id))`,
+      `CREATE TABLE d (id text, "__ns" text, "cId" text, PRIMARY KEY ("__ns", id), ${fk("cId", "c")})`,
+    ]) sqlite.exec(statement);
+    // SQLite adds a key only with the table; rebuild c with its key to d.
+    sqlite.exec(`DROP TABLE c`);
+    sqlite.pragma("foreign_keys = OFF");
+    sqlite.exec(`CREATE TABLE c (id text, "__ns" text, "dId" text, PRIMARY KEY ("__ns", id), ${fk("dId", "d")})`);
+    sqlite.pragma("foreign_keys = ON");
+    const field = (name: string, required: boolean, nullable?: boolean) =>
+      ({ name, type: "string", required, ...(nullable === undefined ? {} : { nullable }) });
+    const keyedSchema = {
+      resources: [
+        { name: "folder", version: 1, idPrefix: "folder", fields: [field("parentId", false)] },
+        { name: "step", version: 1, idPrefix: "step", fields: [field("prevId", true)] },
+        { name: "a", version: 1, idPrefix: "a", fields: [field("bId", true)] },
+        { name: "b", version: 1, idPrefix: "b", fields: [field("aId", true)] },
+        { name: "c", version: 1, idPrefix: "c", fields: [field("dId", true, true)] },
+        { name: "d", version: 1, idPrefix: "d", fields: [field("cId", true, true)] },
+      ],
+      relations: [
+        { from: "folder", to: "folder", type: "many-one", relation: "parent", fkField: "parentId", onDelete: "restrict" },
+        { from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId", onDelete: "restrict" },
+        { from: "a", to: "b", type: "many-one", relation: "b", fkField: "bId", integrity: "application" },
+        { from: "b", to: "a", type: "many-one", relation: "a", fkField: "aId" },
+        { from: "c", to: "d", type: "many-one", relation: "d", fkField: "dId" },
+        { from: "d", to: "c", type: "many-one", relation: "c", fkField: "cId" },
+      ],
+      relationIntegrity: "database",
+    } as unknown as DatafnSchema;
+    const server = await serverFor(keyedSchema, database);
+    try {
+      for (const ns of [ALICE, BOB]) {
+        for (const statement of [
+          // Parents first, so a bulk delete in row order meets the parent first.
+          `INSERT INTO folder VALUES ('folder:root', '${ns}', NULL), ('folder:child', '${ns}', 'folder:root')`,
+          `INSERT INTO step VALUES ('step:1', '${ns}', 'step:1'), ('step:2', '${ns}', 'step:1'), ('step:3', '${ns}', 'step:2')`,
+          `INSERT INTO a VALUES ('a:1', '${ns}', 'b:1')`,
+          `INSERT INTO b VALUES ('b:1', '${ns}', 'a:1')`,
+          `INSERT INTO c VALUES ('c:1', '${ns}', NULL)`,
+          `INSERT INTO d VALUES ('d:1', '${ns}', 'c:1')`,
+          `UPDATE c SET "dId" = 'd:1' WHERE "__ns" = '${ns}'`,
+        ]) sqlite.exec(statement);
+      }
+      const rowsOf = (ns: string) => tables.flatMap((table) =>
+        sqlite.prepare(`SELECT * FROM "${table}" WHERE "__ns" = ? ORDER BY id`).all(ns).map((row) => ({ table, row })));
+      const bobBefore = rowsOf(BOB);
+
+      const result = await server.eraseNamespace(ALICE);
+
+      expect(result.deleted).toMatchObject({ folder: 2, step: 3, a: 1, b: 1, c: 1, d: 1 });
+      expect(rowsOf(ALICE)).toEqual([]);
+      expect(rowsOf(BOB)).toEqual(bobBefore);
+      expect((await server.eraseNamespace(ALICE)).total).toBe(0);
+      // The plan: keys order the deletes; a.bId (no key) does not.
+      expect(planResourceErase(keyedSchema)).toEqual({
+        order: ["folder", "step", "b", "a", "d", "c"],
+        detach: [{ resource: "folder", field: "parentId" }, { resource: "c", field: "dId" }],
+        leavesFirst: [{ resource: "step", field: "prevId" }],
+      });
+    } finally {
+      await server.close();
+      await kysely.destroy();
+    }
+  });
+
+  it("erases legacy grant tables by their physical user_id column and keeps resources whose names share the prefix", async () => {
+    const reports = "__datafn_permissions_reports";
+    const retired = "__datafn_permissions_retired";
+    const { sqlite, kysely, database } = sqliteDatabase([reports]);
+    sqlite.exec(`CREATE TABLE "${reports}" (id text, "__ns" text, "userId" text, title text, PRIMARY KEY ("__ns", id))`);
+    sqlite.exec(`CREATE TABLE "${retired}" (id text, "__ns" text, user_id text, resource_id text, PRIMARY KEY ("__ns", id))`);
+    const server = await serverFor({
+      resources: [{
+        name: reports,
+        version: 1,
+        idPrefix: "report",
+        fields: [{ name: "userId", type: "string", required: false }, { name: "title", type: "string", required: false }],
+      }],
+      relations: [],
+    } as unknown as DatafnSchema, database);
+    try {
+      sqlite.exec(`INSERT INTO "${reports}" VALUES ('report:1', '${ALICE}', 'alice', 'mine'), ('report:1', '${BOB}', 'alice', 'about alice')`);
+      sqlite.exec(`INSERT INTO "${retired}" VALUES ('issued', '${ALICE}', 'bob', 'r1'), ('held', '${BOB}', 'alice', 'r2'), ('other', '${BOB}', 'carol', 'r3')`);
+
+      const result = await server.eraseNamespace(ALICE);
+
+      expect(sqlite.prepare(`SELECT id FROM "${retired}" ORDER BY id`).all()).toEqual([{ id: "other" }]);
+      expect(result.deleted[retired]).toBe(2);
+      // bob's report is application data that names alice, not a grant.
+      expect(sqlite.prepare(`SELECT id, "__ns" FROM "${reports}"`).all()).toEqual([{ id: "report:1", __ns: BOB }]);
+      expect((await server.eraseNamespace(ALICE)).total).toBe(0);
+    } finally {
+      await server.close();
+      await kysely.destroy();
+    }
+  });
+
+  it("refuses to report an erase of a legacy grant table it cannot address", async () => {
+    const odd = "__datafn_permissions_odd";
+    const { sqlite, kysely, database } = sqliteDatabase([]);
+    sqlite.exec(`CREATE TABLE "${odd}" (id text, "__ns" text, holder text, PRIMARY KEY ("__ns", id))`);
+    const server = await serverFor({ resources: [], relations: [] } as unknown as DatafnSchema, database);
+    try {
+      await expect(server.eraseNamespace(ALICE)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED" });
+    } finally {
+      await server.close();
+      await kysely.destroy();
+    }
+  });
+});
+
+describe("DATA-98 eraseNamespace of a namespace that names no actor (PGlite)", { timeout: 60_000 }, () => {
+  it("skips the held legacy-grant delete instead of sending an empty IN list", async () => {
+    const pg = new PGlite();
+    const kysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
+    // The legacy table of note is mapped but was never created.
+    const database = kyselyAdapter({
+      db: kysely,
+      dialect: "postgres",
+      schema: { note: "note", __datafn_permissions_note: "__datafn_permissions_note" },
+    }) as Adapter;
+    await database.rawSql!.execute(`CREATE TABLE "note" (id text, "__ns" text, title text, PRIMARY KEY ("__ns", id))`);
+    await database.rawSql!.execute(`INSERT INTO "note" VALUES ('note:1', 'acme', 'a'), ('note:1', 'other', 'b')`);
+    const server = await serverFor({
+      resources: [{ name: "note", version: 1, idPrefix: "note", fields: [{ name: "title", type: "string", required: false }] }],
+      relations: [],
+    } as unknown as DatafnSchema, database);
+    try {
+      // `acme` is the principal user:acme as an actor; no actor ID is `acme`'s own.
+      expect(actorIdsFor(["acme"])).toEqual([]);
+
+      const result = await server.eraseNamespace("acme");
+
+      expect(result.deleted.note).toBe(1);
+      expect(await database.rawSql!.query(`SELECT "__ns" FROM "note"`)).toEqual([{ __ns: "other" }]);
     } finally {
       await server.close();
       await kysely.destroy();

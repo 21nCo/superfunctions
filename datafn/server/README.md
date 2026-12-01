@@ -803,7 +803,10 @@ grants, memberships and hierarchy edges its principals hold in other
 namespaces. Legacy `__datafn_permissions_<resource>` tables are covered for
 every schema resource and, on SQL adapters with raw SQL (Kysely, Drizzle),
 for every such table the database lists, including those of resources no
-longer in the schema; on other adapters only schema resources' tables are. The namespace itself is taken as its principal (`user:alice`);
+longer in the schema, by its `userId` or `user_id` column (a listed table
+with neither fails the call); on other adapters only schema resources'
+tables are. A schema resource or join table whose name has the prefix is
+never treated as a grant table. The namespace itself is taken as its principal (`user:alice`);
 pass `{ principalIds: ["user:alice"] }` when the namespace is not one.
 Every resource's records are removed from the search provider first.
 
@@ -815,10 +818,14 @@ What clients see:
   pull. Delete changes already in the namespace's change log keep no payload
   either (a join delete keeps its endpoints). Pass `{ tombstones: false }` to keep nothing in
   the change log when no client can sync the namespace again.
-- A grant, membership or hierarchy edge removed from another namespace gets
-  the delete change an unshare records there, with only the fields pull reads
-  to revoke it, before the row is deleted and again after, so members of an
-  erased principal lose what it was granted even when they pull mid-erase.
+- A grant, membership or hierarchy edge removed from another namespace is
+  revoked (`revokedAt`), then gets the delete change an unshare records
+  there, with only the fields pull reads, then is deleted. A membership or
+  hierarchy edge's change also carries the grants its removal takes away
+  (those of the erased principal and the principals above it), so a member
+  of the erased principal, or of a principal below it, gets the revocation
+  on whatever pull page that change lands, whether it pulls during the
+  erase or after, on global or per-table pull.
 - The namespace's sequence counter (`__datafn_meta`, or the atomic store's
   key) is kept: a reused namespace id continues above every cursor a client
   holds, instead of restarting at 1.
@@ -829,10 +836,14 @@ Behavior:
   failure completes the erase, and a later call returns `total: 0`. Records
   are tombstoned before they are deleted, and a retry keeps the tombstones.
 - Public links and grants go first, so an interrupted erase stops serving
-  them before it reaches the records. Join rows go before records, and a
-  record that references another resource's record goes before it, so
-  database-enforced relations hold. A reference cycle is broken by clearing
-  the namespace's optional reference fields that close it first.
+  them before it reaches the records. Every record is tombstoned before any
+  is deleted. Join rows go before records, and a record that references
+  another resource's record goes before it, so the foreign keys
+  drizzle-codegen emits (`integrity: "database"`) hold: a cycle is broken by
+  dropping application-only and cascading references from the order, then
+  by clearing the namespace's nullable references that close it; a blocking
+  self-reference is cleared first, or its rows are deleted leaves first when
+  its column is not nullable.
 - A grant's permission-directory entry is removed by a durable outbox task
   written before the grant row is deleted and applied after, so a drainer
   writing the entry back concurrently cannot revive it, and a task an

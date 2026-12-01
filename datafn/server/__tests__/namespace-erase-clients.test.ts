@@ -199,6 +199,105 @@ describe("DATA-98 eraseNamespace and syncing clients", () => {
   });
 });
 
+/** Every revoked delete of `user:bob`'s notes `actor` receives paging from its cursor, one feed change per page. */
+async function revokedNotes(
+  server: DatafnServer<Ctx>,
+  actor: string,
+  protocol: "global" | "canonical",
+  from: { cursor: string; cursors: Record<string, string> },
+): Promise<string[]> {
+  const revoked: string[] = [];
+  let { cursor, cursors } = from;
+  for (let page = 0; page < 50; page += 1) {
+    if (protocol === "global") {
+      const json = await call(server, "pull", actor, "user:bob", { clientId: `client-${actor}`, cursor, limit: 1 });
+      for (const change of json.result.changes as Array<{ id: string; op: string; reason?: string }>) {
+        if (change.op === "delete" && change.reason === "revoked") revoked.push(change.id);
+      }
+      if (String(json.result.nextCursor) === cursor) return revoked;
+      cursor = String(json.result.nextCursor);
+    } else {
+      const json = await call(server, "pull", actor, "user:bob", { clientId: `client-${actor}`, cursors, limit: 1 });
+      revoked.push(...((json.result.deleted?.notes ?? []) as string[]));
+      if (!json.result.hasMore) return revoked;
+      cursors = json.result.cursors;
+    }
+  }
+  throw new Error("pull did not settle");
+}
+
+describe("DATA-98 eraseNamespace and the members of an erased principal", () => {
+  async function sharedWithAcme() {
+    const { server, database } = await setup();
+    await mutate(server, "bob", "user:bob", { operation: "insert", id: "note_team", record: { title: "Team" } });
+    await mutate(server, "bob", "user:bob", {
+      operation: "share",
+      id: "note_team",
+      shareWith: { principalId: "org:acme", level: "viewer" },
+    });
+    return { server, database };
+  }
+
+  /** Where `actor` stands once it has synced bob's namespace, on both protocols. */
+  async function synced(server: DatafnServer<Ctx>, actor: string) {
+    const global = await pull(server, actor, "user:bob", "0");
+    expect(global.changes.some((change) => change.id === "note_team" && change.op !== "delete")).toBe(true);
+    const canonical = await call(server, "pull", actor, "user:bob", {
+      clientId: `client-${actor}`,
+      cursors: { notes: "0", __datafn_actor_feed__: "0" },
+    });
+    expect(canonical.result.records.notes?.map((row: { id: string }) => row.id)).toContain("note_team");
+    return { cursor: global.nextCursor, cursors: canonical.result.cursors as Record<string, string> };
+  }
+
+  it.each(["global", "canonical"] as const)(
+    "revokes a member's shared record when the membership and grant changes land on different %s pull pages",
+    async (protocol) => {
+      const { server, database } = await sharedWithAcme();
+      try {
+        await database.create({
+          model: "__datafn_principal_memberships",
+          data: { id: "membership-charlie", __ns: "user:bob", actorId: "charlie", principalId: "org:acme" },
+        });
+        const from = await synced(server, "charlie");
+
+        await server.eraseNamespace("org:acme");
+
+        expect(await revokedNotes(server, "charlie", protocol, from)).toContain("note_team");
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it.each(["global", "canonical"] as const)(
+    "revokes, on %s pull, what a member of a principal below the erased one reached through it",
+    async (protocol) => {
+      const { server, database } = await sharedWithAcme();
+      try {
+        await database.create({
+          model: "__datafn_principal_memberships",
+          data: { id: "membership-dave", __ns: "user:bob", actorId: "dave", principalId: "team:x" },
+        });
+        await database.create({
+          model: "__datafn_principal_hierarchy",
+          data: { id: "edge-x-acme", __ns: "user:bob", principalId: "team:x", parentPrincipalId: "org:acme" },
+        });
+        const from = await synced(server, "dave");
+
+        await server.eraseNamespace("org:acme");
+
+        expect(await revokedNotes(server, "dave", protocol, from)).toContain("note_team");
+        // dave keeps team:x; only the edge to the erased principal is gone.
+        expect(await database.findMany({ model: "__datafn_principal_memberships", where: [], namespace: "user:bob" }))
+          .toEqual([expect.objectContaining({ id: "membership-dave" })]);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+});
+
 describe("DATA-98 eraseNamespace and what the change log keeps", () => {
   const taggedSchema = {
     resources: [
@@ -229,6 +328,27 @@ describe("DATA-98 eraseNamespace and what the change log keeps", () => {
       expect(after.changes).toEqual(expect.arrayContaining([
         expect.objectContaining({ resource: "join_notes_tags_tags", id: "note_1:tag_1", op: "delete" }),
       ]));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("records a join edge's delete under the declared endpoints, whatever a fromResource or toResource column holds", async () => {
+    const { server, database } = await setup({ schema: taggedSchema });
+    try {
+      // Metadata of a non-polymorphic relation; the writer keys the edge by
+      // the declared endpoints (notes, tags), and so do clients.
+      await database.create({
+        model: "__datafn_join_notes_tags",
+        data: { id: "edge-1", __ns: "org:acme", from: "note_1", to: "tag_1", fromResource: "external", toResource: "other" },
+      });
+
+      await server.eraseNamespace("org:acme");
+
+      const after = await pull(server, "alice", "org:acme", "0");
+      expect(after.changes.filter((change) => change.op === "delete")).toEqual([
+        expect.objectContaining({ resource: "join_notes_tags_tags", id: "note_1:tag_1" }),
+      ]);
     } finally {
       await server.close();
     }
@@ -284,7 +404,7 @@ describe("DATA-98 eraseNamespace and what the change log keeps", () => {
     }
   });
 
-  it("revokes a member's grant even when the member pulls while the erase removes its membership", async () => {
+  it("revokes a member's grant when the member pulls while the erase removes its membership and the erase is then interrupted", async () => {
     const inner = memoryAdapter();
     let duringDelete: (() => Promise<void>) | null = null;
     const database = new Proxy(inner, {
@@ -295,6 +415,9 @@ describe("DATA-98 eraseNamespace and what the change log keeps", () => {
             const pullNow = duringDelete;
             duringDelete = null;
             await pullNow();
+            // The row goes, then the process dies before anything else runs.
+            await target.deleteMany(params);
+            throw new Error("connection lost");
           }
           return target.deleteMany(params);
         };
@@ -315,15 +438,17 @@ describe("DATA-98 eraseNamespace and what the change log keeps", () => {
       let cursor = (await pull(server, "charlie", "user:bob", "0")).nextCursor;
       const seen: Array<{ id: string; op: string; reason?: string }> = [];
       // charlie's device pulls after the erase recorded the membership's
-      // removal but before the membership row is gone.
+      // removal but before the membership row is gone; the erase dies right
+      // after the row delete and a retry completes it.
       duringDelete = async () => {
         const page = await pull(server, "charlie", "user:bob", cursor);
         seen.push(...page.changes);
         cursor = page.nextCursor;
       };
 
-      await server.eraseNamespace("org:acme");
+      await expect(server.eraseNamespace("org:acme")).rejects.toThrow("connection lost");
       expect(duringDelete).toBeNull();
+      await server.eraseNamespace("org:acme");
       const after = await pull(server, "charlie", "user:bob", cursor);
       seen.push(...after.changes);
 

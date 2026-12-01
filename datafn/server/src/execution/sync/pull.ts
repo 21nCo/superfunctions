@@ -455,6 +455,21 @@ async function getMembershipRecordForDelete(
   return parseMembershipRecord(prior.record);
 }
 
+/**
+ * DATA-98: the grants a namespace erase recorded in a membership or hierarchy
+ * delete change (`lostGrants`). Revoking one only removes what the actor can
+ * no longer see.
+ */
+function carriedLostGrants(record: unknown): PermissionGrantRecord[] {
+  const lost = record && typeof record === "object" && !Array.isArray(record)
+    ? (record as Record<string, unknown>).lostGrants
+    : undefined;
+  if (!Array.isArray(lost)) return [];
+  return lost
+    .map((grant) => parsePermissionGrantRecord(grant))
+    .filter((grant): grant is PermissionGrantRecord => !!grant);
+}
+
 async function listActivePrincipalGrants(
   db: Adapter,
   namespace: string,
@@ -609,6 +624,11 @@ async function buildActorFeedEffects(params: {
         params.namespace,
         membership.principalId,
       );
+      if (change.op === "delete") {
+        // DATA-98: a namespace erase removes the membership and the grants it
+        // conferred together; its change carries them.
+        grants.push(...carriedLostGrants(change.record));
+      }
 
       for (const grant of grants) {
         if (change.op === "delete") {
@@ -655,6 +675,23 @@ async function buildActorFeedEffects(params: {
         type: "hierarchy_changed",
         principalId,
       });
+
+      // DATA-98: an erased principal's hierarchy edge carries the grants
+      // members below it reached through it.
+      if (change.op === "delete") {
+        for (const grant of carriedLostGrants(change.record)) {
+          visibilityChanges.push(
+            ...(await materializeRevokeTombstones(
+              params.db,
+              params.schema,
+              params.actorId,
+              grant,
+              params.requestedResources,
+              change.serverSeq,
+            )),
+          );
+        }
+      }
     }
   }
 

@@ -11,8 +11,10 @@
  *
  * Clients learn of the erase through the change log, as they learn of any
  * delete: every erased record and join edge gets a delete change before its
- * row goes, and each grant or membership removed from a surviving namespace
- * gets the delete change an unshare records there. Retained delete changes
+ * row goes, and each grant, membership or hierarchy edge removed from a
+ * surviving namespace is revoked, then gets the delete change an unshare
+ * records there (a membership or edge's carrying the grants it took away),
+ * then is deleted. Retained delete changes
  * carry no payload beyond what pull needs (a join edge's endpoints). The
  * namespace's sequence counter is kept, so those changes, and any written
  * after the namespace id is reused, sort after every cursor a client holds.
@@ -237,46 +239,88 @@ export interface ResourceErasePlan {
   order: string[];
   /** References to clear in the namespace's rows first, so reference cycles can be deleted. */
   detach: Array<{ resource: string; field: string }>;
+  /** Self-references that can be neither cleared nor deleted in bulk: delete leaves first. */
+  leavesFirst: Array<{ resource: string; field: string }>;
+}
+
+interface ResourceReference {
+  field: string;
+  /** A database foreign key that rejects deleting a referenced row (restrict, no action). */
+  blocking: boolean;
+  /** The column accepts null, so the reference can be cleared. */
+  clearable: boolean;
+}
+
+/**
+ * The foreign key drizzle-codegen emits for a relation: only with database
+ * integrity and a single target resource; `cascade` removes the referencing
+ * rows instead of rejecting the delete. Anything else holds no constraint.
+ */
+function relationConstraint(
+  schema: DatafnSchema,
+  relation: DatafnRelationSchema,
+  targetSide: "from" | "to",
+  targets: readonly string[],
+): "blocking" | "cascade" | null {
+  if ((relation.integrity ?? schema.relationIntegrity ?? "application") !== "database") return null;
+  if (targets.length !== 1) return null;
+  const policy = typeof relation.onDelete === "string" ? relation.onDelete : relation.onDelete?.[targetSide];
+  return policy === "cascade" ? "cascade" : "blocking";
 }
 
 /**
  * Orders resources so every row that may reference another resource's row
  * (a many-one `from`, a one-many or htree `to`) is deleted before the row it
- * references. A reference cycle is broken by clearing its optional reference
- * fields first; a cycle of required references keeps schema order.
+ * references. Foreign keys drizzle-codegen emits (database integrity) are
+ * constraints; application-only and cascading references only order. A
+ * cycle is broken by dropping its non-blocking references, then by clearing
+ * its nullable blocking ones; a cycle of non-null blocking keys cannot hold
+ * rows and keeps schema order. A blocking self-reference is cleared, or its
+ * rows are deleted leaves first when its column is non-null.
  */
 export function planResourceErase(schema: DatafnSchema): ResourceErasePlan {
   const names = schema.resources.map((resource) => resource.name);
   const known = new Set(names);
-  const references = new Map<string, Map<string, Set<string>>>(names.map((name) => [name, new Map()]));
+  const clearable = (resource: string, field: string) => {
+    const definition = schema.resources.find((entry) => entry.name === resource)?.fields
+      ?.find((entry) => entry.name === field);
+    return !(definition?.required === true && definition.nullable !== true);
+  };
+  const references = new Map<string, Map<string, ResourceReference[]>>(names.map((name) => [name, new Map()]));
+  const detach: ResourceErasePlan["detach"] = [];
+  const leavesFirst: ResourceErasePlan["leavesFirst"] = [];
   for (const relation of schema.relations ?? []) {
     let children: string[];
     let parents: string[];
     let field: string;
+    let targetSide: "from" | "to";
     if (relation.type === "many-one") {
-      [children, parents, field] = [endpointList(relation.from), endpointList(relation.to), relationFkFieldForManyOne(relation)];
+      [children, parents, field, targetSide] = [endpointList(relation.from), endpointList(relation.to), relationFkFieldForManyOne(relation), "to"];
     } else if (relation.type === "one-many") {
-      [children, parents, field] = [endpointList(relation.to), endpointList(relation.from), relationFkFieldForOneMany(relation)];
+      [children, parents, field, targetSide] = [endpointList(relation.to), endpointList(relation.from), relationFkFieldForOneMany(relation), "from"];
     } else if (relation.type === "htree") {
-      [children, parents, field] = [endpointList(relation.to), endpointList(relation.from), htreeFkField(relation)];
+      [children, parents, field, targetSide] = [endpointList(relation.to), endpointList(relation.from), htreeFkField(relation), "from"];
     } else {
       continue;
     }
+    const constraint = relationConstraint(schema, relation, targetSide, parents);
     for (const child of children) {
       for (const parent of parents) {
-        if (child === parent || !known.has(child) || !known.has(parent)) continue;
-        const fields = references.get(child)!.get(parent) ?? new Set<string>();
-        fields.add(field);
-        references.get(child)!.set(parent, fields);
+        if (!known.has(child) || !known.has(parent)) continue;
+        if (child === parent) {
+          if (constraint !== "blocking") continue;
+          const target = clearable(child, field) ? detach : leavesFirst;
+          if (!target.some((entry) => entry.resource === child && entry.field === field)) target.push({ resource: child, field });
+          continue;
+        }
+        const list = references.get(child)!.get(parent) ?? [];
+        list.push({ field, blocking: constraint === "blocking", clearable: clearable(child, field) });
+        references.get(child)!.set(parent, list);
       }
     }
   }
-  const required = (resource: string, field: string) =>
-    schema.resources.find((entry) => entry.name === resource)?.fields
-      ?.some((entry) => entry.name === field && entry.required === true) === true;
 
   const order: string[] = [];
-  const detach: ResourceErasePlan["detach"] = [];
   const remaining = new Set(names);
   const referenced = (name: string) =>
     [...remaining].some((other) => references.get(other)!.has(name));
@@ -292,28 +336,37 @@ export function planResourceErase(schema: DatafnSchema): ResourceErasePlan {
     }
     return false;
   };
+  /** Drops the references `drop` selects from every edge that closes a cycle. */
+  const breakCycles = (drop: (reference: ResourceReference) => boolean, onDrop: (child: string, reference: ResourceReference) => void) => {
+    let broken = false;
+    for (const child of remaining) {
+      for (const [parent, list] of [...references.get(child)!]) {
+        if (!remaining.has(parent) || !reaches(parent, child)) continue;
+        const kept = list.filter((reference) => !drop(reference));
+        if (kept.length === list.length) continue;
+        for (const reference of list) if (drop(reference)) onDrop(child, reference);
+        if (kept.length === 0) references.get(child)!.delete(parent);
+        else references.get(child)!.set(parent, kept);
+        broken = true;
+      }
+    }
+    return broken;
+  };
   while (remaining.size > 0) {
     let next = [...remaining].find((name) => !referenced(name));
     if (next === undefined) {
-      // Every remaining resource is referenced: clear the optional references
-      // that close a cycle (child -> parent where the parent reaches the child).
-      let broken = false;
-      for (const child of remaining) {
-        for (const [parent, fields] of [...references.get(child)!]) {
-          if (!remaining.has(parent) || !reaches(parent, child)) continue;
-          if ([...fields].some((field) => required(child, field))) continue;
-          for (const field of fields) detach.push({ resource: child, field });
-          references.get(child)!.delete(parent);
-          broken = true;
+      if (breakCycles((reference) => !reference.blocking, () => {})) continue;
+      if (breakCycles((reference) => reference.clearable, (child, reference) => {
+        if (!detach.some((entry) => entry.resource === child && entry.field === reference.field)) {
+          detach.push({ resource: child, field: reference.field });
         }
-      }
-      if (broken) continue;
+      })) continue;
       next = [...remaining][0];
     }
     order.push(next);
     remaining.delete(next);
   }
-  return { order, detach };
+  return { order, detach, leavesFirst };
 }
 
 /**
@@ -354,29 +407,80 @@ async function rawDelete(
 ): Promise<number> {
   if (values.length === 0) return 0;
   const where = `${quoteIdentifier(raw, column)} IN (${values.map(() => "?").join(", ")})`;
-  return whenStorageExists(async () => {
+  return whenTableExists(async () => {
     const [row] = await raw.query(`SELECT count(*) AS n FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, values);
     await raw.execute(`DELETE FROM ${quoteIdentifier(raw, table)} WHERE ${where}`, values);
     return Number(row?.n ?? 0);
   }, 0);
 }
 
+/** An installed legacy grant table, with its physical holder and namespace columns. */
+interface InstalledLegacyTable {
+  table: string;
+  userColumn: string;
+  namespaceColumn: string;
+}
+
+/** The columns of `table`, as the database lists them. */
+async function tableColumns(raw: RawSqlExecutor, table: string): Promise<Set<string>> {
+  const rows = raw.dialect === "sqlite"
+    ? await raw.query(`PRAGMA table_info(${quoteIdentifier(raw, table)})`)
+    : await raw.query(raw.dialect === "postgres"
+      ? "SELECT column_name AS column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?"
+      : "SELECT column_name AS column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?", [table]);
+  return new Set(rows.map((row) => String(row.name ?? row.column_name ?? row.COLUMN_NAME ?? "")));
+}
+
+/** The first of `candidates` that `columns` holds, logical (camelCase) or physical (snake_case). */
+function physicalColumnOf(columns: ReadonlySet<string>, logical: string): string | undefined {
+  const physical = logical.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  return [logical, physical].find((column) => columns.has(column));
+}
+
 /**
  * Legacy per-resource grant tables: those of every schema resource, shareable
  * or not, through the adapter, and every installed `__datafn_permissions_*`
  * table the database lists (a resource may have left the schema) through raw
- * SQL. The canonical `__datafn_permissions_global` is never one of them.
+ * SQL with the columns the table has (`userId` or `user_id`). The canonical
+ * `__datafn_permissions_global`, schema resources and join tables whose names
+ * share the prefix are never legacy grant tables.
  */
-async function legacyPermissionTables(input: NamespaceEraseInput): Promise<{ adapter: string[]; raw: string[] }> {
+async function legacyPermissionTables(
+  input: NamespaceEraseInput,
+): Promise<{ adapter: string[]; raw: InstalledLegacyTable[] }> {
+  const schemaTables = new Set([
+    ...input.schema.resources.map((resource) => resource.name),
+    ...joinTables(input.schema).map(({ table }) => table),
+    ...(input.schema.relations ?? []).filter((relation) => relation.type === "many-many")
+      .map((relation) => getRelationJoinTableName(relation)),
+  ]);
+  const isLegacy = (table: string) => LEGACY_PERMISSIONS_TABLE_RE.test(table) && !schemaTables.has(table);
   const fromSchema = [...new Set(input.schema.resources.map((resource) => getLegacyPermissionsTable(resource.name)))]
-    .filter((table) => LEGACY_PERMISSIONS_TABLE_RE.test(table));
+    .filter(isLegacy);
   const raw = input.crossNamespaceDb.rawSql;
-  if (!raw || !SQL_IDENTIFIER_RE.test(input.namespaceColumn)) return { adapter: fromSchema, raw: [] };
-  const installed = (await raw.query(LIST_TABLES_SQL[raw.dialect]))
+  if (!raw) return { adapter: fromSchema, raw: [] };
+  const installedNames = (await raw.query(LIST_TABLES_SQL[raw.dialect]))
     .map((row) => String(row.table_name ?? row.TABLE_NAME ?? ""))
-    .filter((table) => LEGACY_PERMISSIONS_TABLE_RE.test(table))
+    .filter(isLegacy)
     .sort();
-  return { adapter: fromSchema.filter((table) => !installed.includes(table)), raw: installed };
+  const installed: InstalledLegacyTable[] = [];
+  for (const table of installedNames) {
+    if (!SQL_IDENTIFIER_RE.test(table)) continue;
+    const columns = await tableColumns(raw, table);
+    const userColumn = physicalColumnOf(columns, "userId");
+    const namespaceColumn = physicalColumnOf(columns, input.namespaceColumn);
+    if (!userColumn || !namespaceColumn) {
+      throw new DatafnNamespaceEraseError(
+        "DATAFN_NAMESPACE_ERASE_UNSUPPORTED",
+        `legacy grant table "${table}" has no ${userColumn ? "namespace" : "userId or user_id"} column`,
+      );
+    }
+    installed.push({ table, userColumn, namespaceColumn });
+  }
+  return {
+    adapter: fromSchema.filter((table) => !installedNames.includes(table)),
+    raw: installed,
+  };
 }
 
 export async function eraseDatafnNamespace(
@@ -422,8 +526,8 @@ export async function eraseDatafnNamespace(
   for (const table of [...legacy.adapter, PRINCIPAL_MEMBERSHIPS_TABLE, PRINCIPAL_HIERARCHY_TABLE]) {
     add(table, await whenTableExists(() => db.deleteMany({ model: table, where: [], namespace }), 0));
   }
-  for (const table of legacy.raw) {
-    add(table, await rawDelete(raw!, table, input.namespaceColumn, [namespace]));
+  for (const { table, namespaceColumn } of legacy.raw) {
+    add(table, await rawDelete(raw!, table, namespaceColumn, [namespace]));
   }
 
   // 3. Settle the namespace's other permission-directory work. Tasks another
@@ -448,17 +552,23 @@ export async function eraseDatafnNamespace(
       [PRINCIPAL_HIERARCHY_TABLE, "parentPrincipalId", principals],
       [GLOBAL_PERMISSIONS_TABLE, "principalId", principals],
     ];
+    const lostGrants = new Map<string, Promise<Record<string, unknown>[]>>();
+    const lostGrantsIn = (heldNamespace: string) => {
+      if (!lostGrants.has(heldNamespace)) lostGrants.set(heldNamespace, grantsLostWith(input, heldNamespace, principals));
+      return lostGrants.get(heldNamespace)!;
+    };
     for (const [table, field, values] of held) {
-      add(table, await eraseHeldRows(input, table, field, values, unsettled));
+      add(table, await eraseHeldRows(input, table, field, values, unsettled, lostGrantsIn));
     }
-    for (const table of legacy.adapter) {
+    // A colon-free principal (`acme`) has no actor: `in ()` is not SQL.
+    for (const table of actors.length > 0 ? legacy.adapter : []) {
       add(table, await whenTableExists(() => crossNamespaceDb.deleteMany({
         model: table,
         where: [{ field: "userId", operator: "in", value: actors }],
       }), 0));
     }
-    for (const table of legacy.raw) {
-      add(table, await rawDelete(raw!, table, "userId", actors));
+    for (const { table, userColumn } of legacy.raw) {
+      add(table, await rawDelete(raw!, table, userColumn, actors));
     }
   }
   const pendingDirectoryTasks = unsettled.tasks + (input.directories.length === 0
@@ -472,7 +582,12 @@ export async function eraseDatafnNamespace(
     add(table, erased.deleted);
     tombstones += erased.tombstones;
   }
+  // Every row is tombstoned and de-indexed before any is deleted, so a
+  // cascading foreign key cannot remove a row this call has not reported.
   const plan = planResourceErase(schema);
+  for (const resource of plan.order) {
+    tombstones += await tombstoneResource(input, resource, writeTombstones);
+  }
   for (const { resource, field } of plan.detach) {
     await whenStorageExists(
       () => db.updateMany({ model: resource, where: [], data: { [field]: null }, namespace }),
@@ -480,9 +595,8 @@ export async function eraseDatafnNamespace(
     );
   }
   for (const resource of plan.order) {
-    const erased = await eraseResource(input, resource, writeTombstones);
-    add(resource, erased.deleted);
-    tombstones += erased.tombstones;
+    const selfReferences = plan.leavesFirst.filter((entry) => entry.resource === resource).map((entry) => entry.field);
+    add(resource, await deleteResourceRows(input, resource, selfReferences));
   }
 
   // 6. Change log (payload rows go; delete changes stay, payload-free, as the
@@ -549,11 +663,52 @@ async function withDirectoryCleanup<T>(
 }
 
 /**
+ * The grants of `heldNamespace` that members of the erased principals, or
+ * of principals below them, reach through them: those held by an erased
+ * principal or by a principal above one (hierarchy), read before this call
+ * removes any of them. Revoked or not: pull revokes only what an actor can
+ * no longer see.
+ */
+async function grantsLostWith(
+  input: NamespaceEraseInput,
+  heldNamespace: string,
+  principals: readonly string[],
+): Promise<Record<string, unknown>[]> {
+  const reached = new Set(principals);
+  for (let frontier = [...principals]; frontier.length > 0;) {
+    const edges = await whenTableExists(() => input.db.findMany<Record<string, unknown>>({
+      model: PRINCIPAL_HIERARCHY_TABLE,
+      where: [{ field: "principalId", operator: "in", value: frontier }],
+      namespace: heldNamespace,
+    }), []);
+    frontier = [];
+    for (const edge of edges) {
+      const parent = edge.parentPrincipalId;
+      if (typeof parent === "string" && !reached.has(parent)) {
+        reached.add(parent);
+        frontier.push(parent);
+      }
+    }
+  }
+  const grants = await whenTableExists(() => input.db.findMany<Record<string, unknown>>({
+    model: GLOBAL_PERMISSIONS_TABLE,
+    where: [{ field: "principalId", operator: "in", value: [...reached] }],
+    namespace: heldNamespace,
+  }), []);
+  return grants.map((grant) => Object.fromEntries(HELD_CHANGE_FIELDS[GLOBAL_PERMISSIONS_TABLE]
+    .filter((key) => key !== "id" && grant[key] !== undefined)
+    .map((key) => [key, grant[key]])));
+}
+
+/**
  * Removes the rows of `table` in any namespace whose `field` is one of
- * `values`. A row of a surviving namespace gets the delete change an unshare
- * records there, before the delete (so an interruption cannot lose it) and
- * again after it (so a pull that read the first while the row still
- * authorized gets the revocation), with only the fields pull needs.
+ * `values`. A row of a surviving namespace is revoked first (`revokedAt`,
+ * which every access check honours), then gets the delete change an unshare
+ * records there, then is deleted: a pull that reads the change already sees
+ * the access gone, and a retry finds a row whose change may be missing. A
+ * membership or hierarchy change carries the grants its removal takes away
+ * (`lostGrants`), so a member's pull revokes them whatever page the grants'
+ * own changes land on, and whether the edge that reached them still exists.
  */
 async function eraseHeldRows(
   input: NamespaceEraseInput,
@@ -561,6 +716,7 @@ async function eraseHeldRows(
   field: string,
   values: readonly string[],
   unsettled: { tasks: number },
+  lostGrantsIn: (heldNamespace: string) => Promise<Record<string, unknown>[]>,
 ): Promise<number> {
   if (values.length === 0) return 0;
   const rows = await whenTableExists(() => input.crossNamespaceDb.findMany<Record<string, unknown>>({
@@ -572,27 +728,48 @@ async function eraseHeldRows(
     const rowNamespace = row[input.namespaceColumn];
     if (typeof row.id !== "string" || typeof rowNamespace !== "string") continue;
     const id = row.id;
-    const record = Object.fromEntries((HELD_CHANGE_FIELDS[table] ?? ["id"])
-      .filter((key) => row[key] !== undefined)
-      .map((key) => [key, row[key]]));
-    const revoke = async () => {
-      if (rowNamespace !== input.namespace) await input.recordDeletes(rowNamespace, [{ resource: table, id, record }]);
-    };
-    await revoke();
-    removed += await withDirectoryCleanup(
-      input,
-      rowNamespace,
-      table === GLOBAL_PERMISSIONS_TABLE ? [row] : [],
-      unsettled,
-      () => input.db.deleteMany({
-        model: table,
-        where: [{ field: "id", operator: "eq", value: id }],
-        namespace: rowNamespace,
-      }),
-    );
-    await revoke();
+    const byId = [{ field: "id", operator: "eq" as const, value: id }];
+    if (rowNamespace !== input.namespace) {
+      const record: Record<string, unknown> = Object.fromEntries((HELD_CHANGE_FIELDS[table] ?? ["id"])
+        .filter((key) => row[key] !== undefined)
+        .map((key) => [key, row[key]]));
+      if (table !== GLOBAL_PERMISSIONS_TABLE) record.lostGrants = await lostGrantsIn(rowNamespace);
+      const revoked = await whenStorageExists(async () => {
+        await input.db.updateMany({ model: table, where: byId, data: { revokedAt: Date.now() }, namespace: rowNamespace });
+        return true;
+      }, false);
+      await input.recordDeletes(rowNamespace, [{ resource: table, id, record }]);
+      // Without a revokedAt column, a pull between the change and the
+      // delete still saw the row: record the change again once it is gone.
+      if (!revoked) {
+        removed += await deleteHeldRow(input, table, row, rowNamespace, unsettled);
+        await input.recordDeletes(rowNamespace, [{ resource: table, id, record }]);
+        continue;
+      }
+    }
+    removed += await deleteHeldRow(input, table, row, rowNamespace, unsettled);
   }
   return removed;
+}
+
+async function deleteHeldRow(
+  input: NamespaceEraseInput,
+  table: string,
+  row: Record<string, unknown>,
+  rowNamespace: string,
+  unsettled: { tasks: number },
+): Promise<number> {
+  return withDirectoryCleanup(
+    input,
+    rowNamespace,
+    table === GLOBAL_PERMISSIONS_TABLE ? [row] : [],
+    unsettled,
+    () => input.db.deleteMany({
+      model: table,
+      where: [{ field: "id", operator: "eq", value: row.id }],
+      namespace: rowNamespace,
+    }),
+  );
 }
 
 /**
@@ -611,6 +788,15 @@ async function eraseJoinTable(
     const fromColumn = relation.joinColumns?.from || "from";
     const toColumn = relation.joinColumns?.to || "to";
     const relationName = relation.relation ?? relation.inverse ?? firstEndpoint(relation.to);
+    // The writer's store key (relations.ts): a declared endpoint, or for a
+    // polymorphic one the discriminator column it stores, when declared.
+    const endpointResource = (endpoint: string | readonly string[], stored: unknown, id: string) => {
+      const declared = endpointList(endpoint);
+      if (declared.length === 1) return declared[0];
+      return typeof stored === "string" && declared.includes(stored)
+        ? stored
+        : resolveEndpointResource(endpoint, id, schema);
+    };
     for (let offset = 0; ; offset += PAGE_SIZE) {
       const rows = await whenTableExists(() => db.findMany<Record<string, unknown>>({
         model: table,
@@ -626,12 +812,8 @@ async function eraseJoinTable(
         const from = typeof row[fromColumn] === "string" ? row[fromColumn] as string : "";
         const to = typeof row[toColumn] === "string" ? row[toColumn] as string : "";
         if (!from || !to) continue;
-        const fromResource = typeof row.fromResource === "string"
-          ? row.fromResource
-          : resolveEndpointResource(relation.from, from, schema);
-        const toResource = typeof row.toResource === "string"
-          ? row.toResource
-          : resolveEndpointResource(relation.to, to, schema);
+        const fromResource = endpointResource(relation.from, row.fromResource, from);
+        const toResource = endpointResource(relation.to, row.toResource, to);
         if (!fromResource || !toResource) continue;
         changes.push({
           resource: getJoinStoreKey(fromResource, relationName, toResource),
@@ -689,51 +871,108 @@ async function scrubDeleteChanges(input: NamespaceEraseInput): Promise<void> {
 }
 
 /**
- * Tombstones and de-indexes a resource's rows page by page, then deletes them
- * in one statement (so self-references hold). Rows are deleted only after
- * every one of them is tombstoned, so a retry never loses a tombstone. Only
- * the reads and the delete treat an absent table as empty; search and
- * change-log failures propagate.
+ * Tombstones and de-indexes a resource's rows page by page. Only the reads
+ * treat an absent table as empty; search and change-log failures propagate.
  */
-async function eraseResource(
+async function tombstoneResource(
   input: NamespaceEraseInput,
   model: string,
   writeTombstones: boolean,
-): Promise<{ deleted: number; tombstones: number }> {
+): Promise<number> {
   const { db, namespace, searchProvider } = input;
   let tombstones = 0;
-  if (writeTombstones || searchProvider) {
-    let after: string | undefined;
-    for (;;) {
-      const rows = await whenTableExists(() => db.findMany<Record<string, unknown>>({
+  if (!writeTombstones && !searchProvider) return 0;
+  let after: string | undefined;
+  for (;;) {
+    const rows = await whenTableExists(() => db.findMany<Record<string, unknown>>({
+      model,
+      where: after === undefined ? [] : [{ field: "id", operator: "gt", value: after }],
+      namespace,
+      select: ["id"],
+      orderBy: [{ field: "id", direction: "asc" }],
+      limit: PAGE_SIZE,
+    }), null);
+    if (rows === null) return tombstones;
+    const ids = rows.map((row) => row.id).filter((id): id is string => typeof id === "string");
+    if (ids.length > 0 && searchProvider) {
+      await searchProvider.updateIndices({
+        resource: model,
+        records: ids.map((id) => ({
+          id,
+          __ns: namespace,
+          ...(input.searchRegionId ? { __region: input.searchRegionId } : {}),
+        })),
+        operation: "delete",
+      });
+    }
+    if (ids.length > 0 && writeTombstones) {
+      await input.recordDeletes(namespace, ids.map((id) => ({ resource: model, id, record: null })));
+      tombstones += ids.length;
+    }
+    if (rows.length < PAGE_SIZE || ids.length === 0) return tombstones;
+    after = ids[ids.length - 1];
+  }
+}
+
+/**
+ * Deletes a resource's rows of the namespace. With non-null blocking
+ * self-references, rows no other row references go first, round by round,
+ * as a database that checks each row (SQLite RESTRICT, MySQL) requires.
+ */
+async function deleteResourceRows(
+  input: NamespaceEraseInput,
+  model: string,
+  selfReferences: readonly string[],
+): Promise<number> {
+  const { db, namespace } = input;
+  let deleted = 0;
+  if (selfReferences.length > 0) {
+    const parents = new Map<string, string[]>();
+    for (let after: string | undefined; ;) {
+      // Without the table or the column there is no key: the bulk delete below.
+      const rows = await whenStorageExists(() => db.findMany<Record<string, unknown>>({
         model,
         where: after === undefined ? [] : [{ field: "id", operator: "gt", value: after }],
         namespace,
-        select: ["id"],
+        select: ["id", ...selfReferences],
         orderBy: [{ field: "id", direction: "asc" }],
         limit: PAGE_SIZE,
       }), null);
-      if (rows === null) return { deleted: 0, tombstones };
-      const ids = rows.map((row) => row.id).filter((id): id is string => typeof id === "string");
-      if (ids.length > 0 && searchProvider) {
-        await searchProvider.updateIndices({
-          resource: model,
-          records: ids.map((id) => ({
-            id,
-            __ns: namespace,
-            ...(input.searchRegionId ? { __region: input.searchRegionId } : {}),
-          })),
-          operation: "delete",
+      if (rows === null) {
+        parents.clear();
+        break;
+      }
+      for (const row of rows) {
+        if (typeof row.id !== "string") continue;
+        parents.set(row.id, selfReferences.map((field) => row[field])
+          .filter((parent): parent is string => typeof parent === "string" && parent !== row.id));
+      }
+      if (rows.length < PAGE_SIZE) break;
+      after = rows[rows.length - 1]?.id as string;
+    }
+    const children = new Map<string, number>();
+    for (const ids of parents.values()) {
+      for (const parent of ids) if (parents.has(parent)) children.set(parent, (children.get(parent) ?? 0) + 1);
+    }
+    for (let leaves = [...parents.keys()].filter((id) => !children.has(id)); leaves.length > 0;) {
+      for (let start = 0; start < leaves.length; start += PAGE_SIZE) {
+        deleted += await db.deleteMany({
+          model,
+          where: [{ field: "id", operator: "in", value: leaves.slice(start, start + PAGE_SIZE) }],
+          namespace,
         });
       }
-      if (ids.length > 0 && writeTombstones) {
-        await input.recordDeletes(namespace, ids.map((id) => ({ resource: model, id, record: null })));
-        tombstones += ids.length;
+      const next: string[] = [];
+      for (const id of leaves) {
+        for (const parent of parents.get(id) ?? []) {
+          const left = (children.get(parent) ?? 0) - 1;
+          children.set(parent, left);
+          if (left === 0 && parents.has(parent)) next.push(parent);
+        }
       }
-      if (rows.length < PAGE_SIZE || ids.length === 0) break;
-      after = ids[ids.length - 1];
+      for (const id of leaves) parents.delete(id);
+      leaves = next;
     }
   }
-  const deleted = await whenTableExists(() => db.deleteMany({ model, where: [], namespace }), 0);
-  return { deleted, tombstones };
+  return deleted + await whenTableExists(() => db.deleteMany({ model, where: [], namespace }), 0);
 }
