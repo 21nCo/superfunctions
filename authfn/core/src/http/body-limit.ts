@@ -1,8 +1,9 @@
-import { AuthFnError, AuthFnPayloadTooLargeError } from '../core/errors.js';
+import { AuthFnConfigError, AuthFnError, AuthFnPayloadTooLargeError } from '../core/errors.js';
 
 /** Maximum body size for AuthFn routes that use the router's body limit. */
 export const AUTHFN_MAX_BODY_BYTES = 64 * 1024;
-const AUTHFN_BODY_READ_TIMEOUT_MS = 5_000;
+/** How long the bounded reader waits for a whole request body. */
+export const AUTHFN_BODY_READ_TIMEOUT_MS = 5_000;
 
 /** The released OAuth provider's routes with protocol-specific body readers. */
 export function getOAuthBodyPolicy(path: string) {
@@ -23,12 +24,24 @@ export function getOAuthBodyPolicy(path: string) {
   return undefined;
 }
 
+export interface AuthFnRequestBodyLimitOptions {
+  /** Byte limit for this request. Defaults to `AUTHFN_MAX_BODY_BYTES`. */
+  maxBytes?: number;
+}
+
 /** Checks a clone so hosts and handlers keep the original Request and its native body readers. */
-export async function assertAuthRequestBodyLimit(request: Request): Promise<void> {
+export async function assertAuthRequestBodyLimit(
+  request: Request,
+  options: AuthFnRequestBodyLimitOptions = {}
+): Promise<void> {
+  const maxBytes = options.maxBytes ?? AUTHFN_MAX_BODY_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+    throw new AuthFnConfigError('AuthFn body limit must be a positive integer number of bytes');
+  }
   const length = request.headers.get('content-length');
-  if (length !== null && Number(length) > AUTHFN_MAX_BODY_BYTES) {
+  if (length !== null && Number(length) > maxBytes) {
     cancel(request.body);
-    throw new AuthFnPayloadTooLargeError(AUTHFN_MAX_BODY_BYTES);
+    throw new AuthFnPayloadTooLargeError(maxBytes);
   }
 
   if (!request.body || request.bodyUsed) return;
@@ -49,9 +62,9 @@ export async function assertAuthRequestBodyLimit(request: Request): Promise<void
       const { done, value } = await reader.read();
       if (done) return;
       size += value.byteLength;
-      if (size > AUTHFN_MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         cancelBothBranches();
-        throw new AuthFnPayloadTooLargeError(AUTHFN_MAX_BODY_BYTES);
+        throw new AuthFnPayloadTooLargeError(maxBytes);
       }
     }
   }
