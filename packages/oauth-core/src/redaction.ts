@@ -1086,10 +1086,7 @@ function redactRelativeUrl(
  * `?` or `#` inside a quoted credential (`?token="a&b"`, `;token="a?b"`) never
  * ends it early. Below the decode budget, `%22` or `%27` (a `URL`'s href)
  * opens one too, closed by either spelling or else by the line end. Only that
- * span is replaced. Unquoted values are left to the URL rules. In a URL a
- * raw quoted value ends at its closing quote: the parameter rules mask the
- * rest of a credential parameter, so text glued to the quote never runs on
- * past `&` into public parameters.
+ * span is replaced. Unquoted values are left to the URL rules.
  */
 function maskQuotedCredentials(
   value: string,
@@ -1114,29 +1111,43 @@ function maskQuotedCredentials(
     if (!isCredentialParameterKey(value.slice(parameterKeyStart(value, keyStart), keyStart + match[2].length))) {
       continue;
     }
-    const end = quote.length === 3
-      ? findEncodedQuoteClose(value, quoteIndex + 3, quote, wholeUrl)
-      : findRawQuotedEnd(value, quoteIndex, mode !== "text");
-    if (end === undefined) continue;
-    // An encoded quote that a value's closing quote may have opened is read
-    // as a quote only when it closes; otherwise the value is left to the
-    // free-text and URL scans, as unquoted text.
-    if (end < 0 && quoteIndex === ambiguousOpening) continue;
-    const close = end < 0 ? -1 : end;
+    // Where the value's closing quote ends, or -1 when it has none. Glued
+    // text after a raw quote is read only when the value is masked.
+    const encodedClose = quote.length === 3 ? findEncodedQuoteClose(value, quoteIndex + 3, quote, wholeUrl) : 0;
+    const close = quote.length === 3
+      ? Math.max(encodedClose, -1)
+      : matchCredentialValue(value, quoteIndex, false)?.close ?? -1;
+    if (close === -1 && quoteIndex === ambiguousOpening) {
+      // An unclosed quote that a value's closing quote may have opened is
+      // not read as a quote. A URL's parameter rules mask its value; in text
+      // it is masked as the free-text scan reads unquoted text, so an escaped
+      // key (`%74oken`) that scan does not know still has its value masked.
+      if (mode !== "text") continue;
+      const unquoted = matchCredentialValue(value, quoteIndex)?.end ?? quoteIndex;
+      masked += `${value.slice(cursor, quoteIndex)}${redactionMarker}`;
+      cursor = Math.max(unquoted, quoteIndex);
+      ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
+      continue;
+    }
     // A closing quote that opens a later credential's value
     // (`%74oken=%22&token=%22…`) ends this value before that key, which is
-    // then read on its own, so the span never swallows the key.
-    const laterKey = quote.length === 3 && close !== -1
-      ? findLaterCredentialKey(value, quoteIndex + 3, close, depth)
+    // then read on its own, so the span never swallows the key. In text a
+    // raw quote's glued text is part of its value, as the free-text scan
+    // reads it, so there the scan runs on instead.
+    const laterKey = close !== -1 && (quote.length === 3 || mode !== "text")
+      ? findLaterCredentialKey(value, quoteIndex + quote.length, close, depth)
       : -1;
+    const end = laterKey !== -1
+      ? laterKey - 1
+      : quote.length === 3 ? (close === -1 ? ~encodedClose : close) : matchCredentialValue(value, quoteIndex)?.end;
+    if (end === undefined) continue;
     masked += `${value.slice(cursor, quoteIndex)}${quote}${redactionMarker}${quote}`;
+    cursor = end;
     if (laterKey !== -1) {
-      cursor = laterKey - 1;
       ambiguousOpening = value[close - 1] === "\"" || value[close - 1] === "'" ? close - 1 : close - 3;
       ASSIGNMENT_KEY.lastIndex = cursor;
       continue;
     }
-    cursor = close === -1 ? ~end : close;
     ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
   }
   return masked + value.slice(cursor);
@@ -1184,19 +1195,6 @@ function findQuoteOpening(
   const quoteIndex = valueStart + (padding.exec(value)?.[0].length ?? 0);
   const quote = ['"', "'", "%22", "%27"].find((opening) => value.startsWith(opening, quoteIndex));
   return quote === undefined || (quote.length === 3 && !encoded) ? undefined : { quoteIndex, quote };
-}
-
-/**
- * The end of the value a raw quote at `quoteIndex` opens, or undefined: in a
- * URL `atQuote` ends a closed value at its closing quote, and otherwise text
- * glued to that quote is part of it, as the free-text scan reads it.
- */
-function findRawQuotedEnd(value: string, quoteIndex: number, atQuote: boolean): number | undefined {
-  // Glued text is read only when it is part of the value, so each opener
-  // costs its own quoted text.
-  const credential = matchCredentialValue(value, quoteIndex, !atQuote);
-  if (credential === undefined) return undefined;
-  return atQuote && credential.close !== -1 ? credential.close : credential.end;
 }
 
 /** The end of the quoted value that `opening` starts, or undefined. */

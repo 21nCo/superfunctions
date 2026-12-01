@@ -1017,6 +1017,15 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
         .not.toContain(LINK);
     }
     expect(redactOAuthValue(`note %74oken=%22&token=%22${LINK}%22 statusCode=500`)).not.toContain(LINK);
+    // A later escaped key with an unclosed quote, after an embedded URL.
+    for (const separator of ["?", "#"]) {
+      expect(redactOAuthValue(`see https://app.test/cb${separator}%74oken=%22 %74oken=%22${LINK} statusCode=500`))
+        .toMatch(/ %74oken=\[REDACTED\] statusCode=500$/);
+    }
+    // Text glued to a raw quote in a path is still part of the credential.
+    for (const value of [`/cb;%74oken="test-first"${LINK}?view=ok`, `https://app.test/cb;%74oken="test-first"${LINK}`]) {
+      expect(redactOAuthValue(value)).not.toMatch(/test-first|test-link-token/);
+    }
     expect(redactOAuthValue(`note token=%22a&state=+%20%22${LINK} statusCode=500`)).toMatch(/ statusCode=500$/);
     expect(redactOAuthValue(`note token=%22a&state=+%20%22${LINK} statusCode=500`)).not.toContain(LINK);
   });
@@ -1200,6 +1209,9 @@ describe("linear-time redaction", () => {
       `/cb?${'%74oken="a&'.repeat(Math.floor(ONE_MB / 12))}`,
       `https://app.test/cb?${'%74oken="a&'.repeat(Math.floor(ONE_MB / 12))}`,
       `see https://app.test/#authorization=${"%0A".repeat(Math.floor(ONE_MB / 3))}Digest x`,
+      `see https://app.test/cb?${"%74oken=%22 ".repeat(Math.floor(ONE_MB / 12))}x`,
+      `/cb;${'%74oken="a"b'.repeat(Math.floor(ONE_MB / 13))}`,
+      `https://app.test/cb;${'%74oken="&token="'.repeat(Math.floor(ONE_MB / 17))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);
