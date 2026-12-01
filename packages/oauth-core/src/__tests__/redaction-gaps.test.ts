@@ -955,6 +955,71 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
         .toBe("see https://app.test/ [REDACTED]");
     }
   });
+
+  it("ends an authorization scheme check at a decoded line break before the scheme", () => {
+    for (const lineBreak of ["%0A", "%0D", "%0D%0A"]) {
+      expect(redactOAuthValue(`see https://app.test/#authorization=${lineBreak}Digest statusCode=500`))
+        .toBe("see https://app.test/ statusCode=500");
+    }
+    for (const padding of ["%20", "+", "%09"]) {
+      expect(redactOAuthValue(`see https://app.test/#authorization=${padding}Digest${padding} response=${LINK}`))
+        .toBe("see https://app.test/ [REDACTED]");
+    }
+  });
+
+  it("masks the free-text rest of a credential value that an embedded authority ends at whitespace", () => {
+    for (const value of [
+      `see https://app.test/#next=https://host.test&token=test-left${AT}test-right test-tail statusCode=500`,
+      `see https://app.test/?next=https://host.test&token=test-left${AT}test-right test-tail statusCode=500`,
+      `see https://host.test&oauthCode=test-left${AT}test-right test-tail statusCode=500`,
+    ]) {
+      const redacted = redactOAuthValue(value) as string;
+      expect(redacted).not.toMatch(/test-left|test-right|test-tail/);
+      expect(redacted).toMatch(/ \[REDACTED\] statusCode=500$/);
+    }
+  });
+
+  it("reads a key run in the embedded authority as the quote pre-pass does", () => {
+    for (const value of paths(`next=https://host.test&status+state=%22test-left${AT}test-right%22&view=ok`)) {
+      expect(redactOAuthValue(value)).toMatch(/next=https:\/\/&view=ok$/);
+    }
+  });
+
+  it("ends a bare nested URL with its parameter, as one after =", () => {
+    for (const value of paths(`https://host.test&code=test-left${AT}test-right&view=ok`)) {
+      // A fragment with a bare parameter is not a form fragment, so it goes.
+      const expected = String(value).startsWith("/cb#https") ? /^\/cb$/ : /\?https:\/\/&view=ok$/;
+      expect(redactOAuthValue(value)).toMatch(expected);
+    }
+    expect(redactOAuthValue(`/cb?https://host.test&code=test-left${AT}test-right&view=ok#state=${STATE}`))
+      .toBe("/cb?https://&view=ok#state=[REDACTED]");
+    expect(redactOAuthValue(`/cb?a=1&https://host.test&code=test-left${AT}test-right&view=ok`))
+      .toBe("/cb?a=1&https://&view=ok");
+  });
+
+  it("never lets a quoted value swallow a later credential key whose value its closing quote opens", () => {
+    for (const quote of ["%22", "%27", '"']) {
+      const redacted = redactOAuthValue(`note %74oken=${quote}&token=${quote}${LINK} https://example.test/`) as string;
+      expect(redacted).not.toContain(LINK);
+      expect(redacted).toMatch(/ https:\/\/example\.test\/$/);
+      for (const value of [
+        `/cb?%74oken=${quote}&token=${quote}${LINK}&view=ok`,
+        `https://app.test/cb?%74oken=${quote}&token=${quote}${LINK}&view=ok`,
+        new URL(`https://app.test/cb?%74oken=${quote}&token=${quote}${LINK}&view=ok`),
+      ]) {
+        const output = redactOAuthValue(value) as string;
+        expect(output).not.toContain(LINK);
+        expect(output).toMatch(/&view=ok$/);
+      }
+      // In text the URL pass reads the later key's unclosed quote to the
+      // URL's end, as it reads `?token=%22…&view=ok` alone.
+      expect(redactOAuthValue(`see https://app.test/cb?%74oken=${quote}&token=${quote}${LINK}&view=ok`))
+        .not.toContain(LINK);
+    }
+    expect(redactOAuthValue(`note %74oken=%22&token=%22${LINK}%22 statusCode=500`)).not.toContain(LINK);
+    expect(redactOAuthValue(`note token=%22a&state=+%20%22${LINK} statusCode=500`)).toMatch(/ statusCode=500$/);
+    expect(redactOAuthValue(`note token=%22a&state=+%20%22${LINK} statusCode=500`)).not.toContain(LINK);
+  });
 });
 
 describe("malformed input", () => {
@@ -1118,6 +1183,23 @@ describe("linear-time redaction", () => {
       `see ${`https://h&code="a${AT} `.repeat(Math.floor(ONE_MB / 18))}`,
       `/cb?next=https://h&code=%22${"&view=a".repeat(Math.floor(ONE_MB / 7))}${AT}`,
       `/cb?${'next=https://h&%63ode="a"x/'.repeat(Math.floor(ONE_MB / 26))}&view=a${AT}b`,
+    ]) {
+      const { elapsed } = timed(value);
+      expect(elapsed).toBeLessThan(BOUND_MS);
+    }
+  });
+
+  it(`redacts 1 MB of later-key quotes, free-text credential tails and bare nested URLs within ${BOUND_MS} ms`, () => {
+    // A glued-text scan per raw quote in a URL was quadratic.
+    for (const value of [
+      `note ${"%74oken=%22&token=%22".repeat(Math.floor(ONE_MB / 22))}`,
+      `note %74oken=%22${"&token=+%20%22".repeat(Math.floor(ONE_MB / 14))}`,
+      `see ${`https://h&code=a${AT}b c `.repeat(Math.floor(ONE_MB / 22))}`,
+      `see https://h&code=a${AT}b${" c".repeat(Math.floor(ONE_MB / 2))}`,
+      `/cb?${`https://h&code=a${AT}`.repeat(Math.floor(ONE_MB / 18))}`,
+      `/cb?${'%74oken="a&'.repeat(Math.floor(ONE_MB / 12))}`,
+      `https://app.test/cb?${'%74oken="a&'.repeat(Math.floor(ONE_MB / 12))}`,
+      `see https://app.test/#authorization=${"%0A".repeat(Math.floor(ONE_MB / 3))}Digest x`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);
