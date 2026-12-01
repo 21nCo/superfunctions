@@ -81,6 +81,9 @@ export function spanningHostAt(segments: string[], at: number, from: number, len
   let q = p;
   while (q < end && !"/\\?#".includes(unit(segments[h], q)[1])) q += unit(segments[h], q)[0];
   q -= /:\d*$/.exec(segments[h].slice(p, q))?.[0].length ?? 0;
+  // A known host before a ; (the parser reads https:/H;m=1 as the host H;m=1) is masked alone: the outer matrix parameter stays.
+  const semi = segments[h].indexOf(";", p);
+  if (semi >= p && semi < q && known(segments[h].slice(p, semi))) q = semi;
   return known(segments[h].slice(p, q)) ? [h, segments[h].slice(0, p), segments[h].slice(q)] : undefined;
 }
 
@@ -619,12 +622,13 @@ export function writtenHost(ref: string): string {
 }
 
 /** redact.ts's stand-in base (DUMMY_BASE), against which a scheme-relative reading is parsed. */
-const STAND_IN_BASE = "https://redaction.invalid/";
+export const STAND_IN_HOST = "redaction.invalid";
+export const STAND_IN_BASE = `https://${STAND_IN_HOST}/`;
 /**
  * Where a path is cut, as [segment, key start, =, cut by userinfo whole]: a credential-keyed segment (/x/token=V), or a keyed head or matrix
  * value that starts a URL spanning segments (/a;access_token=https: then // and a URL's userinfo, host and path).
  */
-export function keyedCut(segments: string[], names: ReadonlySet<string>): [number, number, number, boolean] | undefined {
+export function keyedCut(segments: string[], names: ReadonlySet<string>, skip = 0): [number, number, number, boolean] | undefined {
   let userinfo = false;
   const credential = (key: string): boolean => key !== "" && (isBaseBodyKey(key) || isParamName(key, names));
   // A value that is only a scheme (as the parser reads it: htt%09ps:), or one ending its segment that starts a scheme-relative
@@ -648,11 +652,13 @@ export function keyedCut(segments: string[], names: ReadonlySet<string>): [numbe
     const urls = [joined, percentDecode(joined)].map((text) => safe(() => new URL(text, scheme === "" ? STAND_IN_BASE : undefined), undefined));
     return urls[0] === undefined || urls.some((url) => url !== undefined && (url.username !== "" || url.password !== ""));
   };
+  // The first skip candidates are passed over (a caller whose reading of them changed nothing reads the later ones).
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i];
     const head = segment.split(";")[0];
     const eq = head.indexOf("=");
-    if (eq >= 0 && head.slice(eq + 1) !== REDACTED && ((eq > 0 && credential(percentDecode(head.slice(0, eq)))) || (userinfo = spansUserinfo(head.slice(eq + 1), i)) || spans(head.slice(eq + 1), i, head === segment))) return [i, 0, eq, userinfo];
+    userinfo = false;
+    if (eq >= 0 && head.slice(eq + 1) !== REDACTED && ((eq > 0 && credential(percentDecode(head.slice(0, eq)))) || (userinfo = spansUserinfo(head.slice(eq + 1), i)) || spans(head.slice(eq + 1), i, head === segment)) && skip-- <= 0) return [i, 0, eq, userinfo];
     // Every matrix value, not only the last, gets the userinfo, scheme and scheme-relative readings (;next=%2F;mode=1/u:V@h); the
     // userinfo one parses only an empty or scheme value, once per distinct one, and past 16 of them cuts (fail closed).
     const readings = new Map<string, boolean>();
@@ -664,10 +670,33 @@ export function keyedCut(segments: string[], names: ReadonlySet<string>): [numbe
       if (last < start) continue;
       const scheme = urlText(percentDecode(value));
       userinfo = (scheme === "" || BARE_SCHEME.test(scheme)) && parsed(value);
-      if (userinfo || spans(value, i, true)) return [i, start, last, userinfo];
+      if ((userinfo || spans(value, i, true)) && skip-- <= 0) return [i, start, last, userinfo];
     }
   }
   return undefined;
+}
+
+/** A JSON number's spellings: as written, unsigned, and the integer it denotes (15.0 and 1.5e1 are 15), signed and not. */
+export function numberForms(written: string): string[] {
+  const [, sign, int, frac = "", exp = "0"] = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(written)!;
+  const [digits, shift] = [`${int}${frac}`, Number(exp) - frac.length];
+  const integer = shift >= 0 ? (shift <= 400 ? `${digits}${"0".repeat(shift)}` : "") : /^0*$/.test(digits.slice(shift)) ? digits.slice(0, shift) : "";
+  const canonical = integer.replace(/^0+(?=\d)/, "");
+  return [written, written.slice(sign.length), ...(canonical ? [canonical, `${sign}${canonical}`] : [])];
+}
+
+/**
+ * A header map's base, parsed once and reduced to its scheme with a constant stand-in host (STAND_IN_BASE when hostless
+ * or unparseable; none without a base): what a reference resolves to depends only on the scheme (https:/token=V is a
+ * path under an https base, a host on its own), and the work per field stays independent of the base's length.
+ */
+export function baseOf(base: string | undefined): string | undefined {
+  if (base === undefined) return undefined;
+  const url = safe(() => new URL(base), undefined);
+  if (url?.host) return `${url.protocol}//${STAND_IN_HOST}/`;
+  // A hostless, masked or unparseable base keeps its special scheme (http://[REDACTED]/x reads http:/token=V as http).
+  const scheme = url?.protocol ?? schemeOf(base);
+  return scheme !== undefined && SPECIAL_SCHEMES.has(scheme) ? `${scheme}//${STAND_IN_HOST}/` : STAND_IN_BASE;
 }
 
 /** What JSON.parse drops from body text; every name is classified with the walker's rule, whatever its length (the walker has no bound either). */
