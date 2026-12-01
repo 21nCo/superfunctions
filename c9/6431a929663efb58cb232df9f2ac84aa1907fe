@@ -1,0 +1,25 @@
+mcpfn/auth/README.md
+  s_751aad63e5ed39::t_5ff90533c04573 242-243,332-336,425-427
+mcpfn/auth/src/oauth-client.ts
+  s_751aad63e5ed39::t_cfa7bf80d8b015 222-225,361-363,374-379,387-388,392-398,447-457,459-460,872-873,882,915,921,1026-1029,1034,1182,1267-1270,1552-1554,1556-1568,1616-1622
+mcpfn/auth/src/oauth-session-store.ts
+  s_751aad63e5ed39::t_d6ec4cd974b147 86,476,569,713,723,725,1162
+mcpfn/auth/tests/oauth-session-workers.test.ts
+  s_751aad63e5ed39::t_60d30fc4dc6ecf 1813,1821,1824,1826,3479-3482,3498-3524
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c96431a929663efb58cb232df9f2ac84aa1907fe",
+  "prompts": {},
+  "sessions": {
+    "s_751aad63e5ed39": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6aa7c8fc-c82d-49c4-a7c4-d20a21c7f8a5",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

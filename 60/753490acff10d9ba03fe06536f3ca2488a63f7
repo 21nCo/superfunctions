@@ -1,0 +1,31 @@
+.github/blacksmith-trials/item211.json
+  s_bf0544926f22ca::t_77e5705e1f2949 1
+.github/workflows/bs-trial-ci.yml
+  s_bf0544926f22ca::t_4c313727cd4242 1-269
+.github/workflows/bs-trial-datafn-postgres.yml
+  s_bf0544926f22ca::t_2fd919b16806d8 1-76
+.github/workflows/bs-trial-queue-postgres.yml
+  s_bf0544926f22ca::t_16702233f85a0b 1-63
+.github/workflows/bs-trial-searchfn-postgres.yml
+  s_bf0544926f22ca::t_dd7a1091c12d9d 1-62
+.github/workflows/bs-trial-storage-r2-minio.yml
+  s_bf0544926f22ca::t_7ba43c9bb89d06 1-98
+.github/workflows/bs-trial-uifn-browser.yml
+  s_bf0544926f22ca::t_f1825261a203e8 1-129
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "60753490acff10d9ba03fe06536f3ca2488a63f7",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
