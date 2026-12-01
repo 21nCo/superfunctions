@@ -1515,6 +1515,16 @@ describe('parseWebhook with recorded Dodo payloads', () => {
     expect(event.occurredAt).not.toBe('2026-11-19T09:00:00Z');
   });
 
+  it("leaves a refund settlement undated when the event has no time of its own, even when the refund record has one", async () => {
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+    const { timestamp: _omitted, ...untimed } = refund;
+
+    const event = await parse({ ...untimed, data: { ...untimed.data, created_at: '2026-11-17T09:00:00Z' } }, fetchMock);
+
+    expect(event.refund).toMatchObject({ outcome: 'succeeded', providerRefundId: refund.data.refund_id });
+    expect(event.refund).not.toHaveProperty('occurredAt');
+  });
+
   it('dates a revocation with the configured clock', async () => {
     const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
     const rawBody = JSON.stringify(refund);

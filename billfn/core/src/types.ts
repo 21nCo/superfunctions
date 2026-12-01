@@ -494,8 +494,8 @@ export interface BillFnParsedRefundSettlement {
   /** Whether the provider reports the refund as partial (`true`) or of the whole charge (`false`). */
   partial?: boolean;
   /**
-   * When the provider issued the event, on the provider's clock: it orders the refund's settlements (without it the
-   * event's `occurredAt` does), and an event naming a refund id BillFn does not know settles a refund only with it,
+   * When the provider issued the event, on the provider's clock: it orders the refund's settlements (an event without
+   * it is undated, and a failed one never replaces a succeeded one), and an event naming a refund id BillFn does not know settles a refund only with it,
    * and only one admitted no later than this time (allowing 60 seconds of clock skew).
    */
   occurredAt?: string;
@@ -524,9 +524,9 @@ export interface BillFnParsedWebhookEvent {
   checkoutReferenceSource?: 'provider' | 'metadata';
   billingState?: BillFnVerifiedBillingState;
   /**
-   * Set on a refund event: BillFn settles the refund with its provider refund id or, when none has it, the one refund
-   * of the charge still awaiting its outcome that agrees with the event's amount. An event with neither an id nor an
-   * amount refunds the whole charge and settles every full refund of it still awaiting its outcome.
+   * Set on a refund event: BillFn settles the refund with its provider refund id or, when none has it, the charge's
+   * single unsettled refund without a provider refund id that may have reached the provider, when it agrees with the
+   * event. An event with `scope: 'transaction'` settles every full refund of that transaction awaiting its outcome.
    */
   refund?: BillFnParsedRefundSettlement;
   raw: Record<string, unknown>;

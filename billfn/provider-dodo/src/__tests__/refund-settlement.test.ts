@@ -213,15 +213,16 @@ describe('Dodo refund settlement', () => {
       // The signed event time orders the refund's settlements.
       occurredAt: '2026-11-30T00:00:00Z'
     });
-    // Without a signed event time, the refund record's creation time dates it, never the time it was read.
-    expect(
-      (
-        await parse(
-          'msg_1b',
-          refundWebhook('refund.failed', { refund_id: 'ref_c', status: 'failed', created_at: '2026-11-29T08:00:00Z' }, null)
-        )
-      )?.refund
-    ).toMatchObject({ providerRefundId: 'ref_c', occurredAt: '2026-11-29T08:00:00Z' });
+    // Without an event time the settlement is undated: neither the refund record's creation time nor the read time
+    // dates it.
+    const undated = (
+      await parse(
+        'msg_1b',
+        refundWebhook('refund.failed', { refund_id: 'ref_c', status: 'failed', created_at: '2026-11-29T08:00:00Z' }, null)
+      )
+    )?.refund;
+    expect(undated).toMatchObject({ providerRefundId: 'ref_c', outcome: 'failed' });
+    expect(undated).not.toHaveProperty('occurredAt');
     expect((await parse('msg_2', refundWebhook('refund.succeeded', { refund_id: 'ref_b', status: 'failed' })))?.refund).toBeUndefined();
     expect(
       (await parse('msg_3', {

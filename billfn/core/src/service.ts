@@ -1370,44 +1370,50 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         // A concurrent call with this key reserved it first: its refund is authorized for this caller before it answers.
         return replayKeyedRefund(reservation.stored, billingAccount, request, options.authorize);
       }
-      // The ledger write that admits the refund is the decision to send it; a refused refund is failed and not sent.
-      await admitRefund(deps, ledgerKey, reservation.refund);
-      // The provider is sent only the subscription and charge as they still are once the refund is admitted; one that
-      // changed meanwhile (a renewal, a cancellation) releases the refund unsent.
-      try {
-        const current = await getSubscriptionForAccount(deps, billingAccount.id, subscription.id);
-        if (
-          !current ||
-          current.updatedAt !== subscription.updatedAt ||
-          current.providerChargeId !== subscription.providerChargeId ||
-          current.status !== subscription.status
-        ) {
-          throw createBillFnError({
-            code: 'BILLFN_CONFLICT',
-            message: 'The subscription changed before the refund was sent; retry the refund',
-            details: { reason: 'refund_target_changed', refundDispatch: 'not_sent' },
-            retryable: true
-          });
-        }
-      } catch (error) {
-        await abandonRefundEntry(deps, ledgerKey, reservation.refund, error);
-        throw error;
-      }
       let operation: BillFnProviderOperationResult;
       try {
-        operation = await provider.refundCharge({
-          subscription,
-          billingAccount,
-          providerChargeId,
-          mode,
-          amount,
-          currency,
-          reason,
-          recordChargeTotal: (total) => recordRefundChargeTotal(deps, ledgerKey, reservation.refund, total)
-        });
+        // The ledger write that admits the refund is the decision to send it; a refused refund is failed and not sent.
+        await admitRefund(deps, ledgerKey, reservation.refund);
+        // The provider is sent only the subscription and charge as they still are once the refund is admitted; one that
+        // changed meanwhile (a renewal, a cancellation) releases the refund unsent.
+        try {
+          const current = await getSubscriptionForAccount(deps, billingAccount.id, subscription.id);
+          if (
+            !current ||
+            current.updatedAt !== subscription.updatedAt ||
+            current.providerChargeId !== subscription.providerChargeId ||
+            current.status !== subscription.status
+          ) {
+            throw createBillFnError({
+              code: 'BILLFN_CONFLICT',
+              message: 'The subscription changed before the refund was sent; retry the refund',
+              details: { reason: 'refund_target_changed', refundDispatch: 'not_sent' },
+              retryable: true
+            });
+          }
+        } catch (error) {
+          await abandonRefundEntry(deps, ledgerKey, reservation.refund, error);
+          throw error;
+        }
+        try {
+          operation = await provider.refundCharge({
+            subscription,
+            billingAccount,
+            providerChargeId,
+            mode,
+            amount,
+            currency,
+            reason,
+            recordChargeTotal: (total) => recordRefundChargeTotal(deps, ledgerKey, reservation.refund, total)
+          });
+        } catch (error) {
+          await recordRefundDispatchFailure(deps, ledgerKey, reservation.refund, error);
+          throw error;
+        }
       } catch (error) {
-        await recordRefundDispatchFailure(deps, ledgerKey, reservation.refund, error);
-        throw error;
+        // A keyed refund recorded as not sent answers its key with that failed refund from now on: only a new key
+        // sends it.
+        throw idempotencyKey ? adviseNewRefundKey(error) : error;
       }
 
       const timestamp = toIsoString(deps.now());
@@ -4674,6 +4680,25 @@ function repeatedFullRefundError(reason: string, refundDispatch?: 'not_sent') {
 }
 
 /** The ledger entry of a refund that was never sent: failed, with why (and the refusal's reason, when it has one). */
+/**
+ * The error of a keyed refund that was recorded as not sent and may be retried: its key answers that failed refund from
+ * now on, so the error says the retry needs a new `idempotencyKey` (`details.retryWithNewIdempotencyKey`). Other errors,
+ * such as one whose dispatch outcome is unknown, are kept: a retry with the key answers that refund.
+ */
+function adviseNewRefundKey(error: unknown) {
+  const shape = readBillFnErrorShape(error);
+  if (!shape || shape.retryable !== true || readRefundDispatchPhase(error) !== 'not_sent') {
+    return error;
+  }
+  const message = (shape.message ?? 'The refund was not sent').replace(/;\s*retry( the refund)?$/, '');
+  return createBillFnError({
+    code: shape.code as Parameters<typeof createBillFnError>[0]['code'],
+    message: `${message}; it was recorded as not sent, so retry with a new idempotencyKey`,
+    details: { ...(asRecord((error as { details?: unknown }).details) ?? {}), refundDispatch: 'not_sent', retryWithNewIdempotencyKey: true },
+    retryable: true
+  });
+}
+
 function unsentLedgerEntry(refund: BillFnRefund, now: Date, error: unknown): RefundLedgerEntry {
   const reason = readString(asRecord(asRecord(error)?.details) ?? {}, 'reason');
   return {
@@ -5269,9 +5294,10 @@ async function findSettlementLedgers(
 
 /**
  * Whether a settlement with `outcome` the provider dated `occurredAt` (undefined when it gave no time) replaces the one
- * an entry holds: any settlement replaces none, a dated one replaces an undated or older one, and an undated one
- * replaces only an undated one. At the same provider time a failed settlement never replaces a succeeded one, since
- * that would release the charge for another refund on a tie the provider did not order.
+ * an entry holds. A failed settlement replaces a succeeded one only when both carry a provider time and the failed one
+ * is strictly later, since releasing the charge for another refund needs the provider's own order. Otherwise any
+ * settlement replaces none, a dated one replaces an undated one or one no later, and an undated one replaces only an
+ * undated one.
  */
 function settlementSupersedes(
   previous: RefundLedgerEntry['settlement'],
@@ -5283,13 +5309,13 @@ function settlementSupersedes(
   }
   const previousTime = previous.occurredAt ? parseProviderEventTime(previous.occurredAt) : null;
   const time = occurredAt ? parseProviderEventTime(occurredAt) : null;
+  if (previous.outcome === 'succeeded' && outcome === 'failed') {
+    return previousTime !== null && time !== null && time > previousTime;
+  }
   if (previousTime === null) {
     return true;
   }
-  if (time === null) {
-    return false;
-  }
-  return time > previousTime || (time === previousTime && !(previous.outcome === 'succeeded' && outcome === 'failed'));
+  return time !== null && time >= previousTime;
 }
 
 function findLedgerRefundById(ledger: RefundLedger, providerRefundId: string) {
@@ -5344,8 +5370,9 @@ const REFUND_EVENT_CLOCK_SKEW_MS = 60_000;
  * The refunds of a ledger a verified refund event settles: the one holding the event's provider refund id. An event
  * the adapter says covers the whole transaction (`scope: 'transaction'`, Apple REFUND) settles every full refund
  * awaiting its outcome; another event without a refund id settles nothing. An event naming a refund id no entry holds
- * settles, for succeeded and failed alike, an entry only when it is the ledger's single refund awaiting its outcome
- * without a provider refund id (whatever its mode or amount; two or more are `ambiguous`), its dispatch answered (or
+ * settles, for succeeded and failed alike, an entry only when it is the ledger's single unsettled refund without a
+ * provider refund id that may have reached the provider (whatever its mode, amount or status; two or more are
+ * `ambiguous`), its dispatch answered (or
  * its answer window passed), its amount agrees with the event's and the event's provider time
  * (`settlement.occurredAt`) precedes its admission by no more than `REFUND_EVENT_CLOCK_SKEW_MS`. A redelivery names the
  * refunds the event already settled. `defer` while a dispatch of the charge still awaits the answer that may name the
@@ -5381,8 +5408,9 @@ function correlateRefundSettlement(
     return 'defer';
   }
   // Any other refund the event could be makes it ambiguous, whether or not its amount agrees: the event may be that
-  // refund's, reporting an amount BillFn does not know (a full refund's remainder).
-  const unnamed = entries.filter(([, entry]) => awaitsRefundSettlement(entry) && !entry.providerRefundId);
+  // refund's, reporting an amount BillFn does not know (a full refund's remainder). That includes one an answer
+  // already failed without naming it, since its own late event names an id BillFn never learned.
+  const unnamed = entries.filter(([, entry]) => mayBeUnnamedProviderRefund(entry));
   if (unnamed.length !== 1) {
     return unnamed.length === 0 ? 'unmatched' : 'ambiguous';
   }
@@ -5395,14 +5423,22 @@ function correlateRefundSettlement(
     : 'unmatched';
 }
 
+/**
+ * A refund an unknown-id event may report: no provider event settled it, BillFn does not know its provider refund id,
+ * and it may have reached the provider (it was not recorded as never sent), whatever its status.
+ */
+function mayBeUnnamedProviderRefund(entry: RefundLedgerEntry) {
+  return !entry.settlement && !entry.providerRefundId && asRecord(entry.dispatchError)?.refundDispatch !== 'not_sent';
+}
+
 /** A dispatched refund whose outcome no provider event has settled yet: pending, waiting on the customer, or answered. */
 function awaitsRefundSettlement(entry: RefundLedgerEntry) {
   return !entry.settlement && (entry.status === 'pending' || entry.status === 'requires_action' || entry.status === 'succeeded');
 }
 
 /**
- * Whether a refund could be the one a refund event naming an unknown refund id reports. A failed event, or one for a
- * partial refund, agrees only by its amount; a succeeded event without one agrees only with a full refund it does not
+ * Whether a refund could be the one a refund event naming an unknown refund id reports. A partial refund agrees only by
+ * the event's amount; an event without an amount, succeeded or failed alike, agrees only with a full refund it does not
  * call partial. A full refund returns what the charge's other live refunds left when it was sent (`othersAtDispatch`;
  * the live ones now for a refund that did not record it), which the provider may report as partial; without a
  * reported charge total, an event the provider calls partial is not a full refund's.
@@ -5415,7 +5451,7 @@ function agreesWithRefundSettlement(
 ) {
   const full = entry.mode === 'full';
   if (settlement.amount === undefined) {
-    return full && settlement.outcome === 'succeeded' && settlement.partial !== true;
+    return full && settlement.partial !== true;
   }
   if (!full) {
     return entry.amount === settlement.amount;

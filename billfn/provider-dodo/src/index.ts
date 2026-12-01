@@ -697,13 +697,9 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       const recordKind = dodoWebhookRecordKind(type, data);
       const revocation = recordKind === 'other' ? await readDodoRevocationState(type, data) : undefined;
       const billingState = recordKind === 'other' ? revocation?.state : mapDodoWebhookState(recordKind, data);
-      // The refund's settlement is dated by Dodo's own clock (the signed event time, else the record's creation),
-      // never by the revocation read below.
-      const refund = readDodoRefundSettlement(
-        type,
-        data,
-        readString(payload, ['timestamp', 'created_at']) ?? readString(data, ['created_at']) ?? undefined
-      );
+      // The refund's settlement is dated by the event's own Dodo time only (its timestamp, else its created_at): never
+      // by the refund record's creation, which is older than any later event about it, nor by the revocation read below.
+      const refund = readDodoRefundSettlement(type, data, readString(payload, ['timestamp', 'created_at']) ?? undefined);
 
       return [
         {

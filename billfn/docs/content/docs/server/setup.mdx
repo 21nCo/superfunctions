@@ -159,7 +159,8 @@ refunding the state that was approved; retry it. BillFn reads the subscription
 again after the refund is admitted (below) and immediately before calling the
 provider: if it changed in between, the refund is marked `failed` with
 `refundDispatch` `not_sent`, nothing is sent, and the call answers a retryable
-`409 BILLFN_CONFLICT` (`details.reason` `refund_target_changed`).
+`409 BILLFN_CONFLICT` (`details.reason` `refund_target_changed`). With an
+`idempotencyKey`, retry it with a new key (below).
 
 Every refund, through the router, `billfn.refundCharge()` or the admin
 package, checks its mode and amount before the provider is called: `full`
@@ -199,7 +200,11 @@ refund (after a timeout or a lost response, for example).
   sent or the provider refused it, the refund is `failed` (the error is in
   `metadata.dispatchError`, with `refundDispatch` `not_sent` or `refused`) and
   the call fails with the provider's error; a retry with that key answers the
-  failed refund, so use a new key to try again. When the request may have
+  failed refund, so use a new key to try again. A retryable error of a keyed
+  refund recorded as not sent (such as `refund_target_changed`,
+  `refund_not_sent` or `refund_ledger_contended`) says so: its
+  `details.retryWithNewIdempotencyKey` is `true` and its message asks for a new
+  key. When the request may have
   reached the provider without an answer saying what it did (a transport
   failure or deadline after it was sent, or a `5xx` or gateway answer), the
   refund stays `pending` with `operationStatus: "unknown"` and the call fails
@@ -277,22 +282,24 @@ the ledger of the refund holding its refund id): a refund lives in the ledger
 of the transaction it was sent against. BillFn finds the refund by the
 provider's refund id. When no refund has that id yet (a Dodo event can arrive
 before the refund's answer, or the answer was lost), it takes the charge's
-refund only when exactly one of its refunds has no provider refund id and is
-still awaiting its outcome (with two or more, whatever their amounts, the
-event is ambiguous and settles nothing). Awaiting its outcome means
-`pending`, `requires_action`, or `succeeded` from an accepted answer that
-named no id. That refund must also have been answered (or admitted more than
+refund only when exactly one of its refunds has no provider refund id, has
+not been settled by an event, and may have reached the provider (with two or
+more, whatever their amounts or statuses, the event is ambiguous and settles
+nothing). That counts every refund not recorded as never sent (`refundDispatch`
+`not_sent`): `pending`, `requires_action`, `succeeded` from an accepted answer
+that named no id, and `failed` from an answer that named no id, whose own late
+event could be the one arriving. That refund must also have been answered (or admitted more than
 two minutes ago), agree with the event's `amount`, and have been admitted no
 later than the provider dates
-the event (Dodo's signed `timestamp`, else the payload's `created_at`, never
-the time BillFn read it), allowing 60 seconds of clock skew. The rule is the
+the event (Dodo's signed `timestamp`, else the event payload's `created_at`,
+never the refund record's creation time or the time BillFn read it), allowing 60 seconds of clock skew. The rule is the
 same for `succeeded` and `failed` events, so a refund whose answer was lost is
 released by its own `refund.failed`. A partial refund agrees by its amount and
 a full refund by what the charge's other live refunds left of the total the
 provider reported when it was sent (recorded on it then, so a partial refund
-that settles later does not change it; Dodo may call that refund partial); a `failed` event agrees
-only by an amount it reports, and a `succeeded` event without one only with a
-full refund it does not call partial. A Dodo event without a refund id settles
+that settles later does not change it; Dodo may call that refund partial). An
+event without an amount, `succeeded` or `failed` alike, agrees only with a full
+refund it does not call partial. A Dodo event without a refund id settles
 nothing. Apple's `REFUND` names no refund and no amount: the adapter marks it
 as refunding the whole transaction (`scope: "transaction"` on the parsed
 settlement), and it settles every full refund of that transaction still
@@ -319,10 +326,11 @@ accepts a refund as `pending` and BillFn records an accepted refund as
 the event. If the refund's own answer later names another provider refund id
 than the event did, the event was another refund's: the answer replaces its
 settlement. Settlements are ordered by the provider's time only (Dodo's
-`timestamp`, else `created_at`; Apple's signed date), never by when BillFn read
-the event, and one the provider did not date never replaces a dated one. At
-the same provider time a `failed` settlement never replaces a `succeeded` one,
-so a tie cannot release the charge for another refund. A
+`timestamp`, else the event's `created_at`; Apple's signed date), never by
+when BillFn read the event, and one the provider did not date never replaces a
+dated one. A `failed` settlement replaces a `succeeded` one only when both are
+dated and the failed one is strictly later, so neither a tie nor a missing
+time can release the charge for another refund. A
 redelivery, or an event the provider issued before the one that settled the
 refund, changes nothing in the
 ledger, also when the two arrive at once; a redelivery still writes the
