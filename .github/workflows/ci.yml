@@ -217,9 +217,6 @@ jobs:
       - name: Ensure Rollup native package
         run: node scripts/ci-install-rollup-native.mjs
 
-      - name: Install Rust WASM target
-        run: rustup target add wasm32-unknown-unknown
-
       # Latchkey only (the nightly run): its image keeps rustup and cargo outside ~/.rustup and ~/.cargo (RUSTUP_HOME,
       # CARGO_HOME), and Turbo's strict env mode drops those variables, so cargo inside a Turbo task finds no toolchain.
       # Link the default homes to them, and pick a default toolchain only when the image has none.
@@ -232,8 +229,11 @@ jobs:
           if [ -n "${CARGO_HOME:-}" ] && [ "$CARGO_HOME" != "$HOME/.cargo" ] && [ ! -e "$HOME/.cargo" ]; then
             ln -s "$CARGO_HOME" "$HOME/.cargo"
           fi
-          rustup show active-toolchain >/dev/null 2>&1 || rustup default stable
-          env -u RUSTUP_HOME -u CARGO_HOME cargo --version
+          env -u RUSTUP_HOME -u CARGO_HOME -u RUSTUP_TOOLCHAIN rustup show active-toolchain >/dev/null 2>&1 || rustup default stable
+          env -u RUSTUP_HOME -u CARGO_HOME -u RUSTUP_TOOLCHAIN cargo --version
+
+      - name: Install Rust WASM target
+        run: rustup target add wasm32-unknown-unknown
 
       - name: Show plan
         run: |
