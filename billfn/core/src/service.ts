@@ -2304,6 +2304,7 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
           } else if (
             claimed.payload.jobId &&
             ((claimed.payload.type === 'webhook-event' && isReconciliationLeaseConflict(error)) ||
+              (claimed.payload.type === 'webhook-replay' && earlierAttemptReceiptHolds.has(error as object)) ||
               ((claimed.payload.type === 'webhook-event' || claimed.payload.type === 'webhook-replay') &&
                 (isRefundSettlementDeferred(error) || isRefundLedgerContended(error))))
           ) {
@@ -2412,6 +2413,13 @@ async function processReconciliationJob(
           // Its owner may be interrupted: the retry fails and runs again, from the next backfill or, with a queue, once
           // the claim may have expired, until its event is processed.
           throw reconciliationLeaseConflict('Webhook receipt is held by another runner');
+        }
+        if (isEarlierAttemptReceiptClaim(job, receipt.processingJobId)) {
+          // An earlier attempt of this job left its claim (its release failed): the event is not done, so the job runs
+          // again once that claim may have expired, never a success that leaves its event unprocessed.
+          const held = reconciliationLeaseConflict('Webhook receipt is held by an earlier attempt of this job');
+          earlierAttemptReceiptHolds.add(held);
+          throw held;
         }
         return;
       }
@@ -2664,7 +2672,18 @@ async function processReconciliationJob(
           receiptCompleted = true;
         } finally {
           if (!receiptCompleted) {
-            await releaseWebhookReceiptClaim(deps, receiptId, receiptClaimId);
+            try {
+              await releaseWebhookReceiptClaim(deps, receiptId, receiptClaimId);
+            } catch (releaseError) {
+              // A deferred event is still handed to its own job, which waits for the claim to expire.
+              if (!settlementDeferred) {
+                throw releaseError;
+              }
+              deps.metrics.track('reconciliation.job.cleanup_failed', {
+                kind: job.kind,
+                error: releaseError instanceof Error ? releaseError.message : String(releaseError)
+              });
+            }
           }
           if (settlementDeferred) {
             // Scheduled before the cursor moves past the event; a failure fails the backfill, which reads it again.
@@ -3789,6 +3808,19 @@ async function releaseWebhookReceiptClaim(
 function buildReconciliationReceiptClaimId(job: BillFnReconciliationJob) {
   return `${job.id}:attempt:${job.attempts}`;
 }
+
+/** Whether a receipt claim (`claimId`) is one an earlier attempt of this job left, such as one whose release failed. */
+function isEarlierAttemptReceiptClaim(job: BillFnReconciliationJob, claimId: string | null | undefined) {
+  const prefix = `${job.id}:attempt:`;
+  if (!claimId?.startsWith(prefix)) {
+    return false;
+  }
+  const attempt = Number(claimId.slice(prefix.length));
+  return Number.isInteger(attempt) && attempt < job.attempts;
+}
+
+/** Lease conflicts of a webhook event or replay job whose receipt an earlier attempt of the job still holds. */
+const earlierAttemptReceiptHolds = new WeakSet<object>();
 
 async function findReconciliationCursor(deps: ServiceDeps, provider: BillingProviderName, cursorKey: string) {
   return deps.db.findOne<BillFnReconciliationCursor>({
@@ -5980,7 +6012,8 @@ const REFUND_EVENT_CLOCK_SKEW_MS = 60_000;
  * the adapter says covers the whole transaction (`scope: 'transaction'`, Apple REFUND) settles every full refund
  * awaiting its outcome; another event without a refund id settles nothing. An event without `billfnRefundId` never
  * settles a `marked` refund (one whose dispatch sent its BillFn refund id to an adapter that returns it in the refund's
- * events) except by its provider refund id, and a marked refund is not among the refunds such an event may be. An event
+ * events) except by its provider refund id, and a marked refund is not among the refunds such an event may be (one
+ * still awaiting its answer defers the event, which that answer may name). An event
  * naming a refund id no entry holds
  * settles, for succeeded and failed alike, an entry only when it is the ledger's single unsettled refund without a
  * provider refund id that may have reached the provider (whatever its mode, amount or status; two or more are
@@ -6026,15 +6059,16 @@ function correlateRefundSettlement(
   // The refunds the event may be: never one admitted after the provider dated the event or BillFn received it (beyond
   // the clock skew). A legacy refund's time is when its row was written, after its answer, so it is always counted.
   const bound = refundEventBound(settlement, receivedAt) ?? Infinity;
-  // Never a refund whose dispatch sent its BillFn refund id to an adapter that returns it (`marked`): its own events name
-  // it, so an event without the id is another refund's, such as one an earlier release sent during a rolling upgrade.
-  const unnamed = entries.filter(
-    ([, entry]) => mayBeUnnamedProviderRefund(entry) && !entry.marked && admittedByRefundEvent(entry, bound)
-  );
-  // An event naming a refund no entry holds may be the one an answer still on its way will name.
-  if (unnamed.some(([, entry]) => awaitsRefundAnswer(entry, now))) {
+  const admitted = entries.filter(([, entry]) => mayBeUnnamedProviderRefund(entry) && admittedByRefundEvent(entry, bound));
+  // An event naming a refund no entry holds may be the one an answer still on its way will name, a marked refund's
+  // included: once the answer names it, the event settles that refund by its id.
+  if (admitted.some(([, entry]) => awaitsRefundAnswer(entry, now))) {
     return 'defer';
   }
+  // Never inferred onto a refund whose dispatch sent its BillFn refund id to an adapter that returns it (`marked`): its
+  // own events name it, so an event without the id is another refund's, such as one an earlier release sent during a
+  // rolling upgrade.
+  const unnamed = admitted.filter(([, entry]) => !entry.marked);
   // Any other refund the event could be makes it ambiguous, whether or not its amount agrees: the event may be that
   // refund's, reporting an amount BillFn does not know (a full refund's remainder). That includes one an answer
   // already failed without naming it, since its own late event names an id BillFn never learned.

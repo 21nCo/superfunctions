@@ -322,7 +322,9 @@ never another refund. A refund sent through an adapter that carries the BillFn
 refund id back this way (`capabilities.refundMarker`, set by the Dodo adapter)
 is settled by an event only when the event names its provider refund id or its
 BillFn refund id: an event with neither is another refund's, such as one an
-earlier release sent, and is never taken for it. When no refund has the id and the event names no BillFn
+earlier release sent, and is never taken for it (while such a refund still
+waits for its answer, the event waits too, as below, since that answer may name
+its refund id). When no refund has the id and the event names no BillFn
 refund (a Dodo event can arrive
 before the refund's answer, or the answer was lost), it takes the charge's
 refund only when exactly one of its refunds has no provider refund id, has
