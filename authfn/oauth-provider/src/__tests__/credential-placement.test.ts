@@ -9,7 +9,8 @@ import {
 } from 'authfn/core/credential-placement';
 import { backfillAuthFnCredentialPlacements } from 'authfn/core/credential-placement-lifecycle';
 import { removePreVerificationAccess } from 'authfn/core/account-claim';
-import { AuthFnConflictError } from 'authfn/core/errors';
+import { deleteAccountForUser } from 'authfn/core/account';
+import { AuthFnConflictError, AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
 import { authFnMultiRegionEnvironment } from 'authfn/core/regions';
 import {
   authFnVerifiedRoutingIdentityKey,
@@ -363,7 +364,7 @@ describe('OAuth provider credential placements', () => {
       'uncommitted:oauth_access_token': 1,
       'uncommitted:oauth_refresh_token': 1
     };
-    expect(first).toEqual({ indexed: 7, unchanged: 0, retired: 4, conflicts: 0, skipped: notIndexed });
+    expect(first).toEqual({ indexed: 7, unchanged: 0, retired: 4, conflicts: 0, removed: 0, skipped: notIndexed });
     const entries = await readBack();
     const owner = idOf(cell.user.id);
     expect(entries.slice(0, valid.length)).toEqual(valid.map((token) => expect.objectContaining({
@@ -378,6 +379,7 @@ describe('OAuth provider credential placements', () => {
       unchanged: 7,
       retired: 0,
       conflicts: 0,
+      removed: 0,
       skipped: {
         ...notIndexed,
         'rotated:oauth_refresh_token': 1,
@@ -458,4 +460,78 @@ describe('OAuth provider credential placements', () => {
     },
     15_000
   );
+
+  it('revokes every grant of a disconnected app locally before retiring their tokens', async () => {
+    const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+    const { index, us, call, runtimeConfig } = await createCells({ retires });
+    const first = await us.obtainTokens();
+    const second = await us.obtainTokens();
+    const grantOf = async (token: string) => (await findToken(runtimeConfig(us), token))!.grantId;
+    const grantIds = [await grantOf(first.access_token), await grantOf(second.access_token)];
+    expect(grantIds[0]).not.toBe(grantIds[1]);
+    retires.value = 'fail';
+
+    // The index failure is reported only after both grants of the app are revoked at the cell.
+    await expect(revokeOAuthGrant(runtimeConfig(us), grantIds[0], { now: us.now })).rejects.toBeInstanceOf(AuthFnPlacementDirectoryUnavailableError);
+    for (const grantId of grantIds) expect((await findGrant(runtimeConfig(us), grantId))?.revokedAt).toBeInstanceOf(Date);
+    for (const token of [first.access_token, second.access_token]) {
+      expect(await call(token)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+    }
+
+    // A retry once the index recovers retires both grants' tokens.
+    retires.value = 'ok';
+    expect(await revokeOAuthGrant(runtimeConfig(us), grantIds[0], { now: us.now })).toBe(false);
+    for (const token of [first.access_token, first.refresh_token, second.access_token, second.refresh_token]) {
+      expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
+    }
+    for (const token of [first.access_token, second.access_token]) expect(await call(token)).toEqual(challenged);
+  });
+
+  it('retires a deleted account\'s tokens on a later backfill without aborting the scan for them', async () => {
+    const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+    const { index, us, call } = await createCells({ retires });
+    const tokens = await us.obtainTokens();
+    const config = {
+      database: us.database,
+      namespace: 'authfn',
+      plugins: [authFnOAuthProviderPlugin(), { name: 'multiRegion' }],
+      environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf } })
+    } as unknown as AuthFnRuntimeConfig;
+    retires.value = 'fail';
+
+    // The deletion completes (on the host's clock); the tokens' entries are left for a backfill.
+    const deletion = await deleteAccountForUser(config, {}, { user: us.user });
+    expect(deletion.counts).toMatchObject({ users: 1 });
+    expect(deletion.counts.oauthTokensAwaitingPlacementRetirement).toBeGreaterThan(0);
+    expect(await call(tokens.access_token)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+    retires.value = 'ok';
+
+    // A host resolver that loads the user cannot key the deleted owner: the tokens are skipped, not fatal.
+    const loadingResolver = {
+      index,
+      identityKeyForUserId: async (userId: string) => {
+        const user = await us.database.findOne({ model: 'users', where: [{ field: 'id', operator: 'eq', value: userId }], namespace: 'authfn' });
+        if (!user) throw new Error('unknown user');
+        return idOf(userId);
+      }
+    };
+    expect(await backfillAuthFnCredentialPlacements(config, { placement: loadingResolver, now: us.now })).toMatchObject({
+      retired: 0,
+      skipped: { 'unresolved:oauth_access_token': 1, 'unresolved:oauth_refresh_token': 1 }
+    });
+    // Their owner is gone, so the tokens are retired rather than confirmed as live.
+    const placement = { index, identityKeyForUserId: idOf };
+    expect(await backfillAuthFnCredentialPlacements(config, { placement, now: us.now }))
+      .toEqual({ indexed: 0, unchanged: 0, retired: 2, conflicts: 0, removed: 0, skipped: {} });
+    expect(await backfillAuthFnCredentialPlacements(config, { placement, now: us.now })).toEqual({
+      indexed: 0,
+      unchanged: 0,
+      retired: 0,
+      conflicts: 0,
+      removed: 0,
+      skipped: { 'orphaned:oauth_access_token': 1, 'orphaned:oauth_refresh_token': 1 }
+    });
+    expect(await call(tokens.access_token)).toEqual(challenged);
+    expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
+  });
 });

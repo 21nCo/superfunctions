@@ -35,10 +35,19 @@ export interface AuthFnStoredCredential {
 /**
  * A stored credential's state under its issuing plugin's own validity rules.
  * `revoked` and `rotated` are final: the credential can never be used again.
- * `uncommitted` is a staged credential whose issuing claim has not (or never)
- * committed; it may still commit, so it is neither indexed nor retired.
+ * `orphaned` is final too: the user it acts for no longer exists (the
+ * account was deleted). `uncommitted` is a staged credential whose issuing
+ * claim has not (or never) committed; it may still commit, so it is neither
+ * indexed nor retired.
  */
-export type AuthFnStoredCredentialStatus = 'live' | 'expired' | 'revoked' | 'rotated' | 'uncommitted' | 'unowned';
+export type AuthFnStoredCredentialStatus =
+  | 'live'
+  | 'expired'
+  | 'revoked'
+  | 'rotated'
+  | 'orphaned'
+  | 'uncommitted'
+  | 'unowned';
 
 export interface AuthFnStoredCredentialState extends AuthFnStoredCredential {
   /** For the backfill report, such as `api_key`, `oauth_access_token` or `oauth_refresh_token`. */
@@ -49,6 +58,12 @@ export interface AuthFnStoredCredentialState extends AuthFnStoredCredential {
 /** Pages through the bearer credentials a plugin stores, for `backfillAuthFnCredentialPlacements`. */
 export interface AuthFnCredentialPlacementSource {
   scan(options: { now: Date; pageSize: number }): AsyncIterable<AuthFnStoredCredentialState>;
+  /**
+   * Deletes the stored row of an `orphaned` credential once its hash no
+   * longer routes (retired, or expired), for rows an account deletion had to
+   * keep until then. Resolves whether a row was deleted.
+   */
+  removeOrphaned?(credential: AuthFnStoredCredentialState): Promise<boolean>;
 }
 
 export interface AuthFnCredentialPlacementBackfillResult {
@@ -64,6 +79,8 @@ export interface AuthFnCredentialPlacementBackfillResult {
   retired: number;
   /** Credentials whose hash is indexed or retired differently; they were left as they are. */
   conflicts: number;
+  /** Rows of orphaned credentials deleted once their hash no longer routes (also counted above). */
+  removed: number;
   /** Credentials neither indexed nor retired, by status and kind. */
   skipped: Record<string, number>;
 }
@@ -143,34 +160,49 @@ export const AUTHFN_RETIRED_CREDENTIAL_FENCE_TTL_MS = 60_000;
 export async function retireAuthFnCredentialPlacement(
   placement: AuthFnResolvedCredentialPlacement,
   credential: AuthFnStoredCredential,
-  now: Date
+  /** The operation's time, or a clock; the fence's expiry is set from the time of its write. */
+  now: Date | (() => Date)
 ): Promise<void> {
   if (credential.userId === null) return;
+  const clock = typeof now === 'function' ? now : clockFrom(now);
   try {
     const identityKey = await placement.identityKeyForUserId(credential.userId);
-    await fenceAndRetire(placement.index, credential, identityKey, now);
+    await fenceAndRetire(placement.index, credential, identityKey, clock);
   } catch {
     throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
   }
 }
 
 /**
+ * A clock that starts at `start` (an operation's time) and advances with
+ * the host's clock, so work that runs later, such as a retirement the index
+ * delays, reads the time it actually runs at.
+ */
+function clockFrom(start: Date): () => Date {
+  const startedAt = Date.now();
+  return () => new Date(start.getTime() + Math.max(0, Date.now() - startedAt));
+}
+
+/**
  * Leaves a retired record for the hash (see `retireAuthFnCredentialPlacement`).
  * Resolves `retired` when this call retired it, `unchanged` when it was
- * already retired, `absent` when the credential expired before any record
- * could be written (an expired entry never routes), and `foreign` when the
- * hash is indexed to another identity.
+ * already retired, `absent` when the credential has expired and nothing was
+ * indexed (an expired entry never routes), and `foreign` when the hash is
+ * indexed to another identity. Throws when an unexpired credential is still
+ * not fenced (its fencing write was refused as already expired by the
+ * index's clock): the retirement is unconfirmed and must be repeated.
  */
 async function fenceAndRetire(
   index: AuthFnCredentialPlacementIndex,
   credential: AuthFnStoredCredential,
   identityKey: string,
-  now: Date
+  clock: () => Date
 ): Promise<'retired' | 'unchanged' | 'absent' | 'foreign'> {
   const { credentialHash } = credential;
+  // Read at the write, not when the operation started: a fence written late still lasts its full TTL.
   const fenceExpiry = Math.min(
     credential.expiresAt?.getTime() ?? Number.POSITIVE_INFINITY,
-    now.getTime() + AUTHFN_RETIRED_CREDENTIAL_FENCE_TTL_MS
+    clock().getTime() + AUTHFN_RETIRED_CREDENTIAL_FENCE_TTL_MS
   );
   try {
     await index.put({ credentialHash, identityKey, expiresAt: new Date(fenceExpiry) });
@@ -179,14 +211,19 @@ async function fenceAndRetire(
     // or already expired: the retire below settles each of them.
     if (!(error instanceof AuthFnConflictError) && !(error instanceof AuthFnValidationError)) throw error;
   }
+  let status: 'retired' | 'unchanged' | 'absent';
   try {
-    return (await index.retire({ credentialHash, identityKey })).status;
+    status = (await index.retire({ credentialHash, identityKey })).status;
   } catch (error) {
     if (!(error instanceof AuthFnConflictError)) throw error;
     // Indexed to another identity: nothing routes this credential here.
     if ((await index.resolve(credentialHash))?.identityKey === identityKey) throw error;
     return 'foreign';
   }
+  if (status === 'absent' && !hasExpired(credential, clock)) {
+    throw new AuthFnPlacementDirectoryUnavailableError('Credential placement retirement was not confirmed');
+  }
+  return status;
 }
 
 /**
@@ -199,11 +236,11 @@ export const AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS = 1_000;
  * Removes a user's API keys for an account claim or deletion. The cell's own
  * state comes first and never waits on the placement index. Without opt-in
  * the rows are deleted as before. On an opted-in cell every key is revoked,
- * the unexpired keys' entries are retired (waiting at most
- * `AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS`), and the rows are deleted only
- * once that succeeded. Otherwise the revoked rows stay: the cell refuses them,
- * and a later removal pass, account deletion or backfill can still read their
- * hashes and retire their entries.
+ * then the keys this pass read are retired (waiting at most
+ * `AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS`) and deleted by ID only once
+ * that succeeded; a key stored after the read is left for the next pass.
+ * Otherwise the revoked rows stay: the cell refuses them, and a backfill
+ * retires their entries (and deletes the rows once their owner is deleted).
  */
 export async function removeAuthFnUserApiKeys(
   config: AuthFnRuntimeConfig,
@@ -212,50 +249,61 @@ export async function removeAuthFnUserApiKeys(
 ): Promise<{ deleted: number; kept: number }> {
   const placement = resolveAuthFnCredentialPlacement(config);
   const byUser = [{ field: 'userId', operator: 'eq' as const, value: userId }];
-  const deleteKeys = async () => {
-    const removed = await config.database.deleteMany({ model: 'api_keys', where: byUser, namespace: namespace(config) });
-    // Some adapters report a count they could not read as NaN.
-    return Number.isFinite(removed) && removed > 0 ? removed : 0;
-  };
-  if (!placement) return { deleted: await deleteKeys(), kept: 0 };
-  await config.database.updateMany({
+  const revoke = (where: Array<{ field: string; operator: 'eq'; value: unknown }>) => config.database.updateMany({
     model: 'api_keys',
-    where: [...byUser, { field: 'revokedAt', operator: 'eq', value: null }],
+    where: [...where, { field: 'revokedAt', operator: 'eq', value: null }],
     data: { revokedAt: now, updatedAt: now },
     namespace: namespace(config)
   });
-  // Read after the revoke, so every key read here is already refused by the cell.
-  const keys = await config.database.findMany<{ secretHash: string; userId?: string | null; expiresAt?: Date | null }>({
-    model: 'api_keys',
-    where: byUser,
-    namespace: namespace(config)
-  });
+  if (!placement) {
+    const removed = await config.database.deleteMany({ model: 'api_keys', where: byUser, namespace: namespace(config) });
+    // Some adapters report a count they could not read as NaN.
+    return { deleted: Number.isFinite(removed) && removed > 0 ? removed : 0, kept: 0 };
+  }
+  await revoke(byUser);
+  const keys = await config.database.findMany<{
+    id: string;
+    secretHash: string;
+    userId?: string | null;
+    expiresAt?: Date | null;
+    revokedAt?: Date | null;
+  }>({ model: 'api_keys', where: byUser, namespace: namespace(config) });
+  // A key stored between the revoke and the read is revoked here, so every key this pass acts on is refused by the cell.
+  for (const key of keys) {
+    if (!key.revokedAt) await revoke([{ field: 'id', operator: 'eq', value: key.id }]); // NOSONAR S9382: rare; one row at a time
+  }
   const credentials = keys.map((key) => ({
     credentialHash: key.secretHash,
     userId: key.userId ?? null,
     expiresAt: key.expiresAt ?? null
   }));
-  if (await retireWithinRemovalWait(placement, credentials, now) === 0) {
-    return { deleted: await deleteKeys(), kept: 0 };
+  if (await retireAuthFnCredentialPlacementsWithinWait(placement, credentials, now) > 0) {
+    return { deleted: 0, kept: keys.length };
   }
-  return { deleted: 0, kept: keys.length };
+  let deleted = 0;
+  for (const key of keys) {
+    // By ID: a key stored after the read above was neither revoked nor retired by this pass.
+    const removed = await config.database.deleteMany({ // NOSONAR S9382: one row at a time
+      model: 'api_keys',
+      where: [...byUser, { field: 'id', operator: 'eq', value: key.id }],
+      namespace: namespace(config)
+    });
+    deleted += Number.isFinite(removed) && removed > 0 ? removed : 0;
+  }
+  return { deleted, kept: 0 };
 }
 
 /**
- * Retires the entries of a user's OAuth tokens once an account claim has
- * revoked their grants (or a deletion has removed the account), waiting at
- * most `AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS`. The local change is
- * already committed and never waits on the index; the token rows stay, and a later pass or backfill
- * retires an entry left. Resolves the number of unexpired tokens whose
- * retirement was not confirmed (0 when all were retired).
+ * Reads the hashes of a user's OAuth tokens, for retiring their entries
+ * (`retireAuthFnUserCredentialPlacements`) once an account claim has revoked
+ * their grants or an account deletion has removed the user. Empty when the
+ * cell has not opted in or has no OAuth provider.
  */
-export async function retireAuthFnUserOAuthTokenPlacements(
+export async function readAuthFnUserOAuthTokenCredentials(
   config: AuthFnRuntimeConfig,
-  userId: string,
-  now: Date
-): Promise<number> {
-  const placement = resolveAuthFnCredentialPlacement(config);
-  if (!placement || !hasPlugin(config, 'oauthProvider')) return 0;
+  userId: string
+): Promise<AuthFnStoredCredential[]> {
+  if (!resolveAuthFnCredentialPlacement(config) || !hasPlugin(config, 'oauthProvider')) return [];
   const grants = await config.database.findMany<{ id: string }>({
     model: 'oauth_provider_grants',
     where: [{ field: 'userId', operator: 'eq', value: userId }],
@@ -274,7 +322,23 @@ export async function retireAuthFnUserOAuthTokenPlacements(
       expiresAt: token.expiresAt
     })));
   }
-  return retireWithinRemovalWait(placement, credentials, now);
+  return credentials;
+}
+
+/**
+ * Retires the entries of credentials an account claim or deletion has
+ * already removed or revoked locally, waiting at most
+ * `AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS`. Never throws: resolves the
+ * number of unexpired credentials whose retirement was not confirmed (0 when
+ * all were retired); a backfill retires what is left.
+ */
+export async function retireAuthFnUserCredentialPlacements(
+  config: AuthFnRuntimeConfig,
+  credentials: AuthFnStoredCredential[],
+  now: Date
+): Promise<number> {
+  const placement = resolveAuthFnCredentialPlacement(config);
+  return placement ? retireAuthFnCredentialPlacementsWithinWait(placement, credentials, now) : 0;
 }
 
 /**
@@ -282,7 +346,7 @@ export async function retireAuthFnUserOAuthTokenPlacements(
  * retired, or the number of unexpired credentials on an index failure or when
  * the wait elapses first (the retirement then carries on in the background).
  */
-async function retireWithinRemovalWait(
+async function retireAuthFnCredentialPlacementsWithinWait(
   placement: AuthFnResolvedCredentialPlacement,
   credentials: AuthFnStoredCredential[],
   now: Date
@@ -290,9 +354,10 @@ async function retireWithinRemovalWait(
   const live = credentials.filter((credential) =>
     credential.expiresAt === null || credential.expiresAt.getTime() > now.getTime());
   if (live.length === 0) return 0;
+  const clock = clockFrom(now);
   const retireAll = async () => {
     for (const credential of live) {
-      await retireAuthFnCredentialPlacement(placement, credential, now); // NOSONAR S9382: one entry at a time bounds index load
+      await retireAuthFnCredentialPlacement(placement, credential, clock); // NOSONAR S9382: one entry at a time bounds index load
     }
     return 0;
   };
@@ -329,8 +394,10 @@ export function selectAuthFnCredentialPlacement(
  * credentials it stores: every live API key and committed OAuth token of an
  * installed plugin is indexed to its owner's stable identity key, and the
  * hash of an unexpired revoked or rotated credential is left retired (a
- * retired record is written when nothing was indexed). Expired,
- * unowned and uncommitted credentials are skipped. Repeating it is safe and
+ * retired record is written when nothing was indexed). A credential whose
+ * owner was deleted is retired the same way, and its row is then deleted when
+ * its source keeps such rows (API keys an account deletion could not retire).
+ * Expired, unowned and uncommitted credentials are skipped. Repeating it is safe and
  * reads back the same entries. Run it on every cell before routing an
  * existing host's bearer traffic through the gateway's credential index.
  * The cell still verifies each credential on every request.
@@ -358,7 +425,14 @@ export async function backfillAuthFnCredentialPlacements(
   const sources = options.sources ?? config.plugins.flatMap((plugin) =>
     plugin.credentialPlacementSource ? [plugin.credentialPlacementSource(config)] : []);
   const clock = options.now ?? (() => new Date());
-  const result: AuthFnCredentialPlacementBackfillResult = { indexed: 0, unchanged: 0, retired: 0, conflicts: 0, skipped: {} };
+  const result: AuthFnCredentialPlacementBackfillResult = {
+    indexed: 0,
+    unchanged: 0,
+    retired: 0,
+    conflicts: 0,
+    removed: 0,
+    skipped: {}
+  };
   const identityKeys = new Map<string, string>();
   const identityKeyFor = async (userId: string) => {
     let identityKey = identityKeys.get(userId);
@@ -371,18 +445,28 @@ export async function backfillAuthFnCredentialPlacements(
   for (const source of sources) {
     for await (const credential of source.scan({ now: clock(), pageSize })) {
       const outcome = await backfillOne(placement, credential, identityKeyFor, clock); // NOSONAR S9382: one credential at a time bounds index load
-      if (outcome === 'skipped' || outcome === 'expired') {
-        const key = `${outcome === 'expired' ? 'expired' : credential.status}:${credential.kind}`;
+      if (outcome === 'skipped' || outcome === 'expired' || outcome === 'unresolved') {
+        const key = `${outcome === 'skipped' ? credential.status : outcome}:${credential.kind}`;
         result.skipped[key] = (result.skipped[key] ?? 0) + 1;
       } else {
         result[outcome] += 1;
+      }
+      // Its hash no longer routes: the row an account deletion kept can go.
+      if (
+        credential.status === 'orphaned'
+        && source.removeOrphaned
+        && (outcome === 'retired' || outcome === 'expired' || outcome === 'skipped')
+        && await source.removeOrphaned(credential) // NOSONAR S9382: one row at a time
+      ) {
+        result.removed += 1;
       }
     }
   }
   return result;
 }
 
-type BackfillOutcome = 'indexed' | 'unchanged' | 'retired' | 'conflicts' | 'skipped' | 'expired';
+/** `unresolved`: an orphaned credential whose deleted owner has no identity key any more. */
+type BackfillOutcome = 'indexed' | 'unchanged' | 'retired' | 'conflicts' | 'skipped' | 'expired' | 'unresolved';
 
 async function backfillOne(
   placement: AuthFnResolvedCredentialPlacement,
@@ -390,23 +474,31 @@ async function backfillOne(
   identityKeyFor: (userId: string) => Promise<string>,
   clock: () => Date
 ): Promise<BackfillOutcome> {
-  if (credential.userId === null || !['live', 'revoked', 'rotated'].includes(credential.status)) {
+  if (credential.userId === null || !['live', 'revoked', 'rotated', 'orphaned'].includes(credential.status)) {
     return 'skipped';
   }
-  const identityKey = await identityKeyFor(credential.userId);
+  // Classified when its page was read; it may have expired since. Checked
+  // before the identity, which a deleted owner may no longer have.
+  if (hasExpired(credential, clock)) return 'expired';
+  let identityKey: string;
+  try {
+    identityKey = await identityKeyFor(credential.userId);
+  } catch (error) {
+    if (credential.status === 'orphaned') return 'unresolved';
+    throw error;
+  }
   const { credentialHash } = credential;
   if (credential.status !== 'live') {
-    // Revoked or rotated: leave a retired record even when nothing is indexed,
-    // so a stale backfill or delayed write that read the credential as live
-    // and lands later is refused instead of making it routable again.
-    const outcome = await fenceAndRetire(placement.index, credential, identityKey, clock());
+    // Revoked, rotated or orphaned: leave a retired record even when nothing
+    // is indexed, so a stale backfill or delayed write that read the
+    // credential as live and lands later is refused instead of making it
+    // routable again.
+    const outcome = await fenceAndRetire(placement.index, credential, identityKey, clock);
     if (outcome === 'retired') return 'retired';
     if (outcome === 'foreign') return 'conflicts';
     return outcome === 'absent' ? 'expired' : 'skipped';
   }
   try {
-    // Classified live when its page was read; it may have expired since.
-    if (hasExpired(credential, clock)) return 'expired';
     const written = await placement.index.put({
       credentialHash,
       identityKey,

@@ -327,11 +327,16 @@ export async function findLiveGrant(store: OAuthStore, grantId: string): Promise
  * stops working at once, because each validity check reads the grant.
  */
 export async function revokeGrant(store: OAuthStore, grantId: string, reason: string, now: Date): Promise<boolean> {
-  const data = { revokedAt: now, revokedReason: reason, updatedAt: now };
-  const revoked = await claimIfUnset(store, MODELS.grants, grantId, ['revokedAt'], data);
+  const revoked = await markGrantRevoked(store, grantId, reason, now);
   // Also after an earlier revocation, so a retry retires what a failed one left.
   await retireGrantTokenPlacements(store, grantId, now);
   return revoked;
+}
+
+/** Revokes the grant locally only; true when this call revoked it. */
+function markGrantRevoked(store: OAuthStore, grantId: string, reason: string, now: Date): Promise<boolean> {
+  const data = { revokedAt: now, revokedReason: reason, updatedAt: now };
+  return claimIfUnset(store, MODELS.grants, grantId, ['revokedAt'], data);
 }
 
 /**
@@ -371,9 +376,12 @@ async function retireGrantTokenPlacements(store: OAuthStore, grantId: string, no
 export async function retireTokenPlacements(store: OAuthStore, records: OAuthTokenRecord[], now: Date): Promise<void> {
   const placement = placementOf(store);
   if (!placement) return;
+  // Advances from `now` with the host clock, so a fence written late still lasts its full TTL.
+  const startedAt = Date.now();
+  const clock = () => new Date(now.getTime() + Math.max(0, Date.now() - startedAt));
   for (const record of records) {
     if (record.expiresAt.getTime() > now.getTime()) {
-      await retireAuthFnCredentialPlacement(placement, tokenCredential(record), now); // NOSONAR S9382: one entry at a time bounds index load
+      await retireAuthFnCredentialPlacement(placement, tokenCredential(record), clock); // NOSONAR S9382: one entry at a time bounds index load
     }
   }
 }
@@ -559,10 +567,11 @@ async function isCommittedToken(store: OAuthStore, record: OAuthTokenRecord): Pr
 /**
  * The stored OAuth access and refresh tokens of one cell for
  * `backfillAuthFnCredentialPlacements`, paged by token ID, each with its
- * state under the token validity rule: expired, revoked (the token or its
- * grant), rotated (a spent refresh token), uncommitted (its issuing claim
- * never committed, as for a lost race) or live. The user's state is checked
- * at every use, not here.
+ * state under the token validity rule: expired, orphaned (its user was
+ * deleted), revoked (the token or its grant), rotated (a spent refresh
+ * token), uncommitted (its issuing claim never committed, as for a lost
+ * race) or live. A disabled user's tokens stay live here: the user's state is
+ * checked at every use.
  */
 export function createOAuthCredentialPlacementSource(store: OAuthStore): AuthFnCredentialPlacementSource {
   return {
@@ -577,9 +586,13 @@ export function createOAuthCredentialPlacementSource(store: OAuthStore): AuthFnC
           namespace: namespace(store)
         });
         const grants = new Map<string, Promise<OAuthGrantRecord | null>>();
+        const owners = new Map<string, Promise<boolean>>();
         for (const record of page) {
           if (!grants.has(record.grantId)) grants.set(record.grantId, findGrant(store, record.grantId));
-          const status = await storedTokenStatus(store, record, await grants.get(record.grantId)!, now); // NOSONAR S9382: paged scan
+          if (!owners.has(record.userId)) owners.set(record.userId, userExists(store, record.userId));
+          const status = record.expiresAt.getTime() > now.getTime() && !(await owners.get(record.userId)!) // NOSONAR S9382: paged scan
+            ? 'orphaned'
+            : await storedTokenStatus(store, record, await grants.get(record.grantId)!, now); // NOSONAR S9382: paged scan
           yield { kind: `oauth_${record.kind}_token`, ...tokenCredential(record), status };
         }
         if (page.length < pageSize) return;
@@ -599,6 +612,16 @@ async function storedTokenStatus(
   if (record.revokedAt || !grant || grant.revokedAt) return 'revoked';
   if (record.kind === 'refresh' && record.rotatedAt) return 'rotated';
   return (await isCommittedToken(store, record)) ? 'live' : 'uncommitted';
+}
+
+/** The user still exists (disabled or not). */
+async function userExists(store: OAuthStore, userId: string): Promise<boolean> {
+  const user = await store.database.findOne({
+    model: 'users',
+    where: [{ field: 'id', operator: 'eq', value: userId }],
+    namespace: namespace(store)
+  });
+  return user !== null;
 }
 
 /** The user exists and is not disabled; shared with the API-key owner rule. */
@@ -682,16 +705,26 @@ export async function disconnectOAuthClient(
   });
   let revoked = 0;
   // Required order: the grants are revoked only after the consent delete
-  // above, one at a time. A failure stops with the earlier grants revoked and
-  // leaves the rest live for a retry to find; they are not batched.
+  // above, one at a time. A storage failure stops with the earlier grants
+  // revoked and leaves the rest live for a retry to find; they are not batched.
   for (const grant of grants) {
-    if (!grant.revokedAt && (await revokeGrant(store, grant.id, 'revoked', now))) { // NOSONAR S9382: sequential by design (required order above)
+    if (!grant.revokedAt && (await markGrantRevoked(store, grant.id, 'revoked', now))) { // NOSONAR S9382: sequential by design (required order above)
       revoked += 1;
-    } else if (grant.revokedAt) {
-      // A retry also retires what an earlier, failed disconnect left routable.
-      await retireGrantTokenPlacements(store, grant.id, now); // NOSONAR S9382: sequential by design (required order above)
     }
   }
+  // Only once every grant is revoked locally, so the placement index never
+  // holds back a revocation: retire their tokens' entries, earlier revoked
+  // grants' too (a retry retires what a failed disconnect left), and report
+  // an index failure as retryable once all were attempted.
+  let failure: unknown;
+  for (const grant of grants) {
+    try {
+      await retireGrantTokenPlacements(store, grant.id, now); // NOSONAR S9382: one grant at a time bounds index load
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  if (failure !== undefined) throw failure;
   return revoked;
 }
 

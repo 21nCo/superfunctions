@@ -304,6 +304,7 @@ describe('AuthFn API key credential placements', () => {
       unchanged: 0,
       retired: 1,
       conflicts: 0,
+      removed: 0,
       skipped: { 'expired:api_key': 1, 'unowned:api_key': 1 }
     });
     const entries = await Promise.all([live, legacy, expired, revoked, unowned].map((key) => harness.index.resolve(key.record.secretHash)));
@@ -321,6 +322,7 @@ describe('AuthFn API key credential placements', () => {
       unchanged: 2,
       retired: 0,
       conflicts: 0,
+      removed: 0,
       skipped: { 'expired:api_key': 1, 'revoked:api_key': 1, 'unowned:api_key': 1 }
     });
     expect(await Promise.all([live, legacy, expired, revoked, unowned].map((key) => harness.index.resolve(key.record.secretHash))))
@@ -351,7 +353,7 @@ describe('AuthFn API key credential placements', () => {
         yield live(legacy);
       }
     };
-    const expected = { indexed: 1, unchanged: 0, retired: 0, conflicts: 0, skipped: { 'expired:api_key': 1 } };
+    const expected = { indexed: 1, unchanged: 0, retired: 0, conflicts: 0, removed: 0, skipped: { 'expired:api_key': 1 } };
     // The index refuses the elapsed write by its own clock, even when the host's lags behind it.
     expect(await backfillAuthFnCredentialPlacements(us.config, { sources: [source], now: () => scanStart })).toEqual(expected);
     // The host re-reads its clock for each credential.
@@ -470,18 +472,19 @@ describe('AuthFn API key credential placements', () => {
       expect(harness.executed).toEqual([]);
 
       // Once the index recovers, a backfill retires the entries the revoked rows
-      // still name (the expired key's entry too, though it no longer routes).
+      // still name, and deletes the deleted account's rows once nothing routes them.
       broken.value = false;
       expect(await backfillAuthFnCredentialPlacements(us.config, { now: harness.clock.now }))
-        .toEqual({ indexed: 0, unchanged: 0, retired: 3, conflicts: 0, skipped: {} });
+        .toEqual({ indexed: 0, unchanged: 0, retired: 2, conflicts: 0, removed: 2, skipped: { 'expired:api_key': 1 } });
       for (const key of [claimed, deleted]) {
         expect(await harness.call(key.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
       }
-      // A repeated removal then deletes the revoked rows.
-      await removePreVerificationAccess(us.config, ada.id, harness.clock.now());
-      expect((await deleteAccountForUser(us.config, {}, { user: grace })).counts).toMatchObject({ apiKeys: 2 });
-      expect(await listApiKeysForUser(us.config, ada.id)).toEqual([]);
       expect(await listApiKeysForUser(us.config, grace.id)).toEqual([]);
+      // A repeated claim then deletes the claimed account's revoked row.
+      await removePreVerificationAccess(us.config, ada.id, harness.clock.now());
+      expect(await listApiKeysForUser(us.config, ada.id)).toEqual([]);
+      expect(await backfillAuthFnCredentialPlacements(us.config, { now: harness.clock.now }))
+        .toEqual({ indexed: 0, unchanged: 0, retired: 0, conflicts: 0, removed: 0, skipped: {} });
     },
     15_000
   );
@@ -529,6 +532,165 @@ describe('AuthFn API key credential placements', () => {
     expect(await stale).toMatchObject({ indexed: 0, conflicts: 1 });
     expect(await harness.index.resolve(legacy.record.secretHash)).toBeNull();
     expect(await harness.call(legacy.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
+  });
+
+  it('acts only on the keys a claim pass read, leaving later ones to the next pass', async () => {
+    const retireFails = { value: false };
+    const harness = createHarness({
+      wrapIndex: (working) => ({
+        ...working,
+        retire: async (input) => {
+          if (retireFails.value) throw new Error('index connection reset');
+          return working.retire(input);
+        }
+      })
+    });
+    const us = harness.cell('us-east-1');
+    const ada = await harness.placeUser('us-east-1', 'ada@example.com');
+    const database = us.config.database;
+    const findMany = database.findMany.bind(database);
+    // Runs inside the claim's read of the user's keys, before or after it.
+    const duringRead: Array<{ before?: () => Promise<void>; after?: () => Promise<void> }> = [];
+    database.findMany = (async (args: Parameters<typeof findMany>[0]) => {
+      const hook = args.model === 'api_keys' ? duringRead.shift() : undefined;
+      await hook?.before?.();
+      const rows = await findMany(args);
+      await hook?.after?.();
+      return rows;
+    }) as typeof database.findMany;
+    const issue = (name: string) => createApiKey(us.config, { userId: ada.id, name }, { now: harness.clock.now });
+
+    // A key stored after the first pass read the keys: the first pass leaves it,
+    // the second retires and deletes it, so its entry cannot outlive the row.
+    let afterRead!: Awaited<ReturnType<typeof issue>>;
+    duringRead.push({ after: async () => { afterRead = await issue('after-read'); } });
+    await removePreVerificationAccess(us.config, ada.id, harness.clock.now());
+    expect(await listApiKeysForUser(us.config, ada.id)).toEqual([]);
+    expect(await harness.index.resolve(afterRead.record.secretHash)).toBeNull();
+    await expect(harness.index.put({
+      credentialHash: afterRead.record.secretHash,
+      identityKey: idOf(ada.id),
+      expiresAt: AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY
+    })).rejects.toBeInstanceOf(AuthFnConflictError);
+
+    // A key stored between the final pass's revoke and its read is revoked by
+    // that pass, even though its retirement then fails and its row is kept.
+    retireFails.value = true;
+    let beforeRead!: Awaited<ReturnType<typeof issue>>;
+    duringRead.push({}, { before: async () => { beforeRead = await issue('before-read'); } });
+    await removePreVerificationAccess(us.config, ada.id, harness.clock.now());
+    await expect(authenticateApiKey(us.config, beforeRead.secret, { now: harness.clock.now })).rejects.toThrow();
+    expect(await harness.call(beforeRead.secret)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+    expect(harness.executed).toEqual([]);
+  });
+
+  it('retires and removes a deleted owner\'s keys without aborting the scan for them', async () => {
+    const harness = createHarness();
+    const us = harness.cell('us-east-1');
+    const now = harness.clock.now;
+    const ada = await harness.placeUser('us-east-1', 'ada@example.com');
+    const bob = await harness.placeUser('us-east-1', 'bob@example.com');
+    const carol = await harness.placeUser('us-east-1', 'carol@example.com');
+    const adaKey = await createApiKey(us.config, { userId: ada.id, name: 'live' }, { now, ...BEFORE_OPT_IN });
+    const carolKey = await createApiKey(us.config, { userId: carol.id, name: 'disabled-owner' }, { now, ...BEFORE_OPT_IN });
+    const bobKey = await createApiKey(us.config, { userId: bob.id, name: 'orphaned' }, { now });
+    const bobExpired = await createApiKey(us.config, {
+      userId: bob.id,
+      name: 'orphaned-expired',
+      expiresAt: new Date(now().getTime() + 1_000)
+    }, { now, ...BEFORE_OPT_IN });
+    harness.clock.advance(2);
+    // Bob's user row is gone while his unrevoked keys remain; Carol is disabled but still exists.
+    await us.config.database.deleteMany({ model: 'users', where: [{ field: 'id', operator: 'eq', value: bob.id }], namespace: 'authfn' });
+    await us.config.database.update({
+      model: 'users',
+      where: [{ field: 'id', operator: 'eq', value: carol.id }],
+      data: { metadata: { disabled: true } },
+      namespace: 'authfn'
+    });
+
+    // A host resolver that loads the user cannot key a deleted owner: those keys are skipped, not fatal.
+    const loadingResolver = {
+      index: harness.index,
+      identityKeyForUserId: async (userId: string) => {
+        const user = await us.config.database.findOne({ model: 'users', where: [{ field: 'id', operator: 'eq', value: userId }], namespace: 'authfn' });
+        if (!user) throw new Error('unknown user');
+        return idOf(userId);
+      }
+    };
+    expect(await backfillAuthFnCredentialPlacements(us.config, { placement: loadingResolver, now })).toEqual({
+      indexed: 2,
+      unchanged: 0,
+      retired: 0,
+      conflicts: 0,
+      removed: 1,
+      skipped: { 'expired:api_key': 1, 'unresolved:api_key': 1 }
+    });
+    // With a resolver that keys any user ID, the orphaned key is retired and its row deleted.
+    expect(await backfillAuthFnCredentialPlacements(us.config, { now })).toEqual({
+      indexed: 0,
+      unchanged: 2,
+      retired: 1,
+      conflicts: 0,
+      removed: 1,
+      skipped: {}
+    });
+    expect(await backfillAuthFnCredentialPlacements(us.config, { now }))
+      .toEqual({ indexed: 0, unchanged: 2, retired: 0, conflicts: 0, removed: 0, skipped: {} });
+    expect(await listApiKeysForUser(us.config, bob.id)).toEqual([]);
+    for (const key of [bobKey, bobExpired]) expect(await harness.index.resolve(key.record.secretHash)).toBeNull();
+    await expect(harness.index.put({
+      credentialHash: bobKey.record.secretHash,
+      identityKey: idOf(bob.id),
+      expiresAt: AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY
+    })).rejects.toBeInstanceOf(AuthFnConflictError);
+    for (const [key, owner] of [[adaKey, ada], [carolKey, carol]] as const) {
+      expect(await harness.index.resolve(key.record.secretHash)).toMatchObject({ identityKey: idOf(owner.id) });
+    }
+  });
+
+  it('fences a revoked key from the time of the write, and reports an unconfirmed fence as retryable', async () => {
+    const harness = createHarness();
+    const ada = await harness.placeUser('us-east-1', 'ada@example.com');
+    const us = harness.cell('us-east-1');
+    const now = harness.clock.now;
+    const slow = await createApiKey(us.config, { userId: ada.id, name: 'slow-identity' }, { now, ...BEFORE_OPT_IN });
+    const late = await createApiKey(us.config, { userId: ada.id, name: 'late-write' }, { now, ...BEFORE_OPT_IN });
+    const write = (key: typeof slow) => ({
+      credentialHash: key.record.secretHash,
+      identityKey: idOf(ada.id),
+      expiresAt: AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY
+    });
+
+    // Resolving the identity outlasts the fence TTL counted from the revocation; the fence still lands.
+    await revokeApiKeyById(us.config, slow.keyId, {
+      now,
+      credentialPlacement: {
+        index: harness.index,
+        identityKeyForUserId: (userId) => {
+          harness.clock.advance(AUTHFN_RETIRED_CREDENTIAL_FENCE_TTL_MS / 1000 + 1);
+          return idOf(userId);
+        }
+      }
+    });
+    await expect(harness.index.put(write(slow))).rejects.toBeInstanceOf(AuthFnConflictError);
+
+    // The index applies the fencing write only after it has expired: the revocation is not reported as done.
+    const placement = {
+      index: {
+        ...harness.index,
+        put: async (input: Parameters<AuthFnCredentialPlacementIndex['put']>[0]) => {
+          harness.clock.advance(AUTHFN_RETIRED_CREDENTIAL_FENCE_TTL_MS / 1000 + 1);
+          return harness.index.put(input);
+        }
+      },
+      identityKeyForUserId: idOf
+    };
+    await expect(revokeApiKeyById(us.config, late.keyId, { now, credentialPlacement: placement }))
+      .rejects.toBeInstanceOf(AuthFnPlacementDirectoryUnavailableError);
+    // A repeated revocation fences it.
+    await revokeApiKeyById(us.config, late.keyId, { now });
+    await expect(harness.index.put(write(late))).rejects.toBeInstanceOf(AuthFnConflictError);
   });
 
   it('leaves a cell that has not opted in unchanged', async () => {

@@ -1,5 +1,9 @@
 import type { AuthFnRuntimeConfig, AuthFnTwoFactorEnrollmentRecord } from '../types.js';
-import { removeAuthFnUserApiKeys, retireAuthFnUserOAuthTokenPlacements } from './credential-placement-lifecycle.js';
+import {
+  readAuthFnUserOAuthTokenCredentials,
+  removeAuthFnUserApiKeys,
+  retireAuthFnUserCredentialPlacements
+} from './credential-placement-lifecycle.js';
 import { revokeSessionsForUser } from './sessions.js';
 
 /**
@@ -78,9 +82,10 @@ async function removeAccessOnce(
     });
     // Remembered consent would let a client get a new grant without asking.
     await deleteMany(config, 'oauth_provider_consents', 'userId', userId);
-    // After the local revocation: the tokens' rows stay, so the next pass or
-    // a backfill retires an entry this bounded attempt leaves.
-    await retireAuthFnUserOAuthTokenPlacements(config, userId, now);
+    // After the local revocation, bounded, and never failing the claim: the
+    // tokens' rows stay, so the next pass or a backfill retires what is left.
+    const tokens = await readAuthFnUserOAuthTokenCredentials(config, userId).catch(() => []);
+    await retireAuthFnUserCredentialPlacements(config, tokens, now);
   }
 }
 

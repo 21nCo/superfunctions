@@ -127,7 +127,7 @@ export async function createApiKey(
     // The secret is never returned, so the key is unusable either way; the
     // retired entry keeps it from routing. The storage error is what is reported.
     if (placement) {
-      await retireAuthFnCredentialPlacement(placement, apiKeyCredential(record), now).catch(() => undefined);
+      await retireAuthFnCredentialPlacement(placement, apiKeyCredential(record), options?.now ?? now).catch(() => undefined);
     }
     throw error;
   }
@@ -191,7 +191,7 @@ export async function revokeApiKeyById(
   const revoked = record.revokedAt ? record : await markApiKeyRevoked(config, keyId, now);
   const placement = selectAuthFnCredentialPlacement(config, options?.credentialPlacement);
   if (placement) {
-    await retireAuthFnCredentialPlacement(placement, apiKeyCredential(revoked), now);
+    await retireAuthFnCredentialPlacement(placement, apiKeyCredential(revoked), options?.now ?? now);
   }
   return revoked;
 }
@@ -297,8 +297,11 @@ export { isAuthFnUserDisabled } from './users.js';
 
 /**
  * The stored API keys of one cell for `backfillAuthFnCredentialPlacements`,
- * paged by key ID. A key is live unless it is revoked or expired; its owner's
- * state is checked by `authenticateApiKey` on every use, not here.
+ * paged by key ID. A key is live unless it is revoked or expired, or orphaned
+ * when its owner no longer exists (an account deletion keeps a key's revoked
+ * row until its entry is retired; the backfill then deletes it). A disabled
+ * owner's key stays live here: `authenticateApiKey` checks the owner on
+ * every use.
  */
 export function createApiKeyCredentialPlacementSource(
   config: Pick<AuthFnRuntimeConfig, 'database' | 'namespace'>
@@ -314,12 +317,31 @@ export function createApiKeyCredentialPlacementSource(
           limit: pageSize,
           namespace: namespace(config)
         });
+        const owners = new Map<string, Promise<boolean>>();
+        const ownerExists = (userId: string) => {
+          if (!owners.has(userId)) owners.set(userId, findUserById(config, userId).then((user) => user !== null));
+          return owners.get(userId)!;
+        };
         for (const record of page) {
-          yield { kind: 'api_key', ...apiKeyCredential(record), status: apiKeyStatus(record, now) };
+          const orphaned = record.userId != null && !(await ownerExists(record.userId)); // NOSONAR S9382: paged scan
+          const status = orphaned ? 'orphaned' : apiKeyStatus(record, now);
+          yield { kind: 'api_key', ...apiKeyCredential(record), status };
         }
         if (page.length < pageSize) return;
         after = page[page.length - 1].id;
       }
+    },
+    async removeOrphaned(credential) {
+      if (credential.userId === null || await findUserById(config, credential.userId)) return false;
+      const removed = await config.database.deleteMany({
+        model: 'api_keys',
+        where: [
+          { field: 'secretHash', operator: 'eq', value: credential.credentialHash },
+          { field: 'userId', operator: 'eq', value: credential.userId }
+        ],
+        namespace: namespace(config)
+      });
+      return Number.isFinite(removed) && removed > 0;
     }
   };
 }
