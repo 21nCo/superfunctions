@@ -5447,7 +5447,7 @@ async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProvide
   if (!chosen) {
     if (results.some(({ result }) => result === 'defer')) {
       deps.metrics.track('refund.settlement.deferred', { provider, providerEventId: event.providerEventId });
-      throw refundSettlementDeferred();
+      throw refundSettlementDeferred(answerWaitEnds(ledgers, now));
     }
     deps.metrics.track(results.some(({ result }) => result === 'ambiguous') ? 'refund.settlement.ambiguous' : 'refund.settlement.unmatched', {
       provider,
@@ -5461,7 +5461,7 @@ async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProvide
   await updateRefundLedger(deps, key, (ledger) => {
     const result = correlateRefundSettlement(ledger, event, settlement, deps.now().getTime());
     if (result === 'defer') {
-      throw refundSettlementDeferred();
+      throw refundSettlementDeferred(answerWaitEnds([ledger], deps.now().getTime()));
     }
     settled = Array.isArray(result) ? result : [];
     changed = false;
@@ -5581,7 +5581,10 @@ function findLedgerRefundById(ledger: RefundLedger, providerRefundId: string) {
 const REFUND_ANSWER_WINDOW_MS = 120_000;
 /** When a queued event whose refund settlement was deferred is delivered again, and how often at most. */
 const REFUND_SETTLEMENT_RETRY_MS = 15_000;
-/** How long after its first deferred settlement a webhook event job is retried: past the answer window, then once more. */
+/**
+ * How long after its first deferred settlement a webhook event job is retried as usual: past the answer window, then
+ * once more. A deferral after it grants one final attempt once the answers it waited for can no longer arrive.
+ */
 const REFUND_SETTLEMENT_RETRY_WINDOW_MS = REFUND_ANSWER_WINDOW_MS + REFUND_SETTLEMENT_RETRY_MS;
 /**
  * Runs of a webhook event job refused by a held receipt before it stops. One counts only once the claim the last one met
@@ -5593,33 +5596,44 @@ const WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS = 40;
 
 /**
  * A webhook event job's retry budget, held on its job record so it survives a move between the paths that run it:
- * when its refund settlement was first deferred, and how many runs a held receipt refused (and when the last was).
+ * when its refund settlement was first deferred, from when its last attempt is due (set by its first deferral after
+ * `REFUND_SETTLEMENT_RETRY_WINDOW_MS`), and how many runs a held receipt refused (and when the last was).
  */
 function webhookRetryBudget(job: BillFnReconciliationJob) {
   const payload = job.payload ?? {};
   return {
     firstDeferredAt: typeof payload.firstDeferredAt === 'string' ? Date.parse(payload.firstDeferredAt) : Number.NaN,
+    finalAttemptAt: typeof payload.finalAttemptAt === 'string' ? Date.parse(payload.finalAttemptAt) : Number.NaN,
     receiptConflicts: typeof payload.receiptConflicts === 'number' ? payload.receiptConflicts : 0,
     receiptConflictAt: typeof payload.receiptConflictAt === 'string' ? Date.parse(payload.receiptConflictAt) : Number.NaN
   };
 }
 
 /**
- * Whether a webhook event job has spent the retries of the failure it just met: a deferred settlement once it has been
- * deferred for `REFUND_SETTLEMENT_RETRY_WINDOW_MS`, a held receipt once held receipts refused it
+ * Whether a webhook event job has spent the retries of the failure it just met: a deferred settlement once it is
+ * deferred again at or after its final attempt is due, a held receipt once held receipts refused it
  * `WEBHOOK_EVENT_MAX_RECEIPT_CONFLICTS` times. Neither spends the other's budget, and how often it ran does not count.
  */
 function webhookRetryExhausted(job: BillFnReconciliationJob, error: unknown, now: number) {
   const budget = webhookRetryBudget(job);
   return isRefundSettlementDeferred(error)
-    ? now - budget.firstDeferredAt >= REFUND_SETTLEMENT_RETRY_WINDOW_MS
+    ? now >= budget.finalAttemptAt
     : budget.receiptConflicts >= WEBHOOK_EVENT_MAX_RECEIPT_CONFLICTS;
 }
 
 /** A webhook event job's payload with a failed run recorded in its retry budget; none when the failure spends neither. */
 function webhookRetryPayload(job: BillFnReconciliationJob, error: unknown, at: string) {
   if (isRefundSettlementDeferred(error)) {
-    return typeof job.payload?.firstDeferredAt === 'string' ? undefined : { ...job.payload, firstDeferredAt: at };
+    const budget = webhookRetryBudget(job);
+    if (!Number.isFinite(budget.firstDeferredAt)) {
+      return { ...job.payload, firstDeferredAt: at };
+    }
+    if (Number.isFinite(budget.finalAttemptAt) || Date.parse(at) - budget.firstDeferredAt < REFUND_SETTLEMENT_RETRY_WINDOW_MS) {
+      return undefined;
+    }
+    // Past its window, the last attempt waits until the answers this deferral waits for can no longer arrive.
+    const waitEnds = readString(asRecord(asRecord(error)?.details) ?? {}, 'answerWaitEndsAt');
+    return { ...job.payload, finalAttemptAt: waitEnds ?? at };
   }
   if (isReconciliationLeaseConflict(error)) {
     const budget = webhookRetryBudget(job);
@@ -5632,11 +5646,33 @@ function webhookRetryPayload(job: BillFnReconciliationJob, error: unknown, at: s
 }
 const refundSettlementDeferrals = new WeakSet<object>();
 
-function refundSettlementDeferred() {
+/**
+ * When the last answer the ledgers' refunds still await can no longer arrive (their answer windows end); `now` when
+ * none does.
+ */
+function answerWaitEnds(ledgers: RefundLedger[], now: number) {
+  let ends = now;
+  for (const ledger of ledgers) {
+    for (const entry of Object.values(ledger.entries)) {
+      if (awaitsRefundAnswer(entry, now)) {
+        ends = Math.max(ends, (Date.parse(entry.sentAt) || 0) + REFUND_ANSWER_WINDOW_MS);
+      }
+    }
+  }
+  return ends;
+}
+
+/** A refund whose dispatch may still answer: pending, unanswered and admitted within the answer window. */
+function awaitsRefundAnswer(entry: RefundLedgerEntry, now: number) {
+  return entry.status === 'pending' && !entry.answered && now - (Date.parse(entry.sentAt) || 0) < REFUND_ANSWER_WINDOW_MS;
+}
+
+/** The error deferring a refund event's settlement, with when the answers it waits for can no longer arrive. */
+function refundSettlementDeferred(answerWaitEndsAt: number) {
   const error = createBillFnError({
     code: 'BILLFN_CONFLICT',
     message: 'The refund event names no single refund while a refund of its charge awaits its answer; the event is retried',
-    details: { reason: 'refund_settlement_uncorrelated' },
+    details: { reason: 'refund_settlement_uncorrelated', answerWaitEndsAt: new Date(answerWaitEndsAt).toISOString() },
     retryable: true
   });
   refundSettlementDeferrals.add(error);
@@ -5713,10 +5749,8 @@ function correlateRefundSettlement(
       .map(([id]) => id);
     return named.length > 0 ? named : 'unmatched';
   }
-  const awaitsAnswer = (entry: RefundLedgerEntry) =>
-    entry.status === 'pending' && !entry.answered && now - (Date.parse(entry.sentAt) || 0) < REFUND_ANSWER_WINDOW_MS;
   // An event naming a refund no entry holds may be the refund an answer still on its way will name.
-  if (entries.some(([, entry]) => awaitsAnswer(entry))) {
+  if (entries.some(([, entry]) => awaitsRefundAnswer(entry, now))) {
     return 'defer';
   }
   // Any other refund the event could be makes it ambiguous, whether or not its amount agrees: the event may be that

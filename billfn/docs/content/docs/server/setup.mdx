@@ -383,7 +383,9 @@ completing with its event unprocessed. A webhook event job's retries are
 bounded by its job record, the same with or without a queue and across the
 move onto one, never by how often it ran: its settlement is retried for 2
 minutes 15 seconds after it was first deferred (past the answer window, then
-once more), and a held receipt stops it after 5 refusals, each counted only
+once more); a deferral after that grants one last attempt once the answers it
+waited for can no longer arrive, and only a deferral of that attempt stops it.
+A held receipt stops it after 5 refusals, each counted only
 once the claim the previous one met may have expired (15 minutes). Neither
 spends the other. A job that reaches either bound is dead-lettered with a
 queue; a marked one is set to `exhausted` and recorded as

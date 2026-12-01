@@ -2950,7 +2950,7 @@ describe('deferred history retries across a queue cutover', () => {
     });
   });
 
-  it('marks a deferred history retry without a queue exhausted once its settlement has waited past the answer window, and runs it no more', async () => {
+  it('marks a deferred history retry without a queue exhausted once its final attempt after the answer window is deferred too, and runs it no more', async () => {
     let now = Date.parse(ADMITTED_AT);
     const env = await setup([SUBJECT], { now: () => new Date(now) });
     heldAnswer(env);
@@ -2959,23 +2959,29 @@ describe('deferred history retries across a queue cutover', () => {
     env.history.push(refundEvent('evt_history_spent', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
     await backfill(env);
     env.history.length = 0;
-    // Refunds of the charge keep a dispatch awaiting its answer, so the event keeps being deferred.
-    for (let run = 1; run <= 11; run += 1) {
+    // Refunds of the charge keep a dispatch awaiting its answer, so the event keeps being deferred: past its window (run
+    // 10) its last attempt waits for the 200 refund's answer window (run 14), which a 100 refund outlasts.
+    for (let run = 1; run <= 15; run += 1) {
       now += 15_000;
-      if (run === 6) {
-        heldAnswer(env);
-        void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 200 });
-        await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(2));
+      for (const [at, amount] of [[6, 200], [13, 100]] as const) {
+        if (run === at) {
+          heldAnswer(env);
+          void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount });
+          await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(run === 6 ? 2 : 3));
+        }
       }
       await backfill(env);
       const [retry] = await deferredRetries(env);
-      expect(retry).toMatchObject({ deferredHistoryRetry: run < 10 ? 'unqueued' : 'exhausted' });
+      expect(retry).toMatchObject({ deferredHistoryRetry: run < 14 ? 'unqueued' : 'exhausted' });
     }
 
     const [retry] = await deferredRetries(env);
-    expect(retry).toMatchObject({ status: 'failed', attempts: 10 });
-    expect(Date.parse(String(retry!.payload?.firstDeferredAt))).toBe(Date.parse(ADMITTED_AT) + 15_000);
-    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+    expect(retry).toMatchObject({ status: 'failed', attempts: 14 });
+    expect(retry!.payload).toMatchObject({
+      firstDeferredAt: new Date(Date.parse(ADMITTED_AT) + 15_000).toISOString(),
+      finalAttemptAt: new Date(Date.parse(ADMITTED_AT) + 210_000).toISOString()
+    });
+    expect(env.refundCharge).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -3157,25 +3163,52 @@ describe('deferred settlement retries spend a time window, apart from receipt co
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
-  it('dead-letters a queued history retry and marks it exhausted only once its settlement has waited past the answer window', async () => {
+  it('dead-letters a queued history retry and marks it exhausted only once its final attempt after the answer window is deferred too', async () => {
     const { env, worker, queue, advance } = await queuedDeferral();
     const states: Array<string | undefined> = [];
-    for (let run = 1; run <= 11; run += 1) {
+    for (let run = 1; run <= 15; run += 1) {
       advance(15_000);
-      if (run === 6) {
-        // A second refund of the charge keeps a dispatch awaiting its answer past the first one's window.
-        heldAnswer(env);
-        void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 200 });
-        await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(2));
+      for (const [at, amount] of [[6, 200], [13, 100]] as const) {
+        if (run === at) {
+          // Further refunds of the charge keep a dispatch awaiting its answer past the first one's window.
+          heldAnswer(env);
+          void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount });
+          await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(run === 6 ? 2 : 3));
+        }
       }
       await worker.runNext().catch(() => null);
       states.push((await deferredRetries(env))[0]!.deferredHistoryRetry);
     }
 
-    expect(states).toEqual([...Array.from({ length: 9 }, () => 'queued'), 'exhausted', 'exhausted']);
+    expect(states).toEqual([...Array.from({ length: 13 }, () => 'queued'), 'exhausted', 'exhausted']);
     const [retry] = await deferredRetries(env);
-    expect(retry).toMatchObject({ status: 'failed', attempts: 10 });
+    expect(retry).toMatchObject({ status: 'failed', attempts: 14 });
     expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    expect(env.refundCharge).toHaveBeenCalledTimes(3);
+  });
+
+  it('settles a queued history retry by its final attempt once a refund admitted late in its window has answered', async () => {
+    const { env, worker, advance } = await queuedDeferral();
+    let answerLate!: (result: BillFnProviderOperationResult) => void;
+    for (let run = 1; run <= 11; run += 1) {
+      advance(15_000);
+      if (run === 7) {
+        answerLate = heldAnswer(env);
+        void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 200 });
+        await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(2));
+      }
+      if (run === 11) {
+        answerLate({ operationStatus: 'applied', providerRefundId: 'ref_late' });
+        await vi.waitFor(async () => expect((await env.refunds()).find((row) => row.amount === 200)).toMatchObject({ providerRefundId: 'ref_late' }));
+      }
+      await worker.runNext().catch(() => null);
+    }
+
+    // Run 10 was deferred past the window by the 200 refund; run 11 came after its answer.
+    expect((await env.refunds()).find((row) => row.amount === 300)).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_queued' }) }
+    });
     expect(env.refundCharge).toHaveBeenCalledTimes(2);
   });
 
