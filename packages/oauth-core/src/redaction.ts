@@ -944,6 +944,7 @@ function stripEmbeddedUserinfo(
   redactionMarker = REDACTED,
 ): string {
   if (!value.includes("@")) return value;
+  const firstHash = value.indexOf("#");
   let stripped = "";
   let cursor = 0;
   SCHEME_RUN.lastIndex = 0;
@@ -963,8 +964,11 @@ function stripEmbeddedUserinfo(
     const textEnds = mode === "text" ? `<>"'` : "";
     const delimiters = `${special ? "/\\?#" : "/?#"}${textEnds}`;
     // A URL that is a parameter, named (`?next=…`) or bare (`?…`, `&…`),
-    // ends with that parameter, at `&` or `#`.
-    const parameterEnds = `${schemeStart > 0 && "=?&".includes(value[schemeStart - 1]) ? "&#" : ""}${textEnds}`;
+    // ends with that parameter, at `&`, or at `#` unless it is already in a
+    // fragment (`#/r?next=…`), where a further `#` is data.
+    const parameter = schemeStart > 0 && "=?&".includes(value[schemeStart - 1]);
+    const inFragment = firstHash !== -1 && firstHash < schemeStart;
+    const parameterEnds = `${parameter ? (inFragment ? "&" : "&#") : ""}${textEnds}`;
     const removal = findUserinfoEnd(value, authorityStart, delimiters, parameterEnds, depth, mode === "url");
     if (removal === undefined) continue;
     let { end } = removal;
@@ -1128,13 +1132,14 @@ function maskQuotedCredentials(
     if (close === -1 && quoteIndex === ambiguousOpening) {
       // An unclosed quote that a value's closing quote may have opened is
       // not read as a quote. Its value is masked as the scans that follow
-      // read unquoted text: in a URL to the parameter's end (`&` or `#`), in
-      // text to its free-text extent. So a key those scans would not know,
+      // read unquoted text: in a URL to the parameter's end (`&` or `#`,
+      // past bare `&` segments the quote may hold), in text to its free-text
+      // extent. So a key those scans would not know,
       // escaped (`%74oken`) or respelled by the URL parser (`state =`), still
       // has its value masked.
       let unquoted = quoteIndex;
       if (mode === "text") unquoted = Math.max(matchCredentialValue(value, quoteIndex)?.end ?? quoteIndex, quoteIndex);
-      else while (unquoted < value.length && value[unquoted] !== "&" && value[unquoted] !== "#") unquoted += 1;
+      else unquoted = parameterValueEnd(value, quoteIndex);
       masked += `${value.slice(cursor, quoteIndex)}${redactionMarker}`;
       cursor = unquoted;
       ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
@@ -1162,6 +1167,23 @@ function maskQuotedCredentials(
     ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
   }
   return masked + value.slice(cursor);
+}
+
+/**
+ * Where a URL parameter value that starts at `start` ends: at `&` or `#`,
+ * past any bare `&` segment without `=` (`a&b` in `token="a&b&view=ok`),
+ * which an unclosed quote may still hold. Each character is read once.
+ */
+function parameterValueEnd(value: string, start: number): number {
+  let end = start;
+  for (;;) {
+    while (end < value.length && value[end] !== "&" && value[end] !== "#") end += 1;
+    if (value[end] !== "&") return end;
+    let next = end + 1;
+    while (next < value.length && !"&#=".includes(value[next])) next += 1;
+    if (value[next] === "=") return end;
+    end = next;
+  }
 }
 
 /**

@@ -997,6 +997,14 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
       .toBe("/cb?https://&view=ok#state=[REDACTED]");
     expect(redactOAuthValue(`/cb?a=1&https://host.test&code=test-left${AT}test-right&view=ok`))
       .toBe("/cb?a=1&https://&view=ok");
+    // Inside a hash route a further `#` is data, so the credential runs on.
+    for (const value of [
+      `/cb#/r?https://host.test&code=test-left${AT}test-right#test-tail&view=ok`,
+      `/cb#/r?next=https://host.test&code=test-left${AT}test-right#test-tail&view=ok`,
+    ]) {
+      expect(redactOAuthValue(value)).not.toMatch(/test-left|test-right|test-tail/);
+      expect(redactOAuthValue(value)).toMatch(/&view=ok$/);
+    }
     // A `;key=` assignment in the nested URL still names the credential.
     for (const query of [`https://host.test;token=test-left${AT}test-right&view=ok`, `next=https://host.test;token=test-left${AT}test-right&view=ok`]) {
       for (const value of [`/cb?${query}`, `https://app.test/cb?${query}`, new URL(`https://app.test/cb?${query}`), `see https://app.test/cb?${query} statusCode=500`]) {
@@ -1040,6 +1048,12 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
     ]) {
       const redacted = redactOAuthValue(value) as string;
       expect(redacted).not.toMatch(/test-first|test-link-token/);
+      expect(redacted).toMatch(/&view=ok$/);
+    }
+    // Bare `&` segments that the unclosed quote may hold are masked too.
+    for (const quote of ['"', "%22"]) {
+      const redacted = redactOAuthValue(`/cb?%74oken=${quote}test-first&token=${quote}${LINK}&test-tail&view=ok`) as string;
+      expect(redacted).not.toMatch(/test-first|test-link-token|test-tail/);
       expect(redacted).toMatch(/&view=ok$/);
     }
     // Text glued to a raw quote in a path is still part of the credential.
@@ -1191,7 +1205,9 @@ describe("linear-time redaction", () => {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);
     }
-  });
+    // Each shape has its own bound; the group's total needs more than the
+    // default test timeout on a loaded runner.
+  }, 30_000);
 
   it(`redacts 1 MB of URL-ending key runs, userinfo and encoded quotes within ${BOUND_MS} ms`, () => {
     // A key pattern re-run after a backward walk, a backtracking userinfo
@@ -1236,7 +1252,9 @@ describe("linear-time redaction", () => {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);
     }
-  });
+    // Each shape has its own bound; the group's total needs more than the
+    // default test timeout on a loaded runner.
+  }, 30_000);
 
   it(`redacts 1 MB of embedded URLs without credentials within ${BOUND_MS} ms`, () => {
     // Searching the rest of the text for a key once per URL made this quadratic.
