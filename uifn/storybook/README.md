@@ -26,6 +26,7 @@ The preset installs global theme, direction, forced-colors, and reduced-motion c
 ## Maintainer commands
 
 ```bash
+npm --workspace @uifn/registry run build
 npm run generate:check
 npm run typecheck
 npm test
