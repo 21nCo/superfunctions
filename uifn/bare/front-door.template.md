@@ -26,6 +26,19 @@ or a styled `@uifn/components-*` package. The controllers' subpaths, such as `@u
 
 <!-- include ../registry/README.md#commands -->
 
+## Upgrading from uifn 0.0.1
+
+`uifn` 0.0.1 shipped uifn's earlier behavior API under the bare name. From 0.0.4, `uifn` re-exports `@uifn/core` at the
+same version, whose controller contract replaced that API without compatibility shims:
+
+- The `createX` constructors became controller factories, for example `createSelect` became `createSelectController`.
+  The [migration guide](../core/MIGRATION.md) lists every replacement.
+- The `uifn/primitives/*` and `uifn/utils/*` subpaths are gone. Import from `uifn`, or add `@uifn/core` at the same
+  version for its own subpaths.
+- `uifn` is now ESM-only. From CommonJS, use a dynamic `import("uifn")` inside an async function, or
+  `require("@uifn/core")`.
+- To stay on the old API, pin `npm install uifn@0.0.1`.
+
 ## Documentation
 
 - [uifn overview, package graph and verification](../README.md)
