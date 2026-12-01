@@ -5462,9 +5462,9 @@ async function settleRefundFromEvent(deps: ServiceDeps, provider: BillingProvide
   let settled: string[] = [];
   let changed = false;
   await updateRefundLedger(deps, key, (ledger) => {
-    const result = correlateRefundSettlement(ledger, event, settlement, deps.now().getTime());
+    const decidedAt = deps.now().getTime();
+    const result = correlateRefundSettlement(ledger, event, settlement, decidedAt);
     if (result === 'defer') {
-      const decidedAt = deps.now().getTime();
       throw refundSettlementDeferred(answerWaitEnds([ledger], decidedAt), decidedAt);
     }
     settled = Array.isArray(result) ? result : [];
@@ -5641,8 +5641,11 @@ function webhookRetryPayload(job: BillFnReconciliationJob, error: unknown, at: s
       return undefined;
     }
     // Past its window, the last attempt waits until the answers this deferral waits for can no longer arrive.
-    const waitEnds = readString(asRecord(asRecord(error)?.details) ?? {}, 'answerWaitEndsAt');
-    return { ...job.payload, finalAttemptAt: waitEnds ?? at };
+    const details = asRecord(asRecord(error)?.details) ?? {};
+    const decidedAt = Date.parse(readString(details, 'decidedAt') ?? at);
+    const waitEnds = Date.parse(readString(details, 'answerWaitEndsAt') ?? '');
+    // Always after this decision, so the run that sets it never counts as its final attempt.
+    return { ...job.payload, finalAttemptAt: new Date(Math.max(Number.isFinite(waitEnds) ? waitEnds : 0, decidedAt + 1)).toISOString() };
   }
   if (isReconciliationLeaseConflict(error)) {
     const budget = webhookRetryBudget(job);
