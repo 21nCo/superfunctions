@@ -22,6 +22,7 @@ from filefn.processing import (
     INPUT_TOO_LARGE_ERROR,
     MAX_INPUT_PIXELS,
     ProcessingLimitError,
+    create_compression_processor,
     create_image_transform_processor,
     create_pdf_preview_processor,
     create_thumbnail_processor,
@@ -38,6 +39,7 @@ from filefn.processing.types import (
 )
 from filefn.server import create_event_emitter
 from filefn.server.core import ProcessingConfig
+from filefn.server.processing import service as processing_service
 from filefn.server.processing.service import (
     ProcessingServiceConfig,
     ProcessorInput,
@@ -264,7 +266,7 @@ async def test_a_processor_that_wraps_the_refusal_is_still_a_terminal_rejection(
 
 
 @pytest.mark.asyncio
-async def test_a_processor_that_never_read_a_refused_source_keeps_its_own_outcome() -> None:
+async def test_a_refused_job_lists_another_processors_failure_but_is_never_retried() -> None:
     storage = ChunkedStorage([b"a" * 11])
     service = _service(storage, [DecodingProcessor(), NoReadProcessor()], max_file_bytes=10)
 
@@ -272,7 +274,8 @@ async def test_a_processor_that_never_read_a_refused_source_keeps_its_own_outcom
 
     assert len(result["rejections"]) == 1
     assert result["errors"] == ["no-read: FILEFN_PROCESSING_OCR_PROVIDER_REQUIRED"]
-    assert result["retryable"] is True
+    assert result["retryable"] is False
+    assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", INPUT_TOO_LARGE_ERROR)]
 
 
 @pytest.mark.asyncio
@@ -1350,3 +1353,183 @@ async def test_a_group_holding_another_failure_stays_retryable() -> None:
 
     assert result["rejections"] == [] and len(result["errors"]) == 1
     assert result["retryable"] is True
+
+
+# --- Job-level refusal: nothing is published for an over-limit input ---------
+
+
+class MetadataProcessor:
+    """Publishes an artifact without reading the source."""
+
+    name = "metadata"
+    supportedMimeTypes = ["*/*"]
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        return ProcessorResult(
+            success=True,
+            artifacts=[
+                ProcessorOutputArtifact(
+                    kind="metadata",
+                    data=b"{}",
+                    mimeType="application/json",
+                    storageKey=f"{input.storageKey}.metadata",
+                )
+            ],
+        )
+
+
+def _assert_refused_job_published_nothing(storage: ChunkedStorage, service: Any, result: Any) -> None:
+    assert storage.put_calls == []
+    assert service.db.rows.get("fileArtifacts", []) == []
+    assert result["artifactsCreated"] == 0 and result["rejections"]
+    assert result["retryable"] is False
+    assert [(e.type, e.error) for e in service.seen_events] == [("processing.failed", INPUT_TOO_LARGE_ERROR)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compression_first", [True, False])
+async def test_an_image_over_the_pixel_ceiling_publishes_no_sibling_artifact(
+    compression_first: bool, decoder_spy: Dict[str, Any]
+) -> None:
+    data = _png_header_only(10_001, 10_000)
+    storage = ChunkedStorage([data])
+    processors = [create_compression_processor(), create_thumbnail_processor()]
+    service = _service(storage, processors if compression_first else processors[::-1])
+
+    result = await service.run_processing(_input(len(data), "image/png"), _ctx())
+
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert result["rejections"] == [f"thumbnail: {INPUT_TOO_LARGE_ERROR}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compression_first", [True, False])
+async def test_a_pdf_over_the_page_ceiling_publishes_no_sibling_artifact(compression_first: bool, render_spy: List[Any]) -> None:
+    data = _pillow_pdf(101)
+    storage = ChunkedStorage([data])
+    processors = [create_compression_processor(), create_pdf_preview_processor()]
+    service = _service(storage, processors if compression_first else processors[::-1])
+
+    result = await service.run_processing(_input(len(data), "application/pdf"), _ctx())
+
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert render_spy == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declared_over", [True, False])
+@pytest.mark.parametrize("metadata_first", [True, False])
+async def test_a_processor_that_never_reads_publishes_nothing_for_a_refused_source(declared_over: bool, metadata_first: bool) -> None:
+    storage = ChunkedStorage([b"a" * 6, b"a" * 6])
+    processors: List[Any] = [MetadataProcessor(), DecodingProcessor()]
+    service = _service(storage, processors if metadata_first else processors[::-1], max_file_bytes=10)
+
+    result = await service.run_processing(_input(11 if declared_over else 5), _ctx())
+
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert storage.opens == (0 if declared_over else 1)
+    assert result["errors"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_job_within_every_limit_still_publishes_every_artifact(decoder_spy: Dict[str, Any]) -> None:
+    data = _png()
+    storage = ChunkedStorage([data])
+    service = _service(storage, [create_compression_processor(), MetadataProcessor(), create_thumbnail_processor()])
+
+    result = await service.run_processing(_input(len(data), "image/png"), _ctx())
+
+    assert result["rejections"] == [] and result["errors"] == [] and result["retryable"] is False
+    assert result["artifactsCreated"] == len(storage.put_calls) == len(service.db.rows["fileArtifacts"]) >= 3
+    assert [event.type for event in service.seen_events] == ["processing.completed"]
+
+
+class FailingPutStorage(ChunkedStorage):
+    async def put_object(self, key: str, data: Any, metadata: Any = None, target: Any = None) -> Dict[str, Any]:
+        if key.endswith(".gz"):
+            raise ConnectionError("artifact storage unavailable")
+        return await super().put_object(key, data, metadata, target)
+
+
+@pytest.mark.asyncio
+async def test_a_transient_publication_failure_without_a_refusal_stays_retryable() -> None:
+    storage = FailingPutStorage([b"a" * 5])
+    service = _service(storage, [create_compression_processor(), MetadataProcessor()], max_file_bytes=10)
+
+    result = await service.run_processing(_input(5), _ctx())
+
+    assert result["errors"] == ["compression: artifact storage unavailable"]
+    assert result["rejections"] == [] and result["retryable"] is True
+    assert storage.put_calls == [f"{SOURCE_KEY}.metadata"] and result["artifactsCreated"] == 1
+    assert [event.type for event in service.seen_events] == ["processing.completed"]
+
+
+# --- A refused download whose close never finishes ----------------------------
+
+
+async def _closes_settled() -> None:
+    # A close past its deadline is cancelled and dropped once it finishes.
+    for _ in range(10):
+        if not processing_service._pending_closes:
+            return
+        await asyncio.sleep(0)
+    assert processing_service._pending_closes == set()
+
+
+def _blocking_close_service(stream: _BlockingCloseStream, processors: List[Any]) -> Any:
+    storage = ChunkedStorage([])
+
+    async def open_stream(key: str, target: Optional[str] = None) -> Any:
+        return stream
+
+    storage.open_download_stream = open_stream  # type: ignore[method-assign]
+    return storage, _service(storage, processors, max_file_bytes=10)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_settles_promptly_when_the_stream_never_finishes_closing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(processing_service, "_STREAM_CLOSE_TIMEOUT_SECONDS", 0.05)
+    stream = _BlockingCloseStream([b"a" * 6, b"a" * 6])
+    # Built-in processors simply await the read, with no deadline of their own.
+    storage, service = _blocking_close_service(stream, [create_compression_processor(), DecodingProcessor()])
+
+    started = time.monotonic()
+    result = await asyncio.wait_for(service.run_processing(_input(5), _ctx()), timeout=5)
+
+    assert time.monotonic() - started < 2
+    assert stream.close_started is True
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert result["errors"] == []
+    await _closes_settled()
+
+
+def test_the_stream_close_deadline_is_a_few_seconds() -> None:
+    assert 0 < processing_service._STREAM_CLOSE_TIMEOUT_SECONDS <= 5
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_job_while_its_refused_stream_closes_propagates() -> None:
+    stream = _BlockingCloseStream([b"a" * 6, b"a" * 6])
+    storage, service = _blocking_close_service(stream, [DecodingProcessor()])
+
+    job = asyncio.ensure_future(service.run_processing(_input(5), _ctx()))
+    while not stream.close_started:
+        await asyncio.sleep(0)
+    job.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await job
+    assert storage.put_calls == [] and service.seen_events == []
+    await _closes_settled()
+
+
+def test_a_null_decode_parms_is_the_same_as_none_for_an_object_stream() -> None:
+    def with_parms(pages: int, parms: bytes) -> bytes:
+        return _object_stream_pdf(pages, pages).replace(b"/Filter /FlateDecode", b"/Filter /FlateDecode /DecodeParms " + parms, 1)
+
+    # A null entry is an absent one (ISO 32000-1 7.3.9), so the stream is read
+    # and charged to the object-stream budget like any other.
+    assert count_pdf_pages(with_parms(3, b"null")) == 3
+    assert count_pdf_pages(with_parms(60, b"null")) == 60
+    # Real decode parameters are still not interpreted.
+    assert count_pdf_pages(with_parms(3, b"<< /Predictor 12 >>")) is None

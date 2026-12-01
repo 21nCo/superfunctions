@@ -1,7 +1,7 @@
 import asyncio
 import secrets
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Set, cast
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Set, Tuple, cast
 
 from pydantic import BaseModel, Field
 
@@ -151,15 +151,40 @@ def _is_generation_version(version: Optional[Dict[str, Any]], file: FileRecord) 
     return created is not None and parent_created is not None and created >= parent_created
 
 
+# How long a refused download may take to close. The refusal is raised once
+# the close finishes or this deadline passes, whichever is first; a close still
+# running then is cancelled and left to finish on its own.
+_STREAM_CLOSE_TIMEOUT_SECONDS = 2.0
+
+# Closes that outlived their deadline, referenced until they finish so they
+# are not collected while running; their errors are consumed.
+_pending_closes: Set["asyncio.Future[Any]"] = set()
+
+
+def _settle_close(task: "asyncio.Future[Any]") -> None:
+    _pending_closes.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
 async def _close_stream(stream: Any) -> None:
     # Stops a refused download early where the adapter's stream can be closed.
+    # The close is bounded: a storage stream that never finishes closing does
+    # not hold the job. A cancellation of the caller still propagates.
     close = getattr(stream, "aclose", None)
     if close is None:
         return
     try:
-        await close()
+        task = asyncio.ensure_future(close())
     except Exception:
-        pass
+        return
+    _pending_closes.add(task)
+    task.add_done_callback(_settle_close)
+    try:
+        await asyncio.wait({task}, timeout=_STREAM_CLOSE_TIMEOUT_SECONDS)
+    finally:
+        if not task.done():
+            task.cancel()
 
 
 # How far _limit_error_in looks: exceptions along one cause/context chain,
@@ -358,6 +383,9 @@ class ProcessingService:
         processing_errors: List[str] = []
         rejections: List[str] = []
         artifacts_created = 0
+        # Every processor runs before anything is published: once the job has
+        # found its input over a limit, no processor's output is stored.
+        outputs: List[Tuple[Processor, ProcessorResult]] = []
 
         for processor in applicable_processors:
             try:
@@ -386,67 +414,27 @@ class ProcessingService:
                     elif result.error:
                         processing_errors.append(f"{processor.name}: {result.error}")
                     continue
-
-                for artifact in result.artifacts:
-                    await self.storage.put_object(
-                        key=artifact.storageKey,
-                        data=artifact.data,
-                        metadata={"contentType": artifact.mimeType},
-                        target=artifact_storage_target,
-                    )
-
-                    existing_artifact_data = await self.db.find_one(
-                        model="fileArtifacts",
-                        where=[
-                            {"field": "fileId", "operator": "eq", "value": input.fileId},
-                            {"field": "versionId", "operator": "eq", "value": input.versionId},
-                            {"field": "kind", "operator": "eq", "value": artifact.kind},
-                        ],
-                        namespace=self.namespace,
-                    )
-
-                    if existing_artifact_data:
-                        await self.db.update(
-                            model="fileArtifacts",
-                            where=[
-                                {
-                                    "field": "artifactId",
-                                    "operator": "eq",
-                                    "value": existing_artifact_data["artifactId"],
-                                }
-                            ],
-                            data={
-                                "storageKey": artifact.storageKey,
-                                "mimeType": artifact.mimeType,
-                                "size": len(artifact.data),
-                                "metadata": artifact.metadata or {},
-                            },
-                            namespace=self.namespace,
-                        )
-                    else:
-                        await self.db.create(
-                            model="fileArtifacts",
-                            data={
-                                "artifactId": _generate_id(),
-                                "fileId": input.fileId,
-                                "versionId": input.versionId,
-                                "kind": artifact.kind,
-                                "storageKey": artifact.storageKey,
-                                "mimeType": artifact.mimeType,
-                                "size": len(artifact.data),
-                                "metadata": artifact.metadata or {},
-                                "createdAt": datetime.now(timezone.utc).isoformat(),
-                            },
-                            namespace=self.namespace,
-                        )
-                    artifacts_created += 1
+                outputs.append((processor, result))
             except Exception as exc:
                 processing_errors.append(f"{processor.name}: {str(exc)}")
 
-        if rejections and not processing_errors and artifacts_created == 0:
-            # Every processor that ran refused the input over a limit. The same
-            # input is refused the same way again, so the job is settled as
-            # failed, not completed and not to be retried.
+        # A source refused by its declared size is refused for every processor,
+        # including one that never read it.
+        refused = bool(rejections) or source_rejection is not None
+        if not refused:
+            for processor, result in outputs:
+                try:
+                    for artifact in result.artifacts:
+                        await self._publish_artifact(input, artifact, artifact_storage_target)
+                        artifacts_created += 1
+                except Exception as exc:
+                    processing_errors.append(f"{processor.name}: {str(exc)}")
+        outputs.clear()
+
+        if refused:
+            # The input is over a limit, and the same input is refused the same
+            # way again: nothing is published, and the job is settled as failed,
+            # not completed and not to be retried. Other failures stay listed.
             self.events.emit(
                 "processing.failed",
                 ProcessingFailedEvent(
@@ -472,13 +460,72 @@ class ProcessingService:
         # `errors` lists failures that may pass on another attempt (storage
         # reads and writes, processor failures); `rejections` lists processors
         # that refused the input over a limit, which no retry changes. A queue
-        # worker retries a job only when `retryable` is true.
+        # worker retries a job only when `retryable` is true, which a refused
+        # input never is.
         return {
             "artifactsCreated": artifacts_created,
             "errors": processing_errors,
             "rejections": rejections,
-            "retryable": bool(processing_errors),
+            "retryable": bool(processing_errors) and not refused,
         }
+
+    async def _publish_artifact(
+        self,
+        input: ProcessorInput,
+        artifact: ProcessorOutputArtifact,
+        artifact_storage_target: str,
+    ) -> None:
+        await self.storage.put_object(
+            key=artifact.storageKey,
+            data=artifact.data,
+            metadata={"contentType": artifact.mimeType},
+            target=artifact_storage_target,
+        )
+
+        existing_artifact_data = await self.db.find_one(
+            model="fileArtifacts",
+            where=[
+                {"field": "fileId", "operator": "eq", "value": input.fileId},
+                {"field": "versionId", "operator": "eq", "value": input.versionId},
+                {"field": "kind", "operator": "eq", "value": artifact.kind},
+            ],
+            namespace=self.namespace,
+        )
+
+        if existing_artifact_data:
+            await self.db.update(
+                model="fileArtifacts",
+                where=[
+                    {
+                        "field": "artifactId",
+                        "operator": "eq",
+                        "value": existing_artifact_data["artifactId"],
+                    }
+                ],
+                data={
+                    "storageKey": artifact.storageKey,
+                    "mimeType": artifact.mimeType,
+                    "size": len(artifact.data),
+                    "metadata": artifact.metadata or {},
+                },
+                namespace=self.namespace,
+            )
+        else:
+            await self.db.create(
+                model="fileArtifacts",
+                data={
+                    "artifactId": _generate_id(),
+                    "fileId": input.fileId,
+                    "versionId": input.versionId,
+                    "kind": artifact.kind,
+                    "storageKey": artifact.storageKey,
+                    "mimeType": artifact.mimeType,
+                    "size": len(artifact.data),
+                    "metadata": artifact.metadata or {},
+                    "createdAt": datetime.now(timezone.utc).isoformat(),
+                },
+                namespace=self.namespace,
+            )
 
     async def _get_readable_file(self, file_id: str, ctx: FileProviderContext) -> FileRecord:
         file_data = await self.db.find_one(

@@ -286,6 +286,9 @@ class _WorkLimit(Exception):
 # A value the counter does not keep: a string, a keyword, a nested container,
 # or an array that is neither a list of references nor a single name.
 _OTHER = object()
+# The null object. A dictionary entry whose value is null is the same as an
+# absent entry (ISO 32000-1 7.3.9).
+_NULL = object()
 
 
 class _Container:
@@ -310,7 +313,9 @@ class _Container:
                 if isinstance(item, _Name):
                     self.key = bytes(item)
             else:
-                if self.key in _KEPT_KEYS:
+                if item is _NULL:
+                    self.entries.pop(self.key, None)
+                elif self.key in _KEPT_KEYS:
                     self.entries[self.key] = item
                 self.key = None
             return
@@ -501,6 +506,8 @@ class _PdfScan:
                 top = stack[-1]  # the closed value belongs to the enclosing container
             elif word is not None and word.isdigit():
                 item = _OTHER if integer is None else integer
+            elif word == b"null":
+                item = _NULL
             elif word == b"R":
                 if isinstance(top, _Container):
                     top.reference()
