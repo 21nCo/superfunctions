@@ -36,8 +36,17 @@ export function createAuthFnRouter(
   }
   const rateLimitMiddleware = createAuthFnRateLimitMiddleware(config, hasRouteBodyLimit);
   const multiRegionConfig = getMultiRegionPluginConfig(config);
+  const routes = [...createBaseRoutes(config, _hooks), ...pluginRoutes];
+  // Only handlers that declare themselves AuthFn global handlers skip the routing checks; an
+  // application plugin route or a route a host adds later still needs a routing assertion.
+  const globalRoutes = new Set<Route>(routes.filter(isAuthFnGlobalRoute));
   const placementMiddleware = multiRegionConfig
-    ? createAuthFnCellPlacementMiddleware(config, multiRegionConfig)
+    ? createAuthFnCellPlacementMiddleware(config, multiRegionConfig, {
+        unsignedGlobalRoutes: (request) => {
+          const route = router.match(request.method, new URL(request.url).pathname)?.route;
+          return route !== undefined && globalRoutes.has(route);
+        }
+      })
     : null;
   const middleware: Middleware[] = [
     ...(config.observability
@@ -62,7 +71,7 @@ export function createAuthFnRouter(
   const router = createRouter({
     basePath: config.basePath ?? '/auth',
     middleware: middleware.length > 0 ? middleware : undefined,
-    routes: [...createBaseRoutes(config, _hooks), ...pluginRoutes],
+    routes,
     onError: async (thrown, request) => {
       const error = isAuthFnErrorWithCookies(thrown) ? thrown.original : thrown;
       const metadata = sanitizeErrorMetadata(describeRouteError(error, request));
@@ -377,10 +386,19 @@ export function issueCookiesForRequest(
   );
 }
 
+const AUTHFN_ROUTING_SCOPE_META = 'authfnRoutingScope';
+
+/**
+ * `routing.scope: 'global'` declares a first-party AuthFn global handler (discovery, region
+ * lookup), which a regional cell serves without a gateway routing assertion. Every other route
+ * on a cell needs a verified routing assertion. First-party plugins pin core exactly and are
+ * released with it, so their global handlers carry this declaration.
+ */
 export function createAuthFnRouteMeta(
   operationId: string,
   summary: string,
-  auth: { mode: 'none' | 'cookie-session' | 'bearer' | 'hybrid'; csrf?: boolean }
+  auth: { mode: 'none' | 'cookie-session' | 'bearer' | 'hybrid'; csrf?: boolean },
+  routing?: { scope: 'global' }
 ): Route['meta'] {
   return {
     auth,
@@ -388,8 +406,13 @@ export function createAuthFnRouteMeta(
       operationId,
       summary,
       tags: ['authfn']
-    }
+    },
+    ...(routing?.scope === 'global' ? { [AUTHFN_ROUTING_SCOPE_META]: 'global' } : {})
   };
+}
+
+function isAuthFnGlobalRoute(route: Route): boolean {
+  return route.meta?.[AUTHFN_ROUTING_SCOPE_META] === 'global';
 }
 
 export async function readOptionalJson<T extends Record<string, unknown>>(

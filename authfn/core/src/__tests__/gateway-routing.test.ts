@@ -20,6 +20,8 @@ import type {
 } from '../plugin-types.js';
 import { authFnMultiRegionEnvironment } from '../core/regions.js';
 import { AUTHFN_MAX_BODY_BYTES } from '../http/body-limit.js';
+import { createAuthFnRouteMeta, createAuthFnRouter } from '../http/router.js';
+import type { AuthFnRuntimeConfig } from '../types.js';
 
 const keyring: AuthFnRoutingKeyring = {
   active: {
@@ -238,7 +240,8 @@ describe('AuthFn canonical gateway routing', () => {
     });
 
     expect((await gateway.handle(identityRequest())).status).toBe(200);
-    expect(replayExpiries).toEqual([Math.floor(fixedNow / 1000) + 25]);
+    // The last accepted second is expiresAt + skew; the claim outlasts it by one second.
+    expect(replayExpiries).toEqual([Math.floor(fixedNow / 1000) + 26]);
     expect(forwardedRequest).toBeDefined();
     expect((await cell.handle(forwardedRequest!)).status).toBe(401);
     expect(effects).toEqual(['us-east-1']);
@@ -800,6 +803,82 @@ describe('AuthFn canonical runtime', () => {
       error: { code: 'AUTHFN_ROUTING_CELL_UNAVAILABLE', retryable: false }
     });
     expect(executions).toBe(1);
+  });
+
+  it('exempts only routes declared AuthFn global handlers in the AuthFn router, never a plugin or host route', async () => {
+    const config = {
+      basePath: '/auth',
+      plugins: [{ name: 'multiRegion' }],
+      environment: authFnMultiRegionEnvironment({
+        routing: {
+          mode: 'gateway',
+          publicAuthority: 'https://account.example.com',
+          placementDirectory: createInMemoryAuthFnPlacementDirectory(),
+          identityKeyForIdentifier: (identifier) => identifier,
+          identityKeyForUserId: (userId) => userId,
+          cell: {
+            regionId: 'eu-west-1',
+            audience: 'cell:eu-west-1',
+            keyring,
+            replayStore: createInMemoryAuthFnRoutingReplayStore()
+          }
+        }
+      })
+    } as unknown as AuthFnRuntimeConfig;
+    let hostRuns = 0;
+    const router = createAuthFnRouter(config, {}, [
+      {
+        method: 'GET',
+        path: '/.well-known/authfn-test',
+        meta: createAuthFnRouteMeta('authfnTest', 'AuthFn global test route', { mode: 'none' }, { scope: 'global' }),
+        handler: () => Response.json({ authfn: true })
+      },
+      {
+        // An application plugin route on a global path, without the declaration.
+        method: 'GET',
+        path: '/.well-known/plugin-resource',
+        meta: createAuthFnRouteMeta('pluginResource', 'Application plugin route', { mode: 'none' }),
+        handler: () => {
+          hostRuns += 1;
+          return Response.json({ plugin: true });
+        }
+      },
+      {
+        method: 'POST',
+        path: '/regions/lookup',
+        handler: () => {
+          hostRuns += 1;
+          return Response.json({ plugin: true });
+        }
+      }
+    ]);
+    router.addRoute({
+      method: 'GET',
+      path: '/.well-known/host-resource',
+      handler: () => {
+        hostRuns += 1;
+        return Response.json({ host: true });
+      }
+    });
+
+    const own = await router.handle(new Request('https://eu.internal.example.com/auth/.well-known/authfn-test'));
+    expect(own.status).toBe(200);
+    await expect(own.json()).resolves.toEqual({ authfn: true });
+    for (const request of [
+      new Request('https://eu.internal.example.com/auth/.well-known/host-resource'),
+      new Request('https://eu.internal.example.com/auth/.well-known/plugin-resource'),
+      new Request('https://eu.internal.example.com/auth/regions/lookup', { method: 'POST', body: '{}' })
+    ]) {
+      const refused = await router.handle(request);
+      expect(refused.status).toBe(401);
+      await expect(refused.json()).resolves.toMatchObject({ error: { code: 'AUTHFN_ROUTING_ASSERTION_INVALID' } });
+    }
+    expect(hostRuns).toBe(0);
+    // An assertion-bearing request to a declared global route is still verified.
+    const forged = await router.handle(new Request('https://eu.internal.example.com/auth/.well-known/authfn-test', {
+      headers: { 'x-authfn-routing-assertion': 'forged.token' }
+    }));
+    expect(forged.status).toBe(401);
   });
 
   it('keeps issuer, base URL, cookies, and OAuth canonical while retaining private cell region', async () => {

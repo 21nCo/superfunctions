@@ -84,12 +84,29 @@ interface AuthFnOwnedDeletionFence {
 export type {
   AuthFnCanonicalGateway,
   AuthFnCanonicalGatewayOptions,
+  AuthFnCellPlacementMiddlewareOptions,
   AuthFnGatewayCell,
   AuthFnGatewayIdentity,
+  AuthFnGatewayResourceRoutes,
   AuthFnIdentityMoveCallbacks,
   AuthFnRouteClassification,
   AuthFnRouteScope
 } from 'authfn/core/gateway-routing';
+export {
+  createAuthFnBearerIdentityResolver,
+  createInMemoryAuthFnCredentialPlacementIndex,
+  createStoreBackedAuthFnCredentialPlacementIndex,
+  hashAuthFnCredential
+} from 'authfn/core/credential-placement';
+export type {
+  AuthFnBearerIdentityResolverOptions,
+  AuthFnCredentialPlacementEntry,
+  AuthFnCredentialPlacementIndex,
+  AuthFnCredentialPlacementIndexOptions,
+  AuthFnCredentialPlacementRetireResult,
+  AuthFnCredentialPlacementWrite,
+  AuthFnCredentialPlacementWriteResult
+} from 'authfn/core/credential-placement';
 
 export function authFnMultiRegionPlugin(
   config: MultiRegionPluginConfig = {}
@@ -303,7 +320,7 @@ function createMultiRegionRoutes(ctx: AuthFnPluginRuntimeContext): Route[] {
       path: '/regions/lookup',
       meta: createAuthFnRouteMeta('lookupRegion', 'Lookup region routing guidance for an identifier', {
         mode: 'none'
-      }),
+      }, { scope: 'global' }),
       handler: async (request) => {
         const runtime = await resolveEnvironment(ctx.config, request);
         const body = await request.json() as Record<string, unknown>;
@@ -357,7 +374,7 @@ function createMultiRegionRoutes(ctx: AuthFnPluginRuntimeContext): Route[] {
       path: '/environment',
       meta: createAuthFnRouteMeta('getEnvironment', 'Get resolved environment and cookie/provider overrides', {
         mode: 'none'
-      }),
+      }, { scope: 'global' }),
       handler: async (request) => {
         const runtime = await resolveEnvironment(ctx.config, request);
         const cookiePolicy = resolveCookiePolicy(ctx.config, request, runtime);
