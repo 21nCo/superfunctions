@@ -2414,18 +2414,21 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("one"));
   });
 
-  it("keeps the dispatched claim after a success it cannot apply, so no other worker presents the refresh token again", async () => {
+  it.each([
+    ["a success", 200, { access_token: "test-access-malformed", refresh_token: 5, expires_in: "soon" }],
+    ["an error", 502, { error: "bad_gateway", error_description: 42 }],
+  ] as const)("keeps the dispatched claim after %s it cannot read, so no other worker presents the refresh token again", async (_label, status, answer) => {
     const session = await authorized();
     const server = authorizationServer();
-    // The server rotates the refresh token, but its answer cannot be read as tokens.
+    // The server rotates the refresh token, but its answer cannot be read as tokens or an OAuth error.
     const unreadable: FetchLike = async (url, init) => {
       await server.fetchFn(url, init);
-      return json(200, { access_token: "test-access-malformed", refresh_token: 5, expires_in: "soon" });
+      return json(status, answer);
     };
     let ticks = 0;
     const options = { refreshClaimTtlMs: 40, clock: () => new Date(START + 5 * ticks++) };
     const first = await worker(session(), options).coordinateFetch(unreadable)(TOKEN_URL, refreshRequest("test-refresh-one"));
-    expect(first.status).toBe(200);
+    expect(first.status).toBe(status);
     await expect(sdkRefresh(worker(session(), options), server.fetchFn)).resolves.toBe("INVALID_GRANT");
     expect(server.presented).toEqual(["test-refresh-one"]);
   });
@@ -3954,6 +3957,32 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
       expect(server.presented).toEqual(["test-client-a none"]);
     });
 
+    it("sends a flow's exchange that names no client, as an authentication hook builds it, through its view", async () => {
+      const session = sharedSession(kind);
+      const server = sdkAuthorizationServer(["none"]);
+      const state = await sdkStart(session, client("test-client-a"), server.fetchFn);
+      const callback = worker(session());
+      await callback.validateAuthorizationState(state);
+      const view = callback.authorizationProvider(state)!;
+      await view.clientInformation();
+      const sent: string[] = [];
+      const response = await callback.coordinateFetch(async (_url, init) => {
+        sent.push(String(init!.body));
+        return json(200, tokenSet("a"));
+      })(TOKEN_URL, {
+        method: "POST",
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: "test-code",
+          code_verifier: await view.codeVerifier(),
+          client_assertion: "test-client-assertion",
+        }),
+      });
+      expect(sent).toHaveLength(1);
+      await view.saveTokens(await response.json() as OAuthTokens);
+      await expect(session().getTokenRecord!()).resolves.toMatchObject({ clientInformation: { client_id: "test-client-a" } });
+    });
+
     it("refreshes tokens saved directly over another client's with the session's registration after a restart", async () => {
       const session = sharedSession(kind);
       const server = sdkAuthorizationServer(["none"]);
@@ -3981,6 +4010,8 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         const during: FetchLike = async (url, init) => {
           const answer = await server.fetchFn(url, init);
           await signIn(session, "test-client-b", server.fetchFn);
+          // The refreshing provider replaces the registration it was sent with.
+          await provider.saveClientInformation({ ...client("test-client-a"), client_secret: ["test", "replacement"].join("-") });
           return answer;
         };
         const response = await provider.coordinateFetch(during)(TOKEN_URL, {
@@ -3989,10 +4020,12 @@ describe.each<StoreKind>(["memory", "encrypted-versioned", "encrypted-unversione
         });
         const rotation = await response.json() as OAuthTokens;
         await provider.saveTokens({ ...rotation, issuer: ISSUER } as OAuthTokens);
-        await expect(session().getTokenRecord!()).resolves.toMatchObject({
+        const record = await session().getTokenRecord!();
+        expect(record).toMatchObject({
           tokens: { refresh_token: rotation.refresh_token },
           clientInformation: { client_id: "test-client-a" },
         });
+        expect(record.clientInformation).not.toHaveProperty("client_secret");
       },
     );
 

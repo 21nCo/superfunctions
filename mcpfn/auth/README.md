@@ -356,7 +356,8 @@ registration, so a sign-in with another authorization server uses the
 registration saved for it. Tokens saved directly with `saveTokens()` are
 stored without a registration, and `invalidateCredentials("client")` (the
 store's `clear("client")`) removes the registration stored with the tokens
-too: their refreshes present the session's registration. Token requests go
+too (without versioning by rewriting the token record, last writer wins like
+every token write there): their refreshes present the session's registration. Token requests go
 out as the SDK built them. A request naming a client the provider never read
 or saved binds none, and its callback uses the registration
 `clientInformation()` answers, as one started before 0.2.0 does.
