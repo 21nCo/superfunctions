@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import struct
+import sys
 import threading
 import time
 import tracemalloc
@@ -2801,6 +2802,103 @@ async def test_metadata_at_the_value_ceiling_is_published_unchanged() -> None:
     assert result["errors"] == [] and result["artifactsCreated"] == 1
     [row] = service.db.rows["fileArtifacts"]
     assert row["metadata"] == metadata
+
+
+# --- Round 14: the metadata copy is bounded in work and memory, not just in visits
+
+METADATA_CHARS = 1_048_576
+
+
+def _self_referential_list(length: int) -> List[Any]:
+    items: List[Any] = [0] * length
+    items[0] = items
+    return items
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"metadata": {"k": ["s" * 1_000_000] * 9_000}},
+        {"metadata": {"k": [0] * 1_000_000}},
+        {"metadata": {"k": _self_referential_list(1_000_000)}},
+        {"metadata": {str(i): 0 for i in range(1_000_000)}},
+        {"metadata": {"s": "x" * (METADATA_CHARS - 5), "n": 1000}},
+        {"metadata": ["s" * 1_000_000] * 9_000},
+        {"kind": ["s" * 1_000_000] * 9_000},
+    ],
+    ids=[
+        "shared-long-string",
+        "long-list",
+        "self-referential-long-list",
+        "long-dict",
+        "int-digits-over-the-ceiling",
+        "metadata-not-a-dict",
+        "invalid-field-not-rendered",
+    ],
+)
+async def test_metadata_over_the_work_ceilings_fails_its_processor_quickly(bad: Dict[str, Any]) -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    artifact = _metadata_artifact("bad", None)
+    for field, value in bad.items():
+        setattr(artifact, field, value)
+    returned = SimpleNamespace(success=True, artifacts=[artifact], error=None)
+    service = _service(storage, [CatchingProcessor("bad", returned), DecodingProcessor()])
+
+    tracemalloc.start()
+    started = time.perf_counter()
+    try:
+        result = await service.run_processing(_input(4), _ctx())
+        elapsed = time.perf_counter() - started
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert [e.split(":")[0] for e in result["errors"]] == ["bad"]
+    assert result["rejections"] == [] and result["retryable"] is True
+    assert storage.put_calls == [f"{SOURCE_KEY}.decoder"] and result["artifactsCreated"] == 1
+    # Each ceiling is checked before the work it bounds: no copy of the long
+    # list, and the shared string is copied at most once (about 1 MB).
+    assert elapsed < 2.0 and peak < 16 * 1024 * 1024
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        # Keys "s" and "n" (2), the string, and "999" (3): exactly the ceiling.
+        {"s": "x" * (METADATA_CHARS - 5), "n": 999},
+        {"a": "x" * ((METADATA_CHARS - 2) // 2), "b": "y" * ((METADATA_CHARS - 2) // 2)},
+        {"n": 10**4299, "m": -(10**4299)},
+    ],
+    ids=["string-and-int-digits", "two-strings", "ints-at-the-digit-cap"],
+)
+async def test_metadata_at_the_character_ceiling_is_published_unchanged(metadata: Dict[str, Any]) -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    returned = SimpleNamespace(success=True, artifacts=[_metadata_artifact("full", metadata)], error=None)
+    service = _service(storage, [CatchingProcessor("full", returned)])
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert result["errors"] == [] and result["artifactsCreated"] == 1
+    [row] = service.db.rows["fileArtifacts"]
+    assert row["metadata"] == metadata
+
+
+@pytest.mark.asyncio
+async def test_a_metadata_int_over_the_digit_cap_fails_even_with_the_interpreter_limit_off() -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    returned = SimpleNamespace(success=True, artifacts=[_metadata_artifact("bad", {"k": 10**4300})], error=None)
+    service = _service(storage, [CatchingProcessor("bad", returned), DecodingProcessor()])
+    previous = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(0)
+    try:
+        result = await service.run_processing(_input(4), _ctx())
+    finally:
+        sys.set_int_max_str_digits(previous)
+
+    assert [e.split(":")[0] for e in result["errors"]] == ["bad"] and "4300 digits" in result["errors"][0]
+    assert storage.put_calls == [f"{SOURCE_KEY}.decoder"] and result["artifactsCreated"] == 1
 
 
 @pytest.mark.asyncio

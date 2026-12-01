@@ -1,11 +1,10 @@
 import asyncio
-import json
 import math
 import secrets
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Set, Tuple, cast
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from ...processing.limits import (
     DEFAULT_MAX_SOURCE_BYTES,
@@ -236,57 +235,124 @@ def _independent_failures(exc: BaseException) -> List[BaseException]:
 _METADATA_DEPTH = 32
 # The most values (containers, keys' values and scalars) one artifact's metadata
 # may hold. Counted as visited, so a value shared by reference counts each time
-# it appears, and a shared-reference structure cannot multiply the work.
+# it appears, and a shared-reference structure cannot multiply the work. A
+# container whose length exceeds what is left is refused before its entries
+# are read.
 _METADATA_NODES = 10_000
+# The most characters one artifact's metadata may hold, across every string
+# (keys and values) and the decimal digits of every int, counted as visited
+# like values. With the value ceiling this bounds the copy's work and memory
+# and the row's encoded size.
+_METADATA_CHARS = 1_048_576
+# The most decimal digits one metadata int may have: CPython's default
+# conversion limit, fixed here so rendering stays cheap even on a host that
+# raises or disables that limit.
+_METADATA_INT_DIGITS = 4300
+# An int of bit_length b has at least (b - 1) * log10(2) + 1 decimal digits, and
+# at most one more, so the lower bound refuses a long int before it is rendered.
+_LOG10_2 = math.log10(2)
+
+
+class _MetadataBudget:
+    __slots__ = ("values", "chars")
+
+    def __init__(self) -> None:
+        self.values = _METADATA_NODES
+        self.chars = _METADATA_CHARS
+
+    def fit_values(self, count: int) -> None:
+        if count > self.values:
+            raise ValueError(f"artifact metadata holds more than {_METADATA_NODES} values")
+
+    def take_values(self, count: int) -> None:
+        self.fit_values(count)
+        self.values -= count
+
+    def fit_chars(self, count: int) -> None:
+        if count > self.chars:
+            raise ValueError(f"artifact metadata holds more than {_METADATA_CHARS} characters")
+
+    def take_chars(self, count: int) -> None:
+        self.fit_chars(count)
+        self.chars -= count
 
 
 def _plain_metadata(value: Any) -> Any:
     """A detached copy of artifact metadata made only of exact JSON values: a
-    dict with str keys, list, str, int, float (finite), bool and None, which
-    the JSON encoder renders (so no int too long to write out).
+    dict with str keys, list, str, int, float (finite), bool and None.
 
     Publication stores this copy, so nothing a processor returned is serialized
     (or changed by a later processor) after the processor's refusal scope has
-    closed. A value of any other type is a TypeError; metadata nested deeper
-    than _METADATA_DEPTH, holding more than _METADATA_NODES values, or that the
-    encoder refuses is a ValueError.
+    closed. A value of any other type is a TypeError. Metadata nested deeper
+    than _METADATA_DEPTH, holding more than _METADATA_NODES values or more than
+    _METADATA_CHARS characters (strings and int digits), or holding an int of
+    more than _METADATA_INT_DIGITS digits is a ValueError. Each limit is checked before the
+    work it bounds: a container's length before its entries are read, a
+    string's length before it is copied, an int's digit bound before it is
+    rendered, so the copy never does more than the ceilings allow.
     """
-    budget = [_METADATA_NODES]
-    copied = _plain_metadata_value(value, 0, budget)
-    json.dumps(copied, allow_nan=False)
-    return copied
+    return _plain_metadata_value(value, 0, _MetadataBudget())
 
 
-def _plain_metadata_value(value: Any, depth: int, budget: List[int]) -> Any:
-    budget[0] -= 1
-    if budget[0] < 0:
-        raise ValueError(f"artifact metadata holds more than {_METADATA_NODES} values")
+def _plain_str(value: str, budget: _MetadataBudget) -> str:
+    budget.take_chars(str.__len__(value))
+    return str.__str__(value)
+
+
+def _plain_metadata_value(value: Any, depth: int, budget: _MetadataBudget) -> Any:
+    budget.take_values(1)
     if value is None or type(value) is bool:
         return value
     if depth > _METADATA_DEPTH:
         raise ValueError(f"artifact metadata is nested deeper than {_METADATA_DEPTH} levels")
     if isinstance(value, str):
-        return str.__str__(value)
+        return _plain_str(value, budget)
     if isinstance(value, int):
-        return int.__int__(value)
-    if isinstance(value, float):
-        number = float.__float__(value)
-        if not math.isfinite(number):
-            raise ValueError(f"artifact metadata holds the non-finite number {number!r}")
+        number = int.__int__(value)
+        # Its digits are bounded before it is rendered (within one of the
+        # lower bound), then checked and counted as written.
+        least = int(max(int.bit_length(number) - 1, 0) * _LOG10_2) + 1
+        if least > _METADATA_INT_DIGITS:
+            raise ValueError(f"artifact metadata holds an int longer than {_METADATA_INT_DIGITS} digits")
+        budget.fit_chars(least)
+        written = int.__repr__(number)
+        if len(written) - (number < 0) > _METADATA_INT_DIGITS:
+            raise ValueError(f"artifact metadata holds an int longer than {_METADATA_INT_DIGITS} digits")
+        budget.take_chars(len(written))
         return number
+    if isinstance(value, float):
+        real = float.__float__(value)
+        if not math.isfinite(real):
+            raise ValueError(f"artifact metadata holds the non-finite number {real!r}")
+        return real
     if isinstance(value, dict):
+        # Each entry is at least one more value: refuse before reading them.
+        budget.fit_values(dict.__len__(value))
         copied: Dict[str, Any] = {}
-        for key, item in list(value.items()):
+        for key, item in value.items():
             if not isinstance(key, str):
                 raise TypeError(f"artifact metadata key of type {type(key).__name__} is not a string")
-            plain_key = str.__str__(key)
+            plain_key = _plain_str(key, budget)
             if plain_key in copied:
                 raise ValueError(f"artifact metadata repeats the key {plain_key!r}")
             copied[plain_key] = _plain_metadata_value(item, depth + 1, budget)
         return copied
     if isinstance(value, (list, tuple)):
-        return [_plain_metadata_value(item, depth + 1, budget) for item in list(value)]
+        length = list.__len__(value) if isinstance(value, list) else tuple.__len__(value)
+        budget.fit_values(length)
+        return [_plain_metadata_value(item, depth + 1, budget) for item in value]
     raise TypeError(f"artifact metadata value of type {type(value).__name__} is not JSON")
+
+
+def _validation_summary(exc: ValidationError) -> str:
+    """The fields an artifact failed to validate on, without the input values:
+    pydantic's own message renders each value in full before truncating it,
+    which is unbounded work on whatever a processor returned."""
+    problems = []
+    for error in exc.errors(include_url=False, include_context=False, include_input=False)[:5]:
+        location = ".".join(part[:64] if isinstance(part, str) else str(part) for part in error["loc"])
+        problems.append(f"{location}: {error['msg']}")
+    return f"artifact does not validate ({exc.error_count()} errors): " + "; ".join(problems)
 
 
 def _result_status(result: Any) -> Tuple[bool, Optional[str], List[Any]]:
@@ -297,25 +363,32 @@ def _result_status(result: Any) -> Tuple[bool, Optional[str], List[Any]]:
     lists that as the processor's failure. Each artifact's fields are read
     here too, inside the processor's refusal scope, and validated there, so
     nothing a processor returned is evaluated for the first time (and no
-    non-bytes data is handed to storage) while it is published. Validation
-    keeps a bytes subclass, so its size is read and its data copied into exact
-    bytes here, and its metadata copied into plain JSON values, so publication
-    (len, put_object, the artifact row) runs no processor code and stores what
-    the processor returned even if a later processor changes its own objects.
+    non-bytes data is handed to storage) while it is published. Its metadata
+    is copied into plain JSON values within the metadata ceilings before it is
+    validated, and a field that fails validation is reported without rendering
+    its value. Validation keeps a bytes subclass, so its size is read and its
+    data copied into exact bytes here. Publication (len, put_object, the
+    artifact row) therefore runs no processor code and stores what the
+    processor returned even if a later processor changes its own objects.
     """
     if result.success:
         snapshots = []
         for artifact in result.artifacts:
-            snapshot = ProcessorOutputArtifact.model_validate(
-                {field: getattr(artifact, field) for field in ProcessorOutputArtifact.model_fields}
-            )
+            fields = {field: getattr(artifact, field) for field in ProcessorOutputArtifact.model_fields}
+            metadata = fields.get("metadata")
+            if metadata is not None:
+                if not isinstance(metadata, dict):
+                    raise TypeError(f"artifact metadata of type {type(metadata).__name__} is not a dict")
+                fields["metadata"] = _plain_metadata(metadata)
+            try:
+                snapshot = ProcessorOutputArtifact.model_validate(fields)
+            except ValidationError as exc:
+                raise ValueError(_validation_summary(exc)) from None
             if type(snapshot.data) is not bytes:
                 size = len(snapshot.data)
                 snapshot.data = memoryview(snapshot.data).tobytes()
                 if len(snapshot.data) != size:
                     raise ValueError(f"artifact {snapshot.kind!r} reports {size} bytes of data but holds {len(snapshot.data)}")
-            if snapshot.metadata is not None:
-                snapshot.metadata = _plain_metadata(snapshot.metadata)
             snapshots.append(snapshot)
         return True, None, snapshots
     error = result.error
