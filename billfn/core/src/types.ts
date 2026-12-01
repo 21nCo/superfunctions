@@ -404,8 +404,8 @@ export interface BillFnReconciliationJob {
   payload?: Record<string, unknown>;
   /**
    * Set on the webhook event job a history backfill records for an event whose refund settlement it deferred:
-   * `queued` once it is on the queue, `unqueued` while only a backfill without a queue runs it (a backfill with a queue
-   * moves it onto the queue). `exhausted` (on any webhook event or replay job, set only by the service) once its retry
+   * `queued` once it is on the queue, `unqueued` while only a backfill without a queue runs it, or once its queue
+   * message reached the delivery cap without the job being marked (a backfill with a queue moves it onto the queue). `exhausted` (on any webhook event or replay job, set only by the service) once its retry
    * budget is spent: its
    * settlement deferred at or after its event's deadline (the earlier of the provider's event time and its receipt's
    * time, or else its first deferral, `firstDeferredAt`, plus the clock skew, the answer window and one retry), or held

@@ -848,6 +848,65 @@ describe('refund events that do not identify one refund', () => {
     expect(rows.find((row) => row.providerRefundId === 'ref_y')).toMatchObject({ status: 'failed' });
   });
 
+  /**
+   * Two partial refunds of 300 await their answers; at t+119 s an event names `ref_y`. While the settlement reads the
+   * charge ledger, the clock passes both answer windows and, when `named`, B's answer records `ref_y`.
+   */
+  async function eventMeetsAnswerDuringLedgerRead(named: boolean) {
+    let now = Date.parse(ADMITTED_AT);
+    const tracked: string[] = [];
+    const metrics = { track: (event: string) => void tracked.push(event) };
+    const env = await setup([SUBJECT], { now: () => new Date(now), metrics: metrics as never });
+    heldAnswer(env);
+    const answerB = heldAnswer(env);
+    void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    const refundB = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(2));
+    const event = refundEvent('evt_y', env.charge, { providerRefundId: 'ref_y', outcome: 'failed', amount: 300 }, new Date(now + 5_000).toISOString());
+    now += 119_000;
+    let armed = true;
+    env.hooks.afterFindOne = async (args) => {
+      if (armed && args.model === 'refundLedgers') {
+        armed = false;
+        if (named) {
+          answerB({ operationStatus: 'applied', providerRefundId: 'ref_y' });
+          await refundB;
+        }
+        now += 2_000;
+      }
+    };
+    return { env, event, tracked, disarm: () => (env.hooks.afterFindOne = undefined), wasRead: () => !armed };
+  }
+
+  // CodeRabbit PRRT_kwDOP-e7KM6-KVk7: a terminal decision is never made on a ledger read before the decision clock.
+  it('settles the refund an answer names while the event reads the ledger, rather than deciding the event ambiguous on that read', async () => {
+    const { env, event, tracked, disarm, wasRead } = await eventMeetsAnswerDuringLedgerRead(true);
+    await expect(env.deliverRetried([event])).resolves.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated' } });
+    expect(wasRead()).toBe(true);
+    disarm();
+    expect(tracked.some((name) => name.endsWith('refund.settlement.ambiguous'))).toBe(false);
+    await env.deliver([event]);
+    const rows = await env.refunds();
+    expect(rows.find((row) => row.providerRefundId === 'ref_y')).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_y' }) }
+    });
+    expect(rows.find((row) => row.providerRefundId !== 'ref_y')).toMatchObject({ status: 'pending' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
+  it('still decides an event ambiguous once neither refund it could be has answered within its window', async () => {
+    const { env, event, tracked, disarm, wasRead } = await eventMeetsAnswerDuringLedgerRead(false);
+    await expect(env.deliverRetried([event])).resolves.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated' } });
+    expect(wasRead()).toBe(true);
+    disarm();
+    await env.deliver([event]);
+    expect(tracked.some((name) => name.endsWith('refund.settlement.ambiguous'))).toBe(true);
+    expect((await env.refunds()).every((row) => row.status === 'pending' && !row.providerRefundId && !row.metadata?.billfnSettlement)).toBe(true);
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
   it('settles a refund the provider refused by the id it named, not a later full refund that timed out', async () => {
     const env = await setup();
     env.refundCharge.mockRejectedValueOnce(
@@ -3966,6 +4025,102 @@ describe("deferred settlement retries end by their event's settleBy, which later
     expect(enqueued.ok && enqueued.data.job.payload).toEqual({ note: 'kept', retryExhaustedAt: '2000-01-01T00:00:00.000Z' });
     expect(enqueued.ok && enqueued.data.job.deferredHistoryRetry).toBeUndefined();
     await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-replay', status: 'succeeded' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  /** Spends the retry message's deliveries up to one before the cap (40), each put back at once without a run. */
+  async function spendDeliveriesBeforeCap(queue: MemoryQueueAdapter<BillFnQueuedJob>) {
+    for (;;) {
+      const message = (await queue.claim('billfn-reconciliation', { leaseMs: 1_000 }))!;
+      await queue.fail(message.id, { retryAt: 0, reason: 'spent by the test', attempt: message.attempt });
+      if (message.attempt >= 39) {
+        return;
+      }
+    }
+  }
+
+  // Pullfrog PRRT_kwDOP-e7KM6-KR3S: the delivery cap ends the message even when the job cannot be marked spent.
+  it('dead-letters a retry message at its delivery cap while a concurrent worker.run holds its job, leaving that run and its record unmarked, and a backfill settles the event', async () => {
+    const { env, queue, run, set } = await lostAnswerWithEvent(true);
+    set(15); await run(); // first deferral (settleBy t+200): failed, retried at t+30
+    set(30);
+    await spendDeliveriesBeforeCap(queue!);
+    const [retry] = await deferredRetries(env);
+    expect(retry).toMatchObject({ status: 'failed', deferredHistoryRetry: 'queued' });
+    const message = { type: 'webhook-event' as const, jobId: retry!.id, provider: 'dodo' as const, providerEventId: 'evt_a_failed' };
+    const other = createBillFnReconciliationWorker(env.billfnConfig);
+    // The concurrent run claims the job and pauses once it reads its receipt.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let held!: () => void;
+    const holding = new Promise<void>((resolve) => (held = resolve));
+    let armed = true;
+    env.hooks.afterFindOne = async (args) => {
+      if (armed && args.model === 'webhookReceipts') {
+        armed = false;
+        held();
+        await gate;
+      }
+    };
+    const concurrent = other.run(message).then(() => 'ran', (error: unknown) => error);
+    await holding;
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'running' });
+
+    await expect(createBillFnReconciliationWorker(env.billfnConfig).runNext()).rejects.toMatchObject({
+      message: 'Reconciliation job is already running'
+    });
+    // Dead-lettered, not put back: no message is left, now or after any claim lease.
+    expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    set(30 + 60 * 60);
+    expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    // The held run is undisturbed and its record is not marked spent; the retry goes back to backfills.
+    set(31);
+    release();
+    await expect(concurrent).resolves.toMatchObject({ details: { reason: 'refund_settlement_uncorrelated' } });
+    env.hooks.afterFindOne = undefined;
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'failed', deferredHistoryRetry: 'unqueued', attempts: retry!.attempts + 1 });
+
+    // Once A's answer window has passed, a backfill queues the retry again and it settles A from its event.
+    set(150);
+    await backfill(env);
+    expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'queued' });
+    for (let delivery = 0; delivery < 3; delivery += 1) {
+      await run();
+    }
+    await expectEventApplied(env);
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'succeeded' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('dead-letters a retry message at its delivery cap whose run lost its claim, recording no failure, and a backfill settles the event', async () => {
+    const { env, queue, run, set } = await lostAnswerWithEvent(true);
+    set(15); await run();
+    set(30);
+    await spendDeliveriesBeforeCap(queue!);
+    const [retry] = await deferredRetries(env);
+    // Another runner's write lands first: the claim of the delivery at the cap matches nothing.
+    let armed = true;
+    env.hooks.beforeUpdateMany = (args) => {
+      if (armed && args.model === 'reconciliationJobs' && args.data?.status === 'running') {
+        armed = false;
+        args.where = [...(args.where ?? []), { field: 'id', value: 'claim-lost' }].map((clause) => ({ operator: 'eq', ...clause }));
+      }
+    };
+    await expect(createBillFnReconciliationWorker(env.billfnConfig).runNext()).rejects.toMatchObject({
+      message: 'Reconciliation job was claimed by another runner'
+    });
+    env.hooks.beforeUpdateMany = undefined;
+    expect(armed).toBe(false);
+    expect((await deferredRetries(env))[0]).toMatchObject({ status: 'failed', deferredHistoryRetry: 'unqueued', attempts: retry!.attempts });
+    set(30 + 60 * 60);
+    expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+
+    set(150);
+    await backfill(env);
+    for (let delivery = 0; delivery < 3; delivery += 1) {
+      await run();
+    }
+    await expectEventApplied(env);
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 });

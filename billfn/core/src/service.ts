@@ -901,27 +901,37 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   }
 
   /**
-   * After a webhook event or replay job's run failed on a deferred settlement or a held receipt: whether that failure's
-   * retry budget (on its job record, `webhookRetryExhausted`) is spent, or `force`d by the queue's delivery backstop. A
-   * spent job is marked `exhausted` (`deferredHistoryRetry`, one write) before its message is dead-lettered, so no
-   * backfill runs it again and a redelivery is dead-lettered without running (`exhaustedWebhookRetry`). The mark is
-   * written only on the failed record of the run whose failure it judged (`failedRunAttempts`), and moves its
-   * `updatedAt`, which the claim of a run fences on (`runReconciliationJobInternal`), so a job is either claimed again
-   * or marked spent, never both. When another run claimed it first, it is reported spent only once that is recorded;
-   * otherwise its message is retried and meets the newer run's outcome.
+   * After a webhook event or replay job's run failed on a deferred settlement or a held receipt: whether that failure
+   * spent the job's retry budget (on its job record, `webhookRetryExhausted`), or, at the queue's delivery cap
+   * (`atDeliveryCap`), whether the job could be marked spent. A spent job is marked `exhausted` (`deferredHistoryRetry`,
+   * one write) before its message is dead-lettered, so no backfill runs it again and a redelivery is dead-lettered
+   * without running (`exhaustedWebhookRetry`). The mark is written only on the failed record of the run whose failure it
+   * judged (`failedRunAttempts`), and moves its `updatedAt`, which the claim of a run fences on
+   * (`runReconciliationJobInternal`), so a job is either claimed again or marked spent, never both. When another run
+   * claimed it first, it is reported spent only once that is recorded; otherwise its message is retried and meets the
+   * newer run's outcome. At the delivery cap the message is dead-lettered whatever this returns: a job whose last run is
+   * another's (pending, running, or a failure this run did not record) is left as it is, never marked, and a history
+   * retry the queue held (`queued`) goes back to `unqueued` (`releaseWebhookRetryToBackfill`), so the next backfill
+   * queues it again and its event's settlement deadline still decides it.
    */
-  async function exhaustWebhookRetry(jobId: string, error: unknown, force: boolean) {
+  async function exhaustWebhookRetry(jobId: string, error: unknown, atDeliveryCap: boolean) {
     const job = await getReconciliationJobRecord(deps, jobId);
     if (job?.deferredHistoryRetry === 'exhausted') {
       return true;
     }
-    if (!job || job.status !== 'failed') {
-      // Nothing to mark: a backstop drops a message whose job is gone or done, and retries one that runs again.
-      return force && job?.status !== 'pending' && job?.status !== 'running';
+    if (!job) {
+      return false;
     }
-    if (failedRunAttempts.get(error as object) !== job.attempts || (!force && !webhookRetryExhausted(job, error))) {
-      // Only the failure this run recorded is judged: when its claim or record was lost, or a later run's failure
-      // replaced it (with its own budget), the message is retried and meets that run's outcome, at the backstop too.
+    if (
+      job.status !== 'failed' ||
+      failedRunAttempts.get(error as object) !== job.attempts ||
+      (!atDeliveryCap && !webhookRetryExhausted(job, error))
+    ) {
+      // Only the failure this run recorded is judged: when its claim or record was lost, or another run holds or
+      // replaced it (with its own budget), the message is retried and meets that run's outcome, or ends at the cap.
+      if (atDeliveryCap) {
+        await releaseWebhookRetryToBackfill(job);
+      }
       return false;
     }
     const marked = await deps.db.updateMany({
@@ -944,7 +954,32 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       return true;
     }
     // Another run claimed it first: spent only if that is now recorded, otherwise the message is retried.
-    return (await exhaustedWebhookRetry(jobId)) !== null;
+    if ((await exhaustedWebhookRetry(jobId)) !== null) {
+      return true;
+    }
+    if (atDeliveryCap) {
+      await releaseWebhookRetryToBackfill(job);
+    }
+    return false;
+  }
+
+  /**
+   * A history retry whose queue message ends at the delivery cap unspent: `queued` back to `unqueued`, fenced on that
+   * value only, so the run that holds it is not disturbed and a mark of `exhausted` written first stands.
+   */
+  async function releaseWebhookRetryToBackfill(job: BillFnReconciliationJob) {
+    if (job.deferredHistoryRetry !== 'queued') {
+      return;
+    }
+    await deps.db.updateMany({
+      model: TABLES.reconciliationJobs,
+      where: [
+        { field: 'id', operator: 'eq', value: job.id },
+        { field: 'deferredHistoryRetry', operator: 'eq', value: 'queued' }
+      ],
+      data: { deferredHistoryRetry: 'unqueued' },
+      namespace: deps.namespace
+    });
   }
 
   /** The job record of a webhook event or replay job already marked spent (`exhaustWebhookRetry`); otherwise null. */
@@ -2251,15 +2286,13 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
                 isRefundSettlementDeferred(error)))
           ) {
             // A webhook event or replay job's retries are bounded by its job record, which keeps its settlement deadline
-            // and its receipt contention apart (`webhookRetryExhausted`), not by this message's deliveries, which are
-            // only a backstop above both. A spent one is marked before it is dead-lettered; a redelivery of a message
-            // whose dead-lettering was interrupted is dead-lettered without running (`exhaustedWebhookRetry`).
-            const exhausted = await exhaustWebhookRetry(
-              claimed.payload.jobId,
-              error,
-              claimed.attempt >= WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS
-            );
-            if (exhausted) {
+            // and its receipt contention apart (`webhookRetryExhausted`), not by this message's deliveries. A spent one
+            // is marked before it is dead-lettered; a redelivery of a message whose dead-lettering was interrupted is
+            // dead-lettered without running (`exhaustedWebhookRetry`). The delivery cap, above both bounds, ends the
+            // message whether or not its job can be marked: one another run holds is left to that run and to backfills.
+            const atDeliveryCap = claimed.attempt >= WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS;
+            const exhausted = await exhaustWebhookRetry(claimed.payload.jobId, error, atDeliveryCap);
+            if (exhausted || atDeliveryCap) {
               await queue.fail(claimed.id, { deadLetter: true, reason, ...fence });
             } else {
               const delayMs = isRefundSettlementDeferred(error) ? REFUND_SETTLEMENT_RETRY_MS : RECONCILIATION_JOB_CLAIM_LEASE_MS;
@@ -5516,8 +5549,11 @@ async function settleRefundFromEvent(
     deps.metrics.track('refund.settlement.unmatched', { provider, providerEventId: event.providerEventId });
     return;
   }
-  const ledgers = await findSettlementLedgers(deps, provider, event, settlement);
+  // The decision clock is read before the ledgers, so the snapshot holds every answer recorded by then: a refund whose
+  // answer lands after the read still awaited it at this reading, and defers the event (retried on a fresh read) rather
+  // than leaving a terminal ambiguous or unmatched decision made without it.
   const now = deps.now().getTime();
+  const ledgers = await findSettlementLedgers(deps, provider, event, settlement);
   const results = ledgers.map((ledger) => ({
     ledger,
     result: correlateRefundSettlement(ledger, event, settlement, now, receivedAt)
@@ -5670,8 +5706,8 @@ const REFUND_SETTLEMENT_RETRY_MS = 15_000;
  */
 const WEBHOOK_EVENT_MAX_RECEIPT_CONFLICTS = 5;
 /**
- * Deliveries of a webhook event or replay job's queue message before it is dead-lettered whatever its budget: above
- * both bounds.
+ * Deliveries of a webhook event or replay job's queue message before it is dead-lettered whatever its budget, above
+ * both bounds, and whether or not its job can be marked spent (`exhaustWebhookRetry`).
  */
 const WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS = 40;
 
