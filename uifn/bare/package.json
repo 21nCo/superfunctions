@@ -1,0 +1,48 @@
+{
+  "name": "uifn",
+  "version": "0.0.4",
+  "description": "uifn: import \"uifn\" for @uifn/core, npx uifn for the @uifn/registry source installer",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js",
+      "default": "./index.js"
+    }
+  },
+  "bin": {
+    "uifn": "./bin/cli.mjs"
+  },
+  "frontDoor": {
+    "cli": "@uifn/registry"
+  },
+  "files": [
+    "bin",
+    "index.js",
+    "index.d.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node --check bin/cli.mjs",
+    "test": "node --test test/front-door.test.mjs"
+  },
+  "dependencies": {
+    "@uifn/core": "0.0.4"
+  },
+  "devDependencies": {
+    "@uifn/registry": "0.0.4"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "uifn/bare"
+  },
+  "bugs": {
+    "url": "https://github.com/21nCo/superfunctions/issues"
+  },
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  }
+}
