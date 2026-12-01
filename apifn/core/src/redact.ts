@@ -16,6 +16,8 @@
 const MAX_JSON_DEPTH = 200;
 /** Most objects and arrays walkJson copies; each object is visited once, so shared references and cycles stay linear. */
 const MAX_JSON_NODES = 100_000;
+/** Most slots one walkJson reads: a container's width is reserved before it is read (and no more of it read; one grown since by a getter, or past the budget, is withheld or incomplete). */
+const MAX_JSON_MEMBERS = 1_000_000;
 export const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
 /** Shortest value the registry collects; shorter ones are redacted only by key. */
 const MIN_VALUE_LENGTH = 4;
@@ -29,7 +31,7 @@ import { buildAutomaton, spansOf, type Automaton } from "./redact-automaton.js";
 import { urlTokens } from "./redact-scan.js";
 import { readHeaderMap } from "./header-map.js";
 import { splitParams, urlText, schemeOf, BARE_SCHEME, SPECIAL_SCHEMES, isRelativeRef, derivePieces, dropScan, keyedCuts, shortPieces, safe, nestedKind, isRootedUrl, suffixOf,
-  isFormBody, schemeStart, respelledNumbers, finalUrl, headerValue, setMember, numberForms, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
+  isFormBody, schemeStart, respelledNumbers, finalUrl, headerValue, setMember, putMember, widthOf, numberForms, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
 export { finalUrl, headerValue } from "./redact-syntax.js";
 import { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD, View, applyEdits, applySpans, blankMarkers, keywordSpans, mergeSpans, partitionSpans, partsOf, withoutMarkers, type UrlRange } from "./redact-text.js";
 import {
@@ -803,7 +805,7 @@ function resolved(path: View): View {
 function readTop(ref: string, ctx: Context, read: (view: View, l: Ledger) => void): Ledger {
   const l = ledgerOf(ctx);
   const view = View.of(ref);
-  for (const v of new Set([view, view.clean()])) [known(l, v), decodedIn(l, v), decodedIn(l, v, true)];
+  for (const v of new Set([view, view.clean()])) { known(l, v); decodedIn(l, v); decodedIn(l, v, true); }
   read(view, l);
   return l;
 }
@@ -960,6 +962,9 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     return typeof value === "bigint" ? String(value) : value;
   };
   if (root === null || typeof root !== "object") return leaf(root);
+  let members = 0;
+  const admit = (value: object, width = widthOf(value)): number | undefined => (members + width <= MAX_JSON_MEMBERS ? ((members += width), width) : void ctx.capture?.unparsed());
+  const rootWidth = admit(root); if (rootWidth === undefined) return TOO_LARGE;
   const output: unknown = Array.isArray(root) ? [] : {};
   const seen = new Set<object>([root]);
   // The owners each object was walked under (capture only), apart from seen, which de-duplicates the output: a weak owner
@@ -971,14 +976,18 @@ export function walkJson(root: unknown, ctx: Context): unknown {
   const policy = (owner: string): string => policies.get(owner) ?? policies.set(owner, capturePolicy(owner, ctx.names)).get(owner)!;
   const owns = (value: object, owner: string): boolean => ownedBy.get(value)?.has(policy(owner)) ?? false;
   const own = (value: object, owner: string): void => void (ownedBy.set(value, (ownedBy.get(value) ?? new Set<string>()).add(policy(owner))), (ownedCount += 1));
-  const pending: Array<{ source: object; target: unknown; depth: number; key?: string }> = [{ source: root, target: output, depth: 1 }];
+  const pending: Array<{ source: object; target: unknown; depth: number; width: number; key?: string }> = [{ source: root, target: output, depth: 1, width: rootWidth }];
+  // Queues a capture-only read under owner when the node cap and slot budget admit it. Two keys masked alike are both kept (putMember).
+  const walkAs = (value: object, owner: string, depth: number, width = ownedCount < MAX_JSON_NODES ? admit(value) : undefined): void =>
+    width === undefined ? ctx.capture!.unparsed() : void (own(value, owner), pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth, width, key: owner }));
   while (pending.length > 0) {
-    const { source, target, depth, key: inherited } = pending.pop()!;
+    const [{ source, target, depth, width, key: inherited }, taken] = [pending.pop()!, new Map<string, number>()];
     const isArray = Array.isArray(source);
     const aliases: string[] = [];
     // One snapshot per container (indices 0..length-1, never an own entries(); or Object.entries once) classifies, names, captures and emits it.
-    const slots: unknown[] = isArray ? Array.from({ length: (source as unknown[]).length }, (_, index) => (source as unknown[])[index]) : [];
-    const entries: Array<[string | number, unknown]> = isArray ? slots.map((value, index) => [index, value]) : Object.entries(source);
+    if (widthOf(source) > width) ctx.capture?.unparsed();
+    const slots: unknown[] = isArray ? Array.from({ length: Math.min((source as unknown[]).length, width) }, (_, index) => (source as unknown[])[index]) : [];
+    const entries: Array<[string | number, unknown]> = isArray ? slots.map((value, index) => [index, value]) : Object.entries(source).slice(0, width);
     const named = isArray ? undefined : credentialNameOf(entries as Array<[string, unknown]>, ctx.names, aliases);
     const container = isArray ? isCredentialPair(slots, ctx.names) : named !== undefined;
     for (const [key, value] of entries) {
@@ -990,7 +999,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       // A masked container's owner covers every leaf whatever weaker name a descendant carries ({"access_token":{"code":V}}): reported under both.
       const outer = ctx.capture && credential && inherited !== undefined && policy(inherited) !== policy(owner!) ? inherited : undefined;
       if (outer !== undefined && !object) ctx.capture!.found(outer, [value], "nested");
-      if (outer !== undefined && object && !owns(value, outer)) void (ownedCount >= MAX_JSON_NODES ? ctx.capture!.unparsed() : (own(value, outer), pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth: depth + 1, key: outer })));
+      if (outer !== undefined && object && !owns(value, outer)) walkAs(value, outer, depth + 1);
       if (credential && (!object || !ctx.capture)) {
         // A configured name (X-Credential-Count) is a credential before the count rule, as collectable reads it.
         next = isCount(String(key), value) && !ctx.names.has(String(key).trim().toLowerCase()) && !countSpellings(value).some((form) => ctx.registry.has(form)) ? value : mask(ctx, owner, [value], "member");
@@ -1000,32 +1009,25 @@ export function walkJson(root: unknown, ctx: Context): unknown {
         if (seen.has(value)) {
           next = REPEATED;
           // A shared object first reached outside a credential is walked again (once, under the same node cap) for capture under one.
-          if (ctx.capture && owner !== undefined && !owns(value, owner)) {
-            if (ownedCount >= MAX_JSON_NODES) ctx.capture.unparsed();
-            else {
-              own(value, owner);
-              pending.push({ source: value, target: Array.isArray(value) ? [] : {}, depth: depth + 1, key: owner });
-            }
-          }
-        } else if (seen.size >= MAX_JSON_NODES) {
-          ctx.capture?.unparsed();
-          next = TOO_LARGE;
+          if (ctx.capture && owner !== undefined && !owns(value, owner)) walkAs(value, owner, depth + 1);
         } else {
           const deep = !credential && depth >= MAX_JSON_DEPTH;
-          next = credential ? mask(ctx, undefined, []) : deep ? TOO_DEEP : Array.isArray(value) ? [] : {};
-          if ((!credential && !deep) || ctx.capture) {
+          const read = (!credential && !deep) || ctx.capture;
+          const width = seen.size >= MAX_JSON_NODES ? void ctx.capture?.unparsed() : read ? admit(value) : 0;
+          next = width === undefined ? TOO_LARGE : credential ? mask(ctx, undefined, []) : deep ? TOO_DEEP : Array.isArray(value) ? [] : {};
+          if (read && width !== undefined) {
             seen.add(value);
             if (ctx.capture && owner !== undefined) own(value, owner);
-            pending.push({ source: value, target: credential || deep ? (Array.isArray(value) ? [] : {}) : next, depth: depth + 1, key: owner });
+            pending.push({ source: value, target: credential || deep ? (Array.isArray(value) ? [] : {}) : next, depth: depth + 1, width, key: owner });
           }
         }
       } else {
         next = leaf(value, owner);
       }
       // Each alias of a pair owns an object or array value as the first does ({"name":"state","param":"code","value":{...}}).
-      for (const alias of object && ctx.capture && owner === named && !isArray ? aliases : []) if (alias !== owner && !owns(value as object, alias)) void (ownedCount >= MAX_JSON_NODES ? ctx.capture!.unparsed() : (own(value as object, alias), pending.push({ source: value as object, target: Array.isArray(value) ? [] : {}, depth: depth + 1, key: alias })));
+      for (const alias of object && ctx.capture && owner === named && !isArray ? aliases : []) if (alias !== owner && !owns(value as object, alias)) walkAs(value as object, alias, depth + 1);
       if (isArray) (target as unknown[])[key as number] = next;
-      else if (next !== undefined) setMember(target as Record<string, unknown>, ctx.registry.scrub(key as string), next);
+      else if (next !== undefined) putMember(target as Record<string, unknown>, ctx.registry.scrub(key as string), next, taken);
     }
   }
   return output;

@@ -57,7 +57,9 @@ function readInto(headers: object, out: Pairs): boolean {
   }
   // A plain record from any realm (its prototype is null or a realm's root Object.prototype: a script's
   // {authorization: ...} has its VM realm's) is read by its own enumerable string properties; any other object
-  // through forEach (Headers, Map), and one without it is unreadable.
+  // through forEach only when it is a Map (by its internal slot, from any realm, through the intrinsic forEach) or
+  // Headers-like (get, append and forEach). A Set (whose forEach passes each element as name and value) or any other
+  // collection is unreadable.
   const proto = Object.getPrototypeOf(headers) as object | null;
   if (proto === null || Object.getPrototypeOf(proto) === null) {
     for (const name of ownKeys(headers, () => (all = false))) {
@@ -69,16 +71,21 @@ function readInto(headers: object, out: Pairs): boolean {
     }
     return all;
   }
-  const forEach = (headers as { forEach?: unknown }).forEach;
-  if (typeof forEach !== "function") return false;
-  forEach.call(headers, (value: unknown, name: unknown) => {
+  const isMap = safeRead(() => {
+    Map.prototype.has.call(headers, "");
+    return true;
+  });
+  const { forEach, get, append } = headers as Record<string, unknown>;
+  const headersLike = typeof forEach === "function" && typeof get === "function" && typeof append === "function";
+  if (!isMap && !headersLike) return false;
+  (isMap ? Map.prototype.forEach : (forEach as Map<unknown, unknown>["forEach"])).call(headers, (value: unknown, name: unknown) => {
     all = push(out, name, value) && all;
   });
   return all;
 }
 
 /**
- * Reads a header map as a plain record (from any realm), a Headers-like object (forEach) or a list of [name, value]
+ * Reads a header map as a plain record (from any realm), a Map, a Headers-like object or a list of [name, value]
  * pairs. complete is false when a part could not be read or is not text, or the map has none of these shapes.
  */
 export function readHeaderMap(headers: unknown): { headers: Pairs; complete: boolean } {

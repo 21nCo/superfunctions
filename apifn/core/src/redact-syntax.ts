@@ -633,3 +633,19 @@ export function headerValue(headers: Array<[string, string]>, name: string): str
 export function setMember(target: Record<string, unknown>, key: string, value: unknown): void {
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 }
+
+/** A container's width, read without enumerating it: an array's declared length (a sparse one holds no slots), an object's own enumerable string keys. */
+export function widthOf(value: object): number {
+  return Array.isArray(value) ? value.length : Object.keys(value).length;
+}
+
+/**
+ * Writes a member under key or, when an earlier member already holds that key (two keys masked to the same text), under
+ * "key (2)", "key (3)", ...: no member is dropped and the suffix shows only a count. taken keeps each key's last suffix,
+ * so every container is written in linear time.
+ */
+export function putMember(target: Record<string, unknown>, key: string, value: unknown, taken: Map<string, number>): void {
+  let name = key;
+  for (let n = taken.get(key) ?? 1; Object.hasOwn(target, name); taken.set(key, n)) name = `${key} (${(n += 1)})`;
+  setMember(target, name, value);
+}

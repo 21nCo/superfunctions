@@ -3,8 +3,9 @@
  * tokenizer, shared JSON objects walked under the capture gate's own policy, and the nested-host comparison only for a
  * host the URL parser reads. Fake values are assembled at runtime, so no committed literal has a detector's shape.
  */
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
-import { REDACTED, createCredentialRegistry, redactBody, redactHeaders, redactText, redactUrl } from "../src/index.js";
+import { REDACTED, createCredentialRegistry, redactBody, redactHeaders, redactJsonValue, redactText, redactUrl } from "../src/index.js";
 import { WITHHELD, contextOf, finalUrl, headerValue, readHeaderMap, redactBodyIn, redactHeaderMap, redactTextIn, urlIn, walkJson, type RedactionOptions } from "../src/redact.js";
 import { View } from "../src/redact-text.js";
 
@@ -1696,11 +1697,32 @@ describe("local review round 13: shared invariants", () => {
     ];
     const cases = forms.flatMap(([form]) => [10_000, 130_000, 500_000].map((count): [string, number] => [form, count]));
 
-    it.each(cases)("%s, then %i registry echoes: no throw, no V, the safe tail kept", (form, count) => {
-      const out = redactText(`${forms.find(([name]) => name === form)![1]}${`${hidden}!`.repeat(count)}safe`, { registry: registryOf(hidden) });
-      expect(out).not.toContain(hidden);
-      expect(out.endsWith("!safe")).toBe(true);
-    });
+    // Linear but large (5.5 MB of output for 500000): a loaded CI runner takes over the default 5 s, so the rows carry their own
+    // timeout and the work bound is the ratio test below.
+    it.each(cases)(
+      "%s, then %i registry echoes: no throw, no V, the safe tail kept",
+      (form, count) => {
+        const out = redactText(`${forms.find(([name]) => name === form)![1]}${`${hidden}!`.repeat(count)}safe`, { registry: registryOf(hidden) });
+        expect(out).not.toContain(hidden);
+        expect(out.endsWith("!safe")).toBe(true);
+      },
+      60_000,
+    );
+
+    it.each(forms)("%s, then registry echoes: read in linear time", (_form, lead) => {
+      const registry = registryOf(hidden);
+      const time = (count: number): number => {
+        let best = Number.POSITIVE_INFINITY;
+        for (let round = 0; round < 3; round += 1) {
+          const started = performance.now();
+          redactText(`${lead}${`${hidden}!`.repeat(count)}safe`, { registry });
+          best = Math.min(best, performance.now() - started);
+        }
+        return best;
+      };
+      time(2000);
+      expect(time(160_000) / Math.max(time(20_000), 1)).toBeLessThan(24);
+    }, 60_000);
 
     it("chained elements and URLs after them are read in linear time", () => {
       const registry = registryOf(hidden);
@@ -2574,7 +2596,8 @@ describe("local review round 18: carriers, start tags and nested collections", (
       const entries: Array<[string, unknown]> = source === "non-string header value" ? [["a", 123]] : source === "oversized value" ? [["x-api-key", big]] : [];
       const headers =
         source === "non-object headers" ? 42
-        : reentry === "headers forEach" ? new (class extends Map<string, unknown> { forEach(callback: (value: unknown, key: string, map: Map<string, unknown>) => void): void { enter(); super.forEach(callback); } })(entries)
+        // A Map is read through the intrinsic forEach (header-map-unsupported-collection-shape), so the re-entry is a Headers-like forEach.
+        : reentry === "headers forEach" ? new (class { get(): undefined { return undefined; } append(): void {} forEach(callback: (value: unknown, key: string) => void): void { enter(); for (const [key, value] of entries) callback(value, key); } })()
         : Object.fromEntries(entries);
       const url = `https://h.example.test/cb?access_token=${outerValue}`;
       const target: Record<string, unknown> = { headers, url, body: "x=1" };
@@ -3156,5 +3179,147 @@ describe("local review round 23: path candidate work stays linear", () => {
   it.each(leads.flatMap((lead) => (Object.keys(fixed) as (keyof typeof fixed)[]).map((shape) => [lead, shape] as const)))("lead %j, %s: redactUrl output unchanged", (lead, shape) => {
     const [path, out] = fixed[shape];
     expect(redactUrl(`https://h.example.test${lead}${path}?ok=3`)).toBe(`https://h.example.test${written[lead]}${out}?ok=3`);
+  });
+});
+
+describe("PR #553 review round 1: walkJson container width, header map brands, masked key collisions", () => {
+  const word = (...parts: string[]): string => parts.join("-");
+  const hidden = word("test", "hidden", "value");
+  const other = word("test", "other", "value");
+  const TOO_LARGE = "[REDACTED: too many values]";
+  const registryOf = (...values: string[]): CredentialRegistry => {
+    const registry = createCredentialRegistry();
+    for (const value of values) registry.add(value);
+    return registry;
+  };
+  /** walkJson with a capture that counts unparsed() calls. */
+  const walked = (value: unknown, options: RedactionOptions = {}): { out: unknown; unparsed: number } => {
+    let unparsed = 0;
+    const out = walkJson(value, { ...contextOf(options), capture: { found: () => undefined, unparsed: () => void (unparsed += 1) } });
+    return { out, unparsed };
+  };
+  const sparse = (length: number): unknown[] => {
+    const list: unknown[] = [];
+    list.length = length;
+    list[0] = hidden;
+    return list;
+  };
+
+  describe("walkjson-unbounded-container-expansion: a container's width is reserved before it is read; past the budget it is withheld", () => {
+    it.each([
+      ["as the root", (list: unknown[]) => list, (out: unknown) => out],
+      ["as a member", (list: unknown[]) => ({ list }), (out: unknown) => (out as Loose).list],
+      ["as an array element", (list: unknown[]) => [1, list], (out: unknown) => (out as unknown[])[1]],
+      ["under a credential member", (list: unknown[]) => ({ client_secret: list }), (out: unknown) => (out as Loose).client_secret],
+    ] as const)("a sparse array of declared length 2^32-1 %s: withheld, capture incomplete, no slot enumerated", (_where, wrap, pick) => {
+      const started = performance.now();
+      const { out, unparsed } = walked(wrap(sparse(2 ** 32 - 1)));
+      expect(performance.now() - started).toBeLessThan(2000);
+      expect(unparsed).toBeGreaterThan(0);
+      expect(JSON.stringify(out)).not.toContain(hidden);
+      if (_where !== "under a credential member") expect(pick(out)).toBe(TOO_LARGE);
+    });
+
+    it("without a capture (redactJsonValue) the sparse member is the too-many-values marker", () => {
+      expect(redactJsonValue({ list: sparse(2 ** 32 - 1), ok: 1 })).toEqual({ list: TOO_LARGE, ok: 1 });
+    });
+
+    it("an object with more own keys than the budget is withheld and capture is incomplete", () => {
+      const wide: Record<string, number> = {};
+      for (let i = 0; i <= 1_000_000; i += 1) wide[`k${i}`] = i;
+      const { out, unparsed } = walked({ wide, ok: 1 });
+      expect(out).toEqual({ wide: TOO_LARGE, ok: 1 });
+      expect(unparsed).toBeGreaterThan(0);
+    }, 60_000);
+
+    it("the budget is per walk: containers whose widths together pass it are withheld past it", () => {
+      const lists = Array.from({ length: 12 }, () => new Array<number>(100_000).fill(0));
+      const { out, unparsed } = walked(lists);
+      const kept = (out as unknown[]).filter((item) => Array.isArray(item));
+      expect(kept.length).toBeLessThan(12);
+      expect((out as unknown[]).filter((item) => item === TOO_LARGE).length).toBe(12 - kept.length);
+      expect(unparsed).toBeGreaterThan(0);
+    }, 60_000);
+
+    it("a container grown by a getter after its width was reserved is incomplete", () => {
+      const grown: Loose = { y: 1 };
+      const root = { grown, trigger: { get x() { grown.extra = hidden; return 1; } } };
+      const { out, unparsed } = walked(root);
+      expect(unparsed).toBeGreaterThan(0);
+      expect(JSON.stringify(out)).not.toContain(hidden);
+    });
+
+    it("guard: dense containers within the budget are walked whole, capture complete", () => {
+      const { out, unparsed } = walked({ list: Array.from({ length: 1000 }, (_, i) => i), nested: { a: [1, { b: 2 }] } });
+      expect((out as Loose).list).toHaveLength(1000);
+      expect((out as Loose).nested).toEqual({ a: [1, { b: 2 }] });
+      expect(unparsed).toBe(0);
+    });
+  });
+
+  describe("header-map-unsupported-collection-shape: forEach is read only from a Map or a Headers-like object", () => {
+    class OnlyForEach {
+      forEach(visit: (value: unknown, name: unknown) => void): void {
+        visit(`Bearer ${hidden}`, "authorization");
+      }
+    }
+    class OneArgument {
+      forEach(visit: (value: unknown) => void): void {
+        visit(`Bearer ${hidden}`);
+      }
+      get(): undefined {
+        return undefined;
+      }
+      append(): void {}
+    }
+
+    it.each([
+      ["a Set", () => new Set(["authorization", `Bearer ${hidden}`])],
+      ["a cross-realm Set", () => runInNewContext(`new Set(["authorization", "Bearer " + v])`, { v: hidden })],
+      ["an object with forEach only", () => new OnlyForEach()],
+      ["a Headers-like whose forEach passes one argument", () => new OneArgument()],
+      ["a WeakMap", () => new WeakMap()],
+    ] as const)("%s is incomplete and its elements are withheld", (_shape, make) => {
+      const map = readHeaderMap(make());
+      expect(map.complete).toBe(false);
+      expect(JSON.stringify(map.headers)).not.toContain(hidden);
+      expect(JSON.stringify(redactHeaders(make() as never))).not.toContain(hidden);
+      const report = engineReport({ results: [{ name: "r", status: "error", error: `echo ${hidden}`, request: { method: "GET", url: "https://h.example.test/", headers: {} }, response: { status: 200, headers: make(), body: "" } }] } as never);
+      expect(JSON.stringify(report)).not.toContain(hidden);
+    });
+
+    it.each([
+      ["a Map", () => new Map([["x-a", "1"], ["authorization", `Bearer ${hidden}`]])],
+      ["a cross-realm Map", () => runInNewContext(`new Map([["x-a", "1"], ["authorization", "Bearer " + v]])`, { v: hidden })],
+      ["a Map whose own forEach misreports", () => Object.assign(new Map([["x-a", "1"], ["authorization", `Bearer ${hidden}`]]), { forEach: (visit: (value: string, name: string) => void) => visit("2", "x-a") })],
+      ["a Headers", () => new Headers([["x-a", "1"], ["authorization", `Bearer ${hidden}`]])],
+    ] as const)("%s is read complete through its brand's forEach", (_shape, make) => {
+      const map = readHeaderMap(make());
+      expect(map.complete).toBe(true);
+      expect([...map.headers].sort()).toEqual([["authorization", `Bearer ${hidden}`], ["x-a", "1"]]);
+      const out = redactHeaders(make() as never) as Loose;
+      expect(out["x-a"]).toBe("1");
+      expect(JSON.stringify(out)).not.toContain(hidden);
+    });
+  });
+
+  describe("json-redaction-masked-key-collision: keys masked to the same text are all kept", () => {
+    it.each([
+      ["two masked keys", () => ({ [hidden]: "safe-one", [other]: "safe-two" }), ["safe-one", "safe-two"]],
+      ["two masked keys and a written key equal to the first suffix", () => ({ [hidden]: "safe-one", [other]: "safe-two", [`${REDACTED} (2)`]: "safe-three" }), ["safe-one", "safe-two", "safe-three"]],
+      ["a written marker key, then a masked one", () => ({ [REDACTED]: "safe-one", [hidden]: "safe-two" }), ["safe-one", "safe-two"]],
+    ] as const)("%s: every member survives under a distinct key that reveals nothing", (_case, make, values) => {
+      const registry = registryOf(hidden, other);
+      for (const out of [redactJsonValue(make(), { registry }) as Loose, JSON.parse(redactBody(JSON.stringify(make()), { contentType: "application/json", registry })!) as Loose]) {
+        expect(Object.values(out).sort()).toEqual([...values].sort());
+        expect(Object.keys(out)).toHaveLength(values.length);
+        expect(JSON.stringify(out)).not.toContain(hidden);
+        expect(JSON.stringify(out)).not.toContain(other);
+      }
+    });
+
+    it("guard: a key no registry value touches keeps its name", () => {
+      expect(redactJsonValue({ a: 1, b: { c: 2 } }, { registry: registryOf(hidden) })).toEqual({ a: 1, b: { c: 2 } });
+    });
   });
 });

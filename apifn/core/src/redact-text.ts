@@ -349,7 +349,12 @@ export class View {
 
   static join(views: View[]): View {
     const [from, to] = [new Int32Array(views.reduce((n, view) => n + view.text.length, 0)), new Int32Array(views.reduce((n, view) => n + view.text.length, 0))];
-    views.reduce((at, view) => (from.set(view.from, at), to.set(view.to, at), at + view.text.length), 0);
+    let at = 0;
+    for (const view of views) {
+      from.set(view.from, at);
+      to.set(view.to, at);
+      at += view.text.length;
+    }
     return new View(views.map((view) => view.text).join(""), from, to);
   }
 
