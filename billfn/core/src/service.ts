@@ -2277,6 +2277,8 @@ async function processReconciliationJob(
       } satisfies BillFnFetchNotificationHistoryInput);
       await assertLease();
       const receiptClaimId = buildReconciliationReceiptClaimId(job);
+      // Without a queue a deferred event's own retry job would never run, so the cursor stays before it.
+      let cursorHeld = false;
 
       for (const event of history.events) {
         await assertLease();
@@ -2404,13 +2406,19 @@ async function processReconciliationJob(
           if (!receiptCompleted) {
             await releaseWebhookReceiptClaim(deps, receiptId, receiptClaimId);
           }
-          if (settlementDeferred) {
+          if (settlementDeferred && deps.queue) {
             // Scheduled before the cursor moves past the event; a failure fails the backfill, which reads it again.
             await retryDeferredEvent(job.provider, event.providerEventId);
+          } else if (settlementDeferred) {
+            // No queue runs a retry job: the next backfill reads this page again and settles the event then.
+            cursorHeld = true;
           }
         }
       }
 
+      if (cursorHeld) {
+        return;
+      }
       await assertLease();
       await upsertReconciliationCursor(deps, {
         provider: job.provider,
@@ -5575,7 +5583,8 @@ function awaitsRefundSettlement(entry: RefundLedgerEntry) {
  * Whether a refund could be the one a refund event naming an unknown refund id reports. A partial refund agrees only by
  * the event's amount; an event without an amount, succeeded or failed alike, agrees only with a full refund it does not
  * call partial. A full refund returns what the charge's other live refunds left when it was sent (`othersAtDispatch`;
- * the live ones now for a refund that did not record it), which the provider may report as partial; without a
+ * the live ones now for a refund that did not record it) or what the ones live now leave (one live at dispatch may
+ * have failed before the provider ran it), which the provider may report as partial; without a
  * reported charge total, an event the provider calls partial is not a full refund's.
  */
 function agreesWithRefundSettlement(
@@ -5595,8 +5604,9 @@ function agreesWithRefundSettlement(
   if (total === undefined) {
     return settlement.partial !== true;
   }
-  const others = entry.othersAtDispatch ?? sumRefundAmounts(liveLedgerEntries(ledger, refundId));
-  return settlement.amount === total - others;
+  const othersNow = sumRefundAmounts(liveLedgerEntries(ledger, refundId));
+  // A partial refund live at dispatch that failed before the provider ran the full refund left it the larger remainder.
+  return settlement.amount === total - (entry.othersAtDispatch ?? othersNow) || settlement.amount === total - othersNow;
 }
 
 async function createSubscriptionChangeRequestRecord(

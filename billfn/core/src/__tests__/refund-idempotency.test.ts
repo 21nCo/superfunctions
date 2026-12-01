@@ -102,6 +102,8 @@ function hookedStore(hooks: StoreHooks) {
   });
 }
 
+const HISTORY_END = 'history-end';
+
 async function setup(subjects = [SUBJECT], config: Partial<BillFnConfig> = {}) {
   const hooks: StoreHooks = {};
   const db = hookedStore(hooks);
@@ -146,8 +148,9 @@ async function setup(subjects = [SUBJECT], config: Partial<BillFnConfig> = {}) {
     async parseWebhook() {
       return webhookEvents;
     },
-    async fetchNotificationHistory() {
-      return { events: history };
+    async fetchNotificationHistory(input) {
+      // One page: a backfill that read it moves its cursor past it.
+      return input.cursor === HISTORY_END ? { events: [], nextCursor: HISTORY_END } : { events: history, nextCursor: HISTORY_END };
     }
   };
   // Refunds are admitted at 09:00 unless a test moves the clock; provider events are dated 10:00 by default.
@@ -914,6 +917,33 @@ describe('refund events that do not identify one refund', () => {
     expect(env.refundCharge).toHaveBeenCalledTimes(3);
   });
 
+  it('settles a timed-out full refund by its event for the whole charge, when a partial refund pending at its dispatch failed', async () => {
+    const env = await setup();
+    env.refundCharge.mockImplementation(async (input) => {
+      await input.recordChargeTotal?.(1200);
+      if (input.mode === 'full') {
+        throw unknownOutcome();
+      }
+      return { operationStatus: 'applied', providerRefundId: 'ref_partial' };
+    });
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toBeDefined();
+    await env.deliver([refundEvent('evt_partial_failed', env.charge, { providerRefundId: 'ref_partial', outcome: 'failed', amount: 300 })]);
+
+    // The partial refund failed before the provider ran the full refund, which refunded the whole 1200.
+    await env.deliver([refundEvent('evt_full_whole', env.charge, { providerRefundId: 'ref_full_whole', outcome: 'succeeded', amount: 1200 })]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'full')).toMatchObject({
+      status: 'succeeded',
+      providerRefundId: 'ref_full_whole'
+    });
+    await expect(env.billfn.refundCharge({ subject: SUBJECT })).rejects.toMatchObject({
+      code: 'BILLFN_CONFLICT',
+      details: { reason: 'charge_fully_refunded' }
+    });
+    expect(env.refundCharge).toHaveBeenCalledTimes(2);
+  });
+
   it('releases a timed-out full refund by its failed event for the whole charge, after a partial refund sent later succeeded', async () => {
     const env = await setup();
     env.refundCharge.mockImplementation(async (input) => {
@@ -1179,6 +1209,36 @@ describe('refund events deferred for an answer on every processing path', () => 
     answerA({ operationStatus: 'applied', providerRefundId: 'ref_x' });
     answerB({ operationStatus: 'applied', providerRefundId: 'ref_y' });
     await Promise.all([refundA, refundB]);
+  });
+
+  it('keeps the history cursor before a deferred refund event without a queue, so the next backfill settles it', async () => {
+    const env = await setup([SUBJECT], { now: () => new Date('2026-11-30T09:00:00.000Z') });
+    const answer = heldAnswer(env);
+    const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    env.history.push(refundEvent('evt_history_unqueued', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
+    const backfill = async () => {
+      const enqueued = await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+      if (!enqueued.ok) {
+        throw new Error('expected a job');
+      }
+      const ran = await env.billfn.runReconciliationJob({ jobId: enqueued.data.job.id });
+      expect(ran.ok && ran.data.job.status).toBe('succeeded');
+    };
+
+    await backfill();
+    expect(await env.rows('reconciliationCursors')).toEqual([]);
+    expect(await env.rows('reconciliationJobs')).not.toContainEqual(expect.objectContaining({ kind: 'webhook-event' }));
+
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
+    await refund;
+    await backfill();
+
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_unqueued' }) }
+    });
+    expect(await env.rows('reconciliationCursors')).toEqual([expect.objectContaining({ cursor: HISTORY_END })]);
   });
 
   it('retries a refund event a notification history backfill deferred as its own job, after the cursor moved on', async () => {

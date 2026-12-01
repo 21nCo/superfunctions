@@ -322,14 +322,22 @@ same for `succeeded` and `failed` events, so a refund whose answer was lost is
 released by its own `refund.failed`. A partial refund agrees by its amount and
 a full refund by what the charge's other live refunds left of the total the
 provider reported when it was sent (recorded on it then, so a partial refund
-that settles later does not change it; Dodo may call that refund partial). An
+that settles later does not change it), or by what the ones still live leave
+when the event arrives (a partial refund that failed before the provider ran
+the full refund left it more); Dodo may call that refund partial. An
 event without an amount, `succeeded` or `failed` alike, agrees only with a full
 refund it does not call partial. A Dodo event without a refund id settles
-nothing. Apple's `REFUND` names no refund and no amount: when its signed
-transaction has no `revocationPercentage`, or one of 100000 (100%), the adapter
-marks it as refunding the whole transaction (`scope: "transaction"` on the
-parsed settlement); a `REFUND` with any other `revocationPercentage` (a partial
-refund, or a value that is not the number 100000) settles no refund. A whole-transaction `REFUND` settles every full refund of that transaction still
+nothing. Apple's `REFUND` names no refund and no amount, so the adapter marks
+it as refunding the whole transaction (`scope: "transaction"` on the parsed
+settlement) only when every partial-coverage signal Apple signs shows full
+coverage: a `SEATS` subtype or `multiSeatInfo.revokedSeatQuantity` must revoke
+all of the transaction's `quantity` seats, a `revocationType` must be
+`REFUND_FULL`, a `revocationPercentage` must be 100000 (100%), and an
+`advancedCommerceInfo` must give every item a `FULL` refund or refunds adding
+up to its price. Any other value of one of these fields (a seat refund,
+`REFUND_PRORATED`, a partial percentage, a prorated or custom Advanced Commerce
+refund, or a value that is not well formed) settles no refund; a transaction
+with none of them counts as whole. A whole-transaction `REFUND` settles every full refund of that transaction still
 awaiting its outcome, including Advanced Commerce revokes (whose provider
 refund id is Apple's request reference), repeated requests left to the
 customer, and a refund sent against the subscription's reference because no
@@ -342,9 +350,10 @@ rest of the event, such as its billing state, is applied, its receipt stays
 unprocessed, and the event is applied again once the answer has named its
 refund. Inline, the provider delivers it again; with a queue, the worker
 delivers its job again every 15 seconds; a notification history backfill goes
-on past it and records a `webhook-event` reconciliation job for its receipt,
-queued 15 seconds later (without a queue, run it with `runReconciliationJob`),
-which the worker retries like any deferred event. After that window an event matching one refund settles it, and
+on past it and, with a queue, queues a `webhook-event` reconciliation job for
+its receipt 15 seconds later, which the worker retries like any deferred event.
+Without a queue the backfill keeps its history cursor before that page, so the
+next backfill reads the event again and applies it. After that window an event matching one refund settles it, and
 one matching none or several changes nothing and is recorded as the
 `refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. The
 event's outcome replaces the status the provider's first answer gave (Dodo

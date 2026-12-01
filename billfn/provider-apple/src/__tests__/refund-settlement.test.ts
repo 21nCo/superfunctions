@@ -110,10 +110,18 @@ async function subscribed(options: SubscribedOptions = {}) {
    * Delivers a notification for the subscription's transaction, or for `transactionId` when given; `revocationPercentage`
    * (milliunits) marks a partial refund.
    */
-  const deliver = async (notificationUUID: string, notificationType: string, transactionId?: string, revocationPercentage?: unknown) => {
+  const deliver = async (
+    notificationUUID: string,
+    notificationType: string,
+    transactionId?: string,
+    revocationPercentage?: unknown,
+    /** Further signed transaction fields, and the notification subtype. */
+    extra: { subtype?: string; fields?: Record<string, unknown> } = {}
+  ) => {
     notification = {
       notificationUUID,
       notificationType,
+      ...(extra.subtype ? { subtype: extra.subtype } : {}),
       signedDate: Date.now(),
       data: {
         environment: 'Production',
@@ -122,7 +130,8 @@ async function subscribed(options: SubscribedOptions = {}) {
           ...(transactionId ? { transactionId } : {}),
           revocationDate: Date.now(),
           revocationReason: 0,
-          ...(revocationPercentage === undefined ? {} : { revocationPercentage })
+          ...(revocationPercentage === undefined ? {} : { revocationPercentage }),
+          ...extra.fields
         }),
         signedRenewalInfo: encodePayload({ autoRenewStatus: 0 })
       }
@@ -188,6 +197,58 @@ describe('Apple refund settlement', () => {
     await env.billfn.refundCharge({ subject: env.subject });
 
     expect((await env.deliver('notif_refund_whole', 'REFUND', undefined, revocationPercentage)).ok).toBe(true);
+
+    expect(await env.refunds()).toEqual([expect.objectContaining({ status: 'succeeded', operationStatus: 'applied' })]);
+    await expect(env.billfn.refundCharge({ subject: env.subject, subscriptionId: env.verified.subscription.id })).rejects.toMatchObject({
+      code: 'BILLFN_CONFLICT',
+      details: { reason: 'charge_fully_refunded' }
+    });
+  });
+
+  const seats = (revokedSeatQuantity: number) => ({ quantity: 3, multiSeatInfo: { revokedSeatQuantity, priceTiers: [] } });
+  const advancedCommerce = (refunds: Record<string, unknown>[]) => ({
+    advancedCommerceInfo: { requestReferenceId: 'apple-request-ref-ac', items: [{ SKU: 'pro', price: 12_000, refunds }] }
+  });
+
+  it.each([
+    ['a SEATS refund of 1 of 3 seats', { subtype: 'SEATS', fields: seats(1) }],
+    ['a SEATS refund that states no seat count', { subtype: 'SEATS' }],
+    ['a revoked seat quantity below the seat count', { fields: seats(2) }],
+    ['a REFUND_PRORATED revocation type', { fields: { revocationType: 'REFUND_PRORATED' } }],
+    ['an assignment revocation type', { fields: { revocationType: 'ASSIGNMENT_REVOKE' } }],
+    ['a prorated Advanced Commerce refund', { fields: advancedCommerce([{ refundType: 'PRORATED', refundAmount: 4_000 }]) }],
+    ['a custom Advanced Commerce refund below the price', { fields: advancedCommerce([{ refundType: 'CUSTOM', refundAmount: 11_999 }]) }],
+    ['an Advanced Commerce item without a refund', { fields: advancedCommerce([]) }]
+  ])('leaves a full refund awaiting its outcome when Apple REFUND carries no percentage but %s', async (_label, extra) => {
+    const env = await subscribed();
+    await env.billfn.refundCharge({ subject: env.subject, idempotencyKey: 'apple-partial-1' });
+
+    expect((await env.deliver('notif_refund_partial_signal', 'REFUND', undefined, undefined, extra)).ok).toBe(true);
+
+    expect(await env.refunds()).toEqual([expect.objectContaining({ status: 'requires_action', operationStatus: 'requires_action' })]);
+    const later = await env.billfn.refundCharge({
+      subject: env.subject,
+      subscriptionId: env.verified.subscription.id,
+      idempotencyKey: 'apple-partial-2'
+    });
+    expect(later.ok && later.data.refund.status).toBe('requires_action');
+  });
+
+  it.each([
+    ['a SEATS refund of every seat', { subtype: 'SEATS', fields: seats(3) }],
+    ['a REFUND_FULL revocation type', { fields: { revocationType: 'REFUND_FULL', revocationPercentage: 100_000 } }],
+    ['a full Advanced Commerce refund', { fields: advancedCommerce([{ refundType: 'FULL', refundAmount: 12_000 }]) }],
+    ['Advanced Commerce refunds adding up to the price', {
+      fields: advancedCommerce([
+        { refundType: 'PRORATED', refundAmount: 4_000 },
+        { refundType: 'CUSTOM', refundAmount: 8_000 }
+      ])
+    }]
+  ])('settles a full refund with a REFUND whose signed data shows %s', async (_label, extra) => {
+    const env = await subscribed();
+    await env.billfn.refundCharge({ subject: env.subject });
+
+    expect((await env.deliver('notif_refund_whole_signal', 'REFUND', undefined, undefined, extra)).ok).toBe(true);
 
     expect(await env.refunds()).toEqual([expect.objectContaining({ status: 'succeeded', operationStatus: 'applied' })]);
     await expect(env.billfn.refundCharge({ subject: env.subject, subscriptionId: env.verified.subscription.id })).rejects.toMatchObject({

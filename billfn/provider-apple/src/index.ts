@@ -1139,24 +1139,91 @@ function mapAppleNotificationEvent(
     billingState: state,
     // Apple's REFUND names no refund id. One that refunds the whole transaction settles that transaction's full
     // refunds awaiting their outcome, dated by Apple's signature time; a partial one settles none of them.
-    ...(transaction && notificationType === 'REFUND' && refundsWholeTransaction(transaction)
+    ...(transaction && notificationType === 'REFUND' && refundsWholeTransaction(transaction, subtype)
       ? { refund: { outcome: 'succeeded' as const, scope: 'transaction' as const, ...(signedAt ? { occurredAt: signedAt } : {}) } }
       : {}),
     raw: notification
   };
 }
 
-/** Apple's `revocationPercentage` (milliunits) for a whole-transaction refund; an absent one also means the whole. */
+/** Apple's `revocationPercentage` (milliunits) for a whole-transaction refund. */
 const WHOLE_TRANSACTION_REVOCATION_PERCENTAGE = 100_000;
 
 /**
- * Whether a refunded transaction came back whole: its `revocationPercentage` is omitted or exactly 100000. A partial
- * percentage, or a present one that is not that integer (null, a string, an out-of-range number), is not shown to be
- * whole.
+ * Whether Apple's signed data shows that a REFUND covers the whole transaction. Every partial-coverage signal Apple
+ * signs is read, and each one that is present must show full coverage:
+ * - the SEATS subtype (Apple refunded some seats of a multiseat purchase) and `multiSeatInfo.revokedSeatQuantity`:
+ *   every one of the transaction's `quantity` seats revoked;
+ * - `revocationType`: REFUND_FULL (REFUND_PRORATED, FAMILY_REVOKE, ASSIGNMENT_REVOKE or anything else is not);
+ * - `revocationPercentage`: exactly 100000;
+ * - `advancedCommerceInfo`: every item has a FULL refund, or refunds adding up to at least its price.
+ * A present signal that is malformed (null, a string, an out-of-range number) is not shown to be whole. Only a
+ * transaction that carries none of these signals counts as whole by default.
  */
-function refundsWholeTransaction(transaction: Record<string, unknown>): boolean {
-  const percentage = transaction.revocationPercentage;
-  return percentage === undefined || percentage === WHOLE_TRANSACTION_REVOCATION_PERCENTAGE;
+function refundsWholeTransaction(transaction: Record<string, unknown>, subtype: string | undefined): boolean {
+  if (!revokesEverySeat(transaction, subtype)) {
+    return false;
+  }
+  if (transaction.revocationType !== undefined && transaction.revocationType !== 'REFUND_FULL') {
+    return false;
+  }
+  if (transaction.revocationPercentage !== undefined && transaction.revocationPercentage !== WHOLE_TRANSACTION_REVOCATION_PERCENTAGE) {
+    return false;
+  }
+  return transaction.advancedCommerceInfo === undefined || refundsEveryAdvancedCommerceItem(transaction.advancedCommerceInfo);
+}
+
+/** Whether a multiseat refund revoked every seat; a transaction with no seat refund signal passes. */
+function revokesEverySeat(transaction: Record<string, unknown>, subtype: string | undefined): boolean {
+  if (transaction.multiSeatInfo === undefined) {
+    return subtype !== 'SEATS';
+  }
+  const seatInfo = asRecord(transaction.multiSeatInfo);
+  if (!seatInfo) {
+    return false;
+  }
+  if (subtype !== 'SEATS' && seatInfo.revokedSeatQuantity === undefined) {
+    return true;
+  }
+  const revoked = seatInfo.revokedSeatQuantity;
+  const quantity = transaction.quantity;
+  return isPositiveInteger(revoked) && isPositiveInteger(quantity) && revoked >= quantity;
+}
+
+/** Whether an Advanced Commerce transaction's refunds cover each of its items. */
+function refundsEveryAdvancedCommerceItem(value: unknown): boolean {
+  const items = asRecord(value)?.items;
+  if (!Array.isArray(items) || items.length === 0) {
+    return false;
+  }
+  return items.every((item) => {
+    const record = asRecord(item);
+    const refunds = record?.refunds;
+    if (!record || !Array.isArray(refunds) || refunds.length === 0) {
+      return false;
+    }
+    const entries = refunds.map(asRecord);
+    if (entries.some((entry) => entry === null)) {
+      return false;
+    }
+    const refundRecords = entries as Record<string, unknown>[];
+    if (refundRecords.some((entry) => entry.refundType === 'FULL' && entry.revokedSeatQuantity === undefined)) {
+      return true;
+    }
+    const price = record.price;
+    let refunded = 0;
+    for (const entry of refundRecords) {
+      if (!isPositiveInteger(entry.refundAmount)) {
+        return false;
+      }
+      refunded += entry.refundAmount;
+    }
+    return isPositiveInteger(price) && refunded >= price;
+  });
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
 /** Whether sandbox purchases and notifications count for this adapter. */
