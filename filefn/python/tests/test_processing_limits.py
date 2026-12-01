@@ -848,8 +848,8 @@ def test_only_a_trailer_or_cross_reference_stream_names_the_catalog() -> None:
     )
 
     assert count_pdf_pages(body + b"startxref\n0\n%%EOF\n") == 2
-    # A later trailer still names the catalog.
-    assert count_pdf_pages(body + b"trailer\n<< /Root 50 0 R >>\n%%EOF\n") == 1
+    # A later trailer naming another catalog adds its tree; it never hides one.
+    assert count_pdf_pages(body + b"trailer\n<< /Root 50 0 R >>\n%%EOF\n") == 2
     # And a /Root after the last trailer, outside one, changes nothing.
     classic = _classic_pdf(_tree(2) + decoy)
     assert count_pdf_pages(classic + b"90 0 obj\n<< /Root 50 0 R >>\nendobj\n") == 2
@@ -923,6 +923,7 @@ def pdf_opener(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
             state["opened"].append(True)
             self._mode = "RGB"
             self._size = state["size"]
+            self.n_frames = state.get("n_frames", 1)
 
         def load(self) -> Any:
             if self._im is None:
@@ -959,13 +960,67 @@ async def test_without_a_registered_pdf_decoder_no_image_loader_renders_a_pdf() 
     assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
 
 
-def _gif_header_only(screen: Any, frame: Any) -> bytes:
+def test_every_catalog_a_trailer_names_counts_toward_the_ceiling() -> None:
+    # A 101-page document, then a second catalog with a one-page tree and a
+    # trailer naming it, appended after %%EOF.
+    appended = (
+        b"500 0 obj\n<< /Type /Catalog /Pages 501 0 R >>\nendobj\n"
+        b"501 0 obj\n<< /Type /Pages /Count 1 /Kids [ 502 0 R ] >>\nendobj\n"
+        b"502 0 obj\n<< /Type /Page /Parent 501 0 R >>\nendobj\n"
+        b"trailer\n<< /Root 500 0 R >>\n%%EOF\n"
+    )
+    assert count_pdf_pages(_classic_pdf(_tree(101)) + appended) == 101
+    assert count_pdf_pages(_pillow_pdf(101) + b"\n" + appended) == 101
+    # A named catalog that does not resolve leaves the count unknown.
+    assert count_pdf_pages(_classic_pdf(_tree(2)) + b"trailer\n<< /Root 600 0 R >>\n%%EOF\n") is None
+
+
+@pytest.mark.asyncio
+async def test_a_pdf_appended_with_a_smaller_catalog_is_refused_before_rasterization(
+    pdf_opener: Dict[str, Any], render_spy: List[Any]
+) -> None:
+    appended = b"500 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\ntrailer\n<< /Root 500 0 R >>\n%%EOF\n"
+    one_page_revision = b"2 0 obj\n<< /Type /Pages /Count 1 /Kids [ 10 0 R ] >>\nendobj\n"
+    # A replaced tree object is not seen by the preflight; the decoder's count decides.
+    document = _classic_pdf(_tree(101)) + one_page_revision + appended
+    assert count_pdf_pages(document) == 1
+    pdf_opener["n_frames"] = 101
+    storage = ChunkedStorage([document])
+    service = _service(storage, [create_pdf_preview_processor()])
+    result = await service.run_processing(_input(len(document), "application/pdf"), _ctx())
+
+    assert len(pdf_opener["opened"]) == 1 and render_spy == ["small"]
+    assert storage.put_calls == []
+    assert result["rejections"] == [f"pdf-preview: {INPUT_TOO_LARGE_ERROR}"]
+    assert result["errors"] == [] and result["retryable"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_decoder_reporting_exactly_the_page_ceiling_still_renders(pdf_opener: Dict[str, Any]) -> None:
+    pdf_opener["n_frames"] = 100
+    result = await _pdf_preview(_pillow_pdf(1))
+    assert result.success is True and len(pdf_opener["opened"]) == 3
+    assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"page-rasterized"}
+
+    # A configured ceiling is applied to the decoder's count as well.
+    pdf_opener["opened"].clear()
+    lower = await _pdf_preview(_pillow_pdf(1), PdfPreviewConfig(maxPages=99))
+    assert (lower.success, lower.error, lower.artifacts, len(pdf_opener["opened"])) == (
+        False,
+        INPUT_TOO_LARGE_ERROR,
+        [],
+        1,
+    )
+
+
+def _gif_header_only(screen: Any, frame: Any, before_frame: bytes = b"") -> bytes:
     """A GIF with a logical screen and one frame descriptor, and no pixel data."""
     return (
         b"GIF89a"
         + struct.pack("<HHBBB", screen[0], screen[1], 0, 0, 0)
         + b"\x21\xfe\x03abc\x00"  # a comment extension, skipped on the way to the frame
         + b"\x21\xf9\x04\x08\x00\x00\x00\x00"  # graphic control: restore to background
+        + before_frame
         + b"\x2c"
         + struct.pack("<HHHHB", 0, 0, frame[0], frame[1], 0)
         + b"\x02\x02\x44\x01\x00\x3b"
@@ -974,9 +1029,17 @@ def _gif_header_only(screen: Any, frame: Any) -> bytes:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("run", [_thumbnail, _transform])
-@pytest.mark.parametrize("screen,frame", [((10_001, 10_000), (1, 1)), ((1, 1), (10_001, 10_000))])
+@pytest.mark.parametrize(
+    "screen,frame,before_frame",
+    [
+        ((10_001, 10_000), (1, 1), b""),
+        ((1, 1), (10_001, 10_000), b""),
+        # Bytes that start no block are skipped, by Pillow and by the check.
+        ((1, 1), (10_001, 10_000), b"\x00\x07"),
+    ],
+)
 async def test_a_gif_canvas_over_the_ceiling_is_refused_before_pillow_opens_it(
-    run: Any, screen: Any, frame: Any, monkeypatch: pytest.MonkeyPatch
+    run: Any, screen: Any, frame: Any, before_frame: bytes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from PIL import GifImagePlugin
 
@@ -988,7 +1051,7 @@ async def test_a_gif_canvas_over_the_ceiling_is_refused_before_pillow_opens_it(
         original(self)
 
     monkeypatch.setattr(GifImagePlugin.GifImageFile, "_open", spy_open)
-    result = await run(_gif_header_only(screen, frame))
+    result = await run(_gif_header_only(screen, frame, before_frame))
     assert (result.success, result.error, result.artifacts, opened) == (False, INPUT_TOO_LARGE_ERROR, [], [])
 
     small = io.BytesIO()

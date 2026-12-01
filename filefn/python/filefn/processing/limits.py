@@ -123,8 +123,10 @@ def _gif_canvas_size(source: Any) -> Tuple[int, int]:
                 int.from_bytes(descriptor[index : index + 2], "little") for index in range(0, 8, 2)
             )
             return max(width, left + frame_width), max(height, top + frame_height)
-        if introducer != b"\x21":  # the trailer, the end of the data, or not a GIF block
+        if introducer in (b"", b"\x3b"):  # the end of the data, or the trailer
             return width, height
+        if introducer != b"\x21":  # Pillow skips any other byte, and so does this walk
+            continue
         source.seek(1, 1)  # the extension label
         in_extension = True
     raise ValueError("unreadable GIF header")
@@ -208,6 +210,8 @@ _END_STREAM = b"endstream"
 # Deepest container nesting the counter follows; a document nested deeper is
 # not one it can count.
 _PDF_MAX_DEPTH = 64
+# Distinct catalogs the trailers may name; incremental updates add few.
+_PDF_MAX_ROOTS = 1024
 # The only dictionary entries a page count reads; every other value is dropped.
 _KEPT_KEYS = frozenset((b"Type", b"Count", b"Kids", b"Pages", b"Root", b"Length", b"First", b"Filter", b"DecodeParms"))
 # The entries whose array values are read (as object numbers, or one name).
@@ -359,7 +363,8 @@ class _PdfScan:
         # Only objects the page tree can use; a later revision that is not one
         # removes the earlier revision.
         self.objects: Dict[int, _PdfObject] = {}
-        self.root: Optional[int] = None
+        # Every catalog a trailer or cross-reference stream names, in any revision.
+        self.roots: Dict[int, None] = {}
         self.tokens = _PDF_TOKEN_BUDGET
         # Object-stream bytes read, inflated or stored unfiltered.
         self.object_stream_budget = _PDF_OBJECT_STREAM_BUDGET
@@ -435,7 +440,9 @@ class _PdfScan:
                     if top_level and isinstance(item, dict) and (trailer or item.get(b"Type") == b"XRef"):
                         root = item.get(b"Root")
                         if isinstance(root, _Ref):
-                            self.root = int(root)
+                            self.roots[int(root)] = None
+                            if len(self.roots) > _PDF_MAX_ROOTS:
+                                raise _Indeterminate()
                     trailer = False
                     continue
                 top = stack[-1]  # the closed value belongs to the enclosing container
@@ -564,21 +571,31 @@ class _PdfScan:
             self.parse(content, previous[1], body, inner_number=previous[0])
 
     def page_count(self) -> int:
-        catalog = self.objects.get(self.root) if self.root is not None else None
-        if catalog is None or catalog.type != b"Catalog":
+        if self.roots:
+            # Every revision's catalog counts: an appended trailer cannot hide
+            # pages a reader that follows another revision would render.
+            catalogs = [self.objects.get(root) for root in self.roots]
+        else:
             catalogs = [obj for obj in self.objects.values() if obj.type == b"Catalog"]
             if len(catalogs) != 1:
                 raise _Indeterminate()
-            catalog = catalogs[0]
-        if catalog.pages is None:
-            raise _Indeterminate()
-        top = self.objects.get(catalog.pages)
+        counted: Dict[int, int] = {}
+        for catalog in catalogs:
+            if catalog is None or catalog.type != b"Catalog" or catalog.pages is None:
+                raise _Indeterminate()
+            if catalog.pages not in counted:
+                counted[catalog.pages] = self._tree_count(catalog.pages)
+        return max(counted.values())
+
+    def _tree_count(self, pages: int) -> int:
+        top = self.objects.get(pages)
         if top is None or top.type != b"Pages":
             raise _Indeterminate()
-        pending = [catalog.pages]
+        pending = [pages]
         seen = set()
         leaves = 0
         while pending:
+            self.spend()  # the walks of all catalogs share the token budget
             number = pending.pop()
             if number in seen:  # a cycle or a shared node: not a tree
                 raise _Indeterminate()
@@ -606,8 +623,8 @@ class _PdfScan:
 def count_pdf_pages(data: bytes) -> Optional[int]:
     """Counts a PDF's pages without rendering it, or returns None when unsure.
 
-    The count comes from the active page tree: the catalog the last trailer or
-    cross-reference stream names, the latest revision of each object (including
+    The count is the largest page tree of any catalog a trailer or
+    cross-reference stream names (in any revision), using the latest revision of each object (including
     objects inside object streams, and /Kids held in array objects) and the
     larger of the tree's leaves and its declared `/Count`. Strings, comments
     and stream bodies are skipped, and escaped names are decoded. Time and
