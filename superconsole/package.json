@@ -44,6 +44,7 @@
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/svelte": "^5.2.8",
     "@superfunctions/db": "0.2.0",
+    "@superfunctions/observability": "0.0.4",
     "@types/node": "^20.19.27",
     "autoprefixer": "^10.4.21",
     "jsdom": "^26.1.0",
