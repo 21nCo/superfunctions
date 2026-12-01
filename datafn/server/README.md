@@ -819,18 +819,17 @@ What clients see:
   pull. Delete changes already in the namespace's change log keep no payload
   either (a join delete keeps its endpoints). Pass `{ tombstones: false }` to keep nothing in
   the change log when no client can sync the namespace again.
-- A grant, membership or hierarchy edge removed from another namespace is
-  revoked (`revokedAt`), then gets the delete change an unshare records
-  there, with only the fields pull reads, then is deleted. A membership or
-  hierarchy edge's change also carries the grants its removal takes away
-  (those of the membership's principal, or the edge's parent, and the
-  principals above it; never another erased principal's), so a member
-  of the erased principal, or of a principal below it, gets the revocation
-  on whatever pull page that change lands, whether it pulls during the
-  erase or after, on global or per-table pull. A hierarchy edge's carried
-  grants reach only actors below the edge, never a member of the parent
-  alone. Edges into the erased principal go before edges out of it, so a
-  retry still knows what the principals above it conferred.
+- A grant, membership or hierarchy edge removed from another namespace gets
+  the delete change an unshare or membership removal records there, with
+  only the fields pull reads.
+- Each actor of another namespace that held an erased principal (directly
+  or through the hierarchy, as pull and access checks resolve it) gets one
+  revocation change there, which only its own pull reads, on any page: it
+  revokes the records the actor could read only through the principals it
+  lost, never one it could not read. The plan is computed before those rows
+  are removed and kept in the erased namespace's idempotency rows until the
+  changes are recorded, so a retry still revokes what an interrupted call
+  removed (with `retention.idempotencyDays` set, retry within that window).
 - The namespace's sequence counter (`__datafn_meta`, or the atomic store's
   key) is kept: a reused namespace id continues above every cursor a client
   holds, instead of restarting at 1.
@@ -867,6 +866,9 @@ Behavior:
   that step's own table fails the same way: a trigger or view that
   references a missing table, the search provider or a directory fails the
   call.
+- A server without the public-links plugin still erases the default
+  `publicLink` table's rows, so the token is refused everywhere (resolving
+  reads the row). A custom `modelName` needs the plugin.
 - Requires row-level namespace isolation; otherwise it throws
   `DatafnNamespaceEraseError` with code `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`.
 - FileFn files and bytes are not DataFn data; delete them through FileFn.

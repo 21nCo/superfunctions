@@ -12,9 +12,10 @@
  * Clients learn of the erase through the change log, as they learn of any
  * delete: every erased record and join edge gets a delete change before its
  * row goes, and each grant, membership or hierarchy edge removed from a
- * surviving namespace is revoked, then gets the delete change an unshare
- * records there (a membership or edge's carrying the grants it took away),
- * then is deleted. Retained delete changes
+ * surviving namespace gets the delete change an unshare records there. Each
+ * actor of a surviving namespace that loses access through the erased
+ * principals gets one revocation change, planned before and recorded after
+ * those rows go (eraseHeldRows). Retained delete changes
  * carry no payload beyond what pull needs (a join edge's endpoints). The
  * namespace's sequence counter is kept, so those changes, and any written
  * after the namespace id is reused, sort after every cursor a client holds.
@@ -33,8 +34,14 @@ import {
   type DatafnSchema,
 } from "@datafn/core";
 import type { Adapter, RawSqlExecutor } from "@superfunctions/db";
+import type { InternalWhereClause } from "@superfunctions/db/types";
 
-import { canonicalizeActorPrincipal } from "./execution/auth/principal-resolver.js";
+import {
+  adapterPrincipalStore,
+  canonicalizeActorPrincipal,
+  resolveEffectivePrincipals,
+} from "./execution/auth/principal-resolver.js";
+import { DatafnExecutionError } from "./execution/errors.js";
 import { ensureInternalTable, listNamespacedInternalTables } from "./execution/internal-tables.js";
 import { getLegacyPermissionsTable } from "./execution/migration/spv2.js";
 import {
@@ -45,11 +52,14 @@ import {
 } from "./execution/mutation/permission-directory-outbox.js";
 import { ERASE_GRANTS_OPERATION, type DatafnErasedPermissionGrant } from "./execution/mutation/share.js";
 import { htreeFkField } from "./execution/relations/foreign-key.js";
+import { ACTOR_REVOCATIONS_RESOURCE } from "./execution/sync/pull.js";
 import type { DatafnLogger } from "./logger.js";
 import type { DatafnMultiRegionRuntimeConfig } from "./plugins/multi-region.js";
 import type { SearchProvider } from "./search-provider.js";
 
 const GLOBAL_PERMISSIONS_TABLE = "__datafn_permissions_global";
+/** The public-links plugin's table unless configured otherwise. */
+const DEFAULT_PUBLIC_LINK_MODEL = "publicLink";
 // getLegacyPermissionsTable interpolates any resource name (`client-notes`).
 const LEGACY_PERMISSIONS_PREFIX = "__datafn_permissions_";
 const PRINCIPAL_MEMBERSHIPS_TABLE = "__datafn_principal_memberships";
@@ -59,6 +69,11 @@ const OUTBOX_TABLE = "__datafn_permission_directory_outbox";
 /** Holds only the namespace's sequence counter, which the erase keeps. */
 const SYNC_META_TABLE = "__datafn_meta";
 const PAGE_SIZE = 500;
+/** The erased namespace's idempotency rows hold its erase plan (see persistPlan). */
+const IDEMPOTENCY_TABLE = "__datafn_idempotency";
+const ERASE_PLAN_MARKER = "datafn.namespace-erase.plan";
+/** Keeps a plan row and a revocation change well below a 64 KiB text column. */
+const PLAN_GRANTS_PER_PART = 25;
 
 /** The base tables of the current database or schema, by SQL dialect. */
 const LIST_TABLES_SQL: Record<RawSqlExecutor["dialect"], string> = {
@@ -67,6 +82,8 @@ const LIST_TABLES_SQL: Record<RawSqlExecutor["dialect"], string> = {
   sqlite: "SELECT name AS table_name FROM sqlite_master WHERE type = 'table'",
 };
 
+/** The fields of a grant pull needs to revoke it. */
+const GRANT_PULL_FIELDS = ["resourceType", "resourceNs", "resourceId", "principalId", "level"] as const;
 /** The fields of a held row its delete change keeps: what pull needs to revoke it. */
 const HELD_CHANGE_FIELDS: Record<string, readonly string[]> = {
   [GLOBAL_PERMISSIONS_TABLE]: ["id", "resourceType", "resourceNs", "resourceId", "principalId", "level"],
@@ -527,13 +544,24 @@ export async function eraseDatafnNamespace(
   const unsettled = { tasks: 0 };
 
   // 1. Plugin-owned storage: public links stop resolving here.
+  const erasedByHooks = new Set<string>();
   for (const hook of input.pluginHooks) {
     const removed = await hook({
       database: db,
       namespace,
       whenTableExists: (model, work, empty) => whenTableExists(db, model, namespace, work, empty),
     });
-    for (const [key, count] of Object.entries(removed)) add(key, count);
+    for (const [key, count] of Object.entries(removed)) {
+      erasedByHooks.add(key);
+      add(key, count);
+    }
+  }
+  // A server without the public-links plugin still erases the default
+  // public-link table another server's plugin writes: resolving a token reads
+  // its row, so a stale directory entry alone serves nothing.
+  if (!erasedByHooks.has(DEFAULT_PUBLIC_LINK_MODEL) && !schema.resources.some((resource) => resource.name === DEFAULT_PUBLIC_LINK_MODEL)) {
+    add(DEFAULT_PUBLIC_LINK_MODEL, await whenTableExists(db, DEFAULT_PUBLIC_LINK_MODEL, namespace,
+      () => db.deleteMany({ model: DEFAULT_PUBLIC_LINK_MODEL, where: [], namespace }), 0));
   }
 
   // 2. Grants the namespace issued, and its sharing edges. The namespace's own
@@ -570,31 +598,11 @@ export async function eraseDatafnNamespace(
     add(OUTBOX_TABLE, await db.internal.delete(OUTBOX_TABLE, [{ field: "namespace", op: "eq", value: namespace }]));
   }
 
-  // 4. Grants and edges the namespace's principals hold in other namespaces,
-  // memberships before the grants they conferred, so a member's pull revokes
-  // what the membership granted.
+  // 4. Grants, memberships and edges the namespace's principals hold in
+  // other namespaces, and a revocation for each actor that loses access
+  // through them (see eraseHeldRows).
   if (principals.length > 0) {
-    const held: Array<[string, string, readonly string[]]> = [
-      [PRINCIPAL_MEMBERSHIPS_TABLE, "actorId", actors],
-      [PRINCIPAL_MEMBERSHIPS_TABLE, "principalId", principals],
-      // Incoming edges before outgoing ones: a retry computes what an
-      // incoming edge's members lose by walking the outgoing edges left.
-      [PRINCIPAL_HIERARCHY_TABLE, "parentPrincipalId", principals],
-      [PRINCIPAL_HIERARCHY_TABLE, "principalId", principals],
-      [GLOBAL_PERMISSIONS_TABLE, "principalId", principals],
-    ];
-    // Per held namespace and principal: a removed row carries only what its
-    // own principal (and those above it) held, never another erased
-    // principal's grants, which its members could not see.
-    const lostGrants = new Map<string, Promise<Record<string, unknown>[]>>();
-    const lostGrantsIn = (heldNamespace: string, principal: string) => {
-      const key = JSON.stringify([heldNamespace, principal]);
-      if (!lostGrants.has(key)) lostGrants.set(key, grantsLostWith(input, heldNamespace, [principal]));
-      return lostGrants.get(key)!;
-    };
-    for (const [table, field, values] of held) {
-      add(table, await eraseHeldRows(input, table, field, values, unsettled, lostGrantsIn));
-    }
+    await eraseHeldRows(input, principals, actors, unsettled, add);
     // A colon-free principal (`acme`) has no actor: `in ()` is not SQL.
     for (const table of actors.length > 0 ? legacy.adapter : []) {
       add(table, await whenTableExists(crossNamespaceDb, table, undefined, () => crossNamespaceDb.deleteMany({
@@ -698,117 +706,216 @@ async function withDirectoryCleanup<T>(
   }
 }
 
-/**
- * The grants of `heldNamespace` that a removed membership or edge reached:
- * those held by `principals` (the row's principal, or an edge's parent) or
- * by a principal above them (hierarchy), read before this call removes any
- * of them. Revoked or not: pull revokes only what an actor can no longer see.
- */
-async function grantsLostWith(
-  input: NamespaceEraseInput,
-  heldNamespace: string,
-  principals: readonly string[],
-): Promise<Record<string, unknown>[]> {
-  const reached = new Set(principals);
-  for (let frontier = [...principals]; frontier.length > 0;) {
-    const edges = await whenTableExists(input.db, PRINCIPAL_HIERARCHY_TABLE, heldNamespace, () => input.db.findMany<Record<string, unknown>>({
-      model: PRINCIPAL_HIERARCHY_TABLE,
-      where: [{ field: "principalId", operator: "in", value: frontier }],
-      namespace: heldNamespace,
-    }), []);
-    frontier = [];
-    for (const edge of edges) {
-      const parent = edge.parentPrincipalId;
-      if (typeof parent === "string" && !reached.has(parent)) {
-        reached.add(parent);
-        frontier.push(parent);
-      }
-    }
-  }
-  const grants = await whenTableExists(input.db, GLOBAL_PERMISSIONS_TABLE, heldNamespace, () => input.db.findMany<Record<string, unknown>>({
-    model: GLOBAL_PERMISSIONS_TABLE,
-    where: [{ field: "principalId", operator: "in", value: [...reached] }],
-    namespace: heldNamespace,
-  }), []);
-  return grants.map((grant) => Object.fromEntries(HELD_CHANGE_FIELDS[GLOBAL_PERMISSIONS_TABLE]
-    .filter((key) => key !== "id" && grant[key] !== undefined)
-    .map((key) => [key, grant[key]])));
+/** What a namespace erase takes from one actor of a surviving namespace. */
+interface PlannedRevocation {
+  namespace: string;
+  actorId: string;
+  /** Active grants of `namespace` whose principal the actor held before and not after. */
+  lostGrants: Record<string, unknown>[];
 }
 
 /**
- * Removes the rows of `table` in any namespace whose `field` is one of
- * `values`. A row of a surviving namespace is revoked first (`revokedAt`,
- * which every access check honours), then gets the delete change an unshare
- * records there, then is deleted: a pull that reads the change already sees
- * the access gone, and a retry finds a row whose change may be missing. A
- * membership or hierarchy change carries the grants its removal takes away
- * (`lostGrants`), so a member's pull revokes them whatever page the grants'
- * own changes land on, and whether the edge that reached them still exists.
+ * Per surviving namespace, the actors whose effective principals (the
+ * resolver sync pull and access checks use) include an erased principal,
+ * and the active grants each loses: those of principals it holds now and
+ * would not hold without the erased principals' memberships and edges. The
+ * erased actors also lose their own principal's grants. Read-only.
+ */
+async function planRevocations(
+  input: NamespaceEraseInput,
+  principals: readonly string[],
+  actors: readonly string[],
+  namespaces: readonly string[],
+): Promise<PlannedRevocation[]> {
+  const { db } = input;
+  const erased = new Set(principals);
+  const erasedActors = new Set(actors);
+  const read = <T>(model: string, namespace: string, work: () => Promise<T>, empty: T) =>
+    whenTableExists(db, model, namespace, work, empty);
+  const live = adapterPrincipalStore(db, { read });
+  const remaining = adapterPrincipalStore(db, {
+    read,
+    keepMembership: (actorId, principalId) => !erasedActors.has(actorId) && !erased.has(principalId),
+    keepEdge: (edge) => !erased.has(edge.principalId) && !erased.has(edge.parentPrincipalId),
+  });
+  const planned: PlannedRevocation[] = [];
+  for (const namespace of namespaces) {
+    // Principals at or below an erased one (any edge: the resolver decides
+    // which count), and the actors that are members of one.
+    const below = new Set(principals);
+    for (let frontier = [...principals]; frontier.length > 0;) {
+      const edges = await read(PRINCIPAL_HIERARCHY_TABLE, namespace, () => db.findMany<Record<string, unknown>>({
+        model: PRINCIPAL_HIERARCHY_TABLE,
+        where: [{ field: "parentPrincipalId", operator: "in", value: frontier }],
+        namespace,
+      }), []);
+      frontier = [...new Set(edges.map((edge) => edge.principalId)
+        .filter((child): child is string => typeof child === "string" && !below.has(child)))];
+      for (const child of frontier) below.add(child);
+    }
+    const members = await read(PRINCIPAL_MEMBERSHIPS_TABLE, namespace, () => db.findMany<Record<string, unknown>>({
+      model: PRINCIPAL_MEMBERSHIPS_TABLE,
+      where: [{ field: "principalId", operator: "in", value: [...below] }],
+      namespace,
+    }), []);
+    const candidates = new Set([...actors, ...members.map((row) => row.actorId)
+      .filter((actorId): actorId is string => typeof actorId === "string")]);
+    const grantsOf = new Map<string, Promise<Record<string, unknown>[]>>();
+    for (const actorId of [...candidates].sort()) {
+      let before: string[];
+      let after: Set<string>;
+      try {
+        before = (await resolveEffectivePrincipals({ namespace, actorId, store: live })).effectivePrincipals;
+        after = new Set((await resolveEffectivePrincipals({ namespace, actorId, store: remaining })).effectivePrincipals);
+      } catch (error) {
+        // A hierarchy cycle or overflow: this actor's pulls and access checks
+        // fail the same way, so it reads nothing there to revoke.
+        if (error instanceof DatafnExecutionError && error.code === "DFQL_INVALID") continue;
+        throw error;
+      }
+      const lost = before.filter((principal) => !after.has(principal) || erased.has(principal));
+      const lostGrants: Record<string, unknown>[] = [];
+      for (const principal of lost) {
+        if (!grantsOf.has(principal)) {
+          grantsOf.set(principal, read(GLOBAL_PERMISSIONS_TABLE, namespace, () => db.findMany<Record<string, unknown>>({
+            model: GLOBAL_PERMISSIONS_TABLE,
+            where: [{ field: "principalId", operator: "eq", value: principal }],
+            namespace,
+          }), []).then((rows) => rows
+            .filter((row) => row.revokedAt === undefined || row.revokedAt === null)
+            .map((row) => Object.fromEntries(GRANT_PULL_FIELDS
+              .filter((key) => row[key] !== undefined)
+              .map((key) => [key, row[key]])))));
+        }
+        lostGrants.push(...await grantsOf.get(principal)!);
+      }
+      if (lostGrants.length > 0) planned.push({ namespace, actorId, lostGrants });
+    }
+  }
+  return planned;
+}
+
+/** The erase plan rows of `namespace`: what the held rows' removal takes from whom. */
+function planWhere(namespace: string): InternalWhereClause[] {
+  return [
+    { field: "namespace", op: "eq", value: namespace },
+    { field: "mutation_id", op: "eq", value: ERASE_PLAN_MARKER },
+  ];
+}
+
+/**
+ * Appends `planned` to the erase plan kept in the erased namespace's
+ * idempotency rows (the replay record of its erase), one row per part of at
+ * most PLAN_GRANTS_PER_PART grants: each row stands alone, and a call
+ * interrupted while writing them deleted nothing yet. `client_id` stays
+ * NULL, so no client's idempotency lookup matches them.
+ */
+async function persistPlan(input: NamespaceEraseInput, planned: readonly PlannedRevocation[]): Promise<void> {
+  await ensureInternalTable(input.db, IDEMPOTENCY_TABLE);
+  const call = globalThis.crypto.randomUUID();
+  let index = 0;
+  for (const entry of planned) {
+    for (let start = 0; start < entry.lostGrants.length; start += PLAN_GRANTS_PER_PART) {
+      await input.db.internal.create(IDEMPOTENCY_TABLE, {
+        id: `${ERASE_PLAN_MARKER}:${input.namespace}:${call}:${index++}`,
+        namespace: input.namespace,
+        client_id: null,
+        mutation_id: ERASE_PLAN_MARKER,
+        result: JSON.stringify({ ...entry, lostGrants: entry.lostGrants.slice(start, start + PLAN_GRANTS_PER_PART) }),
+        created_at: new Date().toISOString(),
+      });
+    }
+  }
+}
+
+/**
+ * Removes the grants, memberships and hierarchy edges `principals` (and
+ * their `actors`) hold in other namespaces, and tells each actor what it lost.
+ *
+ * 1. Plan, before any of those rows is touched (`planRevocations`), and
+ *    persist the plan in the erased namespace. A retry adds its own plan of
+ *    what is left (rows written since included) and reuses the earlier one,
+ *    so what an interrupted call deleted is never recomputed from partial
+ *    state.
+ * 2. Delete the rows. An active row of a surviving namespace then gets the
+ *    delete change an unshare or membership removal records there; a grant's
+ *    directory entry goes through a durable outbox task (withDirectoryCleanup).
+ * 3. Once the rows are gone, record one revocation change per planned actor
+ *    (`__datafn_actor_revocations`, which only that actor's pull acts on):
+ *    the access is already lost when a pull reads it, on any page.
+ * 4. Delete the plan.
  */
 async function eraseHeldRows(
   input: NamespaceEraseInput,
-  table: string,
-  field: string,
-  values: readonly string[],
+  principals: readonly string[],
+  actors: readonly string[],
   unsettled: { tasks: number },
-  lostGrantsIn: (heldNamespace: string, principal: string) => Promise<Record<string, unknown>[]>,
-): Promise<number> {
-  if (values.length === 0) return 0;
-  const rows = await whenTableExists(input.crossNamespaceDb, table, undefined, () => input.crossNamespaceDb.findMany<Record<string, unknown>>({
-    model: table,
-    where: [{ field, operator: "in", value: [...values] }],
-  }), []);
-  let removed = 0;
-  for (const row of rows) {
-    const rowNamespace = row[input.namespaceColumn];
-    if (typeof row.id !== "string" || typeof rowNamespace !== "string") continue;
-    const id = row.id;
-    const byId = [{ field: "id", operator: "eq" as const, value: id }];
-    if (rowNamespace !== input.namespace) {
-      const record: Record<string, unknown> = Object.fromEntries((HELD_CHANGE_FIELDS[table] ?? ["id"])
-        .filter((key) => row[key] !== undefined)
-        .map((key) => [key, row[key]]));
-      // A membership loses its principal's grants; an edge, its parent's.
-      const reached = table === PRINCIPAL_HIERARCHY_TABLE ? row.parentPrincipalId : row.principalId;
-      if (table !== GLOBAL_PERMISSIONS_TABLE) {
-        record.lostGrants = typeof reached === "string" ? await lostGrantsIn(rowNamespace, reached) : [];
-      }
-      const revoked = await whenTargetExists(tableOf(input.db, table, rowNamespace, ["revokedAt"]), async () => {
-        await input.db.updateMany({ model: table, where: byId, data: { revokedAt: Date.now() }, namespace: rowNamespace });
-        return true;
-      }, false);
-      await input.recordDeletes(rowNamespace, [{ resource: table, id, record }]);
-      // Without a revokedAt column, a pull between the change and the
-      // delete still saw the row: record the change again once it is gone.
-      if (!revoked) {
-        removed += await deleteHeldRow(input, table, row, rowNamespace, unsettled);
-        await input.recordDeletes(rowNamespace, [{ resource: table, id, record }]);
-        continue;
-      }
-    }
-    removed += await deleteHeldRow(input, table, row, rowNamespace, unsettled);
-  }
-  return removed;
-}
-
-async function deleteHeldRow(
-  input: NamespaceEraseInput,
-  table: string,
-  row: Record<string, unknown>,
-  rowNamespace: string,
-  unsettled: { tasks: number },
-): Promise<number> {
-  return withDirectoryCleanup(
-    input,
-    rowNamespace,
-    table === GLOBAL_PERMISSIONS_TABLE ? [row] : [],
-    unsettled,
-    () => input.db.deleteMany({
+  add: (table: string, count: number) => void,
+): Promise<void> {
+  const { crossNamespaceDb, namespaceColumn } = input;
+  const specs: Array<[string, string, readonly string[]]> = [
+    [PRINCIPAL_MEMBERSHIPS_TABLE, "actorId", actors],
+    [PRINCIPAL_MEMBERSHIPS_TABLE, "principalId", principals],
+    [PRINCIPAL_HIERARCHY_TABLE, "parentPrincipalId", principals],
+    [PRINCIPAL_HIERARCHY_TABLE, "principalId", principals],
+    [GLOBAL_PERMISSIONS_TABLE, "principalId", principals],
+  ];
+  const held = new Map<string, { table: string; row: Record<string, unknown>; namespace: string }>();
+  for (const [table, field, values] of specs) {
+    if (values.length === 0) continue;
+    const rows = await whenTableExists(crossNamespaceDb, table, undefined, () => crossNamespaceDb.findMany<Record<string, unknown>>({
       model: table,
-      where: [{ field: "id", operator: "eq", value: row.id }],
-      namespace: rowNamespace,
-    }),
-  );
+      where: [{ field, operator: "in", value: [...values] }],
+    }), []);
+    for (const row of rows) {
+      const rowNamespace = row[namespaceColumn];
+      if (typeof row.id !== "string" || typeof rowNamespace !== "string") continue;
+      held.set(JSON.stringify([table, rowNamespace, row.id]), { table, row, namespace: rowNamespace });
+    }
+  }
+  const surviving = [...new Set([...held.values()].map((entry) => entry.namespace))]
+    .filter((heldNamespace) => heldNamespace !== input.namespace)
+    .sort();
+  await persistPlan(input, await planRevocations(input, principals, actors, surviving));
+
+  for (const { table, row, namespace: rowNamespace } of held.values()) {
+    const removed = await withDirectoryCleanup(
+      input,
+      rowNamespace,
+      table === GLOBAL_PERMISSIONS_TABLE ? [row] : [],
+      unsettled,
+      () => input.db.deleteMany({
+        model: table,
+        where: [{ field: "id", operator: "eq", value: row.id }],
+        namespace: rowNamespace,
+      }),
+    );
+    add(table, removed);
+    // A row revoked earlier took its access away then: its change would
+    // revoke, from a member, what the member could not read.
+    const active = row.revokedAt === undefined || row.revokedAt === null;
+    if (removed > 0 && active && rowNamespace !== input.namespace) {
+      await input.recordDeletes(rowNamespace, [{
+        resource: table,
+        id: String(row.id),
+        record: Object.fromEntries((HELD_CHANGE_FIELDS[table] ?? ["id"])
+          .filter((key) => row[key] !== undefined)
+          .map((key) => [key, row[key]])),
+      }]);
+    }
+  }
+
+  // Every part this call and earlier ones planned; one a retry repeats only
+  // revokes again what is already revoked.
+  for (const row of await input.db.internal.findMany(IDEMPOTENCY_TABLE, planWhere(input.namespace))) {
+    const { namespace: heldNamespace, actorId, lostGrants } = JSON.parse(String(row.result)) as PlannedRevocation;
+    await input.recordDeletes(heldNamespace, [{
+      resource: ACTOR_REVOCATIONS_RESOURCE,
+      id: `${input.namespace}:${actorId}`,
+      record: { actorId, lostGrants },
+    }]);
+  }
+  await input.db.internal.delete(IDEMPOTENCY_TABLE, planWhere(input.namespace));
 }
 
 /**

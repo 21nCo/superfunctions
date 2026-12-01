@@ -223,27 +223,29 @@ describe("DATA-98 eraseNamespace", () => {
       expect(await directory.get(`datafn:publicLink:${aliceLinkIds[0]}`)).toBeNull();
 
       // bob's rows are all still there; his change log gained the delete of
-      // the grant alice held in his namespace, as an unshare records it (once,
-      // after the grant is revoked and before its row goes), with only the
-      // fields pull reads, and his sequence counter moved past it.
+      // the grant alice held in his namespace, as an unshare records it, and
+      // one revocation for each actor id that is alice's principal (`alice`,
+      // `user:alice`), each with only the fields pull reads; his sequence
+      // counter moved past them.
       const isMeta = (entry: { table: string }) => entry.table === "__datafn_meta";
       const afterOthers = after.filter((entry) => !belongsTo(ALICE, "alice")(entry));
       const afterKeys = new Set(afterOthers.map(key));
       expect(others.filter((entry) => !isMeta(entry) && !afterKeys.has(key(entry)))).toEqual([]);
       const nextSeq = (rows: typeof after) => rows.find((entry) => isMeta(entry) && entry.row.namespace === BOB)?.row.next_server_seq;
-      expect(nextSeq(afterOthers)).toBe(Number(nextSeq(others)) + 1);
+      expect(nextSeq(afterOthers)).toBe(Number(nextSeq(others)) + 3);
       const othersKeys = new Set(others.map(key));
       const added = afterOthers.filter((entry) => !isMeta(entry) && !othersKeys.has(key(entry)));
-      expect(added).toHaveLength(1);
-      for (const entry of added) {
-        expect(entry).toMatchObject({
-          table: "__datafn_changes",
-          row: { namespace: BOB, resource: "__datafn_permissions_global", op: "delete", record_id: `note:${BOB}:note:bob:${ALICE}` },
-        });
-        expect(Object.keys(JSON.parse(String(entry.row.record))).sort())
-          .toEqual(["id", "level", "principalId", "resourceId", "resourceNs", "resourceType"]);
-        expect(JSON.parse(String(entry.row.record))).toMatchObject({ principalId: ALICE, resourceNs: BOB });
-      }
+      expect(added.map((entry) => [entry.table, entry.row.namespace, entry.row.resource, entry.row.op, entry.row.record_id])).toEqual([
+        ["__datafn_changes", BOB, "__datafn_permissions_global", "delete", `note:${BOB}:note:bob:${ALICE}`],
+        ["__datafn_changes", BOB, "__datafn_actor_revocations", "delete", `${ALICE}:alice`],
+        ["__datafn_changes", BOB, "__datafn_actor_revocations", "delete", `${ALICE}:${ALICE}`],
+      ]);
+      const grantFields = { resourceType: "note", resourceNs: BOB, resourceId: "note:bob", principalId: ALICE, level: "viewer" };
+      expect(JSON.parse(String(added[0].row.record))).toEqual({ id: `note:${BOB}:note:bob:${ALICE}`, ...grantFields });
+      expect(added.slice(1).map((entry) => JSON.parse(String(entry.row.record)))).toEqual([
+        { actorId: "alice", lostGrants: [grantFields] },
+        { actorId: ALICE, lostGrants: [grantFields] },
+      ]);
 
       const erased = events.filter((event) => event.type === "datafn.namespace.erased");
       expect(erased).toHaveLength(1);
@@ -558,6 +560,29 @@ describe("DATA-98 eraseNamespace", () => {
         .toBe(true);
     } finally {
       await linking.server.close();
+    }
+  });
+
+  it("erases the public links of a namespace on a server without the public-links plugin, so a server with it refuses the token", async () => {
+    const { server, database, directory } = await setup();
+    const eraser = await serverFor(schema, database);
+    try {
+      const aliceToken = await seed(server, "alice");
+      const bobToken = await seed(server, "bob");
+      const [aliceLink] = await database.findMany<Row>({ model: "publicLink", where: [], namespace: ALICE });
+
+      const result = await eraser.eraseNamespace(ALICE);
+
+      expect(result.deleted.publicLink).toBe(1);
+      expect((await database.findMany<Row>({ model: "publicLink", where: [] })).map((row) => row.__ns)).toEqual([BOB]);
+      // The directory entry this server cannot reach is stale, and serves nothing.
+      expect(await directory.get(`datafn:publicLink:${String(aliceLink.id)}`)).not.toBeNull();
+      expect((await post(server, "/datafn/public-links/resolve", { token: aliceToken }, {})).status).toBe(404);
+      expect((await readNote(server, aliceToken, "note:alice")).status).toBe(403);
+      expect((await readNote(server, bobToken, "note:bob")).status).toBe(200);
+    } finally {
+      await eraser.close();
+      await server.close();
     }
   });
 

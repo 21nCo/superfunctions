@@ -1,3 +1,4 @@
+import type { Adapter } from "@superfunctions/db";
 import { DatafnExecutionError } from "../errors.js";
 import type { AuthResolverCache } from "./cache.js";
 
@@ -46,6 +47,47 @@ export function canonicalizeActorPrincipal(actorId: string): string {
     return "user:";
   }
   return normalized.includes(":") ? normalized : `user:${normalized}`;
+}
+
+const isActive = (row: Record<string, unknown>) => row.revokedAt === undefined || row.revokedAt === null;
+
+/**
+ * The resolver store sync pull reads: the namespace's active (unrevoked)
+ * memberships and hierarchy edges. DATA-98: a namespace erase resolves it,
+ * and it without the erased principals' rows (`keepMembership`, `keepEdge`),
+ * to learn what each actor loses; `read` wraps each read of a table.
+ */
+export function adapterPrincipalStore(db: Adapter, options: {
+  keepMembership?: (actorId: string, principalId: string) => boolean;
+  keepEdge?: (edge: PrincipalHierarchyEdge) => boolean;
+  read?: <T>(model: string, namespace: string, work: () => Promise<T>, empty: T) => Promise<T>;
+} = {}): PrincipalResolverStore {
+  const read = options.read ?? ((_model, _namespace, work) => work());
+  const rows = (model: string, namespace: string, field: string, value: string) =>
+    read(model, namespace, () => db.findMany<Record<string, unknown>>({
+      model,
+      where: [{ field, operator: "eq", value }],
+      namespace,
+    }), []).then((found) => found.filter(isActive));
+  return {
+    getDirectMemberships: async ({ namespace, actorId }) =>
+      (await rows("__datafn_principal_memberships", namespace, "actorId", actorId))
+        .map((row) => normalizePrincipal(row.principalId))
+        .filter((principalId): principalId is string =>
+          principalId !== null && (options.keepMembership?.(actorId, principalId) ?? true)),
+    getHierarchyParents: async ({ namespace, principalIds }) => {
+      const edges: PrincipalHierarchyEdge[] = [];
+      for (const principalId of principalIds) {
+        for (const row of await rows("__datafn_principal_hierarchy", namespace, "principalId", principalId)) {
+          const child = normalizePrincipal(row.principalId);
+          const parent = normalizePrincipal(row.parentPrincipalId);
+          const edge = child && parent ? { principalId: child, parentPrincipalId: parent } : null;
+          if (edge && (options.keepEdge?.(edge) ?? true)) edges.push(edge);
+        }
+      }
+      return edges;
+    },
+  };
 }
 
 async function loadParents(

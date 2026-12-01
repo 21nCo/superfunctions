@@ -115,7 +115,8 @@ function mutate(server: DatafnServer<Ctx>, actor: string, namespace: string, mut
 async function pull(server: DatafnServer<Ctx>, actor: string, namespace: string, cursor: string) {
   const json = await call(server, "pull", actor, namespace, { clientId: `client-${actor}`, cursor });
   const changes = json.result.changes as Array<{ resource: string; id: string; op: string; reason?: string; record?: unknown }>;
-  return { changes, nextCursor: String(json.result.nextCursor) };
+  // A page with nothing new has no next cursor: the client keeps its own.
+  return { changes, nextCursor: json.result.nextCursor === null ? cursor : String(json.result.nextCursor) };
 }
 
 describe("DATA-98 eraseNamespace and syncing clients", () => {
@@ -199,25 +200,26 @@ describe("DATA-98 eraseNamespace and syncing clients", () => {
   });
 });
 
-/** Every revoked delete of `user:bob`'s notes `actor` receives paging from its cursor, one feed change per page. */
+/** Every revoked delete of `user:bob`'s notes `actor` receives paging from its cursor, `limit` changes per page. */
 async function revokedNotes(
   server: DatafnServer<Ctx>,
   actor: string,
   protocol: "global" | "canonical",
   from: { cursor: string; cursors: Record<string, string> },
+  limit = 1,
 ): Promise<string[]> {
   const revoked: string[] = [];
   let { cursor, cursors } = from;
   for (let page = 0; page < 50; page += 1) {
     if (protocol === "global") {
-      const json = await call(server, "pull", actor, "user:bob", { clientId: `client-${actor}`, cursor, limit: 1 });
+      const json = await call(server, "pull", actor, "user:bob", { clientId: `client-${actor}`, cursor, limit });
       for (const change of json.result.changes as Array<{ id: string; op: string; reason?: string }>) {
         if (change.op === "delete" && change.reason === "revoked") revoked.push(change.id);
       }
       if (String(json.result.nextCursor) === cursor) return revoked;
       cursor = String(json.result.nextCursor);
     } else {
-      const json = await call(server, "pull", actor, "user:bob", { clientId: `client-${actor}`, cursors, limit: 1 });
+      const json = await call(server, "pull", actor, "user:bob", { clientId: `client-${actor}`, cursors, limit });
       revoked.push(...((json.result.deleted?.notes ?? []) as string[]));
       if (!json.result.hasMore) return revoked;
       cursors = json.result.cursors;
@@ -429,6 +431,203 @@ describe("DATA-98 eraseNamespace and the members of an erased principal", () => 
 
         expect(await inner.findMany({ model: "__datafn_principal_hierarchy", where: [] })).toEqual([]);
         expect(await revokedNotes(server, "dave", protocol, from)).toContain("note_parent");
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  /** Notes of `user:bob` shared with `principalId`, inserted by bob. */
+  async function sharedNotes(server: DatafnServer<Ctx>, shares: ReadonlyArray<readonly [string, string]>) {
+    for (const [id, principalId] of shares) {
+      await mutate(server, "bob", "user:bob", { operation: "insert", id, record: { title: id } });
+      await mutate(server, "bob", "user:bob", { operation: "share", id, shareWith: { principalId, level: "viewer" } });
+    }
+  }
+
+  async function row(database: Adapter, model: string, data: Record<string, unknown>) {
+    await database.create({ model, data: { __ns: "user:bob", ...data } });
+  }
+
+  const protocolsAndPages = [
+    ["global", 1], ["global", 100], ["canonical", 1], ["canonical", 100],
+  ] as const;
+
+  it.each(protocolsAndPages)(
+    "sends a member below a revoked edge into the erased principal nothing, on %s pull with %i changes a page",
+    async (protocol, limit) => {
+      const { server, database } = await sharedWithAcme();
+      try {
+        await row(database, "__datafn_principal_memberships", { id: "membership-dave", actorId: "dave", principalId: "team:x" });
+        // The edge team:x -> org:acme was revoked: dave never read note_team.
+        await row(database, "__datafn_principal_hierarchy", {
+          id: "edge-x-acme", principalId: "team:x", parentPrincipalId: "org:acme", revokedAt: 1,
+        });
+        const from = await synced(server, "dave", null);
+
+        await server.eraseNamespace("org:acme");
+
+        expect(await revokedNotes(server, "dave", protocol, from, limit)).toEqual([]);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it.each(protocolsAndPages)(
+    "revokes nothing a revoked grant or revoked membership of the erased principal gave, on %s pull with %i changes a page",
+    async (protocol, limit) => {
+      const { server, database } = await setup();
+      try {
+        await sharedNotes(server, [["note_live", "org:acme"], ["note_gone", "org:acme"], ["note_old", "org:old"]]);
+        await database.updateMany({
+          model: "__datafn_permissions_global",
+          where: [{ field: "resourceId", operator: "eq", value: "note_gone" }],
+          data: { revokedAt: 1 },
+          namespace: "user:bob",
+        });
+        await row(database, "__datafn_principal_memberships", { id: "membership-charlie", actorId: "charlie", principalId: "org:acme" });
+        // charlie's membership of org:old was revoked: it never read note_old.
+        await row(database, "__datafn_principal_memberships", {
+          id: "membership-charlie-old", actorId: "charlie", principalId: "org:old", revokedAt: 1,
+        });
+        const from = await synced(server, "charlie", "note_live");
+
+        await server.eraseNamespace("org:acme", { principalIds: ["org:acme", "org:old"] });
+
+        expect([...new Set(await revokedNotes(server, "charlie", protocol, from, limit))]).toEqual(["note_live"]);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it.each(protocolsAndPages)(
+    "keeps what a member still reaches through a surviving principal, on %s pull with %i changes a page",
+    async (protocol, limit) => {
+      const { server, database } = await setup();
+      try {
+        await sharedNotes(server, [["note_parent", "org:parent"], ["note_a", "org:a"]]);
+        await row(database, "__datafn_principal_memberships", { id: "membership-dave", actorId: "dave", principalId: "team:x" });
+        // team:x reaches org:parent through the erased org:a and the surviving org:c.
+        for (const [child, parent] of [["team:x", "org:a"], ["team:x", "org:c"], ["org:a", "org:parent"], ["org:c", "org:parent"]]) {
+          await row(database, "__datafn_principal_hierarchy", { id: `edge-${child}-${parent}`, principalId: child, parentPrincipalId: parent });
+        }
+        const from = await synced(server, "dave", "note_parent");
+
+        await server.eraseNamespace("org:a");
+
+        expect([...new Set(await revokedNotes(server, "dave", protocol, from, limit))]).toEqual(["note_a"]);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  /** A memory adapter whose next held-row delete in `user:bob` (or next revocation write) fails. */
+  function failing() {
+    const inner = memoryAdapter();
+    const fail = { heldDelete: null as null | "before" | "after", revocationWrite: false };
+    const held = new Set(["__datafn_principal_memberships", "__datafn_principal_hierarchy", "__datafn_permissions_global"]);
+    const isRevocation = (data: unknown) => (Array.isArray(data) ? data : [data])
+      .some((change) => (change as Record<string, unknown>).resource === "__datafn_actor_revocations");
+    const internal = new Proxy(inner.internal, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, receiver);
+        if (property !== "create" && property !== "createMany") return typeof value === "function" ? value.bind(target) : value;
+        return async (table: string, data: unknown) => {
+          if (fail.revocationWrite && table === "__datafn_changes" && isRevocation(data)) {
+            fail.revocationWrite = false;
+            throw new Error("connection lost");
+          }
+          return (value as (table: string, data: unknown) => Promise<unknown>).call(target, table, data);
+        };
+      },
+    });
+    const database = new Proxy(inner, {
+      get(target, property, receiver) {
+        if (property === "internal") return internal;
+        if (property !== "deleteMany") return Reflect.get(target, property, receiver);
+        return async (params: Parameters<Adapter["deleteMany"]>[0]) => {
+          const when = fail.heldDelete;
+          if (when && held.has(params.model) && params.namespace === "user:bob") {
+            fail.heldDelete = null;
+            if (when === "after") await target.deleteMany(params);
+            throw new Error("connection lost");
+          }
+          return target.deleteMany(params);
+        };
+      },
+    }) as Adapter;
+    return { inner, database, fail };
+  }
+
+  async function planRows(database: Adapter, namespace: string) {
+    return database.internal.findMany("__datafn_idempotency", [
+      { field: "namespace", op: "eq", value: namespace },
+      { field: "mutation_id", op: "eq", value: "datafn.namespace-erase.plan" },
+    ]);
+  }
+
+  it.each(["global", "canonical"] as const)(
+    "revokes, on %s pull, what a member reached through two chained erased principals after an erase interrupted after its first held delete",
+    async (protocol) => {
+      const { inner, database, fail } = failing();
+      const { server } = await setup({}, database);
+      try {
+        await sharedNotes(server, [["note_b", "org:b"]]);
+        await row(inner, "__datafn_principal_memberships", { id: "membership-dave", actorId: "dave", principalId: "team:x" });
+        // team:x -> org:a -> org:b, and both org:a and org:b are erased; the
+        // edge org:a -> org:b is the first held row the erase deletes.
+        await row(inner, "__datafn_principal_hierarchy", { id: "edge-a-b", principalId: "org:a", parentPrincipalId: "org:b" });
+        await row(inner, "__datafn_principal_hierarchy", { id: "edge-x-a", principalId: "team:x", parentPrincipalId: "org:a" });
+        const from = await synced(server, "dave", "note_b");
+
+        fail.heldDelete = "after";
+        await expect(server.eraseNamespace("org:a", { principalIds: ["org:a", "org:b"] })).rejects.toThrow("connection lost");
+        expect(await inner.findMany({ model: "__datafn_principal_hierarchy", where: [] }))
+          .toEqual([expect.objectContaining({ id: "edge-x-a" })]);
+        await server.eraseNamespace("org:a", { principalIds: ["org:a", "org:b"] });
+
+        expect(await inner.findMany({ model: "__datafn_principal_hierarchy", where: [] })).toEqual([]);
+        expect([...new Set(await revokedNotes(server, "dave", protocol, from))]).toEqual(["note_b"]);
+        expect(await planRows(inner, "org:a")).toEqual([]);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it.each(["global", "canonical"] as const)(
+    "revokes, on %s pull, from the plan kept across an erase interrupted after planning and one interrupted before recording revocations",
+    async (protocol) => {
+      const { inner, database, fail } = failing();
+      const { server } = await setup({}, database);
+      try {
+        await sharedNotes(server, [["note_team", "org:acme"]]);
+        await row(inner, "__datafn_principal_memberships", { id: "membership-charlie", actorId: "charlie", principalId: "org:acme" });
+        await row(inner, "__datafn_principal_memberships", { id: "membership-dave", actorId: "dave", principalId: "team:x" });
+        await row(inner, "__datafn_principal_hierarchy", { id: "edge-x-acme", principalId: "team:x", parentPrincipalId: "org:acme" });
+        const fromCharlie = await synced(server, "charlie");
+        const fromDave = await synced(server, "dave");
+
+        // Planned, then the first held delete fails: nothing of bob's is gone.
+        fail.heldDelete = "before";
+        await expect(server.eraseNamespace("org:acme")).rejects.toThrow("connection lost");
+        expect(await planRows(inner, "org:acme")).not.toEqual([]);
+        expect(await inner.findMany({ model: "__datafn_principal_memberships", where: [] })).toHaveLength(2);
+        // Every held row goes, then recording the first revocation fails.
+        fail.revocationWrite = true;
+        await expect(server.eraseNamespace("org:acme")).rejects.toThrow("connection lost");
+        expect(await inner.findMany({ model: "__datafn_principal_hierarchy", where: [] })).toEqual([]);
+        expect(await inner.findMany({ model: "__datafn_permissions_global", where: [] })).toEqual([]);
+        // Nothing is left to plan from: the revocations come from the kept plan.
+        await server.eraseNamespace("org:acme");
+
+        expect([...new Set(await revokedNotes(server, "charlie", protocol, fromCharlie))]).toEqual(["note_team"]);
+        expect([...new Set(await revokedNotes(server, "dave", protocol, fromDave))]).toEqual(["note_team"]);
+        expect(await planRows(inner, "org:acme")).toEqual([]);
+        expect((await server.eraseNamespace("org:acme")).total).toBe(0);
       } finally {
         await server.close();
       }
