@@ -1,0 +1,21 @@
+.github/blacksmith-trials/plan-python.json
+  s_d9799129330b91::t_a6aaef6f9a14e9 1
+.github/workflows/bs-plan-python.yml
+  s_d9799129330b91::t_47432089dfa605 69,83-84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c5795bc7402d153b1d00550f3c94111c80f53f8d",
+  "prompts": {},
+  "sessions": {
+    "s_d9799129330b91": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_d9799129330b91",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

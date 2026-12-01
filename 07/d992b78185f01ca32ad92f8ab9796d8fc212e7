@@ -1,0 +1,25 @@
+plugfn/core/README.md
+  s_fadbe07bec689e::t_1bd9230258ad6b 247,259
+plugfn/providers/src/aws-sts/grammar.ts
+  s_fadbe07bec689e::t_cd0b2d5434da1d 20-22,67-76,78-102,108-111,128,207-214,219,221,229-238
+plugfn/providers/src/aws-sts/index.ts
+  s_fadbe07bec689e::t_6da5a2161839d7 12
+plugfn/providers/tests/aws-sts/grammar.test.ts
+  s_fadbe07bec689e::t_de2e306acdc2df 2,100-103,108,139,142-154,186-191,193-195,197,199-200
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "07d992b78185f01ca32ad92f8ab9796d8fc212e7",
+  "prompts": {},
+  "sessions": {
+    "s_fadbe07bec689e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "95bdb54c-9bfd-42b3-9702-472c5df21234",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

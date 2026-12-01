@@ -1,0 +1,57 @@
+reviewfn/cli/src/panel.ts
+  s_bfa04b4fc0aea9::t_ee0fa2f86f2c5c 222-224,227,229-232
+reviewfn/core/src/panel/assembly.ts
+  s_bfa04b4fc0aea9::t_595ce828987500 86-89,91-92,95,97,102-103,109-111
+reviewfn/core/src/panel/coordinator.ts
+  s_bfa04b4fc0aea9::t_44700fd13d72cf 948-955,957,963
+reviewfn/core/src/panel/markdown.ts
+  s_bfa04b4fc0aea9::t_3e963ccb405183 5-8,11-40,45-49,52-85,90-136,139,141,144,146-148,151-152,156,158-161,168,171,175,177-180,183-186,189,193,195-199,202-203
+reviewfn/core/src/panel/render.ts
+  s_bfa04b4fc0aea9::t_eaa81fab6d56f8 2,37-40,42,49,69,87,107-110,114,119,129,134,145,166,168
+reviewfn/core/src/panel/size.ts
+  s_bfa04b4fc0aea9::t_db7ee5703ede35 2,126-128,135,137,172-174,178,286-293,296-299,302-304,306,308-322,324-325,330,333-334
+reviewfn/core/src/panel/validate.ts
+  s_bfa04b4fc0aea9::t_4c304edb0733ec 744-749,788-789,802-823,825,829,835,837,840-843,846,850-853,855,860-862,864,867,872-875,878,883-891,902-904
+reviewfn/docs/content/docs/reference/gates.md
+  s_bfa04b4fc0aea9::t_68b039785bb332 102
+reviewfn/docs/content/docs/reference/security.md
+  s_bfa04b4fc0aea9::t_6638a709819fcc 10
+reviewfn/docs/gates.md
+  s_bfa04b4fc0aea9::t_4fc72d12235448 99
+reviewfn/docs/static/llms-full.txt
+  s_427e03fb879981::t_addabb2da9d243 269,553
+reviewfn/testing/test/panel-coordinator.test.ts
+  s_bfa04b4fc0aea9::t_df798a02c8971b 193,1061
+reviewfn/cli/test/panel.test.ts
+  s_bfa04b4fc0aea9::t_763c71ead3829d 158,162-163,166-169,546-547
+reviewfn/core/test/panel-render.test.ts
+  s_bfa04b4fc0aea9::t_b41707f8a1eb27 3-4,176-179,183,188-190,232-295
+reviewfn/docs/security.md
+  s_bfa04b4fc0aea9::t_f4aa9ca725aeb3 7
+reviewfn/testing/test/panel-gates.test.ts
+  s_bfa04b4fc0aea9::t_13be8be2bdcc3d 9,154-157,161,166-168,1016-1127
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fb59bd033f7884440557f1a9f0d7215fd4d6f6a1",
+  "prompts": {},
+  "sessions": {
+    "s_427e03fb879981": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9647e4ad-e5bd-4700-8b8f-8cc6d738fb5b",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_bfa04b4fc0aea9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "319fb889-270b-464d-baae-05e6af48b077",
+        "model": "claude-sonnet-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

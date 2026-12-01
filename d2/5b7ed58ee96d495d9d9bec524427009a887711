@@ -1,0 +1,31 @@
+filefn/python/README.md
+  s_43b6940a7a84dd::t_075a9e11ac3bd7 168
+filefn/python/filefn/server/models.py
+  s_43b6940a7a84dd::t_f10285ec76d7fd 25-27,38-39
+filefn/python/filefn/server/processing/service.py
+  s_43b6940a7a84dd::t_ee4306417969f5 119-123,126-132
+filefn/python/filefn/server/schema.py
+  s_43b6940a7a84dd::t_f93addbd4c6e8f 53,72
+filefn/python/filefn/server/upload_sessions/service.py
+  s_43b6940a7a84dd::t_1349ade54f7bd8 1119-1122,1134-1140,1144,1171,1177,1197-1209,1212
+filefn/python/tests/test_processing.py
+  s_43b6940a7a84dd::t_ae277efecc09b3 1188-1222
+filefn/python/tests/test_upload_flow.py
+  s_43b6940a7a84dd::t_89feb7aea268ba 3,1556-1724
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d25b7ed58ee96d495d9d9bec524427009a887711",
+  "prompts": {},
+  "sessions": {
+    "s_43b6940a7a84dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_43b6940a7a84dd",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
