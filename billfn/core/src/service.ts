@@ -903,27 +903,15 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   /**
    * After a webhook event or replay job's run failed on a deferred settlement or a held receipt: whether that failure's
    * retry budget (on its job record, `webhookRetryExhausted`) is spent, or `force`d by the queue's delivery backstop. A
-   * spent job is marked on its record before its message is dead-lettered (`retryExhaustedAt`, and a deferred history
-   * retry `exhausted`), so a redelivery is dead-lettered without running (`exhaustedWebhookRetry`).
+   * spent job is marked `exhausted` (`deferredHistoryRetry`, one write) before its message is dead-lettered, so no
+   * backfill runs it again and a redelivery is dead-lettered without running (`exhaustedWebhookRetry`).
    */
   async function exhaustWebhookRetry(jobId: string, error: unknown, force: boolean) {
     const job = await getReconciliationJobRecord(deps, jobId);
     if (!job || job.status !== 'failed' || (!force && !webhookRetryExhausted(job, error))) {
       return force;
     }
-    if (typeof job.payload?.retryExhaustedAt !== 'string') {
-      await deps.db.updateMany({
-        model: TABLES.reconciliationJobs,
-        where: [
-          { field: 'id', operator: 'eq', value: job.id },
-          { field: 'status', operator: 'eq', value: 'failed' },
-          { field: 'updatedAt', operator: 'eq', value: job.updatedAt }
-        ],
-        data: { payload: { ...job.payload, retryExhaustedAt: toIsoString(deps.now()) } },
-        namespace: deps.namespace
-      });
-    }
-    if (job.deferredHistoryRetry && job.deferredHistoryRetry !== 'exhausted') {
+    if (job.deferredHistoryRetry !== 'exhausted') {
       await setDeferredHistoryRetry(job, 'exhausted');
       deps.metrics.track('refund.settlement.unmatched', { provider: job.provider, jobId, reason: 'deferred_retry_exhausted' });
     }
@@ -933,7 +921,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
   /** The job record of a webhook event or replay job already marked spent (`exhaustWebhookRetry`); otherwise null. */
   async function exhaustedWebhookRetry(jobId: string) {
     const job = await getReconciliationJobRecord(deps, jobId);
-    return job && (job.deferredHistoryRetry === 'exhausted' || typeof job.payload?.retryExhaustedAt === 'string') ? job : null;
+    return job?.deferredHistoryRetry === 'exhausted' ? job : null;
   }
 
   async function setDeferredHistoryRetry(job: BillFnReconciliationJob, value: 'queued' | 'exhausted') {
@@ -941,7 +929,10 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       model: TABLES.reconciliationJobs,
       where: [
         { field: 'id', operator: 'eq', value: job.id },
-        { field: 'deferredHistoryRetry', operator: 'eq', value: job.deferredHistoryRetry }
+        // A job without the marker (a live webhook event or a replay) is fenced by its record instead.
+        job.deferredHistoryRetry
+          ? { field: 'deferredHistoryRetry', operator: 'eq', value: job.deferredHistoryRetry }
+          : { field: 'updatedAt', operator: 'eq', value: job.updatedAt }
       ],
       data: { deferredHistoryRetry: value },
       namespace: deps.namespace
@@ -2004,7 +1995,16 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           message: 'webhook-event jobs are created by webhook ingestion; use webhook-replay for operations reprocessing'
         });
       }
-      const job = await enqueueReconciliationJobInternal(input);
+      // The service keeps a job's retry state (its budget, and whether it is spent); a caller cannot set it.
+      const job = await enqueueReconciliationJobInternal({
+        kind: input.kind,
+        provider: input.provider,
+        billingAccountId: input.billingAccountId,
+        subscriptionId: input.subscriptionId,
+        providerEventId: input.providerEventId,
+        cursor: input.cursor,
+        ...(input.payload ? { payload: withoutWebhookRetryBudget(input.payload) } : {})
+      });
       return ok({ job });
     },
     async getReconciliationJob(input: BillFnGetReconciliationJobRequest): Promise<BillFnReconciliationJobResponse> {
@@ -5635,6 +5635,18 @@ const WEBHOOK_EVENT_MAX_RECEIPT_CONFLICTS = 5;
  */
 const WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS = 40;
 
+/** The payload keys a webhook job's retry budget is held in (`webhookRetryBudget`). */
+const WEBHOOK_RETRY_BUDGET_KEYS = ['firstDeferredAt', 'receiptConflicts', 'receiptConflictAt'];
+
+/** A caller's job payload without the keys of a webhook job's retry budget, which only the service writes. */
+function withoutWebhookRetryBudget(payload: Record<string, unknown>) {
+  const copy = { ...payload };
+  for (const key of WEBHOOK_RETRY_BUDGET_KEYS) {
+    delete copy[key];
+  }
+  return copy;
+}
+
 /**
  * A webhook event job's retry budget, held on its job record so it survives a move between the paths that run it: when
  * its refund settlement was first deferred (`firstDeferredAt`, the decision's time), and how many runs a held receipt
@@ -5823,10 +5835,12 @@ function correlateRefundSettlement(
     return named.length > 0 ? named : 'unmatched';
   }
   // The refunds the event may be: never one admitted after the provider dated the event or BillFn received it (beyond
-  // the clock skew).
+  // the clock skew). A legacy refund's time is when its row was written, after its answer, so it is always counted.
   const bound = refundEventBound(settlement, receivedAt) ?? Infinity;
   const unnamed = entries.filter(
-    ([, entry]) => mayBeUnnamedProviderRefund(entry) && (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS <= bound
+    ([, entry]) =>
+      mayBeUnnamedProviderRefund(entry) &&
+      (entry.legacy || (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS <= bound)
   );
   // An event naming a refund no entry holds may be the one an answer still on its way will name.
   if (unnamed.some(([, entry]) => awaitsRefundAnswer(entry, now))) {
@@ -5839,8 +5853,8 @@ function correlateRefundSettlement(
     return unnamed.length === 0 ? 'unmatched' : 'ambiguous';
   }
   const [id, entry] = unnamed[0]!;
-  // Only the provider's own time places the refund (`unnamed` already admits none after it).
-  if (refundEventTime(settlement) === null) {
+  const eventTime = refundEventTime(settlement);
+  if (eventTime === null || eventTime < (Date.parse(entry.sentAt) || 0) - REFUND_EVENT_CLOCK_SKEW_MS) {
     return 'unmatched';
   }
   const agrees = agreesWithRefundSettlement(ledger, id, entry, settlement);

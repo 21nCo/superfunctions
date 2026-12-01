@@ -3636,7 +3636,7 @@ describe("deferred settlement retries end by their event's settleBy, which later
     }
     expect(interrupted).toBe(true);
     const replay = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).find((job) => job.kind === 'webhook-replay')!;
-    expect(replay).toMatchObject({ status: 'failed', attempts: 14, payload: expect.objectContaining({ retryExhaustedAt: expect.any(String) }) });
+    expect(replay).toMatchObject({ status: 'failed', attempts: 14, deferredHistoryRetry: 'exhausted' });
 
     now += 16 * 60 * 1000;
     await expect(worker.runNext()).resolves.toMatchObject({ id: replay.id, status: 'failed', attempts: 14 });
@@ -3661,6 +3661,61 @@ describe("deferred settlement retries end by their event's settleBy, which later
     clock = at(121);
     await env.deliver([event]);
     expect((await env.refunds())[0]).toMatchObject({ status: 'pending' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts a legacy refund among those an event may be whatever its row time, leaving the event ambiguous rather than settling another refund', async () => {
+    let now = at(0);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    env.refundCharge.mockRejectedValueOnce(unknownOutcome());
+    await expect(env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 })).rejects.toBeDefined();
+    // A 0.8.x instance sent B at t+0 and wrote its row once its unreadable answer came back, at t+70.
+    await storeLegacyRefund(env, {
+      id: 'rfd_legacy_b',
+      mode: 'custom',
+      amount: 300,
+      status: 'pending',
+      operationStatus: 'pending',
+      createdAt: new Date(at(70)).toISOString(),
+      updatedAt: new Date(at(70)).toISOString()
+    });
+    now = at(130);
+    await env.deliver([refundEvent('evt_b_failed', env.charge, { providerRefundId: 'ref_b', outcome: 'failed', amount: 300 }, new Date(at(5)).toISOString())]);
+
+    const rows = await env.refunds();
+    expect(rows.find((row) => row.id === 'rfd_legacy_b')).toMatchObject({ status: 'pending' });
+    const current = rows.find((row) => row.id !== 'rfd_legacy_b')!;
+    expect(current.status).toBe('pending');
+    expect(current.providerRefundId).toBeUndefined();
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs a replay enqueued with a payload naming the retry state, which BillFn keeps for itself", async () => {
+    const queue = new MemoryQueueAdapter<BillFnQueuedJob>();
+    const env = await setup([SUBJECT], { queue });
+    const worker = createBillFnReconciliationWorker(env.billfnConfig);
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await env.deliver([refundEvent('evt_reserved', env.charge, { providerRefundId: 'ref_1', outcome: 'succeeded', amount: 300 })]);
+    while (await worker.runNext()) {
+      // Drains the event's own job.
+    }
+    const enqueued = await env.billfn.enqueueReconciliationJob({
+      kind: 'webhook-replay',
+      provider: 'dodo',
+      providerEventId: 'evt_reserved',
+      payload: {
+        note: 'kept',
+        retryExhaustedAt: '2000-01-01T00:00:00.000Z',
+        firstDeferredAt: '2000-01-01T00:00:00.000Z',
+        receiptConflicts: 5,
+        receiptConflictAt: '2000-01-01T00:00:00.000Z'
+      },
+      deferredHistoryRetry: 'exhausted'
+    } as never);
+    // Only the retry budget's keys are dropped; any other key is the caller's and decides nothing.
+    expect(enqueued.ok && enqueued.data.job.payload).toEqual({ note: 'kept', retryExhaustedAt: '2000-01-01T00:00:00.000Z' });
+    expect(enqueued.ok && enqueued.data.job.deferredHistoryRetry).toBeUndefined();
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-replay', status: 'succeeded' });
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 });

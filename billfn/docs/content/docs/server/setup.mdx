@@ -394,10 +394,12 @@ for as long after its first deferral and then stopped. A webhook event job's
 held receipt stops it after 5 refusals, each counted only
 once the claim the previous one met may have expired (15 minutes). Neither
 spends the other. A job that reaches either bound is dead-lettered with a
-queue, after its job records `retryExhaustedAt` in its payload (a redelivered
-message of such a job is dead-lettered without running; a new replay is its
-own job and runs); a marked one is also set to `exhausted` and recorded as
-`refund.settlement.unmatched`, leaving its event unprocessed for an operator. After that window an event matching one refund settles it, and
+queue, after one write sets its `deferredHistoryRetry` to `exhausted` (no
+backfill runs it again, a redelivered message of it is dead-lettered without
+running, and a new replay is its own job and runs) and records it as
+`refund.settlement.unmatched`, leaving its event unprocessed for an operator.
+A job's retry budget and that mark are kept by BillFn: the payload of a job
+enqueued through the API cannot set them. After that window an event matching one refund settles it, and
 one matching none or several changes nothing and is recorded as the
 `refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. The
 event's outcome replaces the status the provider's first answer gave (Dodo
