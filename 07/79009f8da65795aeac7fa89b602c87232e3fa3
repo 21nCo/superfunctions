@@ -1,0 +1,21 @@
+langfn/README.md
+  s_28e6f3fc0f12bb::t_9b16a211bdf88d 17-18
+langfn/typescript/tests/package-contract.test.ts
+  s_28e6f3fc0f12bb::t_2dbe38b69c9e77 65-66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0779009f8da65795aeac7fa89b602c87232e3fa3",
+  "prompts": {},
+  "sessions": {
+    "s_28e6f3fc0f12bb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_28e6f3fc0f12bb",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

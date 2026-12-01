@@ -1,0 +1,23 @@
+filefn/client/src/__tests__/replay-transport.test.ts
+  s_22d60c3676c5d6::t_be97375f949a59 881-882,896-897,906,919,924,931,952-963
+filefn/client/src/client.ts
+  s_22d60c3676c5d6::t_2b7d91e8d18994 490,616
+filefn/client/src/upload-manager.ts
+  s_22d60c3676c5d6::t_91b796942a7985 438-439
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "de287c550031aa1181da5f128928c650b316eb6a",
+  "prompts": {},
+  "sessions": {
+    "s_22d60c3676c5d6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22a81-f912-7090-8ce5-bf6b9e9b9b8d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

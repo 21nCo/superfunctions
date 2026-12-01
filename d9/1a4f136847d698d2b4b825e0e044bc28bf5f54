@@ -1,0 +1,88 @@
+catchfn/typescript/src/utils/serialization.ts
+  s_233d11e8c99fe5::t_942c459fc48479 163
+catchfn/typescript/src/events.ts
+  s_233d11e8c99fe5::t_f30b2dd3542d23 49-56,124,147-160,289-290,334-338,376
+  s_233d11e8c99fe5::t_942c459fc48479 16
+  s_39a868e1585a27::t_25041b387faed0 47-48
+package-lock.json
+  s_233d11e8c99fe5::t_2290c5a4106489 7540
+catchfn/typescript/test/console.test.ts
+  s_233d11e8c99fe5::t_576661f09a8103 32,38-42,44-55,75-76,88,91-92,116-117
+  s_233d11e8c99fe5::t_bd6130ff7f47c0 78,81
+  s_233d11e8c99fe5::t_b620c664d8cbb8 168
+  s_233d11e8c99fe5::t_8806468c6e7bff 58,60-74,77,79-80,82-83
+  s_233d11e8c99fe5::t_2ca12290aee706 59
+  s_233d11e8c99fe5::t_413c6cfcca537a 102-114
+catchfn/typescript/test/errors.test.ts
+  s_233d11e8c99fe5::t_bd6130ff7f47c0 153-155,157-160,184-189,191-194,245,256
+  s_233d11e8c99fe5::t_7c1e249c9f9d17 252-255
+  s_233d11e8c99fe5::t_2ca12290aee706 169-173
+  s_233d11e8c99fe5::t_e377a183c03b61 208,257-259,261-263
+  s_233d11e8c99fe5::t_7b98865d22cc6e 246
+  s_233d11e8c99fe5::t_12a30c1cff8672 4,124-131,147-152,195,210-213,227-238,247,251,264
+  s_233d11e8c99fe5::t_a3130e78167aeb 214-224,226
+  s_233d11e8c99fe5::t_ea2ff081a7b6da 260
+  s_233d11e8c99fe5::t_453eef33b94172 239
+  s_233d11e8c99fe5::t_7167801bcfe701 240-244
+  s_233d11e8c99fe5::t_3542a9a8fb0ea3 82,103-105,108-110,132-146,156,166,174,190,196-207,250
+  s_233d11e8c99fe5::t_ed60c3e6af2398 91,96,161-165,167-168,175-183,225
+  s_233d11e8c99fe5::t_39db7618bbb3c9 248-249
+  s_233d11e8c99fe5::t_9d399d0345d920 209
+catchfn/typescript/src/index.ts
+  s_233d11e8c99fe5::t_f30b2dd3542d23 23
+catchfn/typescript/README.md
+  s_233d11e8c99fe5::t_dabe118c756b64 287,321
+  s_233d11e8c99fe5::t_bb88dbc53293b6 197-200
+  s_233d11e8c99fe5::t_12a30c1cff8672 54-55,60,68-70,76,196
+  s_233d11e8c99fe5::t_9a8a00599baced 71-75
+catchfn/typescript/test/schema.test.ts
+  s_233d11e8c99fe5::t_576661f09a8103 8,30-33
+catchfn/typescript/front-door.template.md
+  s_233d11e8c99fe5::t_3bec641a6c8cca 52-53,58,66-74,194,285,319
+  s_233d11e8c99fe5::t_1daff87ad3d79f 195-198
+catchfn/typescript/package.json
+  s_233d11e8c99fe5::t_576661f09a8103 3
+catchfn/typescript/src/collectors/errors.ts
+  s_233d11e8c99fe5::t_1daff87ad3d79f 21,43-44,46,50-52
+  s_233d11e8c99fe5::t_a2ec22d6e2647a 5,45,47-49,57,65-70
+  s_233d11e8c99fe5::t_3fabc5d9d86036 6,76-82,86-87
+  s_233d11e8c99fe5::t_573a2cd3d22aa7 83-85
+catchfn/typescript/scripts/verify-packed.mjs
+  s_233d11e8c99fe5::t_1c10ef863ccb9e 34-46
+catchfn/typescript/src/collectors/console.ts
+  s_233d11e8c99fe5::t_413c6cfcca537a 2,93-94,99
+  s_233d11e8c99fe5::t_8806468c6e7bff 6,31,82-86,95-98,100,102,104
+  s_233d11e8c99fe5::t_f30b2dd3542d23 26
+  s_233d11e8c99fe5::t_dfae6c6a6b6dde 81,87-92,101,103
+catchfn/typescript/src/utils/stack.ts
+  s_233d11e8c99fe5::t_3fabc5d9d86036 30,32-33,35,62,74
+  s_233d11e8c99fe5::t_573a2cd3d22aa7 24-25,27,31,64-67,70-73,81-84
+  s_233d11e8c99fe5::t_8806468c6e7bff 8
+  s_233d11e8c99fe5::t_a2ec22d6e2647a 2-7,9-17,19-23,26,28-29,34,36-44,47,54-61,80,85
+  s_233d11e8c99fe5::t_e8c4bdb486e75b 86-87
+  s_233d11e8c99fe5::t_1daff87ad3d79f 1,18,45-46,48-53,63,68-69,75-79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d91a4f136847d698d2b4b825e0e044bc28bf5f54",
+  "prompts": {},
+  "sessions": {
+    "s_233d11e8c99fe5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22838-82b5-7b50-b7e3-9a0c46a52173",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": null
+    },
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

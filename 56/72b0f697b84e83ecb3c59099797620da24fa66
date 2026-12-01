@@ -1,0 +1,31 @@
+langfn/COMPATIBILITY.md
+  s_bf0544926f22ca::t_0ff0c0ac0988e8 3
+langfn/docs/content/docs/getting-started.md
+  s_bf0544926f22ca::t_352ff4e8a22af0 6
+langfn/docs/content/docs/index.md
+  s_bf0544926f22ca::t_fd459de343e421 8
+langfn/docs/content/docs/operations-and-limits.md
+  s_bf0544926f22ca::t_48b25a41074cb1 6
+langfn/docs/content/docs/reference/compatibility.md
+  s_bf0544926f22ca::t_131b2436d6c6fa 6
+langfn/docs/content/docs/reference/typescript.md
+  s_bf0544926f22ca::t_01bb4929d521ce 13,16
+langfn/docs/static/llms-full.txt
+  s_bf0544926f22ca::t_da72e16af366bd 16,169,290,318,419,422
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5672b0f697b84e83ecb3c59099797620da24fa66",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

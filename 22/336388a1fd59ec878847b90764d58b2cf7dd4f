@@ -1,0 +1,21 @@
+langfn/README.md
+  s_233d11e8c99fe5::t_09183173d17378 71,75
+apifn/admin/turbo.json
+  s_233d11e8c99fe5::t_d14504778e6ca5 14,31,48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "22336388a1fd59ec878847b90764d58b2cf7dd4f",
+  "prompts": {},
+  "sessions": {
+    "s_233d11e8c99fe5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22838-82b5-7b50-b7e3-9a0c46a52173",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

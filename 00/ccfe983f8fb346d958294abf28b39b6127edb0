@@ -1,0 +1,21 @@
+.github/workflows/javascript-test-results.yml
+  s_bf0544926f22ca::t_5fb8bb02b3190f 9-14,32-34
+scripts/workflow-pins.test.mjs
+  s_bf0544926f22ca::t_f3e1c7f2814d86 5,8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "00ccfe983f8fb346d958294abf28b39b6127edb0",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

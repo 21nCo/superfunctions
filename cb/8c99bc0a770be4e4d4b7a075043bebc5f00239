@@ -1,0 +1,31 @@
+packages/oauth-core/README.md
+  s_981a15dee3ae41::t_23111d57642af1 101-102,105-107,112-115
+packages/oauth-http/package.json
+  s_981a15dee3ae41::t_00a17f6cf60d13 41
+plugfn/core/package.json
+  s_981a15dee3ae41::t_ab4b3d74835006 44
+package-lock.json
+  s_981a15dee3ae41::t_83feee3b413303 59292,59300-59350,59947,60036-60081
+packages/oauth-core/src/__tests__/redaction-entry.test.ts
+  s_981a15dee3ae41::t_55fbc8c9876daa 116
+packages/oauth-core/src/__tests__/redaction-gaps.test.ts
+  s_981a15dee3ae41::t_5d79e4d3c4e4a2 4,34-53,135-167,170-181,213-225
+packages/oauth-core/src/redaction.ts
+  s_981a15dee3ae41::t_fe18ae754b0b11 27-30,33-39,48,129-135,165,205,218,293-366,413-417,421-425,427-429,435-446,463-465,467,472,477,490-493,505,512-540,549-557
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cb8c99bc0a770be4e4d4b7a075043bebc5f00239",
+  "prompts": {},
+  "sessions": {
+    "s_981a15dee3ae41": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e56dad96-269c-44c8-8902-e1dc0c850867",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

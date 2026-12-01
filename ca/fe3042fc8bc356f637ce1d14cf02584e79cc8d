@@ -1,0 +1,23 @@
+filefn/python/filefn/server/files/service.py
+  s_e02b259892094f::t_f8ec530e570dad 250-251,253,256-257
+filefn/python/filefn/server/processing/service.py
+  s_e02b259892094f::t_5fe31b843282e1 322-324,334,341-352
+filefn/python/tests/test_processing.py
+  s_e02b259892094f::t_59c54c2e7ffaee 799-886
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cafe3042fc8bc356f637ce1d14cf02584e79cc8d",
+  "prompts": {},
+  "sessions": {
+    "s_e02b259892094f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "746057a8-457b-452f-ad06-42f6bf2f554e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,25 @@
+mdfn/components-solid/src/components-solid.test.tsx
+  s_0cd31e2d0beab9::t_2a498851703bfa 42-50,53-56
+mdfn/dom/src/dom.test.ts
+  s_0cd31e2d0beab9::t_a9bac8ab06faf8 132-143,145
+mdfn/extensions/src/extensions.test.ts
+  s_0cd31e2d0beab9::t_137dadd9ec7598 9-19
+mdfn/extensions/src/index.ts
+  s_0cd31e2d0beab9::t_8ddfd6d1b1c34d 76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "75a0737a5b43f37c87b6fe6caca1cb23700b0176",
+  "prompts": {},
+  "sessions": {
+    "s_0cd31e2d0beab9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "afa02596-c723-411f-92e3-bcb1615f32db",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

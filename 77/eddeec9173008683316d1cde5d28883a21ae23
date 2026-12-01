@@ -1,0 +1,19 @@
+mcpfn/auth/src/oauth-session-store.ts
+  s_0acfe130635d1d::t_e6ee7d47d360ad 1165,1174
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "77eddeec9173008683316d1cde5d28883a21ae23",
+  "prompts": {},
+  "sessions": {
+    "s_0acfe130635d1d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4a546376-9525-4af3-84d3-72bb1eb4b49a",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
