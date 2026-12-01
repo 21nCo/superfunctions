@@ -55,10 +55,9 @@ function readInto(headers: object, out: Pairs): boolean {
     }
     return all;
   }
-  // A plain record from any realm (its prototype is null or a realm's root Object.prototype: a script's
-  // {authorization: ...} has its VM realm's) is read by its own enumerable string properties; any other object
-  // through forEach only as a Map or native Headers (by internal slot) or Headers-like (get, append, forEach). A Set
-  // (its forEach passes each element as name and value) is unreadable, whatever methods it carries.
+  // A plain record from any realm (its prototype is null or a realm's root Object.prototype: a script's {authorization: ...} has its VM realm's) is read by
+  // its own enumerable string properties. A Map or native Headers (by internal slot) is read through its brand's intrinsic entries, never an own member (Node 18's
+  // Headers forEach reads the instance's own iterator); another object only as Headers-like (get, append, forEach). A Set is unreadable, whatever methods it carries.
   const proto = Object.getPrototypeOf(headers) as object | null;
   if (proto === null || Object.getPrototypeOf(proto) === null) {
     for (const name of ownKeys(headers, () => (all = false))) {
@@ -73,7 +72,6 @@ function readInto(headers: object, out: Pairs): boolean {
   const visit = (value: unknown, name: unknown): void => void (all = push(out, name, value) && all);
   const branded = (brand?: { has(name: string): unknown }): boolean => brand !== undefined && safeRead(() => (brand.has.call(headers, "x"), true));
   if (branded(Set.prototype)) return false;
-  // A Map or native Headers through its brand's intrinsic entries (Node 18's Headers forEach reads the instance's own iterator): no own member is read.
   for (const native of [Map.prototype, globalThis.Headers?.prototype]) if (branded(native)) { for (const [name, value] of (native as Map<unknown, unknown>).entries.call(headers)) visit(value, name); return all; }
   const { forEach, get, append } = headers as Record<string, unknown>;
   if (typeof forEach !== "function" || typeof get !== "function" || typeof append !== "function") return false;
