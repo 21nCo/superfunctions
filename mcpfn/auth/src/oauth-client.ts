@@ -123,6 +123,8 @@ const REGISTRATION_MEMORY_LIMIT = 128;
 const TOKEN_MEMORY_LIMIT = 32;
 const REFRESH_WAIT_FIRST_DELAY_MS = 10;
 const REFRESH_WAIT_MAX_DELAY_MS = 250;
+/** The redirects the SDK follows for one token request (its `fetchWithinOrigin()`). */
+const MAX_TOKEN_REDIRECTS = 5;
 const TOKEN_WRITE_ATTEMPTS = 8;
 
 /** How a token request sent through `coordinateFetch()` ended, for the save that follows it. */
@@ -397,16 +399,17 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
             grant.refreshToken,
             handed,
             signal,
-            async () => {
+            async (target?: URL) => {
               // Every caller left before it was sent: its claim is released.
               if (signal.aborted) throw new RefreshNotSent(signal.reason);
               control.sent = true;
               // Bounded by the flight's signal even when the fetch ignores it.
               // A response that arrives after the flight stopped is cancelled unread.
-              const sendOnce = async (target: string | URL) =>
-                untilAborted(cancelLate(send(target, { ...init, signal }), signal), signal);
-              return snapshotOf(await followWithinFlight(sendOnce, url, init, await sendOnce(url)), signal);
+              return snapshotOf(await untilAborted(cancelLate(send(target ?? url, { ...init, signal }), signal), signal), signal);
             },
+            // Sent with redirect "manual", as the SDK sends it: the SDK would
+            // send the grant again to a 307 or 308 within its origin.
+            init?.redirect === "manual" ? new URL(url) : undefined,
           );
           this.flightControls.set(started, control);
           this.refreshFlights.set(key, started);
@@ -818,7 +821,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     refreshToken: string,
     handed: HandedOutRefreshToken | undefined,
     signal: AbortSignal,
-    send: () => Promise<TokenResponseSnapshot>,
+    send: (target?: URL) => Promise<TokenResponseSnapshot>,
+    from?: URL,
   ): Promise<CoordinatedResult> {
     // Without compare-and-set only this instance's refreshes are shared; the
     // SDK saves the response last-writer-wins.
@@ -885,7 +889,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
           }
           return this.answerWithCurrent(base, settled);
         }
-        const result = await this.refreshUnderClaim(refreshToken, base, claim, signal, send);
+        const result = await this.refreshUnderClaim(refreshToken, base, claim, signal, send, from);
         if (result) return result;
       }
       await untilAborted(sleep(delay), signal);
@@ -931,7 +935,8 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     base: HandedOutRefreshToken,
     claim: McpFnTokenRefreshClaim,
     signal: AbortSignal,
-    send: () => Promise<TokenResponseSnapshot>,
+    send: (target?: URL) => Promise<TokenResponseSnapshot>,
+    from?: URL,
   ): Promise<CoordinatedResult | undefined> {
     const version = base.version!;
     // Every caller left while the claim was taken: it is released, never renewed.
@@ -954,13 +959,31 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       // finds this claim expired never presents the refresh token again.
       if (!await lease.dispatch()) return undefined;
       let snapshot: TokenResponseSnapshot;
+      // Once a hop was redirected, an earlier one may have consumed the
+      // refresh token: only a stored rotation then settles the claim.
+      let redirected = false;
       try {
         snapshot = await send();
+        // The SDK would send the grant again to a 307 or 308 within the
+        // request's origin (at most 5 times): it is sent here, under this
+        // claim, and only while the version is still stored and the claim held.
+        for (let hops = 0, at = from; at && hops < MAX_TOKEN_REDIRECTS; hops += 1) {
+          const target = sdkRedirectTarget(snapshot, at);
+          if (!target) break;
+          redirected = true;
+          const current = await untilAborted(this.store.getTokenRecord!(), signal);
+          if (current.version !== version || !lease.usable()) {
+            lease.keep();
+            return undefined;
+          }
+          snapshot = await send(target);
+          at = target;
+        }
       } catch (error) {
         // Sent, but its outcome is unknown: the server may have consumed the
         // refresh token. The dispatched claim is kept, so no worker presents
         // it again; they wait for a late rotation or authorize again.
-        if (!(error instanceof RefreshNotSent)) lease.keep();
+        if (redirected || !(error instanceof RefreshNotSent)) lease.keep();
         throw error instanceof RefreshNotSent ? error.reason : error;
       }
       const parsed = parseTokenResponse(snapshot);
@@ -975,7 +998,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         // a new authorization): its tokens win over this response.
         return this.answerWithCurrent(base, await this.store.getTokenRecord!());
       }
-      if (oauthErrorOf(snapshot) === "invalid_grant" && definiteOAuthError(snapshot)) {
+      if (!redirected && oauthErrorOf(snapshot) === "invalid_grant" && definiteOAuthError(snapshot)) {
         const after = await this.store.getTokenRecord!();
         if (after.version !== version && after.tokens) return this.answerWithCurrent(base, after);
         return { snapshot, rejection: { kind: "refresh", version } };
@@ -986,7 +1009,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       // did not follow, or a gateway's error, JSON or not), the server may
       // have consumed the refresh token, so the dispatched claim is kept and
       // no worker presents it again.
-      if (!definiteOAuthError(snapshot)) lease.keep();
+      if (redirected || !definiteOAuthError(snapshot)) lease.keep();
       return { snapshot };
     } finally {
       signal.removeEventListener("abort", stop);
@@ -1699,42 +1722,26 @@ async function bodyText(response: Response, signal: AbortSignal | undefined): Pr
   }
 }
 
-const MAX_TOKEN_REDIRECTS = 5;
-
 /**
- * The SDK sends a token request with `redirect: "manual"` and sends the same
- * grant again to a 307 or 308 target within the request's origin (at most 5
- * times). A refresh follows those here, inside its flight and under its
- * claim, so the SDK gets the final answer; any other redirect is the answer.
+ * The 307 or 308 target within `from`'s origin that the SDK's token request
+ * (sent with redirect "manual") sends its grant to again, as its
+ * `fetchWithinOrigin()` decides; `undefined` for any other answer.
  */
-async function followWithinFlight(
-  sendOnce: (target: string | URL) => Promise<Response>,
-  url: string | URL,
-  init: RequestInit | undefined,
-  response: Response,
-): Promise<Response> {
-  if (init?.redirect !== "manual") return response;
-  let from = new URL(url);
-  for (let followed = 0; followed < MAX_TOKEN_REDIRECTS; followed += 1) {
-    const location = response.headers.get("location");
-    if ((response.status !== 307 && response.status !== 308) || !location) return response;
-    let target: URL;
-    try {
-      target = new URL(location, from);
-    } catch {
-      return response;
-    }
-    const sameOrigin = from.protocol === target.protocol && from.hostname === target.hostname && from.port === target.port;
-    const upgraded = from.hostname === target.hostname && from.protocol === "http:" && from.port === "" &&
-      target.protocol === "https:" && target.port === "";
-    const addsUserinfo = (target.username || target.password) &&
-      (target.username !== from.username || target.password !== from.password);
-    if (addsUserinfo || !(sameOrigin || upgraded)) return response;
-    await response.body?.cancel().catch(() => undefined);
-    response = await sendOnce(target);
-    from = target;
+function sdkRedirectTarget(snapshot: TokenResponseSnapshot, from: URL): URL | undefined {
+  const location = snapshot.headers.find(([name]) => name.toLowerCase() === "location")?.[1];
+  if ((snapshot.status !== 307 && snapshot.status !== 308) || !location) return undefined;
+  let target: URL;
+  try {
+    target = new URL(location, from);
+  } catch {
+    return undefined;
   }
-  return response;
+  const sameOrigin = from.protocol === target.protocol && from.hostname === target.hostname && from.port === target.port;
+  const upgraded = from.hostname === target.hostname && from.protocol === "http:" && from.port === "" &&
+    target.protocol === "https:" && target.port === "";
+  const addsUserinfo = (target.username || target.password) &&
+    (target.username !== from.username || target.password !== from.password);
+  return !addsUserinfo && (sameOrigin || upgraded) ? target : undefined;
 }
 
 /** Cancels the body of a response that arrives after `signal` aborted: it is never read. */

@@ -2476,6 +2476,65 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     expect(server.presented).toEqual(["test-refresh-one", rotated(2).refresh_token]);
   });
 
+  it("keeps the dispatched claim when a followed redirect ends in a well-formed OAuth error, since an earlier hop may have consumed the grant", async () => {
+    const session = await authorized();
+    const store = session();
+    const moved: FetchLike = async (url) => String(url) === TOKEN_URL
+      ? new Response(null, { status: 308, headers: { location: `${TOKEN_URL}-v2` } })
+      : json(400, { error: "invalid_request" });
+    const provider = worker(store);
+    await provider.tokens();
+    const response = await fetchWithinOrigin(provider.coordinateFetch(moved))(TOKEN_URL, {
+      ...refreshRequest("test-refresh-one"),
+      redirect: "manual",
+    });
+    expect(response.status).toBe(400);
+    const { version } = await store.getTokenRecord!();
+    const now = Date.now() + 600_000;
+    await expect(store.claimTokenRefresh!({ holder: "test-other-holder", tokenVersion: version!, expiresAt: now + 30_000 }, now))
+      .resolves.toBe("dispatched");
+  });
+
+  it.each(["a sign-out", "a newer sign-in"])(
+    "never sends a redirect's hop once %s replaced the version the refresh was sent for",
+    async (change) => {
+      const session = await authorized();
+      const hops: string[] = [];
+      const moved: FetchLike = async (url) => {
+        hops.push(String(url));
+        if (change === "a sign-out") await session().clear("all");
+        else await worker(session()).saveTokens(tokenSet("newer"));
+        return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } });
+      };
+      const provider = worker(session(), { refreshClaimTtlMs: 40 });
+      await provider.tokens();
+      await fetchWithinOrigin(provider.coordinateFetch(moved))(TOKEN_URL, {
+        ...refreshRequest("test-refresh-one"),
+        redirect: "manual",
+      }).catch(() => undefined);
+      expect(hops).toEqual([TOKEN_URL]);
+      await expect(worker(session()).tokens()).resolves.toEqual(change === "a sign-out" ? undefined : tokenSet("newer"));
+    },
+  );
+
+  it("sends a grant along a same-origin redirect chain no more often than the SDK alone would", async () => {
+    const session = await authorized();
+    let hops = 0;
+    const chain: FetchLike = async () => {
+      hops += 1;
+      return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-${hops}` } });
+    };
+    let ticks = 0;
+    const provider = worker(session(), { refreshClaimTtlMs: 40, clock: () => new Date(START + 5 * ticks++) });
+    await provider.tokens();
+    await fetchWithinOrigin(provider.coordinateFetch(chain))(TOKEN_URL, {
+      ...refreshRequest("test-refresh-one"),
+      redirect: "manual",
+    }).catch(() => undefined);
+    expect(hops).toBeGreaterThan(1);
+    expect(hops).toBeLessThanOrEqual(6);
+  });
+
   it("keeps the dispatched claim on a redirect to another origin, which the SDK does not follow", async () => {
     const session = await authorized();
     const store = session();
@@ -2971,6 +3030,24 @@ describe("dispatched refresh claim retention (encrypted versioned store)", () =>
 });
 
 describe("stores without versioning", () => {
+  it("leaves a token redirect to the SDK, which sends the grant along a same-origin chain no more than 6 times", async () => {
+    const session = sharedSession("encrypted-unversioned");
+    await worker(session()).saveTokens(tokenSet("one"));
+    let hops = 0;
+    const chain: FetchLike = async () => {
+      hops += 1;
+      return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-${hops}` } });
+    };
+    const provider = worker(session());
+    await provider.tokens();
+    const response = await fetchWithinOrigin(provider.coordinateFetch(chain))(TOKEN_URL, {
+      ...refreshRequest("test-refresh-one"),
+      redirect: "manual",
+    });
+    expect(response.status).toBe(307);
+    expect(hops).toBeLessThanOrEqual(6);
+  });
+
   it("stay last-writer-wins", async () => {
     const session = sharedSession("encrypted-unversioned");
     expect(session().consistency).toBe("last-writer-wins");

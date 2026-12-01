@@ -238,8 +238,10 @@ rotation may still replace; that worker answers with the stored tokens
 instead. Only a well-formed OAuth error from the token endpoint (status 400,
 or 401 with `invalid_client`, with a valid error body; a 400 `invalid_grant`
 included) releases a sent request's claim, so another worker may present
-that refresh token again. A same-origin 307 or 308 that the SDK sends the
-grant again to is followed inside the request, under its claim. Any other
+that refresh token again. A same-origin 307 or 308 that the SDK would send
+the grant again to is followed inside the request, under its claim (at most 5
+times, and only while its token version is still stored and the claim held);
+after such a redirect only a stored rotation releases the claim. Any other
 answer (a malformed body, another redirect, another 401, or a gateway or
 proxy error, with a JSON body or not)
 and a request that fails with no answer once it was sent (a transport error,
