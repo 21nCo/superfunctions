@@ -78,6 +78,14 @@ import {
 } from "./plugins/public-links.js";
 import { getDatafnMultiRegionRuntimeConfig } from "./plugins/multi-region.js";
 import {
+  assertErasableNamespace,
+  DatafnNamespaceEraseError,
+  eraseDatafnNamespace,
+  type DatafnNamespaceEraseHook,
+  type DatafnNamespaceEraseOptions,
+  type DatafnNamespaceEraseResult,
+} from "./namespace-erase.js";
+import {
   DATAFN_ROUTING_ASSERTION_HEADER,
   DatafnRoutingError,
   prepareDatafnRoutingRequest,
@@ -175,6 +183,7 @@ type DatafnServerComposablePlugin = DatafnPlugin & {
   modelName?: string;
   withSchema?: (schema: DatafnSchema) => DatafnSchema;
   permissionDirectoryRuntime?: import("./plugins/multi-region.js").DatafnMultiRegionRuntimeConfig;
+  eraseNamespace?: DatafnNamespaceEraseHook;
   routes?: (input: {
     database: Adapter;
     crossNamespaceDatabase?: Adapter;
@@ -442,6 +451,23 @@ export interface DatafnServer<TContext = any> {
     /** REL-007: Called by WS transport on native pong frame receipt. */
     handlePong(client: WebSocketClient): void;
   };
+  /**
+   * DATA-98: erases everything DataFn stores for one namespace: resource rows
+   * (including KV and other built-ins), join rows, the change log, revisions,
+   * idempotency and seed rows, sync metadata, public links, the grants and
+   * sharing edges the namespace issued, and those its principals hold in other
+   * namespaces. Idempotent: a call after a partial failure completes the erase.
+   * Emits `datafn.namespace.erased` with the counts removed.
+   *
+   * Stop accepting the namespace's requests first (for example by revoking its
+   * sessions): a write that commits while the erase runs can leave rows that a
+   * second call removes. FileFn files are not DataFn data; erase them through
+   * FileFn. Requires a database with row-level namespace isolation.
+   */
+  eraseNamespace(
+    namespace: string,
+    options?: DatafnNamespaceEraseOptions,
+  ): Promise<DatafnNamespaceEraseResult>;
   /**
    * Graceful shutdown:
    * 1. Rejects new requests with 503
@@ -1128,6 +1154,7 @@ export async function createDatafnServer<TContext = any>(
   // applied when a namespace/auth provider is present (explicit namespace isolation).
   let db = configuredDatabase;
   const crossNamespaceDb = configuredDatabase;
+  let namespaceIsolated = false;
   const schemaIsNamespaced = isNamespaced(validatedSchema);
   const adapterHasSchemaConstraints = db?.capabilities?.schema?.constraints === true;
   const hasNamespaceProvider = !!config.namespaceProvider;
@@ -1142,6 +1169,7 @@ export async function createDatafnServer<TContext = any>(
     if (rlnConfig.enabled && db) {
       const internal = db.internal; // preserve original internal (already bypassed by wrapper, but be explicit)
       db = wrapWithRowLevelNamespace(db, rlnConfig);
+      namespaceIsolated = true;
       // Ensure internal is the original unwrapped internal
       (db as any).internal = internal;
     }
@@ -2586,11 +2614,53 @@ export async function createDatafnServer<TContext = any>(
     permissionDirectoryRetryInterval.unref?.();
   }
 
+  const eraseNamespace = async (
+    namespace: string,
+    options?: DatafnNamespaceEraseOptions,
+  ): Promise<DatafnNamespaceEraseResult> => {
+    assertErasableNamespace(namespace);
+    if (!db || !crossNamespaceDb || !namespaceIsolated) {
+      throw new DatafnNamespaceEraseError(
+        "DATAFN_NAMESPACE_ERASE_UNSUPPORTED",
+        "eraseNamespace requires a database with row-level namespace isolation",
+      );
+    }
+    const result = await eraseDatafnNamespace({
+      namespace,
+      options,
+      db,
+      crossNamespaceDb,
+      schema: schemaWithBuiltins,
+      searchResources: validatedSchema.resources
+        .filter((resource) => isIndexConfig(resource.indices) && (resource.indices.search ?? []).length > 0)
+        .map((resource) => resource.name),
+      searchProvider: config.searchProvider,
+      searchRegionId: multiRegionRuntime?.regionId,
+      pluginHooks: plugins.flatMap((plugin) =>
+        plugin.eraseNamespace ? [plugin.eraseNamespace.bind(plugin)] : []),
+      directories: permissionDirectoryRetryRuntimes,
+    });
+    logger.info("Erased namespace", {
+      operation: "namespace-erase",
+      namespace,
+      total: result.total,
+    });
+    await emitDataFnEvent({
+      domain: "datafn",
+      type: "datafn.namespace.erased",
+      severity: "info",
+      outcome: "ok",
+      metadata: { namespace, deleted: { ...result.deleted }, total: result.total },
+    });
+    return result;
+  };
+
   return {
     router,
     schema: validatedSchema,
     executor,
     search: serverSearch,
+    eraseNamespace,
     websocketHandler: {
       addClient: (client, authContext) => {
         if (multiRegionRuntime?.placement) {

@@ -785,6 +785,36 @@ import { toExpress } from "@superfunctions/http-express";
 app.use("/", toExpress(server.router));
 ```
 
+### Erasing a namespace
+
+`server.eraseNamespace(namespace, options?)` removes everything DataFn stores
+for one namespace, for example from an account-deletion job:
+
+```typescript
+const { deleted, total } = await server.eraseNamespace("user:alice");
+```
+
+It removes the namespace's resource rows (including KV and other built-ins),
+many-many join rows, change log, revisions, idempotency and seed rows, sync
+metadata and permission-directory outbox rows; its public links (with their
+directory entries) and the grants and sharing edges it issued; and the
+grants, memberships and hierarchy edges its principals hold in other
+namespaces. The namespace itself is taken as its principal (`user:alice`);
+pass `{ principalIds: ["user:alice"] }` when the namespace is not one.
+Searchable records are removed from the search provider first.
+
+- Idempotent: each step deletes by predicate, so a call after a partial
+  failure completes the erase, and a later call returns `total: 0`.
+- Public links and grants go first, so an interrupted erase stops serving
+  them before it reaches the records.
+- Emits `datafn.namespace.erased` with the rows removed per table.
+- Stop accepting the namespace's requests first (for example by revoking its
+  sessions): a write that commits during the erase can leave rows that a
+  second call removes.
+- Requires row-level namespace isolation; otherwise it throws
+  `DatafnNamespaceEraseError` with code `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`.
+- FileFn files and bytes are not DataFn data; delete them through FileFn.
+
 ---
 
 ## Exports
