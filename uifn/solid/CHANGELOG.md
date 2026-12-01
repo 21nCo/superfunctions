@@ -2,7 +2,7 @@
 
 ## 0.0.3 - 2026-11-30
 
-- Depends on `@uifn/adapter-kit` 0.0.3, `@uifn/core` 0.0.4 and `@uifn/dom` 0.0.3. No other changes.
+- Depends on `@uifn/adapter-kit` 0.0.3, `@uifn/core` 0.0.4 and `@uifn/dom` 0.0.3. Declares `@types/node` as a development dependency, which the test that uses Node APIs references, so the release build can type-check it with only this package's dependencies installed. No other changes.
 
 ## 0.0.2 - 2026-11-03
 
