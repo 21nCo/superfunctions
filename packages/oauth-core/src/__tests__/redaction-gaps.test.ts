@@ -686,20 +686,77 @@ describe("URL parse paths mask no less than free text", () => {
     }
   });
 
-  it("keeps the redirect host and an outer parameter holding an @", () => {
-    const query = "next=https://host.test&email=test-user@example.test&view=ok";
+  it("removes an embedded authority through its last @, as the URL parser reads it", () => {
+    // An `&key=` before the last `@` cannot be told apart from a password
+    // (`test-user:123&abc=…@host`), so it goes with the userinfo: fail closed.
+    const query = `next=https://host.test&email=test-user${AT}example.test&view=ok`;
+    for (const value of [`https://app.test/cb?${query}`, new URL(`https://app.test/cb?${query}`)]) {
+      expect(redactOAuthValue(value)).toBe("https://app.test/cb?next=https://example.test&view=ok");
+    }
+    expect(redactOAuthValue(`/cb?${query}`)).toBe("/cb?next=https://example.test/&view=ok");
+    // Without an `@`, an IPv6 host and a host:port before `&key=` are kept.
     for (const value of [
-      `https://app.test/cb?${query}`,
-      `see https://app.test/cb?${query}`,
-      `https://app.test/cb?next=https://[::1]&email=test-user${AT}example.test&view=ok`,
-      `https://app.test/cb?next=https://host.test:8443&email=test-user${AT}example.test&view=ok`,
+      "https://app.test/cb?next=https://[::1]:8443&view=ok&email=test-user",
+      "https://app.test/cb?next=https://host.test:8443&view=ok",
     ]) {
       expect(redactOAuthValue(value)).toBe(value);
     }
-    expect(redactOAuthValue(new URL(`https://app.test/cb?${query}`))).toBe(`https://app.test/cb?${query}`);
-    expect(redactOAuthValue(`/cb?${query}`)).toBe(
-      "/cb?next=https://host.test/&email=test-user@example.test&view=ok",
+    expect(redactOAuthValue("/cb?next=https://[::1]:8443&view=ok")).toBe("/cb?next=https://[::1]:8443/&view=ok");
+  });
+});
+
+describe("URL pre-split passes locate spans in the raw text", () => {
+  it("removes userinfo with a [ or a digit-led password before the & split", () => {
+    for (const [user, password] of [["test-user[", "test-left&test-right"], ["test-user", "123&abc=test-right"]]) {
+      const next = withUserinfo("https://", user, password, "host.test/");
+      expect(redactOAuthValue(`/cb?next=${next}&view=ok`)).toBe("/cb?next=https://host.test/&view=ok");
+      expect(redactOAuthValue(`/cb#next=${next}&view=ok`)).toBe("/cb#next=https://host.test/&view=ok");
+      for (const value of [`https://app.test/cb?next=${next}&view=ok`, new URL(`https://app.test/cb?next=${next}&view=ok`)]) {
+        expect(redactOAuthValue(value)).toBe("https://app.test/cb?next=https://host.test/&view=ok");
+      }
+    }
+  });
+
+  it("masks a credential quoted with %22 or %27 whole", () => {
+    for (const quote of ["%22", "%27"]) {
+      const quoted = `${quote}test-left&test-right${quote}`;
+      expect(redactOAuthValue(`/cb?token=${quoted}&view=ok`)).toBe("/cb?token=[REDACTED]&view=ok");
+      expect(redactOAuthValue(`/cb#token=${quoted}&view=ok`)).toBe("/cb#token=[REDACTED]&view=ok");
+      expect(redactOAuthValue(`/cb?redirect=${encodeURIComponent(`/x?token=${quoted}&view=ok`)}`))
+        .toBe("/cb?redirect=%2Fx%3Ftoken%3D%5BREDACTED%5D%26view%3Dok");
+      for (const value of [`https://app.test/cb?token=${quoted}&view=ok`, `see https://app.test/cb?token=${quoted}&view=ok`]) {
+        expect(redactOAuthValue(value)).toBe(value.replace(quoted, "%5BREDACTED%5D"));
+      }
+    }
+    for (const quote of ['"', "'"]) {
+      expect(redactOAuthValue(new URL(`https://app.test/cb?token=${quote}test-left&test-right${quote}&view=ok`)))
+        .toBe("https://app.test/cb?token=%5BREDACTED%5D&view=ok");
+    }
+  });
+
+  it("masks a quoted path credential holding a ? before choosing the query", () => {
+    expect(redactOAuthValue('https://h.test/p;token="test-left?test-right"/x?view=ok')).toBe(
+      "https://h.test/p;token=[REDACTED]?view=ok",
     );
+  });
+
+  it("keeps the bytes of public parameters next to a masked quoted credential", () => {
+    const value = "https://h.test/?token=%22test-left&test-right%22&view=ok+&next=a+b&x=%27y%27";
+    const expected = "https://h.test/?token=%5BREDACTED%5D&view=ok+&next=a+b&x=%27y%27";
+    expect(redactOAuthValue(value)).toBe(expected);
+    expect(redactOAuthValue(new URL(value))).toBe(expected);
+  });
+
+  it("masks the parameters after an authorization scheme with encoded padding", () => {
+    for (const scheme of ["Digest%20", "Digest+", "Digest%09"]) {
+      expect(redactOAuthValue(`see https://app.test/#authorization=${scheme} username=test-user response=${LINK}`))
+        .toBe("see https://app.test/ [REDACTED]");
+    }
+  });
+
+  it("ends an unquoted credential value at a lone carriage return", () => {
+    expect(redactOAuthValue(`token=${LINK}\rstatusCode=500`)).toBe("token=[REDACTED]\rstatusCode=500");
+    expect(redactOAuthValue(`oauthCode=${CODE}\rstatusCode=500`)).toBe("oauthCode=[REDACTED]\rstatusCode=500");
   });
 });
 
@@ -839,6 +896,22 @@ describe("linear-time redaction", () => {
       `https://app.test/cb?${"next=https://a:".repeat(Math.floor(ONE_MB / 15))}`,
       `https://h.test/${"\u0001x@".repeat(Math.floor(ONE_MB / 3))}`,
       `see https://h.test/ ${'a+token="x&'.repeat(Math.floor(ONE_MB / 11))}`,
+    ]) {
+      const { elapsed } = timed(value);
+      expect(elapsed).toBeLessThan(BOUND_MS);
+    }
+  });
+
+  it(`redacts 1 MB of URL-ending key runs, userinfo and encoded quotes within ${BOUND_MS} ms`, () => {
+    // A key pattern re-run after a backward walk, a backtracking userinfo
+    // pattern and a closing-quote search per opener were polynomial.
+    for (const value of [
+      `see https://h.test/${"-".repeat(ONE_MB)}`,
+      `see ${"https://h.test/a-".repeat(Math.floor(ONE_MB / 17))}${"-".repeat(1024)}=`,
+      `/cb?${`next=https://a[:b&c${AT}`.repeat(Math.floor(ONE_MB / 21))}`,
+      `https://app.test/cb?${`next=https://a[:b&c${AT}`.repeat(Math.floor(ONE_MB / 21))}`,
+      `/cb?${"token=%22".repeat(Math.floor(ONE_MB / 9))}`,
+      `https://app.test/cb?${"token=+%20%22a".repeat(Math.floor(ONE_MB / 14))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);
