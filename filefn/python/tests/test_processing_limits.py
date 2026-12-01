@@ -2520,6 +2520,9 @@ _HUGE_FRAME_ONLY = _SMALL_SCREEN + b"\x2c" + struct.pack("<HHHHB", 0, 0, 60_000,
     [
         # A frame descriptor over the ceiling, cut off before its pixel data.
         _HUGE_FRAME_ONLY,
+        # Only the descriptor's extent (8 bytes, no packed flags byte): Pillow
+        # sizes its canvas from these before it reads the ninth byte.
+        _HUGE_FRAME_ONLY[:-1],
         # Only the logical screen's dimensions (10 to 12 bytes of header).
         b"GIF89a" + struct.pack("<HH", 60_000, 60_000),
         b"GIF89a" + struct.pack("<HHB", 60_000, 60_000, 0),
@@ -2549,6 +2552,9 @@ async def test_a_truncated_gif_is_refused_by_the_dimensions_read_before_it_ends(
     "data",
     [
         _SMALL_SCREEN + b"\x2c" + struct.pack("<HHHHB", 0, 0, 8, 8, 0),
+        _SMALL_SCREEN + b"\x2c" + struct.pack("<HHHH", 0, 0, 8, 8),
+        # Seven descriptor bytes: the extent is incomplete, so nothing is sized.
+        _HUGE_FRAME_ONLY[:-2],
         b"GIF89a" + struct.pack("<HH", 8, 8),
     ],
 )
@@ -2575,3 +2581,62 @@ async def test_artifact_fields_are_validated_before_they_are_published() -> None
     assert [e.split(":")[0] for e in result["errors"]] == ["bad"]
     assert storage.put_calls == [f"{SOURCE_KEY}.text", f"{SOURCE_KEY}.decoder"]
     assert result["rejections"] == [] and result["artifactsCreated"] == 2
+
+
+# --- Round 10: artifact data is copied into exact bytes inside the refusal scope
+
+
+class LimitOnLenBytes(bytes):
+    """Artifact data whose own size hits a limit when it is measured."""
+
+    def __len__(self) -> int:
+        _pixel_check()
+        return 0
+
+
+class LyingLenBytes(bytes):
+    def __len__(self) -> int:
+        return 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sized_first", [True, False])
+async def test_a_refusal_raised_while_artifact_data_is_measured_is_terminal(sized_first: bool) -> None:
+    storage = ChunkedStorage([b"a" * 4])
+    artifact = SimpleNamespace(
+        kind="sized", data=LimitOnLenBytes(b"data"), mimeType="application/octet-stream", storageKey=f"{SOURCE_KEY}.sized", metadata=None
+    )
+    processors: List[Any] = [CatchingProcessor("sized", SimpleNamespace(success=True, artifacts=[artifact], error=None)), DecodingProcessor()]
+    service = _service(storage, processors if sized_first else processors[::-1])
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    assert [r.split(":")[0] for r in result["rejections"]] == ["sized"]
+    _assert_refused_job_published_nothing(storage, service, result)
+
+
+@pytest.mark.asyncio
+async def test_published_artifact_data_is_exact_bytes_of_its_reported_size() -> None:
+    put_types: List[type] = []
+
+    class RecordingStorage(ChunkedStorage):
+        async def put_object(self, key: str, data: Any, metadata: Any = None, target: Any = None) -> Dict[str, Any]:
+            put_types.append(type(data))
+            return await super().put_object(key, data, metadata, target)
+
+    storage = RecordingStorage([b"a" * 4])
+    plain = SimpleNamespace(kind="plain", data=bytearray(b"abc"), mimeType="text/plain", storageKey=f"{SOURCE_KEY}.plain", metadata=None)
+    sub = SimpleNamespace(kind="sub", data=type("Sub", (bytes,), {})(b"abcd"), mimeType="text/plain", storageKey=f"{SOURCE_KEY}.sub", metadata=None)
+    lying = SimpleNamespace(kind="lying", data=LyingLenBytes(b"abcd"), mimeType="text/plain", storageKey=f"{SOURCE_KEY}.lying", metadata=None)
+    processors: List[Any] = [
+        CatchingProcessor("ok", SimpleNamespace(success=True, artifacts=[plain, sub], error=None)),
+        CatchingProcessor("lying", SimpleNamespace(success=True, artifacts=[lying], error=None)),
+    ]
+    service = _service(storage, processors)
+
+    result = await service.run_processing(_input(4), _ctx())
+
+    # A size the data contradicts is that processor's failure; the rest publish as plain bytes.
+    assert [e.split(":")[0] for e in result["errors"]] == ["lying"]
+    assert storage.put_calls == [f"{SOURCE_KEY}.plain", f"{SOURCE_KEY}.sub"]
+    assert put_types == [bytes, bytes]

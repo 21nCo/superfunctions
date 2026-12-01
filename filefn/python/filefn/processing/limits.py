@@ -248,7 +248,7 @@ def _check_gif_header(source: Any, maximum: int) -> None:
     finally:
         source.seek(start)
     descriptor = recorder.descriptor
-    if descriptor is not None and len(descriptor) == 9:
+    if descriptor is not None and len(descriptor) >= 8:
         left, top, frame_width, frame_height = (int.from_bytes(descriptor[index : index + 2], "little") for index in range(0, 8, 2))
         ensure_pixels_within((max(width, left + frame_width), max(height, top + frame_height)), maximum)
     if failure is not None:

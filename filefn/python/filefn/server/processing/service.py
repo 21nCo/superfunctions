@@ -239,15 +239,23 @@ def _result_status(result: Any) -> Tuple[bool, Optional[str], List[Any]]:
     lists that as the processor's failure. Each artifact's fields are read
     here too, inside the processor's refusal scope, and validated there, so
     nothing a processor returned is evaluated for the first time (and no
-    non-bytes data is handed to storage) while it is published.
+    non-bytes data is handed to storage) while it is published. Validation
+    keeps a bytes subclass, so its size is read and its data copied into exact
+    bytes here, and publication (len, put_object) runs no processor code.
     """
     if result.success:
-        return True, None, [
-            ProcessorOutputArtifact.model_validate(
+        snapshots = []
+        for artifact in result.artifacts:
+            snapshot = ProcessorOutputArtifact.model_validate(
                 {field: getattr(artifact, field) for field in ProcessorOutputArtifact.model_fields}
             )
-            for artifact in result.artifacts
-        ]
+            if type(snapshot.data) is not bytes:
+                size = len(snapshot.data)
+                snapshot.data = memoryview(snapshot.data).tobytes()
+                if len(snapshot.data) != size:
+                    raise ValueError(f"artifact {snapshot.kind!r} reports {size} bytes of data but holds {len(snapshot.data)}")
+            snapshots.append(snapshot)
+        return True, None, snapshots
     error = result.error
     return False, str(error) if error else None, []
 
