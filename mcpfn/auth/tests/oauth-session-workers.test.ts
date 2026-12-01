@@ -2892,6 +2892,84 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
   });
 
+  it("refreshes the current version under its own claim, never through a continuation an earlier version left, even after a refresh without a redirect", async () => {
+    const session = await authorized();
+    const store = session();
+    const server = authorizationServer({ rotate: false });
+    const hops: string[] = [];
+    const redirectOnce: FetchLike = async (url, init) => {
+      hops.push(String(url));
+      if (hops.length === 1) return new Response(null, { status: 307, headers: { location: "next" } });
+      return server.fetchFn(url, init);
+    };
+    let now = Date.now();
+    const provider = worker(store, { refreshClaimTtlMs: 200, clock: () => new Date(now) });
+    await provider.tokens();
+    const fetchFn = provider.coordinateFetch(redirectOnce);
+    const form = refreshRequest("test-refresh-one");
+    expect((await fetchFn(TOKEN_URL, { ...form, redirect: "manual" })).status).toBe(307);
+    await worker(store, { clock: () => new Date(now) }).saveTokens({ ...tokenSet("one"), access_token: "test-access-newer" });
+    now += 600_000;
+    await provider.tokens();
+    expect((await fetchFn(TOKEN_URL, { ...form, redirect: "manual" })).status).toBe(200);
+    await provider.tokens();
+    const fresh = await fetchFn("https://login.example.com/next", { ...form, redirect: "manual" });
+    await expect(fresh.json()).resolves.toMatchObject({ access_token: "test-access-r3" });
+    expect(hops).toEqual([TOKEN_URL, TOKEN_URL, "https://login.example.com/next"]);
+    expect(server.presented).toEqual(["test-refresh-one", "test-refresh-one"]);
+  });
+
+  it("refuses to share a redirected refresh with a request whose options differ, so its grant goes out once", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const hops: string[] = [];
+    const moved: FetchLike = async (url, init) => {
+      hops.push(String(url));
+      if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } });
+      return server.fetchFn(url, init);
+    };
+    const provider = worker(session());
+    await provider.tokens();
+    const sdkFetch = fetchWithinOrigin(provider.coordinateFetch(moved));
+    const release = server.hold();
+    const settled = Promise.allSettled([
+      sdkFetch(TOKEN_URL, { ...refreshRequest("test-refresh-one"), credentials: "include" }),
+      sdkFetch(TOKEN_URL, { ...refreshRequest("test-refresh-one"), credentials: "omit" }),
+    ]);
+    await server.firstArrival;
+    release();
+    const outcomes = await settled;
+    expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.find((outcome) => outcome.status === "rejected"))
+      .toMatchObject({ reason: { code: "MCPFN_OAUTH_REFRESH_REDIRECT_NOT_SHARED" } });
+    expect(hops).toEqual([TOKEN_URL, `${TOKEN_URL}-v2`]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+  });
+
+  it("keeps a redirect's only continuation when its caller leaves before it is sent, so a later request sends it on", async () => {
+    const session = await authorized();
+    const server = authorizationServer();
+    const hops: string[] = [];
+    const moved: FetchLike = async (url, init) => {
+      hops.push(String(url));
+      if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } });
+      return server.fetchFn(url, init);
+    };
+    const provider = worker(session());
+    await provider.tokens();
+    const fetchFn = provider.coordinateFetch(moved);
+    const init: RequestInit = { ...refreshRequest("test-refresh-one"), redirect: "manual" };
+    expect((await fetchFn(TOKEN_URL, init)).status).toBe(307);
+    const leaving = new AbortController();
+    const left = fetchFn(`${TOKEN_URL}-v2`, { ...init, signal: leaving.signal });
+    leaving.abort(new Error("test-caller-left"));
+    await expect(left).rejects.toThrow("test-caller-left");
+    expect((await fetchFn(`${TOKEN_URL}-v2`, { ...init })).status).toBe(200);
+    expect(hops).toEqual([TOKEN_URL, `${TOKEN_URL}-v2`]);
+    expect(server.presented).toEqual(["test-refresh-one"]);
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+  });
+
   it.each([
     ["a redirected 401 invalid_client", true, 401, "invalid_client"],
     ["a redirected unauthorized_client", true, 400, "unauthorized_client"],

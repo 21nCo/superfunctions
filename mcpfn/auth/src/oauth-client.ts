@@ -221,7 +221,7 @@ interface RedirectedRefresh {
    * The request sent on, once one started: only the same request, to the
    * same URL through the same fetch, joins it, and only until it settles.
    */
-  hop?: { flight: Promise<CoordinatedResult>; send: FetchLike; request: string };
+  hop?: { flight: Promise<CoordinatedResult>; send: FetchLike; url: string; init: RequestInit };
   /** Its request was answered: a later request is coordinated anew. */
   settled?: boolean;
 }
@@ -432,10 +432,18 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
         // The SDK built the request with the session's registration. It goes out as built.
         const body = init!.body as URLSearchParams;
         const sentTo = urlOf(url);
-        const redirect = this.takeContinuation(body, init!, sentTo);
-        result = redirect
-          ? await this.sendRedirectedRefresh(grant.refreshToken, redirect, send, sentTo!.href, init!)
-          : await this.sendRefresh(grant.refreshToken, send, url, init!);
+        const binding = this.takeContinuation(body, init!, sentTo, this.handedOut.get(grant.refreshToken)?.version);
+        if (binding) {
+          try {
+            result = await this.sendRedirectedRefresh(grant.refreshToken, binding.redirect, send, sentTo!.href, init!);
+          } catch (error) {
+            // Stopped before it was sent: the continuation stays available.
+            if (!binding.redirect.settled && !binding.redirect.hop) this.keepContinuation(body, binding);
+            throw error;
+          }
+        } else {
+          result = await this.sendRefresh(grant.refreshToken, send, url, init!);
+        }
         // Only the SDK, which sends with redirect "manual", sends a 307 or
         // 308 within its origin on, resolved against its own URL. A caller
         // that chose "manual" itself gets the redirect back.
@@ -465,10 +473,23 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
    * one, and consumes that init's own continuation; any other request to
    * the target a receiving request's redirect named consumes that one.
    * Each continuation is consumed once, so a later request meets the claim.
+   * Continuations of a token version other than the one `tokens()` last
+   * handed out are abandoned: a refresh of that version goes out under its
+   * own claim.
    */
-  private takeContinuation(body: URLSearchParams, init: RequestInit, sentTo: URL | undefined): RedirectedRefresh | undefined {
-    const bindings = this.redirectedRequests.get(body);
-    if (!bindings) return undefined;
+  private takeContinuation(
+    body: URLSearchParams,
+    init: RequestInit,
+    sentTo: URL | undefined,
+    version: string | undefined,
+  ): RedirectBinding | undefined {
+    const bindings = this.redirectedRequests.get(body)
+      ?.filter((binding) => version === undefined || binding.redirect.base.version === version);
+    if (!bindings?.length) {
+      this.redirectedRequests.delete(body);
+      return undefined;
+    }
+    this.redirectedRequests.set(body, bindings);
     const resent = this.redirectedInits.has(init);
     // The latest redirect first: the SDK follows the one it just received.
     let index = bindings.length - 1;
@@ -480,7 +501,13 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     if (index < 0) return undefined;
     const [binding] = bindings.splice(index, 1);
     if (bindings.length === 0) this.redirectedRequests.delete(body);
-    return resent ? undefined : binding!.redirect;
+    return resent ? undefined : binding;
+  }
+
+  private keepContinuation(body: URLSearchParams, binding: RedirectBinding): void {
+    const bindings = this.redirectedRequests.get(body) ?? [];
+    bindings.push(binding);
+    this.redirectedRequests.set(body, bindings);
   }
 
   /**
@@ -563,10 +590,9 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
     url: string,
     init: RequestInit,
   ): Promise<CoordinatedResult> {
-    const request = requestIdentity(url, init);
     const hop = redirect.hop;
     if (hop) {
-      if (hop.send !== send || hop.request !== request) return Promise.reject(redirectNotShared());
+      if (hop.send !== send || !sameRequest(hop, url, init)) return Promise.reject(redirectNotShared());
       return this.awaitFlight(hop.flight, init.signal ?? undefined);
     }
     const started = this.startFlight(
@@ -576,7 +602,7 @@ export class McpFnOAuthClientProvider implements OAuthClientProvider {
       (signal, sendOnce) => this.continueRedirectedRefresh(refreshToken, redirect, signal, sendOnce, new URL(url)),
       (stopped) => { if (redirect.hop?.flight === stopped) redirect.hop = undefined; },
     );
-    redirect.hop = { flight: started, send, request };
+    redirect.hop = { flight: started, send, url, init };
     started.then(
       () => { redirect.settled = true; },
       () => {
@@ -2107,10 +2133,16 @@ function redirectNotShared(): Error & { code: string } {
   );
 }
 
-/** What a token request sends: its URL, method, headers and form, but not its signal. */
-function requestIdentity(url: string | URL, init: RequestInit): string {
-  const headers = [...new Headers(init.headers).entries()];
-  return JSON.stringify([String(url), init.method ?? "GET", headers, String(init.body)]);
+/** Whether a request sends what `sent` did: its URL, form, headers and every other option but its signal. */
+function sameRequest(sent: { url: string; init: RequestInit }, url: string, init: RequestInit): boolean {
+  const headers = (options: RequestInit) => JSON.stringify([...new Headers(options.headers).entries()]);
+  if (sent.url !== url || String(sent.init.body) !== String(init.body) || headers(sent.init) !== headers(init)) return false;
+  const options = new Set([...Object.keys(sent.init), ...Object.keys(init)]);
+  for (const option of options) {
+    if (option === "signal" || option === "body" || option === "headers") continue;
+    if ((sent.init as Record<string, unknown>)[option] !== (init as Record<string, unknown>)[option]) return false;
+  }
+  return true;
 }
 
 function uncoordinatedRefresh(what: string): Error & { code: string } {
