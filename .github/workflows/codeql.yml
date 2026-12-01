@@ -28,8 +28,7 @@ concurrency:
 jobs:
   swift-changes:
     name: Detect Swift changes
-    # Like default setup, pull requests from forks are not scanned.
-    if: github.repository == '21nCo/superfunctions' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.repository == '21nCo/superfunctions'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -95,7 +94,7 @@ jobs:
     needs: swift-changes
     # Runs even when change detection fails or times out: only an explicit
     # "false" skips the Swift leg, and the other languages never depend on it.
-    if: github.repository == '21nCo/superfunctions' && (!cancelled() && needs.swift-changes.result != 'skipped')
+    if: github.repository == '21nCo/superfunctions' && (!cancelled())
     # A Swift leg with nothing to analyze takes a Linux runner and skips its
     # steps, so it finishes green without waiting for a macOS runner.
     runs-on: ${{ (matrix.language == 'swift' && needs.swift-changes.outputs.changed != 'false') && 'macos-latest' || 'ubuntu-latest' }}
