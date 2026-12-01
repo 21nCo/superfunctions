@@ -238,11 +238,16 @@ rotation may still replace; that worker answers with the stored tokens
 instead. Only a well-formed OAuth error from the token endpoint (status 400,
 or 401 with `invalid_client`, with a valid error body; a 400 `invalid_grant`
 included) releases a sent request's claim, so another worker may present
-that refresh token again. A same-origin 307 or 308 that the SDK would send
-the grant again to is followed inside the request, under its claim (at most 5
-times, and only while its token version is still stored and the claim held);
-after such a redirect only a stored rotation releases the claim. Any other
-answer (a malformed body, another redirect, another 401, or a gateway or
+that refresh token again. A redirect is never followed by `coordinateFetch()`
+itself: a caller that sends with `redirect: "manual"` gets the 3xx back. When
+the SDK follows a same-origin 307 or 308 (within its own redirect limit), the
+request to the target is sent under the same claim, only while its token
+version is still stored and the claim held. After any redirect, including one
+the fetch followed, only a stored rotation releases the claim. While a claim
+is kept, an `invalid_client` or `unauthorized_client` answer is reported to
+the SDK as `server_error`, so the SDK does not clear the session's
+credentials. Any other
+answer (a malformed body, an unfollowed redirect, another 401, or a gateway or
 proxy error, with a JSON body or not)
 and a request that fails with no answer once it was sent (a transport error,
 or a body that cannot be read) keep its dispatched claim: the server may have

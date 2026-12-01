@@ -1,7 +1,15 @@
 import { derivePkceS256Challenge } from "@superfunctions/oauth-core";
-import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
+import { auth, parseErrorResponse } from "@modelcontextprotocol/sdk/client/auth.js";
+import {
+  InvalidClientError,
+  InvalidGrantError,
+  ServerError,
+  UnauthorizedClientError,
+} from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { fetchWithinOrigin, type FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { OAuthClientInformationFull, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -1741,6 +1749,47 @@ async function sdkRefresh(
   return "AUTHORIZED";
 }
 
+/**
+ * What the MCP SDK's auth() does with a token request's error answer: an
+ * invalid or unauthorized client clears every credential, an invalid grant
+ * the tokens.
+ */
+async function sdkReaction(provider: ReturnType<typeof worker>, response: Response) {
+  const error = await parseErrorResponse(response);
+  if (error instanceof InvalidClientError || error instanceof UnauthorizedClientError) {
+    await provider.invalidateCredentials("all");
+  } else if (error instanceof InvalidGrantError) {
+    await provider.invalidateCredentials("tokens");
+  }
+  return error;
+}
+
+/** A local token endpoint whose /token answers 307 to /token-v2, which answers `status` with `body`. */
+async function redirectingTokenServer(status: number, body: unknown) {
+  const hits: string[] = [];
+  const server = createServer((request, response) => {
+    hits.push(request.url!);
+    request.resume();
+    request.on("end", () => {
+      if (request.url === "/token") {
+        response.writeHead(307, { location: "/token-v2" }).end();
+        return;
+      }
+      response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}/token`,
+    hits,
+    close: () => new Promise<void>((resolve) => {
+      server.closeAllConnections();
+      server.close(() => resolve());
+    }),
+  };
+}
+
 /** Calls `onLost` whenever this view of the store fails to take the refresh claim. */
 function watchClaims(store: McpFnOAuthSessionStore, onLost: () => void): McpFnOAuthSessionStore {
   return override(store, {
@@ -2453,7 +2502,14 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
       .resolves.toBe("dispatched");
   });
 
-  it("follows a same-origin 307 the SDK would follow inside its flight, so its rotation is stored and no other worker presents the grant", async () => {
+  /** Whether another holder could take the session's refresh claim long after it expired. */
+  async function claimByOtherHolder(store: McpFnOAuthSessionStore) {
+    const { version } = await store.getTokenRecord!();
+    const now = Date.now() + 600_000;
+    return store.claimTokenRefresh!({ holder: "test-other-holder", tokenVersion: version!, expiresAt: now + 30_000 }, now);
+  }
+
+  it("sends the SDK's same-origin redirect on under the refresh's claim, once for every caller, so its rotation is stored and no other worker presents the grant", async () => {
     const session = await authorized();
     const server = authorizationServer();
     const hops: string[] = [];
@@ -2464,39 +2520,124 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
     };
     const provider = worker(session());
     await provider.tokens();
-    // As the SDK sends a token request: redirect "manual", same-origin 307/308 sent again.
-    const response = await fetchWithinOrigin(provider.coordinateFetch(moved))(TOKEN_URL, {
-      ...refreshRequest("test-refresh-one"),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(200);
+    // As the SDK sends its token request: fetchWithinOrigin() follows the redirect.
+    const sdkFetch = fetchWithinOrigin(provider.coordinateFetch(moved));
+    const [first, second] = await Promise.all([
+      sdkFetch(TOKEN_URL, refreshRequest("test-refresh-one")),
+      sdkFetch(TOKEN_URL, refreshRequest("test-refresh-one")),
+    ]);
+    expect([first.status, second.status]).toEqual([200, 200]);
     expect(hops).toEqual([TOKEN_URL, `${TOKEN_URL}-v2`]);
-    await provider.saveTokens({ refresh_token: "test-refresh-one", ...await response.json(), issuer: ISSUER } as never);
+    await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
     await expect(sdkRefresh(worker(session()), server.fetchFn)).resolves.toBe("AUTHORIZED");
     expect(server.presented).toEqual(["test-refresh-one", rotated(2).refresh_token]);
   });
 
-  it("keeps the dispatched claim when a followed redirect ends in a well-formed OAuth error, since an earlier hop may have consumed the grant", async () => {
+  it("leaves a same-origin redirect chain to the SDK's own limit: the grant goes out at most 6 times under one claim, with no synthetic invalid_grant", async () => {
+    const session = await authorized();
+    const store = session();
+    const hops: string[] = [];
+    const chain: FetchLike = async (url) => {
+      hops.push(String(url));
+      return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-${hops.length}` } });
+    };
+    const provider = worker(store, { refreshClaimTtlMs: 200 });
+    await provider.tokens();
+    const response = await fetchWithinOrigin(provider.coordinateFetch(chain))(TOKEN_URL, refreshRequest("test-refresh-one"));
+    expect(response.status).toBe(307);
+    expect(hops).toHaveLength(6);
+    expect(await sdkReaction(provider, response)).not.toBeInstanceOf(InvalidGrantError);
+    await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("one"));
+    await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
+  });
+
+  it("returns the redirect to a caller that chose redirect \"manual\" after one request, and keeps the claim", async () => {
+    const session = await authorized();
+    const store = session();
+    const server = authorizationServer();
+    const hops: string[] = [];
+    const moved: FetchLike = async (url, init) => {
+      hops.push(String(url));
+      if (String(url) === TOKEN_URL) return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } });
+      return server.fetchFn(url, init);
+    };
+    const provider = worker(store);
+    await provider.tokens();
+    const response = await provider.coordinateFetch(moved)(TOKEN_URL, { ...refreshRequest("test-refresh-one"), redirect: "manual" });
+    expect(response.status).toBe(307);
+    expect(hops).toEqual([TOKEN_URL]);
+    await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
+  });
+
+  it.each([
+    ["a redirected 401 invalid_client", true, 401, "invalid_client"],
+    ["a redirected unauthorized_client", true, 400, "unauthorized_client"],
+    ["a gateway's JSON invalid_client", false, 502, "invalid_client"],
+  ] as const)("keeps the session's tokens and pending authorizations when a kept refresh ends in %s", async (_label, redirect, status, error) => {
+    const session = await authorized();
+    const store = session();
+    const answer: FetchLike = async (url) => redirect && String(url) === TOKEN_URL
+      ? new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-v2` } })
+      : json(status, { error });
+    const provider = worker(store);
+    await provider.tokens();
+    const state = await provider.state();
+    await provider.saveCodeVerifier("test-code-verifier");
+    await provider.redirectToAuthorization(authorizationUrl(state, "test-code-verifier"));
+    const response = await fetchWithinOrigin(provider.coordinateFetch(answer))(TOKEN_URL, refreshRequest("test-refresh-one"));
+    expect(response.status).toBe(status);
+    expect(await sdkReaction(provider, response)).toBeInstanceOf(ServerError);
+    await expect(worker(session()).tokens()).resolves.toEqual(tokenSet("one"));
+    await expect(worker(session()).validateAuthorizationState(state)).resolves.toBeUndefined();
+    await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
+  });
+
+  it("keeps the dispatched claim when a redirect the fetch itself followed ends in invalid_grant", async () => {
+    const tokenServer = await redirectingTokenServer(400, { error: "invalid_grant" });
+    try {
+      const session = await authorized();
+      const store = session();
+      const response = await worker(store).coordinateFetch((url, init) => fetch(url, init))(tokenServer.url, refreshRequest("test-refresh-one"));
+      expect(response.status).toBe(400);
+      expect(tokenServer.hits).toEqual(["/token", "/token-v2"]);
+      await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
+    } finally {
+      await tokenServer.close();
+    }
+  });
+
+  it("stores the rotation a redirect the fetch itself followed answers", async () => {
+    const tokenServer = await redirectingTokenServer(200, {
+      access_token: "test-access-r2",
+      refresh_token: "test-refresh-r2",
+      token_type: "Bearer",
+    });
+    try {
+      const session = await authorized();
+      const response = await worker(session()).coordinateFetch((url, init) => fetch(url, init))(tokenServer.url, refreshRequest("test-refresh-one"));
+      expect(response.status).toBe(200);
+      expect(tokenServer.hits).toEqual(["/token", "/token-v2"]);
+      await expect(worker(session()).tokens()).resolves.toEqual(rotated(2));
+    } finally {
+      await tokenServer.close();
+    }
+  });
+
+  it("keeps the dispatched claim when a redirect the SDK followed ends in a well-formed OAuth error, since an earlier request may have consumed the grant", async () => {
     const session = await authorized();
     const store = session();
     const moved: FetchLike = async (url) => String(url) === TOKEN_URL
       ? new Response(null, { status: 308, headers: { location: `${TOKEN_URL}-v2` } })
-      : json(400, { error: "invalid_request" });
+      : json(400, { error: "invalid_grant" });
     const provider = worker(store);
     await provider.tokens();
-    const response = await fetchWithinOrigin(provider.coordinateFetch(moved))(TOKEN_URL, {
-      ...refreshRequest("test-refresh-one"),
-      redirect: "manual",
-    });
+    const response = await fetchWithinOrigin(provider.coordinateFetch(moved))(TOKEN_URL, refreshRequest("test-refresh-one"));
     expect(response.status).toBe(400);
-    const { version } = await store.getTokenRecord!();
-    const now = Date.now() + 600_000;
-    await expect(store.claimTokenRefresh!({ holder: "test-other-holder", tokenVersion: version!, expiresAt: now + 30_000 }, now))
-      .resolves.toBe("dispatched");
+    await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
   });
 
   it.each(["a sign-out", "a newer sign-in"])(
-    "never sends a redirect's hop once %s replaced the version the refresh was sent for",
+    "never sends a redirect on once %s replaced the version the refresh was sent for",
     async (change) => {
       const session = await authorized();
       const hops: string[] = [];
@@ -2508,32 +2649,11 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
       };
       const provider = worker(session(), { refreshClaimTtlMs: 40 });
       await provider.tokens();
-      await fetchWithinOrigin(provider.coordinateFetch(moved))(TOKEN_URL, {
-        ...refreshRequest("test-refresh-one"),
-        redirect: "manual",
-      }).catch(() => undefined);
+      await fetchWithinOrigin(provider.coordinateFetch(moved))(TOKEN_URL, refreshRequest("test-refresh-one"));
       expect(hops).toEqual([TOKEN_URL]);
       await expect(worker(session()).tokens()).resolves.toEqual(change === "a sign-out" ? undefined : tokenSet("newer"));
     },
   );
-
-  it("sends a grant along a same-origin redirect chain no more often than the SDK alone would", async () => {
-    const session = await authorized();
-    let hops = 0;
-    const chain: FetchLike = async () => {
-      hops += 1;
-      return new Response(null, { status: 307, headers: { location: `${TOKEN_URL}-${hops}` } });
-    };
-    let ticks = 0;
-    const provider = worker(session(), { refreshClaimTtlMs: 40, clock: () => new Date(START + 5 * ticks++) });
-    await provider.tokens();
-    await fetchWithinOrigin(provider.coordinateFetch(chain))(TOKEN_URL, {
-      ...refreshRequest("test-refresh-one"),
-      redirect: "manual",
-    }).catch(() => undefined);
-    expect(hops).toBeGreaterThan(1);
-    expect(hops).toBeLessThanOrEqual(6);
-  });
 
   it("keeps the dispatched claim on a redirect to another origin, which the SDK does not follow", async () => {
     const session = await authorized();
@@ -2542,30 +2662,9 @@ describe.each<StoreKind>(["memory", "encrypted-versioned"])("single-flight token
       new Response(null, { status: 307, headers: { location: "https://elsewhere.example.com/token" } });
     const provider = worker(store);
     await provider.tokens();
-    const response = await fetchWithinOrigin(provider.coordinateFetch(elsewhere))(TOKEN_URL, {
-      ...refreshRequest("test-refresh-one"),
-      redirect: "manual",
-    });
+    const response = await fetchWithinOrigin(provider.coordinateFetch(elsewhere))(TOKEN_URL, refreshRequest("test-refresh-one"));
     expect(response.status).toBe(307);
-    const { version } = await store.getTokenRecord!();
-    const now = Date.now() + 600_000;
-    await expect(store.claimTokenRefresh!({ holder: "test-other-holder", tokenVersion: version!, expiresAt: now + 30_000 }, now))
-      .resolves.toBe("dispatched");
-  });
-
-  it("stores the rotation a fetch-followed redirect answers, and no other worker presents the grant", async () => {
-    const session = await authorized();
-    const server = authorizationServer();
-    // The fetch follows a 307 to the token endpoint, as fetch() does by default.
-    let hops = 0;
-    const following: FetchLike = async (url, init) => {
-      hops += 1;
-      return server.fetchFn(url, init);
-    };
-    await expect(sdkRefresh(worker(session()), following)).resolves.toBe("AUTHORIZED");
-    expect(hops).toBe(1);
-    await expect(sdkRefresh(worker(session()), server.fetchFn)).resolves.toBe("AUTHORIZED");
-    expect(server.presented).toEqual(["test-refresh-one", rotated(2).refresh_token]);
+    await expect(claimByOtherHolder(store)).resolves.toBe("dispatched");
   });
 
   it.each([
@@ -3040,12 +3139,9 @@ describe("stores without versioning", () => {
     };
     const provider = worker(session());
     await provider.tokens();
-    const response = await fetchWithinOrigin(provider.coordinateFetch(chain))(TOKEN_URL, {
-      ...refreshRequest("test-refresh-one"),
-      redirect: "manual",
-    });
+    const response = await fetchWithinOrigin(provider.coordinateFetch(chain))(TOKEN_URL, refreshRequest("test-refresh-one"));
     expect(response.status).toBe(307);
-    expect(hops).toBeLessThanOrEqual(6);
+    expect(hops).toBe(6);
   });
 
   it("stay last-writer-wins", async () => {
