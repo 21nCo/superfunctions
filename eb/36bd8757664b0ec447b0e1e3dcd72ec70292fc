@@ -1,0 +1,23 @@
+uifn/bare/README.md
+  s_c1cf41a2cfdb79::t_9a6c815b6cdeed 17-18
+uifn/bare/front-door.template.md
+  s_c1cf41a2cfdb79::t_3624ba2ce94976 15-16
+uifn/registry/package.json
+  s_c1cf41a2cfdb79::t_39af8bddf2c04f 30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "eb36bd8757664b0ec447b0e1e3dcd72ec70292fc",
+  "prompts": {},
+  "sessions": {
+    "s_c1cf41a2cfdb79": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "70f75898-6c3e-4564-8380-14fd41f1bde3",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
