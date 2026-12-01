@@ -137,6 +137,7 @@ class Registry implements CredentialRegistry {
     // A marker's own words (deep, values), and text that only resembles a marker, are values like any other:
     // scrub() never matches inside an exact marker span.
     if (text.length < floor || text.length > MAX_VALUE_LENGTH) return;
+    this.spaced ||= text.includes(" ");
     // A bare scheme (https:) is URL syntax: scrubbing it would remove every URL's scheme, so it is never a value.
     if (BARE_SCHEME.test(text)) return;
     const encoded = safe(() => encodeURIComponent(text), text);
@@ -241,14 +242,17 @@ class Registry implements CredentialRegistry {
 
   /** Runs a collection; an incomplete source in it makes it throw after everything else was collected. */
   private guarded(work: () => void): void {
+    // Per collection: one a caller's getter starts inside another keeps the outer one's state, restored after it.
+    const outer = this.incompleteSeen;
     this.incompleteSeen = false;
     try {
       work();
     } catch {
       this.incompleteSeen = true;
     }
-    if (this.incompleteSeen) {
-      this.incompleteSeen = false;
+    const incomplete = this.incompleteSeen;
+    this.incompleteSeen = outer;
+    if (incomplete) {
       throw new Error("A source could not be read completely; the credentials it carried are unknown");
     }
   }
@@ -376,11 +380,22 @@ class Registry implements CredentialRegistry {
     });
   }
 
-  /** The merged [start, end) ranges of known values in text. */
+  /**
+   * The merged [start, end) ranges of known values in text and in its percent-decoded views (any escape, either hex case;
+   * form-decoded too when a value holds a space), mapped back to where they are written: every carrier, whatever its shape.
+   */
   spans(text: string): Array<[number, number]> {
     if (this.values.size === 0 || text.length < MIN_VALUE_LENGTH - 1) return [];
-    return withoutMarkers(text, this.matches(text));
+    const found = [...this.matches(text)];
+    for (const form of [...(/%[0-9a-f]{2}/i.test(text) ? [false] : []), ...(this.spaced && text.includes("+") ? [true] : [])]) {
+      const view = View.of(text).decode(form);
+      if (view.text !== text) for (const [start, end] of this.matches(view.text)) found.push(view.span(start, end));
+    }
+    return withoutMarkers(text, mergeSpans(found));
   }
+
+  /** Whether a known value holds a space (its form-encoded echo spells it +). */
+  private spaced = false;
 
   private matches(text: string): Array<[number, number]> {
     const levels = this.automata();

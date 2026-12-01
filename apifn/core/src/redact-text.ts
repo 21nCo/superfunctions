@@ -159,6 +159,8 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
 
   let i = 0;
   let keyCovered = 0;
+  // A covered element's own start tag (after its name, before its value): a key in it is still read (<password client_secret="V">).
+  let ownTag: [number, number] = [0, 0];
   while (i < text.length) {
     const c = text.charCodeAt(i);
     if (c === 92) {
@@ -192,14 +194,14 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
     // A key inside a URL token is the structured URL pass's (it owns the token's values; a key after the token is still found),
     // except an element's start tag, which takes precedence (<ns:password>a?b</ns:password>; the caller gives the token way).
     if (keyword && separator >= 0 && !tag.element && url < urls.length && urls[url][0] <= start) continue;
-    if (keyword && separator >= 0 && start >= keyCovered) {
+    if (keyword && separator >= 0 && (start >= keyCovered || (start >= ownTag[0] && start < ownTag[1]))) {
       let valueStart = separator;
       while (text[valueStart] === " " || text[valueStart] === "\t") valueStart += 1;
       // A key=value whose value is exactly a marker up to & whitespace or the end is already masked (the base rule's
       // test), so a sanitized text redacted again keeps what follows it.
       const marked = text[end] === "=" && valueStart === end + 1 ? MASKED_VALUE.exec(text.slice(valueStart, valueStart + 64)) : null;
       if (marked) {
-        keyCovered = valueStart + marked[0].length;
+        keyCovered = Math.max(keyCovered, valueStart + marked[0].length);
         continue;
       }
       // A value the base rule masked (key=V for its body keys) is masked exactly as far as the base masked it: to the
@@ -209,7 +211,7 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
       // A value that starts with a marker (token=[REDACTED]V, redacted before) is judged by what follows the marker.
       if (baseEnd > valueStart && (text.startsWith(REDACTED, valueStart) || !/["'{[(<\\]/.test(text.slice(valueStart, baseEnd))) && !(KNOWN_AUTH_SCHEMES.has(text.slice(valueStart, baseEnd).toLowerCase()) && /^[ \t]+\S/.test(text.slice(baseEnd, baseEnd + 2)))) {
         spans.push([valueStart, baseEnd]);
-        keyCovered = baseEnd;
+        keyCovered = Math.max(keyCovered, baseEnd);
         continue;
       }
       let valueEnd = lineEnd(valueStart);
@@ -226,6 +228,7 @@ export function keywordSpans(text: string, names: ReadonlySet<string>, urls: rea
       // fail closed). Bounded work per tag, and the scan skips what it masked.
       let closeEnd = 0;
       if (tag.element) {
+        ownTag = [end, valueStart];
         // The opening element's qualified name as written (<ns:Password>): only a tag of that exact name nests or closes it.
         let open = start - 1;
         while (open > 0 && text[open] !== "<" && start - open < 320) open -= 1;
@@ -334,8 +337,8 @@ export class View {
   constructor(readonly text: string, readonly from: Int32Array, readonly to: Int32Array) {}
 
   static of(text: string): View {
-    const from = Int32Array.from({ length: text.length }, (_, i) => i);
-    return new View(text, from, Int32Array.from(from, (i) => i + 1));
+    const from = new Int32Array(text.length).map((_, i) => i);
+    return new View(text, from, from.map((i) => i + 1));
   }
 
   /** A text no written character holds (https: before a scheme-relative reading), at written position at. */
@@ -383,23 +386,29 @@ export class View {
   decode(form = false): View {
     const text = this.text;
     if (!text.includes("%") && !(form && text.includes("+"))) return this;
-    let out = "";
-    const [from, to]: [number[], number[]] = [[], []];
-    for (const { 0: run, index = 0 } of text.matchAll(/(?:%[0-9a-f]{2})+|[^%]+|%/gi)) {
-      if (run[0] !== "%" || run.length === 1) {
-        out += form ? run.replace(/\+/g, " ") : run;
-        for (let k = 0; k < run.length; k += 1) void (from.push(this.from[index + k]), to.push(this.to[index + k]));
-        continue;
-      }
-      let at = index;
-      for (const n of utf8Units(Array.from({ length: run.length / 3 }, (_, k) => Number.parseInt(run.slice(3 * k + 1, 3 * k + 3), 16)))) {
-        const piece = percentDecode(text.slice(at, at + 3 * n));
-        out += piece;
-        for (let k = 0; k < piece.length; k += 1) void (from.push(this.from[at]), to.push(this.to[at + 3 * n - 1]));
-        at += 3 * n;
+    // A decoded view is never longer than the text (each escape, or a UTF-8 sequence of them, is at least one character).
+    const [codes, from, to] = [new Uint16Array(text.length), new Int32Array(text.length), new Int32Array(text.length)];
+    let n = 0;
+    const put = (code: number, start: number, end: number): void => void ((codes[n] = code), (from[n] = this.from[start]), (to[n++] = this.to[end - 1]));
+    const hex = (i: number): number => ((c) => (c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : -256))(text.charCodeAt(i) | 32);
+    const byteAt = (i: number): number => (text.charCodeAt(i) === 37 ? Math.max(-1, hex(i + 1) * 16 + hex(i + 2)) : -1);
+    for (let i = 0; i < text.length; ) {
+      const byte = byteAt(i);
+      if (byte < 0) put(form && text[i] === "+" ? 32 : text.charCodeAt(i), i, i + 1), (i += 1);
+      else if (byte < 0x80) put(byte, i, i + 3), (i += 3);
+      else {
+        // A run of escapes outside ASCII decodes per UTF-8 character (or maximal invalid subpart), as percentDecode does.
+        const bytes: number[] = [];
+        for (let k = i; byteAt(k) >= 0x80 || (k > i && byteAt(k) >= 0); k += 3) bytes.push(byteAt(k));
+        for (const units of utf8Units(bytes)) {
+          for (const char of percentDecode(text.slice(i, i + 3 * units))) for (let k = 0; k < char.length; k += 1) put(char.charCodeAt(k), i, i + 3 * units);
+          i += 3 * units;
+        }
       }
     }
-    return new View(out, Int32Array.from(from), Int32Array.from(to));
+    let out = "";
+    for (let k = 0; k < n; k += 8192) out += String.fromCharCode(...codes.subarray(k, Math.min(n, k + 8192)));
+    return new View(out, from.slice(0, n), to.slice(0, n));
   }
 }
 
