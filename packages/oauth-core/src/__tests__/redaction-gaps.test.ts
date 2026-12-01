@@ -744,6 +744,27 @@ describe("URL pre-split passes locate spans in the raw text", () => {
     }
   });
 
+  it("closes an encoded quote with either spelling, or else at the line end", () => {
+    for (const [open, close] of [["%22", '"'], ["%27", "'"]]) {
+      expect(redactOAuthValue(`https://app.test/?token=${open}test-left&test-right${close}&view=ok`))
+        .toBe("https://app.test/?token=%5BREDACTED%5D&view=ok");
+      expect(redactOAuthValue(`/cb?token=${open}test-left&test-right${close}&view=ok`)).toBe("/cb?token=[REDACTED]&view=ok");
+    }
+    expect(redactOAuthValue("/cb?token=%22test-left&test-right")).toBe("/cb?token=[REDACTED]");
+    expect(redactOAuthValue("see https://app.test/?token=%22test-left&test-right\nGET https://public.test/?view=%22ok%22"))
+      .toBe("see https://app.test/?token=%5BREDACTED%5D\nGET https://public.test/?view=%22ok%22");
+  });
+
+  it("reads encoded quotes only within the two-layer decode budget", () => {
+    for (const [prefix, inner] of [["https://app.test/cb", "https://h.test/x"], ["/cb", "/x"]]) {
+      const redirect = encodeURIComponent(encodeURIComponent(`${inner}?token=%22${LINK}&view=ok%22`));
+      const redacted = String(redactOAuthValue(`${prefix}?redirect=${redirect}`));
+      expect(decodeURIComponent(decodeURIComponent(redacted))).toBe(
+        `${prefix}?redirect=${inner}?token=[REDACTED]&view=ok%22`,
+      );
+    }
+  });
+
   it("ends a special scheme's embedded authority at a backslash, as the URL parser does", () => {
     const query = `next=https://host.test\\path&email=test-user${AT}example.test&view=ok`;
     for (const value of [`https://app.test/?${query}`, new URL(`https://app.test/?${query}`)]) {
@@ -933,6 +954,8 @@ describe("linear-time redaction", () => {
       `/cb?${`next=https://a[:b&c${AT}`.repeat(Math.floor(ONE_MB / 21))}`,
       `https://app.test/cb?${`next=https://a[:b&c${AT}`.repeat(Math.floor(ONE_MB / 21))}`,
       `/cb?${"token=%22".repeat(Math.floor(ONE_MB / 9))}`,
+      `/cb?token=%22${"\\%22".repeat(Math.floor(ONE_MB / 4))}`,
+      `see ${"https://h.test/?token=%22a\n".repeat(Math.floor(ONE_MB / 26))}`,
       `https://app.test/cb?${"token=+%20%22a".repeat(Math.floor(ONE_MB / 14))}`,
     ]) {
       const { elapsed } = timed(value);

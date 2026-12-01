@@ -366,7 +366,7 @@ function redactFreeText(value: string, redactionMarker: string, depth: number): 
   }
   // An embedded URL ends at a quote, so a quoted credential in its query
   // (`?%74oken="a&b"`) is masked whole first, as in a whole URL.
-  const text = maskQuotedCredentials(value, redactionMarker);
+  const text = maskQuotedCredentials(value, redactionMarker, depth);
   const urlSpans: UrlSpan[] = [];
   let redacted = "";
   let cursor = 0;
@@ -747,7 +747,7 @@ function maybeRedactUrl(
   const head = text.slice(0, index);
   const tail = text.slice(index);
   const maskedTail = head.includes("?") && !head.includes("#")
-    ? maskQuotedCredentials(tail, redactionMarker)
+    ? maskQuotedCredentials(tail, redactionMarker, depth)
       .split("&")
       .map((part) => maskGluedText(part, redactionMarker))
       .join("&")
@@ -789,7 +789,7 @@ function redactWholeUrl(
 ): string | undefined {
   // Quoted credentials are masked in the raw text before the parser picks the
   // `?`, as in a relative reference; every other byte keeps its spelling.
-  const prepared = maskQuotedCredentials(value, redactionMarker);
+  const prepared = maskQuotedCredentials(value, redactionMarker, depth);
   let url: URL;
   try {
     url = new URL(prepared);
@@ -950,7 +950,7 @@ function redactRelativeUrl(
   depth: number,
 ): string {
   // Embedded userinfo is removed before the query or fragment is split at `&`.
-  const value = stripEmbeddedUserinfo(maskQuotedCredentials(reference, redactionMarker));
+  const value = stripEmbeddedUserinfo(maskQuotedCredentials(reference, redactionMarker, depth));
   const hashIndex = value.indexOf("#");
   let redacted = redactPathAndQuery(
     hashIndex === -1 ? value : value.slice(0, hashIndex),
@@ -971,15 +971,15 @@ function redactRelativeUrl(
  * or to the end when an unterminated raw quote, as the free-text scan does. It
  * runs on raw text before a URL's `?` is chosen or its query is split, so `&`,
  * `?` or `#` inside a quoted credential (`?token="a&b"`, `;token="a?b"`) never
- * ends it early. A closed `%22` or `%27` (a `URL`'s href) counts as a quote.
- * Only that span is replaced. Unquoted values are left to the URL rules.
+ * ends it early. Below the decode budget, `%22` or `%27` (a `URL`'s href)
+ * opens one too, closed by either spelling or else by the line end. Only that
+ * span is replaced. Unquoted values are left to the URL rules.
  */
-function maskQuotedCredentials(value: string, redactionMarker: string): string {
-  if (!/["']|%2[27]/.test(value)) return value;
+function maskQuotedCredentials(value: string, redactionMarker: string, depth: number): string {
+  const encoded = depth < MAX_DECODE_LAYERS;
+  if (!(encoded ? /["']|%2[27]/ : /["']/).test(value)) return value;
   let masked = "";
   let cursor = 0;
-  // Where a search for an encoded closing quote found none, searched once.
-  const unclosedFrom: Record<string, number> = {};
   ASSIGNMENT_KEY.lastIndex = 0;
   for (let match = ASSIGNMENT_KEY.exec(value); match !== null; match = ASSIGNMENT_KEY.exec(value)) {
     const valueStart = match.index + match[0].length;
@@ -987,7 +987,7 @@ function maskQuotedCredentials(value: string, redactionMarker: string): string {
     QUOTE_PADDING.lastIndex = valueStart;
     const quoteIndex = valueStart + (QUOTE_PADDING.exec(value)?.[0].length ?? 0);
     const quote = ['"', "'", "%22", "%27"].find((opening) => value.startsWith(opening, quoteIndex));
-    if (quote === undefined) continue;
+    if (quote === undefined || (quote.length === 3 && !encoded)) continue;
     const keyStart = match.index + match[1].length;
     const keyEnd = keyStart + match[2].length;
     // The key run itself (`status+state` holds `state`) or the whole escaped
@@ -1001,10 +1001,8 @@ function maskQuotedCredentials(value: string, redactionMarker: string): string {
     let end: number | undefined;
     if (quote.length === 1) {
       end = matchCredentialValue(value, quoteIndex)?.end;
-    } else if ((unclosedFrom[quote] ?? value.length) > quoteIndex) {
-      const closing = findEncodedClosingQuote(value, quoteIndex + 3, quote);
-      if (closing === -1) unclosedFrom[quote] = quoteIndex;
-      else end = closing + 3;
+    } else {
+      end = findEncodedQuotedEnd(value, quoteIndex + 3, quote);
     }
     if (end === undefined) continue;
     masked += `${value.slice(cursor, quoteIndex)}${quote}${redactionMarker}${quote}`;
@@ -1015,21 +1013,26 @@ function maskQuotedCredentials(value: string, redactionMarker: string): string {
 }
 
 /**
- * The next `quote` (`%22` or `%27`) at or after `from` that no odd run of
- * backslashes (`\` or `%5C`) escapes, as a raw quoted value reads `\"`, or -1.
- * Each backslash run lies before one candidate, so the search is linear.
+ * The end of a value opened by `quote` (`%22` or `%27`) at `from`: after the
+ * first closing quote in either spelling that no odd run of backslashes (`\`
+ * or `%5C`) escapes, as a raw quoted value reads `\"`, or the line end. The
+ * caller resumes there, so each character is read once.
  */
-function findEncodedClosingQuote(value: string, from: number, quote: string): number {
-  for (let closing = value.indexOf(quote, from); closing !== -1; closing = value.indexOf(quote, closing + 3)) {
+function findEncodedQuotedEnd(value: string, from: number, quote: string): number {
+  const raw = quote === "%22" ? '"' : "'";
+  let index = from;
+  for (; index < value.length && value[index] !== "\r" && value[index] !== "\n"; index += 1) {
+    const length = value[index] === raw ? 1 : value.startsWith(quote, index) ? 3 : 0;
+    if (length === 0) continue;
     let escapes = 0;
-    for (let index = closing; index > from; escapes += 1) {
-      if (value[index - 1] === "\\") index -= 1;
-      else if (index - 3 >= from && /^%5c$/i.test(value.slice(index - 3, index))) index -= 3;
+    for (let start = index; start > from; escapes += 1) {
+      if (value[start - 1] === "\\") start -= 1;
+      else if (start - 3 >= from && /^%5c$/i.test(value.slice(start - 3, start))) start -= 3;
       else break;
     }
-    if (escapes % 2 === 0) return closing;
+    if (escapes % 2 === 0) return index + length;
   }
-  return -1;
+  return index;
 }
 
 /**
