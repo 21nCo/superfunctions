@@ -625,13 +625,14 @@ class _TableSection:
 
     def lookup(self, number: int) -> Optional[Tuple[int, int, int]]:
         found = self._table(number)
+        extra = self.hybrid.lookup(number) if self.hybrid is not None else None
         if found is not None and found[0] == 1:
+            # The table and its hybrid stream locating one object differently
+            # is an ambiguity within one section: readers disagree on it.
+            if extra is not None and extra[0] != 0 and extra[:2] != found[:2]:
+                raise _Indeterminate()
             return found
-        if self.hybrid is not None:
-            extra = self.hybrid.lookup(number)
-            if extra is not None:
-                return extra
-        return found
+        return extra if extra is not None else found
 
     def _table(self, number: int) -> Optional[Tuple[int, int, int]]:
         index = bisect_right(self.starts, number) - 1
@@ -700,7 +701,8 @@ class _PdfDocument:
         self.stream_budget = _PDF_OBJECT_STREAM_BUDGET
         # Bytes the tokenizer and the structure patterns may examine. Each
         # object is parsed once, and objects of a well-formed document do not
-        # overlap, so it reads its source and its decoded streams about once.
+        # overlap, so it reads its source and its decoded streams about once;
+        # the budget is twice both: twice the source, plus 32 MiB.
         self.scan_budget = _PDF_SCAN_FACTOR * (len(buf) + _PDF_OBJECT_STREAM_BUDGET)
         self.scan = self.scan_budget
         self.subsections = _PDF_MAX_XREF_SUBSECTIONS

@@ -2640,3 +2640,70 @@ async def test_published_artifact_data_is_exact_bytes_of_its_reported_size() -> 
     assert [e.split(":")[0] for e in result["errors"]] == ["lying"]
     assert storage.put_calls == [f"{SOURCE_KEY}.plain", f"{SOURCE_KEY}.sub"]
     assert put_types == [bytes, bytes]
+
+
+# --- Round 11: a hybrid table and its /XRefStm stream locating an object differently
+
+
+def _hybrid_conflict(table_entry: str, stream_entry: str) -> bytes:
+    """One hybrid section whose table lists object 2 as the one-page `decoy`,
+    the 101-page `real` tree, or `free`, and whose /XRefStm stream gives it a
+    type-1 entry (`real` or `decoy`), a type-2 entry into an object stream
+    (`held`), or a free entry (`free`). Pages 10-110 are in the table."""
+    out = b"%PDF-1.5\n"
+    offsets: Dict[int, int] = {}
+
+    def write(number: int, body: bytes) -> int:
+        nonlocal out
+        at = len(out)
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+        return at
+
+    real_body = _tree(101)[1][1]
+    offsets[1] = write(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+    for number in range(10, 111):
+        offsets[number] = write(number, b"<< /Type /Page /Parent 2 0 R >>")
+    at = {"decoy": write(2, b"<< /Type /Pages /Count 1 /Kids [ 10 0 R ] >>"), "real": write(2, real_body)}
+    content, first, _ = _held([(2, real_body)])
+    offsets[200] = write(200, b"<< /Type /ObjStm /N 1 /First %d /Length %d >>\nstream\n%s\nendstream" % (first, len(content), content))
+    if table_entry != "free":
+        offsets[2] = at[table_entry]
+    row = {"held": (2, 200, 0), "free": (0, 0, 0)}.get(stream_entry) or (1, at.get(stream_entry, 0), 0)
+    rows = struct.pack(">BII", *row)
+    stream_at = write(201, b"<< /Type /XRef /Size 202 /W [ 1 4 4 ] /Index [ 2 1 ] /Length %d >>\nstream\n%s\nendstream" % (len(rows), rows))
+    table_at = len(out)
+    trailer = b"trailer\n<< /Root 1 0 R /XRefStm %d >>\nstartxref\n%d\n%%%%EOF\n" % (stream_at, table_at)
+    return out + _xref_table(offsets) + trailer
+
+
+@pytest.mark.parametrize("stream_entry", ["real", "held"])
+def test_a_table_entry_its_hybrid_stream_contradicts_is_indeterminate(stream_entry: str) -> None:
+    # The table points the page tree at a one-page decoy and the stream at the
+    # 101-page tree: readers disagree, so neither is counted.
+    assert _count_or_refusal(_hybrid_conflict("decoy", stream_entry)) is None
+
+
+@pytest.mark.parametrize(
+    ("table_entry", "stream_entry", "pages"),
+    [
+        # Agreeing duplicates resolve.
+        ("real", "real", 101),
+        ("decoy", "decoy", 1),
+        # A free or absent table entry falls back to the stream, and a free
+        # stream entry contradicts nothing.
+        ("free", "held", 101),
+        ("free", "real", 101),
+        ("real", "free", 101),
+    ],
+)
+def test_agreeing_or_free_hybrid_entries_still_count(table_entry: str, stream_entry: str, pages: int) -> None:
+    assert count_pdf_pages(_hybrid_conflict(table_entry, stream_entry)) == pages
+
+
+@pytest.mark.asyncio
+async def test_a_contradicted_hybrid_entry_never_reaches_the_decoder(pdf_opener: Dict[str, Any]) -> None:
+    for stream_entry in ("real", "held"):
+        pdf_opener["opened"].clear()
+        result = await _pdf_preview(_hybrid_conflict("decoy", stream_entry))
+        assert result.success is True and pdf_opener["opened"] == [] and pdf_opener["loaded"] == []
+        assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
