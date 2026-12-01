@@ -79,6 +79,11 @@ function createDodoApi(answerRefund: RefundAnswer) {
   return { fetchMock, refundPosts, reads, listRefund, storedRefunds };
 }
 
+/** The metadata the adapter sent with the first refund request, which Dodo returns in that refund's webhooks. */
+function sentMetadata(env: { api: { refundPosts: unknown[] } }) {
+  return (env.api.refundPosts[0] as { metadata?: Record<string, unknown> }).metadata;
+}
+
 /** A Dodo webhook delivery signed as Standard Webhooks specifies. */
 function dodoWebhook(id: string, payload: unknown) {
   const rawBody = JSON.stringify(payload);
@@ -140,7 +145,7 @@ describe('Dodo refund settlement', () => {
     expect(env.api.refundPosts).toHaveLength(1);
 
     const handled = await env.billfn.handleWebhook(
-      dodoWebhook('msg_refund_ok', refundWebhook('refund.succeeded', { refund_id: 'ref_dodo_1', status: 'succeeded' }))
+      dodoWebhook('msg_refund_ok', refundWebhook('refund.succeeded', { refund_id: 'ref_dodo_1', status: 'succeeded', metadata: sentMetadata(env) }))
     );
     expect(handled.ok).toBe(true);
 
@@ -195,7 +200,13 @@ describe('Dodo refund settlement', () => {
     const handled = await env.billfn.handleWebhook(
       dodoWebhook(
         'msg_partial_ok',
-        refundWebhook('refund.succeeded', { refund_id: 'ref_dodo_whole', status: 'succeeded', amount: lifetimePrice.amount, is_partial: true })
+        refundWebhook('refund.succeeded', {
+          refund_id: 'ref_dodo_whole',
+          status: 'succeeded',
+          amount: lifetimePrice.amount,
+          is_partial: true,
+          metadata: sentMetadata(env)
+        })
       )
     );
     expect(handled.ok).toBe(true);
@@ -286,8 +297,17 @@ describe('Dodo refund settlement', () => {
     await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
     expect(env.api.refundPosts).toHaveLength(1);
 
+    // A refund event without the metadata the request sent is another refund's, never this one's.
     await env.billfn.handleWebhook(
-      dodoWebhook('msg_refund_504_ok', refundWebhook('refund.succeeded', { refund_id: 'ref_dodo_504', status: 'succeeded', amount: 9900 }))
+      dodoWebhook('msg_refund_504_other', refundWebhook('refund.succeeded', { refund_id: 'ref_dodo_other', status: 'succeeded', amount: 9900 }))
+    );
+    expect((await env.refunds())[0]).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
+    expect((await env.refunds())[0]!.providerRefundId).toBeUndefined();
+    await env.billfn.handleWebhook(
+      dodoWebhook(
+        'msg_refund_504_ok',
+        refundWebhook('refund.succeeded', { refund_id: 'ref_dodo_504', status: 'succeeded', amount: 9900, metadata: sentMetadata(env) })
+      )
     );
     expect((await env.refunds())[0]).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_dodo_504' });
   });
@@ -333,7 +353,12 @@ describe('Dodo refund settlement', () => {
     expect(refunded.ok && refunded.data.refund.providerRefundId).toBeUndefined();
 
     await env.billfn.handleWebhook(
-      dodoWebhook('msg_refund_unread_failed', refundWebhook('refund.failed', { refund_id: 'ref_dodo_unread', status: 'failed', amount: lifetimePrice.amount }))
+      dodoWebhook('msg_refund_unread_failed', refundWebhook('refund.failed', {
+        refund_id: 'ref_dodo_unread',
+        status: 'failed',
+        amount: lifetimePrice.amount,
+        metadata: sentMetadata(env)
+      }))
     );
 
     expect((await env.refunds())[0]).toMatchObject({ status: 'failed', providerRefundId: 'ref_dodo_unread' });

@@ -444,6 +444,12 @@ export interface BillFnProviderCapabilities {
   changeSubscription?: boolean;
   resumeSubscription?: boolean;
   refundCharge?: boolean;
+  /**
+   * The adapter stores `BillFnRefundChargeInput.refundId` with the provider's refund and returns it in every event of
+   * that refund (`BillFnParsedRefundSettlement.billfnRefundId`), as Dodo refund metadata does. An event of this provider
+   * without it is then never settled onto a refund whose dispatch sent it: only its provider refund id names one.
+   */
+  refundMarker?: boolean;
   notificationHistory?: boolean;
   importSubscription?: boolean;
 }
@@ -511,7 +517,9 @@ export interface BillFnParsedRefundSettlement {
    * it is undated, and a failed one never replaces a succeeded one), and an event naming a refund id BillFn does not know settles a refund only with it,
    * and only one admitted no later than this time (allowing 60 seconds of clock skew). Such an event without
    * `billfnRefundId` settles a full refund only when no other refund of its charge may have reached the provider and it
-   * reports the whole charge; otherwise it is ambiguous and the full refund waits for its own marked event.
+   * reports the whole charge; otherwise it is ambiguous and the full refund waits for its own marked event. Such an
+   * event never settles a refund whose dispatch sent BillFn's refund id to an adapter that returns it
+   * (`BillFnProviderCapabilities.refundMarker`): that refund's own events name it.
    */
   occurredAt?: string;
   /**

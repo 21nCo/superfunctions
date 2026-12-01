@@ -243,8 +243,17 @@ charge's ledger also takes in the refunds stored for it without a ledger entry
 (rows without `dispatchReference`, written by `@billfn/core` before 0.9.0), as
 answered refunds in their stored status, whether or not the ledger existed
 before them: one an earlier release writes while 0.9.0 also runs (a rolling
-deploy, or after a rollback) is seen by the next decision, and follows its row
-until a provider event settles it.
+deploy, or after a rollback) is seen by the next decision that reads after it
+was stored, and follows its row until a provider event settles it. Such a row
+moves no ledger revision, so a decision that read before it was stored is not
+made again for it, and an event naming its refund that arrives before its row
+is stored settles nothing. Before 0.9.0 serves refund requests or refund
+events, stop sending refund requests to earlier releases and let their
+in-flight refund calls finish (a call to a provider that has not answered can
+store its row later); otherwise such a refund's event may be recorded as
+unmatched or ambiguous, or, on a provider without
+`capabilities.refundMarker` (Apple), settle the one other unnamed refund of
+the charge in its place.
 
 An earlier release stored a refund in the status its dispatch answered and did
 not follow the provider's settlement, so a refund Dodo accepted can be stored
@@ -309,7 +318,11 @@ record names: Dodo's `POST /refunds` carries `metadata.billfn_refund_id` and
 refund's webhooks. Such an event settles that refund only when it is in the
 ledger of the event's charge, belongs to the named billing account and
 provider, and holds no other provider refund id; otherwise it settles nothing,
-never another refund. When no refund has the id and the event names no BillFn
+never another refund. A refund sent through an adapter that carries the BillFn
+refund id back this way (`capabilities.refundMarker`, set by the Dodo adapter)
+is settled by an event only when the event names its provider refund id or its
+BillFn refund id: an event with neither is another refund's, such as one an
+earlier release sent, and is never taken for it. When no refund has the id and the event names no BillFn
 refund (a Dodo event can arrive
 before the refund's answer, or the answer was lost), it takes the charge's
 refund only when exactly one of its refunds has no provider refund id, has
@@ -414,9 +427,11 @@ enqueued through the API cannot set them. After that window an event matching on
 one matching none or several changes nothing (each pass, including the one that
 settles a chosen refund, decides on a ledger read after the clock reading that
 judges the windows, so an answer recorded meanwhile defers the event again
-rather than leaving it undecided, and is made again on a fresh read when the
-ledger changed since it was read, including a refund row an earlier release
-stored or changed meanwhile during a rolling deploy) and is recorded as the
+rather than leaving it undecided, and is made again on a fresh read when a
+second read finds the ledger changed since it was read, including a refund row
+an earlier release stored or changed before that read; one stored after it is
+not seen, which is why earlier releases' refund calls are drained first, as
+described above) and is recorded as the
 `refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. When the
 charge's refunds or the settled refund's row keep changing through every pass,
 a queued event or replay is delivered again 15 seconds later

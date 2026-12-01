@@ -200,6 +200,8 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       changeSubscription: true,
       resumeSubscription: true,
       refundCharge: true,
+      // The refund's metadata carries billfn_refund_id into each of its webhooks.
+      refundMarker: true,
       importSubscription: true
     },
     async createCheckout(input: BillFnCreateCheckoutInput) {

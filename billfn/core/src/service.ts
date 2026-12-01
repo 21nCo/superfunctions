@@ -1134,7 +1134,6 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         if (failed === 1 && typeof error === 'object' && error !== null) {
           failedRunAttempts.set(error, attempts);
         }
-      } finally {
         if (
           failed === 1 &&
           (job.kind === 'webhook-event' || job.kind === 'webhook-replay') &&
@@ -1148,6 +1147,14 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
             { allowProcessed: job.kind === 'webhook-replay' }
           );
         }
+      } catch (cleanupError) {
+        // The run's own error decides its message (a contended refund ledger or row is delivered again), so a failure to
+        // record the run or release its receipt claim is reported, not thrown in its place. An unreleased claim stays
+        // this run's until it expires (no other runner takes the receipt meanwhile), and a retry takes it then.
+        deps.metrics.track('reconciliation.job.cleanup_failed', {
+          kind: job.kind,
+          error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
+        });
       }
       throw error;
     }
@@ -1547,7 +1554,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       let operation: BillFnProviderOperationResult;
       try {
         // The ledger write that admits the refund is the decision to send it; a refused refund is failed and not sent.
-        await admitRefund(deps, ledgerKey, reservation.refund);
+        await admitRefund(deps, ledgerKey, reservation.refund, provider.capabilities.refundMarker === true);
         // The provider is sent only the subscription and charge as they still are once the refund is admitted; one that
         // changed meanwhile (a renewal, a cancellation) releases the refund unsent.
         try {
@@ -2609,22 +2616,27 @@ async function processReconciliationJob(
             deferred = await settleRefundOrDefer(deps, job.provider, event, (existingReceipt ?? receipt).createdAt);
             await processParsedWebhookEvent(deps, job.provider, event);
           } catch (error) {
-            if (!isBillFnNotFoundError(error)) {
+            if (isRefundLedgerContended(error)) {
+              // Its refund ledger or row stayed contended: like a deferred settlement, the event is retried by its own
+              // job (every 15 seconds with a queue) and the backfill goes on.
+              deferred = error;
+            } else if (!isBillFnNotFoundError(error)) {
               throw error;
+            } else {
+              deps.metrics.track('reconciliation.event.skipped', {
+                provider: job.provider,
+                providerEventId: event.providerEventId,
+                reason: 'billing_account_not_found'
+              });
             }
-            deps.metrics.track('reconciliation.event.skipped', {
-              provider: job.provider,
-              providerEventId: event.providerEventId,
-              reason: 'billing_account_not_found'
-            });
           }
           if (deferred) {
-            // Its refund settlement waits for an answer: the receipt stays unprocessed and is retried by its own job
-            // once its claim is released, and the backfill goes on.
+            // Its refund settlement waits for an answer (or its ledger stayed contended): the receipt stays unprocessed
+            // and is retried by its own job once its claim is released, and the backfill goes on.
             deps.metrics.track('reconciliation.event.skipped', {
               provider: job.provider,
               providerEventId: event.providerEventId,
-              reason: 'refund_settlement_uncorrelated'
+              reason: isRefundLedgerContended(deferred) ? 'refund_ledger_contended' : 'refund_settlement_uncorrelated'
             });
             settlementDeferred = true;
             continue;
@@ -4714,6 +4726,11 @@ interface RefundLedgerEntry {
   settlement?: { providerEventId?: string; outcome: 'succeeded' | 'failed'; occurredAt?: string; source?: 'provider_read' };
   /** A refund stored before ledgers existed (a row without `dispatchReference`), copied from its row. */
   legacy?: boolean;
+  /**
+   * Its dispatch sent its BillFn refund id to an adapter that returns it in the refund's events
+   * (`BillFnProviderCapabilities.refundMarker`): an event without it is another refund's (`correlateRefundSettlement`).
+   */
+  marked?: boolean;
 }
 
 interface RefundLedgerKey {
@@ -4858,8 +4875,11 @@ async function readRefundLedgerOrLegacy(deps: ServiceDeps, key: RefundLedgerKey)
  * error it throws is the caller's answer. Correctness rests on this single-record write alone, not on transactions.
  * `change` is also given the clock read before this pass read the ledger (`readAt`): the ledger holds everything
  * written by then, so a decision that judges time by it never misses a write that landed during the read. With
- * `confirmRead`, a pass's decision is written or stands only if the ledger still reads as it did, by its revision and
- * the legacy refunds folded into it (`refundLedgerReadIdentity`), which an earlier release changes without a revision.
+ * `confirmRead`, a pass's decision is written or stands only if a second read still finds the ledger as it did, by its
+ * revision and the legacy refunds folded into it (`refundLedgerReadIdentity`). That narrows, but does not close, the
+ * window for an earlier release's refund rows, which move no revision: one stored after the second read and before
+ * the conditional write is not fenced. Correlation does not rest on it: an event without BillFn's refund id never
+ * settles a `marked` refund, and the setup guide requires earlier releases' refund calls to be drained first.
  */
 async function updateRefundLedger(
   deps: ServiceDeps,
@@ -4878,9 +4898,9 @@ async function updateRefundLedger(
     const folded = foldLegacyRefundEntries(next, legacy);
     const readIdentity = options.confirmRead ? refundLedgerReadIdentity(next) : '';
     const changed = change(next, readAt);
-    // `confirmRead`: the pass's decision, to change the ledger or not, stands only on the ledger it read, legacy refunds
-    // included (`refundLedgerReadIdentity`); the conditional write below fences only the revision. Otherwise it is
-    // made again.
+    // `confirmRead`: the pass's decision, to change the ledger or not, is made again when a second read finds the
+    // ledger changed, legacy refunds included (`refundLedgerReadIdentity`). The conditional write below fences only the
+    // revision, so a legacy row stored after this read is not fenced (see above).
     if (options.confirmRead && refundLedgerReadIdentity(await readRefundLedgerOrLegacy(deps, key)) !== readIdentity) {
       continue;
     }
@@ -5177,7 +5197,7 @@ async function holdsRefundReservation(deps: ServiceDeps, key: RefundLedgerKey, r
  * but was reported lost (a duplicate on create, a missed conditional write) is found as this call's own entry when the
  * write is retried, and stands.
  */
-async function admitRefund(deps: ServiceDeps, key: RefundLedgerKey, refund: BillFnRefund) {
+async function admitRefund(deps: ServiceDeps, key: RefundLedgerKey, refund: BillFnRefund, marked: boolean) {
   let refusal: unknown = null;
   try {
     await updateRefundLedger(deps, key, (ledger) => {
@@ -5206,7 +5226,8 @@ async function admitRefund(deps: ServiceDeps, key: RefundLedgerKey, refund: Bill
         ...(refund.amount !== undefined ? { amount: refund.amount } : {}),
         status: 'pending',
         operationStatus: 'unknown',
-        sentAt: toIsoString(deps.now())
+        sentAt: toIsoString(deps.now()),
+        ...(marked ? { marked: true } : {})
       };
       return true;
     });
@@ -5633,7 +5654,8 @@ async function settleRefundFromEvent(
     }
     // A terminal ambiguous or unmatched decision writes nothing, so it stands only on ledgers that read as they did
     // (`refundLedgerReadIdentity`): no write changed them, such as an answer naming the event's refund, and no legacy
-    // refund was stored or changed by an earlier release; otherwise it is made again on a fresh read.
+    // refund was stored or changed by an earlier release before the second read; otherwise it is made again on a fresh
+    // read. A legacy row stored after the second read is not seen (`updateRefundLedger`).
     if (chosen || settlementLedgerIdentities(await findSettlementLedgers(deps, provider, event, settlement)) === readIdentity) {
       break;
     }
@@ -5956,7 +5978,10 @@ const REFUND_EVENT_CLOCK_SKEW_MS = 60_000;
  * other provider refund id (otherwise the event settles nothing; a record naming another refund than the one holding
  * its provider refund id settles nothing either). An event
  * the adapter says covers the whole transaction (`scope: 'transaction'`, Apple REFUND) settles every full refund
- * awaiting its outcome; another event without a refund id settles nothing. An event naming a refund id no entry holds
+ * awaiting its outcome; another event without a refund id settles nothing. An event without `billfnRefundId` never
+ * settles a `marked` refund (one whose dispatch sent its BillFn refund id to an adapter that returns it in the refund's
+ * events) except by its provider refund id, and a marked refund is not among the refunds such an event may be. An event
+ * naming a refund id no entry holds
  * settles, for succeeded and failed alike, an entry only when it is the ledger's single unsettled refund without a
  * provider refund id that may have reached the provider (whatever its mode, amount or status; two or more are
  * `ambiguous`), its dispatch answered (or
@@ -5992,7 +6017,8 @@ function correlateRefundSettlement(
     const named = entries
       .filter(
         ([, entry]) =>
-          entry.settlement?.providerEventId === event.providerEventId || (entry.mode === 'full' && awaitsRefundSettlement(entry))
+          entry.settlement?.providerEventId === event.providerEventId ||
+          (entry.mode === 'full' && !entry.marked && awaitsRefundSettlement(entry))
       )
       .map(([id]) => id);
     return named.length > 0 ? named : 'unmatched';
@@ -6000,7 +6026,11 @@ function correlateRefundSettlement(
   // The refunds the event may be: never one admitted after the provider dated the event or BillFn received it (beyond
   // the clock skew). A legacy refund's time is when its row was written, after its answer, so it is always counted.
   const bound = refundEventBound(settlement, receivedAt) ?? Infinity;
-  const unnamed = entries.filter(([, entry]) => mayBeUnnamedProviderRefund(entry) && admittedByRefundEvent(entry, bound));
+  // Never a refund whose dispatch sent its BillFn refund id to an adapter that returns it (`marked`): its own events name
+  // it, so an event without the id is another refund's, such as one an earlier release sent during a rolling upgrade.
+  const unnamed = entries.filter(
+    ([, entry]) => mayBeUnnamedProviderRefund(entry) && !entry.marked && admittedByRefundEvent(entry, bound)
+  );
   // An event naming a refund no entry holds may be the one an answer still on its way will name.
   if (unnamed.some(([, entry]) => awaitsRefundAnswer(entry, now))) {
     return 'defer';

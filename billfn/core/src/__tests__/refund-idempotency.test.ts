@@ -4468,6 +4468,101 @@ describe('terminal refund event decisions confirmed on what the ledgers read, le
     expect((await env.refunds())[0]!.metadata?.billfnSettlement).toBeUndefined();
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
+
+  /** The adapter carries BillFn's refund id back in its refund events, as Dodo's refund metadata does. */
+  function carryRefundMarker(env: Awaited<ReturnType<typeof setup>>) {
+    (env.billfnConfig.providers.dodo!.capabilities as { refundMarker?: boolean }).refundMarker = true;
+  }
+
+  /** A marked lost-answer refund B (held answer), and the 0.8.x refund's unmarked event, delivered at +120 s. */
+  async function markedLostAnswer() {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    carryRefundMarker(env);
+    heldAnswer(env);
+    void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    const event = refundEvent('evt_legacy_mid', env.charge, { providerRefundId: 'ref_legacy_mid', outcome: 'failed', amount: 300 }, new Date(now + 100_000).toISOString());
+    now += 120_000;
+    return { env, event };
+  }
+
+  async function expectLostAnswerUntouched(env: Awaited<ReturnType<typeof setup>>) {
+    const lostAnswer = (await env.refunds()).find((row) => row.mode === 'custom');
+    expect(lostAnswer).toMatchObject({ status: 'pending' });
+    expect(lostAnswer?.providerRefundId).toBeUndefined();
+    expect(lostAnswer?.metadata?.billfnSettlement).toBeUndefined();
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  }
+
+  // Pullfrog PRRT_kwDOP-e7KM6-QKJd: no read or write fence sees a 0.8.x row stored after the event was decided, so an
+  // unmarked event never infers onto a refund whose dispatch sent BillFn's marker.
+  it('never settles a marked lost-answer refund for an unmarked event delivered before the 0.8.x refund it reports is stored', async () => {
+    const { env, event } = await markedLostAnswer();
+
+    await env.deliver([event]);
+    await legacyPending(env);
+
+    await expectLostAnswerUntouched(env);
+  });
+
+  it('never settles a marked lost-answer refund for an unmarked event while a 0.8.x refund is stored after the confirming read', async () => {
+    const { env, event } = await markedLostAnswer();
+    let stored = false;
+    env.hooks.beforeUpdateMany = async (args) => {
+      // A settling write, after its confirming read and before its conditional ledger write, is where a 0.8.x row
+      // insert (which moves no revision) goes unseen.
+      if (stored || args.model !== 'refundLedgers') {
+        return;
+      }
+      stored = true;
+      await legacyPending(env);
+    };
+
+    await env.deliver([event]);
+    env.hooks.beforeUpdateMany = undefined;
+
+    // The event settles nothing, so there is no ledger write to interleave with; the 0.8.x row then lands afterwards.
+    expect(stored).toBe(false);
+    await legacyPending(env);
+    await expectLostAnswerUntouched(env);
+    expect((await env.refunds()).find((row) => row.id === 'rfd_legacy_mid')).toMatchObject({ status: 'pending' });
+  });
+
+  it('still settles a marked lost-answer refund from its own marked event', async () => {
+    const { env } = await markedLostAnswer();
+    const b = (await env.refunds()).find((row) => row.mode === 'custom')!;
+
+    await env.deliver([
+      refundEvent('evt_marked', env.charge, { providerRefundId: 'ref_b', outcome: 'failed', amount: 300, billfnRefundId: b.id })
+    ]);
+
+    expect((await env.refunds()).find((row) => row.id === b.id)).toMatchObject({
+      status: 'failed',
+      providerRefundId: 'ref_b',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_marked' }) }
+    });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('still settles the single unnamed refund from an unmarked event on an adapter without the marker (Apple)', async () => {
+    let now = Date.parse(ADMITTED_AT);
+    const env = await setup([SUBJECT], { now: () => new Date(now) });
+    heldAnswer(env);
+    void env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    const event = refundEvent('evt_unmarked', env.charge, { providerRefundId: 'ref_b', outcome: 'failed', amount: 300 }, new Date(now + 100_000).toISOString());
+    now += 120_000;
+
+    await env.deliver([event]);
+
+    expect((await env.refunds()).find((row) => row.mode === 'custom')).toMatchObject({
+      status: 'failed',
+      providerRefundId: 'ref_b',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_unmarked' }) }
+    });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('queued refund events whose ledger stays contended', () => {
@@ -4597,6 +4692,87 @@ describe('queued refund events whose ledger stays contended', () => {
     env.hooks.beforeUpdateMany = undefined;
     advance(60 * 60_000);
     expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  // Delta review (gpt-6.2-sol) refund-settlement-contention-redelivery: a failed receipt release never masks contention.
+  it('delivers a contended event again when releasing its receipt claim fails, and settles its refund once the claim expires', async () => {
+    const { env, queue, worker, contend, advance } = await queuedSettledPartial();
+    contend();
+    let released = 0;
+    env.hooks.beforeUpdateMany = (args) => {
+      // The release clears the claim without finishing the receipt.
+      if (args.model === 'webhookReceipts' && args.data?.processingJobId === null && !('processedAt' in args.data)) {
+        released += 1;
+        throw new Error('receipt release failed');
+      }
+    };
+    await expect(worker.runNext()).rejects.toMatchObject({ code: 'BILLFN_CONFLICT', details: { reason: 'refund_ledger_contended' } });
+    expect(released).toBe(1);
+    env.hooks.afterFindOne = undefined;
+    env.hooks.beforeUpdateMany = undefined;
+    // Put back for a later delivery, not dead-lettered.
+    expect(await queue.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+
+    // The unreleased claim holds the receipt until it expires; a delivery meanwhile is put back again.
+    for (let delivery = 0; delivery < 10; delivery += 1) {
+      advance(15 * 60_000);
+      const ran = await worker.runNext().catch(() => null);
+      if (ran?.status === 'succeeded') {
+        break;
+      }
+    }
+
+    await expectSettled(env);
+    expect(await worker.runNext()).toBeNull();
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('goes on past a history event whose ledger stays contended, and retries that event until it settles', async () => {
+    const { env, queue, worker, advance } = await queuedSettledPartial();
+    // The queued event above settled the refund; the history page holds a later failure of it and an unrelated event.
+    expect(await worker.runNext()).toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
+    advance(1_000);
+    env.history.push(
+      refundEvent('evt_history_contended', env.charge, { providerRefundId: 'ref_1', outcome: 'failed', amount: 300 }, '2026-11-30T10:00:01.000Z'),
+      refundEvent('evt_history_other', 'pay_other', { providerRefundId: 'ref_other', outcome: 'failed', amount: 100 })
+    );
+    let contending = true;
+    env.hooks.afterFindOne = async (args, found) => {
+      const ledger = found as { id: string; revision: number; reference?: string } | null;
+      if (contending && args.model === 'refundLedgers' && ledger?.reference === env.charge) {
+        await env.db.updateMany({
+          model: 'refundLedgers',
+          where: [{ field: 'id', operator: 'eq', value: ledger.id }],
+          data: { revision: ledger.revision + 1 },
+          namespace: 'billfn'
+        });
+      }
+    };
+    await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+
+    const receipts = await env.rows<{ providerEventId: string; processedAt: string | null }>('webhookReceipts');
+    expect(receipts.find((receipt) => receipt.providerEventId === 'evt_history_other')?.processedAt).toBeTruthy();
+    expect(receipts.find((receipt) => receipt.providerEventId === 'evt_history_contended')?.processedAt).toBeNull();
+    expect(await env.rows('reconciliationJobs')).toContainEqual(
+      expect.objectContaining({ kind: 'webhook-event', providerEventId: 'evt_history_contended', deferredHistoryRetry: 'queued' })
+    );
+    // Still contended at its first retry: delivered again, not dead-lettered.
+    advance(15_000);
+    await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_ledger_contended' } });
+    contending = false;
+    env.hooks.afterFindOne = undefined;
+    advance(15_000);
+
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
+
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_contended' }) }
+    });
+    expect(await worker.runNext()).toBeNull();
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 });
