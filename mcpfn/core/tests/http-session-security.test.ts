@@ -76,6 +76,13 @@ async function setup(options: McpFnWebStandardHandlerOptions<undefined> = {}) {
   return { handler, post, initialize, call, closed, server };
 }
 
+function statelessStreamRequest(signal?: AbortSignal): Request {
+  return new Request("http://127.0.0.1:8080/mcp", {
+    headers: { accept: "text/event-stream" },
+    signal,
+  });
+}
+
 describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
   it("answers 404 when another principal uses a session ID", async () => {
     const { initialize, call } = await setup();
@@ -273,6 +280,43 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
     await hold;
     if (stage === "configuration") expect(connects).not.toHaveBeenCalled();
     else await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+  });
+
+  it.each([
+    ["server shutdown", 503],
+    ["client abort", 499],
+  ])("preserves the cancellation status on %s during stateless SSE handoff", async (reason, status) => {
+    const { handler, server } = await setup({ sessionIdGenerator: undefined });
+    const abort = new AbortController();
+    const request = statelessStreamRequest(abort.signal);
+    const removeListener = request.signal.removeEventListener.bind(request.signal);
+    let shutdown: Promise<void> | undefined;
+    // At this point the SDK response was selected and will return to the handler.
+    vi.spyOn(request.signal, "removeEventListener").mockImplementationOnce((...args) => {
+      removeListener(...args);
+      if (reason === "server shutdown") shutdown = server.close();
+      else abort.abort();
+    });
+    const response = await handler(request);
+    await shutdown;
+    expect(response.status).toBe(status);
+  });
+
+  it("reports a cleanup failure once after a stateless SSE response was returned", async () => {
+    const cleanupError = new Error("test stream cleanup failure");
+    const onError = vi.fn();
+    const { handler, server } = await setup({
+      sessionIdGenerator: undefined,
+      configureRequestServer(child) {
+        child.protocol.onclose = () => { throw cleanupError; };
+        child.protocol.onerror = onError;
+      },
+    });
+    const stream = await handler(statelessStreamRequest());
+    expect(stream.status).toBe(200);
+    await server.close();
+    expect(await stream.text()).toBe("");
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(cleanupError));
   });
 
   it("keeps principals from different issuers apart", async () => {

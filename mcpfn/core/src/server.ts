@@ -1325,6 +1325,7 @@ export class McpFnServer<TContext = undefined> {
           this.requestServers.delete(requestServer);
           this.httpTransportClosers.delete(requestServer);
           closing = Promise.resolve().then(() => requestServer.close());
+          void closing.catch(reportCleanupError);
           for (const stop of stopResponses) stop();
           return closing;
         };
@@ -1354,8 +1355,9 @@ export class McpFnServer<TContext = undefined> {
             request.signal,
           );
           if (closing || request.signal.aborted) {
-            void release().catch(reportCleanupError);
-            return response;
+            void release();
+            void response.body?.cancel().catch(() => undefined);
+            return request.signal.aborted ? clientClosedResponse() : serverClosed();
           }
           return releaseAfterResponse(response, release);
         } catch (error) {
