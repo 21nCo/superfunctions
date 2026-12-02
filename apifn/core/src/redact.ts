@@ -317,7 +317,7 @@ class Registry implements CredentialRegistry {
     // A code is recorded whatever it looks like only from a code exchange: a request body any value of which is a code grant.
     const oauth: ExchangeScope | undefined = request ? { grant: false, deferred: [] } : undefined;
     if (typeof body === "function" || typeof body === "symbol") this.incompleteSeen = true;
-    else if (body !== null && typeof body === "object") walkJson(body, this.collecting(oauth));
+    else if (body !== null && typeof body === "object") try { walkJson(body, this.collecting(oauth)); } finally { for (const settle of oauth?.deferred.splice(0) ?? []) settle(); } // a code read beside a throwing getter still settles
     const parsed = typeof body === "string" ? safe(() => ({ value: JSON.parse(body) as unknown }), undefined) : undefined;
     if (typeof body === "string" && parsed) {
       walkJson(parsed.value, this.collecting(oauth));
@@ -958,7 +958,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     return typeof value === "bigint" ? String(value) : value;
   };
   if (root === null || typeof root !== "object") return leaf(root);
-  const [budget, used, thrown] = [slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed()), { names: new Set<string>(), n: 1 }, new Map<unknown, unknown>()];
+  const [budget, used, thrown] = [slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed()), { names: new Set<string>(), n: 1 }, new Map<object, Map<string | number, unknown>>()];
   const admit = (value: object, shape = budget(value)): Shape | undefined => ((shape === undefined || shape.drift) && ctx.capture?.unparsed(), shape);
   const rootShape = admit(root); if (rootShape === undefined || (rootShape.drift && !ctx.capture)) return TOO_LARGE;
   const output: unknown = Array.isArray(root) ? [] : {};
@@ -1025,7 +1025,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       else if (next !== undefined) setMember(target as Record<string, unknown>, memberName(key as string, (text) => ctx.registry.scrub(text), keys, used), next);
     }
   }
-  if (ctx.capture && !budget.stable()) ctx.capture.unparsed(); if (thrown.size > 0) throw [...thrown.values()][0]; if (rootShape.drift) return TOO_LARGE; // every admitted width read again once the walk's getters and traps have run; a drifted root read only for capture
+  if (ctx.capture && !budget.stable()) ctx.capture.unparsed(); if (thrown.size > 0) throw [...[...thrown.values()][0].values()][0]; if (rootShape.drift) return TOO_LARGE; // every admitted width read again once the walk's getters and traps have run; a drifted root read only for capture
   return output;
 }
 
@@ -1053,7 +1053,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
     return out ?? mask(ctx, undefined, [body]);
   }
   const form = isFormBody(body, contentType);
-  if (form !== false) return form ? ((pass: (text: string) => string) => pass(form === "both" ? (ctx.capture && pass(body), redactTextIn(body, ctx)) : body))((text) => emit(text, readTop(text, ctx, (view, l) => redactParams(view, l)))) : (ctx.capture?.unparsed(), mask(ctx, undefined, [body]));
+  const [pass, local] = [(text: string, c = ctx): string => emit(text, readTop(text, c, (view, l) => redactParams(view, l))), new Registry()]; let refused = false; if (form === "both") pass(body, { ...ctx, capture: { found: (key, values, kind) => void (ctx.capture?.found(key, values, kind), values.forEach((value) => typeof value === "string" && value !== "" && (local.add(value), (refused ||= !local.has(value))))), unparsed: () => void ((refused = true), ctx.capture?.unparsed()), leaf: (value) => ctx.capture?.leaf?.(value) } }); if (form !== false) return form && !refused ? (form === "both" ? local.scrub(pass(redactTextIn(body, ctx))) : pass(body)) : (refused || ctx.capture?.unparsed(), mask(ctx, undefined, [body]));
   return redactTextIn(body, ctx);
 }
 

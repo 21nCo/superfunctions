@@ -4325,3 +4325,84 @@ describe("PR #553 review round 5: one RFC 9110 media-type scan, both passes on t
     });
   });
 });
+
+describe("PR #553 review round 5, delta review: a real union of both readings, a media-type piece only, linear list work, a failure per slot, a settled code exchange", () => {
+  const word = (...parts: string[]): string => parts.join("-");
+  const [value, sibling, code] = [word("test", "fixture", "value"), word("test", "sibling", "value"), word("test", "code", "value")];
+  const form = "application/x-www-form-urlencoded";
+  const collects = ["collectRequest", "collectResponse"] as const;
+
+  it("both readings: a configured form key the registry also masks as written still has its value masked, and the field after it is kept", () => {
+    const registry = createCredentialRegistry(["control-flag"]);
+    registry.add("control%2Dflag");
+    const out = redactBody(`safe=1&control%2Dflag=${value}&ok=2`, { contentType: `${form}; profile="examples, text/plain"`, redactHeaders: ["control-flag"], registry })!;
+    expect(out).not.toContain(value);
+    expect(out).toMatch(/^safe=1&.*&ok=2$/);
+  });
+
+  it.each([
+    [`${form}; profile="https://example.test/schema"`, true],
+    [`${form}; profile="a/b; x="`, "both"],
+    [`${form}; p=", a/b; x="`, undefined],
+    [`text/plain; profile="https://example.test/${form}"`, false],
+  ])("only a quoted piece that starts with a media type counts: %j is %s", (contentType, expected) => {
+    expect(isFormBody("a=1", contentType)).toBe(expected);
+  });
+
+  it("a quoted URL profile keeps the form pass: every safe field kept, collection complete", () => {
+    const [contentType, body] = [`${form}; profile="https://example.test/schema"`, `safe=1&client_secret=${value}&ok=2`];
+    expect(redactBody(body, { contentType })).toBe(`safe=1&client_secret=${REDACTED}&ok=2`);
+    for (const collect of collects) {
+      const registry = createCredentialRegistry();
+      registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": contentType }, body } as never);
+      expect(registry.scrub(`echo ${value}`)).toBe(`echo ${REDACTED}`);
+    }
+  });
+
+  it("many form elements, each with a quoted media type: list work stays linear in the number of elements", () => {
+    const methods = ["every", "some", "includes", "filter", "map", "forEach", "find", "indexOf"] as const;
+    const visits = (contentType: string): number => {
+      const originals = methods.map((name) => Array.prototype[name]);
+      let visited = 0;
+      methods.forEach((name, k) => {
+        (Array.prototype as unknown as Record<string, unknown>)[name] = function (this: unknown[], ...args: unknown[]) {
+          visited += this.length;
+          return (originals[k] as (...rest: unknown[]) => unknown).apply(this, args);
+        };
+      });
+      try {
+        expect(isFormBody("a=1", contentType)).toBe("both");
+      } finally {
+        methods.forEach((name, k) => void ((Array.prototype as unknown as Record<string, unknown>)[name] = originals[k]));
+      }
+      return visited;
+    };
+    for (const n of [100, 1_000, 10_000]) expect(visits(Array.from({ length: n }, () => `${form}; p="a/b"`).join(", "))).toBeLessThanOrEqual(12 * n + 64);
+  });
+
+  it("two containers sharing one getter function: the receiver that throws loses its slot, the other receiver's value is read and captured", () => {
+    // Either visiting order (the walk's queue order decides which receiver is read first).
+    const build = (reversed: boolean) => {
+      const first: Record<string, unknown> = {};
+      const second: Record<string, unknown> = {};
+      const get = function (this: unknown): unknown { if (this === first) throw new Error("unreadable"); return sibling; };
+      for (const target of [first, second]) Object.defineProperty(target, "client_secret", { enumerable: true, get });
+      return reversed ? { a: second, b: first } : { a: first, b: second };
+    };
+    for (const reversed of [false, true]) for (const collect of collects) {
+      const registry = createCredentialRegistry();
+      expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": "application/json" }, body: build(reversed) } as never)).toThrow();
+      expect(registry.scrub(`echo ${sibling}`)).toBe(`echo ${REDACTED}`);
+    }
+  });
+
+  it.each([["code first", true], ["grant first", false]])("a code exchange read beside a throwing getter settles its deferred code capture (%s)", (_case, codeFirst) => {
+    const body: Record<string, unknown> = {};
+    Object.defineProperty(body, "a", { enumerable: true, get: () => { throw new Error("unreadable"); } });
+    if (codeFirst) Object.assign(body, { code, grant_type: "authorization_code" });
+    else Object.assign(body, { grant_type: "authorization_code", code });
+    const registry = createCredentialRegistry();
+    expect(() => registry.collectRequest({ url: "https://h.example.test/token", headers: { "content-type": "application/json" }, body } as never)).toThrow();
+    expect(registry.scrub(`echo ${code}`)).toBe(`echo ${REDACTED}`);
+  });
+});
