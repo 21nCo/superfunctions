@@ -1,0 +1,140 @@
+import { describe, expect, it, vi } from 'vitest';
+import { APPEARANCE_SIZES, createAppearance, type AppearanceShape } from '../index';
+import { FIRST_PARTY_THEMES } from '../provider';
+
+function media() {
+  const query = Object.assign(new EventTarget(), { matches: false });
+  return Object.assign(query, {
+    set(matches: boolean) {
+      query.matches = matches;
+      query.dispatchEvent(new Event('change'));
+    },
+  });
+}
+
+describe('appearance', () => {
+  it('uses the configured scheme pair and follows system mode changes', () => {
+    const dark = media();
+    const lightTheme = { ...FIRST_PARTY_THEMES['uifn-light'], name: 'custom-light' };
+    const darkTheme = { ...FIRST_PARTY_THEMES['uifn-dark'], name: 'custom-dark' };
+    const appearance = createAppearance({
+      scheme: { mode: 'system', light: 'light-option', dark: 'dark-option' },
+      themes: { 'light-option': { theme: lightTheme }, 'dark-option': { theme: darkTheme } },
+      environment: { matchMedia: (query) => query.includes('color-scheme') ? dark : media() },
+    });
+    const listener = vi.fn();
+    const unsubscribe = appearance.subscribe(listener);
+
+    expect(appearance.getSnapshot()).toMatchObject({ themeId: 'light-option', theme: lightTheme, resolvedMode: 'light' });
+    dark.set(true);
+    expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ themeId: 'dark-option', theme: darkTheme, resolvedMode: 'dark' }));
+    unsubscribe();
+    dark.set(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    const second = vi.fn();
+    appearance.subscribe(second);
+    appearance.destroy();
+    appearance.destroy();
+    dark.set(true);
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  it('selects a requested mode on the server with stable defaults', () => {
+    const appearance = createAppearance({ scheme: { mode: 'dark' }, density: 'compact', direction: 'rtl' });
+    expect(appearance.getSnapshot()).toMatchObject({
+      resolvedMode: 'dark', themeId: 'uifn-dark', density: 'compact', direction: 'rtl', size: 1,
+      shape: 'soft', contrast: 'standard', forcedColors: false, reducedMotion: false, fallbacks: [],
+    });
+    expect(createAppearance().getSnapshot().themeId).toBe('uifn-light');
+  });
+
+  it('selects a high-contrast variant when requested or forced colours are active', () => {
+    const forced = media();
+    const reduced = media();
+    const appearance = createAppearance({
+      scheme: { mode: 'dark' },
+      environment: { matchMedia: (query) => query.includes('forced-colors') ? forced : query.includes('reduced') ? reduced : media() },
+    });
+    expect(appearance.getSnapshot().theme.name).toBe('uifn-dark');
+    forced.set(true);
+    reduced.set(true);
+    expect(appearance.getSnapshot()).toMatchObject({
+      forcedColors: true, reducedMotion: true, theme: { name: 'uifn-high-contrast-dark' },
+    });
+    expect(createAppearance({ contrast: 'more' }).getSnapshot().theme.name).toBe('uifn-high-contrast-light');
+  });
+
+  it('uses the normal theme when its registry entry has no matching contrast variant', () => {
+    const theme = { ...FIRST_PARTY_THEMES['uifn-light'], name: 'custom' };
+    const appearance = createAppearance({
+      scheme: { mode: 'light', light: 'custom' }, contrast: 'more', themes: { custom: { theme } },
+    });
+    expect(appearance.getSnapshot().theme).toBe(theme);
+  });
+
+  it.each([
+    ['square', '0', '0', '0', 'var(--uifn-space-2)'],
+    ['soft', 'var(--uifn-radius-md)', 'var(--uifn-radius-lg)', 'var(--uifn-radius-sm)', 'var(--uifn-space-3)'],
+    ['round', 'var(--uifn-radius-full)', 'var(--uifn-radius-xl)', 'var(--uifn-radius-full)', 'var(--uifn-space-4)'],
+  ])('resolves all four properties for the %s preset', (shape, control, panel, tab, gap) => {
+    expect(createAppearance({ shape }).getSnapshot().vars).toMatchObject({
+      '--uifn-shape-control-radius': control,
+      '--uifn-shape-panel-radius': panel,
+      '--uifn-shape-tab-radius': tab,
+      '--uifn-shape-shell-gap': gap,
+    });
+  });
+
+  it('accepts app shape and typeface presets and leaves the underlying theme intact', () => {
+    const shape: AppearanceShape = {
+      '--uifn-shape-control-radius': '1px',
+      '--uifn-shape-panel-radius': '2px',
+      '--uifn-shape-tab-radius': '3px',
+      '--uifn-shape-shell-gap': '4px',
+    };
+    const appearance = createAppearance({
+      shape: 'custom', shapes: { custom: shape },
+      typeface: 'example', typefaces: [{ id: 'example', label: 'Example', family: 'Example Sans', mono: 'Example Mono' }],
+    });
+    expect(appearance.getSnapshot().vars).toMatchObject({
+      ...shape,
+      '--uifn-typography-family-sans': 'Example Sans',
+      '--uifn-typography-family-mono': 'Example Mono',
+    });
+    expect(createAppearance().getSnapshot().vars['--uifn-typography-family-sans']).not.toBe('Example Sans');
+  });
+
+  it.each(APPEARANCE_SIZES)('uses size %s as a CSS scale factor', (size) => {
+    const snapshot = createAppearance({ size }).getSnapshot();
+    expect(snapshot.size).toBe(size);
+    expect(snapshot.vars['--uifn-size-scale']).toBe(String(size));
+  });
+
+  it('reports removed IDs and uses registered defaults before built-ins', () => {
+    const theme = { ...FIRST_PARTY_THEMES['uifn-light'], name: 'app-light' };
+    const appearance = createAppearance({
+      scheme: { light: 'removed-light', dark: 'removed-dark' },
+      themes: { fallback: { theme } },
+      typeface: 'removed-face',
+      shape: 'removed-shape',
+      typefaces: [{ id: 'app-face', label: 'App', family: 'App Sans' }],
+      defaults: { scheme: { light: 'fallback' }, shape: 'round', typeface: 'app-face' },
+    });
+    const resolved = appearance.getSnapshot();
+    expect(resolved).toMatchObject({ theme, shape: 'round', typeface: 'app-face' });
+    expect(resolved.vars['--uifn-typography-family-sans']).toBe('App Sans');
+    expect(resolved.vars['--uifn-typography-family-mono'])
+      .toBe(createAppearance().getSnapshot().vars['--uifn-typography-family-mono']);
+    expect(resolved.fallbacks).toEqual([
+      { axis: 'scheme.light', requested: 'removed-light', resolved: 'fallback' },
+      { axis: 'scheme.dark', requested: 'removed-dark', resolved: 'uifn-dark' },
+      { axis: 'shape', requested: 'removed-shape', resolved: 'round' },
+      { axis: 'typeface', requested: 'removed-face', resolved: 'app-face' },
+    ]);
+    expect(appearance.value.typeface).toBe('removed-face');
+    expect(createAppearance({ typeface: 'unknown' }).getSnapshot().fallbacks).toEqual([
+      { axis: 'typeface', requested: 'unknown', resolved: null },
+    ]);
+  });
+});
