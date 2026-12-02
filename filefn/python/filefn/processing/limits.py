@@ -509,7 +509,7 @@ def _aes_opens(revision: int, user: bytes, user_key: bytes, perms: bytes, permis
     # /Perms is one block, so CBC under a zero IV decrypts it as Algorithm 13's ECB does.
     block = aes_cbc(file_key, bytes(16), perms, True)
     flag = b"T" if metadata else b"F"
-    return block[8:12] == flag + b"adb" and block[:4] == (permissions & 0xFFFFFFFF).to_bytes(4, "little")
+    return block[8:12] == flag + b"adb" and block[:4] == permissions.to_bytes(4, "little", signed=True)
 
 
 # The key lengths a crypt filter's /Length may give for its method, in bytes
@@ -525,8 +525,12 @@ def _crypt_methods(handler: Dict[bytes, Any], version: int) -> Optional[Tuple[by
     # The crypt methods of a version 4 or 5 handler's streams (/StmF) and
     # strings (/StrF): b"Identity" for the reserved /Identity (also when the
     # entry is absent), else the /CFM of the /CF entry the name selects. None
-    # when either is malformed, undefined or unsupported for `version` (its
-    # /Length and /AuthEvent included), or when /CF redefines /Identity.
+    # when either is malformed, undefined or unsupported for `version`, or
+    # when /CF redefines /Identity. A filter's /AuthEvent is ignored for
+    # /StmF and /StrF, which open with the document (ISO 32000-1 Table 25),
+    # and its /Length cannot choose a /Standard key (R4 uses 128 bits, R5
+    # and R6 256): a direct one must be a length of its method, and an
+    # indirect one is not followed.
     filters = handler.get(b"CF", {})
     if not isinstance(filters, dict) or b"Identity" in filters:
         return None
@@ -546,11 +550,9 @@ def _crypt_methods(handler: Dict[bytes, Any], version: int) -> Optional[Tuple[by
         if not isinstance(method, _Name) or method not in supported:
             return None
         length = crypt.get(b"Length")
-        if length is not None and (type(length) is not int or length not in _CRYPT_LENGTHS[bytes(method)]):
-            return None
-        # Streams and strings are decrypted when the document opens.
-        if not _is_name(crypt.get(b"AuthEvent", _Name(b"DocOpen")), b"DocOpen"):
-            return None
+        if length is not None and not isinstance(length, _PlainRef):
+            if type(length) is not int or length not in _CRYPT_LENGTHS[bytes(method)]:
+                return None
         methods.append(bytes(method))
     return methods[0], methods[1]
 
@@ -570,6 +572,8 @@ def _stream_cipher(handler: Any, first_id: Any) -> Optional[bytes]:
     owner, user, permissions = handler.get(b"O"), handler.get(b"U"), handler.get(b"P")
     if not isinstance(owner, _String) or not isinstance(user, _String) or type(permissions) is not int:
         return None
+    if not -(2**31) <= permissions < 2**31:
+        return None  # /P is a signed 32-bit integer (ISO 32000-1 Table 22)
     cipher = b"RC4"
     if version in (4, 5):
         methods = _crypt_methods(handler, version)
@@ -585,8 +589,9 @@ def _stream_cipher(handler: Any, first_id: Any) -> Optional[bytes]:
         if revision == 5 and hashlib.sha256(user[32:40]).digest() != user[:32]:
             return None
         opens = _aes_opens(revision, user, others[1], others[2], permissions, metadata)
-        # Without the extra, revision 5 rests on its /U check (the standard
-        # library has no AES to read /UE and /Perms); revision 6 is unchecked.
+        # Without the extra, revision 5 rests on its /U check, as the owner's
+        # 2026-12-02 amendment allows (the standard library has no AES to read
+        # /UE and /Perms); revision 6 cannot be checked and is not opened.
         return cipher if (opens if opens is not None else revision == 5) else None
     length = handler.get(b"Length", 40) if version == 2 else 40 if version == 1 else 128
     if (version, revision) not in ((1, 2), (1, 3), (2, 3), (4, 4)) or not isinstance(first_id, _String):
@@ -595,7 +600,7 @@ def _stream_cipher(handler: Any, first_id: Any) -> Optional[bytes]:
         return None
     size = 5 if revision == 2 else length // 8
     md5 = hashlib.md5(usedforsecurity=False)
-    md5.update(_STANDARD_PADDING + owner[:32] + (permissions & 0xFFFFFFFF).to_bytes(4, "little") + first_id)
+    md5.update(_STANDARD_PADDING + owner[:32] + permissions.to_bytes(4, "little", signed=True) + first_id)
     if revision == 4 and not metadata:
         md5.update(b"\xff\xff\xff\xff")
     key = md5.digest()[:size]

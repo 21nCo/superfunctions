@@ -4213,17 +4213,22 @@ _RC4_AND_AES = b"/StdCF << /CFM /V2 /Length 16 >> /StrCF << /CFM /AESV2 /Length 
         (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF << /CFM /AESV2 /Length (16) >>"), (None, False)),
         (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF << /CFM /AESV2 /Length 24 >>"), (None, False)),
         (_v4(b"StdCF", b"StdCF", b"/StdCF << /CFM /AESV2 /Length 128 >>"), (None, True)),
-        # Decrypted when the document opens, named as a PDF name.
+        # /AuthEvent is ignored for /StmF and /StrF (ISO 32000-1 Table 25).
         (_v4(b"StdCF", b"StdCF", b"/StdCF << /CFM /AESV2 /AuthEvent /DocOpen >>"), (None, True)),
-        (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF << /CFM /AESV2 /AuthEvent (DocOpen) >>"), (None, False)),
-        (_v4(b"StdCF", b"StdCF", b"/StdCF << /CFM /AESV2 /AuthEvent /EFOpen >>"), (None, False)),
+        (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF << /CFM /AESV2 /AuthEvent (DocOpen) >>"), (None, True)),
+        (_v4(b"StdCF", b"StdCF", b"/StdCF << /CFM /AESV2 /AuthEvent /EFOpen >>"), (None, True)),
+        # An indirect /Length is not followed: it cannot choose the key.
+        (_v4(b"StdCF", b"StdCF", b"/StdCF << /CFM /AESV2 /Length 20 0 R >>"), (None, True)),
+        # Still kept from the opener: an unknown method, or /CF redefining /Identity.
+        (_v4(b"StdCF", b"StdCF", b"/StdCF << /CFM /TestUnknownMethod >>"), (None, False)),
+        (_v4(b"StdCF", b"Identity", b"/StdCF << /CFM /AESV2 >> /Identity << /CFM /AESV2 >>"), (None, False)),
         # Only strings encrypted: the object stream holds no ciphertext.
         (_v4(b"Identity", b"StdCF"), (None, False)),
     ],
     ids=[
         "aes-both", "rc4-streams-aes-strings", "identity-strings", "no-strf", "undefined", "string-name",
         "none-method", "wrong-version", "malformed-entry", "length-type", "length-value", "length-bits",
-        "auth-doc-open", "auth-string", "auth-ef-open",
+        "auth-doc-open", "auth-string", "auth-ef-open", "length-indirect", "unknown-method", "identity-redefined",
         "strings-only",
     ],
 )
@@ -4251,7 +4256,6 @@ async def test_a_readable_pdf_that_encrypts_only_strings_reaches_the_decoder(pdf
         _v4(b"Identity", b"OtherCF"),
         _v4(b"Identity", b"StrCF", b"/StrCF << /CFM /None >>"),
         _v4(b"Identity", b"StrCF", b"/StrCF << /CFM /AESV2 /Length (16) >>"),
-        _v4(b"Identity", b"StrCF", b"/StrCF << /CFM /AESV2 /AuthEvent (DocOpen) >>"),
     ):
         pdf_opener["opened"] = []
         assert preflight_pdf_pages(_readable(_handler(fields)), stop_after=100) == (None, False)
@@ -4679,3 +4683,81 @@ async def test_artifact_data_is_measured_after_its_metadata_is_read() -> None:
     ]
     # The grown buffer is never copied.
     assert peak < 6 * mib
+
+
+# --- PR round 4: crypt filters as the spec reads them, and a 32-bit /P -------
+
+
+@pytest.mark.asyncio
+async def test_a_crypt_filter_auth_event_or_indirect_length_does_not_keep_a_pdf_from_the_decoder(
+    pdf_opener: Dict[str, Any]
+) -> None:
+    for filters in (
+        b"/StdCF << /CFM /AESV2 /AuthEvent /EFOpen >>",
+        b"/StdCF << /CFM /AESV2 /Length 20 0 R >>",
+    ):
+        handler = _handler(_v4(b"StdCF", b"StdCF", filters))
+        # A readable tree is counted and opened; an object stream is left to the opener.
+        assert preflight_pdf_pages(_readable(handler), stop_after=100) == (1, False)
+        assert preflight_pdf_pages(_aes_document(handler), stop_after=100) == (None, True)
+        pdf_opener["opened"], pdf_opener["loaded"] = [], []
+        rendered = await _pdf_preview(_readable(handler))
+        assert {artifact.metadata["renderMode"] for artifact in rendered.artifacts} == {"page-rasterized"}
+        assert len(pdf_opener["opened"]) == 3
+
+        # Over the ceiling, still refused before any page loads.
+        pdf_opener["opened"], pdf_opener["loaded"] = [], []
+        _assert_terminal_pdf_refusal(*await _service_pdf_job(_readable(handler, 101)))
+        assert pdf_opener["opened"] == []
+        pdf_opener["n_frames"] = 101
+        _assert_terminal_pdf_refusal(*await _service_pdf_job(_aes_document(handler)))
+        assert pdf_opener["loaded"] == []
+        del pdf_opener["n_frames"]
+
+    # An undefined string filter still gets the placeholder, never the opener.
+    pdf_opener["opened"] = []
+    placeholder = await _pdf_preview(_readable(_handler(_v4(b"StdCF", b"OtherCF"))))
+    assert {artifact.metadata["renderMode"] for artifact in placeholder.artifacts} == {"placeholder"}
+    assert pdf_opener["opened"] == []
+
+
+# 2^32 plus the low word of the -4 the entries are built with.
+_UNSIGNED_WIDE = (1 << 32) + (-4 & 0xFFFFFFFF)
+
+
+@pytest.mark.asyncio
+async def test_a_permissions_value_outside_32_bits_keeps_the_placeholder(pdf_opener: Dict[str, Any]) -> None:
+    handlers = [_HANDLER, _handler(_AES)]
+    if importlib.util.find_spec("cryptography") is not None:
+        handlers.append(_v5_handler(6, _r6_entries()))
+    for handler in handlers:
+        assert preflight_pdf_pages(_aes_document(handler)) == (None, True)
+        for wide in (_UNSIGNED_WIDE, -(1 << 32) - 4, 1 << 31, -(1 << 31) - 1):
+            malformed = handler.replace(b"/P -4", b"/P %d" % wide)
+            assert preflight_pdf_pages(_aes_document(malformed)) == (None, False)
+            assert preflight_pdf_pages(_readable(malformed), stop_after=100) == (None, False)
+        pdf_opener["opened"] = []
+        result = await _pdf_preview(_aes_document(handler.replace(b"/P -4", b"/P %d" % _UNSIGNED_WIDE)))
+        assert result.success is True and pdf_opener["opened"] == []
+        assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
+    # The bounds themselves are 32-bit values.
+    for edge in (-(1 << 31), (1 << 31) - 1):
+        built = _handler(user=_user_entry(_OWNER_ENTRY, edge, _DOCUMENT_ID)).replace(b"/P -4", b"/P %d" % edge)
+        assert preflight_pdf_pages(_aes_document(built)) == (None, True)
+
+
+@pytest.mark.asyncio
+async def test_text_that_cannot_be_encoded_is_still_listed_after_a_refusal() -> None:
+    # The lone surrogate sits past the first slice that is checked.
+    unencodable = "a" * 70_000 + "\ud800"
+    storage = ChunkedStorage([b"source"])
+    alone = await _service(storage, [RawProcessor("raw", unencodable)]).run_processing(_input(6), _ctx())
+    assert len(alone["errors"]) == 1 and alone["errors"][0].startswith("raw: ")
+
+    storage = ChunkedStorage([b"source"])
+    processors = [SizedProcessor("over", 16), RawProcessor("raw", unencodable), RawProcessor("text", "a" * 70_000)]
+    service = _service(storage, processors, max_artifact_bytes=8)
+    result = await service.run_processing(_input(6), _ctx())
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert result["errors"] == alone["errors"]
+    assert result["rejections"] == [f"over: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the artifact bytes limit (16 > 8)"]

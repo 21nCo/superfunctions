@@ -414,6 +414,19 @@ def _data_size(data: Any, room: int) -> Optional[int]:
         return None  # validation refuses it
 
 
+def _unencodable_slice(data: str) -> Any:
+    # The first 64 Ki-character slice of str artifact data that strict UTF-8
+    # (as validation encodes it) refuses, or b"" when it all encodes; nothing
+    # encoded is kept.
+    for start in range(0, str.__len__(data), 65536):
+        piece = str.__getitem__(data, slice(start, start + 65536))
+        try:
+            str.encode(piece, "utf-8")
+        except UnicodeEncodeError:
+            return piece
+    return b""
+
+
 def _detach(exc: BaseException) -> None:
     """Drops the tracebacks of an exception and of the exceptions it chains
     (and with them the frames, and any artifact data they hold), without
@@ -465,8 +478,12 @@ def _result_status(
                 if not isinstance(metadata, dict):
                     raise TypeError(f"artifact metadata of type {type(metadata).__name__} is not a dict")
                 fields["metadata"] = _plain_metadata(metadata)
-            if not keep and isinstance(fields.get("data"), (bytes, bytearray, str)):
-                fields["data"] = b""  # validates as it would, without a copy
+            data = fields.get("data")
+            if not keep and isinstance(data, (bytes, bytearray, str)):
+                # Validated as it would be, without a copy: str data must encode
+                # as UTF-8, checked a slice at a time, and only a slice that
+                # does not is handed on, so validation reports it.
+                fields["data"] = _unencodable_slice(data) if isinstance(data, str) else b""
             # Measured after the last processor code that runs before validation
             # copies it (the metadata copy can call into the processor's objects).
             if maximum is not None:
