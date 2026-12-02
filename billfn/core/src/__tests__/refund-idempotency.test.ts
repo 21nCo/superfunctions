@@ -772,23 +772,63 @@ describe('refund settlement by provider refund events', () => {
     expect((await env.refunds())[0]).toMatchObject({ status: 'succeeded', providerRefundId: 'ref_1' });
   });
 
-  it('keeps a settlement that arrived before the dispatch answer and adds the answer refund id', async () => {
+  it.each([
+    ['applied', false],
+    ['requires_action', false],
+    ['requires_action', true]
+  ] as const)('keeps an early settlement and records a late %s answer (row write fails: %s)', async (operationStatus, failProjection) => {
     const env = await setup();
-    let answer!: (result: BillFnProviderOperationResult) => void;
-    env.refundCharge.mockImplementationOnce(
-      () => new Promise<BillFnProviderOperationResult>((resolve) => {
-        answer = resolve;
-      })
-    );
-    const pending = env.billfn.refundCharge({ subject: SUBJECT, idempotencyKey: 'slow-answer' });
+    const answer = heldAnswer(env);
+    const input = { subject: SUBJECT, idempotencyKey: 'slow-answer' };
+    const pending = env.billfn.refundCharge(input);
     await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
 
-    await env.deliver([transactionEvent('evt_fast', env.charge, 'failed')]);
-    answer({ operationStatus: 'applied', providerRefundId: 'ref_slow' });
-    const result = await pending;
+    const billfnRefundId = await fullRefundId(env);
+    await env.deliver([refundEvent('evt_fast', env.charge, { billfnRefundId, outcome: 'failed', scope: 'transaction' })]);
+    expect((await env.refunds())[0]).toMatchObject({ status: 'failed', operationStatus: 'unknown' });
+    if (failProjection) {
+      env.hooks.beforeUpdateMany = ({ model }) => {
+        if (model === 'refunds') {
+          throw new Error('refund row unavailable');
+        }
+      };
+    }
+    answer({
+      operationStatus,
+      providerRefundId: 'ref_slow',
+      ...(operationStatus === 'requires_action' ? { clientAction: { type: 'manage-subscription' } } : {})
+    });
 
-    expect(result.ok && result.data.refund).toMatchObject({ status: 'failed', providerRefundId: 'ref_slow' });
-    expect((await env.refunds())[0]).toMatchObject({ status: 'failed', providerRefundId: 'ref_slow' });
+    const expected = { status: 'failed', operationStatus, providerRefundId: 'ref_slow' };
+    const result = await pending;
+    expect(result).toMatchObject({ ok: true, data: { refund: expected, operationStatus } });
+    expect(result.ok && result.data.clientAction).toBeUndefined();
+    expect(result.ok && result.data.refund.clientAction).toBeUndefined();
+
+    env.hooks.beforeUpdateMany = undefined;
+    const replay = await env.billfn.refundCharge(input);
+    expect(replay).toMatchObject({ ok: true, data: { refund: expected, operationStatus } });
+    expect(replay.ok && replay.data.clientAction).toBeUndefined();
+    expect((await env.refunds())[0]?.clientAction).toBeUndefined();
+    expect((await env.refunds())[0]).toMatchObject(expected);
+  });
+
+  it('returns the customer action until a refund settles', async () => {
+    const env = await setup();
+    const clientAction = { type: 'manage-subscription' } as const;
+    env.refundCharge.mockResolvedValueOnce({ operationStatus: 'requires_action', providerRefundId: 'ref_action', clientAction });
+    const input = { subject: SUBJECT, idempotencyKey: 'needs-action' };
+
+    await expect(env.billfn.refundCharge(input)).resolves.toMatchObject({
+      ok: true,
+      data: { refund: { status: 'requires_action', clientAction }, clientAction }
+    });
+    await env.deliver([refundEvent('evt_action_failed', env.charge, { providerRefundId: 'ref_action', outcome: 'failed' })]);
+
+    const replay = await env.billfn.refundCharge(input);
+    expect(replay).toMatchObject({ ok: true, data: { refund: { status: 'failed' } } });
+    expect(replay.ok && replay.data.clientAction).toBeUndefined();
+    expect(replay.ok && replay.data.refund.clientAction).toBeUndefined();
   });
 });
 
