@@ -452,12 +452,12 @@ def _result_status(
     With a `maximum`, each artifact's data is charged to the `held` bytes
     before it is validated or copied, and again at its exact size once
     copied; going over refuses the input (`ProcessingLimitError`). Without
-    `keep` (the job is refused and publishes nothing) no artifact is read.
+    `keep` (the job is refused and publishes nothing) each artifact is still
+    validated, so a malformed one is still reported, but its data is neither
+    copied nor kept.
     """
     if result.success:
-        snapshots = []
-        if not keep:
-            return True, None, snapshots
+        snapshots: List[Any] = []
         for artifact in result.artifacts:
             fields = {field: getattr(artifact, field) for field in ProcessorOutputArtifact.model_fields}
             metadata = fields.get("metadata")
@@ -465,6 +465,8 @@ def _result_status(
                 if not isinstance(metadata, dict):
                     raise TypeError(f"artifact metadata of type {type(metadata).__name__} is not a dict")
                 fields["metadata"] = _plain_metadata(metadata)
+            if not keep and isinstance(fields.get("data"), (bytes, bytearray, str)):
+                fields["data"] = b""  # validates as it would, without a copy
             # Measured after the last processor code that runs before validation
             # copies it (the metadata copy can call into the processor's objects).
             if maximum is not None:
@@ -475,6 +477,8 @@ def _result_status(
                 snapshot = ProcessorOutputArtifact.model_validate(fields)
             except ValidationError as exc:
                 raise ValueError(_validation_summary(exc)) from None
+            if not keep:
+                continue
             if type(snapshot.data) is not bytes:
                 size = len(snapshot.data)
                 snapshot.data = memoryview(snapshot.data).tobytes()
