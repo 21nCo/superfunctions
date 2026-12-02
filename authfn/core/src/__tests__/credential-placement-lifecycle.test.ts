@@ -397,6 +397,34 @@ describe('AuthFn API key credential placements', () => {
     expect((await harness.call(legacy.secret)).status).toBe(200);
   });
 
+  it.each(['reject', 'throw', 'stall'] as const)(
+    'keeps backfilling when a source\'s retirement bookkeeping %ss',
+    async (fault) => {
+      const harness = createHarness();
+      const ada = await harness.placeUser('us-east-1', 'ada@example.com');
+      const us = harness.cell('us-east-1');
+      const legacy = await createApiKey(us.config, { userId: ada.id, name: 'legacy' }, { now: harness.clock.now, ...BEFORE_OPT_IN });
+      const recorded: string[] = [];
+      const source: AuthFnCredentialPlacementSource = {
+        async *scan() {
+          const expiresAt = new Date(harness.clock.now().getTime() + 3_600_000);
+          yield { kind: 'oauth_refresh_token', credentialHash: hashAuthFnCredential('test-rotated-credential'), userId: ada.id, expiresAt, status: 'rotated' };
+          yield { kind: 'api_key', credentialHash: legacy.record.secretHash, userId: ada.id, expiresAt: null, status: 'live' };
+        },
+        recordRetired(credential) {
+          recorded.push(credential.kind);
+          if (fault === 'throw') throw new Error('bookkeeping threw');
+          return fault === 'reject' ? Promise.reject(new Error('bookkeeping failed')) : new Promise<never>(() => undefined);
+        }
+      };
+      expect(await backfillAuthFnCredentialPlacements(us.config, { sources: [source], now: harness.clock.now }))
+        .toEqual({ indexed: 1, unchanged: 0, retired: 1, conflicts: 0, removed: 0, skipped: {} });
+      expect(recorded).toEqual(['oauth_refresh_token']);
+      expect((await harness.call(legacy.secret)).status).toBe(200);
+    },
+    10_000
+  );
+
   it('retires the entries of keys an account claim or deletion removes', async () => {
     const harness = createHarness();
     const us = harness.cell('us-east-1');

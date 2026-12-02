@@ -65,9 +65,11 @@ export interface AuthFnCredentialPlacementSource {
    */
   removeOrphaned?(credential: AuthFnStoredCredentialState): Promise<boolean>;
   /**
-   * Records that a revoked or rotated credential's hash is retired (this run
-   * retired it, or found it retired), so a later revocation need not wait on
-   * it again. Best effort: a failure is ignored.
+   * Records that a revoked or rotated credential's hash is retired in the
+   * cell's configured index (this run retired it, or found it retired), so a
+   * later revocation need not wait on it again. Not called for a backfill
+   * into another index. Best effort: awaited at most
+   * `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS`, and a failure is ignored.
    */
   recordRetired?(credential: AuthFnStoredCredentialState, now: Date): Promise<void>;
 }
@@ -642,6 +644,8 @@ export async function backfillAuthFnCredentialPlacements(
   if (!placement) {
     throw new AuthFnConfigError('AuthFn credential placement backfill requires credentialPlacement');
   }
+  // Retirement is recorded on stored rows only for the cell's own index, the one its revocations retire from.
+  const recordsRetirement = !options.placement || options.placement.index === cellIndexOf(config);
   const pageSize = options.pageSize ?? DEFAULT_BACKFILL_PAGE_SIZE;
   if (!Number.isInteger(pageSize) || pageSize < 1) {
     throw new AuthFnConfigError('AuthFn credential placement backfill pageSize must be a positive integer');
@@ -675,7 +679,7 @@ export async function backfillAuthFnCredentialPlacements(
       } else {
         result[outcome] += 1;
       }
-      await recordRetired(source, credential, outcome, clock()); // NOSONAR S9382: one row at a time
+      if (recordsRetirement) await recordRetired(source, credential, outcome, clock()); // NOSONAR S9382: one row at a time
       // Its hash no longer routes: the row an account deletion kept can go.
       if (
         credential.status === 'orphaned'
@@ -690,16 +694,31 @@ export async function backfillAuthFnCredentialPlacements(
   return result;
 }
 
-/** Lets the source record a revoked or rotated credential whose hash is retired; never rejects. */
+/** The cell's configured placement index, or null (also when it is misconfigured). */
+function cellIndexOf(config: AuthFnRuntimeConfig): AuthFnCredentialPlacementIndex | null {
+  try {
+    return resolveAuthFnCredentialPlacement(config)?.index ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Lets the source record a revoked or rotated credential whose hash is
+ * retired. Bookkeeping only: waited for at most
+ * `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS`, and a failure, throw or stall
+ * neither aborts nor holds back the scan; never rejects.
+ */
 async function recordRetired(
   source: AuthFnCredentialPlacementSource,
   credential: AuthFnStoredCredentialState,
   outcome: BackfillOutcome,
   now: Date
 ): Promise<void> {
+  const record = source.recordRetired?.bind(source);
   // For these statuses, `skipped` means the hash was already retired.
-  if (!source.recordRetired || !['revoked', 'rotated'].includes(credential.status)) return;
-  if (outcome === 'retired' || outcome === 'skipped') await source.recordRetired(credential, now).catch(() => undefined);
+  if (!record || !['revoked', 'rotated'].includes(credential.status) || !['retired', 'skipped'].includes(outcome)) return;
+  await settleWithin(Promise.resolve().then(() => record(credential, now)), AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS);
 }
 
 /**

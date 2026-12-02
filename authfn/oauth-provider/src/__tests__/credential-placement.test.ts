@@ -134,7 +134,12 @@ async function createCells(options: IndexFaults = {}) {
     plugins: [{ name: 'multiRegion' }] as AuthFnRuntimeConfig['plugins'],
     environment: authFnMultiRegionEnvironment({ credentialPlacement })
   });
-  return { index, us, eu, call, advance, executed, store, runtimeConfig };
+  /** The cell's full runtime config: the OAuth provider and its own placement, for a backfill. */
+  const cellConfig = (cell: Provider) => ({
+    ...runtimeConfig(cell),
+    plugins: [authFnOAuthProviderPlugin(), { name: 'multiRegion' }]
+  }) as unknown as AuthFnRuntimeConfig;
+  return { index, us, eu, call, advance, executed, store, runtimeConfig, cellConfig };
 }
 
 function resourceCell(regionId: string, provider: Provider, directory: AuthFnIdentityPlacementDirectoryAdapter, executed: string[]): Router {
@@ -762,7 +767,8 @@ describe('OAuth provider credential placements', () => {
   it('revokes a grant without waiting on rotation history a backfill already retired', async () => {
     const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
     const retireLatencyMs = { value: 0 };
-    const { index, us } = await createCells({ retires, retireLatencyMs });
+    const failRetiresOf = new Set<string>();
+    const { index, us, cellConfig } = await createCells({ retires, retireLatencyMs, failRetiresOf });
     let tokens = await us.obtainTokens();
     const spent: string[] = [];
     // Rotations whose own retirement was never confirmed, as before the cell opted in.
@@ -773,8 +779,15 @@ describe('OAuth provider credential placements', () => {
       tokens = await (await us.refresh(tokens.refresh_token)).json() as typeof tokens;
     }
     retires.value = 'ok';
-    const config = { database: us.database, namespace: 'authfn', plugins: [authFnOAuthProviderPlugin()] } as unknown as AuthFnRuntimeConfig;
-    await backfillAuthFnCredentialPlacements(config, { placement: { index, identityKeyForUserId: idOf }, now: us.now });
+    // A backfill into another index records nothing: this cell's index still routes the spent tokens.
+    const other = createIndex().index;
+    await backfillAuthFnCredentialPlacements(cellConfig(us), { placement: { index: other, identityKeyForUserId: idOf }, now: us.now });
+    failRetiresOf.add(hashAuthFnCredential(spent[0]));
+    expect((await withinRetirementDeadline(() => us.revoke(tokens.refresh_token))).status).toBe(503);
+    expect(await index.resolve(hashAuthFnCredential(spent[0]))).toMatchObject({ identityKey: idOf(us.user.id) });
+    failRetiresOf.clear();
+    // The cell's own backfill retires the rest and records them.
+    await backfillAuthFnCredentialPlacements(cellConfig(us), { now: us.now });
     for (const token of spent) expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
     retireLatencyMs.value = 100;
 
