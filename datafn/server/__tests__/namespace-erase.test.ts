@@ -1389,16 +1389,16 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
 
   it("de-indexes a row a database cascade deletes after a write indexed it again", async () => {
     const documents = new Set<string>();
-    let reindexed = false;
+    const reindexed = new Set<string>();
     const updateIndices = vi.fn<SearchProvider["updateIndices"]>(async ({ resource, records, operation }) => {
       for (const record of records as Array<{ id: string; __ns: string }>) {
         const key = `${record.__ns}|${resource}|${record.id}`;
         if (operation !== "delete") documents.add(key);
         else {
           documents.delete(key);
-          // A write between the tombstone pass and the deletes indexes b:1 again.
-          if (!reindexed && key === `${ALICE}|b|b:1`) {
-            reindexed = true;
+          // A write between the tombstone pass and the deletes indexes each row again.
+          if (record.__ns === ALICE && !reindexed.has(key)) {
+            reindexed.add(key);
             documents.add(key);
           }
         }
@@ -1411,9 +1411,10 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     for (const ns of [ALICE, BOB]) {
       sqlite.exec(`INSERT INTO a VALUES ('a:1', '${ns}', NULL)`);
       sqlite.exec(`INSERT INTO b VALUES ('b:1', '${ns}', 'a:1')`);
+      sqlite.exec(`UPDATE a SET "bId" = 'b:1' WHERE "__ns" = '${ns}'`);
       for (const key of [`${ns}|a|a:1`, `${ns}|b|b:1`]) documents.add(key);
     }
-    // a and b reference each other with cascading keys: a goes first, and its delete takes b:1 with it.
+    // a:1 and b:1 reference each other with cascading keys: the first delete takes the other row with it.
     const server = await serverFor({
       resources: [
         { name: "a", version: 1, idPrefix: "a", fields: [{ name: "bId", type: "string" }] },
@@ -1428,7 +1429,7 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     try {
       await server.eraseNamespace(ALICE);
 
-      expect(reindexed).toBe(true);
+      expect(reindexed.size).toBe(2);
       expect([...documents].sort()).toEqual([`${BOB}|a|a:1`, `${BOB}|b|b:1`]);
     } finally {
       await server.close();
