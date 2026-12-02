@@ -166,6 +166,10 @@ export function flattenTokens(
       const nextPath = [...path, key];
       if (isDesignToken(value)) {
         flattened.push({ path: nextPath, token: value });
+      } else if (isTokenObject(value) && '$value' in value) {
+        throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Tokens must include $type and $value.', {
+          path: nextPath.join('.'),
+        });
       } else {
         visitGroup(value, nextPath);
       }
