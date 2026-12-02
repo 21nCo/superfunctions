@@ -682,6 +682,31 @@ describe('OAuth provider credential placements', () => {
     for (const token of [first.access_token, second.access_token, third.access_token]) expect(await call(token)).toEqual(refused);
   }, 20_000);
 
+  it('retires every grant of a disconnected app even when the first one outlasts the deadline', async () => {
+    const retireLatencyMs = { value: 0 };
+    const { index, us, call, runtimeConfig } = await createCells({ retireLatencyMs });
+    let first = await us.obtainTokens();
+    // Unexpired access tokens of earlier rotations keep the first grant's retirement long.
+    for (let rotation = 0; rotation < 3; rotation += 1) {
+      first = await (await us.refresh(first.refresh_token)).json() as typeof first;
+    }
+    const second = await us.obtainTokens();
+    const grantId = (await findToken(runtimeConfig(us), first.access_token))!.grantId;
+    retireLatencyMs.value = 700;
+
+    await expect(withinRetirementDeadline(() => revokeOAuthGrant(runtimeConfig(us), grantId, { now: us.now })))
+      .rejects.toBeInstanceOf(AuthFnPlacementDirectoryUnavailableError);
+    // The retirement carries on past the deadline and reaches the second grant's tokens.
+    const deadline = performance.now() + 10_000;
+    while (performance.now() < deadline && await index.resolve(hashAuthFnCredential(second.refresh_token))) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    for (const token of [first.refresh_token, second.access_token, second.refresh_token]) {
+      expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
+    }
+    expect(await call(second.access_token)).toEqual(challenged);
+  }, 30_000);
+
   it('revokes a grant without walking its rotation history on a slow index', async () => {
     const retireLatencyMs = { value: 0 };
     let retired = 0;

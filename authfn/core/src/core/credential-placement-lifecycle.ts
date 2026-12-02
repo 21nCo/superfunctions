@@ -177,7 +177,8 @@ export async function retireAuthFnCredentialPlacement(
  * Longest an explicit revocation (an API key, an OAuth token, a grant or a
  * disconnected app) waits for the placement index once it has revoked
  * locally. Past it, the revocation, already committed, reports the retryable
- * `AuthFnPlacementDirectoryUnavailableError`; repeating it retires what is left.
+ * `AuthFnPlacementDirectoryUnavailableError` while its retirements carry on
+ * in the background; repeating it retires what is left.
  */
 export const AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS = 3_000;
 
@@ -188,40 +189,47 @@ export const AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS = 3_000;
  */
 export const AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS = 1_000;
 
-/** A deadline `ms` from now for `awaitAuthFnPlacementWork`, on the monotonic clock. */
+/** A deadline `ms` from now for the placement work below, on the monotonic clock. */
 export function authFnPlacementRetirementDeadline(ms = AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS): number {
   return performance.now() + ms;
 }
 
-/**
- * Awaits placement work (an inventory read or a retirement) at most
- * `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS` and never past `deadline`
- * (`authFnPlacementRetirementDeadline`). A failure or timeout throws the
- * retryable `AuthFnPlacementDirectoryUnavailableError`; work still running is left to finish.
- */
-export async function awaitAuthFnPlacementWork<T>(work: Promise<T>, deadline: number): Promise<T> {
+/** Awaits `work` at most `ms`; null when it failed or did not settle in time (it is left to finish). */
+async function settleWithin<T>(work: Promise<T>, ms: number): Promise<{ value: T } | null> {
   const settled = work.then((value) => ({ value }), () => null);
-  const wait = Math.min(AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS, deadline - performance.now());
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), Math.max(0, wait));
+    timer = setTimeout(() => resolve(null), Math.max(0, ms));
   });
   try {
-    const outcome = wait > 0 ? await Promise.race([settled, timedOut]) : null;
-    if (!outcome) throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
-    return outcome.value;
+    return await Promise.race([settled, timedOut]);
   } finally {
     clearTimeout(timer);
   }
 }
 
 /**
+ * Starts placement work (an inventory read or a retirement) only while
+ * `deadline` (`authFnPlacementRetirementDeadline`) has not passed, and awaits
+ * it at most `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS` and never past the
+ * deadline. A failure, timeout or passed deadline throws the retryable
+ * `AuthFnPlacementDirectoryUnavailableError`; work still running is left to finish.
+ */
+export async function awaitAuthFnPlacementWork<T>(start: () => Promise<T>, deadline: number): Promise<T> {
+  const wait = Math.min(AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS, deadline - performance.now());
+  const outcome = wait > 0 ? await settleWithin(Promise.resolve().then(start), wait) : null;
+  if (!outcome) throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
+  return outcome.value;
+}
+
+/**
  * Retires the entries of credentials an explicit revocation has already
  * revoked locally (`retireAuthFnCredentialPlacement`), one at a time, each
- * awaited as `awaitAuthFnPlacementWork` allows: a stalled or failed one is
- * set aside and the next is still attempted. Throws the retryable
- * `AuthFnPlacementDirectoryUnavailableError` once all were attempted (or the
- * deadline passed) unless every one was confirmed.
+ * awaited at most `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS`: a stalled or
+ * failed one is set aside and the next is still attempted. Throws the
+ * retryable `AuthFnPlacementDirectoryUnavailableError` unless every one was
+ * confirmed before `deadline`; past it, the rest carry on in the background,
+ * still one at a time, so every credential is attempted.
  */
 export async function retireAuthFnCredentialPlacements(
   placement: AuthFnResolvedCredentialPlacement,
@@ -230,16 +238,20 @@ export async function retireAuthFnCredentialPlacements(
   deadline = authFnPlacementRetirementDeadline()
 ): Promise<void> {
   const clock = typeof now === 'function' ? now : clockFrom(now);
-  let confirmed = true;
-  for (const credential of credentials) {
-    try {
-      const retiring = retireAuthFnCredentialPlacement(placement, credential, clock);
-      await awaitAuthFnPlacementWork(retiring, deadline); // NOSONAR S9382: one entry at a time bounds index load
-    } catch {
-      confirmed = false;
+  const retireAll = async () => {
+    let confirmed = true;
+    for (const credential of credentials) {
+      try {
+        const retire = () => retireAuthFnCredentialPlacement(placement, credential, clock);
+        await awaitAuthFnPlacementWork(retire, Number.POSITIVE_INFINITY); // NOSONAR S9382: one entry at a time bounds index load
+      } catch {
+        confirmed = false;
+      }
     }
-  }
-  if (!confirmed) throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
+    return confirmed;
+  };
+  const outcome = await settleWithin(retireAll(), deadline - performance.now());
+  if (!outcome?.value) throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
 }
 
 /**
@@ -564,8 +576,8 @@ async function retireWithinWait(
   const retireAll = async () => {
     for (const credential of live) {
       try {
-        const retiring = retireAuthFnCredentialPlacement(placement, credential, clock);
-        await awaitAuthFnPlacementWork(retiring, Number.POSITIVE_INFINITY); // NOSONAR S9382: one entry at a time bounds index load
+        const retire = () => retireAuthFnCredentialPlacement(placement, credential, clock);
+        await awaitAuthFnPlacementWork(retire, Number.POSITIVE_INFINITY); // NOSONAR S9382: one entry at a time bounds index load
         settled.add(credential.credentialHash);
       } catch {
         // Unconfirmed: a backfill retires it.

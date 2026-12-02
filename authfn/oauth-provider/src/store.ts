@@ -16,6 +16,7 @@ import {
   type AuthFnStoredCredential,
   type AuthFnStoredCredentialStatus
 } from 'authfn/core/credential-placement-lifecycle';
+import { AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
 import { hashSecret } from 'authfn/core/sessions';
 import { createDeviceSchema, DEVICE_CODE_ID_PREFIX, DEVICE_CODE_MODEL } from './device/store.js';
 import { createRegistrationSchema } from './registration/store.js';
@@ -366,21 +367,26 @@ export async function revokeGrantWithBoundedRetirement(
 
 /**
  * Retires the routing entries of every unexpired token issued under a revoked
- * grant, staged ones included, reading and retiring them before `deadline`.
- * A rotated refresh token is skipped, so the work does not grow with the
- * grant's rotation history: its rotation retired its entry, and a backfill
- * retires one that rotation left (the cell refuses it meanwhile). Index
- * failures and timeouts throw the retryable
- * `AuthFnPlacementDirectoryUnavailableError`; the grant stays revoked.
+ * grant, staged ones included (`retireTokenPlacements`). A rotated refresh
+ * token is skipped, so the work does not grow with the grant's rotation
+ * history: its rotation retired its entry, and a backfill retires one that
+ * rotation left (the cell refuses it meanwhile). Index failures and timeouts
+ * throw the retryable `AuthFnPlacementDirectoryUnavailableError`; the grant stays revoked.
  */
-async function retireGrantTokenPlacements(
+async function retireGrantTokenPlacements(store: OAuthStore, grantId: string, now: Date): Promise<void> {
+  if (!placementOf(store)) return;
+  const deadline = authFnPlacementRetirementDeadline();
+  await retireTokenPlacements(store, await readGrantTokenInventory(store, grantId, now, deadline), now, deadline);
+}
+
+/** The unexpired, unrotated tokens of a grant, read before `deadline` (`awaitAuthFnPlacementWork`). */
+function readGrantTokenInventory(
   store: OAuthStore,
   grantId: string,
   now: Date,
-  deadline = authFnPlacementRetirementDeadline()
-): Promise<void> {
-  if (!placementOf(store)) return;
-  const tokens = await awaitAuthFnPlacementWork(store.database.findMany<OAuthTokenRecord>({
+  deadline: number
+): Promise<OAuthTokenRecord[]> {
+  return awaitAuthFnPlacementWork(() => store.database.findMany<OAuthTokenRecord>({
     model: MODELS.tokens,
     where: [
       { field: 'grantId', operator: 'eq', value: grantId },
@@ -389,7 +395,6 @@ async function retireGrantTokenPlacements(
     ],
     namespace: namespace(store)
   }), deadline);
-  await retireTokenPlacements(store, tokens, now, deadline);
 }
 
 /**
@@ -769,20 +774,24 @@ export async function disconnectOAuthClient(
     }
   }
   // Only once every grant is revoked locally, so the placement index never
-  // holds back a revocation: retire their tokens' entries, earlier revoked
-  // grants' too (a retry retires what a failed disconnect left), within one
-  // deadline, and report an index failure or timeout as retryable once all
-  // were attempted.
+  // holds back a revocation: read every grant's tokens, earlier revoked
+  // grants' too (a retry retires what a failed disconnect left), then retire
+  // them all in one pass within one deadline, so a slow first grant cannot
+  // keep the others from being attempted. An index failure or timeout is
+  // reported as retryable once all were attempted.
+  if (!placementOf(store)) return revoked;
   const deadline = authFnPlacementRetirementDeadline();
-  let failure: unknown;
+  const tokens: OAuthTokenRecord[] = [];
+  let unread = false;
   for (const grant of grants) {
     try {
-      await retireGrantTokenPlacements(store, grant.id, now, deadline); // NOSONAR S9382: one grant at a time bounds index load
-    } catch (error) {
-      failure ??= error;
+      tokens.push(...(await readGrantTokenInventory(store, grant.id, now, deadline))); // NOSONAR S9382: one grant at a time
+    } catch {
+      unread = true;
     }
   }
-  if (failure !== undefined) throw failure;
+  await retireTokenPlacements(store, tokens, now, deadline);
+  if (unread) throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
   return revoked;
 }
 
