@@ -138,6 +138,38 @@ describe("DATA-98 eraseNamespace on Cloudflare D1 (workerd)", () => {
     }
   });
 
+  it("erases a 90-row RESTRICT unique cycle of a table with nine self-references within D1's bound parameters", async () => {
+    const harness = await createD1Harness(env.DB);
+    const ALICE = "user:alice";
+    const extra = Array.from({ length: 8 }, (_, index) => `ref${index}`);
+    const tables = { ring: sqliteTable("ring", { __ns: text("__ns"), id: text("id"), nextId: text("nextId") }), ...sharingTables, __datafn_permissions_ring: legacyGrants("ring") };
+    await harness.exec([
+      ...createTableStatements(Object.values(tables).filter((table) => table !== tables.ring)),
+      `CREATE TABLE ring (id text, "__ns" text, "nextId" text NOT NULL, ${extra.map((column) => `"${column}" text`).join(", ")}, ` +
+        `PRIMARY KEY ("__ns", id), UNIQUE ("__ns", "nextId"), ` +
+        `${["nextId", ...extra].map((column) => `FOREIGN KEY ("__ns", "${column}") REFERENCES ring ("__ns", id) ON DELETE RESTRICT`).join(", ")})`,
+      // ring:0 -> ring:1 -> ... -> ring:89 -> ring:0, in one statement.
+      `INSERT INTO ring (id, "__ns", "nextId") VALUES ${Array.from({ length: 90 }, (_, index) => `('ring:${index}', '${ALICE}', 'ring:${(index + 1) % 90}')`).join(", ")}`,
+    ]);
+    const server = await createDatafnServer({
+      schema: {
+        resources: [{ name: "ring", version: 1, idPrefix: "ring", fields: [{ name: "nextId", type: "string", required: true, unique: true }] }],
+        relations: [{ from: "ring", to: "ring", type: "many-one", relation: "next", fkField: "nextId", onDelete: "restrict" }],
+        relationIntegrity: "database",
+      } as never,
+      db: drizzleAdapter({ db: drizzle(env.DB, { schema: tables }), dialect: "sqlite" }),
+      authorize: async () => true,
+      allowUnknownResources: true,
+      namespaceProvider: { getNamespace: () => ALICE },
+    });
+    try {
+      expect((await server.eraseNamespace(ALICE)).deleted.ring).toBe(90);
+      expect(await harness.all(`SELECT count(*) AS n FROM ring`)).toEqual([{ n: 0 }]);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("completes a retry after tombstoning when the erased records' retained changes are larger than a D1 result", async () => {
     const harness = await createD1Harness(env.DB);
     await harness.exec(createTableStatements([...allTables, ...Object.values(sharingTables)]));

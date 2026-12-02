@@ -875,8 +875,10 @@ Behavior:
   its column is not nullable; rows left in a cycle then point at
   themselves before they are deleted. On SQLite and D1, where a RESTRICT key
   is checked as each row goes and a unique column leaves no value to point
-  at, one statement renames such a cycle's rows (each pointing at its own new
-  id) before they are deleted.
+  at, a delete that fails on such a key of the table itself is followed by
+  one statement that renames the cycle's rows (every self-reference pointing
+  at the row's own new id), then the delete. That statement goes through raw
+  SQL to the table named after the resource, as drizzle-codegen names it.
 - A grant's permission-directory entry is removed by a durable outbox task
   written before the grant row is deleted and applied after, so a drainer
   writing the entry back concurrently cannot revive it, and a task an
