@@ -1730,12 +1730,14 @@ async function deleteResourceRows(
         const references = [...new Set(keys.filter((key) => key.to === "id").map((key) => String(key.from)))];
         const namespaceColumn = physicalColumnOf(await tableColumns(raw, model), input.namespaceColumn);
         if (!keys.some((key) => String(key.on_delete).toUpperCase() === "RESTRICT") || references.length === 0 || !namespaceColumn) throw error;
+        // A generated literal (hex and dashes), so the statement binds only
+        // the namespace and the ids, as the delete did.
         const suffix = `#erased-${globalThis.crypto.randomUUID()}`;
         await assertEraseOwner();
         await raw.execute(
-          `UPDATE ${q(model)} SET ${["id", ...references].map((column) => `${q(column)} = ${q("id")} || ?`).join(", ")} ` +
+          `UPDATE ${q(model)} SET ${["id", ...references].map((column) => `${q(column)} = ${q("id")} || '${suffix}'`).join(", ")} ` +
             `WHERE ${q(namespaceColumn)} = ?${ids ? ` AND ${q("id")} IN (${ids.map(() => "?").join(", ")})` : ""}`,
-          [suffix, ...references.map(() => suffix), namespace, ...(ids ?? [])],
+          [namespace, ...(ids ?? [])],
         );
         return await db.deleteMany({ model, where: ids ? byId(ids.map((id) => id + suffix)) : [], namespace });
       }
