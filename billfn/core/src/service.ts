@@ -676,7 +676,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       });
     }
     // The row may lag its ledger entry, or belong to a call that stopped before admitting it (`reconcileStoredRefund`).
-    const refund = await reconcileStoredRefund(deps, stored);
+    const refund = omitInactiveRefundAction(await reconcileStoredRefund(deps, stored));
     deps.metrics.track('refund.idempotent_replay', { provider: refund.provider, status: refund.status });
     return ok({
       refund,
@@ -1598,7 +1598,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       }
 
       const timestamp = toIsoString(deps.now());
-      const refund = await recordRefundDispatchResult(deps, ledgerKey, reservation.refund, operation);
+      const refund = omitInactiveRefundAction(await recordRefundDispatchResult(deps, ledgerKey, reservation.refund, operation));
 
       let projectedSubscription: BillFnSubscription | null = subscription;
       let projectedEntitlements = await findEntitlementSnapshot(deps, billingAccount.id);
@@ -1635,8 +1635,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         refund,
         subscription: projectedSubscription,
         entitlements: await applyGrants(grantDeps, billingAccount.id, projectedEntitlements),
-        operationStatus: operation.operationStatus,
-        clientAction: operation.clientAction
+        operationStatus: refund.operationStatus,
+        ...(refund.clientAction ? { clientAction: refund.clientAction } : {})
       });
     },
     async syncSubscription(input: BillFnSyncSubscriptionRequest): Promise<BillFnSyncSubscriptionResponse> {
@@ -5427,6 +5427,15 @@ function describeDispatchError(error: unknown): Record<string, unknown> {
   return readBillFnErrorShape(error) ?? { message: error instanceof Error ? error.message : String(error) };
 }
 
+/** Earlier rows can still carry an action after settlement. Expose it only while it is needed. */
+function omitInactiveRefundAction(refund: BillFnRefund): BillFnRefund {
+  if (refund.clientAction === undefined || (refund.status === 'requires_action' && refund.clientAction)) {
+    return refund;
+  }
+  const { clientAction: _clientAction, ...inactive } = refund;
+  return inactive;
+}
+
 /**
  * Records what the provider answered in the ledger, then on the row. A settlement a provider event wrote first keeps
  * its status and the answer adds the details it carries, unless the settlement recorded another provider refund id:
@@ -5440,6 +5449,13 @@ async function recordRefundDispatchResult(
   operation: BillFnProviderOperationResult
 ): Promise<BillFnRefund> {
   const status: BillFnRefund['status'] = operation.operationStatus === 'applied' ? 'succeeded' : 'requires_action';
+  let answer: BillFnRefund = {
+    ...refund,
+    status,
+    operationStatus: operation.operationStatus,
+    ...(operation.providerRefundId ? { providerRefundId: operation.providerRefundId } : {}),
+    ...(status === 'requires_action' && operation.clientAction ? { clientAction: operation.clientAction } : {})
+  };
   try {
     await updateRefundLedger(deps, key, (ledger) => {
       const entry = ledger.entries[refund.id];
@@ -5456,19 +5472,26 @@ async function recordRefundDispatchResult(
         delete entry.settlement;
       }
       entry.answered = true;
+      // A successful settlement establishes that the operation applied, even if the answer was sent earlier.
+      if (entry.settlement?.outcome !== 'succeeded') {
+        entry.operationStatus = operation.operationStatus;
+      }
       if (!entry.settlement) {
         entry.status = status;
-        entry.operationStatus = operation.operationStatus;
         entry.providerRefundId = operation.providerRefundId ?? entry.providerRefundId;
       } else if (!entry.providerRefundId && operation.providerRefundId) {
         entry.providerRefundId = operation.providerRefundId;
       }
-      if (operation.clientAction) {
+      if (entry.status === 'requires_action' && operation.clientAction) {
         entry.clientAction = operation.clientAction;
       }
+      // Keep the settlement we observed if either the ledger update or the row projection fails.
+      answer = { ...refund, ...projectRefundEntry(refund, entry) };
       return true;
     });
-    const written = await syncRefundRow(deps, key, refund.id, operation.raw);
+    const written = await syncRefundRow(deps, key, refund.id, operation.raw, (projected) => {
+      answer = projected;
+    });
     if (written) {
       return written;
     }
@@ -5476,13 +5499,7 @@ async function recordRefundDispatchResult(
     // Reported below.
   }
   deps.metrics.track('refund.answer_not_recorded', { provider: refund.provider });
-  return {
-    ...refund,
-    status,
-    operationStatus: operation.operationStatus,
-    ...(operation.providerRefundId ? { providerRefundId: operation.providerRefundId } : {}),
-    ...(operation.clientAction ? { clientAction: operation.clientAction } : {})
-  };
+  return answer;
 }
 
 /** The row fields a ledger entry decides, keeping the row's other metadata and adding `raw` from an answer. */
@@ -5494,7 +5511,7 @@ function projectRefundEntry(row: BillFnRefund, entry: RefundLedgerEntry, raw?: R
     status: entry.status,
     operationStatus: entry.operationStatus,
     ...(entry.providerRefundId && entry.providerRefundId !== conflicting ? { providerRefundId: entry.providerRefundId } : {}),
-    ...(entry.clientAction ? { clientAction: entry.clientAction } : {}),
+    ...(entry.status === 'requires_action' && entry.clientAction ? { clientAction: entry.clientAction } : {}),
     metadata: {
       ...kept,
       ...raw,
@@ -5529,7 +5546,8 @@ async function syncRefundRow(
   deps: ServiceDeps,
   key: RefundLedgerKey,
   refundId: string,
-  raw?: Record<string, unknown>
+  raw?: Record<string, unknown>,
+  onProjection?: (refund: BillFnRefund) => void
 ): Promise<BillFnRefund | null> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const row = await getRefundById(deps, refundId);
@@ -5538,6 +5556,8 @@ async function syncRefundRow(
       return row;
     }
     const data = projectRefundEntry(row, entry, raw);
+    // Provider metadata is returned only if the store accepted it.
+    onProjection?.({ ...row, ...(raw ? projectRefundEntry(row, entry) : data) });
     if (
       !raw &&
       (Object.keys(data) as Array<keyof BillFnRefund>).every(
