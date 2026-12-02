@@ -798,7 +798,7 @@ describe('OAuth provider credential placements', () => {
     expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
   }, 30_000);
 
-  it.each(['reject', 'stall'] as const)(
+  it.each(['reject', 'throw', 'stall'] as const)(
     'retires every inventory chunk a disconnect could read when another chunk\'s read %ss',
     async (fault) => {
       const { index, us, call, runtimeConfig } = await createCells();
@@ -808,10 +808,11 @@ describe('OAuth provider credential placements', () => {
       const faulty = fault === 'reject' ? 2 : 1;
       const findMany = us.database.findMany.bind(us.database);
       let reads = 0;
-      us.database.findMany = (async (args: Parameters<typeof findMany>[0]) => {
+      us.database.findMany = ((args: Parameters<typeof findMany>[0]) => {
         const inventory = args.model === 'oauth_provider_tokens' && args.where?.some((clause) => clause.field === 'grantId' && clause.operator === 'in');
         if (inventory && ++reads === faulty) {
-          if (fault === 'reject') throw new Error('token inventory read failed');
+          if (fault === 'reject') return Promise.reject(new Error('token inventory read failed'));
+          if (fault === 'throw') throw new Error('token inventory read threw');
           return new Promise<never>(() => undefined);
         }
         return findMany(args);
@@ -820,7 +821,7 @@ describe('OAuth provider credential placements', () => {
 
       await expect(withinRetirementDeadline(() => revokeOAuthGrant(runtimeConfig(us), grantId, { now: us.now })))
         .rejects.toBeInstanceOf(AuthFnPlacementDirectoryUnavailableError);
-      // The chunk that was read is retired: the first 50 grants when the second read fails, the last one when the first stalls.
+      // The chunk that was read is retired: the first 50 grants when the second read fails, the last one when the first throws or stalls.
       const readable = fault === 'reject' ? issued.slice(0, 50) : issued.slice(50);
       for (const tokens of readable) {
         expect(await index.resolve(hashAuthFnCredential(tokens.access_token))).toBeNull();

@@ -416,14 +416,15 @@ async function retireGrantChunksInTurn(
 ): Promise<boolean> {
   const chunks: Array<Promise<boolean>> = [];
   for (let start = 0; start < grantIds.length; start += GRANT_INVENTORY_CHUNK) {
-    const read = store.database.findMany<OAuthTokenRecord>({
+    // A read that throws synchronously is handled like one that rejects.
+    const read = Promise.resolve().then(() => store.database.findMany<OAuthTokenRecord>({
       model: MODELS.tokens,
       where: [
         { field: 'grantId', operator: 'in', value: grantIds.slice(start, start + GRANT_INVENTORY_CHUNK) },
         { field: 'expiresAt', operator: 'gt', value: now }
       ],
       namespace: namespace(store)
-    });
+    }));
     chunks.push(read.then((tokens) => retireGrantTokens(store, placement, tokens, now, presented), () => false));
     await settledOrAfter(read, AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS); // NOSONAR S9382: one chunk read at a time bounds storage load
   }

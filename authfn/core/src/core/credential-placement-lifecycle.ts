@@ -716,8 +716,9 @@ async function recordRetired(
   now: Date
 ): Promise<void> {
   const record = source.recordRetired?.bind(source);
-  // For these statuses, `skipped` means the hash was already retired.
-  if (!record || !['revoked', 'rotated'].includes(credential.status) || !['retired', 'skipped'].includes(outcome)) return;
+  // For an owned credential of these statuses, `skipped` means the hash was already retired.
+  if (!record || credential.userId === null || !['revoked', 'rotated'].includes(credential.status)) return;
+  if (!['retired', 'skipped'].includes(outcome)) return;
   await settleWithin(Promise.resolve().then(() => record(credential, now)), AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS);
 }
 
