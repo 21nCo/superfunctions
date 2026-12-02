@@ -3977,10 +3977,13 @@ def _under_handler(
         # Fields of the wrong type: a string for a name, a reference for an integer.
         (_ENCRYPT, b"", b"/Filter /FlateDecode ", _HANDLER.replace(b"/Standard", b"(Standard)"), (None, False)),
         (_ENCRYPT, b"", b"/Filter /FlateDecode ", _HANDLER.replace(b"/R 3", b"/R 3 0 R"), (None, False)),
+        # A key named twice, or a reference whose generation is not the object's.
+        (_ENCRYPT, b"", b"/Filter /FlateDecode ", _HANDLER[:-2] + b"/Filter null >>", (None, False)),
+        (_ENCRYPT.replace(b"900 0 R", b"900 1 R"), b"", b"/Filter /FlateDecode ", _HANDLER, (None, False)),
     ],
     ids=[
         "flate", "stored", "lzw", "flate-bad-parms", "stored-parms", "scalar", "missing", "no-filter", "no-encrypt",
-        "wrong-user-entry", "not-standard", "no-id", "string-filter", "reference-revision",
+        "wrong-user-entry", "not-standard", "no-id", "string-filter", "reference-revision", "duplicate-key", "generation",
     ],
 )
 def test_only_an_unreadable_object_stream_under_a_security_handler_is_encrypted(
@@ -4036,13 +4039,13 @@ def _hash_2b(typed: bytes, salt: bytes) -> bytes:
             return key[:32]
 
 
-def _r6_entries(typed: bytes = b"", permissions: int = -4) -> bytes:
+def _r6_entries(typed: bytes = b"", permissions: int = -4, flag: bytes = b"T") -> bytes:
     """/U, /UE and /Perms of a revision 6 handler (ISO 32000-2 Algorithms 8
     and 10) whose file key is a readable test value."""
     file_key = b"test-file-key-for-revision-six!!"
     user = _hash_2b(typed, b"test-val") + b"test-val" + b"test-key"
     user_key = _test_aes(_hash_2b(typed, b"test-key"), file_key)
-    perms = _test_aes(file_key, struct.pack("<i", permissions) + b"\xff" * 4 + b"Tadbtest")
+    perms = _test_aes(file_key, struct.pack("<i", permissions) + b"\xff" * 4 + flag + b"adbtest")
     return b"/U <%s> /UE <%s> /Perms <%s>" % (user.hex().encode(), user_key.hex().encode(), perms.hex().encode())
 
 
@@ -4063,6 +4066,8 @@ def test_aes_ciphertext_is_an_iv_and_whole_blocks() -> None:
     # Streams the handler does not encrypt, and a crypt method given as a string.
     assert preflight_pdf_pages(_aes_document(_handler(_AES.replace(b"/StmF /StdCF", b"/StmF /Identity")))) == (None, False)
     assert preflight_pdf_pages(_aes_document(_handler(_AES.replace(b"/CFM /AESV2", b"/CFM (AESV2)")))) == (None, False)
+    # /Identity is reserved: a /CF entry of that name does not make it a cipher.
+    assert preflight_pdf_pages(_aes_document(_handler(_AES.replace(b"/StdCF", b"/Identity")))) == (None, False)
     # RC4 ciphertext has the length of its plaintext.
     assert preflight_pdf_pages(_aes_document(_HANDLER, 65)) == (None, True)
     # Decode parameters are never encrypted: unsupported ones are no ciphertext.
@@ -4087,6 +4092,10 @@ def test_a_revision_6_handler_needs_the_cryptography_extra(monkeypatch: pytest.M
     # or a malformed dictionary keeps the placeholder.
     assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_entries(b"test-typed-text")))) == (None, False)
     assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_entries(permissions=-8)))) == (None, False)
+    # /Perms also records whether metadata is encrypted, and must agree.
+    unencrypted_metadata = b" /EncryptMetadata false"
+    assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_entries() + unencrypted_metadata))) == (None, False)
+    assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_entries(flag=b"F") + unencrypted_metadata))) == (None, True)
     assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_entries().split(b" /Perms")[0]))) == (None, False)
     assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_entries().replace(b"/U <", b"/U <00", 1)))) == (None, False)
     monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.ciphers", None)
@@ -4136,6 +4145,12 @@ async def test_an_encrypted_pdf_with_a_readable_page_tree_is_held_to_the_same_ch
         return _classic_pdf(_tree(pages) + [(9, handler)], trailer)
 
     assert preflight_pdf_pages(readable(_HANDLER), stop_after=100) == (1, False)
+    # A comment between the handler object's header tokens is whitespace.
+    commented = readable(_HANDLER).replace(b"9 0 obj", b"9 0 % a comment\nobj")
+    at = commented.rindex(b"startxref\n") + len(b"startxref\n")
+    moved = b"%d" % (int(commented[at:].split()[0]) + len(b" % a comment\n") - 1)
+    commented = commented[:at] + moved + commented[commented.index(b"\n", at) :]
+    assert preflight_pdf_pages(commented, stop_after=100) == (1, False)
     assert preflight_pdf_pages(readable(_handler(user=bytes(32))), stop_after=100) == (None, False)
     unopened = await _pdf_preview(readable(_handler(user=bytes(32))))
     assert unopened.success is True and pdf_opener["opened"] == []

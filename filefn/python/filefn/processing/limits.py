@@ -13,7 +13,7 @@ from bisect import bisect_right
 from contextlib import contextmanager
 from contextvars import ContextVar
 from itertools import accumulate
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 # The processing source is read into memory whole; larger sources are refused
 # while they are read. Matches the TypeScript service's `maxFileBytes` default.
@@ -417,6 +417,13 @@ class _String(bytes):
     """A PDF string, with escapes or hex digits decoded."""
 
 
+class _PlainRef(NamedTuple):
+    """An indirect reference read whole: object number and generation."""
+
+    number: int
+    generation: int
+
+
 # The full-value syntax of the security-handler dictionary and its trailer.
 _PLAIN_TOKEN = re.compile(
     rb"[\x00\t\n\f\r ]+|%[^\r\n]*"  # whitespace or a comment
@@ -439,8 +446,9 @@ def _is_name(value: Any, name: bytes) -> bool:
 
 
 def _plain_dict(items: List[Any]) -> Dict[bytes, Any]:
-    if len(items) % 2 or not all(isinstance(key, _Name) for key in items[::2]):
-        raise _Indeterminate()
+    keys = items[::2]
+    if len(items) % 2 or not all(isinstance(key, _Name) for key in keys) or len(set(keys)) != len(keys):
+        raise _Indeterminate()  # a dictionary that names a key twice is ambiguous
     return {bytes(key): value for key, value in zip(items[::2], items[1::2], strict=True) if value is not _NULL}
 
 
@@ -461,10 +469,10 @@ def _rc4(key: bytes, data: bytes) -> bytes:
     return bytes(out)
 
 
-def _r6_opens(user: bytes, user_key: bytes, perms: bytes, permissions: int) -> bool:
+def _r6_opens(user: bytes, user_key: bytes, perms: bytes, permissions: int, metadata: bool) -> bool:
     # ISO 32000-2 Algorithms 2.B, 11 and 13 for the empty user password: it
     # matches /U, and the file key it decrypts from /UE decrypts /Perms to
-    # this /P. The AES comes from the optional `cryptography` extra
+    # this /P and /EncryptMetadata. The AES comes from the optional `cryptography` extra
     # (filefn[pdf]); without it the check cannot be made, and the document is
     # not left to the opener.
     try:
@@ -493,7 +501,8 @@ def _r6_opens(user: bytes, user_key: bytes, perms: bytes, permissions: int) -> b
     file_key = aes_cbc(hash_2b(user[40:48]), bytes(16), user_key, True)
     # /Perms is one block, so CBC under a zero IV decrypts it as Algorithm 13's ECB does.
     block = aes_cbc(file_key, bytes(16), perms, True)
-    return block[9:12] == b"adb" and block[:4] == (permissions & 0xFFFFFFFF).to_bytes(4, "little")
+    flag = b"T" if metadata else b"F"
+    return block[8:12] == flag + b"adb" and block[:4] == (permissions & 0xFFFFFFFF).to_bytes(4, "little")
 
 
 def _stream_cipher(handler: Any, first_id: Any) -> Optional[bytes]:
@@ -504,7 +513,8 @@ def _stream_cipher(handler: Any, first_id: Any) -> Optional[bytes]:
     if not isinstance(handler, dict) or not _is_name(handler.get(b"Filter"), b"Standard"):
         return None
     version, revision = handler.get(b"V"), handler.get(b"R")
-    if type(version) is not int or type(revision) is not int:
+    metadata = handler.get(b"EncryptMetadata", True)
+    if type(version) is not int or type(revision) is not int or type(metadata) is not bool:
         return None
     owner, user, permissions = handler.get(b"O"), handler.get(b"U"), handler.get(b"P")
     if not isinstance(owner, _String) or not isinstance(user, _String) or type(permissions) is not int:
@@ -512,7 +522,8 @@ def _stream_cipher(handler: Any, first_id: Any) -> Optional[bytes]:
     cipher = b"RC4"
     if version in (4, 5):
         filters, name = handler.get(b"CF"), handler.get(b"StmF")
-        crypt = filters.get(bytes(name)) if isinstance(filters, dict) and isinstance(name, _Name) else None
+        # /Identity is reserved: a /CF entry cannot redefine it.
+        crypt = filters.get(bytes(name)) if isinstance(filters, dict) and isinstance(name, _Name) and name != b"Identity" else None
         method = crypt.get(b"CFM") if isinstance(crypt, dict) else None
         # /Identity, /None and unknown crypt filters are not read.
         if not isinstance(method, _Name) or method not in ((b"V2", b"AESV2") if version == 4 else (b"AESV3",)):
@@ -525,7 +536,7 @@ def _stream_cipher(handler: Any, first_id: Any) -> Optional[bytes]:
         if [len(value) if isinstance(value, _String) else -1 for value in others] != [32, 32, 16]:
             return None
         if revision == 6:
-            return cipher if _r6_opens(user, others[1], others[2], permissions) else None
+            return cipher if _r6_opens(user, others[1], others[2], permissions, metadata) else None
         return cipher if hashlib.sha256(user[32:40]).digest() == user[:32] else None
     length = handler.get(b"Length", 40) if version == 2 else 40 if version == 1 else 128
     if (version, revision) not in ((1, 2), (1, 3), (2, 3), (4, 4)) or not isinstance(first_id, _String):
@@ -535,7 +546,7 @@ def _stream_cipher(handler: Any, first_id: Any) -> Optional[bytes]:
     size = 5 if revision == 2 else length // 8
     md5 = hashlib.md5(usedforsecurity=False)
     md5.update(_STANDARD_PADDING + owner[:32] + (permissions & 0xFFFFFFFF).to_bytes(4, "little") + first_id)
-    if revision == 4 and handler.get(b"EncryptMetadata") is False:
+    if revision == 4 and not metadata:
         md5.update(b"\xff\xff\xff\xff")
     key = md5.digest()[:size]
     if revision == 2:
@@ -1163,28 +1174,47 @@ class _PdfDocument:
         # The newest trailer names a /Standard security handler, an /Encrypt
         # dictionary object (never inside an object stream, ISO 32000-1
         # 7.5.7), that the empty user password opens: its stream cipher.
+        # Its reference, cross-reference entry and object header agree on the
+        # object number and generation.
         if not isinstance(self.encrypt, _Ref) or self.newest_trailer < 0:
             return None
         try:
-            kind, offset, _ = self._entry(int(self.encrypt))
-            if kind != 1:
+            trailer, _ = self._plain_object(self.newest_trailer)
+            reference = trailer.get(b"Encrypt") if isinstance(trailer, dict) else None
+            if not isinstance(reference, _PlainRef) or reference.number != int(self.encrypt):
                 return None
-            handler, end = self._plain_object(int(self.encrypt), offset)
+            kind, offset, generation = self._entry(reference.number)
+            if kind != 1 or generation != reference.generation:
+                return None
+            handler, end = self._plain_object(offset, reference)
             if self._keyword(self.buf, end, len(self.buf))[0] != b"endobj":
                 return None
-            trailer, _ = self._plain_object(None, self.newest_trailer)
         except _Indeterminate:
             return None
         identifiers = trailer.get(b"ID") if isinstance(trailer, dict) else None
         first_id = identifiers[0] if isinstance(identifiers, list) and len(identifiers) == 2 else None
         return _stream_cipher(handler, first_id)
 
-    def _plain_object(self, number: Optional[int], offset: int) -> Tuple[Any, int]:
-        # A value read whole, after its "n g obj" header when it has one.
-        header = _OBJECT_HEADER.match(self.buf, offset)
-        if number is not None and (header is None or int(header.group(1)) != number):
+    def _plain_object(self, offset: int, expected: Optional[_PlainRef] = None) -> Tuple[Any, int]:
+        # A value read whole, after its "n g obj" header (comments may sit
+        # between its tokens) when it has one; `expected` requires that header.
+        buf, pos = self.buf, offset
+        words: List[bytes] = []
+        end = min(len(buf), offset + _PDF_PLAIN_WINDOW)
+        while len(words) < 3 and (match := _PLAIN_TOKEN.match(buf, pos, end)) and match.lastindex in (None, 4):
+            self.spend()
+            self.charge(match.end() - pos)
+            pos = match.end()
+            if match.lastindex == 4:
+                words.append(match.group(4))
+        if not words and expected is None:
+            return self._plain_value(offset)
+        numbers = [word.removeprefix(b"+") for word in words[:2]]
+        if words[2:] != [b"obj"] or not all(number.isdigit() and len(number) <= 10 for number in numbers):
             raise _Indeterminate()
-        return self._plain_value(header.end() if header else offset)
+        if expected is not None and (int(numbers[0]), int(numbers[1])) != expected:
+            raise _Indeterminate()
+        return self._plain_value(pos)
 
     def _plain_value(self, pos: int) -> Tuple[Any, int]:
         """One complete value at `pos` with every entry and string kept, read
@@ -1215,7 +1245,7 @@ class _PdfDocument:
                 if word == b"R":
                     if len(items) < 2 or type(items[-1]) is not int or type(items[-2]) is not int or min(items[-2:]) < 0:
                         raise _Indeterminate()
-                    items[-2:] = [_Ref(items[-2])]
+                    items[-2:] = [_PlainRef(items[-2], items[-1])]
                     continue
                 if word in _STRUCTURE_KEYWORDS:
                     raise _Indeterminate()
