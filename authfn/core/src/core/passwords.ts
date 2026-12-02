@@ -303,9 +303,8 @@ export async function signInWithPassword(
   }
 
   const needsEmailVerification = options.requireEmailVerifiedForSignIn && !user.emailVerifiedAt;
-  let upgradedHash: string | undefined;
   if (stored.cost === 'legacy' && writeCost === 'current' && !needsEmailVerification) {
-    upgradedHash = encodePasswordHash('current', freshSalt, currentKey);
+    const upgradedHash = encodePasswordHash('current', freshSalt, currentKey, stored.salt);
     // A failed upgrade can be retried on a later sign-in. Always confirm the
     // credential below, including when a write throws or reports no outcome.
     await updateRowIfMatches(config, 'password_credentials', credential.id, [
@@ -313,8 +312,9 @@ export async function signInWithPassword(
     ], { passwordHash: upgradedHash, updatedAt: new Date() }).catch(() => false);
   }
 
-  const current = await confirmPasswordCredential(config, credential, stored.cost, password, upgradedHash, signal);
-  if (!current) {
+  const current = await getPasswordCredentialByUserId(config, user.id);
+  signal?.throwIfAborted();
+  if (!isSamePasswordCredential(credential, current)) {
     throw new AuthFnInvalidCredentialsError('Invalid email or password');
   }
 
@@ -328,25 +328,22 @@ export async function signInWithPassword(
   return { user, credential: current };
 }
 
-async function confirmPasswordCredential(
-  config: AuthFnRuntimeConfig,
-  credential: AuthFnPasswordCredentialRecord,
-  originalCost: AuthFnPasswordHashCost,
-  password: string,
-  upgradedHash?: string,
-  signal?: AbortSignal
-): Promise<AuthFnPasswordCredentialRecord | null> {
-  const current = await getPasswordCredentialByUserId(config, credential.userId);
-  if (current?.id !== credential.id) return null;
-  if (current.passwordHash === credential.passwordHash || current.passwordHash === upgradedHash) return current;
+/** Checks whether a verified credential is still current, allowing a concurrent rehash. */
+export function isSamePasswordCredential(
+  verified: AuthFnPasswordCredentialRecord,
+  current: AuthFnPasswordCredentialRecord | null
+): current is AuthFnPasswordCredentialRecord {
+  if (!current || current.id !== verified.id || current.userId !== verified.userId
+    || typeof current.passwordHash !== 'string') return false;
+  if (current.passwordHash === verified.passwordHash) return true;
 
-  // Another request may have upgraded this legacy hash. Verify the replacement
-  // before accepting it, and confirm it did not change during verification.
+  // A legacy salt identifies one password write. A rehash derives a new key
+  // with a fresh salt and records the previous salt as its source. A reset
+  // uses a fresh salt and has no rehash source, even for the same password.
+  const previous = parseStoredPasswordHash(verified.passwordHash);
+  if (previous?.cost !== 'legacy') return false;
   const replacement = parseStoredPasswordHash(current.passwordHash);
-  if (originalCost !== 'legacy' || replacement?.cost !== 'current'
-    || !await verifyParsedPassword(password, replacement, signal)) return null;
-  const latest = await getPasswordCredentialByUserId(config, credential.userId);
-  return latest?.id === current.id && latest.passwordHash === current.passwordHash ? latest : null;
+  return replacement?.cost === 'current' && replacement.upgradedFromSalt === previous.salt;
 }
 
 export async function createPasswordCredential(
@@ -481,8 +478,13 @@ function randomPasswordSalt(): string {
   return randomBytes(PASSWORD_HASH_SALT_BYTES).toString('base64url');
 }
 
-function encodePasswordHash(cost: AuthFnPasswordHashCost, salt: string, digest: Buffer): string {
-  return [
+function encodePasswordHash(
+  cost: AuthFnPasswordHashCost,
+  salt: string,
+  digest: Buffer,
+  upgradedFromSalt?: string
+): string {
+  const encoded = [
     PASSWORD_HASH_ALGO,
     String(PASSWORD_HASH_N),
     String(PASSWORD_HASH_R),
@@ -490,6 +492,7 @@ function encodePasswordHash(cost: AuthFnPasswordHashCost, salt: string, digest: 
     salt,
     digest.toString('base64url')
   ].join('$');
+  return upgradedFromSalt === undefined ? encoded : `${encoded}$${upgradedFromSalt}`;
 }
 
 export async function verifyPassword(password: string, storedHash: string, signal?: AbortSignal): Promise<boolean> {
@@ -500,18 +503,15 @@ export async function verifyPassword(password: string, storedHash: string, signa
   }
   // Preserve the invalid-credentials result for Python's hex-encoded hashes.
   const supported: StoredPasswordHash = parsed ?? { ...DUMMY_PASSWORD_HASH, cost: 'legacy' };
-  return await verifyParsedPassword(password, supported, signal) && parsed !== null;
+  const derived = await withScryptSlot(() => deriveScryptKey(password, supported.salt, supported.cost), signal);
+  return timingSafeEqual(derived, supported.digest) && parsed !== null;
 }
 
 interface StoredPasswordHash {
   cost: AuthFnPasswordHashCost;
   salt: string;
   digest: Buffer;
-}
-
-async function verifyParsedPassword(password: string, stored: StoredPasswordHash, signal?: AbortSignal): Promise<boolean> {
-  const derived = await withScryptSlot(() => deriveScryptKey(password, stored.salt, stored.cost), signal);
-  return timingSafeEqual(derived, stored.digest);
+  upgradedFromSalt?: string;
 }
 
 /**
@@ -689,18 +689,21 @@ function withScryptSlot<T>(work: () => Promise<T>, signal?: AbortSignal): Promis
 }
 
 // A null result recognizes the legacy Python encoding. Undefined means malformed.
-function parseStoredPasswordHash(storedHash: string): StoredPasswordHash | null | undefined {
-  const [algorithm, n, r, p, salt, digestText, ...extra] = storedHash.split('$');
+function parseStoredPasswordHash(storedHash: unknown): StoredPasswordHash | null | undefined {
+  if (typeof storedHash !== 'string') return undefined;
+  const [algorithm, n, r, p, salt, digestText, upgradedFromSalt, ...extra] = storedHash.split('$');
   if (algorithm !== PASSWORD_HASH_ALGO || n !== String(PASSWORD_HASH_N) || r !== String(PASSWORD_HASH_R)
     || salt === undefined || digestText === undefined || extra.length > 0) return undefined;
 
   const cost = p === String(PASSWORD_HASH_PARALLELISM.current) ? 'current'
     : p === String(PASSWORD_HASH_PARALLELISM.legacy) ? 'legacy' : undefined;
   if (!cost) return undefined;
+  if (upgradedFromSalt !== undefined
+    && (cost !== 'current' || !decodeExactBase64Url(upgradedFromSalt, PASSWORD_HASH_SALT_BYTES))) return undefined;
   if (cost === 'legacy' && /^[0-9a-f]{32}$/.test(salt) && /^[0-9a-f]{128}$/.test(digestText)) return null;
   const digest = decodeExactBase64Url(digestText, PASSWORD_HASH_KEY_LENGTH);
   if (!decodeExactBase64Url(salt, PASSWORD_HASH_SALT_BYTES) || !digest) return undefined;
-  return { cost, salt, digest };
+  return { cost, salt, digest, upgradedFromSalt };
 }
 
 function decodeExactBase64Url(value: string, expectedBytes: number): Buffer | null {

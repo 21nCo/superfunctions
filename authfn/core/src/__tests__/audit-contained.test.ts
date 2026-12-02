@@ -530,11 +530,15 @@ describe('authfn contained audit fixes', () => {
     expect(first.credential.id).toBe(credential.id);
     expect(first.credential.passwordHash).toMatch(/^scrypt\$16384\$8\$5\$/);
     expect(second.credential).toEqual(first.credential);
+    await expect(verifyPassword(PASSWORD, first.credential.passwordHash)).resolves.toBe(true);
     await expect(getPasswordCredentialByUserId(config, user.id)).resolves.toEqual(first.credential);
     await expect(signInWithPassword(config, input, { passwordHashCost: 'legacy' })).resolves.toEqual(first);
   });
 
-  it('keeps a concurrent replacement password and rejects the stale legacy sign-in', async () => {
+  it.each([
+    ['a different password', OTHER_PASSWORD],
+    ['the same password', PASSWORD]
+  ])('keeps a concurrent reset to %s and rejects the stale legacy sign-in', async (_description, replacement) => {
     const config = passwordConfig(memoryAdapter({ debug: false }));
     const { user } = await signUpLegacyUser(config);
     const read = config.database.findOne.bind(config.database);
@@ -543,15 +547,61 @@ describe('authfn contained audit fixes', () => {
       const found = await read(query);
       if (query.model === 'password_credentials') {
         spy.mockRestore();
-        await updatePasswordCredential(config, { userId: user.id, password: OTHER_PASSWORD });
+        await updatePasswordCredential(config, { userId: user.id, password: replacement });
       }
       return found;
     });
 
     await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: PASSWORD }))
       .rejects.toMatchObject({ code: 'AUTHFN_INVALID_CREDENTIALS' });
-    await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: OTHER_PASSWORD }))
+    await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: replacement }))
       .resolves.toMatchObject({ user: { id: user.id } });
+  });
+
+  it('keeps a legacy-mode session when another server upgrades the hash during session issue', async () => {
+    const config = passwordConfig(memoryAdapter({ debug: false }));
+    const { user } = await signUpLegacyUser(config);
+    const input = { email: LEGACY_EMAIL, password: PASSWORD };
+    const upgrade = vi.fn(async () => { await signInWithPassword(config, input); });
+    const auth = createTestServer({
+      ...config,
+      plugins: [authFnPasswordPlugin({ passwordHashCost: 'legacy' })],
+      hooks: { afterSessionIssue: upgrade }
+    });
+
+    const response = await auth.router.handle(jsonRequest('/auth/sign-in/password', input));
+    expect(response.status).toBe(200);
+    expect(upgrade).toHaveBeenCalledTimes(1);
+    const credential = await getPasswordCredentialByUserId(config, user.id);
+    expect(credential?.passwordHash).toMatch(/^scrypt\$16384\$8\$5\$/);
+  });
+
+  it.each([
+    ['a missing hash', false, { code: 'AUTHFN_INVALID_CREDENTIALS' }],
+    ['an aborted request', true, { name: 'AbortError' }]
+  ] as const)('rejects %s at the credential recheck', async (_description, abort, error) => {
+    const config = passwordConfig(memoryAdapter({ debug: false }));
+    await signUpLegacyUser(config);
+    const controller = new AbortController();
+    const read = config.database.findOne.bind(config.database);
+    const spy = vi.spyOn(config.database, 'findOne');
+    let credentialReads = 0;
+    spy.mockImplementation(async (query) => {
+      const found = await read(query);
+      if (query.model !== 'password_credentials' || ++credentialReads < 2) return found;
+      spy.mockRestore();
+      if (abort) {
+        controller.abort();
+        return found;
+      }
+      return { ...found, passwordHash: undefined };
+    });
+
+    const request = new Request('https://account.example.com/auth/sign-in/password', { signal: controller.signal });
+    await expect(signInWithPassword(config, { email: LEGACY_EMAIL, password: PASSWORD }, {
+      passwordHashCost: 'legacy',
+      request
+    })).rejects.toMatchObject(error);
   });
 
   it('returns the same public sign-in error for a missing account and a wrong password', async () => {

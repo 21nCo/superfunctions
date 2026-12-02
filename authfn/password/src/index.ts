@@ -16,6 +16,7 @@ import { resolveEnvironment } from 'authfn/core/environment';
 import {
   assertPasswordHashCost,
   getPasswordCredentialByUserId,
+  isSamePasswordCredential,
   signInWithPassword,
   signUpWithPassword
 } from 'authfn/core/passwords';
@@ -251,7 +252,7 @@ function createPasswordRoutes(
         const checkCredentialAfterWrite = async (discard: () => Promise<unknown>) => {
           try {
             const current = await getPasswordCredentialByUserId(ctx.config, result.user.id);
-            if (current?.id !== result.credential.id || current.passwordHash !== result.credential.passwordHash) {
+            if (!isSamePasswordCredential(result.credential, current)) {
               throw new AuthFnInvalidCredentialsError('Invalid email or password');
             }
           } catch (error) {

@@ -73,7 +73,7 @@ Users with an existing password over 1024 UTF-8 bytes must reset it. Deployments
 
 ## Hashing
 
-The TypeScript kernel writes **scrypt** hashes with N=16384, r=8, p=5 by default. This is the 16 MiB setting in [OWASP's password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt). It continues to verify legacy hashes with N=16384, r=8, p=1. Both use a 16-byte salt and a 64-byte digest. A successful sign-in with a legacy hash upgrades it when the credential still matches the record that was verified.
+The TypeScript kernel writes **scrypt** hashes with N=16384, r=8, p=5 by default. This is the 16 MiB setting in [OWASP's password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt). It continues to verify legacy hashes with N=16384, r=8, p=1. Both use a 16-byte salt and a 64-byte digest. A successful sign-in with a legacy hash upgrades it when the credential still matches the record that was verified. Concurrent sign-ins can continue through that upgrade. A password reset invalidates an in-flight sign-in that verified the old credential, even when the new password is the same.
 
 New passwords must be at least 12 characters and at most 1024 UTF-8 bytes. Every sign-in applies the byte limit and runs one derivation at each cost in the same order. On Node.js, derivations run off the event loop. Each runtime allows up to four active password requests and sixteen waiting requests. A full queue returns a retryable `AUTHFN_RATE_LIMITED` response.
 
