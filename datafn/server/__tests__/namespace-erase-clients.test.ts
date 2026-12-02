@@ -288,6 +288,99 @@ describe("DATA-98 eraseNamespace and syncing clients", () => {
   });
 
   it.each([
+    ["the resource delete", "deleteMany", (args: unknown[]) => (args[0] as { model: string }).model === "notes"],
+    ["the change-log delete", "delete", (args: unknown[]) => args[0] === "__datafn_changes"],
+  ] as const)("keeps a record written after another call finished the erase while one call was paused in %s", async (_step, method, matches) => {
+    const inner = memoryAdapter();
+    let gate: Promise<void> | undefined;
+    let reached!: () => void;
+    const pausing = <T extends object>(target: T): T => new Proxy(target, {
+      get(on, property, receiver) {
+        const value = Reflect.get(on, property, receiver);
+        if (property !== method || typeof value !== "function") return value;
+        return async (...args: unknown[]) => {
+          const wait = matches(args) ? gate : undefined;
+          if (wait) {
+            gate = undefined;
+            reached();
+            await wait;
+          }
+          return (value as (...rest: unknown[]) => unknown).apply(on, args);
+        };
+      },
+    });
+    const internal = pausing(inner.internal);
+    const database = new Proxy(pausing(inner), {
+      get: (target, property, receiver) => (property === "internal" ? internal : Reflect.get(target, property, receiver)),
+    }) as Adapter;
+    const { server } = await setup({}, database);
+    try {
+      await mutate(server, "alice", "user:alice", { operation: "insert", id: "note_a", record: { title: "a" } });
+      const cursor = (await pull(server, "alice", "user:alice", "0")).nextCursor;
+      let release!: () => void;
+      gate = new Promise((resolve) => { release = resolve; });
+      const paused = new Promise<void>((resolve) => { reached = resolve; });
+      const first = server.eraseNamespace("user:alice").then(() => null, (error: Error) => error);
+      await paused;
+      // Another call takes the erase over and finishes it; then a note is written.
+      await server.eraseNamespace("user:alice");
+      await mutate(server, "alice", "user:alice", { operation: "insert", id: "note_late", record: { title: "late" } });
+      release();
+
+      expect(String(await first)).toContain("DATAFN_NAMESPACE_ERASE_SUPERSEDED");
+      expect((await inner.findMany({ model: "notes", where: [], namespace: "user:alice" })).map((row) => row.id)).toEqual(["note_late"]);
+      const { changes } = await pull(server, "alice", "user:alice", cursor);
+      expect(changes).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: "note_late", op: expect.not.stringMatching(/^delete$/) }),
+        expect.objectContaining({ id: "note_a", op: "delete" }),
+      ]));
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("records the delete change of a held membership on retry when recording it failed after the delete", async () => {
+    const inner = memoryAdapter();
+    let failMembershipChange = true;
+    const failOnce = (rows: Array<Record<string, unknown>>) => {
+      if (failMembershipChange && rows.some((row) => row.resource === "__datafn_principal_memberships" && row.op === "delete")) {
+        failMembershipChange = false;
+        throw new Error("connection lost");
+      }
+    };
+    const internal = new Proxy(inner.internal, {
+      get(target, property, receiver) {
+        if (property === "create") return async (table: string, data: Record<string, unknown>) => (failOnce([data]), target.create(table, data));
+        if (property === "createMany") return async (table: string, data: Array<Record<string, unknown>>) => (failOnce(data), target.createMany!(table, data));
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const database = new Proxy(inner, {
+      get: (target, property, receiver) => (property === "internal" ? internal : Reflect.get(target, property, receiver)),
+    }) as Adapter;
+    const { server } = await setup({}, database);
+    try {
+      await mutate(server, "bob", "user:bob", { operation: "insert", id: "note_team", record: { title: "Team" } });
+      await inner.create({
+        model: "__datafn_principal_memberships",
+        data: { id: "membership-charlie", __ns: "user:bob", actorId: "charlie", principalId: "org:acme" },
+      });
+
+      await expect(server.eraseNamespace("org:acme")).rejects.toThrow("connection lost");
+      expect(await inner.findMany({ model: "__datafn_principal_memberships", where: [] })).toEqual([]);
+      await server.eraseNamespace("org:acme");
+
+      const recorded = await inner.internal.findMany("__datafn_changes", [
+        { field: "namespace", op: "eq", value: "user:bob" },
+        { field: "resource", op: "eq", value: "__datafn_principal_memberships" },
+      ]);
+      expect(recorded.map((change) => [change.op, change.record_id])).toEqual([["delete", "membership-charlie"]]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([
     ["database", {}],
     ["atomic", { stores: { atomicKv: atomicStore() }, serverSeq: { mode: "strict" } }],
   ])("continues the %s sequence when the erased namespace id is reused", async (_mode, extra) => {
@@ -972,6 +1065,44 @@ describe("DATA-98 eraseNamespace and the permission-directory outbox", () => {
     });
     return grantId;
   }
+
+  it("settles every directory task of an erase when settling one fails, and reports the failure", async () => {
+    const inner = memoryAdapter();
+    let failNextLookup = false;
+    const internal = new Proxy(inner.internal, {
+      get(target, property, receiver) {
+        if (property !== "findOne") return Reflect.get(target, property, receiver);
+        return async (table: string, where: Array<{ field: string }>) => {
+          if (failNextLookup && table === OUTBOX && where.length === 1 && where[0]!.field === "id") {
+            failNextLookup = false;
+            throw new Error("directory lookup failed");
+          }
+          return target.findOne(table, where as never);
+        };
+      },
+    });
+    const directory = createMemoryIndexedDirectoryStore();
+    const { server } = await setup({ plugins: [datafnMultiRegionPlugin({ regionId: "region:test", directory })] }, new Proxy(inner, {
+      get: (target, property, receiver) => (property === "internal" ? internal : Reflect.get(target, property, receiver)),
+    }) as Adapter);
+    try {
+      // More grants than one task carries: two tasks.
+      for (let index = 0; index < 501; index += 1) {
+        await inner.create({
+          model: "__datafn_permissions_global",
+          data: { id: `grant-${index}`, __ns: "user:alice", resourceType: "notes", resourceNs: "user:alice", resourceId: `note_${index}`, principalId: "user:bob" },
+        });
+      }
+      failNextLookup = true;
+
+      await expect(server.eraseNamespace("user:alice")).rejects.toThrow("directory lookup failed");
+
+      // The second task was settled; only the first is left, for its lease to lapse into the drainer.
+      expect(await inner.internal.findMany(OUTBOX, [])).toHaveLength(1);
+    } finally {
+      await server.close();
+    }
+  });
 
   it("applies the namespace's pending directory deletes instead of discarding them", async () => {
     const { server, database, directory, grantKey } = await multiRegion();

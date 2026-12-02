@@ -838,11 +838,11 @@ Behavior:
 
 - Idempotent: each step deletes by predicate, so a call after a partial
   failure completes the erase, and a later call returns `total: 0`. Records
-  are tombstoned before they are deleted, and a retry keeps the tombstones:
-  it writes one only for a record still there whose latest change since the
-  erase began is not a delete, so each call (such as a Workers invocation
-  with a fixed query budget) makes durable progress, and it reads only the
-  changes written since the erase began.
+  are tombstoned before they are deleted, table by table in key order from a
+  cursor saved after each page (in the namespace's idempotency rows), so each
+  call (such as a Workers invocation with a fixed query budget) continues
+  where the last one stopped. Records written behind a cursor are tombstoned
+  from their changes; the erase reads no change written before it began.
 - From before the first tombstone until the erase finishes, a clone of the
   namespace is refused with `CONFLICT` (reason `namespace_erase_running`),
   and so is a clone during which an erase ran: it would hold a tombstoned
@@ -852,9 +852,11 @@ Behavior:
   `erase-start:<generation>:<namespace>`, `erase-scrub:<namespace>`, with
   `namespace` NULL), outside idempotency retention; the generation and scrub
   rows stay after the erase, like the sequence counter.
-- Each call takes the erase over. A call another one took over before it
-  deleted the records fails with `DATAFN_NAMESPACE_ERASE_SUPERSEDED` and
-  deletes nothing more; calling again completes the erase.
+- Each call takes the erase over. Every delete is bounded by the change-log
+  sequence the call read after its tombstones: a record (or change) written
+  after it stays. A call another one took over fails with
+  `DATAFN_NAMESPACE_ERASE_SUPERSEDED` before its next write; calling again
+  completes the erase.
 - The payload scrub of retained delete changes saves its position after each
   page, so a retry (and a later erase) continues it.
 - Public links and grants go first, so an interrupted erase stops serving

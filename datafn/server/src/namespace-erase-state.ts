@@ -9,9 +9,9 @@
  *   call takes a generation of its own, so a call another one has superseded
  *   can tell (see assertEraseOwner in namespace-erase.ts).
  * - `erase-start:<generation>:<ns>`: the change-log sequence the namespace
- *   stood at when the erase began, carried to each later call's generation.
- *   Changes above it are the erase's own (and any written since), so a retry
- *   reads only those.
+ *   stood at when the erase began, carried to each later call's generation
+ *   and written before the generation is claimed. It names the erase, so a
+ *   retry continues only the tombstone cursors that erase saved.
  * - `erase-scrub:<scope>:<ns>`: the last delete change whose payload an
  *   erase has stripped under the schema's join keys `scope` (see
  *   scrubDeleteChanges). A stripped payload stays stripped, so it is kept and
@@ -63,9 +63,20 @@ async function writeValue(db: Adapter, id: string, value: number): Promise<void>
 }
 
 /** The erase generation of `namespace`: odd while an erase runs, 0 if none ever ran. */
-export async function namespaceEraseGeneration(db: Adapter, namespace: string): Promise<number> {
-  await ensureInternalTable(db, META_TABLE);
+export async function namespaceEraseGeneration(db: Adapter, namespace: string, prepared = false): Promise<number> {
+  if (!prepared) await ensureInternalTable(db, META_TABLE);
   return (await readValue(db, generationId(namespace))) ?? 0;
+}
+
+/** The namespace's latest change-log sequence (0 without changes). */
+export async function latestChangeSeq(db: Adapter, namespace: string): Promise<number> {
+  await ensureInternalTable(db, CHANGES_TABLE);
+  const [latest] = await db.internal.findMany(CHANGES_TABLE, [{ field: "namespace", op: "eq", value: namespace }], {
+    orderBy: "-server_seq",
+    limit: 1,
+  });
+  const seq = Number(latest?.server_seq ?? 0);
+  return Number.isFinite(seq) ? seq : 0;
 }
 
 /**
@@ -79,22 +90,21 @@ export async function beginNamespaceErase(db: Adapter, namespace: string): Promi
   return await withAdapterNamespaceLock(db, lockKey(namespace), async () => {
     for (;;) {
       const generation = (await readValue(db, generationId(namespace))) ?? 0;
-      let startSeq: number;
-      if (generation % 2 === 1) {
-        // Missing (its claimant stopped before writing it): 0 reads more, never less.
-        startSeq = (await readValue(db, startId(namespace, generation))) ?? 0;
-      } else {
-        await ensureInternalTable(db, CHANGES_TABLE);
-        const [latest] = await db.internal.findMany(CHANGES_TABLE, [{ field: "namespace", op: "eq", value: namespace }], {
-          orderBy: "-server_seq",
-          limit: 1,
-        });
-        startSeq = Number(latest?.server_seq ?? 0);
-        if (!Number.isFinite(startSeq)) startSeq = 0;
-      }
+      // A start row missing (written by no claimant) is replaced by the latest
+      // sequence: a later start only re-tombstones, never reads older changes.
+      const startSeq = (generation % 2 === 1 ? await readValue(db, startId(namespace, generation)) : undefined) ??
+        await latestChangeSeq(db, namespace);
       const next = generation % 2 === 1 ? generation + 2 : generation + 1;
-      // Compare-and-set, so each call owns the generation it took; only the
-      // call that took it writes its start.
+      // The start goes first, so a claimed generation always has one; the
+      // first writer's stays (a racing call claims the same generation).
+      if ((await readValue(db, startId(namespace, next))) === undefined) {
+        try {
+          await db.internal.create(META_TABLE, { id: startId(namespace, next), namespace: null, next_server_seq: startSeq });
+        } catch (error) {
+          if ((await readValue(db, startId(namespace, next))) === undefined) throw error;
+        }
+      }
+      // Compare-and-set, so each call owns the generation it took.
       let took = false;
       if (generation === 0) {
         try {
@@ -110,10 +120,7 @@ export async function beginNamespaceErase(db: Adapter, namespace: string): Promi
           { field: "next_server_seq", op: "eq", value: generation },
         ], { next_server_seq: next }) > 0;
       }
-      if (took) {
-        await writeValue(db, startId(namespace, next), startSeq);
-        return { generation: next, startSeq };
-      }
+      if (took) return { generation: next, startSeq: (await readValue(db, startId(namespace, next))) ?? startSeq };
     }
   });
 }
