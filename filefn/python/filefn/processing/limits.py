@@ -434,6 +434,10 @@ _STANDARD_PADDING = bytes((
 ))
 
 
+def _is_name(value: Any, name: bytes) -> bool:
+    return isinstance(value, _Name) and value == name
+
+
 def _plain_dict(items: List[Any]) -> Dict[bytes, Any]:
     if len(items) % 2 or not all(isinstance(key, _Name) for key in items[::2]):
         raise _Indeterminate()
@@ -457,23 +461,39 @@ def _rc4(key: bytes, data: bytes) -> bytes:
     return bytes(out)
 
 
-def _r6_hash(salt: bytes) -> Optional[bytes]:
-    # ISO 32000-2 Algorithm 2.B for the empty password and no user data. Its
-    # AES comes from the optional `cryptography` extra (filefn[pdf]); without
-    # it the check cannot be made, and the document is not left to the opener.
+def _r6_opens(user: bytes, user_key: bytes, perms: bytes, permissions: int) -> bool:
+    # ISO 32000-2 Algorithms 2.B, 11 and 13 for the empty user password: it
+    # matches /U, and the file key it decrypts from /UE decrypts /Perms to
+    # this /P. The AES comes from the optional `cryptography` extra
+    # (filefn[pdf]); without it the check cannot be made, and the document is
+    # not left to the opener.
     try:
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
     except ImportError:
-        return None
-    key = hashlib.sha256(salt).digest()
-    rounds = 0
-    while True:  # ends by round 288: the last byte is at most 255
-        encryptor = Cipher(algorithms.AES(key[:16]), modes.CBC(key[16:32])).encryptor()
-        block = encryptor.update(key * 64) + encryptor.finalize()
-        key = (hashlib.sha256, hashlib.sha384, hashlib.sha512)[sum(block[:16]) % 3](block).digest()
-        rounds += 1
-        if rounds >= 64 and block[-1] <= rounds - 32:
-            return key[:32]
+        return False
+
+    def aes_cbc(key: bytes, iv: bytes, data: bytes, decrypt: bool) -> bytes:
+        # No padding: every input here is whole blocks.
+        cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+        context = cipher.decryptor() if decrypt else cipher.encryptor()
+        return context.update(data) + context.finalize()
+
+    def hash_2b(salt: bytes) -> bytes:
+        key = hashlib.sha256(salt).digest()
+        rounds = 0
+        while True:  # ends by round 288: the last byte is at most 255
+            block = aes_cbc(key[:16], key[16:32], key * 64, False)
+            key = (hashlib.sha256, hashlib.sha384, hashlib.sha512)[sum(block[:16]) % 3](block).digest()
+            rounds += 1
+            if rounds >= 64 and block[-1] <= rounds - 32:
+                return key[:32]
+
+    if hash_2b(user[32:40]) != user[:32]:
+        return False
+    file_key = aes_cbc(hash_2b(user[40:48]), bytes(16), user_key, True)
+    # /Perms is one block, so CBC under a zero IV decrypts it as Algorithm 13's ECB does.
+    block = aes_cbc(file_key, bytes(16), perms, True)
+    return block[9:12] == b"adb" and block[:4] == (permissions & 0xFFFFFFFF).to_bytes(4, "little")
 
 
 def _stream_cipher(handler: Any, first_id: Any) -> Optional[bytes]:
@@ -481,9 +501,11 @@ def _stream_cipher(handler: Any, first_id: Any) -> Optional[bytes]:
     whose user password is empty, or None for any other handler, an
     unsupported or inconsistent one, or one that password does not open
     (ISO 32000-2 7.6.4)."""
-    if not isinstance(handler, dict) or handler.get(b"Filter") != b"Standard":
+    if not isinstance(handler, dict) or not _is_name(handler.get(b"Filter"), b"Standard"):
         return None
     version, revision = handler.get(b"V"), handler.get(b"R")
+    if type(version) is not int or type(revision) is not int:
+        return None
     owner, user, permissions = handler.get(b"O"), handler.get(b"U"), handler.get(b"P")
     if not isinstance(owner, _String) or not isinstance(user, _String) or type(permissions) is not int:
         return None
@@ -493,18 +515,18 @@ def _stream_cipher(handler: Any, first_id: Any) -> Optional[bytes]:
         crypt = filters.get(bytes(name)) if isinstance(filters, dict) and isinstance(name, _Name) else None
         method = crypt.get(b"CFM") if isinstance(crypt, dict) else None
         # /Identity, /None and unknown crypt filters are not read.
-        if method not in ((b"V2", b"AESV2") if version == 4 else (b"AESV3",)):
+        if not isinstance(method, _Name) or method not in ((b"V2", b"AESV2") if version == 4 else (b"AESV3",)):
             return None
         cipher = b"RC4" if method == b"V2" else b"AES"
     if version == 5:
-        others = (handler.get(b"OE"), handler.get(b"UE"), handler.get(b"Perms"))
+        others: Tuple[Any, ...] = (handler.get(b"OE"), handler.get(b"UE"), handler.get(b"Perms"))
         if revision not in (5, 6) or min(len(owner), len(user)) < 48:
             return None
         if [len(value) if isinstance(value, _String) else -1 for value in others] != [32, 32, 16]:
             return None
-        salt = user[32:40]
-        check = hashlib.sha256(salt).digest() if revision == 5 else _r6_hash(salt)
-        return cipher if check == user[:32] else None
+        if revision == 6:
+            return cipher if _r6_opens(user, others[1], others[2], permissions) else None
+        return cipher if hashlib.sha256(user[32:40]).digest() == user[:32] else None
     length = handler.get(b"Length", 40) if version == 2 else 40 if version == 1 else 128
     if (version, revision) not in ((1, 2), (1, 3), (2, 3), (4, 4)) or not isinstance(first_id, _String):
         return None
@@ -1131,27 +1153,31 @@ class _PdfDocument:
         return bool(self.buf[start : min(stop, start + first)].translate(None, _HEADER_BYTES))
 
     def _encrypted(self, size: int) -> bool:
+        # The document's handler opens with the empty user password, and an
+        # object stream of `size` bytes is shaped as its ciphertext (AES: a
+        # 16-byte IV and whole blocks). Anything else is no encrypted document.
+        cipher = self.stream_cipher()
+        return cipher == b"RC4" or (cipher == b"AES" and size >= 32 and size % 16 == 0)
+
+    def stream_cipher(self) -> Optional[bytes]:
         # The newest trailer names a /Standard security handler, an /Encrypt
         # dictionary object (never inside an object stream, ISO 32000-1
-        # 7.5.7), that the empty user password opens, and an object stream of
-        # `size` bytes is shaped as that handler's ciphertext (AES: a 16-byte
-        # IV and whole blocks). Anything else is no encrypted document.
+        # 7.5.7), that the empty user password opens: its stream cipher.
         if not isinstance(self.encrypt, _Ref) or self.newest_trailer < 0:
-            return False
+            return None
         try:
             kind, offset, _ = self._entry(int(self.encrypt))
             if kind != 1:
-                return False
+                return None
             handler, end = self._plain_object(int(self.encrypt), offset)
             if self._keyword(self.buf, end, len(self.buf))[0] != b"endobj":
-                return False
+                return None
             trailer, _ = self._plain_object(None, self.newest_trailer)
         except _Indeterminate:
-            return False
+            return None
         identifiers = trailer.get(b"ID") if isinstance(trailer, dict) else None
         first_id = identifiers[0] if isinstance(identifiers, list) and len(identifiers) == 2 else None
-        cipher = _stream_cipher(handler, first_id)
-        return cipher == b"RC4" or (cipher == b"AES" and size >= 32 and size % 16 == 0)
+        return _stream_cipher(handler, first_id)
 
     def _plain_object(self, number: Optional[int], offset: int) -> Tuple[Any, int]:
         # A value read whole, after its "n g obj" header when it has one.
@@ -1446,8 +1472,9 @@ def count_pdf_pages(data: bytes, stop_after: Optional[int] = None) -> Optional[i
     over a limit, not merely uncountable. Otherwise nothing is raised: None
     means the structure cannot be resolved (no usable cross-reference data or
     catalog, a free or missing object, a cycle, nesting too deep, an
-    unsupported filter or predictor, unreadable syntax), and the caller must
-    not rely on a count.
+    unsupported filter or predictor, unreadable syntax, or encryption FileFn
+    cannot check the empty user password opens), and the caller must not rely
+    on a count.
     """
     return preflight_pdf_pages(data, stop_after)[0]
 
@@ -1464,11 +1491,20 @@ def preflight_pdf_pages(data: bytes, stop_after: Optional[int] = None) -> Tuple[
     `cryptography` extra): its page tree is encrypted, as in a
     permission-protected PDF, not unresolvable, and only a decoder that
     decrypts it can count its pages. It is false for every other result,
-    including any other security handler or a real user password.
+    including any other security handler or a real user password. A
+    document whose newest trailer has an `/Encrypt` entry is counted the same
+    way, but unless that handler passes the same check (or the count is over
+    `stop_after`) its count is None: it is never left to the opener.
     """
     document = _PdfDocument(data)
     try:
-        return document.page_count(stop_after), False
+        pages = document.page_count(stop_after)
+        # An encrypted document whose page tree is readable is opened only
+        # under the same handler check; one known to be over the ceiling is
+        # refused whatever its handler.
+        if document.encrypt is not None and (stop_after is None or pages <= stop_after) and document.stream_cipher() is None:
+            return None, False
+        return pages, False
     except _WorkLimit as exc:
         work_limit = exc
     except _EncryptedStream:

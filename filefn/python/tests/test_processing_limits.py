@@ -3832,9 +3832,10 @@ def _test_rc4(key: bytes, data: bytes) -> bytes:
     return bytes(out)
 
 
-def _user_entry(owner: bytes, permissions: int, first_id: bytes, user_password: bytes = b"") -> bytes:
-    # A 128-bit revision 3 or 4 handler's /U (ISO 32000-1 Algorithms 2 and 5).
-    key = hashlib.md5((user_password + _STANDARD_PADDING)[:32] + owner + struct.pack("<i", permissions) + first_id).digest()
+def _user_entry(owner: bytes, permissions: int, first_id: bytes, typed: bytes = b"") -> bytes:
+    # A 128-bit revision 3 or 4 handler's /U for the user password `typed`
+    # (ISO 32000-1 Algorithms 2 and 5).
+    key = hashlib.md5((typed + _STANDARD_PADDING)[:32] + owner + struct.pack("<i", permissions) + first_id).digest()
     for _ in range(50):
         key = hashlib.md5(key).digest()
     check = _test_rc4(key, hashlib.md5(_STANDARD_PADDING + first_id).digest())
@@ -3969,15 +3970,17 @@ def _under_handler(
         (_ENCRYPT, b"", b"/Filter /FlateDecode ", b"<< /V 4 /R 4 >>", (None, False)),
         (b"", b"", b"/Filter /FlateDecode ", _HANDLER, (None, False)),
         # A handler the empty user password does not open, one not /Standard,
-        # one whose streams are not encrypted, or a document without /ID.
+        # or a document without /ID.
         (_ENCRYPT, b"", b"/Filter /FlateDecode ", _handler(user=bytes(32)), (None, False)),
         (_ENCRYPT, b"", b"/Filter /FlateDecode ", _HANDLER.replace(b"/Standard", b"/NotStandard"), (None, False)),
-        (_ENCRYPT, b"", b"/Filter /FlateDecode ", _handler(_AES.replace(b"/StmF /StdCF", b"/StmF /Identity")), (None, False)),
         (_ENCRYPT.split(b"/ID")[0], b"", b"/Filter /FlateDecode ", _HANDLER, (None, False)),
+        # Fields of the wrong type: a string for a name, a reference for an integer.
+        (_ENCRYPT, b"", b"/Filter /FlateDecode ", _HANDLER.replace(b"/Standard", b"(Standard)"), (None, False)),
+        (_ENCRYPT, b"", b"/Filter /FlateDecode ", _HANDLER.replace(b"/R 3", b"/R 3 0 R"), (None, False)),
     ],
     ids=[
         "flate", "stored", "lzw", "flate-bad-parms", "stored-parms", "scalar", "missing", "no-filter", "no-encrypt",
-        "wrong-user-entry", "not-standard", "identity", "no-id",
+        "wrong-user-entry", "not-standard", "no-id", "string-filter", "reference-revision",
     ],
 )
 def test_only_an_unreadable_object_stream_under_a_security_handler_is_encrypted(
@@ -4015,24 +4018,37 @@ async def test_a_forged_encrypt_entry_never_reaches_the_decoder(pdf_opener: Dict
 # --- PR round 2: only a /Standard handler the empty user password opens -----
 
 
-def _r6_user_entry(user_password: bytes = b"") -> bytes:
-    # ISO 32000-2 Algorithm 2.B for a revision 6 handler's /U, with its salts.
+def _test_aes(key: bytes, data: bytes, iv: Optional[bytes] = None) -> bytes:
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-    salt = b"test-val"
-    key, rounds = hashlib.sha256(user_password + salt).digest(), 0
+    encryptor = Cipher(algorithms.AES(key), modes.CBC(bytes(16) if iv is None else iv)).encryptor()
+    return encryptor.update(data) + encryptor.finalize()
+
+
+def _hash_2b(typed: bytes, salt: bytes) -> bytes:
+    # ISO 32000-2 Algorithm 2.B for a user password `typed`.
+    key, rounds = hashlib.sha256(typed + salt).digest(), 0
     while True:
-        encryptor = Cipher(algorithms.AES(key[:16]), modes.CBC(key[16:32])).encryptor()
-        block = encryptor.update((user_password + key) * 64) + encryptor.finalize()
+        block = _test_aes(key[:16], (typed + key) * 64, key[16:32])
         key = hashlib.new(("sha256", "sha384", "sha512")[int.from_bytes(block[:16], "big") % 3], block).digest()
         rounds += 1
         if rounds >= 64 and block[-1] <= rounds - 32:
-            return key[:32] + salt + b"test-key"
+            return key[:32]
 
 
-def _v5_handler(revision: int, user: bytes, extra: bytes = b"/OE (test-owner-entrytest-owner-entry) /UE (test-user-entry!test-user-entry!) /Perms (test-permissions)") -> bytes:
-    fields = b"/V 5 /R %d /CF << /StdCF << /CFM /AESV3 >> >> /StmF /StdCF %s /O (%s)" % (revision, extra, b"test-owner-entry" * 3)
-    return b"<< /Filter /Standard %s /P -4 /U <%s> >>" % (fields, user.hex().encode())
+def _r6_entries(typed: bytes = b"", permissions: int = -4) -> bytes:
+    """/U, /UE and /Perms of a revision 6 handler (ISO 32000-2 Algorithms 8
+    and 10) whose file key is a readable test value."""
+    file_key = b"test-file-key-for-revision-six!!"
+    user = _hash_2b(typed, b"test-val") + b"test-val" + b"test-key"
+    user_key = _test_aes(_hash_2b(typed, b"test-key"), file_key)
+    perms = _test_aes(file_key, struct.pack("<i", permissions) + b"\xff" * 4 + b"Tadbtest")
+    return b"/U <%s> /UE <%s> /Perms <%s>" % (user.hex().encode(), user_key.hex().encode(), perms.hex().encode())
+
+
+def _v5_handler(revision: int, entries: bytes) -> bytes:
+    fields = b"/V 5 /R %d /CF << /StdCF << /CFM /AESV3 >> >> /StmF /StdCF" % revision
+    return b"<< /Filter /Standard %s /P -4 /O (%s) /OE (%s) %s >>" % (fields, b"test-owner-entry" * 3, _OWNER_ENTRY, entries)
 
 
 def _aes_document(handler: bytes, size: int = 64, extra: bytes = b"/Filter /FlateDecode ") -> bytes:
@@ -4044,6 +4060,9 @@ def test_aes_ciphertext_is_an_iv_and_whole_blocks() -> None:
     assert preflight_pdf_pages(_aes_document(_handler(_AES), 64)) == (None, True)
     assert preflight_pdf_pages(_aes_document(_handler(_AES), 65)) == (None, False)
     assert preflight_pdf_pages(_aes_document(_handler(_AES), 16)) == (None, False)
+    # Streams the handler does not encrypt, and a crypt method given as a string.
+    assert preflight_pdf_pages(_aes_document(_handler(_AES.replace(b"/StmF /StdCF", b"/StmF /Identity")))) == (None, False)
+    assert preflight_pdf_pages(_aes_document(_handler(_AES.replace(b"/CFM /AESV2", b"/CFM (AESV2)")))) == (None, False)
     # RC4 ciphertext has the length of its plaintext.
     assert preflight_pdf_pages(_aes_document(_HANDLER, 65)) == (None, True)
     # Decode parameters are never encrypted: unsupported ones are no ciphertext.
@@ -4052,19 +4071,24 @@ def test_aes_ciphertext_is_an_iv_and_whole_blocks() -> None:
 
 
 def test_a_revision_5_handler_is_checked_with_sha_256() -> None:
+    def entries(user: bytes) -> bytes:
+        return b"/U <%s> /UE (test-user-entry!test-user-entry!) /Perms (test-permissions)" % user.hex().encode()
+
     salt = b"test-val"
-    assert preflight_pdf_pages(_aes_document(_v5_handler(5, hashlib.sha256(salt).digest() + salt + b"test-key"))) == (None, True)
-    assert preflight_pdf_pages(_aes_document(_v5_handler(5, bytes(32) + salt + b"test-key"))) == (None, False)
+    assert preflight_pdf_pages(_aes_document(_v5_handler(5, entries(hashlib.sha256(salt).digest() + salt + b"test-key")))) == (None, True)
+    assert preflight_pdf_pages(_aes_document(_v5_handler(5, entries(bytes(32) + salt + b"test-key")))) == (None, False)
 
 
 def test_a_revision_6_handler_needs_the_cryptography_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("cryptography")
-    opened = _aes_document(_v5_handler(6, _r6_user_entry()))
+    opened = _aes_document(_v5_handler(6, _r6_entries()))
     assert preflight_pdf_pages(opened) == (None, True)
-    # A real user password, or a malformed dictionary, keeps the placeholder.
-    assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_user_entry(b"test-user-password")))) == (None, False)
-    assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_user_entry(), b"/OE (short) /UE (short)"))) == (None, False)
-    assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_user_entry()[:40]))) == (None, False)
+    # A real user password, a file key whose /Perms names other permissions,
+    # or a malformed dictionary keeps the placeholder.
+    assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_entries(b"test-typed-text")))) == (None, False)
+    assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_entries(permissions=-8)))) == (None, False)
+    assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_entries().split(b" /Perms")[0]))) == (None, False)
+    assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_entries().replace(b"/U <", b"/U <00", 1)))) == (None, False)
     monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.ciphers", None)
     assert preflight_pdf_pages(opened) == (None, False)
 
@@ -4079,7 +4103,7 @@ async def test_only_an_encrypted_pdf_the_empty_password_opens_reaches_the_decode
         _under_handler(_ENCRYPT, b"", b"/Filter /FlateDecode ", _handler(user=bytes(32))),
         _aes_document(_handler(_AES.replace(b"/StmF /StdCF", b"/StmF /Identity"))),
         _aes_document(_HANDLER, 64, b"/Filter /FlateDecode /DecodeParms << /Predictor 2 >> "),
-        _aes_document(_v5_handler(6, _r6_user_entry(b"test-user-password"))),
+        _aes_document(_v5_handler(6, _r6_entries(b"test-typed-text"))),
         _pdf_fixture("encrypted-object-streams-2-pages.pdf"),
     ]
     for document in unopened:
@@ -4087,7 +4111,7 @@ async def test_only_an_encrypted_pdf_the_empty_password_opens_reaches_the_decode
         assert result.success is True and pdf_opener["opened"] == []
         assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
 
-    revision_6 = _aes_document(_v5_handler(6, _r6_user_entry()))
+    revision_6 = _aes_document(_v5_handler(6, _r6_entries()))
     rendered = await _pdf_preview(revision_6)
     assert rendered.success is True and len(pdf_opener["opened"]) == 3 and len(pdf_opener["loaded"]) == 3
     assert {artifact.metadata["renderMode"] for artifact in rendered.artifacts} == {"page-rasterized"}
@@ -4103,3 +4127,24 @@ async def test_only_an_encrypted_pdf_the_empty_password_opens_reaches_the_decode
     placeholder = await _pdf_preview(revision_6)
     assert placeholder.success is True and pdf_opener["opened"] == []
     assert {artifact.metadata["renderMode"] for artifact in placeholder.artifacts} == {"placeholder"}
+
+
+@pytest.mark.asyncio
+async def test_an_encrypted_pdf_with_a_readable_page_tree_is_held_to_the_same_check(pdf_opener: Dict[str, Any]) -> None:
+    def readable(handler: bytes, pages: int = 1) -> bytes:
+        trailer = b"<< /Root 1 0 R " + _ENCRYPT.replace(b"900", b"9") + b">>"
+        return _classic_pdf(_tree(pages) + [(9, handler)], trailer)
+
+    assert preflight_pdf_pages(readable(_HANDLER), stop_after=100) == (1, False)
+    assert preflight_pdf_pages(readable(_handler(user=bytes(32))), stop_after=100) == (None, False)
+    unopened = await _pdf_preview(readable(_handler(user=bytes(32))))
+    assert unopened.success is True and pdf_opener["opened"] == []
+    assert {artifact.metadata["renderMode"] for artifact in unopened.artifacts} == {"placeholder"}
+
+    opened = await _pdf_preview(readable(_HANDLER))
+    assert {artifact.metadata["renderMode"] for artifact in opened.artifacts} == {"page-rasterized"}
+
+    # A count over the ceiling is refused before any open, whatever the handler.
+    pdf_opener["opened"] = []
+    _assert_terminal_pdf_refusal(*await _service_pdf_job(readable(_handler(user=bytes(32)), 101)))
+    assert pdf_opener["opened"] == []
