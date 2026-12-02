@@ -8,6 +8,7 @@
     "**/__generated__/**",
     "**/*.generated.*",
     "**/*.gen.*",
+    "**/generated/**",
     "**/*.min.js",
     "plugfn/providers/src/google/discovery/**",
     "uifn/storybook/workbenches/*/stories/**",
@@ -15,8 +16,6 @@
     "*/bare/bin/cli.mjs",
     "*/bare/test/front-door.test.mjs",
     "*/bare/index.js",
-    "*/bare/index.d.ts",
-    "uifn/**/generated/**",
-    "**/db/generated/**"
+    "*/bare/index.d.ts"
   ]
 }
