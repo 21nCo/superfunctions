@@ -55,6 +55,8 @@ export interface DataFnNamespaceErasedMetadata extends Record<string, unknown> {
   tombstones: number;
   /** Permission-directory tasks left for their drainer. */
   pendingDirectoryTasks: number;
+  /** Erase plan parts whose rows are still there: non-zero means the erase is incomplete. */
+  pendingPlanParts: number;
 }
 
 export type DataFnAuthorizationDeniedEvent = ObservationEvent<

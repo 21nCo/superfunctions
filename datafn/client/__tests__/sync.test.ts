@@ -987,6 +987,50 @@ describe("@datafn/client sync", () => {
     expect(pullSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("TV-WS-003: a cursor that arrives during a pull queues a follow-up pull", async () => {
+    const storage = new MockStorageAdapter();
+    storage.cursors.set("__global_cursor__", "10");
+    storage.hydrationStates.set("task", "ready");
+    storage.hydrationStates.set("user", "ready");
+    await storage.upsertRecord("task", { id: "t1", title: "erased" });
+    const empty = { ok: true, result: { ok: true, records: {}, deleted: {}, cursors: {} } };
+    const pullSpy = vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue(empty);
+    vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({
+      ok: true,
+      result: { ok: true, data: {}, cursors: {} },
+    });
+    const client = createDatafnClient({
+      schema: defaultSchema,
+      sync: { offlinability: true, remote: "http://example.com", ws: true },
+      clientId: "c1",
+      storage,
+    });
+    await client.sync.start();
+    await vi.runAllTimersAsync();
+    const ws = MockWebSocket.instances[0];
+    pullSpy.mockClear();
+
+    // The running pull read before the erase; the next one returns its deletes.
+    let release!: (value: typeof empty) => void;
+    pullSpy
+      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }))
+      .mockResolvedValueOnce({
+        ok: true,
+        result: { ok: true, records: {}, deleted: { task: ["t1"] }, cursors: { task: "30", user: "30" } },
+      });
+    ws.onmessage({ data: JSON.stringify({ type: "cursor", cursor: "20" }) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pullSpy).toHaveBeenCalledTimes(1);
+    ws.onmessage({ data: JSON.stringify({ type: "cursor", cursor: "30" }) });
+    await vi.advanceTimersByTimeAsync(0);
+    release(empty);
+    await vi.runAllTimersAsync();
+
+    expect(pullSpy).toHaveBeenCalledTimes(2);
+    expect(await storage.getRecord("task", "t1")).toBeNull();
+    client.sync.stop();
+  });
+
   it("TV-WS-002: Unknown WebSocket messages do not trigger pull", async () => {
     const storage = new MockStorageAdapter();
     const pullSpy = vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({

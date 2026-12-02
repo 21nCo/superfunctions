@@ -2683,6 +2683,7 @@ export async function createDatafnServer<TContext = any>(
         total: result.total,
         tombstones: result.tombstones,
         pendingDirectoryTasks: result.pendingDirectoryTasks,
+        pendingPlanParts: result.pendingPlanParts,
       },
     });
     return result;

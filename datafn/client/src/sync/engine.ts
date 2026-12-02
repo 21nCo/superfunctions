@@ -682,8 +682,9 @@ export class SyncEngine {
             const storedSeq = parseInt(stored, 10);
 
           if (serverSeq > storedSeq) {
-              // REL-015: use .catch() to prevent unhandled promise rejection in WS message handler
-              this.pullNow().catch((err) =>
+              // REL-015: use .catch() to prevent unhandled promise rejection in WS message handler.
+              // A pull already running may have read before this cursor: queue one behind it.
+              this.pullNow(true).catch((err) =>
                 console.warn("[datafn] pullNow error in WS message handler:", err)
               );
             }

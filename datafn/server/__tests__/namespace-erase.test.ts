@@ -1387,6 +1387,87 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     }
   });
 
+  describe("SQLite RESTRICT cycle fallback", () => {
+    const cycleSchema = {
+      resources: [{ name: "step", version: 1, idPrefix: "step", fields: [{ name: "prevId", type: "string", required: true, unique: true }] }],
+      relations: [{ from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId", onDelete: "restrict" }],
+      relationIntegrity: "database",
+    } as unknown as DatafnSchema;
+    const table = (name: string) => `CREATE TABLE ${name} (id text, "__ns" text, "prevId" text NOT NULL, PRIMARY KEY ("__ns", id), ` +
+      `UNIQUE ("__ns", "prevId"), FOREIGN KEY ("__ns", "prevId") REFERENCES ${name} ("__ns", id) ON DELETE RESTRICT)`;
+    const seed = (name: string, ns: string) => `INSERT INTO ${name} VALUES ('step:a', '${ns}', 'step:b'), ('step:b', '${ns}', 'step:a')`;
+
+    it("refuses, and leaves both tables as they were, when the adapter maps the model to another table than the one named after it", async () => {
+      const sqlite = new BetterSqlite3(":memory:");
+      sqlite.pragma("foreign_keys = ON");
+      const kysely = new Kysely<any>({ dialect: new SqliteDialect({ database: sqlite }) });
+      for (const name of ["steps_live", "step"]) {
+        sqlite.exec(table(name));
+        for (const ns of [ALICE, BOB]) sqlite.exec(seed(name, ns));
+      }
+      const rows = (name: string) => sqlite.prepare(`SELECT * FROM ${name} ORDER BY "__ns", id`).all();
+      const before = { live: rows("steps_live"), host: rows("step") };
+      const server = await serverFor(cycleSchema, kyselyAdapter({ db: kysely, dialect: "sqlite", schema: { step: "steps_live" } }) as Adapter);
+      try {
+        await expect(server.eraseNamespace(ALICE)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED" });
+        expect(rows("step")).toEqual(before.host);
+        expect(rows("steps_live")).toEqual(before.live);
+      } finally {
+        await server.close();
+        await kysely.destroy();
+      }
+    });
+
+    it("leaves no renamed row once a retry follows a delete that failed after the rename", async () => {
+      const { sqlite, kysely, database } = sqliteDatabase(["step"]);
+      sqlite.exec(table("step"));
+      for (const ns of [ALICE, BOB]) sqlite.exec(seed("step", ns));
+      let failed = false;
+      const failing = new Proxy(database, {
+        get: (target, property, receiver) => property !== "deleteMany" ? Reflect.get(target, property, receiver)
+          : async (params: { where: Array<{ value: unknown }> }) => {
+            if (!failed && JSON.stringify(params.where).includes("#erased-")) {
+              failed = true;
+              throw new Error("connection lost");
+            }
+            return target.deleteMany(params as never);
+          },
+      }) as Adapter;
+      const server = await serverFor(cycleSchema, failing);
+      try {
+        await expect(server.eraseNamespace(ALICE)).rejects.toThrow("connection lost");
+        expect(sqlite.prepare(`SELECT count(*) AS n FROM step WHERE id LIKE '%#erased-%'`).get()).toEqual({ n: 2 });
+
+        await server.eraseNamespace(ALICE);
+
+        expect(sqlite.prepare(`SELECT "__ns", id FROM step ORDER BY "__ns", id`).all())
+          .toEqual([{ __ns: BOB, id: "step:a" }, { __ns: BOB, id: "step:b" }]);
+      } finally {
+        await server.close();
+        await kysely.destroy();
+      }
+    });
+
+    it("refuses, without renaming, a cycle whose rows another table still references", async () => {
+      const { sqlite, kysely, database } = sqliteDatabase(["step"]);
+      sqlite.exec(table("step"));
+      sqlite.exec(`CREATE TABLE audit (id text PRIMARY KEY, "__ns" text, "stepId" text, ` +
+        `FOREIGN KEY ("__ns", "stepId") REFERENCES step ("__ns", id) ON UPDATE CASCADE ON DELETE RESTRICT)`);
+      for (const ns of [ALICE, BOB]) sqlite.exec(seed("step", ns));
+      sqlite.exec(`INSERT INTO audit VALUES ('audit:1', '${ALICE}', 'step:a')`);
+      const server = await serverFor(cycleSchema, database);
+      try {
+        await expect(server.eraseNamespace(ALICE)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED" });
+        expect(sqlite.prepare(`SELECT id, "prevId" FROM step WHERE "__ns" = ? ORDER BY id`).all(ALICE))
+          .toEqual([{ id: "step:a", prevId: "step:b" }, { id: "step:b", prevId: "step:a" }]);
+        expect(sqlite.prepare(`SELECT "stepId" FROM audit`).all()).toEqual([{ stepId: "step:a" }]);
+      } finally {
+        await server.close();
+        await kysely.destroy();
+      }
+    });
+  });
+
   it("de-indexes a row a database cascade deletes after a write indexed it again", async () => {
     const documents = new Set<string>();
     const reindexed = new Set<string>();

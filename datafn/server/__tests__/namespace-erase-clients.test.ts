@@ -1357,6 +1357,51 @@ describe("DATA-98 eraseNamespace: cursors, search, plan and wake-ups", () => {
     }
   });
 
+  it("leaves pending, and reports, plan parts of an earlier call whose held rows and access are still there", async () => {
+    const { server, database } = await setup();
+    const PLAN = "datafn.namespace-erase.plan";
+    try {
+      await mutate(server, "bob", "user:bob", { operation: "insert", id: "note_team", record: { title: "Team" } });
+      await mutate(server, "bob", "user:bob", { operation: "share", id: "note_team", shareWith: { principalId: "team:x", level: "viewer" } });
+      await database.create({
+        model: "__datafn_principal_memberships",
+        data: { id: "membership-erin", __ns: "user:bob", actorId: "erin", principalId: "team:x" },
+      });
+      const [grant] = await database.findMany<Record<string, unknown>>({ model: "__datafn_permissions_global", where: [], namespace: "user:bob" });
+      const lostGrant = Object.fromEntries(["resourceType", "resourceNs", "resourceId", "principalId", "level"].map((key) => [key, grant[key]]));
+      // An earlier erase of org:acme, as team:x, planned these and stopped before removing the membership.
+      const part = (index: number, result: unknown) => database.internal.create("__datafn_idempotency", {
+        id: `${PLAN}:org:acme:earlier:${index}`, namespace: "org:acme", client_id: null, mutation_id: PLAN,
+        created_at: new Date().toISOString(), result: JSON.stringify(result),
+      });
+      await part(0, { namespace: "user:bob", changes: [{ resource: "__datafn_principal_memberships", id: "membership-erin", record: { id: "membership-erin" } }] });
+      await part(1, { namespace: "user:bob", actorId: "erin", lostGrants: [lostGrant] });
+      const changesIn = async () => (await database.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: "user:bob" }]))
+        .filter((change) => ["__datafn_principal_memberships", "__datafn_actor_revocations"].includes(String(change.resource)))
+        .map((change) => [change.resource, change.record_id]);
+      const plan = async () => (await database.internal.findMany("__datafn_idempotency", [{ field: "mutation_id", op: "eq", value: PLAN }]))
+        .map((row) => row.id).sort();
+
+      const other = await server.eraseNamespace("org:acme");
+
+      expect(other.pendingPlanParts).toBe(2);
+      expect(await changesIn()).toEqual([]);
+      expect(await plan()).toEqual([`${PLAN}:org:acme:earlier:0`, `${PLAN}:org:acme:earlier:1`]);
+      expect(await database.findMany({ model: "__datafn_principal_memberships", where: [], namespace: "user:bob" })).toHaveLength(1);
+
+      const finished = await server.eraseNamespace("org:acme", { principalIds: ["team:x"] });
+
+      expect(finished.pendingPlanParts).toBe(0);
+      expect(await plan()).toEqual([]);
+      expect(await changesIn()).toEqual(expect.arrayContaining([
+        ["__datafn_principal_memberships", "membership-erin"],
+        ["__datafn_actor_revocations", "org:acme:erin"],
+      ]));
+    } finally {
+      await server.close();
+    }
+  });
+
   it("publishes no plan on a retry that erases no held rows", async () => {
     const isMembershipDelete = (data: unknown) =>
       (data as Record<string, unknown>).resource === "__datafn_principal_memberships" && (data as Record<string, unknown>).op === "delete";

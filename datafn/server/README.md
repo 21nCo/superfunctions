@@ -830,8 +830,12 @@ What clients see:
   lost, never one it could not read. The plan is computed before those rows
   are removed and kept in the erased namespace's idempotency rows until the
   changes are recorded, so a retry still revokes what an interrupted call
-  removed. Idempotency retention dates the plan and tombstone cursors of an
-  unfinished erase anew instead of pruning them.
+  removed. A plan part is recorded (and dropped) only once its rows are
+  confirmed gone and the actor no longer holds what it lists; one an earlier
+  call for other `principalIds` left with its rows still there stays, and the
+  result's `pendingPlanParts` counts it: the erase is incomplete until a call
+  with those principals finishes it. Idempotency retention dates the plan and
+  tombstone cursors of an unfinished erase anew instead of pruning them.
 - Connected WebSocket clients of the erased namespace, and of each namespace
   that got one of these changes, receive a cursor message to pull, as after
   a push (an interrupted call's changes included).
@@ -878,7 +882,11 @@ Behavior:
   at, a delete that fails on such a key of the table itself is followed by
   one statement that renames the cycle's rows (every self-reference pointing
   at the row's own new id), then the delete. That statement goes through raw
-  SQL to the table named after the resource, as drizzle-codegen names it.
+  SQL to the table named after the resource, as drizzle-codegen names it,
+  only once a probe row written through the adapter shows up in that table
+  and no row of another table references the cycle's rows; otherwise the
+  erase fails with `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`. Rows renamed by a
+  call that stopped before their delete are deleted by the retry.
 - A grant's permission-directory entry is removed by a durable outbox task
   written before the grant row is deleted and applied after, so a drainer
   writing the entry back concurrently cannot revive it, and a task an
@@ -887,7 +895,7 @@ Behavior:
   discarded. A task another drainer holds (or one waiting to retry) is left
   to it and counted in `pendingDirectoryTasks`; a later call settles it too.
 - Emits `datafn.namespace.erased` with the rows removed per table, the
-  tombstones written and the pending directory tasks.
+  tombstones written, the pending directory tasks and the pending plan parts.
 - Stop accepting the namespace's requests first (for example by revoking its
   sessions), and run one erase of a namespace at a time: a write that commits
   during the erase can leave rows that a second call removes, and the

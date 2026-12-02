@@ -145,6 +145,13 @@ export interface DatafnNamespaceEraseResult {
    * directory entry when it runs; a later call settles the namespace's too.
    */
   pendingDirectoryTasks: number;
+  /**
+   * Erase plan parts left unrecorded: the held rows or access an earlier call
+   * planned to remove are still there (that call was interrupted before it
+   * removed them). Non-zero: the erase is incomplete; call again with that
+   * call's `principalIds` to finish it.
+   */
+  pendingPlanParts: number;
 }
 
 export type DatafnNamespaceEraseErrorCode =
@@ -589,7 +596,7 @@ export async function eraseDatafnNamespace(
     counts.set(key, (counts.get(key) ?? 0) + count);
   };
   let tombstones = 0;
-  const unsettled = { tasks: 0 };
+  const unsettled = { tasks: 0, planParts: 0 };
 
   // 1. Plugin-owned storage: public links stop resolving here.
   const erasedByHooks = new Set<string>();
@@ -797,7 +804,7 @@ export async function eraseDatafnNamespace(
     deleted[key] = count;
     total += count;
   }
-  return { namespace, deleted, total, tombstones, pendingDirectoryTasks };
+  return { namespace, deleted, total, tombstones, pendingDirectoryTasks, pendingPlanParts: unsettled.planParts };
 }
 
 /**
@@ -1012,7 +1019,7 @@ async function eraseHeldRows(
   input: NamespaceEraseInput,
   principals: readonly string[],
   actors: readonly string[],
-  unsettled: { tasks: number },
+  unsettled: { tasks: number; planParts: number },
   add: (table: string, count: number) => void,
 ): Promise<void> {
   const { crossNamespaceDb, namespaceColumn } = input;
@@ -1078,20 +1085,67 @@ async function eraseHeldRows(
     add(table, removed);
   }
 
-  await replayPlan(input);
+  unsettled.planParts = await replayPlan(input);
 }
 
 /**
- * Records every part of the namespace's erase plan, this call's and earlier
- * ones' (a repeated part only deletes or revokes again what is already
- * gone), then deletes the parts read: one another call wrote since is still
- * to be recorded.
+ * Whether what `part` records is so: each held row it names is gone, and the
+ * actor holds none of its lost grants (each one's principal is no longer the
+ * actor's, or no active grant like it is left).
  */
-async function replayPlan(input: NamespaceEraseInput): Promise<void> {
+async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocation | HeldChangePart): Promise<boolean> {
+  const { db } = input;
+  const left = (model: string, where: Parameters<Adapter["findMany"]>[0]["where"]) => whenTableExists(db, model, part.namespace,
+    () => db.findMany<Record<string, unknown>>({ model, where, namespace: part.namespace }), []);
+  if ("changes" in part) {
+    for (const resource of new Set(part.changes.map((change) => change.resource))) {
+      for (const ids of inChunks(part.changes.filter((change) => change.resource === resource).map((change) => change.id))) {
+        if ((await left(resource, [{ field: "id", operator: "in", value: ids }])).length > 0) return false;
+      }
+    }
+    return true;
+  }
+  let held: Set<string>;
+  try {
+    const read = <T>(model: string, namespace: string, work: () => Promise<T>, empty: T) =>
+      whenTableExists(db, model, namespace, work, empty);
+    held = new Set((await resolveEffectivePrincipals({
+      namespace: part.namespace, actorId: part.actorId, store: adapterPrincipalStore(db, { read }),
+    })).effectivePrincipals);
+  } catch (error) {
+    // As in planRevocations: such an actor reads nothing there.
+    if (error instanceof DatafnExecutionError && error.code === "DFQL_INVALID") return true;
+    throw error;
+  }
+  for (const principal of new Set(part.lostGrants.map((grant) => String(grant.principalId)))) {
+    if (!held.has(principal)) continue;
+    const active = (await left(GLOBAL_PERMISSIONS_TABLE, [{ field: "principalId", operator: "eq", value: principal }]))
+      .filter((row) => row.revokedAt === undefined || row.revokedAt === null);
+    const same = (grant: Record<string, unknown>) => (row: Record<string, unknown>) =>
+      GRANT_PULL_FIELDS.every((key) => (row[key] ?? null) === (grant[key] ?? null));
+    if (part.lostGrants.some((grant) => grant.principalId === principal && active.some(same(grant)))) return false;
+  }
+  return true;
+}
+
+/**
+ * Records every settled part of the namespace's erase plan, this call's and
+ * earlier ones' (a repeated part only deletes or revokes again what is
+ * already gone), then deletes the parts recorded. A part another call wrote
+ * since is still to be recorded; one whose rows are still there (an earlier
+ * call, for other principals, stopped before removing them) stays pending.
+ * Returns the number of pending parts.
+ */
+async function replayPlan(input: NamespaceEraseInput): Promise<number> {
   const replayed: string[] = [];
+  let pending = 0;
   for (const row of await input.db.internal.findMany(IDEMPOTENCY_TABLE, planWhere(input.namespace))) {
-    replayed.push(String(row.id));
     const part = JSON.parse(String(row.result)) as PlannedRevocation | HeldChangePart;
+    if (!(await planPartSettled(input, part))) {
+      pending += 1;
+      continue;
+    }
+    replayed.push(String(row.id));
     if ("changes" in part) {
       await input.recordDeletes(part.namespace, part.changes);
       continue;
@@ -1106,6 +1160,7 @@ async function replayPlan(input: NamespaceEraseInput): Promise<void> {
   for (const chunk of inChunks(replayed)) {
     await input.db.internal.delete(IDEMPOTENCY_TABLE, [...planWhere(input.namespace), { field: "id", op: "in", value: chunk }]);
   }
+  return pending;
 }
 
 /** A table an erase tombstones and deletes, read in key order a page at a time. */
@@ -1720,7 +1775,12 @@ async function deleteResourceRows(
     // point a row at. When the delete fails on a RESTRICT key of the table
     // itself, one statement renames the rows, every self-reference the
     // database lists pointing at the row's own new id (keys are checked at
-    // its end), and they go. `ids` undefined: every row of the namespace.
+    // its end), and they go. Raw SQL names the table after the model, so a
+    // probe row the adapter writes must show up there first (the adapter may
+    // map the model to another table), and no other table may reference the
+    // rows; otherwise the erase refuses. Rows renamed by a call that stopped
+    // before their delete reference only themselves: a retry deletes them
+    // first, as leaves. `ids` undefined: every row of the namespace.
     const deleteCycle = async (ids?: string[]): Promise<number> => {
       const byId = (values: string[]) => [{ field: "id", operator: "in" as const, value: values }];
       await assertEraseOwner();
@@ -1729,20 +1789,50 @@ async function deleteResourceRows(
       } catch (error) {
         const raw = input.crossNamespaceDb.rawSql;
         if (raw?.dialect !== "sqlite" || !errorChainMatches(error, new Set(["SQLITE_CONSTRAINT_FOREIGNKEY"]), /FOREIGN KEY constraint failed/i)) throw error;
+        const refuse = (why: string) => new DatafnNamespaceEraseError("DATAFN_NAMESPACE_ERASE_UNSUPPORTED",
+          model + ": SQLite deletes no row of this cycle (a RESTRICT key of the table on itself), and " + why);
         const q = (identifier: string) => quoteIdentifier(raw, identifier);
-        const keys = (await raw.query(`PRAGMA foreign_key_list(${q(model)})`)).filter((key) => key.table === model);
+        const keys = (await raw.query("PRAGMA foreign_key_list(" + q(model) + ")")).filter((key) => key.table === model);
         const references = [...new Set(keys.filter((key) => key.to === "id").map((key) => String(key.from)))];
         const namespaceColumn = physicalColumnOf(await tableColumns(raw, model), input.namespaceColumn);
-        if (!keys.some((key) => String(key.on_delete).toUpperCase() === "RESTRICT") || references.length === 0 || !namespaceColumn) throw error;
+        if (!keys.some((key) => String(key.on_delete).toUpperCase() === "RESTRICT") || references.length === 0 || !namespaceColumn) {
+          throw refuse("no table \"" + model + "\" has a namespace column and such a key to rename them by");
+        }
+        const probe = "erase-probe-" + globalThis.crypto.randomUUID();
+        const probeWhere = [{ field: "id", operator: "eq" as const, value: probe }];
+        let mapped: unknown[] = [];
+        try {
+          await db.create({ model, data: { id: probe, ...Object.fromEntries(selfReferences.map((field) => [field, probe])) }, namespace });
+          mapped = await raw.query("SELECT 1 AS n FROM " + q(model) + " WHERE " + q(namespaceColumn) + " = ? AND " + q("id") + " = ?", [namespace, probe]);
+        } catch {
+          // No probe row: the table cannot be confirmed.
+        } finally {
+          await db.deleteMany({ model, where: probeWhere, namespace });
+        }
+        if (mapped.length === 0) throw refuse("the table \"" + model + "\" is not the one the adapter writes it to");
+        const scope = (alias: string) => "WHERE " + alias + q(namespaceColumn) + " = ?" +
+          (ids ? " AND " + alias + q("id") + " IN (" + ids.map(() => "?").join(", ") + ")" : "");
+        const params = [namespace, ...(ids ?? [])];
+        for (const listed of await raw.query(LIST_TABLES_SQL.sqlite)) {
+          const other = String(listed.table_name);
+          if (other === model || /^(sqlite|_cf)_/.test(other)) continue;
+          const incoming = new Map<unknown, string[]>();
+          for (const key of await raw.query("PRAGMA foreign_key_list(" + q(other) + ")")) {
+            if (key.table !== model) continue;
+            incoming.set(key.id, [...(incoming.get(key.id) ?? []), "c." + q(String(key.from)) + " = m." + q(String(key.to ?? "id"))]);
+          }
+          for (const on of incoming.values()) {
+            const referenced = await raw.query("SELECT 1 AS n FROM " + q(other) + " AS c WHERE EXISTS (SELECT 1 FROM " + q(model) +
+              " AS m " + scope("m.") + " AND " + on.join(" AND ") + ") LIMIT 1", params);
+            if (referenced.length > 0) throw refuse("rows of \"" + other + "\" still reference them");
+          }
+        }
         // A generated literal (hex and dashes), so the statement binds only
         // the namespace and the ids, as the delete did.
-        const suffix = `#erased-${globalThis.crypto.randomUUID()}`;
+        const suffix = "#erased-" + globalThis.crypto.randomUUID();
         await assertEraseOwner();
-        await raw.execute(
-          `UPDATE ${q(model)} SET ${["id", ...references].map((column) => `${q(column)} = ${q("id")} || '${suffix}'`).join(", ")} ` +
-            `WHERE ${q(namespaceColumn)} = ?${ids ? ` AND ${q("id")} IN (${ids.map(() => "?").join(", ")})` : ""}`,
-          [namespace, ...(ids ?? [])],
-        );
+        await raw.execute("UPDATE " + q(model) + " SET " +
+          ["id", ...references].map((column) => q(column) + " = " + q("id") + " || '" + suffix + "'").join(", ") + " " + scope(""), params);
         return await db.deleteMany({ model, where: ids ? byId(ids.map((id) => id + suffix)) : [], namespace });
       }
     };

@@ -138,6 +138,40 @@ describe("DATA-98 eraseNamespace on Cloudflare D1 (workerd)", () => {
     }
   });
 
+  it("refuses a RESTRICT unique cycle of a model the adapter maps to another table, leaving a same-named host table alone", async () => {
+    const harness = await createD1Harness(env.DB);
+    const ALICE = "user:alice";
+    const BOB = "user:bob";
+    const ddl = (name: string) => `CREATE TABLE ${name} (id text, "__ns" text, "prevId" text NOT NULL, PRIMARY KEY ("__ns", id), ` +
+      `UNIQUE ("__ns", "prevId"), FOREIGN KEY ("__ns", "prevId") REFERENCES ${name} ("__ns", id) ON DELETE RESTRICT)`;
+    await harness.exec(["stages_live", "stage"].flatMap((name) => [ddl(name), ...[ALICE, BOB].map((ns) =>
+      `INSERT INTO ${name} (id, "__ns", "prevId") VALUES ('stage:a', '${ns}', 'stage:b'), ('stage:b', '${ns}', 'stage:a')`)]));
+    const tables = { stage: sqliteTable("stages_live", { __ns: text("__ns"), id: text("id"), prevId: text("prevId") }), ...sharingTables, __datafn_permissions_stage: legacyGrants("stage") };
+    await harness.exec(createTableStatements(Object.values(tables).filter((table) => table !== tables.stage)));
+    const server = await createDatafnServer({
+      schema: {
+        resources: [{ name: "stage", version: 1, idPrefix: "stage", fields: [{ name: "prevId", type: "string", required: true, unique: true }] }],
+        relations: [{ from: "stage", to: "stage", type: "many-one", relation: "prev", fkField: "prevId", onDelete: "restrict" }],
+        relationIntegrity: "database",
+      } as never,
+      db: drizzleAdapter({ db: drizzle(env.DB, { schema: tables }), dialect: "sqlite" }),
+      authorize: async () => true,
+      allowUnknownResources: true,
+      namespaceProvider: { getNamespace: () => ALICE },
+    });
+    const rows = (name: string) => harness.all(`SELECT "__ns" AS ns, id, "prevId" AS prev FROM ${name} ORDER BY "__ns", id`);
+    try {
+      const before = { live: await rows("stages_live"), host: await rows("stage") };
+
+      await expect(server.eraseNamespace(ALICE)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED" });
+
+      expect(await rows("stage")).toEqual(before.host);
+      expect(await rows("stages_live")).toEqual(before.live);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("erases a 90-row RESTRICT unique cycle of a table with nine self-references within D1's bound parameters", async () => {
     const harness = await createD1Harness(env.DB);
     const ALICE = "user:alice";
