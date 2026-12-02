@@ -141,27 +141,39 @@ export const PUBLIC_TOKEN_TYPES = new Set<TokenType>([
   'cubicBezier',
 ]);
 
+function isTokenObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 export function isDesignToken(value: unknown): value is DesignToken {
-  return Boolean(
-    value &&
-      typeof value === 'object' &&
-      '$type' in value &&
-      '$value' in value
-  );
+  return isTokenObject(value) && '$type' in value && '$value' in value;
 }
 
 export function flattenTokens(
   tokens: TokenTree,
   prefix: string[] = []
 ): Array<{ path: string[]; token: DesignToken }> {
-  return Object.entries(tokens).flatMap(([key, value]) => {
-    const nextPath = [...prefix, key];
-    if (isDesignToken(value)) {
-      return [{ path: nextPath, token: value }];
+  const flattened: Array<{ path: string[]; token: DesignToken }> = [];
+  function visitGroup(group: unknown, path: string[]): void {
+    if (!isTokenObject(group)) {
+      throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Expected a token or token group.', {
+        path: path.join('.'),
+      });
     }
 
-    return flattenTokens(value as TokenTree, nextPath);
-  });
+    for (const [key, value] of Object.entries(group)) {
+      if (key.startsWith('$')) continue;
+      const nextPath = [...path, key];
+      if (isDesignToken(value)) {
+        flattened.push({ path: nextPath, token: value });
+      } else {
+        visitGroup(value, nextPath);
+      }
+    }
+  }
+
+  visitGroup(tokens, prefix);
+  return flattened;
 }
 
 export function publicTokenName(path: string[]): string {

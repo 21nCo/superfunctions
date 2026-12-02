@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createCustomSurface, contrastRatio, parseColorToOklch, parseOklch, validateContrastPair } from '../oklch';
-import { UIFnTokenError, type DesignTokenTheme } from '../schema';
+import { flattenTokens, UIFnTokenError, type DesignTokenTheme } from '../schema';
 import { assertSemanticStylesUseTokens, validateTokenTheme } from '../validate';
 
 function completeTheme(): DesignTokenTheme {
@@ -84,6 +84,40 @@ function cloneTheme(theme: DesignTokenTheme): DesignTokenTheme {
 }
 
 describe('semantic token validation', () => {
+  it('skips metadata at the root and within token groups', () => {
+    const theme = completeTheme();
+    const flattened = flattenTokens(theme.tokens);
+    const validated = validateTokenTheme(theme);
+
+    Object.assign(theme.tokens, { $description: 'Example theme' });
+    Object.assign(theme.tokens.color, {
+      $type: 'color',
+      $description: 'Semantic colors',
+      $extensions: { $type: 'number', $value: 1 },
+    });
+
+    expect(flattenTokens(theme.tokens)).toEqual(flattened);
+    expect(validateTokenTheme(theme)).toEqual(validated);
+  });
+
+  it.each([
+    ['string', '#fff'],
+    ['array', []],
+    ['number', 0],
+    ['null', null],
+  ])('reports the path of a bare %s', (_, value) => {
+    const theme = completeTheme();
+    Object.assign(theme.tokens.color, { invalid: value });
+    const expected = expect.objectContaining({
+      name: 'UIFnTokenError',
+      code: 'UIFN_TOKEN_PUBLIC_NAME_INVALID',
+      details: { path: 'color.invalid' },
+    });
+
+    expect(() => flattenTokens(theme.tokens)).toThrowError(expected);
+    expect(() => validateTokenTheme(theme)).toThrowError(expected);
+  });
+
   it('TV-STYLE-001 validates semantic public token names', () => {
     const theme = completeTheme();
     const result = validateTokenTheme(theme);

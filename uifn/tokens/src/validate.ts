@@ -8,7 +8,6 @@ import {
   publicTokenName,
   type DesignToken,
   type DesignTokenTheme,
-  type TokenTree,
   type TokenType,
   type TokenValidationResult,
 } from './schema';
@@ -143,16 +142,6 @@ function assertTokenValueType(path: string[], token: DesignToken): void {
   }
 }
 
-function assertTokenShape(tokens: TokenTree): void {
-  flattenTokens(tokens).forEach(({ path, token }) => {
-    if (!token.$type || token.$value === undefined || token.$value === null) {
-      throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Tokens must include $type and $value.', {
-        path: path.join('.'),
-      });
-    }
-  });
-}
-
 const TOKEN_REFERENCE = /^\{([^}]+)\}$/;
 
 export function resolveTokenReferences(theme: DesignTokenTheme): { theme: DesignTokenTheme; resolvedReferences: number } {
@@ -212,8 +201,15 @@ export function assertSemanticStylesUseTokens(styles: Record<string, string | nu
 }
 
 export function validateTokenTheme(theme: DesignTokenTheme): TokenValidationResult {
-  assertTokenShape(theme.tokens);
   const flattened = flattenTokens(theme.tokens);
+
+  flattened.forEach(({ path, token }) => {
+    if (!token.$type || token.$value === undefined || token.$value === null) {
+      throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Tokens must include $type and $value.', {
+        path: path.join('.'),
+      });
+    }
+  });
 
   flattened.forEach(({ path, token }) => {
     assertAllowedPublicPath(path);

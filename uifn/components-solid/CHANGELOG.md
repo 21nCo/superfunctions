@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.4
+
+- Update runtime dependencies to `@uifn/components` 0.0.2, `@uifn/recipes` 0.0.2.
+
 ## 0.0.3 - 2026-11-30
 
 - Depends on `@uifn/solid` 0.0.3. Declares `@types/node` as a development dependency, so the release build can type-check `src/index.test.tsx`, which uses Node APIs, with only this package's dependencies installed. No other changes.
