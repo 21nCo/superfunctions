@@ -36,6 +36,11 @@ export type CheckoutSessionStatus =
   | 'expired';
 
 export type BillFnOperationStatus = 'applied' | 'requires_action';
+/**
+ * What a refund's dispatch reported: the provider's `applied` or `requires_action`, or `unknown` while no answer
+ * decides it (before the provider answers, when the dispatch failed, or when it timed out after the request was sent).
+ */
+export type BillFnRefundOperationStatus = BillFnOperationStatus | 'unknown';
 export type BillFnChangeEffectiveAt = 'immediate' | 'next_renewal';
 export type BillFnProrationBehavior = 'provider_default' | 'prorate' | 'none';
 export type BillFnRefundMode = 'full' | 'prorated_remaining_period' | 'custom';
@@ -343,12 +348,26 @@ export interface BillFnRefund {
   provider: BillingProviderName;
   providerChargeId?: string;
   providerRefundId?: string;
+  /** The caller's idempotency key, unique within the billing account. */
+  idempotencyKey?: string;
+  /**
+   * The provider reference the refund was sent against: `providerChargeId`, or the subscription's
+   * `providerSubscriptionId` when the charge has none. A provider refund event is matched to the refund by it.
+   */
+  dispatchReference?: string;
+  /** A token unique to the call that wrote the refund, so that call can tell the row it wrote from another call's. */
+  reservationId?: string;
   mode: BillFnRefundMode;
   amount?: number;
   currency?: string;
   reason?: string;
+  /**
+   * `pending` from before dispatch until the provider answers; a provider refund event (`refund.succeeded` or
+   * `refund.failed` on Dodo, `REFUND` on Apple) settles it to `succeeded` or `failed` afterwards.
+   */
   status: 'pending' | 'succeeded' | 'failed' | 'requires_action';
-  operationStatus: BillFnOperationStatus;
+  operationStatus: BillFnRefundOperationStatus;
+  clientAction?: BillFnClientAction;
   metadata?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
@@ -383,6 +402,17 @@ export interface BillFnReconciliationJob {
   attempts: number;
   error?: string;
   payload?: Record<string, unknown>;
+  /**
+   * Set on the webhook event job a history backfill records for an event whose refund settlement it deferred:
+   * `queued` once it is on the queue, `unqueued` while only a backfill without a queue runs it, or once its queue
+   * message reached the delivery cap without the job being marked (a backfill with a queue moves it onto the queue). `exhausted` (on any webhook event or replay job, set only by the service) once its retry
+   * budget is spent: its
+   * settlement deferred at or after its event's deadline (the earlier of the provider's event time and its receipt's
+   * time, or else its first deferral, `firstDeferredAt`, plus the clock skew, the answer window and one retry), or held
+   * receipts refusing it too often (`receiptConflicts`), never a run count. A job marked `exhausted` is never claimed
+   * to run again, by any caller.
+   */
+  deferredHistoryRetry?: 'queued' | 'unqueued' | 'exhausted';
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
@@ -414,6 +444,12 @@ export interface BillFnProviderCapabilities {
   changeSubscription?: boolean;
   resumeSubscription?: boolean;
   refundCharge?: boolean;
+  /**
+   * The adapter stores `BillFnRefundChargeInput.refundId` with the provider's refund and returns it in every event of
+   * that refund (`BillFnParsedRefundSettlement.billfnRefundId`), as Dodo refund metadata does. An event of this provider
+   * without it is then never settled onto a refund whose dispatch sent it: only its provider refund id names one.
+   */
+  refundMarker?: boolean;
   notificationHistory?: boolean;
   importSubscription?: boolean;
 }
@@ -455,6 +491,55 @@ export interface BillFnProviderOperationResult {
   raw?: Record<string, unknown>;
 }
 
+/**
+ * How far a failed refund dispatch got, set by a provider adapter as `details.refundDispatch` on the error its
+ * `refundCharge` throws: `not_sent` (it failed before the refund request left), `refused` (the provider answered
+ * that it did not create the refund) or `unknown` (the request may have reached the provider). Without it, BillFn
+ * treats a `BILLFN_PROVIDER_ERROR` or a non-BillFn error as `unknown` and any other BillFn error as `not_sent`. The
+ * error may also carry the provider refund id the provider named while refusing it (`details.providerRefundId`),
+ * which BillFn keeps on the refund. A `refused` error whose provider still created the refund, which then failed,
+ * sets `details.providerRefundCreated: true`, so that refund's own later event can settle it; without that, BillFn
+ * takes a refused refund as never created at the provider.
+ */
+export type BillFnRefundDispatchPhase = 'not_sent' | 'refused' | 'unknown';
+
+/** A provider refund's settlement carried by a verified refund event. */
+export interface BillFnParsedRefundSettlement {
+  /** The provider's refund id, when the event names it. */
+  providerRefundId?: string;
+  outcome: 'succeeded' | 'failed';
+  /** The refunded amount in minor units, when the event reports it. */
+  amount?: number;
+  /** Whether the provider reports the refund as partial (`true`) or of the whole charge (`false`). */
+  partial?: boolean;
+  /**
+   * When the provider issued the event, on the provider's clock: it orders the refund's settlements (an event without
+   * it is undated, and a failed one never replaces a succeeded one), and an event naming a refund id BillFn does not know settles a refund only with it,
+   * and only one admitted no later than this time (allowing 60 seconds of clock skew). Such an event without
+   * `billfnRefundId` settles a full refund only when no other refund of its charge may have reached the provider and it
+   * reports the whole charge; otherwise it is ambiguous and the full refund waits for its own marked event. Such an
+   * event never settles a refund whose dispatch sent BillFn's refund id to an adapter that returns it
+   * (`BillFnProviderCapabilities.refundMarker`): that refund's own events name it.
+   */
+  occurredAt?: string;
+  /**
+   * `'transaction'` when the event reports the whole provider transaction refunded (an Apple REFUND whose signed data
+   * proves full coverage: its subtype, seat, `revocationType`, `revocationPercentage` and Advanced Commerce refund
+   * fields, when present, each have the one well-formed value that does; anything else fails closed): it settles every
+   * full refund of that transaction awaiting its outcome. An event without it and without a refund id settles nothing.
+   */
+  scope?: 'transaction';
+  /**
+   * The BillFn refund the provider's refund carries in its signed record (`BillFnRefundChargeInput.refundId`, stored
+   * by an adapter that can, such as in Dodo refund metadata): BillFn settles that refund, and only when it is a refund
+   * of the event's provider, charge and (with `billfnBillingAccountId`) billing account that holds no other provider
+   * refund id. A refund the event does not fit is not settled, and no other refund is settled in its place.
+   */
+  billfnRefundId?: string;
+  /** The billing account the provider's refund record carries with `billfnRefundId`. */
+  billfnBillingAccountId?: string;
+}
+
 export interface BillFnParsedWebhookEvent {
   providerEventId: string;
   type: string;
@@ -472,6 +557,12 @@ export interface BillFnParsedWebhookEvent {
    */
   checkoutReferenceSource?: 'provider' | 'metadata';
   billingState?: BillFnVerifiedBillingState;
+  /**
+   * Set on a refund event: BillFn settles the refund with its provider refund id or, when none has it, the charge's
+   * single unsettled refund without a provider refund id that may have reached the provider, when it agrees with the
+   * event. An event with `scope: 'transaction'` settles every full refund of that transaction awaiting its outcome.
+   */
+  refund?: BillFnParsedRefundSettlement;
   raw: Record<string, unknown>;
 }
 
@@ -542,6 +633,33 @@ export interface BillFnRefundChargeInput {
    */
   currency?: string;
   reason?: string;
+  /**
+   * Records the charge's total, in minor units of `currency`, once the adapter has read it from the provider. Await
+   * it before sending the refund, and treat its error as a failure before sending: BillFn refuses a full refund once
+   * the charge's partial refunds add up to the total, so it must be stored even if the refund's answer is lost.
+   */
+  recordChargeTotal?: (amount: number) => Promise<void>;
+  /**
+   * The BillFn refund this dispatch sends. An adapter that can store it with the provider's refund returns it in that
+   * refund's events (`BillFnParsedRefundSettlement.billfnRefundId`), so an event names its refund even when the
+   * dispatch answer that would have named it was lost.
+   */
+  refundId?: string;
+}
+
+/** The provider refund `BillFnProviderAdapter.getRefund` reads. */
+export interface BillFnGetRefundInput {
+  providerRefundId: string;
+  /** The charge BillFn sent the refund against: an adapter rejects a refund the provider reports for another charge. */
+  providerChargeId?: string;
+}
+
+/** A provider refund as the provider reports it now. */
+export interface BillFnProviderRefundState {
+  providerRefundId: string;
+  /** `succeeded` or `failed` once the provider settled it; `pending` for every other state. */
+  status: 'succeeded' | 'pending' | 'failed';
+  raw?: Record<string, unknown>;
 }
 
 export interface BillFnRestorePurchasesInput {
@@ -584,7 +702,18 @@ export interface BillFnProviderAdapter {
   cancelSubscription?(input: BillFnCancelSubscriptionInput): Promise<BillFnProviderOperationResult | null>;
   changeSubscription?(input: BillFnChangeSubscriptionInput): Promise<BillFnProviderOperationResult>;
   resumeSubscription?(input: BillFnResumeSubscriptionInput): Promise<BillFnProviderOperationResult>;
+  /**
+   * Refunds a charge. An error it throws may say how far the refund got as `details.refundDispatch`
+   * (`BillFnRefundDispatchPhase`); BillFn marks the refund failed only when the request was not sent or was refused,
+   * and otherwise keeps it pending for the provider's refund event.
+   */
   refundCharge?(input: BillFnRefundChargeInput): Promise<BillFnProviderOperationResult>;
+  /**
+   * Reads one refund's current status from the provider. BillFn reads it only before refusing a full refund because
+   * of a refund an earlier release stored as `succeeded` or `pending` without following the provider's settlement:
+   * the refusal stands unless the provider reports that refund `failed`. It throws when the refund cannot be read.
+   */
+  getRefund?(input: BillFnGetRefundInput): Promise<BillFnProviderRefundState>;
   restorePurchases?(input: BillFnRestorePurchasesInput): Promise<BillFnVerifiedBillingState[]>;
   /** Returns null when the provider has no such subscription. */
   importSubscription?(input: BillFnImportSubscriptionInput): Promise<BillFnVerifiedBillingState | null>;
@@ -968,6 +1097,12 @@ export interface BillFnRefundChargeRequest {
   mode?: BillFnRefundMode;
   amount?: number;
   reason?: string;
+  /**
+   * 1 to 200 printable ASCII characters, scoped to the billing account. A call with a key that already has a refund
+   * returns that refund without calling the provider when the charge, mode and amount match (a target the call
+   * leaves out matches), and fails with `409 BILLFN_CONFLICT` when they differ.
+   */
+  idempotencyKey?: string;
 }
 
 /**
@@ -994,6 +1129,11 @@ export interface BillFnRefundAuthorizationInput {
   /** The currency BillFn records the refund in: that of the subscription's catalog price. */
   currency: string;
   reason?: string;
+  /**
+   * The request's idempotency key, on the call that dispatches the refund and on every call that answers a stored
+   * refund. Such a call is authorized with the stored refund's target before BillFn returns it.
+   */
+  idempotencyKey?: string;
 }
 
 export interface BillFnRestorePurchasesRequest {
@@ -1128,7 +1268,7 @@ export interface BillFnRefundChargeResponseData {
   refund: BillFnRefund;
   subscription: BillFnSubscription | null;
   entitlements: BillFnEntitlementSnapshot | null;
-  operationStatus: BillFnOperationStatus;
+  operationStatus: BillFnRefundOperationStatus;
   clientAction?: BillFnClientAction;
 }
 

@@ -415,6 +415,7 @@ export function createBillFnRouter(config: BillFnConfig) {
           mode?: 'full' | 'prorated_remaining_period' | 'custom';
           amount?: number;
           reason?: string;
+          idempotencyKey?: string;
         }>(request);
         const subject = await resolveRequestSubject(request, config.auth, body.subject);
         const response = await service.refundCharge(
@@ -424,7 +425,8 @@ export function createBillFnRouter(config: BillFnConfig) {
             providerChargeId: body.providerChargeId,
             mode: body.mode,
             amount: body.amount,
-            reason: body.reason
+            reason: body.reason,
+            idempotencyKey: body.idempotencyKey
           },
           { authorize: (target) => ensureRefundAuthorized({ request, ...target }) }
         );

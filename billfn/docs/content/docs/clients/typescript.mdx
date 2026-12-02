@@ -93,7 +93,7 @@ interval, when given) fails with `400 BILLFN_VALIDATION_ERROR`. A price with an
 - `cancelSubscription(input)`
 - `changeSubscription(input)`
 - `resumeSubscription(input)`
-- `refundCharge(input)` (the server answers 403 unless its `refunds.authorize` hook approves the request)
+- `refundCharge(input)` (the server answers 403 unless its `refunds.authorize` hook approves the request; pass the same `idempotencyKey` when retrying so the server answers the refund it already holds instead of refunding again)
 - `syncSubscription(input)`
 - `restorePurchases(input)`
 - `enqueueReconciliationJob(input)`
