@@ -1,0 +1,27 @@
+apifn/core/__tests__/logfn-boundary.test.ts
+  s_bf0544926f22ca::t_3c588aa7ccc41a 132-136,138
+apifn/core/__tests__/redact-families.test.ts
+  s_bf0544926f22ca::t_0ce2624d0f746b 461-567
+apifn/core/src/redact-keys.ts
+  s_bf0544926f22ca::t_a5d770bddc3922 301
+apifn/core/src/redact.ts
+  s_bf0544926f22ca::t_07cc5ffba4822b 73,332-333,363-364,682-683
+apifn/core/src/report-redaction.ts
+  s_bf0544926f22ca::t_89e2bd775a3c50 119-120,152,156-157,181,196-198,202-206,210-215,271,417-423
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "08e4ce22a069ab8d3cf6269f179ccc650d4743b6",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
