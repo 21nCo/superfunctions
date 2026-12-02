@@ -969,8 +969,11 @@ function stripEmbeddedUserinfo(
   let quoted = "";
   let escaped = false;
   let afterEquals = false;
+  // The end of encoded padding (`%20`, `%09`) after `=`, as `findQuoteOpening` reads it.
+  let paddingEnd = -1;
   let segmentStart = 0;
   let equalsKeyStart = 0;
+  let equalsIndex = 0;
   // The next `<`, `>` or quote, where a URL in text ends; read forward once.
   let urlEnd = -1;
   const gluedSearch = { from: 0, next: -1 };
@@ -1007,15 +1010,24 @@ function stripEmbeddedUserinfo(
         lastHash = scanned;
       } else if (
         mode !== "text" && (character === '"' || character === "'") && afterEquals &&
-        isCredentialParameterKey(value.slice(equalsKeyStart, scanned - 1), depth < MAX_DECODE_LAYERS)
+        isCredentialParameterKey(value.slice(equalsKeyStart, equalsIndex), depth < MAX_DECODE_LAYERS)
       ) {
         quoted = character;
       } else if ((mode === "text" ? /[\s<>"']/ : /\s/).test(character)) {
         lastBreak = scanned;
       }
-      if (character === "=") equalsKeyStart = segmentStart;
-      if (character === "=" || (afterEquals && " \t+".includes(character))) afterEquals = quoted === "";
-      else afterEquals = false;
+      if (character === "=") {
+        equalsKeyStart = segmentStart;
+        equalsIndex = scanned;
+      }
+      if (afterEquals && depth < MAX_DECODE_LAYERS && /^%(?:20|09)$/i.test(value.slice(scanned, scanned + 3))) {
+        paddingEnd = scanned + 3;
+      }
+      if (character === "=" || (afterEquals && (" \t+".includes(character) || scanned < paddingEnd))) {
+        afterEquals = quoted === "";
+      } else {
+        afterEquals = false;
+      }
       if (PARAMETER_KEY_DELIMITERS.includes(character)) segmentStart = scanned + 1;
     }
     const inFragment = lastHash > lastBreak;
