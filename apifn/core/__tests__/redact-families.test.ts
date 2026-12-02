@@ -4,11 +4,15 @@
  * host the URL parser reads. Fake values are assembled at runtime, so no committed literal has a detector's shape.
  */
 import { runInNewContext } from "node:vm";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { REDACTED, createCredentialRegistry, redactBody, redactHeaders, redactJsonValue, redactText, redactUrl } from "../src/index.js";
 import { WITHHELD, contextOf, finalUrl, headerValue, readHeaderMap, redactBodyIn, redactHeaderMap, redactTextIn, urlIn, walkJson, type RedactionOptions } from "../src/redact.js";
 import { View } from "../src/redact-text.js";
 import { isFormBody } from "../src/redact-syntax.js";
+
+/** Every row is synchronous, so yield one macrotask after each: the worker then answers its throttled RPC task updates
+ * before vitest's 60 s RPC timeout, however long this file runs on a loaded machine. */
+afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 
 type CredentialRegistry = ReturnType<typeof createCredentialRegistry>;
 /** A report sanitized with its own registry, kept on the output (not enumerable) so capture is checked where the output withholds. */
