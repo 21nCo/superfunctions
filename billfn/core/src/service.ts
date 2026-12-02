@@ -1635,8 +1635,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         refund,
         subscription: projectedSubscription,
         entitlements: await applyGrants(grantDeps, billingAccount.id, projectedEntitlements),
-        operationStatus: operation.operationStatus,
-        clientAction: refund.clientAction
+        operationStatus: refund.operationStatus,
+        ...(refund.clientAction ? { clientAction: refund.clientAction } : {})
       });
     },
     async syncSubscription(input: BillFnSyncSubscriptionRequest): Promise<BillFnSyncSubscriptionResponse> {
@@ -5429,7 +5429,7 @@ function describeDispatchError(error: unknown): Record<string, unknown> {
 
 /** Earlier rows can still carry an action after settlement. Expose it only while it is needed. */
 function omitInactiveRefundAction(refund: BillFnRefund): BillFnRefund {
-  if (refund.status === 'requires_action' || !refund.clientAction) {
+  if (refund.clientAction === undefined || (refund.status === 'requires_action' && refund.clientAction)) {
     return refund;
   }
   const { clientAction: _clientAction, ...inactive } = refund;
@@ -5457,7 +5457,7 @@ async function recordRefundDispatchResult(
     ...(status === 'requires_action' && operation.clientAction ? { clientAction: operation.clientAction } : {})
   };
   try {
-    const ledger = await updateRefundLedger(deps, key, (ledger) => {
+    await updateRefundLedger(deps, key, (ledger) => {
       const entry = ledger.entries[refund.id];
       if (!entry) {
         return false;
@@ -5472,7 +5472,10 @@ async function recordRefundDispatchResult(
         delete entry.settlement;
       }
       entry.answered = true;
-      entry.operationStatus = operation.operationStatus;
+      // A successful settlement establishes that the operation applied, even if the answer was sent earlier.
+      if (entry.settlement?.outcome !== 'succeeded') {
+        entry.operationStatus = operation.operationStatus;
+      }
       if (!entry.settlement) {
         entry.status = status;
         entry.providerRefundId = operation.providerRefundId ?? entry.providerRefundId;
@@ -5482,12 +5485,10 @@ async function recordRefundDispatchResult(
       if (entry.status === 'requires_action' && operation.clientAction) {
         entry.clientAction = operation.clientAction;
       }
+      // Keep the settlement we observed if either the ledger update or the row projection fails.
+      answer = { ...refund, ...projectRefundEntry(refund, entry) };
       return true;
     });
-    const entry = ledger.entries[refund.id];
-    if (entry) {
-      answer = { ...refund, ...projectRefundEntry(refund, entry) };
-    }
     const written = await syncRefundRow(deps, key, refund.id, operation.raw);
     if (written) {
       return written;
