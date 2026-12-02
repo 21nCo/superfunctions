@@ -717,6 +717,32 @@ export async function eraseDatafnNamespace(
     const selfReferences = plan.leavesFirst.filter((entry) => entry.resource === resource).map((entry) => entry.field);
     add(resource, await deleteResourceRows(input, resource, selfReferences, fence, deindexed, add, assertEraseOwner));
   }
+  // A row a database cascade removed went without its revisions: drop each
+  // live revision of an erased resource whose row is gone (kept rows keep theirs).
+  for (let after = ""; ;) {
+    const page = await db.internal.findMany(REVISIONS_TABLE, [
+      { field: "namespace", op: "eq", value: namespace },
+      { field: "deleted", op: "eq", value: 0 },
+      { field: "id", op: "gt", value: after },
+    ], { orderBy: "id", limit: READ_CHUNK });
+    for (const resource of plan.order) {
+      const ids = page.filter((row) => row.resource === resource).map((row) => String(row.record_id));
+      if (ids.length === 0) continue;
+      const live = new Set((await whenTargetExists(tableOf(db, resource, namespace, ["id"]), () => db.findMany<{ id: string }>({
+        model: resource, where: [{ field: "id", operator: "in", value: ids }], namespace, select: ["id"],
+      }), [])).map((row) => row.id));
+      const gone = ids.filter((id) => !live.has(id));
+      if (gone.length === 0) continue;
+      await assertEraseOwner();
+      add(REVISIONS_TABLE, await db.internal.delete(REVISIONS_TABLE, [
+        { field: "namespace", op: "eq", value: namespace },
+        { field: "resource", op: "eq", value: resource },
+        { field: "record_id", op: "in", value: gone },
+      ]));
+    }
+    if (page.length < READ_CHUNK) break;
+    after = String(page[page.length - 1]!.id);
+  }
 
   // 6. Change log (payload rows go; delete changes stay, payload-free, as the
   // clients' tombstones unless tombstones are off), revisions, idempotency and

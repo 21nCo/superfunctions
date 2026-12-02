@@ -1326,6 +1326,44 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     }
   });
 
+  it("deletes the revisions of rows a cascading self-reference removed with their parent", async () => {
+    const cascadeSchema = {
+      resources: [{ name: "node", version: 1, idPrefix: "node", fields: [{ name: "parentId", type: "string", required: false }] }],
+      relations: [{ from: "node", to: "node", type: "many-one", relation: "parent", fkField: "parentId", onDelete: "cascade" }],
+      relationIntegrity: "database",
+    } as unknown as DatafnSchema;
+    const { sqlite, kysely, database } = sqliteDatabase(["node"]);
+    sqlite.exec(`CREATE TABLE node (id text, "__ns" text, "parentId" text, PRIMARY KEY ("__ns", id), ` +
+      `FOREIGN KEY ("__ns", "parentId") REFERENCES node ("__ns", id) ON DELETE CASCADE)`);
+    const server = await serverFor(cascadeSchema, database);
+    try {
+      // The root sorts first, so the first chunk's delete cascades to children of later pages.
+      const children = Array.from({ length: 599 }, (_, index) => `node:c${String(index).padStart(3, "0")}`);
+      await ensureInternalTable(database, "__datafn_revisions");
+      for (const ns of [ALICE, BOB]) {
+        sqlite.exec(`INSERT INTO node (id, "__ns", "parentId") VALUES ('node:a', '${ns}', NULL), ` +
+          children.map((id) => `('${id}', '${ns}', 'node:a')`).join(", "));
+        for (const id of ["node:a", ...children]) {
+          await database.internal.create("__datafn_revisions", {
+            id: `${ns}|${id}`, namespace: ns, resource: "node", record_id: id, rev: 1, deleted: 0, updated_at: "1",
+          });
+        }
+      }
+      const count = (sql: string, ns: string) => (sqlite.prepare(sql).get(ns) as { n: number }).n;
+      const revisionsOf = (ns: string) => count(`SELECT COUNT(*) AS n FROM "__datafn_revisions" WHERE namespace = ?`, ns);
+
+      await server.eraseNamespace(ALICE);
+
+      expect(count(`SELECT COUNT(*) AS n FROM node WHERE "__ns" = ?`, ALICE)).toBe(0);
+      expect(revisionsOf(ALICE)).toBe(0);
+      expect(revisionsOf(BOB)).toBe(600);
+      expect(count(`SELECT COUNT(*) AS n FROM node WHERE "__ns" = ?`, BOB)).toBe(600);
+    } finally {
+      await server.close();
+      await kysely.destroy();
+    }
+  });
+
   it("strips retained delete payloads change by change when the schema has more join keys than one statement binds", async () => {
     const relations = Array.from({ length: 100 }, (_, index) =>
       ({ from: "a", to: "b", type: "many-many", relation: `r${index}`, inverse: `i${index}` }));
