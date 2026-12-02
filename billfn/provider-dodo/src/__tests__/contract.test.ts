@@ -926,6 +926,18 @@ describe('refundCharge -> POST /refunds', () => {
     expect(paths(api.calls)).toEqual([`GET /payments/${PAYMENT_ID}`]);
   });
 
+  it.each(['test-other-payment', undefined])('leaves a full refund unsent when the preflight payment id is %s', async (paymentId) => {
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: { ...recorded.getSubscriptionPayment.response, payment_id: paymentId }
+    });
+    const recordChargeTotal = vi.fn<(total: number) => Promise<void>>().mockResolvedValue(undefined);
+
+    await expect(provider(api.fetchMock).refundCharge?.({ ...refundInput({ currency: 'USD' }), recordChargeTotal }))
+      .rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR', details: { refundDispatch: 'not_sent' } });
+    expect(recordChargeTotal).not.toHaveBeenCalled();
+    expect(paths(api.calls)).toEqual([`GET /payments/${PAYMENT_ID}`]);
+  });
+
   it('refuses a partial amount in another currency than the payment before creating a refund', async () => {
     const api = dodoApi({
       [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,

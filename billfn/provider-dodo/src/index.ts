@@ -70,7 +70,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
     requestJson(fetchImpl, dodoUrl(baseUrl, segments), { method: 'GET', headers: createHeaders(config.apiKey) });
   /**
    * Reads and checks what a refund needs before POST /refunds and returns the fields it adds to the body (a partial
-   * refund's line items and currency); it only reads, so a failure here sent no refund.
+   * refund's line items and currency). It may record the payment total in BillFn. Its provider calls are all reads.
    */
   const prepareRefundBody = async (input: BillFnRefundChargeInput, paymentId: string): Promise<Record<string, unknown>> => {
     if ((input.mode === 'custom' || input.mode === 'prorated_remaining_period') && input.amount !== undefined) {
@@ -99,6 +99,9 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
       // ones it stored before it kept charge totals) already returned all of it. A total in a currency other than
       // the catalog one is not comparable with BillFn's partial amounts and is not recorded.
       const payment = await get('payments', paymentId);
+      if (readString(payment, ['payment_id']) !== paymentId) {
+        throw unusableDodoRead(`payment ${paymentId}`);
+      }
       const chargeTotal = readDodoChargeAmount(payment);
       const paid = readString(payment, ['currency'])?.toUpperCase();
       if (chargeTotal !== undefined && paid && paid === input.currency?.toUpperCase()) {
@@ -561,7 +564,7 @@ export function createDodoProvider(config: DodoProviderConfig): BillFnProviderAd
           ? { metadata: { [DODO_REFUND_METADATA_KEY]: input.refundId, [DODO_BILLING_ACCOUNT_METADATA_KEY]: input.billingAccount.id } }
           : {})
       };
-      // Everything before POST /refunds only reads and checks: a failure there sent no refund.
+      // A preflight failure leaves the refund unsent since its provider calls are all reads.
       try {
         Object.assign(refundBody, await prepareRefundBody(input, paymentId));
       } catch (error) {
