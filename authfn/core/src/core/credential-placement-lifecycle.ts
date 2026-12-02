@@ -64,6 +64,12 @@ export interface AuthFnCredentialPlacementSource {
    * keep until then. Resolves whether a row was deleted.
    */
   removeOrphaned?(credential: AuthFnStoredCredentialState): Promise<boolean>;
+  /**
+   * Records that a revoked or rotated credential's hash is retired (this run
+   * retired it, or found it retired), so a later revocation need not wait on
+   * it again. Best effort: a failure is ignored.
+   */
+  recordRetired?(credential: AuthFnStoredCredentialState, now: Date): Promise<void>;
 }
 
 export interface AuthFnCredentialPlacementBackfillResult {
@@ -669,6 +675,7 @@ export async function backfillAuthFnCredentialPlacements(
       } else {
         result[outcome] += 1;
       }
+      await recordRetired(source, credential, outcome, clock()); // NOSONAR S9382: one row at a time
       // Its hash no longer routes: the row an account deletion kept can go.
       if (
         credential.status === 'orphaned'
@@ -681,6 +688,18 @@ export async function backfillAuthFnCredentialPlacements(
     }
   }
   return result;
+}
+
+/** Lets the source record a revoked or rotated credential whose hash is retired; never rejects. */
+async function recordRetired(
+  source: AuthFnCredentialPlacementSource,
+  credential: AuthFnStoredCredentialState,
+  outcome: BackfillOutcome,
+  now: Date
+): Promise<void> {
+  // For these statuses, `skipped` means the hash was already retired.
+  if (!source.recordRetired || !['revoked', 'rotated'].includes(credential.status)) return;
+  if (outcome === 'retired' || outcome === 'skipped') await source.recordRetired(credential, now).catch(() => undefined);
 }
 
 /**

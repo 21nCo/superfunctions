@@ -444,10 +444,10 @@ async function settledOrAfter(work: Promise<unknown>, ms: number): Promise<void>
 }
 
 /**
- * Retires one inventory chunk's entries in turn, skipping rotated refresh
- * tokens whose retirement is already confirmed (but not `presented`), and
- * records each rotated one it confirms (`recordRotationRetired`). Resolves
- * whether every one was confirmed.
+ * Retires one inventory chunk's entries in turn, current tokens first,
+ * skipping rotated refresh tokens whose retirement is already confirmed (but
+ * not `presented`), and records each rotated one it confirms
+ * (`recordRotationRetired`). Resolves whether every one was confirmed.
  */
 async function retireGrantTokens(
   store: OAuthStore,
@@ -456,21 +456,22 @@ async function retireGrantTokens(
   now: Date,
   presented?: OAuthTokenRecord
 ): Promise<boolean> {
-  const pending = new Map(tokens
-    .filter((token) => !isRotationRetired(token) || token.id === presented?.id)
-    .map((token) => [tokenCredential(token), token] as const));
+  // Current tokens (and `presented`) first, then rotations not yet confirmed.
+  const current = tokens.filter((token) => !token.rotatedAt || token.id === presented?.id);
+  const unconfirmed = tokens.filter((token) => !current.includes(token) && !isRotationRetired(token));
+  const pending = new Map([...current, ...unconfirmed].map((token) => [tokenCredential(token), token] as const));
   const rotated: string[] = [];
   const confirmed = await retireAuthFnCredentialPlacementsInTurn(placement, [...pending.keys()], now, (credential) => {
     const token = pending.get(credential);
     if (token?.kind === 'refresh' && token.rotatedAt) rotated.push(token.id);
   });
-  void recordRotationRetired(store, rotated, now);
+  void recordRotationRetired(store, { field: 'id', operator: 'in', value: rotated }, now);
   return confirmed;
 }
 
 /**
- * A rotated refresh token whose entry's retirement was confirmed: recorded
- * in its `revokedAt`, which nothing else sets on a refresh token (revoking
+ * A rotated refresh token whose entry's retirement was confirmed, by its
+ * rotation, a revocation or a backfill: recorded in its `revokedAt`, which nothing else sets on a refresh token (revoking
  * one revokes its grant), so its grant's revocation need not wait on it again.
  */
 function isRotationRetired(token: OAuthTokenRecord): boolean {
@@ -482,13 +483,18 @@ function isRotationRetired(token: OAuthTokenRecord): boolean {
  * confirmed (`isRotationRetired`). Best effort and never rejects: a token
  * left unrecorded is retired again by its grant's revocation.
  */
-async function recordRotationRetired(store: OAuthStore, tokenIds: string[], now: Date): Promise<void> {
-  if (tokenIds.length === 0) return;
+async function recordRotationRetired(
+  store: OAuthStore,
+  tokens: { field: 'id'; operator: 'in'; value: string[] } | { field: 'tokenHash'; operator: 'eq'; value: string },
+  now: Date
+): Promise<void> {
+  if (Array.isArray(tokens.value) && tokens.value.length === 0) return;
   await store.database.updateMany({
     model: MODELS.tokens,
     where: [
-      { field: 'id', operator: 'in', value: tokenIds },
+      tokens,
       { field: 'kind', operator: 'eq', value: 'refresh' },
+      { field: 'rotatedAt', operator: 'ne', value: null },
       { field: 'revokedAt', operator: 'eq', value: null }
     ],
     data: { revokedAt: now },
@@ -542,7 +548,7 @@ export function retireRotatedTokenPlacementAfterCommit(
 ): Promise<void> {
   return waitBrieflyForRetirement(store, async () => {
     await retireTokenPlacements(store, [record], now);
-    await recordRotationRetired(store, [record.id], now);
+    await recordRotationRetired(store, { field: 'id', operator: 'in', value: [record.id] }, now);
   });
 }
 
@@ -756,6 +762,11 @@ export function createOAuthCredentialPlacementSource(store: OAuthStore): AuthFnC
         if (page.length < pageSize) return;
         after = page[page.length - 1].id;
       }
+    },
+    // A rotated refresh token whose hash the backfill retired is recorded as a rotation would (`isRotationRetired`).
+    async recordRetired(credential, now) {
+      if (credential.kind !== 'oauth_refresh_token') return;
+      await recordRotationRetired(store, { field: 'tokenHash', operator: 'eq', value: credential.credentialHash }, now);
     }
   };
 }

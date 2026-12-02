@@ -759,6 +759,32 @@ describe('OAuth provider credential placements', () => {
     expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
   }, 30_000);
 
+  it('revokes a grant without waiting on rotation history a backfill already retired', async () => {
+    const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+    const retireLatencyMs = { value: 0 };
+    const { index, us } = await createCells({ retires, retireLatencyMs });
+    let tokens = await us.obtainTokens();
+    const spent: string[] = [];
+    // Rotations whose own retirement was never confirmed, as before the cell opted in.
+    retires.value = 'fail';
+    for (let rotation = 0; rotation < 20; rotation += 1) {
+      us.advance(3601);
+      spent.push(tokens.refresh_token);
+      tokens = await (await us.refresh(tokens.refresh_token)).json() as typeof tokens;
+    }
+    retires.value = 'ok';
+    const config = { database: us.database, namespace: 'authfn', plugins: [authFnOAuthProviderPlugin()] } as unknown as AuthFnRuntimeConfig;
+    await backfillAuthFnCredentialPlacements(config, { placement: { index, identityKeyForUserId: idOf }, now: us.now });
+    for (const token of spent) expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
+    retireLatencyMs.value = 100;
+
+    const started = performance.now();
+    expect((await us.revoke(tokens.refresh_token)).status).toBe(200);
+    // Only the current access and refresh tokens are awaited (20 backfilled rotations would take over 2 s).
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
+  }, 30_000);
+
   it.each(['reject', 'stall'] as const)(
     'retires every inventory chunk a disconnect could read when another chunk\'s read %ss',
     async (fault) => {
