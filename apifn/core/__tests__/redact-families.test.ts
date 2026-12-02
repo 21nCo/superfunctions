@@ -4247,7 +4247,8 @@ describe("PR #553 review round 5: one RFC 9110 media-type scan, both passes on t
     it.each([
       [form, true],
       [`${form}; charset=utf-8`, true],
-      [`Application/X-WWW-Form-Urlencoded ; charset = utf-8`, undefined],
+      [`Application/X-WWW-Form-Urlencoded ; charset = utf-8`, true],
+      [`${form}; p= "a, b"; q=1`, true],
       [`${form}; profile="a,b", ${form}`, true],
       [`${form},\n${form}; q="x;y"`, true],
       ["text/plain; charset=utf-8", false],
