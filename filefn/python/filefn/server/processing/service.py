@@ -414,12 +414,18 @@ def _data_size(data: Any, room: int) -> Optional[int]:
         return None  # validation refuses it
 
 
-def _unencodable_slice(data: str) -> Any:
-    # The first 64 Ki-character slice of str artifact data that strict UTF-8
-    # (as validation encodes it) refuses, or b"" when it all encodes; nothing
-    # encoded is kept.
-    for start in range(0, str.__len__(data), 65536):
-        piece = str.__getitem__(data, slice(start, start + 65536))
+def _unencodable_slice(data: str, budget: List[int]) -> Any:
+    # The first slice (of at most 64 Ki characters) of str artifact data that
+    # strict UTF-8 (as validation encodes it) refuses, or b"" when it all
+    # encodes; nothing encoded is kept. Every character checked is taken from
+    # the job's `budget`, and data past it is reported, not checked.
+    start, length = 0, str.__len__(data)
+    while start < length:
+        if budget[0] <= 0:
+            raise ValueError("artifact text past the refused job's validation budget was not checked")
+        piece = str.__getitem__(data, slice(start, start + min(65536, budget[0])))
+        start += len(piece)
+        budget[0] -= len(piece)
         try:
             str.encode(piece, "utf-8")
         except UnicodeEncodeError:
@@ -446,7 +452,7 @@ def _detach(exc: BaseException) -> None:
 
 
 def _result_status(
-    result: Any, held: int = 0, maximum: Optional[int] = None, keep: bool = True
+    result: Any, held: int = 0, maximum: Optional[int] = None, keep: bool = True, budget: Optional[List[int]] = None
 ) -> Tuple[bool, Optional[str], List[Any]]:
     """Whether a processor's result succeeded, its error text if it failed, and
     the artifacts it holds to publish.
@@ -467,7 +473,8 @@ def _result_status(
     copied; going over refuses the input (`ProcessingLimitError`). Without
     `keep` (the job is refused and publishes nothing) each artifact is still
     validated, so a malformed one is still reported, but its data is neither
-    copied nor kept.
+    copied nor kept; its text is checked only within the job's `budget` of
+    characters (one list item, shared across the job's results).
     """
     if result.success:
         snapshots: List[Any] = []
@@ -479,11 +486,13 @@ def _result_status(
                     raise TypeError(f"artifact metadata of type {type(metadata).__name__} is not a dict")
                 fields["metadata"] = _plain_metadata(metadata)
             data = fields.get("data")
-            if not keep and isinstance(data, (bytes, bytearray, str)):
+            if not keep and isinstance(data, str):
                 # Validated as it would be, without a copy: str data must encode
                 # as UTF-8, checked a slice at a time, and only a slice that
                 # does not is handed on, so validation reports it.
-                fields["data"] = _unencodable_slice(data) if isinstance(data, str) else b""
+                fields["data"] = _unencodable_slice(data, budget if budget is not None else [0])
+            elif not keep and isinstance(data, (bytes, bytearray)):
+                fields["data"] = b""
             # Measured after the last processor code that runs before validation
             # copies it (the metadata copy can call into the processor's objects).
             if maximum is not None:
@@ -732,6 +741,8 @@ class ProcessingService:
         # found its input over a limit, no processor's output is stored.
         outputs: List[Tuple[Processor, List[Any]]] = []
         held_bytes = 0
+        # Characters of text checked after a refusal, bounded like held bytes.
+        text_budget = [self.max_artifact_bytes]
         # Processors (by position) refused in their own call, and those whose
         # source read was refused, including a read that settled after the
         # processor returned.
@@ -803,7 +814,7 @@ class ProcessingService:
                             # it may still publish them.
                             keep = not refusal_known()
                             maximum = self.max_artifact_bytes if keep else None
-                            status = _result_status(result, held_bytes, maximum, keep)
+                            status = _result_status(result, held_bytes, maximum, keep, text_budget)
                         except Exception as exc:
                             # A malformed result fails this processor alone, unless a
                             # refusal was recorded, which decides whatever was returned.

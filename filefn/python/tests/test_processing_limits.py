@@ -4754,10 +4754,27 @@ async def test_text_that_cannot_be_encoded_is_still_listed_after_a_refusal() -> 
     alone = await _service(storage, [RawProcessor("raw", unencodable)]).run_processing(_input(6), _ctx())
     assert len(alone["errors"]) == 1 and alone["errors"][0].startswith("raw: ")
 
+    ceiling = 200_000
     storage = ChunkedStorage([b"source"])
-    processors = [SizedProcessor("over", 16), RawProcessor("raw", unencodable), RawProcessor("text", "a" * 70_000)]
-    service = _service(storage, processors, max_artifact_bytes=8)
+    processors = [SizedProcessor("over", ceiling + 1), RawProcessor("raw", unencodable), RawProcessor("text", "a" * 70_000)]
+    service = _service(storage, processors, max_artifact_bytes=ceiling)
     result = await service.run_processing(_input(6), _ctx())
     _assert_refused_job_published_nothing(storage, service, result)
     assert result["errors"] == alone["errors"]
-    assert result["rejections"] == [f"over: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the artifact bytes limit (16 > 8)"]
+    assert result["rejections"] == [
+        f"over: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the artifact bytes limit ({ceiling + 1} > {ceiling})"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_text_checked_after_a_refusal_is_bounded_by_the_artifact_ceiling() -> None:
+    # One shared string returned many times is checked only up to the job's
+    # ceiling, in characters; what is past it is reported, not checked.
+    shared = "a" * 4
+    storage = ChunkedStorage([b"source"])
+    processors = [SizedProcessor("over", 16), RawProcessor("raw", *[shared] * 1000), RawProcessor("late", shared)]
+    service = _service(storage, processors, max_artifact_bytes=10)
+    result = await service.run_processing(_input(6), _ctx())
+    _assert_refused_job_published_nothing(storage, service, result)
+    unchecked = "artifact text past the refused job's validation budget was not checked"
+    assert result["errors"] == [f"raw: {unchecked}", f"late: {unchecked}"]
