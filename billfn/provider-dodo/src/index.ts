@@ -1181,9 +1181,9 @@ function readDodoRefundSettlement(
     return undefined;
   }
   const providerRefundId = readString(data, ['refund_id']);
-  const metadata = asPlainRecord(data.metadata);
-  const billfnRefundId = metadata ? readString(metadata, [DODO_REFUND_METADATA_KEY]) : undefined;
-  const billfnBillingAccountId = metadata ? readString(metadata, [DODO_BILLING_ACCOUNT_METADATA_KEY]) : undefined;
+  const metadata = asPlainRecord(data.metadata) ?? {};
+  const billfnRefundId = readString(metadata, [DODO_REFUND_METADATA_KEY]);
+  const billfnBillingAccountId = readString(metadata, [DODO_BILLING_ACCOUNT_METADATA_KEY]);
   const { amount, is_partial: partial } = data;
   return {
     outcome,
