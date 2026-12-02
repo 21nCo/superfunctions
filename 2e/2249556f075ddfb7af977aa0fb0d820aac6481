@@ -1,0 +1,21 @@
+filefn/python/filefn/server/processing/service.py
+  s_6d0c1d78b400e1::t_04b3a44df66849 511-513,515,521-522
+filefn/python/tests/test_processing_limits.py
+  s_6d0c1d78b400e1::t_c000ea5d0554e4 1730-1772
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2e2249556f075ddfb7af977aa0fb0d820aac6481",
+  "prompts": {},
+  "sessions": {
+    "s_6d0c1d78b400e1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a232d5-aaa2-7521-bec5-d6e85cf11b16",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
