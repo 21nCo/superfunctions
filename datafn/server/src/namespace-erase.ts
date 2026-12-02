@@ -1100,12 +1100,26 @@ type ReplayGrants = Map<string, Promise<Record<string, unknown>[]>>;
 /** Thrown, and shared through ReplayGrants, for a read that leaves a plan part pending. */
 const PLAN_PART_PENDING = new Error("pending");
 
+/** The tables the missing-table messages of `error`'s chain name, without a schema prefix. */
+function missingTableNames(error: unknown): string[] {
+  const names: string[] = [];
+  for (let current = error, depth = 0; current && depth < 4; depth += 1) {
+    const text = current instanceof Error ? current.message : String(current);
+    for (const match of text.matchAll(/(?<!of )relation "([^"]+)" does not exist|no such table: ([^\s,;]+)|Table '([^']+)' doesn't exist|table `([^`]+)` does not exist/gi)) {
+      names.push(String(match.slice(1).find(Boolean)).split(".").pop()!);
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return names;
+}
+
 /**
  * Whether what `part` records is so: each held row it names is gone, and the
  * actor holds none of its lost grants (each one's principal is no longer the
  * actor's, or no active grant like it is left). A missing table counts as
- * empty only when the error names the part's own table (the held rows', or
- * the grants'); any other table that cannot be read leaves the part pending.
+ * empty only when each missing-table message of the error names the part's
+ * own table (the held rows', or the grants'); any other table, or one the
+ * error does not name, leaves the part pending.
  * Null: a principal past the replay's reads, so the part was not inspected.
  */
 async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocation | HeldChangePart, grants: ReplayGrants): Promise<boolean | null> {
@@ -1115,9 +1129,8 @@ async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocati
       return await work();
     } catch (error) {
       if (!isMissingTableError(error)) throw error;
-      const names = own && new RegExp(`(?<![\\w$])${own.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w$])`);
-      if (!names || !errorChainMatches(error, new Set(), names) ||
-        errorChainMatches(error, new Set(), /no table mapping for model|no model mapping for/i)) throw PLAN_PART_PENDING;
+      const missing = missingTableNames(error);
+      if (!own || missing.length === 0 || missing.some((name) => name !== own)) throw PLAN_PART_PENDING;
       return empty;
     }
   };

@@ -1518,13 +1518,21 @@ describe("DATA-98 eraseNamespace: cursors, search, plan and wake-ups", () => {
       }
     });
 
-    it("leaves pending every part whose grants read fails on another missing table, and records the others", async () => {
+    const viewFailure = () => {
+      const wrapper = new Error('Failed query: select * from "__datafn_permissions_global" where "principalId" = ?');
+      return Object.assign(wrapper, { cause: new Error("no such table: main.unavailable_dependency") });
+    };
+    it.each([
+      ["names another missing table", () => new Error("no such table: main.unavailable_dependency")],
+      ["wraps another missing table in a query naming the grants", viewFailure],
+      ["names no table", () => Object.assign(new Error("relation missing"), { code: "42P01" })],
+    ])("leaves pending every part whose grants read %s, and records the others", async (_case, failure) => {
       const inner = memoryAdapter();
       const database = new Proxy(inner, {
         get: (target, property, receiver) => property !== "findMany" ? Reflect.get(target, property, receiver)
           : async (params: Parameters<Adapter["findMany"]>[0]) => {
             // A grant view whose backing table is gone.
-            if (params.model === "__datafn_permissions_global" && params.namespace === "user:bob") throw new Error("no such table: main.unavailable_dependency");
+            if (params.model === "__datafn_permissions_global" && params.namespace === "user:bob") throw failure();
             return target.findMany(params);
           },
       }) as Adapter;
@@ -1540,6 +1548,28 @@ describe("DATA-98 eraseNamespace: cursors, search, plan and wake-ups", () => {
         expect(await revocationsIn(inner)).toBe(0);
         expect((await inner.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: "user:bob" }]))
           .map((change) => change.record_id)).toEqual(["membership-gone"]);
+      } finally {
+        await server.close();
+      }
+    });
+
+    it("records a revocation whose grants table the error names as missing", async () => {
+      const inner = memoryAdapter();
+      const database = new Proxy(inner, {
+        get: (target, property, receiver) => property !== "findMany" ? Reflect.get(target, property, receiver)
+          : async (params: Parameters<Adapter["findMany"]>[0]) => {
+            if (params.model === "__datafn_permissions_global" && params.namespace === "user:bob") throw new Error("no such table: main.__datafn_permissions_global");
+            return target.findMany(params);
+          },
+      }) as Adapter;
+      const { server } = await setup({}, database);
+      try {
+        await ensureInternalTable(inner, "__datafn_idempotency");
+        await writePart(inner, 0, revocation("team:x"));
+
+        expect((await server.eraseNamespace("org:acme")).pendingPlanParts).toBe(0);
+
+        expect(await revocationsIn(inner)).toBe(1);
       } finally {
         await server.close();
       }
