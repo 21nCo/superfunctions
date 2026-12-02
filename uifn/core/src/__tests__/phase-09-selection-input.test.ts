@@ -154,6 +154,51 @@ describe('PHASE_09 selection and input vectors', () => {
     select.destroy();
   });
 
+  it('uses the supplied Combobox filter instead of locale matching and shows all items for an empty query', () => {
+    const filter = vi.fn(() => true);
+    const combobox = createComboboxController({ items: ['Apple', 'Banana'], filter });
+    expect(filter).not.toHaveBeenCalled();
+    combobox.actions.setInputValue('zz');
+    expect(combobox.state.visibleItems).toEqual(['Apple', 'Banana']);
+
+    filter.mockClear();
+    combobox.actions.setInputValue('');
+    expect(combobox.state.visibleItems).toEqual(['Apple', 'Banana']);
+    expect(filter).not.toHaveBeenCalled();
+    combobox.destroy();
+  });
+
+  it('preserves the supplied values for custom predicates through item registration and updates', () => {
+    const apple = { id: 'first', value: 'Apple', label: 'First fruit' };
+    const banana = { id: 'second', value: 'Banana', label: 'Second fruit' };
+    const combobox = createComboboxController({
+      items: [apple],
+      filter: (item, query) => item.value.toLowerCase().startsWith(query),
+    });
+    combobox.actions.setInputValue('ap');
+    expect(combobox.state.visibleItems).toEqual(['first']);
+    const unregister = combobox.actions.registerItem(banana);
+    expect(combobox.state.visibleItems).toEqual(['first']);
+    combobox.actions.setInputValue('an');
+    expect(combobox.state.visibleItems).toEqual([]);
+    combobox.update({ filter: (item, query) => item.value.toLowerCase().includes(query) });
+    expect(combobox.state.visibleItems).toEqual(['second']);
+    unregister();
+    expect(combobox.state.visibleItems).toEqual([]);
+    combobox.destroy();
+  });
+
+  it('keeps case-insensitive locale includes when a Combobox filter is absent or removed', () => {
+    const combobox = createComboboxController({ items: ['Apple', 'Banana'], locale: 'en' });
+    combobox.actions.setInputValue('AN');
+    expect(combobox.state.visibleItems).toEqual(['Banana']);
+    combobox.update({ filter: () => true });
+    expect(combobox.state.visibleItems).toEqual(['Apple', 'Banana']);
+    combobox.update({ filter: undefined });
+    expect(combobox.state.visibleItems).toEqual(['Banana']);
+    combobox.destroy();
+  });
+
   it('TV-PRIM-004-P replaces the selected item when a single ToggleGroup toggles a different item', () => {
     const controller = createToggleGroupController({
       items: ['left', 'center', 'right'],

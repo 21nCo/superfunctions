@@ -86,6 +86,10 @@ export interface UIFnSelectionInputs<TItem = UIFnSelectionItemInput> {
   readonly onPressedChange?: (pressed: boolean) => void;
 }
 
+type SelectionFilterItem = UIFnSelectionItem<string> & { readonly value: string; readonly label: string };
+type SelectionFilter = (item: SelectionFilterItem, query: string) => boolean;
+type SelectionControllerInputs<TItem> = UIFnSelectionInputs<TItem> & { readonly filter?: SelectionFilter };
+
 export interface UIFnSelectionIds {
   readonly rootId: string;
   readonly ids: Readonly<Record<string, string>>;
@@ -188,6 +192,7 @@ export interface UIFnSelectionPrimitiveConfig {
   readonly anatomy: readonly string[];
   readonly mode?: UIFnSelectionMode;
   readonly editable?: boolean;
+  readonly filterable?: boolean;
   readonly itemPart?: string;
   readonly rootRole?: string;
   readonly itemRole?: 'option' | 'radio' | 'checkbox' | 'button';
@@ -323,7 +328,7 @@ function itemArgument(
 
 export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItemInput>(
   config: UIFnSelectionPrimitiveConfig,
-  inputs: UIFnSelectionInputs<TItem> = {},
+  inputs: SelectionControllerInputs<TItem> = {},
   env: UIFnEnvironment = {},
 ): UIFnSelectionController<TItem> {
   const contentPart = config.contentPart ?? 'content';
@@ -339,7 +344,21 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
   const defaultKeys = normalizeSelectionValue(aliasDefault, mode);
   const ids = createIds(config, env);
   let adapter = inputs.itemAdapter;
-  let items = normalizeUIFnSelectionItems(inputs.items ?? [], adapter);
+  let filter = config.filterable ? inputs.filter : undefined;
+  const filterItems = config.filterable ? new WeakMap<object, SelectionFilterItem>() : undefined;
+  const normalizeItems = (nextItems: readonly TItem[]) => {
+    const normalized = normalizeUIFnSelectionItems(nextItems, adapter);
+    if (filterItems) normalized.forEach((item, index) => {
+      const source = nextItems[index];
+      if (!source || typeof source !== 'object') return;
+      const original = filterItems.get(source) ?? source;
+      if ('value' in original && typeof original.value === 'string' && 'label' in original && typeof original.label === 'string') {
+        filterItems.set(item, original as SelectionFilterItem);
+      }
+    });
+    return normalized;
+  };
+  let items = normalizeItems(inputs.items ?? []);
   let intrinsicDisabled = inputs.disabled ?? false;
   let fieldsetDisabled = false;
   const registrationCounts = new Map<string, number>();
@@ -351,6 +370,12 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       : controlled ? inputs.value : inputs.defaultValue;
   let initialKeys = normalizeSelectionValue(aliasValue, mode);
   const enabledKeys = () => items.filter((item) => !item.disabled).map((item) => item.id);
+  const matchingItems = (query: string, locale: string) => {
+    const activeFilter = filter;
+    if (activeFilter) return items.filter((item) => activeFilter(filterItems?.get(item) ?? item, query));
+    const matcher = createLocaleMatcher(locale);
+    return items.filter((item) => matcher.includes(item.textValue, query));
+  };
   if (!controlled) initialKeys = Object.freeze(initialKeys.filter((key) => items.some((item) => item.id === key && !item.disabled)));
   if (!inputs.nullable && initialKeys.length === 0 && enabledKeys().length > 0) initialKeys = Object.freeze([enabledKeys()[0]!]);
   const materialize = (
@@ -362,9 +387,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     const formValues = Object.freeze(selected.map((item) => item.serializedValue));
     if (formValues.some((value) => value === '[object Object]')) failSerialization({ reason: 'implicit-object-string' });
     const query = base.inputValue;
-    const visible = config.editable && query
-      ? items.filter((item) => createLocaleMatcher(base.locale).includes(item.textValue, query)).map((item) => item.id)
-      : items.map((item) => item.id);
+    const visible = (config.editable && query ? matchingItems(query, base.locale) : items).map((item) => item.id);
     const valid = !base.required || selectedKeys.length > 0;
     const value = selectionValue(selectedKeys, mode);
     return Object.freeze({
@@ -622,7 +645,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       const state = store.getState();
       const previous = items;
       const previousIndex = state.focusedItem === null ? 0 : Math.max(0, previous.findIndex((item) => item.id === state.focusedItem));
-      items = normalizeUIFnSelectionItems(nextItems, adapter);
+      items = normalizeItems(nextItems);
       const repairedFocus = reconcileCollectionKey(createListCollection({ items, getKey: (item) => item.id, isDisabled: (item) => item.disabled }), {
         previousKey: state.focusedItem,
         previousIndex,
@@ -641,7 +664,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       this.setItems(nextItems);
     },
     registerItem(item) {
-      const normalized = normalizeUIFnSelectionItems([item], adapter)[0]!;
+      const normalized = normalizeItems([item])[0]!;
       const key = normalized.id;
       registrationCounts.set(key, (registrationCounts.get(key) ?? 0) + 1);
       if (!items.some((entry) => entry.id === key)) {
@@ -705,7 +728,13 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       for (const token of value.split(/[\n,]+/).map((entry) => entry.trim()).filter(Boolean)) this.addValue(token);
     },
     setItemDisabled(key, disabled) {
-      const retained = items.map((item) => item.id === key ? { ...item, disabled } : item) as unknown as readonly TItem[];
+      const retained = items.map((item) => {
+        if (item.id !== key) return item;
+        const updated = { ...item, disabled };
+        const original = filterItems?.get(item);
+        if (original) filterItems?.set(updated, { ...original, disabled });
+        return updated;
+      }) as unknown as readonly TItem[];
       const normalizedAdapter = adapter;
       adapter = undefined;
       this.setItems(retained);
@@ -1027,7 +1056,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     parts,
     getState: store.getState,
     subscribe: store.subscribe,
-    update(next) {
+    update(next: Partial<SelectionControllerInputs<TItem>>) {
+      const filterChanged = config.filterable && 'filter' in next && filter !== next.filter;
+      if (filterChanged) filter = next.filter;
       if (next.itemAdapter !== undefined) adapter = next.itemAdapter;
       if (next.items !== undefined) actions.setItems(next.items);
       if (next.value !== undefined) actions.syncValue(next.value, next.syncSequence);
@@ -1048,7 +1079,7 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
         ...(next.form !== undefined ? { form: next.form } : {}),
         ...(next.placeholder !== undefined ? { placeholder: next.placeholder } : {}),
       };
-      if (Object.keys(patchable).length > 0) patch(patchable);
+      if (Object.keys(patchable).length > 0 || (filterChanged && next.items === undefined)) patch(patchable);
     },
     destroy: store.destroy,
   });
