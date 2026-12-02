@@ -1562,15 +1562,18 @@ async function deleteResourceRows(
 ): Promise<number> {
   const { db, namespace } = input;
   let deleted = 0;
-  const remove = async (ids: string[]) => {
+  // De-index, then revisions: an interrupted call leaves the row, so a retry finds both.
+  const clearRows = async (ids: string[]) => {
     await deindexRows(input, model, ids, deindexed);
     await assertEraseOwner();
-    // Revisions first: an interrupted call leaves the row, so a retry finds both.
     add(REVISIONS_TABLE, await db.internal.delete(REVISIONS_TABLE, [
       { field: "namespace", op: "eq", value: namespace },
       { field: "resource", op: "eq", value: model },
       { field: "record_id", op: "in", value: ids },
     ]));
+  };
+  const remove = async (ids: string[]) => {
+    await clearRows(ids);
     deleted += await db.deleteMany({ model, where: [{ field: "id", operator: "in", value: ids }], namespace });
   };
   const fenced = { rows: 0 };
@@ -1619,7 +1622,7 @@ async function deleteResourceRows(
     // More of them than a statement binds go in one namespace-wide statement,
     // only when no row of the resource was written after the fence.
     if (pointable.length < selfReferences.length && parents.size > READ_CHUNK && fenced.rows === 0) {
-      for (const chunk of inChunks([...parents.keys()])) await deindexRows(input, model, chunk, deindexed);
+      for (const chunk of inChunks([...parents.keys()])) await clearRows(chunk);
       await assertEraseOwner();
       return deleted + await db.deleteMany({ model, where: [], namespace });
     }

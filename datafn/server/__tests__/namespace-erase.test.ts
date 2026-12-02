@@ -1286,6 +1286,46 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
     }
   });
 
+  it("deletes the revisions of a unique self-reference cycle too large for one statement", async () => {
+    const uniqueSchema = {
+      resources: [{ name: "step", version: 1, idPrefix: "step", fields: [{ name: "prevId", type: "string", required: true, unique: true }] }],
+      relations: [{ from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId" }],
+      relationIntegrity: "database",
+    } as unknown as DatafnSchema;
+    const { sqlite, kysely, database } = sqliteDatabase(["step"]);
+    sqlite.exec(`CREATE TABLE step (id text, "__ns" text, "prevId" text NOT NULL, PRIMARY KEY ("__ns", id), ` +
+      `UNIQUE ("__ns", "prevId"), FOREIGN KEY ("__ns", "prevId") REFERENCES step ("__ns", id))`);
+    const server = await serverFor(uniqueSchema, database);
+    try {
+      // One ring of 100 rows (more than one statement binds), each with a live revision.
+      const size = 100;
+      await ensureInternalTable(database, "__datafn_revisions");
+      for (const ns of [ALICE, BOB]) {
+        const ids = Array.from({ length: size }, (_, index) => `step:${index}`);
+        sqlite.exec(`INSERT INTO step (id, "__ns", "prevId") VALUES ` +
+          ids.map((id, index) => `('${id}', '${ns}', 'step:${(index + 1) % size}')`).join(", "));
+        for (const id of ids) {
+          await database.internal.create("__datafn_revisions", {
+            id: `${ns}|${id}`, namespace: ns, resource: "step", record_id: id, rev: 1, deleted: 0, updated_at: "1",
+          });
+        }
+      }
+      const revisionsOf = (ns: string) =>
+        sqlite.prepare(`SELECT COUNT(*) AS n FROM "__datafn_revisions" WHERE namespace = ?`).get(ns) as { n: number };
+
+      const result = await server.eraseNamespace(ALICE);
+
+      expect(result.deleted.step).toBe(size);
+      expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM step WHERE "__ns" = ?`).get(ALICE)).toEqual({ n: 0 });
+      expect(revisionsOf(ALICE)).toEqual({ n: 0 });
+      expect(revisionsOf(BOB)).toEqual({ n: size });
+      expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM step WHERE "__ns" = ?`).get(BOB)).toEqual({ n: size });
+    } finally {
+      await server.close();
+      await kysely.destroy();
+    }
+  });
+
   it("strips retained delete payloads change by change when the schema has more join keys than one statement binds", async () => {
     const relations = Array.from({ length: 100 }, (_, index) =>
       ({ from: "a", to: "b", type: "many-many", relation: `r${index}`, inverse: `i${index}` }));
