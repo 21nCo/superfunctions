@@ -1053,7 +1053,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
     return out ?? mask(ctx, undefined, [body]);
   }
   const form = isFormBody(body, contentType);
-  const [pass, local] = [(text: string, c = ctx): string => emit(text, readTop(text, c, (view, l) => redactParams(view, l))), new Registry()]; let refused = false; if (form === "both") pass(body, { ...ctx, capture: { found: (key, values, kind) => void (ctx.capture?.found(key, values, kind), values.forEach((value) => typeof value === "string" && value !== "" && (local.add(value), (refused ||= !local.has(value))))), unparsed: () => void ((refused = true), ctx.capture?.unparsed()), leaf: (value) => ctx.capture?.leaf?.(value) } }); if (form !== false) return form && !refused ? (form === "both" ? local.scrub(pass(redactTextIn(body, ctx))) : pass(body)) : (refused || ctx.capture?.unparsed(), mask(ctx, undefined, [body]));
+  const local = new Registry(); let refused = false; const spans = form === "both" ? (redactTextIn(body, { ...ctx, capture: { found: (key, values, kind) => void (ctx.capture?.found(key, values, kind === "text" ? "param" : kind), values.forEach((value) => typeof value === "string" && value !== "" && (local.add(value), (refused ||= !local.has(value))))), unparsed: () => void ((refused = true), ctx.capture?.unparsed()), leaf: (value) => ctx.capture?.leaf?.(value) } }), mergeSpans([...local.spans(body), ...knownSpans(ctx.registry, body)])) : []; if (form !== false) return form && !refused ? local.scrub(emit(body, readTop(body, ctx, (view, l) => redactParams(view, l)), spans.map(([start, end]): Edit => [start, end, quiet(ctx), true]))) : (refused || ctx.capture?.unparsed(), mask(ctx, undefined, [body]));
   return redactTextIn(body, ctx);
 }
 

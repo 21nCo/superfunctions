@@ -4340,6 +4340,34 @@ describe("PR #553 review round 5, delta review: a real union of both readings, a
     expect(out).toMatch(/^safe=1&.*&ok=2$/);
   });
 
+  it("both readings: a configured form value part of which the registry knows is masked whole, though the text pass edits its key and that part (delta review 2)", () => {
+    const [prefix, inner, tail] = [word("test", "prefix"), word("test", "inner", "value"), word("test", "tail")];
+    const registry = createCredentialRegistry(["control-flag"]);
+    registry.add("control%2Dflag");
+    registry.add(inner);
+    const body = `safe=1&control%2Dflag=${prefix}-${inner}-${tail}&ok=2`;
+    for (const contentType of [`${form}; profile="examples, text/plain"`, ((h: Headers) => (h.append("content-type", `${form}; p="unfinished`), h.append("content-type", `text/plain; q=x"`), h.get("content-type")!))(new Headers())]) {
+      const out = redactBody(body, { contentType, redactHeaders: ["control-flag"], registry })!;
+      for (const part of [prefix, inner, tail]) expect(out).not.toContain(part);
+      expect(out).toMatch(/^safe=1&.*&ok=2$/);
+    }
+  });
+
+  it.each([
+    [`${form}; p="unfinished`, `text/plain; q=x"`],
+    [`text/plain; p="unfinished`, `${form}; q=x"`],
+  ])("native Headers coalescing %s and %s: an element value either reading masks is captured, so its later echo is masked (delta review 2)", (first, second) => {
+    const body = `safe=1&note=<client_secret>${value}</client_secret>&ok=2`;
+    const headers = (): Headers => { const h = new Headers(); h.append("content-type", first); h.append("content-type", second); return h; };
+    expect(redactBody(body, { contentType: headers().get("content-type")! })).not.toContain(value);
+    for (const collect of collects) {
+      const registry = createCredentialRegistry();
+      let threw = false;
+      try { registry[collect]({ url: "https://h.example.test/", status: 200, headers: headers(), body } as never); } catch { threw = true; }
+      expect(threw || registry.scrub(`echo ${value}`) === `echo ${REDACTED}`).toBe(true);
+    }
+  });
+
   it.each([
     [`${form}; profile="https://example.test/schema"`, true],
     [`${form}; profile="a/b; x="`, "both"],
