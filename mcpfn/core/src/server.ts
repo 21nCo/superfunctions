@@ -1769,14 +1769,19 @@ export class McpFnServer<TContext = undefined> {
     this.closeGeneration += 1;
     const requestServers = [...this.requestServers];
     this.requestServers.clear();
-    await Promise.all(requestServers.map((server) => {
+    const settled = await Promise.allSettled(requestServers.map((server) => {
       const closeTransport = this.httpTransportClosers.get(server);
       return closeTransport ? closeTransport() : server.close();
     }));
     this.pendingResourceSubscriptions.clear();
     this.resourceSubscriptions.clear();
-    await this.protocol.close();
-    this.connected = false;
+    try {
+      await this.protocol.close();
+    } finally {
+      this.connected = false;
+    }
+    const failure = settled.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
   }
 }
 

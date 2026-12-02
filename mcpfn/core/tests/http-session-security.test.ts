@@ -1,5 +1,6 @@
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { InMemoryTaskStore } from "@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { InitializeRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -315,9 +316,15 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
         if (hasReporter) child.protocol.onerror = onError;
       },
     });
+    const [parentTransport] = InMemoryTransport.createLinkedPair();
+    const parentClosed = vi.fn();
+    server.protocol.onclose = parentClosed;
+    await server.connect(parentTransport);
     const stream = await handler(statelessStreamRequest());
     expect(stream.status).toBe(200);
     await expect(server.close()).rejects.toBe(cleanupError);
+    expect(parentClosed).toHaveBeenCalledTimes(1);
+    expect(server.protocol.transport).toBeUndefined();
     expect(await stream.text()).toBe("");
     if (hasReporter) await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(cleanupError));
   });
