@@ -4369,6 +4369,21 @@ describe("PR #553 review round 5, delta review: a real union of both readings, a
   });
 
   it.each([
+    [`${form}; p="text/plain"`, undefined],
+    [`${form}; p="unfinished`, `text/plain; q=x"`],
+  ])("a text value too short to register withholds the body, yet the form values are captured and collection is incomplete (%s, %s; delta review 3)", (first, second) => {
+    const short = ["a", "b", "c"].join("");
+    const body = `control%2Dflag=${value}&note=<password>${short}</password>`;
+    const headers = (): Headers => { const h = new Headers(); h.append("content-type", first); if (second) h.append("content-type", second); return h; };
+    expect(redactBody(body, { contentType: headers().get("content-type")!, redactHeaders: ["control-flag"] })).toBe(REDACTED);
+    for (const collect of collects) {
+      const registry = createCredentialRegistry(["control-flag"]);
+      expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: headers(), body } as never)).toThrow(/could not be read completely/);
+      expect(registry.scrub(`echo ${value}`)).toBe(`echo ${REDACTED}`);
+    }
+  });
+
+  it.each([
     [`${form}; profile="https://example.test/schema"`, true],
     [`${form}; profile="a/b; x="`, "both"],
     [`${form}; p=", a/b; x="`, undefined],
