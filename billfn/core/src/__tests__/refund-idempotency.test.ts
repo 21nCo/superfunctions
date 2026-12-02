@@ -5008,12 +5008,12 @@ describe('webhook receipt claims that are refused or never released', () => {
   const isRelease = (args: DbArgs) =>
     args.model === 'webhookReceipts' && args.data?.processingJobId === null && !('processedAt' in args.data);
 
-  async function settledPartial(withQueue = false) {
+  async function settledPartial(withQueue = false, config: Partial<BillFnConfig> = {}) {
     let now = Date.parse(ADMITTED_AT);
     const tracked: Array<{ event: string; properties?: Record<string, unknown> }> = [];
     const metrics = { track: (event: string, properties?: Record<string, unknown>) => void tracked.push({ event, properties }) };
     const queue = withQueue ? new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now }) : undefined;
-    const env = await setup([SUBJECT], { now: () => new Date(now), metrics: metrics as never, ...(queue ? { queue } : {}) });
+    const env = await setup([SUBJECT], { now: () => new Date(now), metrics: metrics as never, ...(queue ? { queue } : {}), ...config });
     await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
     const faults = { contend: false, failRelease: false };
     env.hooks.afterFindOne = async (args, found) => {
@@ -5116,6 +5116,53 @@ describe('webhook receipt claims that are refused or never released', () => {
     const receipts = await env.rows<{ providerEventId: string; processedAt: string | null }>('webhookReceipts');
     expect(receipts.find((receipt) => receipt.providerEventId === 'evt_history_lease')?.processedAt).toBeTruthy();
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  // Delta review (gpt-6.2-sol): a failed delivery releases only its own claim, never one a queue worker took meanwhile.
+  it('leaves the claim a queue worker took when the delivery that queued its job fails afterwards', async () => {
+    const { env, event } = await settledPartial(true);
+    let workerClaim: string | undefined;
+    env.hooks.beforeCreate = async (args) => {
+      if (args.model === 'billingEvents' && args.data?.type === 'billfn.reconciliation.webhook-event.queued') {
+        // A worker runs the queued job and takes its receipt before the delivery records it as queued.
+        workerClaim = `${args.data.payload.jobId}:attempt:1`;
+        await env.db.updateMany({
+          model: 'webhookReceipts',
+          where: [{ field: 'providerEventId', operator: 'eq', value: 'evt_claimed' }],
+          data: { processingJobId: workerClaim, processingClaimedAt: new Date(Date.parse(ADMITTED_AT)).toISOString() },
+          namespace: 'billfn'
+        });
+        throw new Error('audit write failed');
+      }
+    };
+
+    expect(await env.deliverRetried([event])).toMatchObject({ message: 'audit write failed' });
+
+    const [receipt] = await env.rows<{ processingJobId: string | null }>('webhookReceipts');
+    expect(receipt!.processingJobId).toBe(workerClaim);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  // Delta review (gpt-6.2-sol): an application job id is never read as a run's claim, whatever it looks like.
+  it('acknowledges a redelivery of an event held by a queued job whose id looks like a run claim', async () => {
+    let ids = 0;
+    let fixtureId = false;
+    const generateId = (prefix: string) => {
+      if (prefix === 'rcj' && fixtureId) {
+        fixtureId = false;
+        return 'rcj_fixture:attempt:1';
+      }
+      return `${prefix}_${(ids += 1)}`;
+    };
+    const { env, event } = await settledPartial(true, { generateId });
+    const worker = createBillFnReconciliationWorker(env.billfnConfig);
+    fixtureId = true;
+    await env.deliver([event]);
+
+    expect(await env.deliver([event])).toMatchObject({ ok: true, data: { accepted: true, processed: 0 } });
+
+    await expect(worker.runNext()).resolves.toMatchObject({ id: 'rcj_fixture:attempt:1', status: 'succeeded' });
+    await expectSettledOnce(env);
   });
 
   it('acknowledges a redelivery of a processed event without running it again', async () => {
