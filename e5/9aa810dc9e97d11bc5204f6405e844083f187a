@@ -1,0 +1,25 @@
+apifn/core/__tests__/redact-families.test.ts
+  s_bf0544926f22ca::t_536cd718adc22f 306-307,388,833-834,965-970
+apifn/core/src/redact-syntax.ts
+  s_bf0544926f22ca::t_21c275726354d0 536-537,539-540,568,581,584
+apifn/core/src/redact-text.ts
+  s_bf0544926f22ca::t_51ae85c74af81e 329-331,333-370,372-393,396-398,402,406-412,414
+apifn/core/src/redact.ts
+  s_bf0544926f22ca::t_c69f09deea8ca4 24-25,31-32,34,420-421,427,430-434,436-466,470-472,474-475,477-493,502-503,505-507,510-513,517-519,523-524,526-528,532-536,538-589,592-613,615-618,622-623,625-630,633-635,638-647,650-684,686-691,693-760,762-767,770-775,777,781-783,785-791,794-802,804,808-810,812-818,820,917,977
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e59aa810dc9e97d11bc5204f6405e844083f187a",
+  "prompts": {},
+  "sessions": {
+    "s_bf0544926f22ca": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e73ace5f-b8e1-48bf-9c1b-09a479922869",
+        "model": "unknown"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}
