@@ -73,8 +73,13 @@ function workspaceIdentity(repoRoot, workspacePath) {
     return realpathSync.native(resolved);
   } catch (error) {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return resolved;
-    throw error;
+    return null;
   }
+}
+
+function isWithinWorkspace(workspace, target) {
+  const relative = path.relative(workspace, target);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 export function validateReleaseRows(graph, rows, repoRoot = defaultRepoRoot) {
@@ -84,8 +89,15 @@ export function validateReleaseRows(graph, rows, repoRoot = defaultRepoRoot) {
   );
   const privateNodes = graph.private ?? [];
   const privateNames = new Set(privateNodes.map(({ name }) => name));
-  const privatePaths = new Set(privateNodes.map(({ path }) => canonicalWorkspacePath(path)));
-  const privateIdentities = new Set([...privatePaths].map((workspacePath) => workspaceIdentity(repoRoot, workspacePath)));
+  const privateRoots = new Set();
+  for (const node of privateNodes) {
+    const workspacePath = canonicalWorkspacePath(node.path);
+    if (workspacePath === null) continue;
+    privateRoots.add(path.resolve(repoRoot, workspacePath));
+    const identity = workspaceIdentity(repoRoot, workspacePath);
+    if (identity !== null) privateRoots.add(identity);
+  }
+  const privateFolders = [...privateRoots];
   const releaseRows = rows.filter(({ name }) => name?.startsWith('@uifn/'));
   const releaseNames = new Set(releaseRows.map(({ name }) => name));
   const failures = [];
@@ -94,11 +106,15 @@ export function validateReleaseRows(graph, rows, repoRoot = defaultRepoRoot) {
   }
   // Experimental targets are optional here. Full graph validation separately
   // checks their manifest's dist-tag and release lane.
-  for (const { name, path } of releaseRows) {
-    if (typeof path !== 'string' || canonicalWorkspacePath(path) !== path
-        || privateNames.has(name) || privatePaths.has(path) || publicPaths.get(name) !== path
-        || privateIdentities.has(workspaceIdentity(repoRoot, path))) {
-      failures.push(issue('UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', { package: name, path }));
+  for (const { name, path: workspacePath } of releaseRows) {
+    const canonical = canonicalWorkspacePath(workspacePath);
+    const declared = canonical === workspacePath && publicPaths.get(name) === workspacePath && !privateNames.has(name);
+    const identity = declared ? workspaceIdentity(repoRoot, canonical) : null;
+    const absolute = identity !== null ? path.resolve(repoRoot, canonical) : null;
+    if (identity === null || privateFolders.some((folder) =>
+      isWithinWorkspace(folder, identity) || isWithinWorkspace(folder, absolute)
+    )) {
+      failures.push(issue('UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', { package: name, path: workspacePath }));
     }
   }
   return failures;
