@@ -47,7 +47,8 @@ Phase 1 relies on a few critical indexes:
 - `entitlementGrants.billingAccountId + createdAt` for an account's grants
 - `entitlementGrants.expiresAt` for the `lifecycle-events` job's expiry sweep
 - `lifecycleEvents.status + nextAttemptAt` for due events
-- `refunds.provider + providerRefundId` for settlement by provider refund id. A refund idempotency key has no index: a keyed refund's `id` is derived from its billing account and key, so the unique `id` holds one refund per key (schema 7), compared exactly rather than under the database collation
+- `refunds.provider + providerRefundId` is unique and supports settlement by provider refund id
+- `refunds.id` is unique. For a keyed refund, BillFn derives it from the stored `billingAccountId` and `idempotencyKey`. The unique `id` enforces one refund per key within each billing account. The optional `idempotencyKey` field stores the original key and is unindexed
 
 ## Example
 

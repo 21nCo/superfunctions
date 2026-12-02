@@ -93,7 +93,9 @@ interval, when given) fails with `400 BILLFN_VALIDATION_ERROR`. A price with an
 - `cancelSubscription(input)`
 - `changeSubscription(input)`
 - `resumeSubscription(input)`
-- `refundCharge(input)` (the server answers 403 unless its `refunds.authorize` hook approves the request; pass the same `idempotencyKey` when retrying so the server answers the refund it already holds instead of refunding again)
+- `refundCharge(input)` (the server answers 403 unless its `refunds.authorize` hook approves the request)
+  - If the outcome is unknown, retry the same request with the same `idempotencyKey` to retrieve any refund already recorded for it without sending it again.
+  - If the error has `details.retryWithNewIdempotencyKey: true`, BillFn recorded the attempt as not sent. A retry with its key returns the failed refund. Use a new key to try again. See [Retries, repeated refunds and settlement](/docs/server/setup#retries-repeated-refunds-and-settlement).
 - `syncSubscription(input)`
 - `restorePurchases(input)`
 - `enqueueReconciliationJob(input)`
