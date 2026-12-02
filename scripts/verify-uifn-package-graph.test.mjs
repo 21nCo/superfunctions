@@ -55,15 +55,19 @@ test('only stable release rows are required', () => {
 
 test('rejects release rows for private workspaces or with mismatched graph paths', () => {
   const { name: privateName, path: privatePath } = graph.private[0];
-  const { name: experimentalName } = graph.experimental[0];
+  const [experimental, otherExperimental] = graph.experimental;
+  const fixture = clone(graph);
+  fixture.private.push(otherExperimental);
   const rows = [
     ...graph.stable,
     { name: privateName, path: privatePath },
-    { name: experimentalName, path: privatePath },
+    { name: experimental.name, path: privatePath },
+    otherExperimental,
   ];
-  assert.deepEqual(validateReleaseRows(graph, rows), [
+  assert.deepEqual(validateReleaseRows(fixture, rows), [
     { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: privateName, path: privatePath },
-    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: experimentalName, path: privatePath },
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: experimental.name, path: privatePath },
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: otherExperimental.name, path: otherExperimental.path },
   ]);
 });
 
