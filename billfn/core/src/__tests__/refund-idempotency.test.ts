@@ -1549,27 +1549,36 @@ describe('refund events deferred for an answer on every processing path', () => 
     await Promise.all([refundA, refundB]);
   });
 
-  it('settles a refund event a backfill without a queue deferred at the next backfill, after its cursor moved on', async () => {
+  it.each([
+    ['after its cursor moved on', false],
+    ['after a retryable write conflict cleared', true]
+  ] as const)('settles a deferred history event without a queue %s', async (_case, stallFirstRetry) => {
     const env = await setup([SUBJECT], { now: () => new Date('2026-11-30T09:00:00.000Z') });
     const answer = heldAnswer(env);
     const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
     await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
     env.history.push(refundEvent('evt_history_unqueued', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
-    const backfill = async () => {
-      const enqueued = await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
-      if (!enqueued.ok) {
-        throw new Error('expected a job');
-      }
-      const ran = await env.billfn.runReconciliationJob({ jobId: enqueued.data.job.id });
-      expect(ran.ok && ran.data.job.status).toBe('succeeded');
-    };
-
-    await backfill();
+    await backfill(env);
     expect(await env.rows('reconciliationCursors')).toEqual([expect.objectContaining({ cursor: HISTORY_END })]);
 
     answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
     await refund;
-    await backfill();
+    if (stallFirstRetry) {
+      env.hooks.beforeUpdateMany = ({ model }) => {
+        if (model === 'refundLedgers') {
+          throw createBillFnError({
+            code: 'BILLFN_CONFLICT',
+            message: 'Refund ledger contended',
+            retryable: true,
+            details: { reason: 'refund_ledger_contended' }
+          });
+        }
+      };
+      await backfill(env);
+      expect(await deferredRetries(env)).toMatchObject([{ attempts: 1, status: 'failed', deferredHistoryRetry: 'unqueued' }]);
+      env.hooks.beforeUpdateMany = undefined;
+    }
+    await backfill(env);
 
     expect((await env.refunds())[0]).toMatchObject({
       status: 'failed',
@@ -1660,6 +1669,24 @@ describe('refund events deferred for an answer on every processing path', () => 
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
+  async function storeMissingHistoryRetry(env: Awaited<ReturnType<typeof setup>>, id: string, providerEventId: string) {
+    await env.db.create({
+      model: 'reconciliationJobs',
+      data: {
+        id,
+        kind: 'webhook-event',
+        status: 'failed',
+        provider: 'dodo',
+        providerEventId,
+        attempts: 1,
+        deferredHistoryRetry: 'unqueued',
+        createdAt: '2026-11-29T00:00:00.000Z',
+        updatedAt: '2026-11-29T00:00:00.000Z'
+      },
+      namespace: 'billfn'
+    });
+  }
+
   it('exhausts terminal history retries without a queue and processes a newer retry', async () => {
     let now = Date.parse(ADMITTED_AT);
     const env = await setup([SUBJECT], { now: () => new Date(now) });
@@ -1670,21 +1697,7 @@ describe('refund events deferred for an answer on every processing path', () => 
     const terminalRetries = async () => (await deferredRetries(env)).filter((job) => job.id.startsWith('rcj_stuck_'));
     // Twenty older retries whose events can never be processed.
     for (let index = 0; index < 20; index += 1) {
-      await env.db.create({
-        model: 'reconciliationJobs',
-        data: {
-          id: `rcj_stuck_${index}`,
-          kind: 'webhook-event',
-          status: 'failed',
-          provider: 'dodo',
-          providerEventId: `evt_missing_${index}`,
-          attempts: 1,
-          deferredHistoryRetry: 'unqueued',
-          createdAt: '2026-11-29T00:00:00.000Z',
-          updatedAt: '2026-11-29T00:00:00.000Z'
-        },
-        namespace: 'billfn'
-      });
+      await storeMissingHistoryRetry(env, `rcj_stuck_${index}`, `evt_missing_${index}`);
     }
     const answer = heldAnswer(env);
     const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
@@ -1707,6 +1720,39 @@ describe('refund events deferred for an answer on every processing path', () => 
       status: 'failed',
       metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_newer' }) }
     });
+  });
+
+  it('requires a failed run from this invocation before exhausting a terminal history retry', async () => {
+    const env = await setup();
+    const retryId = 'test-history-retry';
+    const sharedFailure = createBillFnError({ code: 'BILLFN_NOT_FOUND', message: 'Receipt not found' });
+    await storeMissingHistoryRetry(env, retryId, 'test-missing-receipt');
+
+    env.hooks.afterFindOne = ({ model }) => {
+      if (model === 'webhookReceipts') {
+        throw sharedFailure;
+      }
+    };
+    env.hooks.beforeUpdateMany = ({ data }) => {
+      if (data?.deferredHistoryRetry === 'exhausted') {
+        throw new Error('Mark unavailable');
+      }
+    };
+    await backfill(env);
+    expect(await deferredRetries(env)).toMatchObject([{ id: retryId, attempts: 2, deferredHistoryRetry: 'unqueued' }]);
+
+    env.hooks.beforeUpdateMany = undefined;
+    env.hooks.afterFindOne = ({ model, where }) => {
+      if (model === 'reconciliationJobs' && where?.some(({ field, value }) => field === 'id' && value === retryId)) {
+        env.hooks.afterFindOne = undefined;
+        throw sharedFailure;
+      }
+    };
+    await backfill(env);
+    expect(await deferredRetries(env)).toMatchObject([{ id: retryId, attempts: 2, deferredHistoryRetry: 'unqueued' }]);
+
+    await backfill(env);
+    expect(await deferredRetries(env)).toMatchObject([{ id: retryId, attempts: 3, deferredHistoryRetry: 'exhausted' }]);
   });
 
   it('records its own job for a history refund event whose receipt an interrupted runner holds, without a queue', async () => {

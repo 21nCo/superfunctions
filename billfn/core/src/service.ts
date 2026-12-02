@@ -178,6 +178,13 @@ function reconciliationLeaseConflict(message: string) {
 function isReconciliationLeaseConflict(error: unknown): boolean {
   return typeof error === 'object' && error !== null && reconciliationLeaseConflicts.has(error);
 }
+
+type RecordedReconciliationFailure = {
+  error: unknown;
+  attempts: number;
+  updatedAt: string;
+};
+
 const DUPLICATE_RECORD_ERROR_CODES = new Set([
   'P2002',
   '23505',
@@ -864,7 +871,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * else runs them, so every backfill runs them first, whatever its cursor: one still deferred, or whose receipt another
    * runner holds, fails and waits for the next. It is retried until a deferral decided at or after its event's
    * `settleBy` (`webhookRetryExhausted`), which no run count or later refund moves, so backfills close together spend
-   * none of it. A terminal error exhausts the failed run immediately. With a queue, a backfill puts those recorded
+   * none of it. A recorded non-retryable error exhausts its run immediately. With a queue, a backfill puts those recorded
    * while there was none on it, keeping their budget.
    */
   async function runDeferredHistoryRetries(provider: BillingProviderName, assertLease: ReconciliationLeaseGuard) {
@@ -890,20 +897,25 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         await setDeferredHistoryRetry(retry, 'queued');
         continue;
       }
-      await runReconciliationJobInternal(retry.id).catch(async (error: unknown) => {
-        const retryable = isRefundSettlementDeferred(error) || isReconciliationLeaseConflict(error);
+      let failure: RecordedReconciliationFailure | undefined;
+      await runReconciliationJobInternal(retry.id, undefined, (recorded) => {
+        failure = recorded;
+      }).catch(async (error: unknown) => {
+        const budgeted = isRefundSettlementDeferred(error) || isReconciliationLeaseConflict(error);
+        const terminal = !budgeted && readBillFnErrorShape(error)?.retryable === false;
         deps.metrics.track('reconciliation.event.skipped', {
           provider,
           jobId: retry.id,
-          reason: retryable ? 'deferred_retry_pending' : 'deferred_retry_terminal'
+          reason: terminal ? 'deferred_retry_terminal' : 'deferred_retry_pending'
         });
-        await exhaustWebhookRetry(retry.id, error, retryable ? 'retry-budget' : 'terminal-error').catch((markError: unknown) => {
-          if (retryable) {
-            throw markError;
-          }
-          // A failed terminal mark leaves the job visible for the next backfill and the current backfill can continue.
-          deps.metrics.track('reconciliation.event.skipped', { provider, jobId: retry.id, reason: 'deferred_retry_mark_failed' });
-        });
+        if (budgeted) {
+          await exhaustWebhookRetry(retry.id, error, 'retry-budget');
+        } else if (terminal && failure && Object.is(failure.error, error)) {
+          await exhaustWebhookRetry(retry.id, error, failure).catch(() => {
+            // The failed mark leaves the retry visible for the next backfill.
+            deps.metrics.track('reconciliation.event.skipped', { provider, jobId: retry.id, reason: 'deferred_retry_mark_failed' });
+          });
+        }
       });
     }
   }
@@ -914,8 +926,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * (`atDeliveryCap`), whether the job could be marked spent. A spent job is marked `exhausted` (`deferredHistoryRetry`,
    * one write) before its message is dead-lettered, so no backfill runs it again and a redelivery is dead-lettered
    * without running (`exhaustedWebhookRetry`). The mark is written only on the failed record of the run whose failure it
-   * judged (`failedRunAttempts`), including a terminal failure of a history retry run without a queue. It moves the
-   * job's `updatedAt`, which the claim of a run fences on
+   * judged (`failedRunAttempts`). A terminal history retry without a queue passes its own invocation's failure record
+   * so a reused error cannot mark the job. The mark moves `updatedAt`, which the claim of a run fences on
    * (`runReconciliationJobInternal`), so a job is either claimed again or marked spent, never both. When another run
    * claimed it first, it is reported spent only once that is recorded; otherwise its message is retried and meets the
    * newer run's outcome. At the delivery cap the message is dead-lettered whatever this returns: a job whose last run is
@@ -923,8 +935,13 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * retry the queue held (`queued`) goes back to `unqueued` (`releaseWebhookRetryToBackfill`), so the next backfill
    * queues it again and its event's settlement deadline still decides it.
    */
-  async function exhaustWebhookRetry(jobId: string, error: unknown, trigger: 'retry-budget' | 'delivery-cap' | 'terminal-error') {
+  async function exhaustWebhookRetry(
+    jobId: string,
+    error: unknown,
+    trigger: 'retry-budget' | 'delivery-cap' | RecordedReconciliationFailure
+  ) {
     const atDeliveryCap = trigger === 'delivery-cap';
+    const terminalFailure = typeof trigger === 'object' ? trigger : undefined;
     const job = await getReconciliationJobRecord(deps, jobId);
     if (job?.deferredHistoryRetry === 'exhausted') {
       return true;
@@ -934,7 +951,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     }
     if (
       job.status !== 'failed' ||
-      failedRunAttempts.get(error as object) !== job.attempts ||
+      (terminalFailure ? terminalFailure.attempts : failedRunAttempts.get(error as object)) !== job.attempts ||
+      (terminalFailure && terminalFailure.updatedAt !== job.updatedAt) ||
       (trigger === 'retry-budget' && !webhookRetryExhausted(job, error))
     ) {
       // Only the failure this run recorded is judged: when its claim or record was lost, or another run holds or
@@ -960,9 +978,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       namespace: deps.namespace
     });
     if (marked === 1) {
-      if (trigger !== 'terminal-error') {
-        deps.metrics.track('refund.settlement.unmatched', { provider: job.provider, jobId, reason: 'deferred_retry_exhausted' });
-      }
+      deps.metrics.track('refund.settlement.unmatched', { provider: job.provider, jobId, reason: 'deferred_retry_exhausted' });
       return true;
     }
     // Another run claimed it first: spent only if that is now recorded, otherwise the message is retried.
@@ -1015,8 +1031,12 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     });
   }
 
-  /** `onLeaseRenewed` runs after every renewal of the job's processing lease. */
-  async function runReconciliationJobInternal(jobId: string, onLeaseRenewed?: ReconciliationLeaseGuard) {
+  /** Report a lease renewal or a failed attempt only after its store write completes. */
+  async function runReconciliationJobInternal(
+    jobId: string,
+    onLeaseRenewed?: ReconciliationLeaseGuard,
+    onFailureRecorded?: (failure: RecordedReconciliationFailure) => void
+  ) {
     let job = await getReconciliationJobRecord(deps, jobId);
     if (!job) {
       throw createBillFnError({
@@ -1149,8 +1169,11 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           },
           namespace: deps.namespace
         });
-        if (failed === 1 && typeof error === 'object' && error !== null) {
-          failedRunAttempts.set(error, attempts);
+        if (failed === 1) {
+          if (typeof error === 'object' && error !== null) {
+            failedRunAttempts.set(error, attempts);
+          }
+          onFailureRecorded?.({ error, attempts, updatedAt: failedAt });
         }
       } finally {
         if (
@@ -2457,7 +2480,8 @@ async function processReconciliationJob(
       if (finalized !== 1) {
         throw createBillFnError({
           code: 'BILLFN_CONFLICT',
-          message: 'Webhook receipt processing lease was lost before finalization'
+          message: 'Webhook receipt processing lease was lost before finalization',
+          retryable: true
         });
       }
       return;
