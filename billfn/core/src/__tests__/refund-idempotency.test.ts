@@ -5195,7 +5195,7 @@ describe('webhook receipt claims that are refused or never released', () => {
   });
 
   // Delta review (gpt-6.2-sol): a failed read of the claim's owner leaves the event retried, never dead-lettered.
-  it('delivers an event again when the read that resolves its refused claim fails, and settles it once the claim expires', async () => {
+  it("delivers a replay again when the read that resolves its refused claim's owner fails, and settles the event once the claim expires", async () => {
     const { env, queue, faults, event, advance } = await settledPartial(true);
     const worker = createBillFnReconciliationWorker(env.billfnConfig);
     await env.deliver([event]);
@@ -5204,7 +5204,8 @@ describe('webhook receipt claims that are refused or never released', () => {
     await expect(worker.runNext()).rejects.toMatchObject({ details: { reason: 'refund_ledger_contended' } });
     faults.contend = false;
     faults.failRelease = false;
-    advance(15_000);
+    // A replay of the event meets the claim the event job's attempt left, and reading that claim's job fails.
+    await env.billfn.enqueueReconciliationJob({ kind: 'webhook-replay', provider: 'dodo', providerEventId: 'evt_claimed' });
     let refused = false;
     env.hooks.beforeUpdateMany = (args) => {
       if (args.model === 'webhookReceipts' && typeof args.data?.processingJobId === 'string') {
@@ -5223,10 +5224,74 @@ describe('webhook receipt claims that are refused or never released', () => {
     await expect(worker.runNext()).rejects.toThrow('Webhook receipt claim could not be classified');
 
     env.hooks.beforeUpdateMany = undefined;
+    env.hooks.afterFindOne = afterFindOne;
     expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
     advance(15 * 60_000);
-    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
+    await expect(worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
+    await expect(worker.runNext()).resolves.toMatchObject({ status: 'succeeded' });
+    expect(await worker.runNext()).toBeNull();
     await expectSettledOnce(env);
+  });
+
+  // Delta review (gpt-6.2-sol): a replay whose id equals the event job's earlier run claim is not that claim's live owner.
+  it("keeps both an event job and its replay retried when the replay's id equals the claim the event job's failed attempt left", async () => {
+    let ids = 0;
+    const fixtureIds: string[] = [];
+    const generateId = (prefix: string) => (prefix === 'rcj' && fixtureIds.length ? fixtureIds.shift()! : `${prefix}_${(ids += 1)}`);
+    const { env, faults, event, advance } = await settledPartial(false, { generateId });
+    fixtureIds.push('rcj_a');
+    faults.contend = true;
+    faults.failRelease = true;
+    await env.deliverRetried([event]);
+    faults.contend = false;
+    faults.failRelease = false;
+    fixtureIds.push('rcj_a:attempt:1');
+    await env.billfn.enqueueReconciliationJob({ kind: 'webhook-replay', provider: 'dodo', providerEventId: 'evt_claimed' });
+    advance(15_000);
+
+    await expect(env.billfn.runReconciliationJob({ jobId: 'rcj_a' })).rejects.toThrow('Webhook receipt is held by an earlier attempt of this job');
+    await expect(env.billfn.runReconciliationJob({ jobId: 'rcj_a:attempt:1' })).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+
+    expect((await env.refunds())[0]!.metadata?.billfnSettlement).toBeUndefined();
+    advance(15 * 60_000);
+    await expect(env.billfn.runReconciliationJob({ jobId: 'rcj_a' })).resolves.toMatchObject({ ok: true });
+    await expectSettledOnce(env);
+  });
+
+  // Delta review (gpt-6.2-sol): a failed delivery leaves the job lease and receipt claim of a runner that took its job.
+  it('leaves the job and claim of a runner that took the job when the delivery that recorded it fails, without a queue', async () => {
+    const { env, event } = await settledPartial();
+    let runnerClaim: string | undefined;
+    let jobId: string | undefined;
+    env.hooks.beforeCreate = async (args) => {
+      if (args.model === 'billingEvents' && args.data?.type === 'billfn.reconciliation.webhook-event.queued') {
+        // A run by id takes the job and its receipt before the delivery records it.
+        jobId = args.data.payload.jobId as string;
+        runnerClaim = `${jobId}:attempt:1`;
+        const runningAt = new Date(Date.parse(ADMITTED_AT)).toISOString();
+        await env.db.updateMany({
+          model: 'reconciliationJobs',
+          where: [{ field: 'id', operator: 'eq', value: jobId }],
+          data: { status: 'running', attempts: 1, updatedAt: runningAt },
+          namespace: 'billfn'
+        });
+        await env.db.updateMany({
+          model: 'webhookReceipts',
+          where: [{ field: 'providerEventId', operator: 'eq', value: 'evt_claimed' }],
+          data: { processingJobId: runnerClaim, processingClaimedAt: runningAt },
+          namespace: 'billfn'
+        });
+        throw new Error('audit write failed');
+      }
+    };
+
+    expect(await env.deliverRetried([event])).toMatchObject({ message: 'audit write failed' });
+
+    const [receipt] = await env.rows<{ processingJobId: string | null }>('webhookReceipts');
+    expect(receipt!.processingJobId).toBe(runnerClaim);
+    const job = (await env.rows<BillFnReconciliationJob>('reconciliationJobs')).find((one) => one.id === jobId);
+    expect(job).toMatchObject({ status: 'running', attempts: 1 });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
   });
 
   it('acknowledges a redelivery of a processed event without running it again', async () => {
