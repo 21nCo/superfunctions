@@ -1,0 +1,23 @@
+authfn/docs/static/llms-full.txt
+  s_45aca8d732c821::t_1e8ae8099059b0 3138,3147,3160,3220-3221
+authfn/core/src/__tests__/rate-limit.test.ts
+  s_45aca8d732c821::t_552ec3bb2d2eba 424-425
+authfn/docs/content/docs/core-concepts/rate-limiting.md
+  s_45aca8d732c821::t_8b72921661d408 19,28,41,101-102
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "49d82a30533a8015d19a05a12bd31127e04f44a3",
+  "prompts": {},
+  "sessions": {
+    "s_45aca8d732c821": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2372f-5742-7162-965b-8d0ae38fd406",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
