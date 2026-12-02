@@ -1406,6 +1406,36 @@ describe('parseWebhook with recorded Dodo payloads', () => {
     expect(event.billingState).toMatchObject({ subscriptionStatus: 'canceled', providerChargeId: oneTimePayment.payment_id });
   });
 
+  // refund-settlement-unknown-failure-unreachable: a refund's webhooks carry back the metadata its POST /refunds sent,
+  // so a BillFn refund whose answer was lost is named by its own refund.succeeded or refund.failed.
+  it.each([
+    ['refund.succeeded', 'succeeded'],
+    ['refund.failed', 'failed']
+  ] as const)('names the BillFn refund in a documented %s payload carrying the metadata its refund request sent', async (type, outcome) => {
+    const api = dodoApi({ 'POST /refunds': recorded.createRefund.response });
+    await provider(api.fetchMock).refundCharge?.({
+      billingAccount,
+      subscription: subscription(),
+      mode: 'full',
+      reason: 'requested_by_customer',
+      refundId: 'rfd_contract'
+    });
+    const sent = api.calls[0]!.body!.metadata;
+    // The documented refund record keeps metadata, in the POST /refunds answer and in each refund webhook.
+    expect(recorded.createRefund.response).toHaveProperty('metadata');
+    expect(refund.data).toHaveProperty('metadata');
+    const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: oneTimePayment });
+
+    const event = await parse({ ...refund, type, data: { ...refund.data, status: outcome, metadata: sent } }, fetchMock);
+
+    expect(event.refund).toMatchObject({
+      outcome,
+      providerRefundId: refund.data.refund_id,
+      billfnRefundId: 'rfd_contract',
+      billfnBillingAccountId: billingAccount.id
+    });
+  });
+
   it('fails the delivery for a partial refund the payment does not list yet, so Dodo retries it', async () => {
     const fetchMock = dodoReads({ [`/payments/${oneTimePayment.payment_id}`]: { ...oneTimePayment, refund_status: 'partial' } });
 

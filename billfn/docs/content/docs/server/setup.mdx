@@ -324,7 +324,11 @@ is settled by an event only when the event names its provider refund id or its
 BillFn refund id: an event with neither is another refund's, such as one an
 earlier release sent, and is never taken for it (while such a refund still
 waits for its answer, the event waits too, as below, since that answer may name
-its refund id). When no refund has the id and the event names no BillFn
+its refund id). Such a refund whose answer was lost therefore stays `pending`
+and keeps holding the charge until its own event names it: an unmarked
+`refund.failed` never releases it. Dodo returns the request's metadata in each
+of the refund's webhooks, so its own `refund.succeeded` or `refund.failed`
+settles it. When no refund has the id and the event names no BillFn
 refund (a Dodo event can arrive
 before the refund's answer, or the answer was lost), it takes the charge's
 refund only when exactly one of its refunds has no provider refund id, has
@@ -401,9 +405,14 @@ as usual. Once a queue is configured, a backfill puts the jobs recorded
 without one on the queue. A job whose receipt another runner holds fails and
 runs again (with a queue, once that claim may have expired) rather than
 completing with its event unprocessed, and so does a webhook event or replay
-job whose receipt an earlier attempt of the same job still holds (its release
-failed). A failure to release a receipt claim never replaces the run's own
-error. A webhook event or replay job's retries
+job whose receipt a run that ended still holds (its release failed, such as an
+earlier attempt of the same job) or whose claim was released meanwhile. A
+webhook delivery whose receipt claim is refused is acknowledged only when its
+event is processed or live work holds the receipt (a queued job, or a run
+whose lease is fresh); otherwise it is answered `409 BILLFN_CONFLICT`, so the
+provider delivers it again, and a delivery once that claim expires processes
+it. A failure to release a receipt claim, on any of these paths, never
+replaces the run's own error. A webhook event or replay job's retries
 are bounded by its event, the same with or without a queue and across the
 move onto one, never by how often it ran: its settlement is retried until 3
 minutes 15 seconds after the earlier of the time the provider dated the event

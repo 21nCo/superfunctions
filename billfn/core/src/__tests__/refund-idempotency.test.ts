@@ -180,6 +180,7 @@ async function setup(subjects = [SUBJECT], config: Partial<BillFnConfig> = {}) {
     webhookEvents = events;
     const handled = await billfn.handleWebhook({ provider: 'dodo', headers: new Headers(), rawBody: '{}' });
     expect(handled.ok).toBe(true);
+    return handled;
   };
   /** Delivers events the service cannot apply yet; resolves with the error that has the provider deliver them again. */
   const deliverRetried = async (events: BillFnParsedWebhookEvent[]) => {
@@ -4998,5 +4999,143 @@ describe('queued refund events whose ledger stays contended', () => {
     });
     expect(await worker.runNext()).toBeNull();
     expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Architecture reset 2/2 (refund-settlement-contention-dead-letter): inline delivery, the runner and notification
+// history backfills share one receipt claim classification and one cleanup release.
+describe('webhook receipt claims that are refused or never released', () => {
+  const isRelease = (args: DbArgs) =>
+    args.model === 'webhookReceipts' && args.data?.processingJobId === null && !('processedAt' in args.data);
+
+  async function settledPartial(withQueue = false) {
+    let now = Date.parse(ADMITTED_AT);
+    const tracked: Array<{ event: string; properties?: Record<string, unknown> }> = [];
+    const metrics = { track: (event: string, properties?: Record<string, unknown>) => void tracked.push({ event, properties }) };
+    const queue = withQueue ? new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now }) : undefined;
+    const env = await setup([SUBJECT], { now: () => new Date(now), metrics: metrics as never, ...(queue ? { queue } : {}) });
+    await env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    const faults = { contend: false, failRelease: false };
+    env.hooks.afterFindOne = async (args, found) => {
+      const ledger = found as { id: string; revision: number } | null;
+      if (faults.contend && args.model === 'refundLedgers' && ledger) {
+        await env.db.updateMany({
+          model: 'refundLedgers',
+          where: [{ field: 'id', operator: 'eq', value: ledger.id }],
+          data: { revision: ledger.revision + 1 },
+          namespace: 'billfn'
+        });
+      }
+    };
+    env.hooks.beforeUpdateMany = (args) => {
+      if (faults.failRelease && isRelease(args)) {
+        throw new Error('receipt release failed');
+      }
+    };
+    const event = refundEvent('evt_claimed', env.charge, { providerRefundId: 'ref_1', outcome: 'succeeded', amount: 300 });
+    const cleanupFailures = () => tracked.filter((entry) => entry.event === 'billfn.reconciliation.job.cleanup_failed');
+    return { env, queue, faults, event, cleanupFailures, advance: (ms: number) => (now += ms) };
+  }
+
+  async function expectSettledOnce(env: Awaited<ReturnType<typeof setup>>) {
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'succeeded',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_claimed' }) }
+    });
+    const receipts = await env.rows<{ providerEventId: string; processedAt: string | null }>('webhookReceipts');
+    expect(receipts.find((receipt) => receipt.providerEventId === 'evt_claimed')?.processedAt).toBeTruthy();
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  }
+
+  it('answers an inline delivery whose run and claim release both fail with the run error, not the release error', async () => {
+    const { env, faults, event, cleanupFailures } = await settledPartial();
+    faults.contend = true;
+    faults.failRelease = true;
+
+    const error = await env.deliverRetried([event]);
+
+    expect(error).toMatchObject({ code: 'BILLFN_CONFLICT', details: { reason: 'refund_ledger_contended' } });
+    expect(cleanupFailures().length).toBeGreaterThan(0);
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('never acknowledges a redelivery, without a queue, whose receipt a failed run left claimed, and settles it once that claim expires', async () => {
+    const { env, faults, event, advance } = await settledPartial();
+    faults.contend = true;
+    faults.failRelease = true;
+    await env.deliverRetried([event]);
+    faults.contend = false;
+    faults.failRelease = false;
+
+    // The provider delivers it again while the failed run's claim is unexpired: nothing else would run the event.
+    advance(60_000);
+    expect(await env.deliverRetried([event])).toMatchObject({ code: 'BILLFN_CONFLICT' });
+    expect((await env.refunds())[0]!.metadata?.billfnSettlement).toBeUndefined();
+
+    advance(15 * 60_000);
+    await env.deliver([event]);
+
+    await expectSettledOnce(env);
+  });
+
+  it('keeps the run error of a history backfill whose claim release fails, so the queue retries it, and then processes the event', async () => {
+    const { env, queue, faults, cleanupFailures, advance } = await settledPartial(true);
+    const worker = createBillFnReconciliationWorker(env.billfnConfig);
+    env.history.push(refundEvent('evt_history_lease', env.charge, { providerRefundId: 'ref_1', outcome: 'succeeded', amount: 300 }));
+    await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+    // The backfill's lease is lost once it holds the event's receipt claim, and that claim's release fails.
+    let leaseLost = false;
+    env.hooks.beforeUpdateMany = (args) => {
+      if (args.model === 'webhookReceipts' && typeof args.data?.processingJobId === 'string') {
+        leaseLost = true;
+        faults.failRelease = true;
+      }
+      if (faults.failRelease && isRelease(args)) {
+        throw new Error('receipt release failed');
+      }
+    };
+    env.hooks.afterUpdateMany = (args, written) => {
+      if (leaseLost && args.model === 'reconciliationJobs' && Object.keys(args.data ?? {}).join() === 'updatedAt') {
+        leaseLost = false;
+        return 0;
+      }
+      return written;
+    };
+
+    await expect(worker.runNext()).rejects.toThrow('Reconciliation job processing lease is no longer active');
+
+    expect(cleanupFailures()).toContainEqual(
+      expect.objectContaining({ properties: expect.objectContaining({ kind: 'notification-history-backfill' }) })
+    );
+    faults.failRelease = false;
+    env.hooks.afterUpdateMany = undefined;
+    // Retried as a lost lease, not dead-lettered: once the lease and the claim may have expired, it runs again.
+    expect(await queue!.claim('billfn-reconciliation', { leaseMs: 1_000 })).toBeNull();
+    advance(15 * 60_000);
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'notification-history-backfill', status: 'succeeded' });
+    const receipts = await env.rows<{ providerEventId: string; processedAt: string | null }>('webhookReceipts');
+    expect(receipts.find((receipt) => receipt.providerEventId === 'evt_history_lease')?.processedAt).toBeTruthy();
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('acknowledges a redelivery of a processed event without running it again', async () => {
+    const { env, event } = await settledPartial();
+    expect(await env.deliver([event])).toMatchObject({ ok: true, data: { accepted: true, processed: 1 } });
+
+    expect(await env.deliver([event])).toMatchObject({ ok: true, data: { accepted: true, processed: 0 } });
+
+    await expectSettledOnce(env);
+  });
+
+  it('acknowledges a redelivery of an event its queued job holds, which the queue then runs', async () => {
+    const { env, event } = await settledPartial(true);
+    const worker = createBillFnReconciliationWorker(env.billfnConfig);
+    await env.deliver([event]);
+
+    expect(await env.deliver([event])).toMatchObject({ ok: true, data: { accepted: true, processed: 0 } });
+
+    await expect(worker.runNext()).resolves.toMatchObject({ kind: 'webhook-event', status: 'succeeded' });
+    expect(await worker.runNext()).toBeNull();
+    await expectSettledOnce(env);
   });
 });

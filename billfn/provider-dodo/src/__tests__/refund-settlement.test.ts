@@ -367,6 +367,39 @@ describe('Dodo refund settlement', () => {
     expect(env.api.refundPosts).toHaveLength(2);
   });
 
+  // refund-settlement-unknown-failure-unreachable: the identity gate keeps an unmarked event off a marked refund, and the
+  // refund's own refund.failed, which carries back the metadata its request sent, releases the charge.
+  it('releases a full refund whose answer was lost by its own refund.failed, after an unmarked one left it held', async () => {
+    let posts = 0;
+    const env = await purchased(async () => {
+      if ((posts += 1) === 1) {
+        throw new TypeError('fetch failed: connection reset');
+      }
+      return Response.json({ refund_id: 'ref_dodo_second', payment_id: 'pay_dodo_lifetime', status: 'pending', is_partial: false });
+    });
+    await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toBeDefined();
+    expect((await env.refunds())[0]).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
+
+    await env.billfn.handleWebhook(
+      dodoWebhook('msg_lost_unmarked', refundWebhook('refund.failed', { refund_id: 'ref_dodo_unmarked', status: 'failed', amount: 9900 }))
+    );
+    // Fail-closed: nothing names this refund, so it stays pending and keeps the charge.
+    expect((await env.refunds())[0]).toMatchObject({ status: 'pending', operationStatus: 'unknown' });
+    await expect(env.billfn.refundCharge({ subject: env.subject })).rejects.toMatchObject({ code: 'BILLFN_CONFLICT' });
+
+    await env.billfn.handleWebhook(
+      dodoWebhook(
+        'msg_lost_marked',
+        refundWebhook('refund.failed', { refund_id: 'ref_dodo_lost', status: 'failed', amount: 9900, metadata: sentMetadata(env) })
+      )
+    );
+
+    expect((await env.refunds())[0]).toMatchObject({ status: 'failed', providerRefundId: 'ref_dodo_lost' });
+    const again = await env.billfn.refundCharge({ subject: env.subject });
+    expect(again.ok).toBe(true);
+    expect(env.api.refundPosts).toHaveLength(2);
+  });
+
   it("keeps the id of a refund Dodo answered as failed, so its late refund.failed does not free a later full refund's charge", async () => {
     let posts = 0;
     const env = await purchased(async () => {
