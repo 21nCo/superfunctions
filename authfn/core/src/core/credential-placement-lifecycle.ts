@@ -238,6 +238,11 @@ export interface AuthFnUserApiKeyRemoval {
   deleted: number;
   /** Revoked rows this pass read; each is deleted by ID once its entry is retired. */
   pending: Array<{ id: string; credential: AuthFnStoredCredential }>;
+  /**
+   * Set when the revoked rows could not be read: the keys this pass revoked
+   * (as far as storage reported them) are kept for a backfill or a later pass.
+   */
+  unread?: { revoked: number };
 }
 
 /**
@@ -262,14 +267,25 @@ export async function revokeAuthFnUserApiKeys(
     // Some adapters report a count they could not read as NaN.
     return { deleted: Number.isFinite(removed) && removed > 0 ? removed : 0, pending: [] };
   }
-  await revokeApiKeyRows(config, userId, now);
-  const keys = await config.database.findMany<{
+  const revoked = await revokeApiKeyRows(config, userId, now);
+  let keys: Array<{
     id: string;
     secretHash: string;
     userId?: string | null;
     expiresAt?: Date | null;
     revokedAt?: Date | null;
-  }>({ model: 'api_keys', where: [{ field: 'userId', operator: 'eq', value: userId }], namespace: namespace(config) });
+  }>;
+  try {
+    keys = await config.database.findMany({
+      model: 'api_keys',
+      where: [{ field: 'userId', operator: 'eq', value: userId }],
+      namespace: namespace(config)
+    });
+  } catch {
+    // Placement-only: the keys are already revoked, so the cell refuses them,
+    // and their rows stay for a backfill or the next pass to retire.
+    return { deleted: 0, pending: [], unread: { revoked: Number.isFinite(revoked) && revoked > 0 ? revoked : 0 } };
+  }
   // A key stored between the revoke and the read is revoked here, so every key this pass acts on is refused by the cell.
   for (const key of keys) {
     if (!key.revokedAt) await revokeApiKeyRows(config, userId, now, key.id); // NOSONAR S9382: rare; one row at a time
@@ -283,36 +299,55 @@ export async function revokeAuthFnUserApiKeys(
   };
 }
 
+/** The hashes of a user's OAuth tokens an account claim or deletion read for retiring their entries. */
+export interface AuthFnUserOAuthTokenInventory {
+  credentials: AuthFnStoredCredential[];
+  /** True when a grant or token read failed: the tokens it missed are left for a backfill. */
+  incomplete: boolean;
+}
+
 /**
  * Reads the hashes of a user's OAuth tokens, for retiring their entries
  * (`retireAuthFnUserCredentials`) once an account claim has revoked their
  * grants or an account deletion has removed the user. Empty when the cell
- * has not opted in or has no OAuth provider.
+ * has not opted in or has no OAuth provider. Placement-only, so it never
+ * throws: a failed read leaves what it missed for a backfill (which retires
+ * the tokens of a revoked grant or a deleted owner) and marks the inventory
+ * incomplete.
  */
 export async function readAuthFnUserOAuthTokenCredentials(
   config: AuthFnRuntimeConfig,
   userId: string
-): Promise<AuthFnStoredCredential[]> {
-  if (!resolveAuthFnCredentialPlacement(config) || !hasPlugin(config, 'oauthProvider')) return [];
-  const grants = await config.database.findMany<{ id: string }>({
-    model: 'oauth_provider_grants',
-    where: [{ field: 'userId', operator: 'eq', value: userId }],
-    namespace: namespace(config)
-  });
-  const credentials: AuthFnStoredCredential[] = [];
-  for (const grant of grants) {
-    const tokens = await config.database.findMany<{ tokenHash: string; userId: string; expiresAt: Date }>({ // NOSONAR S9382: one grant at a time
-      model: 'oauth_provider_tokens',
-      where: [{ field: 'grantId', operator: 'eq', value: grant.id }],
+): Promise<AuthFnUserOAuthTokenInventory> {
+  const inventory: AuthFnUserOAuthTokenInventory = { credentials: [], incomplete: false };
+  if (!resolveAuthFnCredentialPlacement(config) || !hasPlugin(config, 'oauthProvider')) return inventory;
+  let grants: Array<{ id: string }>;
+  try {
+    grants = await config.database.findMany<{ id: string }>({
+      model: 'oauth_provider_grants',
+      where: [{ field: 'userId', operator: 'eq', value: userId }],
       namespace: namespace(config)
     });
-    credentials.push(...tokens.map((token) => ({
-      credentialHash: token.tokenHash,
-      userId: token.userId,
-      expiresAt: token.expiresAt
-    })));
+  } catch {
+    return { credentials: [], incomplete: true };
   }
-  return credentials;
+  for (const grant of grants) {
+    try {
+      const tokens = await config.database.findMany<{ tokenHash: string; userId: string; expiresAt: Date }>({ // NOSONAR S9382: one grant at a time
+        model: 'oauth_provider_tokens',
+        where: [{ field: 'grantId', operator: 'eq', value: grant.id }],
+        namespace: namespace(config)
+      });
+      inventory.credentials.push(...tokens.map((token) => ({
+        credentialHash: token.tokenHash,
+        userId: token.userId,
+        expiresAt: token.expiresAt
+      })));
+    } catch {
+      inventory.incomplete = true;
+    }
+  }
+  return inventory;
 }
 
 /**
@@ -353,6 +388,11 @@ export interface AuthFnUserCredentialRetirement {
   apiKeysKept: number;
   /** Unexpired OAuth tokens whose retirement was not confirmed in time. */
   oauthTokensUnretired: number;
+  /**
+   * Inventories (API keys, OAuth tokens) that could not be read in full; what
+   * they missed is not in the counts above and is left for a backfill.
+   */
+  inventoriesUnread: number;
 }
 
 /**
@@ -363,14 +403,15 @@ export interface AuthFnUserCredentialRetirement {
  * entries were retired. A key stored while this ran is revoked at the end, so
  * the cell refuses it; its row stays for the next pass or a backfill. What
  * the wait left behind is retired by a backfill (which also deletes a deleted
- * account's kept rows). Storage errors still throw.
+ * account's kept rows). An inventory the pass could not read is left to a
+ * backfill and reported in `inventoriesUnread`. Storage errors still throw.
  */
 export async function retireAuthFnUserCredentials(
   config: AuthFnRuntimeConfig,
   userId: string,
   removed: {
     apiKeys?: AuthFnUserApiKeyRemoval;
-    oauthTokens: AuthFnStoredCredential[];
+    oauthTokens: AuthFnUserOAuthTokenInventory;
     /** The user's identity key, resolved before an account deletion removed the user. */
     identityKey?: string;
   },
@@ -379,7 +420,9 @@ export async function retireAuthFnUserCredentials(
   const configured = resolveAuthFnCredentialPlacement(config);
   const pending = removed.apiKeys?.pending ?? [];
   let apiKeysDeleted = removed.apiKeys?.deleted ?? 0;
-  if (!configured) return { apiKeysDeleted, apiKeysKept: 0, oauthTokensUnretired: 0 };
+  const oauthTokens = removed.oauthTokens.credentials;
+  const inventoriesUnread = (removed.apiKeys?.unread ? 1 : 0) + (removed.oauthTokens.incomplete ? 1 : 0);
+  if (!configured) return { apiKeysDeleted, apiKeysKept: 0, oauthTokensUnretired: 0, inventoriesUnread };
   const { identityKey } = removed;
   const placement: AuthFnResolvedCredentialPlacement = identityKey === undefined
     ? configured
@@ -389,10 +432,14 @@ export async function retireAuthFnUserCredentials(
     };
   const settled = await retireWithinWait(
     placement,
-    [...pending.map((key) => key.credential), ...removed.oauthTokens],
+    [...pending.map((key) => key.credential), ...oauthTokens],
     now
   );
-  let apiKeysKept = 0;
+  // A key stored after the pass read the keys was neither revoked nor retired
+  // by it; revoked before the deletes below, so a failing delete cannot skip it.
+  if (removed.apiKeys) await revokeApiKeyRows(config, userId, now);
+  // Rows revoked by a pass that could not read them stay for a backfill.
+  let apiKeysKept = removed.apiKeys?.unread?.revoked ?? 0;
   for (const key of pending) {
     if (!settled.has(key.credential.credentialHash)) {
       apiKeysKept += 1;
@@ -405,11 +452,8 @@ export async function retireAuthFnUserCredentials(
     });
     apiKeysDeleted += Number.isFinite(count) && count > 0 ? count : 0;
   }
-  // A key stored after the pass read the keys was neither revoked nor retired by it.
-  if (removed.apiKeys) await revokeApiKeyRows(config, userId, now);
-  const oauthTokensUnretired = removed.oauthTokens
-    .filter((token) => !settled.has(token.credentialHash)).length;
-  return { apiKeysDeleted, apiKeysKept, oauthTokensUnretired };
+  const oauthTokensUnretired = oauthTokens.filter((token) => !settled.has(token.credentialHash)).length;
+  return { apiKeysDeleted, apiKeysKept, oauthTokensUnretired, inventoriesUnread };
 }
 
 function revokeApiKeyRows(config: AuthFnRuntimeConfig, userId: string, now: Date, id?: string): Promise<number> {

@@ -122,7 +122,8 @@ export async function deleteAccountForUser(
     });
 
     // Read before anything is deleted, so retiring their entries afterwards
-    // reads nothing and cannot fail the deletion.
+    // reads nothing. Placement-only and never throwing: a failed read never
+    // stops the deletion; a backfill retires the tokens it missed.
     const oauthTokens = await readAuthFnUserOAuthTokenCredentials(config, user.id);
     // Started while the user still exists, for a host resolver that loads the user.
     const identityKeyResolution = startAuthFnUserIdentityKeyResolution(config, user.id);
@@ -179,12 +180,14 @@ export async function deleteAccountForUser(
     const retirement = await retireAuthFnUserCredentials(config, user.id, { apiKeys, oauthTokens, identityKey }, new Date())
       .catch(() => ({
         apiKeysDeleted: apiKeys?.deleted ?? 0,
-        apiKeysKept: apiKeys?.pending.length ?? 0,
-        oauthTokensUnretired: oauthTokens.length
+        apiKeysKept: (apiKeys?.pending.length ?? 0) + (apiKeys?.unread?.revoked ?? 0),
+        oauthTokensUnretired: oauthTokens.credentials.length,
+        inventoriesUnread: (apiKeys?.unread ? 1 : 0) + (oauthTokens.incomplete ? 1 : 0)
       }));
     if (apiKeys) counts.apiKeys = retirement.apiKeysDeleted;
     if (retirement.apiKeysKept > 0) counts.apiKeysAwaitingPlacementRetirement = retirement.apiKeysKept;
     if (retirement.oauthTokensUnretired > 0) counts.oauthTokensAwaitingPlacementRetirement = retirement.oauthTokensUnretired;
+    if (retirement.inventoriesUnread > 0) counts.credentialInventoriesAwaitingBackfill = retirement.inventoriesUnread;
   } catch (error) {
     try {
       await hooks.afterAccountDeleteFailure?.(hookContext, {

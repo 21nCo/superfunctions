@@ -86,7 +86,8 @@ async function removeAccessOnce(
   // Only after every local removal: the placement index never holds it back.
   // Bounded and never failing on the index; the revoked rows stay, so the
   // next pass or a backfill retires what is left.
-  const oauthTokens = await readAuthFnUserOAuthTokenCredentials(config, userId).catch(() => []);
+  // Placement-only and never throwing: what it cannot read is left to a backfill.
+  const oauthTokens = await readAuthFnUserOAuthTokenCredentials(config, userId);
   await retireAuthFnUserCredentials(config, userId, { apiKeys, oauthTokens }, now);
 }
 

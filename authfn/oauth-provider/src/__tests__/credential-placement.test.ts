@@ -10,7 +10,7 @@ import {
 import { backfillAuthFnCredentialPlacements } from 'authfn/core/credential-placement-lifecycle';
 import { removePreVerificationAccess } from 'authfn/core/account-claim';
 import { deleteAccountForUser } from 'authfn/core/account';
-import { authenticateApiKey, createApiKey } from 'authfn/core/api-keys';
+import { authenticateApiKey, createApiKey, createApiKeyCredentialPlacementSource } from 'authfn/core/api-keys';
 import { authenticateSessionToken, hashSecret } from 'authfn/core/sessions';
 import { AuthFnConflictError, AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
 import { authFnMultiRegionEnvironment } from 'authfn/core/regions';
@@ -727,6 +727,98 @@ describe('OAuth provider credential placements', () => {
       expect(await authenticateSessionToken(plain, us.session.sessionToken)).toBeNull();
       await expect(authenticateApiKey(config, key.secret, { now: us.now })).rejects.toThrow();
       await removal;
+    },
+    15_000
+  );
+
+  it.each(['oauth_provider_grants', 'oauth_provider_tokens'] as const)(
+    'deletes the account when its OAuth token inventory read (%s) fails, and a backfill retires the tokens',
+    async (model) => {
+      const { index, us, call } = await createCells();
+      const tokens = await us.obtainTokens();
+      const config = {
+        database: us.database,
+        namespace: 'authfn',
+        plugins: [authFnOAuthProviderPlugin(), { name: 'multiRegion' }],
+        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf } })
+      } as unknown as AuthFnRuntimeConfig;
+      const findMany = us.database.findMany.bind(us.database);
+      const failing = { value: true };
+      us.database.findMany = (async (args: Parameters<typeof findMany>[0]) => {
+        if (failing.value && args.model === model) throw new Error('inventory read failed');
+        return findMany(args);
+      }) as typeof us.database.findMany;
+
+      const deletion = await onTestClock(us.now(), () => deleteAccountForUser(config, {}, { user: us.user }));
+      // The placement-only read never holds the deletion back; what it missed is reported for a backfill.
+      expect(deletion.counts).toMatchObject({ users: 1, credentialInventoriesAwaitingBackfill: 1 });
+      expect(await us.database.findOne({ model: 'users', where: [{ field: 'id', operator: 'eq', value: us.user.id }], namespace: 'authfn' })).toBeNull();
+      const plain = { database: us.database, namespace: 'authfn', plugins: [] } as unknown as AuthFnRuntimeConfig;
+      expect(await authenticateSessionToken(plain, us.session.sessionToken)).toBeNull();
+      // The entries still route to the cell, which refuses the deleted account's token.
+      expect(await index.resolve(hashAuthFnCredential(tokens.access_token))).not.toBeNull();
+      expect(await call(tokens.access_token)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+
+      failing.value = false;
+      expect(await backfillAuthFnCredentialPlacements(config, { now: us.now })).toMatchObject({ indexed: 0, retired: 2 });
+      expect(await call(tokens.access_token)).toEqual(challenged);
+      expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
+    },
+    15_000
+  );
+
+  it.each(['claim', 'deletion'] as const)(
+    'finishes every local removal of an account %s when its API key inventory read fails',
+    async (operation) => {
+      const { index, us, call, runtimeConfig } = await createCells();
+      const tokens = await us.obtainTokens();
+      const grantId = (await findToken(runtimeConfig(us), tokens.access_token))!.grantId;
+      const config = {
+        database: us.database,
+        namespace: 'authfn',
+        scopes: { memotron: ['read'] },
+        // The core API key source, so a backfill scans the keys too.
+        plugins: [authFnOAuthProviderPlugin(), { name: 'apiKey', credentialPlacementSource: createApiKeyCredentialPlacementSource }, { name: 'multiRegion' }],
+        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf } })
+      } as unknown as AuthFnRuntimeConfig;
+      const key = await createApiKey(config, { userId: us.user.id, name: 'pre-verification' }, { now: us.now });
+      const findMany = us.database.findMany.bind(us.database);
+      const failing = { value: true };
+      us.database.findMany = (async (args: Parameters<typeof findMany>[0]) => {
+        if (failing.value && args.model === 'api_keys') throw new Error('inventory read failed');
+        return findMany(args);
+      }) as typeof us.database.findMany;
+
+      if (operation === 'claim') {
+        await onTestClock(us.now(), () => removePreVerificationAccess(config, us.user.id, us.now()));
+        expect((await findGrant(runtimeConfig(us), grantId))?.revokedAt).toBeInstanceOf(Date);
+        expect(await findMany({ model: 'oauth_provider_consents', where: [], namespace: 'authfn' })).toEqual([]);
+      } else {
+        const deletion = await onTestClock(us.now(), () => deleteAccountForUser(config, {}, { user: us.user }));
+        expect(deletion.counts).toMatchObject({
+          users: 1,
+          apiKeysAwaitingPlacementRetirement: 1,
+          credentialInventoriesAwaitingBackfill: 1
+        });
+        expect(await us.database.findOne({ model: 'users', where: [{ field: 'id', operator: 'eq', value: us.user.id }], namespace: 'authfn' })).toBeNull();
+      }
+      const plain = { database: us.database, namespace: 'authfn', plugins: [] } as unknown as AuthFnRuntimeConfig;
+      expect(await authenticateSessionToken(plain, us.session.sessionToken)).toBeNull();
+      // The OAuth inventory was read, so the healthy index retired the token's entries.
+      expect(await call(tokens.access_token)).toEqual(challenged);
+      // The key is revoked at the cell; its entry is left for a backfill.
+      await expect(authenticateApiKey(config, key.secret, { now: us.now })).rejects.toThrow();
+      expect(await index.resolve(hashAuthFnCredential(key.secret))).not.toBeNull();
+
+      failing.value = false;
+      expect(await backfillAuthFnCredentialPlacements(config, { now: us.now }))
+        .toMatchObject({ indexed: 0, retired: 1, removed: operation === 'deletion' ? 1 : 0 });
+      expect(await index.resolve(hashAuthFnCredential(key.secret))).toBeNull();
+      if (operation === 'claim') {
+        // A claimed account's revoked row is deleted by the next pass.
+        await onTestClock(us.now(), () => removePreVerificationAccess(config, us.user.id, us.now()));
+      }
+      expect(await findMany({ model: 'api_keys', where: [], namespace: 'authfn' })).toEqual([]);
     },
     15_000
   );
