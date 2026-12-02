@@ -678,8 +678,8 @@ export class SyncEngine {
           if (msg.type === "cursor" && msg.cursor) {
             const stored =
               (await this.storage.getCursor(GLOBAL_CURSOR_KEY)) || "0";
-            // A socket stop() or a reconnect replaced while the cursor was read wakes nothing.
-            if (!this.started || generation !== this.wsGeneration || this.ws !== socket) return;
+            // After stop() or a reconnect (whose open pulls) during the read, this cursor wakes nothing.
+            if (!this.started || generation !== this.wsGeneration) return;
             const serverSeq = parseInt(msg.cursor, 10);
             const storedSeq = parseInt(stored, 10);
 

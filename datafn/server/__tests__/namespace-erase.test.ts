@@ -1448,6 +1448,23 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
       }
     });
 
+    it("refuses a cycle another table references under the parent key's collation", async () => {
+      const { sqlite, kysely, database } = sqliteDatabase(["step"]);
+      sqlite.exec(table("step").replace("(id text,", "(id text COLLATE NOCASE,"));
+      sqlite.exec(`CREATE TABLE audit (id text PRIMARY KEY, "__ns" text, "stepId" text COLLATE BINARY, ` +
+        `FOREIGN KEY ("__ns", "stepId") REFERENCES step ("__ns", id) ON UPDATE CASCADE ON DELETE CASCADE)`);
+      for (const ns of [ALICE, BOB]) sqlite.exec(seed("step", ns));
+      sqlite.exec(`INSERT INTO audit VALUES ('audit:1', '${ALICE}', 'STEP:A')`);
+      const server = await serverFor(cycleSchema, database);
+      try {
+        await expect(server.eraseNamespace(ALICE)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED" });
+        expect(sqlite.prepare(`SELECT "stepId" FROM audit`).all()).toEqual([{ stepId: "STEP:A" }]);
+      } finally {
+        await server.close();
+        await kysely.destroy();
+      }
+    });
+
     it("refuses, without renaming, a cycle whose rows another table still references", async () => {
       const { sqlite, kysely, database } = sqliteDatabase(["step"]);
       sqlite.exec(table("step"));

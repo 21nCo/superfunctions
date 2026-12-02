@@ -1812,28 +1812,33 @@ async function deleteResourceRows(
         const params = [namespace, ...(ids ?? [])];
         // Read only: the table named after the model is the adapter's when it
         // holds, under the same namespace and ids, exactly the rows the
-        // adapter does, and no other table holds a row with one of their ids.
+        // adapter does, and no other table (DataFn's own aside) has one of
+        // their ids in its primary key, whatever that column is named.
         const [held] = await raw.query("SELECT count(*) AS n FROM " + q(model) + " " + scope(""), params);
         if (Number(held?.n) !== (ids ? ids.length : await db.count({ model, where: [], namespace }))) {
           throw refuse("the table \"" + model + "\" does not hold the rows the adapter reads");
         }
         const sample = ids?.[0] ?? parents.keys().next().value;
-        const primaryKey = (await raw.query("PRAGMA table_info(" + q(model) + ")")).filter((column) => Number(column.pk) > 0)
-          .sort((a, b) => Number(a.pk) - Number(b.pk)).map((column) => String(column.name));
+        const primaryKeyOf = async (table: string) => (await raw.query("PRAGMA table_info(" + q(table) + ")"))
+          .filter((column) => Number(column.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk)).map((column) => String(column.name));
+        const primaryKey = await primaryKeyOf(model);
         for (const listed of await raw.query(LIST_TABLES_SQL.sqlite)) {
           const other = String(listed.table_name);
           if (same(other, model) || /^(sqlite|_cf)_/i.test(other)) continue;
-          if ((await tableColumns(raw, other)).has("id") &&
-            (await raw.query("SELECT 1 AS n FROM " + q(other) + " WHERE " + q("id") + " = ? LIMIT 1", [String(sample)])).length > 0) {
+          const otherKey = other.startsWith("__datafn_") ? [] : await primaryKeyOf(other);
+          if (otherKey.length > 0 && (await raw.query("SELECT 1 AS n FROM " + q(other) + " WHERE ? IN (" +
+            otherKey.map(q).join(", ") + ") LIMIT 1", [String(sample)])).length > 0) {
             throw refuse("the table \"" + other + "\" holds a row with the same id, so the adapter's table is not certain");
           }
           const incoming = new Map<unknown, string[]>();
           for (const key of await raw.query("PRAGMA foreign_key_list(" + q(other) + ")")) {
             if (!same(key.table, model)) continue;
             // A key that names no parent columns references the primary key.
+            // The parent column goes first: SQLite then compares with its
+            // collation, as the key does.
             const to = key.to ?? primaryKey[Number(key.seq)];
             if (to === undefined) throw refuse("a key of \"" + other + "\" references them by columns that cannot be resolved");
-            incoming.set(key.id, [...(incoming.get(key.id) ?? []), "c." + q(String(key.from)) + " = m." + q(String(to))]);
+            incoming.set(key.id, [...(incoming.get(key.id) ?? []), "m." + q(String(to)) + " = c." + q(String(key.from))]);
           }
           for (const on of incoming.values()) {
             const referenced = await raw.query("SELECT 1 AS n FROM " + q(other) + " AS c WHERE EXISTS (SELECT 1 FROM " + q(model) +

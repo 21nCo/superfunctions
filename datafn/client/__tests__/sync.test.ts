@@ -1060,6 +1060,36 @@ describe("@datafn/client sync", () => {
     expect(pullSpy).not.toHaveBeenCalled();
   });
 
+  it("TV-WS-005: a cursor delivered before the socket closes, with no reconnect, still pulls", async () => {
+    const storage = new MockStorageAdapter();
+    storage.cursors.set("__global_cursor__", "10");
+    const pullSpy = vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
+      ok: true, result: { ok: true, records: {}, deleted: {}, cursors: {} },
+    });
+    vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({ ok: true, result: { ok: true, data: {}, cursors: {} } });
+    const client = createDatafnClient({
+      schema: defaultSchema,
+      sync: { offlinability: true, remote: "http://example.com", ws: true, wsReconnect: { enabled: false } },
+      clientId: "c1",
+      storage,
+    });
+    await client.sync.start();
+    await vi.runAllTimersAsync();
+    const ws = MockWebSocket.instances[0];
+    pullSpy.mockClear();
+    let release!: (value: string) => void;
+    vi.spyOn(storage, "getCursor").mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+
+    const handled = ws.onmessage({ data: JSON.stringify({ type: "cursor", cursor: "20" }) });
+    ws.onclose?.({ code: 1006, reason: "" });
+    release("10");
+    await handled;
+    await vi.runAllTimersAsync();
+
+    expect(pullSpy).toHaveBeenCalledTimes(1);
+    client.sync.stop();
+  });
+
   it("TV-WS-002: Unknown WebSocket messages do not trigger pull", async () => {
     const storage = new MockStorageAdapter();
     const pullSpy = vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
