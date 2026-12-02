@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.6
+
+- Update runtime dependencies to `@uifn/theme` 0.0.2.
+
 ## 0.0.5 - 2026-12-01
 
 - The compatibility panel imports `buildRegistry` from the `@uifn/registry` package it depends on instead of bundling registry source, so the release build no longer needs registry's own dependencies. 0.0.4 was never published: its release build failed on that bundle. No other changes.
