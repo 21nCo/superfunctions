@@ -1452,7 +1452,8 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
       const { sqlite, kysely, database } = sqliteDatabase(["step"]);
       sqlite.exec(table("step"));
       sqlite.exec(`CREATE TABLE audit (id text PRIMARY KEY, "__ns" text, "stepId" text, ` +
-        `FOREIGN KEY ("__ns", "stepId") REFERENCES step ("__ns", id) ON UPDATE CASCADE ON DELETE RESTRICT)`);
+        // Named in another case, by its primary key (no parent columns): SQLite resolves both.
+        `FOREIGN KEY ("__ns", "stepId") REFERENCES STEP ON UPDATE CASCADE ON DELETE RESTRICT)`);
       for (const ns of [ALICE, BOB]) sqlite.exec(seed("step", ns));
       sqlite.exec(`INSERT INTO audit VALUES ('audit:1', '${ALICE}', 'step:a')`);
       const server = await serverFor(cycleSchema, database);

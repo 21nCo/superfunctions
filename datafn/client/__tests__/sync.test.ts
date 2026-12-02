@@ -1031,6 +1031,35 @@ describe("@datafn/client sync", () => {
     client.sync.stop();
   });
 
+  it("TV-WS-004: a cursor read across stop() starts no pull", async () => {
+    const storage = new MockStorageAdapter();
+    storage.cursors.set("__global_cursor__", "10");
+    const pullSpy = vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({
+      ok: true, result: { ok: true, records: {}, deleted: {}, cursors: {} },
+    });
+    vi.spyOn(DefaultHttpTransport.prototype, "clone").mockResolvedValue({ ok: true, result: { ok: true, data: {}, cursors: {} } });
+    const client = createDatafnClient({
+      schema: defaultSchema,
+      sync: { offlinability: true, remote: "http://example.com", ws: true },
+      clientId: "c1",
+      storage,
+    });
+    await client.sync.start();
+    await vi.runAllTimersAsync();
+    const ws = MockWebSocket.instances[0];
+    pullSpy.mockClear();
+    let release!: (value: string) => void;
+    vi.spyOn(storage, "getCursor").mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+
+    const handled = ws.onmessage({ data: JSON.stringify({ type: "cursor", cursor: "20" }) });
+    client.sync.stop();
+    release("10");
+    await handled;
+    await vi.runAllTimersAsync();
+
+    expect(pullSpy).not.toHaveBeenCalled();
+  });
+
   it("TV-WS-002: Unknown WebSocket messages do not trigger pull", async () => {
     const storage = new MockStorageAdapter();
     const pullSpy = vi.spyOn(DefaultHttpTransport.prototype, "pull").mockResolvedValue({

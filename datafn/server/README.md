@@ -883,9 +883,11 @@ Behavior:
   one statement that renames the cycle's rows (every self-reference pointing
   at the row's own new id), then the delete. That statement goes through raw
   SQL to the table named after the resource, as drizzle-codegen names it,
-  only once a probe row written through the adapter shows up in that table
-  and no row of another table references the cycle's rows; otherwise the
-  erase fails with `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`. Rows renamed by a
+  only once read-only checks show it is the adapter's table (it holds the
+  same number of rows under the namespace and ids, and no other table holds
+  a row with one of their ids) and no row of another table references the
+  cycle's rows; otherwise the erase fails with
+  `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`. Rows renamed by a
   call that stopped before their delete are deleted by the retry.
 - A grant's permission-directory entry is removed by a durable outbox task
   written before the grant row is deleted and applied after, so a drainer

@@ -1388,6 +1388,7 @@ describe("DATA-98 eraseNamespace: cursors, search, plan and wake-ups", () => {
       expect(await changesIn()).toEqual([]);
       expect(await plan()).toEqual([`${PLAN}:org:acme:earlier:0`, `${PLAN}:org:acme:earlier:1`]);
       expect(await database.findMany({ model: "__datafn_principal_memberships", where: [], namespace: "user:bob" })).toHaveLength(1);
+      expect((await server.eraseNamespace("org:acme", { principalIds: [] })).pendingPlanParts).toBe(2);
 
       const finished = await server.eraseNamespace("org:acme", { principalIds: ["team:x"] });
 
