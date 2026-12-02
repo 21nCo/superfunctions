@@ -201,6 +201,26 @@ describe('FileFn on workerd under Hono at /files', () => {
     }, { timeout: 2500 }).toBe(1);
   });
 
+  it('seals list cursors after denied rows and resumes from them (FILE-99)', async () => {
+    // listScanLimit 1: each page scans one row (the memory adapter shares rows
+    // across namespaces, so files other tests uploaded are scanned and denied too).
+    const listed: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 10; page += 1) {
+      const query = cursor ? `&cursor=${encodeURIComponent(cursor)}` : '';
+      const response = await call(`${ORIGIN}/sealed-list/?limit=5${query}`);
+      expect(response.status).toBe(200);
+      listed.push(...response.body.data.files.map((file: { fileId: string }) => file.fileId));
+      cursor = response.body.data.nextCursor;
+      if (!cursor) break;
+      // Every page so far ended on a denied row (the allowed file is the oldest).
+      expect(cursor.startsWith('lc1.')).toBe(true);
+      expect(cursor).not.toContain('file_denied');
+    }
+    expect(cursor).toBeUndefined();
+    expect(listed).toEqual(['file_allowed']);
+  });
+
   it('runs expired-session cleanup from a cron trigger', async () => {
     const expiring = await call(`${ORIGIN}/expiring/upload/init`, {
       method: 'POST',

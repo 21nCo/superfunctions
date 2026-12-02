@@ -317,6 +317,7 @@ describe('PHASE_03 PROCESS-002/FILE-002 share and artifact authz + proxy descrip
           proxyStreamingDownload: true,
         },
       }),
+      listCursorKey: 'test-list-cursor-key-not-a-real-secret',
       authorizer: {
         canRead,
         canWrite: async () => false,

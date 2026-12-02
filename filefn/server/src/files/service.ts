@@ -17,6 +17,7 @@ import {
 } from '../processing/service.js';
 import { findReferencedStorageRefs, parseStorageRef, storageRef } from '../storage-references.js';
 import { createImportObject } from './import.js';
+import { createListCursorSealer, isSealedListCursor, type ListCursorKey } from './list-cursor.js';
 import { isGrantExpired } from '../authz/grant-expiry.js';
 import { isAnonymousContext, isFileOwner } from '../authz/ownership.js';
 
@@ -102,10 +103,14 @@ export interface FileServiceConfig {
   /**
    * With a custom `authorizer`, the most rows one `listFiles` call hands to it;
    * with the built-in rules, the store rows it skips before ending the page
-   * at the end of an `updatedAt` group (default 500). See
-   * `FileFnConfig.listScanLimit`.
+   * (default 500). See `FileFnConfig.listScanLimit`.
    */
   listScanLimit?: number;
+  /**
+   * Seals the cursor of a list page that ended on a row the caller can't list.
+   * Required with a custom `authorizer`. See `FileFnConfig.listCursorKey`.
+   */
+  listCursorKey?: ListCursorKey;
   /** The database the host passed, before FileFn's wrappers (default `db`); see `createFileCommitLock`. */
   databaseIdentity?: object;
 }
@@ -115,19 +120,8 @@ interface CursorTuple {
   fileId: string;
 }
 
-/**
- * A list position: after `(updatedAt, fileId)` in list order, then past `skip`
- * more rows of that `updatedAt` group. A cursor carries `skip` only when a
- * custom authorizer's scan stopped inside a group after rows it denied, so the
- * cursor names a file the caller listed (or the group start, an empty file ID)
- * and never a denied one.
- */
-interface ListPosition extends CursorTuple {
-  skip: number;
-}
-
-/** A list cursor with the `updatedAt` bound the store query starts from. */
-interface ListCursor extends ListPosition {
+/** A list cursor (after `(updatedAt, fileId)` in list order) with the `updatedAt` bound the store query starts from. */
+interface ListCursor extends CursorTuple {
   /** `updatedAt` as a UTC ISO string, the form FileFn stores, for the store's comparison. */
   bound: string;
 }
@@ -203,9 +197,8 @@ function compareUpdatedAt(a: string, b: string): number {
   return a > b ? -1 : 1;
 }
 
-function encodeCursor(position: CursorTuple & { skip?: number }): string {
-  const tuple: CursorTuple & { skip?: number } = { updatedAt: position.updatedAt, fileId: position.fileId };
-  if (position.skip) tuple.skip = position.skip;
+function encodeCursor(position: CursorTuple): string {
+  const tuple: CursorTuple = { updatedAt: position.updatedAt, fileId: position.fileId };
   return Buffer.from(JSON.stringify(tuple), 'utf8').toString('base64url');
 }
 
@@ -214,7 +207,7 @@ function positionOf(file: FileRecord): CursorTuple {
 }
 
 /** The cursor at `position`, or null when its `updatedAt` is not a date. */
-function toListCursor(position: ListPosition): ListCursor | null {
+function toListCursor(position: CursorTuple): ListCursor | null {
   const ts = Date.parse(position.updatedAt);
   if (!Number.isFinite(ts)) return null;
   return { ...position, bound: new Date(ts).toISOString() };
@@ -235,16 +228,11 @@ function isCursorFileId(value: string): boolean {
 
 function tryParseCursor(cursor: string): ListCursor | null {
   try {
-    const decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Partial<ListPosition>;
-    const skip = decoded?.skip ?? 0;
-    if (
-      decoded && typeof decoded.updatedAt === 'string' && typeof decoded.fileId === 'string'
-      && isCursorFileId(decoded.fileId) && decoded.updatedAt.length <= 64
-      && Number.isSafeInteger(skip) && skip >= 0
-    ) {
+    const decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Partial<CursorTuple>;
+    if (decoded && typeof decoded.updatedAt === 'string' && typeof decoded.fileId === 'string') {
       // A tuple whose date does not parse falls through to the legacy lookup,
       // which finds no file and lists from the start.
-      return toListCursor({ updatedAt: decoded.updatedAt, fileId: decoded.fileId, skip });
+      return toBoundListCursor(decoded.updatedAt, decoded.fileId);
     }
   } catch {
     // Fall through for legacy/plain cursor support.
@@ -252,16 +240,15 @@ function tryParseCursor(cursor: string): ListCursor | null {
   return null;
 }
 
-/**
- * The cursor just past every file updated at `updatedAt` (and after every
- * newer one): one millisecond earlier with an empty file ID, which sorts before
- * every file ID. A scan that stopped at the end of an `updatedAt` group resumes
- * here, so its cursor need not name the last file scanned.
- */
-function cursorPastTimestamp(updatedAt: string): string | undefined {
-  const ts = Date.parse(updatedAt);
-  if (!Number.isFinite(ts)) return undefined;
-  return encodeCursor({ updatedAt: new Date(ts - 1).toISOString(), fileId: '' });
+/** The cursor at a decoded position whose values a store query can bind, or null. */
+function toBoundListCursor(updatedAt: string, fileId: string): ListCursor | null {
+  if (!isCursorFileId(fileId) || updatedAt.length > 64) return null;
+  return toListCursor({ updatedAt, fileId });
+}
+
+/** What a sealed list cursor is bound to: the caller's tenant and principal. */
+function listCursorBinding(ctx: FileProviderContext): string {
+  return JSON.stringify([ctx.tenantId ?? null, ctx.principalId ?? null]);
 }
 
 /** Most file IDs one `fileId in` filter binds (D1 binds at most 100 parameters per statement). */
@@ -270,15 +257,13 @@ const LIST_GRANT_CHUNK = 90;
 /**
  * The files matching one store filter, read in list order from a position in
  * bounded batches. `position` is where the next read starts; while `inGroup`,
- * rows of its `updatedAt` group after its file ID (and past `skip` more) may
- * remain.
+ * rows of its `updatedAt` group after its file ID may remain.
  */
 interface ListStream {
   where: WhereClause[];
   buffer: FileRecord[];
   position: CursorTuple | null;
   inGroup: boolean;
-  skip: number;
   done: boolean;
 }
 
@@ -288,13 +273,12 @@ interface ListRule {
   grant: boolean;
 }
 
-function listStream(where: WhereClause[], cursor: ListCursor | null, skip = cursor?.skip ?? 0): ListStream {
+function listStream(where: WhereClause[], cursor: ListCursor | null): ListStream {
   return {
     where,
     buffer: [],
     position: cursor ? { updatedAt: cursor.bound, fileId: cursor.fileId } : null,
     inGroup: cursor !== null,
-    skip,
     done: false,
   };
 }
@@ -346,6 +330,12 @@ export function createFileService(config: FileServiceConfig) {
   if (!Number.isSafeInteger(listScanLimit) || listScanLimit < 1) {
     throw new TypeError('listScanLimit must be a positive integer');
   }
+  // A custom authorizer's list scan can stop on a denied row; only a sealed
+  // cursor resumes there without naming it, so such a host must give a key.
+  if (!usesBuiltInReadRules && config.listCursorKey === undefined) {
+    throw new TypeError('listCursorKey is required with a custom authorizer');
+  }
+  const listCursorSealer = config.listCursorKey === undefined ? undefined : createListCursorSealer(config.listCursorKey);
 
   async function getReadableGrantFileIds(ctx: FileProviderContext): Promise<Set<string>> {
     if (!ctx.principalId) {
@@ -450,8 +440,7 @@ export function createFileService(config: FileServiceConfig) {
    * Reads the stream's next batch of at most `batchSize` rows into its buffer,
    * in list order. Every read is bounded and served by a `(…, updatedAt,
    * fileId)` index without a sort: inside an `updatedAt` group it reads on by
-   * the keyset (`updatedAt = t AND fileId > f`, ascending, past the cursor's
-   * `skip`); past it, the newest older rows by a backward index scan
+   * the keyset (`updatedAt = t AND fileId > f`, ascending); past it, the newest older rows by a backward index scan
    * (`updatedAt < t`, both columns descending). Groups that read holds whole
    * are reversed into list order; the last one may continue past the read, so
    * it is read again from its start by the keyset.
@@ -459,8 +448,6 @@ export function createFileService(config: FileServiceConfig) {
   async function readListBatch(stream: ListStream, batchSize: number): Promise<void> {
     const position = stream.position;
     if (position && stream.inGroup) {
-      const skip = stream.skip;
-      stream.skip = 0;
       const rows = await db.findMany<FileRecord>({
         model: 'files',
         where: [
@@ -470,7 +457,6 @@ export function createFileService(config: FileServiceConfig) {
         ],
         orderBy: [{ field: 'fileId', direction: 'asc' }],
         limit: batchSize,
-        ...(skip > 0 ? { offset: skip } : {}),
         namespace,
       });
       const last = rows[rows.length - 1];
@@ -528,31 +514,22 @@ export function createFileService(config: FileServiceConfig) {
   }
 
   /**
-   * Whether the `updatedAt` group at the head of the stream has at most
-   * `budget` rows. Reads ahead at most `budget + 1` rows of the group.
-   */
-  async function headGroupFits(stream: ListStream, budget: number, batchSize: number): Promise<boolean> {
-    const updatedAt = stream.buffer[0].updatedAt;
-    for (;;) {
-      let size = 0;
-      while (size < stream.buffer.length && stream.buffer[size].updatedAt === updatedAt) size += 1;
-      if (size > budget) return false;
-      if (size < stream.buffer.length || stream.done) return true;
-      await readListBatch(stream, batchSize);
-    }
-  }
-
-  /**
-   * The position a list cursor names. A tuple cursor names itself; a legacy
-   * cursor (a bare file ID) names that file, exactly, when the caller may list
-   * it. Any other cursor, including one whose file ID could not be bound in a
-   * store query, lists from the start, as before.
+   * The position a list cursor names. A sealed cursor names the position it
+   * seals, when this key sealed it for this caller; a tuple cursor names
+   * itself; a legacy cursor (a bare file ID) names that file, exactly, when
+   * the caller may list it. Any other cursor, including one whose values
+   * could not be bound in a store query, lists from the start, as before.
    */
   async function resolveListCursor(
     raw: string | undefined,
+    ctx: FileProviderContext,
     canList: (file: FileRecord) => Promise<boolean>,
   ): Promise<ListCursor | null> {
     if (!raw) return null;
+    if (listCursorSealer && isSealedListCursor(raw)) {
+      const sealed = await listCursorSealer.open(raw, listCursorBinding(ctx));
+      if (sealed) return toBoundListCursor(sealed.updatedAt, sealed.fileId);
+    }
     const tuple = tryParseCursor(raw);
     if (tuple) return tuple;
     if (!isCursorFileId(raw)) return null;
@@ -563,7 +540,18 @@ export function createFileService(config: FileServiceConfig) {
     });
     // A store comparing file IDs case-insensitively may return another file.
     if (!anchor || anchor.fileId !== raw || !(await canList(anchor))) return null;
-    return toListCursor({ updatedAt: anchor.updatedAt, fileId: anchor.fileId, skip: 0 });
+    return toListCursor(positionOf(anchor));
+  }
+
+  /**
+   * The cursor resuming after `file`, a row the caller can't list that a page
+   * ended on: its position sealed for the caller, or (only on the built-in
+   * path without a `listCursorKey`) in clear.
+   */
+  async function cursorAfterUnlisted(file: FileRecord, ctx: FileProviderContext): Promise<string> {
+    return listCursorSealer
+      ? listCursorSealer.seal(positionOf(file), listCursorBinding(ctx))
+      : encodeCursor(positionOf(file));
   }
 
   /**
@@ -628,10 +616,9 @@ export function createFileService(config: FileServiceConfig) {
    * two rows per grant chunk, and settles ties between rules in at most one
    * store query per listed row. Rows the store matched but the rules don't (a
    * store whose comparison is looser than FileFn's, such as a case-insensitive
-   * collation) are skipped and the merge reads on. Past `listScanLimit`
-   * skipped rows in a request, the page ends at the end of that row's
-   * `updatedAt` group, with a cursor past the group, so a cursor never names a
-   * row the caller can't list.
+   * collation) are skipped and the merge reads on. At the `listScanLimit`-th
+   * skipped row in a request the page ends, with a cursor after that row
+   * (sealed when the host gave a `listCursorKey`).
    */
   async function listBuiltIn(
     ctx: FileProviderContext,
@@ -640,15 +627,13 @@ export function createFileService(config: FileServiceConfig) {
     limit: number,
   ): Promise<{ files: FileRecord[]; nextCursor?: string }> {
     const pageRows = limit + 1;
-    // `skip` belongs to a custom authorizer's single scan; the rules never set it.
     const streams = builtInListFilters(ctx, readableGrantFileIds).map((rule) => ({
-      stream: listStream(rule.where, cursor, 0),
+      stream: listStream(rule.where, cursor),
       batch: rule.grant ? Math.min(2, pageRows) : pageRows,
     }));
     const files: FileRecord[] = [];
     const seen = new Set<string>();
     let skipped = 0;
-    let stopAfter: { updatedAt: string; cursor: string } | undefined;
     while (files.length <= limit) {
       const live: ListStream[] = [];
       for (const entry of streams) {
@@ -663,18 +648,14 @@ export function createFileService(config: FileServiceConfig) {
       }
       if (live.length === 0) break;
       const next = await firstInListOrder(live);
-      const file = next.buffer[0];
-      if (stopAfter && file.updatedAt !== stopAfter.updatedAt) {
-        return { files, nextCursor: stopAfter.cursor };
-      }
-      next.buffer.shift();
+      const file = next.buffer.shift()!;
       if (seen.has(file.fileId)) continue;
       seen.add(file.fileId);
       if (isListedByBuiltInRules(file, ctx, readableGrantFileIds)) {
         files.push(file);
-      } else if (++skipped >= listScanLimit && !stopAfter) {
-        const past = cursorPastTimestamp(file.updatedAt);
-        if (past) stopAfter = { updatedAt: file.updatedAt, cursor: past };
+      } else if (++skipped >= listScanLimit) {
+        // Every stream holds only rows after `file` now, so all resume there.
+        return { files, nextCursor: await cursorAfterUnlisted(file, ctx) };
       }
     }
     return listPage(files, limit);
@@ -683,13 +664,11 @@ export function createFileService(config: FileServiceConfig) {
   /**
    * One page for a custom authorizer: every file in list order, at most
    * `listScanLimit` `canRead` calls per request (checking a legacy cursor's
-   * file is not a scanned row). Whole `updatedAt` groups are scanned when they
-   * fit the budget left; the first group of a request is split when it is
-   * larger. A short page's cursor names the last file listed or sits past the
-   * last group scanned; inside a split group it names the last file listed
-   * there (or the group start) with `skip`, the rows scanned after it. So a
-   * cursor never names a file the caller can't read, and paging always moves
-   * forward.
+   * file is not a scanned row). When the limit is reached before the page is
+   * full, the cursor resumes after the last row scanned: it names that file
+   * when the caller can read it, and otherwise seals its position, so a cursor
+   * never discloses a file the caller can't read and paging always moves
+   * forward by the keyset.
    */
   async function listWithAuthorizer(
     ctx: FileProviderContext,
@@ -697,61 +676,28 @@ export function createFileService(config: FileServiceConfig) {
     raw: string | undefined,
     limit: number,
   ): Promise<{ files: FileRecord[]; nextCursor?: string }> {
-    const cursor = await resolveListCursor(raw, (file) => canReadFile(file, ctx, readableGrantFileIds));
+    const cursor = await resolveListCursor(raw, ctx, (file) => canReadFile(file, ctx, readableGrantFileIds));
     const batchSize = Math.min(listScanLimit, limit) + 1;
     const stream = listStream([], cursor);
     const readable: FileRecord[] = [];
-    // Where the scan resumes without naming a denied file: after `fileId` in
-    // the `updatedAt` group being scanned, past `skip` denied rows.
-    let resume: ListPosition | null = cursor
-      ? { updatedAt: cursor.bound, fileId: cursor.fileId, skip: cursor.skip }
-      : null;
     let last: { file: FileRecord; readable: boolean } | undefined;
-    let calls = 0;
-    for (;;) {
+    for (let calls = 0; ; calls += 1) {
       await fillListStream(stream, 1, batchSize);
-      const head = stream.buffer[0];
+      const head = stream.buffer.shift();
       if (!head) return { files: readable };
-      const startsGroup = head.updatedAt !== resume?.updatedAt;
-      if (
-        calls >= listScanLimit
-        || (startsGroup && calls > 0 && !(await headGroupFits(stream, listScanLimit - calls, batchSize)))
-      ) {
-        return { files: readable, nextCursor: scanStopCursor(last, startsGroup, resume) };
+      if (calls >= listScanLimit && last) {
+        const nextCursor = last.readable
+          ? encodeCursor(positionOf(last.file))
+          : await cursorAfterUnlisted(last.file, ctx);
+        return { files: readable, nextCursor };
       }
-      if (startsGroup) resume = { updatedAt: head.updatedAt, fileId: '', skip: 0 };
-      stream.buffer.shift();
-      calls += 1;
       const allowed = await canReadFile(head, ctx, readableGrantFileIds);
       last = { file: head, readable: allowed };
       if (allowed) {
-        resume = { ...positionOf(head), skip: 0 };
         readable.push(head);
         if (readable.length > limit) return listPage(readable, limit);
-      } else {
-        resume!.skip += 1;
       }
     }
-  }
-
-  /**
-   * Where a scan stopped by `listScanLimit` resumes. Inside a group, at
-   * `resume`; at a group boundary, after the last file scanned when it was
-   * listed, otherwise past its whole `updatedAt` group (or at `resume` when
-   * that timestamp is not a date).
-   */
-  function scanStopCursor(
-    last: { file: FileRecord; readable: boolean } | undefined,
-    groupFinished: boolean,
-    resume: ListPosition | null,
-  ): string | undefined {
-    if (!resume) return undefined;
-    if (last && groupFinished) {
-      if (last.readable) return encodeCursor(positionOf(last.file));
-      const past = cursorPastTimestamp(last.file.updatedAt);
-      if (past) return past;
-    }
-    return encodeCursor(resume);
   }
 
   function listPage(files: FileRecord[], limit: number): { files: FileRecord[]; nextCursor?: string } {
@@ -900,6 +846,7 @@ export function createFileService(config: FileServiceConfig) {
       // The store selects what the built-in rules allow, a page per rule.
       const cursor = await resolveListCursor(
         options.cursor,
+        ctx,
         async (file) => isListedByBuiltInRules(file, ctx, readableGrantFileIds),
       );
       return listBuiltIn(ctx, readableGrantFileIds, cursor, limit);

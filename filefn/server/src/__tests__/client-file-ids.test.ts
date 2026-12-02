@@ -226,6 +226,7 @@ function createApp(options: {
   const database = options.database ?? memoryAdapter();
   const fileFn = (options.createFileFn ?? createFileFn)({
     database,
+    listCursorKey: 'test-list-cursor-key-not-a-real-secret',
     authorizer: options.authorizer ?? (options.grants ? createDefaultAuthorizer({ db: database }) : undefined),
     storage: fixture.storage,
     policies: [{ name: 'doc', contentTypes: ['text/plain'], visibility: 'private' }],

@@ -10,6 +10,7 @@ import { createEventEmitter, type FileFnEventEmitter, type FileFnObservationEven
 import { createUploadSessionService, type QuotaProvider, type UploadSessionService } from './upload-sessions/service.js';
 import { createUploadSessionRoutes } from './upload-sessions/routes.js';
 import { createFileService, type Authorizer, type FileService } from './files/service.js';
+import type { ListCursorKey } from './files/list-cursor.js';
 import { createFileRoutes } from './files/routes.js';
 import { createDeduplicationService } from './dedup/service.js';
 import { createGrantsService, type GrantsService } from './authz/grants.service.js';
@@ -79,13 +80,25 @@ export interface FileFnConfig {
    * hands to `authorizer.canRead` (default 500), besides checking the file a
    * legacy file-ID cursor names. When the limit is reached before the page is
    * full, the response holds the files found so far and a `nextCursor` to
-   * continue from, which never names a file the caller can't read. Without a
-   * custom authorizer the store selects the readable files itself; past this
-   * many rows that the store matched but FileFn's read rules don't (a store
-   * whose comparison is looser, such as a case-insensitive collation), the
-   * page ends with the `updatedAt` group of the last such row.
+   * continue from. Without a custom authorizer the store selects the readable
+   * files itself; at this many rows that the store matched but FileFn's read
+   * rules don't (a store whose comparison is looser, such as a
+   * case-insensitive collation), the page ends.
    */
   listScanLimit?: number;
+  /**
+   * A secret of at least 32 bytes (a string counts its UTF-8 bytes) that seals
+   * list cursors. When a list page ends on a row the caller can't list, its
+   * `nextCursor` carries that row's position encrypted and authenticated with
+   * AES-256-GCM for this caller, so it reveals nothing about the row and only
+   * this server (with this key) can resume from it. Required with a custom
+   * `authorizer`: `createFileFn` throws without it. Without a custom
+   * authorizer it is optional; such a cursor is only issued on a store whose
+   * comparison is looser than FileFn's, and without a key it names the row's
+   * position in clear. Changing the key makes outstanding sealed cursors list
+   * from the start.
+   */
+  listCursorKey?: ListCursorKey;
   /**
    * Share links. `enabled: false` removes the share-link routes (creating,
    * listing, revoking and downloading); `requireAuth` makes every new link
@@ -205,6 +218,7 @@ export function createFileFn(config: FileFnConfig): FileFn {
     observability,
     authorizer,
     listScanLimit,
+    listCursorKey,
     namespace = 'filefn',
     basePath,
     runtime,
@@ -294,6 +308,7 @@ export function createFileFn(config: FileFnConfig): FileFn {
     quota,
     authorizer,
     listScanLimit,
+    listCursorKey,
     namespace,
     signedUrlTtlSeconds,
     databaseIdentity: inputDatabase,
@@ -640,6 +655,7 @@ export type { AuthConfig, AuthProvider, FileFnPrincipal } from './auth.js';
 export { createUploadSessionService } from './upload-sessions/service.js';
 export type { QuotaProvider, UploadSessionService, CreateSessionInput, UploadSession } from './upload-sessions/service.js';
 export { createFileService } from './files/service.js';
+export type { ListCursorKey } from './files/list-cursor.js';
 export type { FileService, FileRecord, FileVersionRecord, Authorizer } from './files/service.js';
 export { DEFAULT_IMPORT_POLICY } from './files/import.js';
 export type { ImportObjectInput, ImportObjectResult } from './files/import.js';

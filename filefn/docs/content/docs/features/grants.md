@@ -19,6 +19,8 @@ const authorizer = createDefaultAuthorizer({ db, namespace: "filefn" });
 const fileFn = createFileFn({
   db, storage,
   authorizer,
+  // A configured authorizer needs a secret to seal list cursors.
+  listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY!,
 });
 ```
 

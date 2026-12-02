@@ -44,6 +44,7 @@ interface FileFn extends FileProvider {
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
 | `authorizer` | `Authorizer` | default | Permission resolution. |
 | `listScanLimit` | `number` | `500` | With a custom `authorizer`, the most files one list request asks it about (with the built-in rules, the most store rows it skips); a page cut short returns a `nextCursor`. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listCursorKey` | `string \| Uint8Array` | — | Secret (at least 32 bytes) sealing list cursors that end on a file the caller can't read. Required with a custom `authorizer`. See [Listing](/docs/core-concepts/visibility#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
 | `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](/docs/recipes/cloudflare-workers). |
 | `runtime` | `{ defer?(work: Promise<unknown>): void }` | undefined | Receives background work (queue-less processing, observability event delivery); wire to `ctx.waitUntil` on Workers. |
@@ -243,10 +244,10 @@ const authorizer = composeAuthorizers([
   createDefaultAuthorizer({ db, namespace: "filefn" }),
 ]);
 
-const fileFn = createFileFn({ db, storage, authorizer });
+const fileFn = createFileFn({ db, storage, authorizer, listCursorKey: process.env.FILEFN_LIST_CURSOR_KEY! });
 ```
 
-A custom authorizer decides each listed file too: `GET /` asks it about at most `listScanLimit` files (default 500) per request, so a page can come back short with a `nextCursor`. Clients keep paging until `nextCursor` is absent.
+A custom authorizer decides each listed file too: `GET /` asks it about at most `listScanLimit` files (default 500) per request, so a page can come back short with a `nextCursor`. Clients keep paging until `nextCursor` is absent. A custom authorizer needs a `listCursorKey` (at least 32 bytes, kept secret): a cursor that ends on a file the caller can't read is sealed with it, so it reveals nothing about that file. `createFileFn` throws without one.
 
 ## Authoring a custom QuotaProvider
 

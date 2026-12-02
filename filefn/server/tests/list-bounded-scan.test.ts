@@ -3,7 +3,7 @@ import type { Adapter, FindManyParams, WhereClause } from '@superfunctions/db';
 import type { FileProviderContext } from '@superfunctions/files';
 import { describe, expect, it } from 'vitest';
 import { createFileFn, getSchema, type Authorizer, type FileRecord } from '../src/index.js';
-import { createFileService } from '../src/files/service.js';
+import { createFileService, type FileServiceConfig } from '../src/files/service.js';
 import { createEventEmitter } from '../src/events.js';
 
 // FILE-99 (audit F-10): `GET /` does bounded work per request. The built-in
@@ -159,12 +159,18 @@ async function seed(db: Adapter, files: FileRecord[], grants: Record<string, unk
   if (grants.length > 0) await db.createMany({ model: 'filePermissions', data: grants, namespace: NAMESPACE });
 }
 
-function service(db: Adapter, options: { authorizer?: Authorizer; listScanLimit?: number } = {}) {
+/** A made-up list cursor key for these tests; `listCursorKey: undefined` leaves a service without one. */
+const LIST_CURSOR_KEY = 'test-list-cursor-key-not-a-real-secret';
+
+type ServiceOptions = Pick<FileServiceConfig, 'authorizer' | 'listScanLimit' | 'listCursorKey'>;
+
+function service(db: Adapter, options: ServiceOptions = {}) {
   return createFileService({
     db,
     storage: { capabilities: { signedDownloadUrls: true } } as any,
     events: createEventEmitter(),
     namespace: NAMESPACE,
+    listCursorKey: LIST_CURSOR_KEY,
     ...options,
   });
 }
@@ -195,6 +201,24 @@ async function listAllPages(
 
 function decodeCursor(cursor: string): { updatedAt: string; fileId: string } {
   return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+}
+
+/**
+ * Checks that a page's cursor discloses no row the caller can't list: it is a
+ * tuple naming a listed file, or sealed, and then neither its text nor its
+ * decoded bytes hold any of `hidden` (file IDs and timestamps of such rows).
+ */
+function expectUndisclosing(cursor: string | undefined, listed: string[], hidden: string[]) {
+  if (!cursor) return;
+  if (!cursor.startsWith('lc1.')) {
+    expect(listed).toContain(decodeCursor(cursor).fileId);
+    return;
+  }
+  const bytes = Buffer.from(cursor.slice(4), 'base64url').toString('latin1');
+  for (const value of hidden) {
+    expect(cursor).not.toContain(value);
+    expect(bytes).not.toContain(value);
+  }
 }
 
 const alice: FileProviderContext = { principalId: 'user_alice', tenantId: 'org_a' };
@@ -504,42 +528,70 @@ describe('listFiles with the built-in read rules on large or unusual stores (FIL
     },
   );
 
-  it.each([
-    { listScanLimit: undefined, tied: false, firstPage: ['file_org_a_old'] },
-    { listScanLimit: 5, tied: false, firstPage: [] },
-    { listScanLimit: 5, tied: true, firstPage: [] },
-  ])('keeps paging past rows a case-insensitive store matched but the rules drop (listScanLimit $listScanLimit, tied $tied)', async ({
-    listScanLimit,
-    tied,
-    firstPage,
-  }) => {
-    const { db } = countingDb({ caseInsensitive: ['tenantId', 'ownerId'] });
-    const upper = Array.from({ length: 30 }, (_, i) => `file_upper_${i}`);
-    await seed(db, [
-      // Newer public files of tenant `ORG_A`, which `org_a` matches only case-insensitively.
-      ...upper.map((fileId, i) =>
-        fileRow({ fileId, ownerId: 'user_bob', tenantId: 'ORG_A', visibility: 'public', updatedAt: at(tied ? 100 : 100 + i) })),
+  // A store matching `tenantId` and `ownerId` case-insensitively returns rows
+  // of tenant `ORG_A` to a caller in `org_a`; the rules drop them.
+  async function looseStore(upper: FileRecord[]) {
+    const counting = countingDb({ caseInsensitive: ['tenantId', 'ownerId'] });
+    await seed(counting.db, [
+      ...upper,
       fileRow({ fileId: 'file_org_a_old', ownerId: 'user_bob', tenantId: 'org_a', visibility: 'public', updatedAt: at(1) }),
     ]);
-    const files = service(db, { listScanLimit });
+    return counting;
+  }
+  const upperRow = (fileId: string, updatedAt: string) =>
+    fileRow({ fileId, ownerId: 'user_bob', tenantId: 'ORG_A', visibility: 'public', updatedAt });
+
+  it.each([
+    { listScanLimit: undefined, tied: false, listCursorKey: LIST_CURSOR_KEY, firstPage: ['file_org_a_old'] },
+    { listScanLimit: 5, tied: false, listCursorKey: LIST_CURSOR_KEY, firstPage: [] },
+    { listScanLimit: 5, tied: true, listCursorKey: LIST_CURSOR_KEY, firstPage: [] },
+    { listScanLimit: 5, tied: true, listCursorKey: undefined, firstPage: [] },
+  ])('keeps paging past rows a case-insensitive store matched but the rules drop (listScanLimit $listScanLimit, tied $tied, key $listCursorKey)', async ({
+    listScanLimit,
+    tied,
+    listCursorKey,
+    firstPage,
+  }) => {
+    const upper = Array.from({ length: 30 }, (_, i) => upperRow(`file_upper_${i}`, at(tied ? 100 : 100 + i)));
+    const { db } = await looseStore(upper);
+    const files = service(db, { listScanLimit, listCursorKey });
+    const hidden = [...new Set(upper.flatMap((file) => [file.fileId, file.updatedAt]))];
     const list: Lister = async (ctx, options) => {
       const page = await files.listFiles(ctx, options);
-      // A cursor names a listed file or a timestamp, never a dropped row.
-      if (page.nextCursor) expect(upper).not.toContain(decodeCursor(page.nextCursor).fileId);
+      if (listCursorKey) expectUndisclosing(page.nextCursor, ['file_org_a_old'], hidden);
       return page;
     };
 
     const first = await list(alice, { limit: 1 });
     expect(first.files.map((file) => file.fileId)).toEqual(firstPage);
     if (firstPage.length === 0) {
-      // The page stopped at the end of the skipped row's updatedAt group.
-      expect(decodeCursor(first.nextCursor!)).toEqual({
-        updatedAt: new Date(Date.parse(at(tied ? 100 : 125)) - 1).toISOString(),
-        fileId: '',
-      });
+      if (listCursorKey) {
+        expect(first.nextCursor!.startsWith('lc1.')).toBe(true);
+      } else {
+        // Without a key the page ends after the fifth dropped row, named in clear (documented).
+        expect(decodeCursor(first.nextCursor!)).toEqual({ updatedAt: at(100), fileId: 'file_upper_12' });
+      }
     }
     const pages = await listAllPages(list, alice, 1);
     expect(pages.flat()).toEqual(['file_org_a_old']);
+  });
+
+  it('reads at most listScanLimit plus two pages of rows per request through 10,000 tied rows the rules drop', async () => {
+    const upper = Array.from({ length: 10_000 }, (_, i) => upperRow(`file_upper_${String(i).padStart(5, '0')}`, at(100)));
+    const { db, reads, reset } = await looseStore(upper);
+    const files = service(db, { listScanLimit: 500 });
+    const rowsPerPage: number[] = [];
+
+    const pages = await listAllPages(async (ctx, options) => {
+      reset();
+      const page = await files.listFiles(ctx, options);
+      rowsPerPage.push(reads.fileRows);
+      return page;
+    }, alice, 20);
+
+    expect(pages.flat()).toEqual(['file_org_a_old']);
+    expect(pages).toHaveLength(21);
+    expect(Math.max(...rowsPerPage)).toBeLessThanOrEqual(500 + 2 * 21);
   });
 });
 
@@ -547,7 +599,7 @@ describe('listFiles with a custom authorizer (FILE-99)', () => {
   // Every other file (by list position) is readable; pairs of files share an
   // `updatedAt`, so scan-limit stops fall on tie groups too.
   async function alternatingStore(count: number) {
-    const { db, reads } = countingDb();
+    const { db, reads, reset } = countingDb();
     const files: FileRecord[] = [];
     for (let i = 0; i < count; i += 1) {
       files.push(fileRow({
@@ -559,6 +611,7 @@ describe('listFiles with a custom authorizer (FILE-99)', () => {
     }
     await seed(db, files);
     const allowed = files.filter((_, i) => i % 2 === 0).map((file) => file.fileId);
+    const denied = files.filter((_, i) => i % 2 === 1).map((file) => file.fileId);
     let calls = 0;
     const authorizer: Authorizer = {
       async canRead(file) {
@@ -568,27 +621,35 @@ describe('listFiles with a custom authorizer (FILE-99)', () => {
       async canWrite() { return false; },
       async canDelete() { return false; },
     };
-    return { db, reads, allowed, authorizer, takeCalls: () => { const n = calls; calls = 0; return n; } };
+    return { db, reads, reset, allowed, denied, authorizer, takeCalls: () => { const n = calls; calls = 0; return n; } };
+  }
+
+  /** A tie group of `count` files at one `updatedAt`, as a bulk import leaves, plus one older file; `readable(i)` picks the allowed ones. */
+  async function tieGroupStore(count: number, readable: (i: number) => boolean) {
+    const store = await alternatingStore(0);
+    const files = Array.from({ length: count }, (_, i) =>
+      fileRow({ fileId: `file_import_${String(i).padStart(5, '0')}`, ownerId: 'user_bob', updatedAt: at(500) }));
+    await seed(store.db, [...files, fileRow({ fileId: 'file_older', ownerId: 'user_bob', updatedAt: at(400) })]);
+    store.allowed.push(...files.filter((_, i) => readable(i)).map((file) => file.fileId), 'file_older');
+    store.denied.push(...files.filter((_, i) => !readable(i)).map((file) => file.fileId));
+    return store;
   }
 
   it('scans at most listScanLimit rows per request and pages through every allowed file once', async () => {
-    const { db, allowed, authorizer, takeCalls } = await alternatingStore(40);
+    const { db, allowed, denied, authorizer, takeCalls } = await alternatingStore(40);
     const fileFn = createFileFn({
       database: db,
       storage: { capabilities: { signedDownloadUrls: true } } as any,
       namespace: NAMESPACE,
       authorizer,
       listScanLimit: 7,
+      listCursorKey: LIST_CURSOR_KEY,
     });
     const list: Lister = async (ctx, options) => {
       const page = await fileFn.listFiles(options, ctx) as { files: FileRecord[]; nextCursor?: string };
       // Never more than the limit of rows per request.
       expect(takeCalls()).toBeLessThanOrEqual(7);
-      // A partial page's cursor names a position, never a file the caller can't read.
-      if (page.nextCursor) {
-        const { fileId } = decodeCursor(page.nextCursor);
-        expect(fileId === '' || page.files.some((file) => file.fileId === fileId)).toBe(true);
-      }
+      expectUndisclosing(page.nextCursor, page.files.map((file) => file.fileId), denied);
       return page;
     };
 
@@ -605,39 +666,78 @@ describe('listFiles with a custom authorizer (FILE-99)', () => {
   it.each([
     { pattern: 'every other file readable', readable: (i: number) => i % 2 === 0 },
     { pattern: 'the first 40 files denied', readable: (i: number) => i >= 40 && i % 2 === 0 },
-  ])('splits an updatedAt group larger than listScanLimit and reaches every allowed file once ($pattern)', async ({ readable }) => {
-    const { db, authorizer, allowed, takeCalls } = await alternatingStore(0);
-    const files: FileRecord[] = Array.from({ length: 1_000 }, (_, i) =>
-      fileRow({ fileId: `file_import_${String(i).padStart(4, '0')}`, ownerId: 'user_bob', updatedAt: at(500) }));
-    await seed(db, [...files, fileRow({ fileId: 'file_older', ownerId: 'user_bob', updatedAt: at(400) })]);
-    allowed.push(...files.filter((_, i) => readable(i)).map((file) => file.fileId), 'file_older');
+  ])('pages through an updatedAt group larger than listScanLimit, every allowed file once ($pattern)', async ({ readable }) => {
+    const { db, reads, reset, authorizer, allowed, denied, takeCalls } = await tieGroupStore(1_000, readable);
     const list = service(db, { authorizer, listScanLimit: 7 });
 
     const pages = await listAllPages(async (ctx, options) => {
+      reset();
       const page = await list.listFiles(ctx, options);
       expect(takeCalls()).toBeLessThanOrEqual(7);
-      // Inside the group the cursor names a listed file (or the group start)
-      // and how many rows after it were scanned, never a denied file.
-      if (page.nextCursor) {
-        const { fileId } = decodeCursor(page.nextCursor);
-        expect(fileId === '' || allowed.includes(fileId)).toBe(true);
-      }
+      // The rows scanned and one more, read 8 at a time, plus one backward batch.
+      expect(reads.fileRows).toBeLessThanOrEqual(7 + 2 * 8);
+      expectUndisclosing(page.nextCursor, page.files.map((file) => file.fileId), denied);
       return page;
     }, alice, 20, 400);
 
     expect(pages.flat()).toEqual(allowed);
   });
 
+  // A client may send any tuple, including one with the `skip` an unreleased
+  // build wrote; the server resumes by the keyset only.
+  it.each([
+    { start: 'no cursor', cursor: undefined },
+    {
+      start: 'a forged cursor at the group start with a huge skip',
+      cursor: Buffer.from(JSON.stringify({ updatedAt: at(500), fileId: '', skip: Number.MAX_SAFE_INTEGER })).toString('base64url'),
+    },
+  ])('reads a bounded count per request through 10,000 tied denied rows from $start', async ({ cursor }) => {
+    const { db, reads, reset, authorizer, denied, takeCalls } = await tieGroupStore(10_000, () => false);
+    const list = service(db, { authorizer, listScanLimit: 100 });
+    const rowsPerPage: number[] = [];
+
+    const pages = await listAllPages(async (ctx, options) => {
+      reset();
+      const page = await list.listFiles(ctx, options);
+      rowsPerPage.push(reads.fileRows);
+      expect(takeCalls()).toBeLessThanOrEqual(100);
+      return page;
+    }, alice, 20, 200, cursor);
+
+    expect(pages.flat()).toEqual(['file_older']);
+    expect(pages).toHaveLength(101);
+    expect(Math.max(...rowsPerPage)).toBeLessThanOrEqual(100 + 2 * 21);
+    expect(denied).toHaveLength(10_000);
+  });
+
+  it('loses no readable file when rows scanned before a sealed cursor are deleted', async () => {
+    const { db, authorizer, allowed, denied } = await tieGroupStore(30, (i) => i % 2 === 0);
+    const list = service(db, { authorizer, listScanLimit: 4 });
+
+    const first = await list.listFiles(alice, { limit: 20 });
+    expect(first.files.map((file) => file.fileId)).toEqual(allowed.slice(0, 2));
+    // The fourth row scanned was denied, so the cursor seals its position.
+    expect(first.nextCursor!.startsWith('lc1.')).toBe(true);
+    // Every row scanned so far goes away, the denied one the cursor seals too.
+    for (const fileId of [...allowed.slice(0, 2), ...denied.slice(0, 2)]) {
+      await db.delete({ model: 'files', where: [{ field: 'fileId', operator: 'eq', value: fileId }], namespace: NAMESPACE });
+    }
+
+    const rest = await listAllPages((ctx, options) => list.listFiles(ctx, options), alice, 20, 200, first.nextCursor);
+    expect(rest.flat()).toEqual(allowed.slice(2));
+  });
+
   it('checks a legacy cursor\'s file besides listScanLimit and moves forward from it', async () => {
-    const { db, authorizer, allowed, takeCalls } = await alternatingStore(12);
+    const { db, authorizer, allowed, denied, takeCalls } = await alternatingStore(12);
     const list = service(db, { authorizer, listScanLimit: 1 });
 
     const fromLegacy = await list.listFiles(alice, { limit: 5, cursor: allowed[0] });
     // The anchor check plus one scanned row.
     expect(takeCalls()).toBe(2);
     expect(fromLegacy.files).toEqual([]);
-    // Past the group of the denied file it scanned, naming neither file.
-    expect(decodeCursor(fromLegacy.nextCursor!)).toEqual({ updatedAt: new Date(BASE_MS + 12_000 - 1).toISOString(), fileId: '' });
+    // After the denied file it scanned, sealed.
+    expect(fromLegacy.nextCursor!.startsWith('lc1.')).toBe(true);
+    expectUndisclosing(fromLegacy.nextCursor, [], denied);
 
     const rest = await listAllPages(async (ctx, options) => {
       const page = await list.listFiles(ctx, options);
@@ -678,7 +778,7 @@ describe('listFiles with a custom authorizer (FILE-99)', () => {
     const first = await list.listFiles(alice, { limit: 20 });
     expect(takeCalls()).toBe(500);
     expect(first.files).toEqual([]);
-    expect(decodeCursor(first.nextCursor!)).toEqual({ updatedAt: new Date(BASE_MS + 501_000 - 1).toISOString(), fileId: '' });
+    expectUndisclosing(first.nextCursor, [], files.flatMap((file) => [file.fileId, file.updatedAt]));
 
     const second = await list.listFiles(alice, { limit: 20, cursor: first.nextCursor });
     expect(takeCalls()).toBe(1);
@@ -690,6 +790,75 @@ describe('listFiles with a custom authorizer (FILE-99)', () => {
   });
 });
 
+describe('sealed list cursors (FILE-99)', () => {
+  const denyAll: Authorizer = {
+    async canRead(file) { return file.fileId.startsWith('file_ok'); },
+    async canWrite() { return false; },
+    async canDelete() { return false; },
+  };
+  const bob: FileProviderContext = { principalId: 'user_bob', tenantId: 'org_a' };
+
+  /** Two denied files, then two readable ones; with listScanLimit 2 the first page ends on a denied row. */
+  async function sealedStart(options: ServiceOptions = {}) {
+    const db = memoryAdapter();
+    await seed(db, ['file_no_1', 'file_no_2', 'file_ok_1', 'file_ok_2'].map((fileId, i) =>
+      fileRow({ fileId, ownerId: 'user_bob', updatedAt: at(10 - i) })));
+    const files = service(db, { authorizer: denyAll, listScanLimit: 2, ...options });
+    const first = await files.listFiles(alice, { limit: 5 });
+    expect(first.files).toEqual([]);
+    return { db, files, cursor: first.nextCursor! };
+  }
+
+  it('resumes for the caller it was sealed for, after the denied row', async () => {
+    const { files, cursor } = await sealedStart();
+    expectUndisclosing(cursor, [], ['file_no_1', 'file_no_2', at(9), at(10)]);
+    const next = await files.listFiles(alice, { limit: 5, cursor });
+    expect(next.files.map((file) => file.fileId)).toEqual(['file_ok_1', 'file_ok_2']);
+  });
+
+  it('opens with the same key given as bytes', async () => {
+    const { db, cursor } = await sealedStart();
+    const bytesKeyed = service(db, { authorizer: denyAll, listScanLimit: 2, listCursorKey: new TextEncoder().encode(LIST_CURSOR_KEY) });
+    const next = await bytesKeyed.listFiles(alice, { limit: 5, cursor });
+    expect(next.files.map((file) => file.fileId)).toEqual(['file_ok_1', 'file_ok_2']);
+  });
+
+  it.each([
+    { change: 'another caller', ctx: bob, mutate: (cursor: string) => cursor, key: LIST_CURSOR_KEY },
+    { change: 'another tenant', ctx: { ...alice, tenantId: 'org_b' }, mutate: (cursor: string) => cursor, key: LIST_CURSOR_KEY },
+    { change: 'another key', ctx: alice, mutate: (cursor: string) => cursor, key: 'test-list-cursor-key-rotated-for-tests' },
+    {
+      change: 'a changed byte',
+      ctx: alice,
+      mutate: (cursor: string) => `${cursor.slice(0, -2)}${cursor.endsWith('AA') ? 'AB' : 'AA'}`,
+      key: LIST_CURSOR_KEY,
+    },
+    { change: 'a cut cursor', ctx: alice, mutate: (cursor: string) => cursor.slice(0, 20), key: LIST_CURSOR_KEY },
+  ])('lists from the start for a sealed cursor used by $change', async ({ ctx, mutate, key }) => {
+    const { db, cursor } = await sealedStart();
+    const files = service(db, { authorizer: denyAll, listScanLimit: 2, listCursorKey: key });
+    const fresh = await files.listFiles(ctx, { limit: 5 });
+
+    const page = await files.listFiles(ctx, { limit: 5, cursor: mutate(cursor) });
+
+    expect(page.files).toEqual(fresh.files);
+    expect(page.files).toEqual([]);
+  });
+
+  it('requires a key of at least 32 bytes with a custom authorizer', () => {
+    expect(() => service(memoryAdapter(), { authorizer: denyAll, listCursorKey: undefined }))
+      .toThrow('listCursorKey is required with a custom authorizer');
+    expect(() => createFileFn({
+      database: memoryAdapter(),
+      storage: { capabilities: { signedDownloadUrls: true } } as any,
+      authorizer: denyAll,
+    })).toThrow('listCursorKey is required with a custom authorizer');
+    expect(() => service(memoryAdapter(), { authorizer: denyAll, listCursorKey: 'test-key-too-short' }))
+      .toThrow('listCursorKey must be at least 32 bytes');
+    // The built-in rules need no key.
+    expect(() => service(memoryAdapter(), { listCursorKey: undefined })).not.toThrow();
+  });
+});
 
 describe('files schema list indexes (FILE-99)', () => {
   /** A read's filter and order, e.g. `ownerId eq, tenantId eq, updatedAt lt | updatedAt desc, fileId desc`. */
@@ -737,6 +906,8 @@ describe('files schema list indexes (FILE-99)', () => {
     expect([...shapes].filter((shape) => !served.has(shape))).toEqual([]);
     expect(shapes).toContain('fileId in | fileId asc');
     expect(fileReads.every((read) => typeof read.limit === 'number' && read.limit <= 8)).toBe(true);
+    // Resuming is by the keyset only, never a positional offset.
+    expect(fileReads.every((read) => read.offset === undefined)).toBe(true);
 
     // Each rule's equality prefix leads an index ending in (updatedAt, fileId).
     const indexes = getSchema().schemas.find((table) => table.modelName === 'files')!.indexes!;
