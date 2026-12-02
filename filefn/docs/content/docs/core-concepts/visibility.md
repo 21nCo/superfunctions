@@ -39,15 +39,17 @@ Private files require:
 
 ## Listing
 
-`GET /` lists files newest first (by `updatedAt`, then by file ID) and pages with `nextCursor`. With the built-in read rules (no custom `authorizer`), it lists:
+`GET /` lists files newest first by `updatedAt`, then by file ID in code-unit order (so `file_B` comes before `file_a`), and pages with `nextCursor`. With the built-in read rules (no custom `authorizer`), it lists:
 
 - public files of the caller's tenant, and shared files of the caller's tenant when the caller has one;
 - the caller's own files in their tenant (a guest owns nothing);
 - files named by the caller's unexpired read grants, including tenant grants.
 
-A caller without a tenant matches files without one, so a guest lists the public files that have no tenant. A public file of another tenant stays downloadable by its URL but is not listed. The database query applies these rules, so a request reads about one page of rows per rule plus the caller's grants, however large the store is.
+A caller without a tenant matches files without one, so a guest lists the public files that have no tenant. A public file of another tenant stays downloadable by its URL but is not listed. The database query applies these rules, so a request reads about one page of rows per rule (grants are read 90 file IDs per query) plus the caller's grants, however large the store is, including when many files share one `updatedAt` (as a bulk import with one `createdAt` leaves them). The query pages by `(updatedAt, fileId)` and relies on the store comparing file IDs in code-unit order, which SQLite, D1, the memory adapter and a Postgres `C` collation do. If the store's comparison is looser than FileFn's (a case-insensitive collation, say), rows it matches that the rules don't are skipped; after `listScanLimit` such rows a request returns what it has and a `nextCursor`.
 
-With a custom `authorizer`, FileFn asks `authorizer.canRead` (and the caller's grants) about each file in list order, at most `listScanLimit` files per request (default 500). When it reaches the limit before the page is full, the response holds the files found so far and a `nextCursor`: keep paging until `nextCursor` is absent, even after a short or empty page. Such a cursor records how far the scan got (a timestamp), never the ID of a file the caller cannot read. Files that share one `updatedAt` are scanned together, so a request can scan past the limit only when its first such group is larger than the limit.
+`getSchema()` declares indexes for these reads (`<namespace>_files_list_idx`, `<namespace>_files_tenant_list_idx` and `<namespace>_files_owner_list_idx`); regenerate and apply your migrations to add them.
+
+With a custom `authorizer`, FileFn asks `authorizer.canRead` (and the caller's grants) about each file in list order, at most `listScanLimit` files per request (default 500). When it reaches the limit before the page is full, the response holds the files found so far and a `nextCursor`: keep paging until `nextCursor` is absent, even after a short or empty page. Files that share one `updatedAt` are scanned together, so such a cursor records how far the scan got (a timestamp), not the ID of a file the caller cannot read. Only a group of files sharing one `updatedAt` that is larger than the whole limit is split across requests; the cursor then names the last file scanned in it.
 
 Cursors from earlier versions, including a bare file ID, still work.
 

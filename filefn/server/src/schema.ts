@@ -27,6 +27,12 @@ export function getSchema(options: FileFnSchemaOptions = {}): { version: number;
     indexes: [
       { name: `${ns}_files_owner_idx`, fields: ['ownerId'] },
       { name: `${ns}_files_tenant_idx`, fields: ['tenantId'] },
+      // List order (`updatedAt` newest first, then file ID) for `GET /`: the
+      // whole store with a custom authorizer, and each built-in read rule
+      // (public or shared files of a tenant, a caller's own files there).
+      { name: `${ns}_files_list_idx`, fields: ['updatedAt', 'fileId'] },
+      { name: `${ns}_files_tenant_list_idx`, fields: ['tenantId', 'visibility', 'updatedAt', 'fileId'] },
+      { name: `${ns}_files_owner_list_idx`, fields: ['ownerId', 'tenantId', 'updatedAt', 'fileId'] },
     ],
   };
 

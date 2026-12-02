@@ -79,7 +79,10 @@ export interface FileFnConfig {
    * hands to `authorizer.canRead` (default 500). When the limit is reached
    * before the page is full, the response holds the files found so far and a
    * `nextCursor` to continue from. Without a custom authorizer the store
-   * selects the readable files itself and this limit does not apply.
+   * selects the readable files itself; the limit then bounds the rows a
+   * request skips because the store matched them but FileFn's read rules
+   * don't (a store whose comparison is looser, such as a case-insensitive
+   * collation).
    */
   listScanLimit?: number;
   /**

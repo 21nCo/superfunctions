@@ -27,6 +27,7 @@ function createDb(files: any[]): Adapter {
       if (clause.operator === 'eq' && value !== clause.value) return false;
       if (clause.operator === 'ne' && value === clause.value) return false;
       if (clause.operator === 'lt' && !(value < clause.value)) return false;
+      if (clause.operator === 'gt' && !(value > clause.value)) return false;
       if (clause.operator === 'in' && !clause.value.includes(value)) return false;
     }
     return true;
@@ -53,6 +54,11 @@ function createDb(files: any[]): Adapter {
     async findMany(params) {
       const table = getTable(params.model);
       const rows = Array.from(table.values()).filter((row) => matches(row, params.where));
+      // Like a store, order before the limit (FILE-99 pages in the store).
+      for (const order of [...(params.orderBy ?? [])].reverse()) {
+        const sign = order.direction === 'desc' ? -1 : 1;
+        rows.sort((a, b) => (a[order.field] < b[order.field] ? -sign : a[order.field] > b[order.field] ? sign : 0));
+      }
       return params.limit ? rows.slice(0, params.limit) : rows;
     },
     async update(params) {
