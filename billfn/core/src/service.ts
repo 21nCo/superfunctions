@@ -1075,19 +1075,13 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         deps,
         job,
         assertLease,
-        async (provider, providerEventId) => {
+        (provider, providerEventId) =>
           // A history event whose refund settlement was deferred is retried as its own webhook event job, until its
-          // event's settlement deadline (`webhookRetryExhausted`), whatever the history cursor does. It is recorded
-          // unqueued and marked queued only once it is on the queue: an interrupted handoff leaves it for the next
-          // backfill to queue (`runDeferredHistoryRetries`).
-          const retry = await enqueueReconciliationJobInternal(
-            { kind: 'webhook-event', provider, providerEventId, deferredHistoryRetry: 'unqueued' },
+          // event's settlement deadline (`webhookRetryExhausted`), whatever the history cursor does.
+          enqueueReconciliationJobInternal(
+            { kind: 'webhook-event', provider, providerEventId, deferredHistoryRetry: deps.queue ? 'queued' : 'unqueued' },
             { delayMs: REFUND_SETTLEMENT_RETRY_MS }
-          );
-          if (deps.queue) {
-            await setDeferredHistoryRetry(retry, 'queued');
-          }
-        },
+          ),
         (provider) => runDeferredHistoryRetries(provider, assertLease)
       );
       await assertLease();
@@ -1140,25 +1134,20 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         if (failed === 1 && typeof error === 'object' && error !== null) {
           failedRunAttempts.set(error, attempts);
         }
-      } catch (cleanupError) {
-        // The run's own error decides its message (a contended refund ledger or row is delivered again), so a failure to
-        // record the run is reported, not thrown in its place.
-        deps.metrics.track('reconciliation.job.cleanup_failed', {
-          kind: job.kind,
-          error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
-        });
-      }
-      if (
-        failed === 1 &&
-        (job.kind === 'webhook-event' || job.kind === 'webhook-replay') &&
-        job.provider &&
-        job.providerEventId
-      ) {
-        // An unreleased claim stays this run's until it expires, and a retry takes it then.
-        await releaseReceiptClaimForCleanup(deps, job.kind, buildWebhookReceiptId(job.provider, job.providerEventId), {
-          claimId: buildReconciliationReceiptClaimId(job),
-          allowProcessed: job.kind === 'webhook-replay'
-        });
+      } finally {
+        if (
+          failed === 1 &&
+          (job.kind === 'webhook-event' || job.kind === 'webhook-replay') &&
+          job.provider &&
+          job.providerEventId
+        ) {
+          await releaseWebhookReceiptClaim(
+            deps,
+            buildWebhookReceiptId(job.provider, job.providerEventId),
+            buildReconciliationReceiptClaimId(job),
+            { allowProcessed: job.kind === 'webhook-replay' }
+          );
+        }
       }
       throw error;
     }
@@ -2017,11 +2006,6 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
 
         const jobId = deps.generateId('rcj');
         if (!(await claimWebhookReceipt(deps, receiptId, jobId))) {
-          // Acknowledged only when the event is done or live work holds it; otherwise the provider delivers it again.
-          const refused = await classifyRefusedReceiptClaim(deps, receiptId);
-          if (refused instanceof Error) {
-            throw refused;
-          }
           continue;
         }
 
@@ -2056,30 +2040,17 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
             await runReconciliationJobInternal(job.id);
           }
         } catch (error) {
-          try {
-            await deps.db.updateMany({
-              model: TABLES.reconciliationJobs,
-              // Only the delivery's own job before any run took it: a run records its own failure, and one another
-              // runner holds keeps its lease.
-              where: [
-                { field: 'id', operator: 'eq', value: jobId },
-                { field: 'status', operator: 'eq', value: 'pending' }
-              ],
-              data: {
-                status: 'failed',
-                error: error instanceof Error ? error.message : String(error),
-                updatedAt: toIsoString(deps.now())
-              },
-              namespace: deps.namespace
-            });
-          } catch (cleanupError) {
-            deps.metrics.track('reconciliation.job.cleanup_failed', {
-              kind: 'webhook-event',
-              error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
-            });
-          }
-          // The delivery's own claim; a run releases its own, and a claim a run left is classified on redelivery.
-          await releaseReceiptClaimForCleanup(deps, 'webhook-event', receiptId, { claimId: jobId });
+          await deps.db.updateMany({
+            model: TABLES.reconciliationJobs,
+            where: [{ field: 'id', operator: 'eq', value: jobId }],
+            data: {
+              status: 'failed',
+              error: error instanceof Error ? error.message : String(error),
+              updatedAt: toIsoString(deps.now())
+            },
+            namespace: deps.namespace
+          });
+          await releaseWebhookReceiptClaim(deps, receiptId, jobId);
           throw error;
         }
 
@@ -2326,16 +2297,14 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
           } else if (
             claimed.payload.jobId &&
             ((claimed.payload.type === 'webhook-event' && isReconciliationLeaseConflict(error)) ||
-              (claimed.payload.type === 'webhook-replay' && earlierAttemptReceiptHolds.has(error as object)) ||
               ((claimed.payload.type === 'webhook-event' || claimed.payload.type === 'webhook-replay') &&
-                (isRefundSettlementDeferred(error) || isRefundLedgerContended(error))))
+                isRefundSettlementDeferred(error)))
           ) {
             // A webhook event or replay job's retries are bounded by its job record, which keeps its settlement deadline
             // and its receipt contention apart (`webhookRetryExhausted`), not by this message's deliveries. A spent one
             // is marked before it is dead-lettered; a redelivery of a message whose dead-lettering was interrupted is
-            // dead-lettered without running (`exhaustedWebhookRetry`). A refund ledger or row that stayed contended has no
-            // budget of its own: it is retried until the delivery cap. The delivery cap, above both bounds, ends the message
-            // whether or not its job can be marked: one another run holds is left to that run and to backfills.
+            // dead-lettered without running (`exhaustedWebhookRetry`). The delivery cap, above both bounds, ends the
+            // message whether or not its job can be marked: one another run holds is left to that run and to backfills.
             const atDeliveryCap = claimed.attempt >= WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS;
             const exhausted = await exhaustWebhookRetry(claimed.payload.jobId, error, atDeliveryCap).catch((markError: unknown) => {
               // At the cap a failed job-store write does not keep the message alive: it is dead-lettered all the same,
@@ -2348,10 +2317,7 @@ export function createBillFnReconciliationWorker(config: BillFnConfig) {
             if (exhausted || atDeliveryCap) {
               await queue.fail(claimed.id, { deadLetter: true, reason, ...fence });
             } else {
-              const delayMs =
-                isRefundSettlementDeferred(error) || isRefundLedgerContended(error)
-                  ? REFUND_SETTLEMENT_RETRY_MS
-                  : RECONCILIATION_JOB_CLAIM_LEASE_MS;
+              const delayMs = isRefundSettlementDeferred(error) ? REFUND_SETTLEMENT_RETRY_MS : RECONCILIATION_JOB_CLAIM_LEASE_MS;
               await queue.fail(claimed.id, { retryAt: now().getTime() + delayMs, reason, ...fence });
             }
           } else if (
@@ -2435,16 +2401,6 @@ async function processReconciliationJob(
           // Its owner may be interrupted: the retry fails and runs again, from the next backfill or, with a queue, once
           // the claim may have expired, until its event is processed.
           throw reconciliationLeaseConflict('Webhook receipt is held by another runner');
-        }
-        // Live work that holds the receipt finishes its event; one released meanwhile or left by an ended run (such as an
-        // earlier attempt of this job whose release failed) runs again, never a success that leaves it unprocessed.
-        const refused = await classifyRefusedReceiptClaim(deps, receipt.id, {
-          allowProcessed: job.kind === 'webhook-replay',
-          ownJobId: job.id
-        });
-        if (refused instanceof Error) {
-          earlierAttemptReceiptHolds.add(refused);
-          throw refused;
         }
         return;
       }
@@ -2620,10 +2576,9 @@ async function processReconciliationJob(
           }
         }
         if (!(await claimWebhookReceipt(deps, receiptId, receiptClaimId))) {
-          // Unless it is done, its owner may be interrupted (such as an earlier backfill whose release failed), and the
-          // cursor moves on: the event keeps its own job, which the next backfill runs (`runDeferredRetries`) or the
-          // queue delivers.
-          if ((await classifyRefusedReceiptClaim(deps, receiptId)) !== 'done') {
+          if (!deps.queue) {
+            // Its owner may be interrupted, and the cursor moves on: the event keeps its own job, which the next
+            // backfill runs (`runDeferredRetries`).
             await retryDeferredEvent(job.provider, event.providerEventId);
           }
           continue;
@@ -2650,27 +2605,22 @@ async function processReconciliationJob(
             deferred = await settleRefundOrDefer(deps, job.provider, event, (existingReceipt ?? receipt).createdAt);
             await processParsedWebhookEvent(deps, job.provider, event);
           } catch (error) {
-            if (isRefundLedgerContended(error)) {
-              // Its refund ledger or row stayed contended: like a deferred settlement, the event is retried by its own
-              // job (every 15 seconds with a queue) and the backfill goes on.
-              deferred = error;
-            } else if (!isBillFnNotFoundError(error)) {
+            if (!isBillFnNotFoundError(error)) {
               throw error;
-            } else {
-              deps.metrics.track('reconciliation.event.skipped', {
-                provider: job.provider,
-                providerEventId: event.providerEventId,
-                reason: 'billing_account_not_found'
-              });
             }
-          }
-          if (deferred) {
-            // Its refund settlement waits for an answer (or its ledger stayed contended): the receipt stays unprocessed
-            // and is retried by its own job once its claim is released, and the backfill goes on.
             deps.metrics.track('reconciliation.event.skipped', {
               provider: job.provider,
               providerEventId: event.providerEventId,
-              reason: isRefundLedgerContended(deferred) ? 'refund_ledger_contended' : 'refund_settlement_uncorrelated'
+              reason: 'billing_account_not_found'
+            });
+          }
+          if (deferred) {
+            // Its refund settlement waits for an answer: the receipt stays unprocessed and is retried by its own job
+            // once its claim is released, and the backfill goes on.
+            deps.metrics.track('reconciliation.event.skipped', {
+              provider: job.provider,
+              providerEventId: event.providerEventId,
+              reason: 'refund_settlement_uncorrelated'
             });
             settlementDeferred = true;
             continue;
@@ -2698,9 +2648,7 @@ async function processReconciliationJob(
           receiptCompleted = true;
         } finally {
           if (!receiptCompleted) {
-            // An unreleased claim never replaces the error being handled; a deferred event is still handed to its own
-            // job, which waits for the claim to expire.
-            await releaseReceiptClaimForCleanup(deps, job.kind, receiptId, { claimId: receiptClaimId });
+            await releaseWebhookReceiptClaim(deps, receiptId, receiptClaimId);
           }
           if (settlementDeferred) {
             // Scheduled before the cursor moves past the event; a failure fails the backfill, which reads it again.
@@ -3822,130 +3770,9 @@ async function releaseWebhookReceiptClaim(
   });
 }
 
-const RECEIPT_CLAIM_ATTEMPT_SEPARATOR = ':attempt:';
-
 function buildReconciliationReceiptClaimId(job: BillFnReconciliationJob) {
-  return `${job.id}${RECEIPT_CLAIM_ATTEMPT_SEPARATOR}${job.attempts}`;
+  return `${job.id}:attempt:${job.attempts}`;
 }
-
-/**
- * The recorded job a receipt's claim belongs to: the job whose id it is (a delivery's or a queued job's claim), else
- * the job one of whose runs took it (`buildReconciliationReceiptClaimId`), with that run's attempt. Either counts only
- * when it is a job for that receipt (its event's job or replay, or a history backfill of its provider), so an
- * application job id that equals another job's run claim is never taken for it. Null when no such job is recorded.
- */
-async function findReceiptClaimOwner(deps: ServiceDeps, receipt: BillFnWebhookReceipt) {
-  const claimId = receipt.processingJobId!;
-  const isFor = (job: BillFnReconciliationJob | null): job is BillFnReconciliationJob =>
-    job?.provider === receipt.provider &&
-    (job.kind === 'notification-history-backfill' || job.providerEventId === receipt.providerEventId);
-  const job = await getReconciliationJobRecord(deps, claimId);
-  if (isFor(job)) {
-    return { job, attempt: undefined };
-  }
-  const separator = claimId.lastIndexOf(RECEIPT_CLAIM_ATTEMPT_SEPARATOR);
-  const attempt = Number(claimId.slice(separator + RECEIPT_CLAIM_ATTEMPT_SEPARATOR.length));
-  if (separator <= 0 || !Number.isInteger(attempt)) {
-    return null;
-  }
-  const runOf = await getReconciliationJobRecord(deps, claimId.slice(0, separator));
-  return isFor(runOf) ? { job: runOf, attempt } : null;
-}
-
-/**
- * Whether a receipt claim belongs to work still under way, which finishes its event or fails it and lets it run again:
- * a run whose lease is fresh, a queued job, or a delivery still recording its job. A claim a run left behind (its
- * release failed, or it stopped) is not, though it holds the receipt until it expires.
- */
-async function isLiveReceiptClaim(
-  deps: ServiceDeps,
-  receipt: BillFnWebhookReceipt,
-  owner: Awaited<ReturnType<typeof findReceiptClaimOwner>>
-) {
-  const now = deps.now().getTime();
-  const isFresh = (at: string | null | undefined) => {
-    const time = at ? Date.parse(at) : Number.NaN;
-    return Number.isFinite(time) && now - time < RECONCILIATION_JOB_CLAIM_LEASE_MS;
-  };
-  if (!owner) {
-    return isFresh(receipt.processingClaimedAt);
-  }
-  const { job, attempt } = owner;
-  if (attempt !== undefined && attempt !== job.attempts) {
-    return false;
-  }
-  if (job.status === 'running') {
-    return isFresh(job.updatedAt);
-  }
-  return job.status === 'pending' && attempt === undefined && (Boolean(deps.queue) || isFresh(job.updatedAt));
-}
-
-/**
- * Classifies a refused receipt claim on the receipt as it is now, for every path that claims one (inline delivery,
- * the runner and notification history backfills): `done` when its event is processed, `held` when live work owns it
- * (`isLiveReceiptClaim`), and otherwise the error that has it run again, because its claim was released meanwhile, was
- * left by a run that ended, or could not be read. Such an event is never acknowledged as done nor ended unprocessed.
- */
-async function classifyRefusedReceiptClaim(
-  deps: ServiceDeps,
-  receiptId: string,
-  options: { allowProcessed?: boolean; ownJobId?: string } = {}
-): Promise<'done' | 'held' | Error> {
-  try {
-    const current = await deps.db.findOne<BillFnWebhookReceipt>({
-      model: TABLES.webhookReceipts,
-      where: [{ field: 'id', operator: 'eq', value: receiptId }],
-      namespace: deps.namespace
-    });
-    if (!current || (current.processedAt && !options.allowProcessed)) {
-      return 'done';
-    }
-    if (!current.processingJobId) {
-      return reconciliationLeaseConflict('Webhook receipt claim was released before this run could take it');
-    }
-    // A claim of this job's own (an earlier attempt's, or its id) is never live work: this run is the job's only one.
-    if (options.ownJobId && current.processingJobId.startsWith(`${options.ownJobId}${RECEIPT_CLAIM_ATTEMPT_SEPARATOR}`)) {
-      return reconciliationLeaseConflict('Webhook receipt is held by an earlier attempt of this job');
-    }
-    const owner = await findReceiptClaimOwner(deps, current);
-    if (owner?.job.id !== options.ownJobId && (await isLiveReceiptClaim(deps, current, owner))) {
-      return 'held';
-    }
-    const holder = owner && owner.job.id === options.ownJobId ? 'an earlier attempt of this job' : 'a run that ended';
-    return reconciliationLeaseConflict(`Webhook receipt is held by ${holder}`);
-  } catch {
-    // Unresolved ownership is never taken for done or live work: the event runs again.
-    return reconciliationLeaseConflict('Webhook receipt claim could not be classified');
-  }
-}
-
-/**
- * Releases a receipt claim as cleanup of a failed or deferred run. A failure is reported
- * (`reconciliation.job.cleanup_failed`), never thrown in place of the run's own error: the claim then stays until it
- * expires, and is classified as left by an ended run meanwhile (`classifyRefusedReceiptClaim`). It releases only the
- * exact claim given, never one a run took meanwhile.
- */
-async function releaseReceiptClaimForCleanup(
-  deps: ServiceDeps,
-  kind: BillFnReconciliationJob['kind'],
-  receiptId: string,
-  claim: { claimId: string; allowProcessed?: boolean }
-) {
-  try {
-    await releaseWebhookReceiptClaim(deps, receiptId, claim.claimId, { allowProcessed: claim.allowProcessed });
-  } catch (cleanupError) {
-    deps.metrics.track('reconciliation.job.cleanup_failed', {
-      kind,
-      error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
-    });
-  }
-}
-
-/**
- * Lease conflicts of a webhook event or replay job whose event is not done though its receipt claim was refused: an
- * earlier attempt of the job still holds it, or the claim that refused it was released meanwhile.
- */
-const earlierAttemptReceiptHolds = new WeakSet<object>();
 
 async function findReconciliationCursor(deps: ServiceDeps, provider: BillingProviderName, cursorKey: string) {
   return deps.db.findOne<BillFnReconciliationCursor>({
@@ -5071,7 +4898,12 @@ async function updateRefundLedger(
       return next;
     }
   }
-  throw refundLedgerContended("The charge's refunds kept changing while this one was recorded; retry");
+  throw createBillFnError({
+    code: 'BILLFN_CONFLICT',
+    message: "The charge's refunds kept changing while this one was recorded; retry",
+    details: { reason: 'refund_ledger_contended' },
+    retryable: true
+  });
 }
 
 /**
@@ -5085,23 +4917,6 @@ function refundLedgerReadIdentity(ledger: RefundLedger) {
     .sort(compareCodeUnits)
     .map((refundId) => `${refundId}=${stableJson(ledger.entries[refundId])}`);
   return `${ledger.id}@${ledger.revision}[${legacy.join(',')}]`;
-}
-
-const refundLedgerContentions = new WeakSet<object>();
-
-/**
- * The retryable error of a refund ledger decision (`refund_ledger_contended`) or refund row projection
- * (`refund_row_contended`) that kept meeting newer writes. A webhook event or replay job that meets it is delivered
- * again (`runNext`), and at its message's delivery cap ends as a deferred settlement does (`exhaustWebhookRetry`).
- */
-function refundLedgerContended(message: string, reason: 'refund_ledger_contended' | 'refund_row_contended' = 'refund_ledger_contended') {
-  const error = createBillFnError({ code: 'BILLFN_CONFLICT', message, details: { reason }, retryable: true });
-  refundLedgerContentions.add(error);
-  return error;
-}
-
-function isRefundLedgerContended(error: unknown) {
-  return typeof error === 'object' && error !== null && refundLedgerContentions.has(error);
 }
 
 /** Creates the charge's first ledger record; false when a concurrent writer created it first. */
@@ -5730,7 +5545,12 @@ async function syncRefundRow(
       return written;
     }
   }
-  throw refundLedgerContended('The refund changed while it was being written; retry', 'refund_row_contended');
+  throw createBillFnError({
+    code: 'BILLFN_CONFLICT',
+    message: 'The refund changed while it was being written; retry',
+    details: { reason: 'refund_row_contended' },
+    retryable: true
+  });
 }
 
 /** Writes refund fields if the row is still as read; null when another write came first. */
@@ -5817,7 +5637,12 @@ async function settleRefundFromEvent(
       break;
     }
     if (pass + 1 >= REFUND_LEDGER_WRITE_ATTEMPTS) {
-      throw refundLedgerContended("The charge's refunds kept changing while this refund event was decided; retry");
+      throw createBillFnError({
+        code: 'BILLFN_CONFLICT',
+        message: "The charge's refunds kept changing while this refund event was decided; retry",
+        details: { reason: 'refund_ledger_contended' },
+        retryable: true
+      });
     }
   }
   if (!chosen) {
@@ -6002,13 +5827,9 @@ function webhookRetryBudget(job: BillFnReconciliationJob) {
  * was decided at or after the event's `settleBy` (`refundSettleBy`; for an event without a provider time, counted from
  * the job's first deferral), by that decision's own clock reading whenever its failure is recorded; a held receipt once
  * held receipts refused it `WEBHOOK_EVENT_MAX_RECEIPT_CONFLICTS` times. Neither spends the other's budget, and how often
- * it ran does not count. A refund ledger that stayed contended spends neither: only the delivery cap ends it.
+ * it ran does not count.
  */
 function webhookRetryExhausted(job: BillFnReconciliationJob, error: unknown) {
-  if (isRefundLedgerContended(error)) {
-    // Bounded by its message's delivery cap only (`WEBHOOK_EVENT_MAX_QUEUE_ATTEMPTS`).
-    return false;
-  }
   const budget = webhookRetryBudget(job);
   if (!isRefundSettlementDeferred(error)) {
     return budget.receiptConflicts >= WEBHOOK_EVENT_MAX_RECEIPT_CONFLICTS;

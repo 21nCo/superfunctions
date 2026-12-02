@@ -393,26 +393,15 @@ refund. Inline, the provider delivers it again; with a queue, the worker
 delivers its job again every 15 seconds; a notification history backfill goes
 on past it and records a `webhook-event` reconciliation job for its receipt,
 queued 15 seconds later, which the worker retries like any deferred event.
-It does the same for an event whose refund ledger or row stays contended, and
-for one whose receipt another runner holds. The job is marked by its
-`deferredHistoryRetry` field (`queued` or `unqueued`), read through its own
-index; it is recorded `unqueued` and marked `queued` once it is on the queue,
-so a backfill interrupted in between leaves it for the next one to queue. Without a queue nothing else runs it,
+The job is marked by its `deferredHistoryRetry` field (`queued` or
+`unqueued`), read through its own index. Without a queue nothing else runs it,
 so every notification history backfill first runs the marked jobs still
 waiting (least recently tried first, 20 at a time, including one whose runner
 was interrupted or whose receipt another runner held) and its cursor moves on
 as usual. Once a queue is configured, a backfill puts the jobs recorded
 without one on the queue. A job whose receipt another runner holds fails and
 runs again (with a queue, once that claim may have expired) rather than
-completing with its event unprocessed, and so does a webhook event or replay
-job whose receipt a run that ended still holds (its release failed, such as an
-earlier attempt of the same job) or whose claim was released meanwhile. A
-webhook delivery whose receipt claim is refused is acknowledged only when its
-event is processed or live work holds the receipt (a queued job, or a run
-whose lease is fresh); otherwise it is answered `409 BILLFN_CONFLICT`, so the
-provider delivers it again, and a delivery once that claim expires processes
-it. A failure to release a receipt claim, on any of these paths, never
-replaces the run's own error. A webhook event or replay job's retries
+completing with its event unprocessed. A webhook event or replay job's retries
 are bounded by its event, the same with or without a queue and across the
 move onto one, never by how often it ran: its settlement is retried until 3
 minutes 15 seconds after the earlier of the time the provider dated the event
@@ -449,11 +438,7 @@ second read finds the ledger changed since it was read, including a refund row
 an earlier release stored or changed before that read; one stored after it is
 not seen, which is why earlier releases' refund calls are drained first, as
 described above) and is recorded as the
-`refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. When the
-charge's refunds or the settled refund's row keep changing through every pass,
-a queued event or replay is delivered again 15 seconds later
-(`refund_ledger_contended` or `refund_row_contended`), until its message's
-delivery cap. The
+`refund.settlement.unmatched` or `refund.settlement.ambiguous` metric. The
 event's outcome replaces the status the provider's first answer gave (Dodo
 accepts a refund as `pending` and BillFn records an accepted refund as
 `succeeded` until the event arrives), and `metadata.billfnSettlement` names
