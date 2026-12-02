@@ -1169,6 +1169,8 @@ describe("one parameter segmentation for quoted values and embedded authorities"
   it("reads escaped and padded quotes alike in the fragment state and the quote pass", () => {
     expect(redactOAuthValue(`/cb?token="test-first\\"&token="#/r?next=https://h&code=test-left${AT}test-right#test-tail&view=ok`))
       .toBe("/cb?token=[REDACTED]#/r?next=https://&view=ok");
+    expect(redactOAuthValue(`/cb?token=%22test-first&state='test-ignored%22#/r?next=https://h&code=test-left${AT}test-right#test-tail&view=ok`))
+      .toBe("/cb?token=[REDACTED]#/r?next=https://&view=ok");
     for (const padding of ["+", "%20", "%09"]) {
       for (const quote of ['"', "'"]) {
         expect(redactOAuthValue(`/cb?token=${padding}${quote}test-first#inner${quote}&next=https://h&code=test-left${AT}test-right#/r?view=ok&tab=details`))

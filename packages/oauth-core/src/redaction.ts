@@ -966,7 +966,11 @@ function stripEmbeddedUserinfo(
   // before the split. Keys are read forward, as `ParameterKeys` reads them.
   let lastHash = -1;
   let lastBreak = -1;
+  // The open quote's raw character, its spelling (`"` or `%22`) and where its
+  // content starts; it closes at either spelling, as a quoted value does.
   let quoted = "";
+  let quoteSpelling = "";
+  let quoteBody = 0;
   let escaped = false;
   let afterEquals = false;
   // The end of encoded padding (`%20`, `%09`) after `=`, as `findQuoteOpening` reads it.
@@ -1002,17 +1006,28 @@ function stripEmbeddedUserinfo(
     const parameter = schemeStart > 0 && "=?&".includes(value[schemeStart - 1]);
     for (; scanned < schemeStart; scanned += 1) {
       const character = value[scanned];
+      const opening = character === '"' || character === "'"
+        ? character
+        : depth < MAX_DECODE_LAYERS && /^%2[27]$/.test(value.slice(scanned, scanned + 3)) ? value.slice(scanned, scanned + 3) : "";
       if (quoted !== "") {
-        if (escaped) escaped = false;
-        else if (character === "\\") escaped = true;
-        else if (character === quoted) quoted = "";
+        if (scanned < quoteBody) {
+          // The opening quote's own escape.
+        } else if (escaped) {
+          escaped = false;
+        } else if (character === "\\") {
+          escaped = true;
+        } else if (character === quoted || (quoteSpelling.length === 3 && opening === quoteSpelling)) {
+          quoted = "";
+        }
       } else if (character === "#") {
         lastHash = scanned;
       } else if (
-        mode !== "text" && (character === '"' || character === "'") && afterEquals &&
+        mode !== "text" && opening !== "" && afterEquals &&
         isCredentialParameterKey(value.slice(equalsKeyStart, equalsIndex), depth < MAX_DECODE_LAYERS)
       ) {
-        quoted = character;
+        quoteSpelling = opening;
+        quoted = opening.length === 3 ? (opening === "%22" ? '"' : "'") : opening;
+        quoteBody = scanned + opening.length;
       } else if ((mode === "text" ? /[\s<>"']/ : /\s/).test(character)) {
         lastBreak = scanned;
       }
