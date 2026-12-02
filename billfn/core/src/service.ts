@@ -3823,13 +3823,18 @@ function buildReconciliationReceiptClaimId(job: BillFnReconciliationJob) {
 }
 
 /**
- * The recorded job a receipt claim belongs to: the job whose id it is (a delivery's or a queued job's claim), else the
- * job one of whose runs took it (`buildReconciliationReceiptClaimId`), with that run's attempt. A job id is looked up
- * whole first, so an application id that looks like a run's claim is never read as one. Null when no recorded job has it.
+ * The recorded job a receipt's claim belongs to: the job whose id it is (a delivery's or a queued job's claim), else
+ * the job one of whose runs took it (`buildReconciliationReceiptClaimId`), with that run's attempt. Either counts only
+ * when it is a job for that receipt (its event's job or replay, or a history backfill of its provider), so an
+ * application job id that equals another job's run claim is never taken for it. Null when no such job is recorded.
  */
-async function findReceiptClaimOwner(deps: ServiceDeps, claimId: string) {
+async function findReceiptClaimOwner(deps: ServiceDeps, receipt: BillFnWebhookReceipt) {
+  const claimId = receipt.processingJobId!;
+  const isFor = (job: BillFnReconciliationJob | null): job is BillFnReconciliationJob =>
+    job?.provider === receipt.provider &&
+    (job.kind === 'notification-history-backfill' || job.providerEventId === receipt.providerEventId);
   const job = await getReconciliationJobRecord(deps, claimId);
-  if (job) {
+  if (isFor(job)) {
     return { job, attempt: undefined };
   }
   const separator = claimId.lastIndexOf(RECEIPT_CLAIM_ATTEMPT_SEPARATOR);
@@ -3838,7 +3843,7 @@ async function findReceiptClaimOwner(deps: ServiceDeps, claimId: string) {
     return null;
   }
   const runOf = await getReconciliationJobRecord(deps, claimId.slice(0, separator));
-  return runOf ? { job: runOf, attempt } : null;
+  return isFor(runOf) ? { job: runOf, attempt } : null;
 }
 
 /**
@@ -3872,31 +3877,36 @@ async function isLiveReceiptClaim(
 /**
  * Classifies a refused receipt claim on the receipt as it is now, for every path that claims one (inline delivery,
  * the runner and notification history backfills): `done` when its event is processed, `held` when live work owns it
- * (`isLiveReceiptClaim`), and otherwise the error that has it run again, because its claim was released meanwhile or
- * left by a run that ended. Such an event is never acknowledged as done nor ended unprocessed.
+ * (`isLiveReceiptClaim`), and otherwise the error that has it run again, because its claim was released meanwhile, was
+ * left by a run that ended, or could not be read. Such an event is never acknowledged as done nor ended unprocessed.
  */
 async function classifyRefusedReceiptClaim(
   deps: ServiceDeps,
   receiptId: string,
   options: { allowProcessed?: boolean; ownJobId?: string } = {}
 ): Promise<'done' | 'held' | Error> {
-  const current = await deps.db.findOne<BillFnWebhookReceipt>({
-    model: TABLES.webhookReceipts,
-    where: [{ field: 'id', operator: 'eq', value: receiptId }],
-    namespace: deps.namespace
-  });
-  if (!current || (current.processedAt && !options.allowProcessed)) {
-    return 'done';
+  try {
+    const current = await deps.db.findOne<BillFnWebhookReceipt>({
+      model: TABLES.webhookReceipts,
+      where: [{ field: 'id', operator: 'eq', value: receiptId }],
+      namespace: deps.namespace
+    });
+    if (!current || (current.processedAt && !options.allowProcessed)) {
+      return 'done';
+    }
+    if (!current.processingJobId) {
+      return reconciliationLeaseConflict('Webhook receipt claim was released before this run could take it');
+    }
+    const owner = await findReceiptClaimOwner(deps, current);
+    if (await isLiveReceiptClaim(deps, current, owner)) {
+      return 'held';
+    }
+    const holder = owner && owner.job.id === options.ownJobId ? 'an earlier attempt of this job' : 'a run that ended';
+    return reconciliationLeaseConflict(`Webhook receipt is held by ${holder}`);
+  } catch {
+    // Unresolved ownership is never taken for done or live work: the event runs again.
+    return reconciliationLeaseConflict('Webhook receipt claim could not be classified');
   }
-  if (!current.processingJobId) {
-    return reconciliationLeaseConflict('Webhook receipt claim was released before this run could take it');
-  }
-  const owner = await findReceiptClaimOwner(deps, current.processingJobId);
-  if (await isLiveReceiptClaim(deps, current, owner)) {
-    return 'held';
-  }
-  const holder = owner && owner.job.id === options.ownJobId ? 'an earlier attempt of this job' : 'a run that ended';
-  return reconciliationLeaseConflict(`Webhook receipt is held by ${holder}`);
 }
 
 /**
@@ -3924,7 +3934,7 @@ async function releaseReceiptClaimForCleanup(
       const ownRun =
         !deps.queue &&
         claimId?.startsWith(`${claim.deliveryJobId}${RECEIPT_CLAIM_ATTEMPT_SEPARATOR}`) &&
-        !(await isLiveReceiptClaim(deps, current!, await findReceiptClaimOwner(deps, claimId)));
+        !(await isLiveReceiptClaim(deps, current!, await findReceiptClaimOwner(deps, current!)));
       if (!claimId || (claimId !== claim.deliveryJobId && !ownRun)) {
         return;
       }
