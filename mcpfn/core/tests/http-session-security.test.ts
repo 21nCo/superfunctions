@@ -1,4 +1,5 @@
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
+import { InMemoryTaskStore } from "@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js";
 import { InitializeRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -177,6 +178,69 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
     await handler(new Request("http://127.0.0.1:8080/mcp", { method: "DELETE", headers: { "mcp-protocol-version": "2025-11-25" } }));
     expect(closed).toHaveLength(1);
     expect((closed[0] as unknown[])[0]).toBe(options);
+  });
+
+  it("requires a session ID generator for HTTP task storage", async () => {
+    const server = createMcpFnServer({
+      info: { name: "task-storage", version: "1.0.0" },
+      registry: new McpFnRegistry(),
+      taskStore: new InMemoryTaskStore(),
+    });
+    closeables.push(server);
+    await expect(server.createWebStandardHandler()).rejects.toMatchObject({
+      code: "MCPFN_INVALID_OPTIONS",
+      message: expect.stringContaining("requires sessionIdGenerator"),
+    });
+    await expect(server.createWebStandardHandler({ sessionIdGenerator: () => "test-session" }))
+      .resolves.toBeTypeOf("function");
+  });
+
+  it("settles a running stateless JSON request when the server closes", async () => {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const { post, initialize, server } = await setup({ sessionIdGenerator: undefined });
+    gate = async () => { enter(); await hold; };
+    const pending = post({
+      jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "echo", arguments: { value: "hi" } },
+    });
+
+    try {
+      await entered;
+      await server.close();
+      expect((await pending).status).toBe(503);
+      expect((await initialize()).status).toBe(200);
+    } finally {
+      release();
+    }
+  });
+
+  it("does not connect a stateless request after shutdown interrupts its configuration", async () => {
+    let enter!: () => void;
+    let resume!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const hold = new Promise<void>((resolve) => { resume = resolve; });
+    const connects = vi.fn();
+    const { initialize, server } = await setup({
+      sessionIdGenerator: undefined,
+      configureRequestServer(requestServer) {
+        vi.spyOn(requestServer, "connect").mockImplementation(connects);
+        enter();
+        return hold;
+      },
+    });
+    const pending = initialize();
+
+    try {
+      await entered;
+      await server.close();
+      expect((await pending).status).toBe(503);
+    } finally {
+      resume();
+    }
+    await hold;
+    expect(connects).not.toHaveBeenCalled();
   });
 
   it("keeps principals from different issuers apart", async () => {
@@ -358,9 +422,19 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
     expect((await call(sessionId!, from("https://issuer-one.example"))).status).toBe(200);
   });
 
-  it.each([["server shutdown", 503], ["client abort", 499], ["setup timeout", 408]])("interrupts a pending initialize body on %s", async (reason, status) => {
+  it.each([
+    ["stateful", "server shutdown", 503],
+    ["stateful", "client abort", 499],
+    ["stateful", "setup timeout", 408],
+    ["stateless", "server shutdown", 503],
+    ["stateless", "client abort", 499],
+  ])("interrupts a pending %s initialize body on %s", async (mode, reason, status) => {
     vi.useFakeTimers();
-    const { handler, initialize, server } = await setup({ maxSessions: 1, sessionIdleTimeoutMs: 100 });
+    const { handler, initialize, server } = await setup({
+      ...(mode === "stateless" ? { sessionIdGenerator: undefined } : {}),
+      maxSessions: 1,
+      sessionIdleTimeoutMs: 100,
+    });
     const abort = new AbortController();
     let markRead!: () => void;
     const reading = new Promise<void>((resolve) => { markRead = resolve; });
