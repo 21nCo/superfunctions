@@ -20,6 +20,10 @@ interface CountingDbOptions {
   caseInsensitive?: string[];
   /** Order and compare `files.fileId` with this collation, as a store at a locale collation does. */
   fileIdCollation?: (a: string, b: string) => number;
+  /** Refuse a bound string holding NUL, as Postgres refuses it in a text parameter. */
+  refuseNul?: boolean;
+  /** Serve `files` reads with a `fileId in` filter by primary key, as a SQL store does, from rows seeded before the first read. */
+  fileIdIndex?: boolean;
 }
 
 function boundValues(where: WhereClause[] = []): number {
@@ -56,16 +60,33 @@ function countingDb(options: CountingDbOptions = {}) {
     }
     return 0;
   }
+  let byFileId: Map<string, Record<string, unknown>> | undefined;
+  /** The rows a `fileId in` filter names, by primary key, filtered by the rest like the memory adapter does. */
+  async function indexedRows(where: WhereClause[], ids: unknown[]) {
+    byFileId ??= new Map((await inner.findMany<Record<string, unknown>>({ model: 'files', namespace: NAMESPACE }))
+      .map((row) => [String(row.fileId), row]));
+    const index = byFileId;
+    const plain = (row: Record<string, unknown>, clause: WhereClause) => {
+      const value = row[clause.field] as string;
+      if (clause.operator === 'in') return (clause.value as unknown[]).includes(value);
+      if (clause.operator === 'eq') return clause.value === null ? value == null : value === clause.value;
+      return clause.operator === 'gt' ? value > (clause.value as string) : value < (clause.value as string);
+    };
+    return ids.flatMap((id) => index.get(String(id)) ?? [])
+      .filter((row) => where.every((clause) => (ownClause(clause) ? matches(row, clause) : plain(row, clause))));
+  }
   async function findFiles(params: FindManyParams) {
-    if (loose.size === 0 && !collate) return inner.findMany(params);
-    // Run the clauses this store compares differently here, then order and page like a store.
     const where = params.where ?? [];
-    const rows = (await inner.findMany<Record<string, unknown>>({
-      model: params.model,
-      namespace: params.namespace,
-      where: where.filter((clause) => !ownClause(clause)),
-    }))
-      .filter((row) => where.every((clause) => !ownClause(clause) || matches(row, clause)))
+    const ids = options.fileIdIndex ? where.find((clause) => clause.field === 'fileId' && clause.operator === 'in') : undefined;
+    if (loose.size === 0 && !collate && !ids) return inner.findMany(params);
+    // Run the clauses this store compares differently here, then order and page like a store.
+    const rows = (ids
+      ? await indexedRows(where, ids.value as unknown[])
+      : (await inner.findMany<Record<string, unknown>>({
+        model: params.model,
+        namespace: params.namespace,
+        where: where.filter((clause) => !ownClause(clause)),
+      })).filter((row) => where.every((clause) => !ownClause(clause) || matches(row, clause))))
       .sort((a, b) => compareRows(a, b, params.orderBy));
     const start = params.offset ?? 0;
     return rows.slice(start, params.limit === undefined ? undefined : start + params.limit);
@@ -77,9 +98,14 @@ function countingDb(options: CountingDbOptions = {}) {
           if (options.maxBoundValues !== undefined && boundValues(params.where) > options.maxBoundValues) {
             throw new Error('too many SQL variables');
           }
-          const result = prop === 'findMany' && params.model === 'files'
-            ? await findFiles(params)
-            : await (target as any)[prop](params);
+          if (options.refuseNul && (params.where ?? []).some((clause) => [clause.value].flat().some((v) => String(v).includes('\0')))) {
+            throw new Error('invalid byte sequence for encoding "UTF8": 0x00');
+          }
+          const result = params.model !== 'files'
+            ? await (target as any)[prop](params)
+            : prop === 'findMany'
+              ? await findFiles(params)
+              : (await findFiles({ ...params, limit: 1 }))[0] ?? null;
           if (params.model === 'files') {
             if (prop === 'findMany') {
               fileReads.push({ where: params.where, orderBy: params.orderBy, limit: params.limit, offset: params.offset });
@@ -148,15 +174,22 @@ type Lister = (ctx: FileProviderContext, options: { cursor?: string; limit?: num
   nextCursor?: string;
 }>;
 
-/** Follows `nextCursor` (from `cursor`) until it is absent; returns every page's file IDs. */
-async function listAllPages(list: Lister, ctx: FileProviderContext, limit: number, maxPages = 200, cursor?: string) {
+/** Follows `nextCursor` (from `cursor`) until it is absent (or `maxPages` when told to stop there); returns every page's file IDs. */
+async function listAllPages(
+  list: Lister,
+  ctx: FileProviderContext,
+  limit: number,
+  maxPages = 200,
+  cursor?: string,
+  stopAtMaxPages = false,
+) {
   const pages: string[][] = [];
   do {
     const page = await list(ctx, { limit, cursor });
     pages.push(page.files.map((file) => file.fileId));
     cursor = page.nextCursor;
   } while (cursor && pages.length < maxPages);
-  expect(cursor).toBeUndefined();
+  if (!stopAtMaxPages) expect(cursor).toBeUndefined();
   return pages;
 }
 
@@ -212,8 +245,8 @@ describe('listFiles with the built-in read rules (FILE-99)', () => {
     'file_own_old',
   ];
 
-  async function parityStore() {
-    const { db, reads } = countingDb();
+  async function parityStore(options: CountingDbOptions = {}) {
+    const { db, reads } = countingDb(options);
     await seed(db, [
       fileRow({ fileId: 'file_public_new', ownerId: 'user_bob', visibility: 'public', updatedAt: at(100) }),
       ...['file_t_c', 'file_t_B', 'file_t_e', 'file_t_a', 'file_t_D'].map((fileId) =>
@@ -277,16 +310,26 @@ describe('listFiles with the built-in read rules (FILE-99)', () => {
       expected: ['file_public_no_tenant'],
     },
     {
+      caller: 'an anonymous caller of org_a (principal anonymous)',
+      ctx: { principalId: 'anonymous', tenantId: 'org_a' },
+      expected: ['file_public_org_a'],
+    },
+    {
+      caller: 'an anonymous caller of org_a (no principal)',
+      ctx: { tenantId: 'org_a' },
+      expected: ['file_public_org_a'],
+    },
+    {
       caller: 'a signed-in caller of org_a',
       ctx: { principalId: 'user_alice', tenantId: 'org_a' },
-      expected: ['file_public_org_a', 'file_shared_org_a', 'file_alice_org_a'],
+      expected: ['file_public_org_a', 'file_shared_org_a', 'file_alice_org_a', 'file_granted_to_org_a'],
     },
     {
       caller: 'a signed-in caller without a tenant',
       ctx: { principalId: 'user_alice' },
       expected: ['file_public_no_tenant', 'file_alice_no_tenant'],
     },
-  ])('lists for $caller only the public files of their own tenant and their own files there', async ({ ctx, expected }) => {
+  ])('lists for $caller only the public files of their own tenant, and to a signed-in caller their own, shared and granted files', async ({ ctx, expected }) => {
     const { db } = countingDb();
     await seed(db, [
       fileRow({ fileId: 'file_public_no_tenant', ownerId: 'user_bob', tenantId: null, visibility: 'public', updatedAt: at(9) }),
@@ -299,11 +342,44 @@ describe('listFiles with the built-in read rules (FILE-99)', () => {
       fileRow({ fileId: 'file_alice_no_tenant', ownerId: 'user_alice', tenantId: null, updatedAt: at(2) }),
       // Nobody owns an anonymous upload: a private one is not listed to guests.
       fileRow({ fileId: 'file_anonymous_private', ownerId: 'anonymous', tenantId: null, updatedAt: at(1) }),
+      // Private files of another tenant granted to every guest and to tenant org_a.
+      fileRow({ fileId: 'file_granted_to_anonymous', ownerId: 'user_bob', tenantId: 'org_b', updatedAt: at(0.5) }),
+      fileRow({ fileId: 'file_granted_to_org_a', ownerId: 'user_bob', tenantId: 'org_b', updatedAt: at(0.25) }),
+    ], [
+      { permissionId: 'perm_anonymous', fileId: 'file_granted_to_anonymous', userId: 'anonymous', canRead: true },
+      { permissionId: 'perm_org_a', fileId: 'file_granted_to_org_a', tenantId: 'org_a', canRead: true },
     ]);
 
     const page = await service(db).listFiles(ctx, { limit: 100 });
 
     expect(page.files.map((file) => file.fileId)).toEqual(expected);
+  });
+
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
+  it.each([
+    { cursor: 'a tuple file ID holding NUL', value: encode({ updatedAt: at(90), fileId: 'file_t_D\0' }) },
+    { cursor: 'a legacy file ID holding NUL', value: 'file_t_D\0' },
+    { cursor: 'a tuple file ID with a control character', value: encode({ updatedAt: at(90), fileId: 'file_\u0001' }) },
+    { cursor: 'an over-long file ID', value: encode({ updatedAt: at(90), fileId: `file_${'x'.repeat(300)}` }) },
+  ])('lists from the start for $cursor without passing it to the store', async ({ value }) => {
+    const { db } = await parityStore({ refuseNul: true });
+
+    const page = await service(db).listFiles(alice, { limit: 3, cursor: value });
+
+    expect(page.files.map((file) => file.fileId)).toEqual(expectedOrder.slice(0, 3));
+  });
+
+  it('lists from the start for a legacy cursor matching another file only case-insensitively', async () => {
+    const { db } = await parityStore({ caseInsensitive: ['fileId'] });
+    const files = service(db);
+
+    // The store finds `file_t_D` for `FILE_T_D`; the cursor names no file.
+    for (const cursor of ['FILE_T_D', 'file_t_d']) {
+      const page = await files.listFiles(alice, { limit: 3, cursor });
+      expect(page.files.map((file) => file.fileId)).toEqual(expectedOrder.slice(0, 3));
+    }
+    const exact = await files.listFiles(alice, { limit: 3, cursor: 'file_t_D' });
+    expect(exact.files.map((file) => file.fileId)).toEqual(expectedOrder.slice(3, 6));
   });
 });
 
@@ -363,6 +439,42 @@ describe('listFiles with the built-in read rules on large or unusual stores (FIL
     await files.listFiles(alice, { limit: 20 });
     // Three grant chunks plus the public, shared and own rules, a page each.
     expect(reads.maxBatch).toBeLessThanOrEqual(21);
+  });
+
+  it.each([1, 100])('reads about a page plus two rows per grant chunk for a caller with 9,000 grants (limit %i)', async (limit) => {
+    const { db, reads, reset } = countingDb({ fileIdIndex: true });
+    const id = (i: number) => `file_grant_${String(i).padStart(4, '0')}`;
+    // Every updatedAt is shared by three granted files in different grant chunks.
+    const granted = Array.from({ length: 9_000 }, (_, i) =>
+      fileRow({ fileId: id(i), ownerId: 'user_carol', tenantId: 'org_b', updatedAt: at(i % 3_000) }));
+    await seed(db, [...granted, fileRow({ fileId: 'file_own', ownerId: 'user_alice', updatedAt: at(1_500.5) })],
+      granted.map((file, i) => ({ permissionId: `perm_${i}`, fileId: file.fileId, userId: 'user_alice', canRead: true })));
+    const expected: string[] = [];
+    for (let t = 2_999; t >= 0; t -= 1) {
+      expected.push(id(t), id(t + 3_000), id(t + 6_000));
+      if (t === 1_501) expected.push('file_own');
+    }
+    const files = service(db);
+    // 100 grant chunks plus the public, shared and own rules.
+    const streams = 103;
+    const perPage: Array<{ fileRows: number; fileQueries: number }> = [];
+    const list: Lister = async (ctx, options) => {
+      reset();
+      const page = await files.listFiles(ctx, options);
+      perPage.push({ fileRows: reads.fileRows, fileQueries: reads.fileQueries });
+      return page;
+    };
+
+    const pages = await listAllPages(list, alice, limit, limit === 1 ? 5 : 200, undefined, limit === 1);
+
+    if (limit === 100) expect(pages.flat()).toEqual(expected);
+    else expect(pages.flat()).toEqual(expected.slice(0, 5));
+    // Two rows (one or two reads) per stream to find its head, then about two
+    // rows and one tie query per listed row, never a full page per grant chunk.
+    for (const { fileRows, fileQueries } of perPage) {
+      expect(fileRows).toBeLessThanOrEqual(2 * streams + 4 * (limit + 1));
+      expect(fileQueries).toBeLessThanOrEqual(2 * streams + 3 * (limit + 1));
+    }
   });
 
   // A store at a locale collation (Postgres `en_US`) or a case-insensitive
