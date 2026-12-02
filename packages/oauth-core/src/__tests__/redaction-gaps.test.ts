@@ -1047,10 +1047,12 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
         .not.toContain(LINK);
     }
     expect(redactOAuthValue(`note %74oken=%22&token=%22${LINK}%22 statusCode=500`)).not.toContain(LINK);
-    // A later escaped key with an unclosed quote, after an embedded URL.
+    // A later escaped key with an unclosed quote, after an embedded URL. The
+    // later key lies inside the first quoted value, so it is masked with it.
     for (const separator of ["?", "#"]) {
-      expect(redactOAuthValue(`see https://app.test/cb${separator}%74oken=%22 %74oken=%22${LINK} statusCode=500`))
-        .toMatch(/ %74oken=\[REDACTED\] statusCode=500$/);
+      const redacted = redactOAuthValue(`see https://app.test/cb${separator}%74oken=%22 %74oken=%22${LINK} statusCode=500`) as string;
+      expect(redacted).not.toContain(LINK);
+      expect(redacted).toMatch(/^see https:\/\/app\.test\/cb\S* statusCode=500$/);
     }
     // A URL respells a later key (`state =` to `state%20=`), so its value is
     // masked before the parse.
@@ -1076,6 +1078,55 @@ describe("embedded authorities read as userinfo or as outer parameters", () => {
     }
     expect(redactOAuthValue(`note token=%22a&state=+%20%22${LINK} statusCode=500`)).toMatch(/ statusCode=500$/);
     expect(redactOAuthValue(`note token=%22a&state=+%20%22${LINK} statusCode=500`)).not.toContain(LINK);
+  });
+});
+
+describe("one parameter segmentation for quoted values and embedded authorities", () => {
+  // Each quoted value holds what would be a later credential key if its bytes
+  // were read as parameters: `token="test-left&test-right+token="`.
+  const quotedPair = (quote: string, delimiter: string) =>
+    `token=${quote}test-left${delimiter}test-right+token=${quote}`;
+
+  it("masks the bytes inside a quoted credential whole, never reading them as a key", () => {
+    for (const quote of ['"', "%22", "%27"]) {
+      for (const delimiter of ["&", ";"]) {
+        const pair = quotedPair(quote, delimiter);
+        for (const value of [`/cb?${pair}&view=ok`, `/cb#/r?${pair}&view=ok`, `https://app.test/cb?${pair}&view=ok`, new URL(`https://app.test/cb?${pair}&view=ok`)]) {
+          const redacted = redactOAuthValue(value) as string;
+          expect(redacted).not.toMatch(/test-left|test-right/);
+          expect(redacted).toMatch(/[?&]view=ok$/);
+        }
+      }
+      for (const delimiter of ["&", ";", " "]) {
+        const pair = quotedPair(quote, delimiter);
+        for (const value of [`note ${pair} statusCode=500`, `see https://app.test/cb?${pair}&view=ok statusCode=500`]) {
+          const redacted = redactOAuthValue(value) as string;
+          expect(redacted).not.toMatch(/test-left|test-right/);
+          expect(redacted).toMatch(/ statusCode=500$/);
+        }
+      }
+    }
+    expect(redactOAuthValue(`/cb?${quotedPair('"', "&")}&view=ok`)).toBe("/cb?token=[REDACTED]&view=ok");
+    expect(redactOAuthValue(`note ${quotedPair("%22", ";")} statusCode=500`)).toBe("note token=[REDACTED] statusCode=500");
+  });
+
+  it("keeps a fragment's data # inside the credential parameter that holds an embedded @", () => {
+    const query = `note=it's-ok&next=https://host.test&code=test-left${AT}test-right#test-tail&view=ok`;
+    expect(redactOAuthValue(`/cb#/r?${query}`)).toBe("/cb#/r?note=it's-ok&next=https://&view=ok");
+    for (const value of [`https://app.test/cb#/r?${query}`, new URL(`https://app.test/cb#/r?${query}`), `see /cb#/r?${query}`]) {
+      expect(redactOAuthValue(value)).not.toMatch(/test-left|test-right|test-tail/);
+    }
+  });
+
+  it("masks the furthest free-text extent of every reading of an embedded authority's @", () => {
+    for (const [first, second] of [["token", "state"], ["state", "token"]]) {
+      const query = `https://h&${first}=test-left;${second}=b${AT}test-right test-tail statusCode=500`;
+      for (const value of [`see https://app.test/?${query}`, `see https://app.test/#${query}`, `see /cb?${query}`]) {
+        const redacted = redactOAuthValue(value) as string;
+        expect(redacted).not.toMatch(/test-left|test-right|test-tail/);
+        expect(redacted).toMatch(/ statusCode=500$/);
+      }
+    }
   });
 });
 
@@ -1262,6 +1313,12 @@ describe("linear-time redaction", () => {
       `see https://app.test/cb?${"%74oken=%22 ".repeat(Math.floor(ONE_MB / 12))}x`,
       `/cb;${'%74oken="a"b'.repeat(Math.floor(ONE_MB / 13))}`,
       `https://app.test/cb;${'%74oken="&token="'.repeat(Math.floor(ONE_MB / 17))}`,
+      // Chained later keys inside quoted values, and many readings of an @.
+      `/cb?${'token="a&b+token="'.repeat(Math.floor(ONE_MB / 18))}`,
+      `note ${"token=%22a;b+token=%27".repeat(Math.floor(ONE_MB / 22))}`,
+      `see https://app.test/?https://h${`&token=a;state=b${AT}c`.repeat(Math.floor(ONE_MB / 20))} x`,
+      `see ${`https://h&code=a${AT}b#c&d `.repeat(Math.floor(ONE_MB / 22))}`,
+      `see https://h&code=a${AT}b#${"c&d=1".repeat(Math.floor(ONE_MB / 5))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);

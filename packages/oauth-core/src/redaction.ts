@@ -931,9 +931,9 @@ function redactRawParameters(parameters: string, redactionMarker: string): strin
  * Removes embedded URL userinfo, writing the authority as `scheme://`. The
  * scheme starts as in free text (`findSchemeStart`); a special scheme takes one
  * or more slashes, any other exactly `//`. `findUserinfoEnd` chooses the end.
- * In text, a credential value that the removal ends at whitespace runs on as
- * the free-text scan reads it (`token=a@b c statusCode=1` holds `a@b c`), so
- * the rest of it becomes the marker after the URL. The scan resumes after the
+ * In text, a credential value that the removal ends at whitespace or `#`
+ * runs on as the free-text scan reads it (`token=a@b c statusCode=1` holds
+ * `a@b c`), so the rest of it becomes the marker after the URL. The scan resumes after the
  * removed text, and each authority ends before the next scheme's slash, so
  * the scan is linear.
  */
@@ -973,16 +973,22 @@ function stripEmbeddedUserinfo(
     const parameter = schemeStart > 0 && "=?&".includes(value[schemeStart - 1]);
     for (; scanned < schemeStart; scanned += 1) {
       if (value[scanned] === "#") lastHash = scanned;
-      else if (/[\s<>"']/.test(value[scanned])) lastBreak = scanned;
+      else if ((mode === "text" ? /[\s<>"']/ : /\s/).test(value[scanned])) lastBreak = scanned;
     }
     const inFragment = lastHash > lastBreak;
     const parameterEnds = `${parameter ? (inFragment ? "&" : "&#") : ""}${textEnds}`;
-    const removal = findUserinfoEnd(value, authorityStart, delimiters, parameterEnds, depth, mode === "url");
+    const removal = findUserinfoEnd(value, authorityStart, delimiters, parameterEnds, depth, mode);
     if (removal === undefined) continue;
     let { end } = removal;
     let tail = "";
-    if (mode === "text" && removal.valueStart !== -1 && /\s/.test(value.charAt(end))) {
-      const extent = matchCredentialValue(value, removal.valueStart)?.end ?? end;
+    if (mode === "text" && removal.valueStarts.length > 0 && /[\s#]/.test(value.charAt(end))) {
+      // Text reads a value on past whitespace or `#`, which end the URL or
+      // its parameter. At whitespace every reading's free-text extent counts
+      // and the furthest wins; after `#` the value runs as glued text, which
+      // stops before a later credential key, so that key is masked on its own.
+      const extent = value[end] === "#"
+        ? gluedValueEnd(value, end + 1)
+        : Math.max(end, ...removal.valueStarts.map((start) => matchCredentialValue(value, start)?.end ?? end));
       if (extent > end) {
         let whitespaceEnd = end;
         while (whitespaceEnd < extent && /\s/.test(value[whitespaceEnd])) whitespaceEnd += 1;
@@ -998,8 +1004,8 @@ function stripEmbeddedUserinfo(
 
 /**
  * The userinfo to remove from an embedded authority: where it ends, and where
- * the credential value holding its last `@` starts (-1 when that value is
- * public), or undefined when there is none. The authority runs to
+ * each reading's credential value holding its last `@` starts (none when that
+ * value is public), or undefined when there is none. The authority runs to
  * `delimiters` or whitespace. The URL parser takes the userinfo through its
  * last `@`, so that much is always removed: fail closed. The same bytes can
  * also be outer parameters split at `&key=` or `;key=`. When that `@` is
@@ -1015,8 +1021,8 @@ function findUserinfoEnd(
   delimiters: string,
   parameterEnds: string,
   depth: number,
-  wholeUrl: boolean,
-): { end: number; valueStart: number } | undefined {
+  mode: "text" | "reference" | "url",
+): { end: number; valueStarts: number[] } | undefined {
   let lastAt = -1;
   for (let index = start; index < value.length; index += 1) {
     const character = value[index];
@@ -1029,8 +1035,9 @@ function findUserinfoEnd(
   // read, so a quote scan stays within the removed text or this authority.
   // A URL that is a parameter is split at `&` as the enclosing query reads
   // it, and also at `;` as the free-text scan reads its assignments
-  // (`?https://h;token=a@b`); a credential under either reading counts.
-  let valueStart = -1;
+  // (`?https://h;token=a@b`); a credential under either reading counts, and
+  // the removal runs to the furthest end any of them reads.
+  const valueStarts: number[] = [];
   let quoteEnd = -1;
   for (const separators of parameterEnds.includes("&") ? ["&", "&;"] : ["&;"]) {
     let readingStart = -1;
@@ -1042,13 +1049,13 @@ function findUserinfoEnd(
       if (key === undefined) continue;
       readingStart = isCredentialParameterKey(key, depth < MAX_DECODE_LAYERS) ? index + key.length + 2 : -1;
       const opening = readingStart === -1 ? undefined : findQuoteOpening(value, readingStart, depth);
-      readingQuoteEnd = opening === undefined ? -1 : findQuotedEnd(value, opening, wholeUrl) ?? value.length;
+      readingQuoteEnd = opening === undefined ? -1 : quotedCredentialEnd(value, opening, depth, mode) ?? value.length;
     }
     if (readingStart === -1) continue;
-    if (valueStart === -1) valueStart = readingStart;
+    valueStarts.push(readingStart);
     quoteEnd = Math.max(quoteEnd, readingQuoteEnd);
   }
-  if (valueStart === -1) return { end: lastAt + 1, valueStart };
+  if (valueStarts.length === 0) return { end: lastAt + 1, valueStarts };
   // An empty-key segment (`&=b`) still belongs to it; a bare `&flag` does not.
   let end = lastAt + 1;
   for (;;) {
@@ -1056,7 +1063,7 @@ function findUserinfoEnd(
     if (value[end] !== "&" || value[end + 1] !== "=") break;
     end += 1;
   }
-  return { end: Math.max(quoteEnd, end), valueStart };
+  return { end: Math.max(quoteEnd, end), valueStarts };
 }
 
 /** The parameter key that starts at `start` and ends at a `=`, if any. */
@@ -1110,8 +1117,11 @@ function redactRelativeUrl(
  * runs on raw text before a URL's `?` is chosen or its query is split, so `&`,
  * `?` or `#` inside a quoted credential (`?token="a&b"`, `;token="a?b"`) never
  * ends it early. Below the decode budget, `%22` or `%27` (a `URL`'s href)
- * opens one too, closed by either spelling or else by the line end. Only that
- * span is replaced. Unquoted values are left to the URL rules.
+ * opens one too, closed by either spelling or else by the line end. Keys come
+ * from the one segmenter (`ParameterKeys`) and are classified by
+ * `isCredentialParameterKey`; after a masked value the segmenter resumes past
+ * it, so no byte inside a quote is ever read as a key. Only that span is
+ * replaced. Unquoted values are left to the URL rules.
  */
 function maskQuotedCredentials(
   value: string,
@@ -1119,67 +1129,113 @@ function maskQuotedCredentials(
   depth: number,
   mode: "text" | "reference" | "url" = "text",
 ): string {
-  const wholeUrl = mode === "url";
   const encoded = depth < MAX_DECODE_LAYERS;
   if (!(encoded ? /["']|%2[27]/ : /["']/).test(value)) return value;
   let masked = "";
   let cursor = 0;
-  let ambiguousOpening = -1;
-  ASSIGNMENT_KEY.lastIndex = 0;
-  for (let match = ASSIGNMENT_KEY.exec(value); match !== null; match = ASSIGNMENT_KEY.exec(value)) {
-    const valueStart = match.index + match[0].length;
-    ASSIGNMENT_KEY.lastIndex = valueStart - 1;
-    const opening = findQuoteOpening(value, valueStart, depth);
-    if (opening === undefined) continue;
-    const { quoteIndex, quote } = opening;
-    const keyStart = match.index + match[1].length;
-    if (!isCredentialParameterKey(value.slice(parameterKeyStart(value, keyStart), keyStart + match[2].length))) {
-      continue;
-    }
-    // Where the value's closing quote ends, or -1 when it has none. Glued
-    // text after a raw quote is read only when the value is masked.
-    const encodedClose = quote.length === 3 ? findEncodedQuoteClose(value, quoteIndex + 3, quote, wholeUrl) : 0;
-    const close = quote.length === 3
-      ? Math.max(encodedClose, -1)
-      : matchCredentialValue(value, quoteIndex, false)?.close ?? -1;
-    if (close === -1 && quoteIndex === ambiguousOpening) {
-      // An unclosed quote that a value's closing quote may have opened is
-      // not read as a quote. Its value is masked as the scans that follow
-      // read unquoted text: in a URL to the parameter's end (`&` or `#`,
-      // past bare `&` segments the quote may hold), in text to its free-text
-      // extent. So a key those scans would not know,
-      // escaped (`%74oken`) or respelled by the URL parser (`state =`), still
-      // has its value masked.
-      let unquoted = quoteIndex;
-      if (mode === "text") unquoted = Math.max(matchCredentialValue(value, quoteIndex)?.end ?? quoteIndex, quoteIndex);
-      else unquoted = parameterValueEnd(value, quoteIndex);
-      masked += `${value.slice(cursor, quoteIndex)}${redactionMarker}`;
-      cursor = unquoted;
-      ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
-      continue;
-    }
-    // A closing quote that opens a later credential's value
-    // (`%74oken=%22&token=%22…`) ends this value before that key, which is
-    // then read on its own, so the span never swallows the key. In text a
-    // raw quote's glued text is part of its value, as the free-text scan
-    // reads it, so there the scan runs on instead.
-    const laterKey = close !== -1 && (quote.length === 3 || mode !== "text")
-      ? findLaterCredentialKey(value, quoteIndex + quote.length, close, depth)
-      : -1;
-    const end = laterKey !== -1
-      ? laterKey - 1
-      : quote.length === 3 ? (close === -1 ? ~encodedClose : close) : matchCredentialValue(value, quoteIndex)?.end;
+  const keys = new ParameterKeys(value);
+  for (let key = keys.next(); key !== undefined; key = keys.next()) {
+    const opening = findQuoteOpening(value, key.valueStart, depth);
+    if (opening === undefined || !isCredentialParameterKey(key.key)) continue;
+    const end = quotedCredentialEnd(value, opening, depth, mode);
     if (end === undefined) continue;
-    masked += `${value.slice(cursor, quoteIndex)}${quote}${redactionMarker}${quote}`;
+    masked += `${value.slice(cursor, opening.quoteIndex)}${opening.quote}${redactionMarker}${opening.quote}`;
     cursor = end;
-    if (laterKey !== -1) {
-      ambiguousOpening = value[close - 1] === "\"" || value[close - 1] === "'" ? close - 1 : close - 3;
-      ASSIGNMENT_KEY.lastIndex = cursor;
-      continue;
-    }
-    ASSIGNMENT_KEY.lastIndex = Math.max(cursor - 1, valueStart);
+    keys.resume(Math.max(end - 1, key.valueStart), end);
   }
   return masked + value.slice(cursor);
+}
+
+/**
+ * The one parameter-key segmenter. It finds each `key=` or `key:` (the key run
+ * as `ASSIGNMENT_KEY` reads it) and reads the parameter key that holds the run
+ * forward from the last key delimiter, so a run led by an escape or `+`
+ * (`%74oken`, `status+state`) keeps its whole key. A resume floor (the end of
+ * a masked value) is never crossed: bytes before it never join a key. Every
+ * character is walked once, so the scan is linear.
+ */
+class ParameterKeys {
+  private readonly pattern = new RegExp(ASSIGNMENT_KEY.source, "gi");
+  private walked = 0;
+  private segmentStart = 0;
+
+  constructor(private readonly value: string) {}
+
+  /** Continues the search at `index`; no key starts before `floor`. */
+  resume(index: number, floor: number): void {
+    this.pattern.lastIndex = index;
+    this.walked = Math.max(this.walked, floor);
+    this.segmentStart = Math.max(this.segmentStart, floor);
+  }
+
+  next(): { key: string; valueStart: number } | undefined {
+    const match = this.pattern.exec(this.value);
+    if (match === null) return undefined;
+    const runStart = match.index + match[1].length;
+    const valueStart = match.index + match[0].length;
+    // Resume at the `=` or `:`, which can lead the next key.
+    this.pattern.lastIndex = valueStart - 1;
+    for (; this.walked < runStart; this.walked += 1) {
+      if (PARAMETER_KEY_DELIMITERS.includes(this.value[this.walked])) this.segmentStart = this.walked + 1;
+    }
+    const keyStart = "%+".includes(this.value.charAt(runStart - 1)) && runStart > 0
+      ? Math.min(this.segmentStart, runStart)
+      : runStart;
+    return { key: this.value.slice(keyStart, runStart + match[2].length), valueStart };
+  }
+}
+
+/**
+ * Where the quoted credential value that `opening` starts ends, or undefined.
+ * Its closing quote never opens a new key, so every byte up to it is masked.
+ * When the quoted bytes end in a credential key's `=` (`%74oken=%22&token=%22…`),
+ * that closing quote can also be read as opening the later key's value, so the
+ * mask runs on through that value too: the furthest reading wins. A closed
+ * later value is read the same way again; an unclosed one is read unquoted, in
+ * text to its free-text extent and in a URL to its parameter's end. A raw
+ * quote's glued text is part of its value. Each step starts at the previous
+ * closing quote, so every character is read once.
+ */
+function quotedCredentialEnd(
+  value: string,
+  opening: { quoteIndex: number; quote: string },
+  depth: number,
+  mode: "text" | "reference" | "url",
+): number | undefined {
+  let { quoteIndex, quote } = opening;
+  for (let later = false; ; later = true) {
+    const contentStart = quoteIndex + quote.length;
+    const encodedClose = quote.length === 3 ? findEncodedQuoteClose(value, contentStart, quote, mode === "url") : 0;
+    const close = quote.length === 3 ? encodedClose : matchCredentialValue(value, quoteIndex, false)?.close ?? -1;
+    if (close < 0) {
+      if (later) {
+        return mode === "text"
+          ? Math.max(matchCredentialValue(value, contentStart)?.end ?? contentStart, contentStart)
+          : parameterValueEnd(value, contentStart);
+      }
+      return quote.length === 3 ? ~encodedClose : matchCredentialValue(value, quoteIndex)?.end;
+    }
+    const closeStart = value[close - 1] === '"' || value[close - 1] === "'" ? close - 1 : close - 3;
+    if (!endsInCredentialKey(value, contentStart, closeStart, depth)) {
+      return quote.length === 3 ? close : matchCredentialValue(value, quoteIndex)?.end;
+    }
+    quoteIndex = closeStart;
+    quote = value.slice(closeStart, close);
+  }
+}
+
+/**
+ * Whether the quoted bytes `value[from, closeStart)` end in a credential
+ * key's `=` or `:` whose value the quote at `closeStart` opens, as the
+ * segmenter reads those bytes on their own.
+ */
+function endsInCredentialKey(value: string, from: number, closeStart: number, depth: number): boolean {
+  const keys = new ParameterKeys(value.slice(from, closeStart));
+  let last: { key: string; valueStart: number } | undefined;
+  for (let key = keys.next(); key !== undefined; key = keys.next()) last = key;
+  return last !== undefined &&
+    isCredentialParameterKey(last.key) &&
+    findQuoteOpening(value, from + last.valueStart, depth)?.quoteIndex === closeStart;
 }
 
 /**
@@ -1201,33 +1257,6 @@ function parameterValueEnd(value: string, start: number): number {
 }
 
 /**
- * The start of the credential key whose value the closing quote ending at
- * `close` opens (`&token=` in `%22&token=%22`), when that key lies inside the
- * quoted span after `from`, or -1. The key is read back over the opening's
- * padding, then checked forward as the pre-pass reads it.
- */
-function findLaterCredentialKey(value: string, from: number, close: number, depth: number): number {
-  const closeStart = value[close - 1] === "\"" || value[close - 1] === "'" ? close - 1 : close - 3;
-  let separator = closeStart;
-  for (;;) {
-    if (separator > from && " \t+".includes(value[separator - 1])) separator -= 1;
-    else if (separator - 3 >= from && /^%(?:20|09)$/i.test(value.slice(separator - 3, separator))) separator -= 3;
-    else break;
-  }
-  separator -= 1;
-  if (separator <= from || (value[separator] !== "=" && value[separator] !== ":")) return -1;
-  if (findQuoteOpening(value, separator + 1, depth)?.quoteIndex !== closeStart) return -1;
-  let keyEnd = separator;
-  while (keyEnd > from && /\s/.test(value[keyEnd - 1])) keyEnd -= 1;
-  if (keyEnd > from && (value[keyEnd - 1] === "\"" || value[keyEnd - 1] === "'")) keyEnd -= 1;
-  let keyStart = keyEnd;
-  while (keyStart > from && /[a-z0-9_-]/i.test(value[keyStart - 1])) keyStart -= 1;
-  if (keyStart === keyEnd || keyStart <= from) return -1;
-  const start = parameterKeyStart(value, keyStart);
-  return start > from && isCredentialParameterKey(value.slice(start, keyEnd)) ? start : -1;
-}
-
-/**
  * The quote that opens the value at `valueStart`, after its padding, or
  * undefined. Below the decode budget `%22` and `%27` open one too.
  */
@@ -1242,17 +1271,6 @@ function findQuoteOpening(
   const quoteIndex = valueStart + (padding.exec(value)?.[0].length ?? 0);
   const quote = ['"', "'", "%22", "%27"].find((opening) => value.startsWith(opening, quoteIndex));
   return quote === undefined || (quote.length === 3 && !encoded) ? undefined : { quoteIndex, quote };
-}
-
-/** The end of the quoted value that `opening` starts, or undefined. */
-function findQuotedEnd(
-  value: string,
-  { quoteIndex, quote }: { quoteIndex: number; quote: string },
-  wholeUrl: boolean,
-): number | undefined {
-  if (quote.length === 1) return matchCredentialValue(value, quoteIndex)?.end;
-  const close = findEncodedQuoteClose(value, quoteIndex + 3, quote, wholeUrl);
-  return close < 0 ? ~close : close;
 }
 
 /**
@@ -1278,18 +1296,6 @@ function findEncodedQuoteClose(value: string, from: number, quote: string, whole
     if (escapes % 2 === 0) return index + length;
   }
   return ~index;
-}
-
-/**
- * Where the parameter key holding the key run at `keyStart` begins: a run led
- * by an escape or `+` (`%74oken`) extends back to the previous delimiter, at
- * the latest the previous match's `=` or `:`, so the scan stays linear.
- */
-function parameterKeyStart(value: string, keyStart: number): number {
-  let start = keyStart;
-  if (!"%+".includes(value.charAt(start - 1)) || start === 0) return start;
-  while (start > 0 && !PARAMETER_KEY_DELIMITERS.includes(value[start - 1])) start -= 1;
-  return start;
 }
 
 /** Whether a raw URL parameter key (`1-state`, `%74oken`) names a credential. */
