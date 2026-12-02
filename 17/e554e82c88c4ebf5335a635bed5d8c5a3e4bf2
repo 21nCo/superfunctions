@@ -1,0 +1,19 @@
+cubic.yaml
+  s_811e2b306be8e9::t_5acebd20502282 6-8,22,28-29,33-35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "17e554e82c88c4ebf5335a635bed5d8c5a3e4bf2",
+  "prompts": {},
+  "sessions": {
+    "s_811e2b306be8e9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3e77c5ce-7eaf-416a-bf1c-db6d9ba46850",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

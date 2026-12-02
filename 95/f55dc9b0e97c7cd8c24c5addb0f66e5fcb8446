@@ -1,0 +1,14 @@
+authfn/swift/Sources/AuthFnClient/AuthFnClient.swift
+  h_bdc5b81c173ee9 378
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "95f55dc9b0e97c7cd8c24c5addb0f66e5fcb8446",
+  "prompts": {},
+  "humans": {
+    "h_bdc5b81c173ee9": {
+      "author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
