@@ -1550,9 +1550,10 @@ describe('refund events deferred for an answer on every processing path', () => 
   });
 
   it.each([
-    ['after its cursor moved on', false],
-    ['after a retryable write conflict cleared', true]
-  ] as const)('settles a deferred history event without a queue %s', async (_case, stallFirstRetry) => {
+    ['after its cursor moved on', undefined],
+    ['after an explicitly retryable write conflict cleared', true],
+    ['after a write conflict with default retryability cleared', false]
+  ] as const)('settles a deferred history event without a queue %s', async (_case, retryable) => {
     const env = await setup([SUBJECT], { now: () => new Date('2026-11-30T09:00:00.000Z') });
     const answer = heldAnswer(env);
     const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
@@ -1563,13 +1564,13 @@ describe('refund events deferred for an answer on every processing path', () => 
 
     answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
     await refund;
-    if (stallFirstRetry) {
+    if (retryable !== undefined) {
       env.hooks.beforeUpdateMany = ({ model }) => {
         if (model === 'refundLedgers') {
           throw createBillFnError({
             code: 'BILLFN_CONFLICT',
             message: 'Refund ledger contended',
-            retryable: true,
+            retryable: retryable || undefined,
             details: { reason: 'refund_ledger_contended' }
           });
         }
@@ -1722,17 +1723,11 @@ describe('refund events deferred for an answer on every processing path', () => 
     });
   });
 
-  it('requires a failed run from this invocation before exhausting a terminal history retry', async () => {
+  it('keeps a terminal history retry eligible when its exhaustion write fails', async () => {
     const env = await setup();
     const retryId = 'test-history-retry';
-    const sharedFailure = createBillFnError({ code: 'BILLFN_NOT_FOUND', message: 'Receipt not found' });
     await storeMissingHistoryRetry(env, retryId, 'test-missing-receipt');
 
-    env.hooks.afterFindOne = ({ model }) => {
-      if (model === 'webhookReceipts') {
-        throw sharedFailure;
-      }
-    };
     env.hooks.beforeUpdateMany = ({ data }) => {
       if (data?.deferredHistoryRetry === 'exhausted') {
         throw new Error('Mark unavailable');
@@ -1742,15 +1737,6 @@ describe('refund events deferred for an answer on every processing path', () => 
     expect(await deferredRetries(env)).toMatchObject([{ id: retryId, attempts: 2, deferredHistoryRetry: 'unqueued' }]);
 
     env.hooks.beforeUpdateMany = undefined;
-    env.hooks.afterFindOne = ({ model, where }) => {
-      if (model === 'reconciliationJobs' && where?.some(({ field, value }) => field === 'id' && value === retryId)) {
-        env.hooks.afterFindOne = undefined;
-        throw sharedFailure;
-      }
-    };
-    await backfill(env);
-    expect(await deferredRetries(env)).toMatchObject([{ id: retryId, attempts: 2, deferredHistoryRetry: 'unqueued' }]);
-
     await backfill(env);
     expect(await deferredRetries(env)).toMatchObject([{ id: retryId, attempts: 3, deferredHistoryRetry: 'exhausted' }]);
   });

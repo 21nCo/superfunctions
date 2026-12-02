@@ -179,6 +179,15 @@ function isReconciliationLeaseConflict(error: unknown): boolean {
   return typeof error === 'object' && error !== null && reconciliationLeaseConflicts.has(error);
 }
 
+/** Only failures BillFn can identify as permanent for this stored webhook job. */
+const terminalWebhookJobFailures = new WeakSet<object>();
+
+function terminalWebhookJobFailure(code: 'BILLFN_VALIDATION_ERROR' | 'BILLFN_NOT_FOUND', message: string) {
+  const error = createBillFnError({ code, message });
+  terminalWebhookJobFailures.add(error);
+  return error;
+}
+
 type RecordedReconciliationFailure = {
   error: unknown;
   attempts: number;
@@ -871,8 +880,8 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
    * else runs them, so every backfill runs them first, whatever its cursor: one still deferred, or whose receipt another
    * runner holds, fails and waits for the next. It is retried until a deferral decided at or after its event's
    * `settleBy` (`webhookRetryExhausted`), which no run count or later refund moves, so backfills close together spend
-   * none of it. A recorded non-retryable error exhausts its run immediately. With a queue, a backfill puts those recorded
-   * while there was none on it, keeping their budget.
+   * none of it. A recorded missing receipt or missing event identity exhausts the job. With a queue, a backfill puts jobs
+   * recorded while there was none on it, keeping their budget.
    */
   async function runDeferredHistoryRetries(provider: BillingProviderName, assertLease: ReconciliationLeaseGuard) {
     const retries = await deps.db.findMany<BillFnReconciliationJob>({
@@ -902,7 +911,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         failure = recorded;
       }).catch(async (error: unknown) => {
         const budgeted = isRefundSettlementDeferred(error) || isReconciliationLeaseConflict(error);
-        const terminal = !budgeted && readBillFnErrorShape(error)?.retryable === false;
+        const terminal = typeof error === 'object' && error !== null && terminalWebhookJobFailures.has(error);
         deps.metrics.track('reconciliation.event.skipped', {
           provider,
           jobId: retry.id,
@@ -2413,10 +2422,7 @@ async function processReconciliationJob(
     case 'webhook-event':
     case 'webhook-replay': {
       if (!job.provider || !job.providerEventId) {
-        throw createBillFnError({
-          code: 'BILLFN_VALIDATION_ERROR',
-          message: 'Webhook reconciliation requires provider and providerEventId'
-        });
+        throw terminalWebhookJobFailure('BILLFN_VALIDATION_ERROR', 'Webhook reconciliation requires provider and providerEventId');
       }
       const receipt = await deps.db.findOne<BillFnWebhookReceipt>({
         model: TABLES.webhookReceipts,
@@ -2427,10 +2433,7 @@ async function processReconciliationJob(
         namespace: deps.namespace
       });
       if (!receipt) {
-        throw createBillFnError({
-          code: 'BILLFN_NOT_FOUND',
-          message: 'Webhook receipt not found'
-        });
+        throw terminalWebhookJobFailure('BILLFN_NOT_FOUND', 'Webhook receipt not found');
       }
       if (receipt.processedAt && job.kind === 'webhook-event') {
         return;
@@ -2480,8 +2483,7 @@ async function processReconciliationJob(
       if (finalized !== 1) {
         throw createBillFnError({
           code: 'BILLFN_CONFLICT',
-          message: 'Webhook receipt processing lease was lost before finalization',
-          retryable: true
+          message: 'Webhook receipt processing lease was lost before finalization'
         });
       }
       return;
