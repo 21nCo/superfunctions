@@ -94,8 +94,17 @@ interval, when given) fails with `400 BILLFN_VALIDATION_ERROR`. A price with an
 - `changeSubscription(input)`
 - `resumeSubscription(input)`
 - `refundCharge(input)` (the server answers 403 unless its `refunds.authorize` hook approves the request)
-  - If the outcome is unknown, retry the same request with the same `idempotencyKey`. BillFn returns any refund already recorded for the key without sending another.
-  - If the error has `details.retryWithNewIdempotencyKey: true`, the attempt was unsent. To try again, confirm the intended target, include its `providerChargeId` when available, and use a new key. If BillFn couldn't save the failed status, a prior full refund may still be pending and block the new attempt. See [Retries, repeated refunds and settlement](/docs/server/setup#retries-repeated-refunds-and-settlement).
+  - Set an `idempotencyKey` on the original request. Include the intended `providerChargeId` when available. If
+    a retry finds no stored refund and the request omits the charge ID, BillFn may resolve a newer charge after a
+    renewal.
+  - If the outcome is unknown and the original request had a key, retry the same request with that key. BillFn
+    returns any refund already recorded for the key without sending another. On an `ok: true` response, check
+    `data.refund.status`. The refund can still be pending or have failed. If the original request had no key,
+    verify its outcome before trying again.
+  - If the error has `details.retryWithNewIdempotencyKey: true`, the attempt was unsent. To try again, confirm the
+    intended target, include its `providerChargeId` when available, and use a new key. If BillFn couldn't save the
+    failed status, a prior full refund may still be pending and block the new attempt.
+    See [Retries, repeated refunds and settlement](/docs/server/setup#retries-repeated-refunds-and-settlement).
 - `syncSubscription(input)`
 - `restorePurchases(input)`
 - `enqueueReconciliationJob(input)`
