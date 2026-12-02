@@ -97,6 +97,9 @@ interface ParsedImport {
   policy: string;
 }
 
+const MIN_IMPORT_CREATED_AT = Date.parse('0000-01-01T00:00:00.000Z');
+const MAX_IMPORT_CREATED_AT = Date.parse('9999-12-31T23:59:59.999Z');
+
 function parseImportInput(input: ImportObjectInput): ParsedImport {
   if (!isPlainObject(input)) {
     throw errors.invalidRequest('import input must be an object');
@@ -120,6 +123,15 @@ function parseImportInput(input: ImportObjectInput): ParsedImport {
       : typeof input.createdAt === 'string' ? Date.parse(input.createdAt) : Number.NaN;
     if (Number.isNaN(parsed)) {
       throw errors.invalidRequest('createdAt must be a valid date', { field: 'createdAt' });
+    }
+    // Lists order rows by the `updatedAt` string, which is chronological only
+    // for the four-digit-year ISO form; years outside 0000-9999 serialize as
+    // `+010000-...` or `-000001-...`.
+    if (parsed < MIN_IMPORT_CREATED_AT || parsed > MAX_IMPORT_CREATED_AT) {
+      throw errors.invalidRequest(
+        'createdAt must be between 0000-01-01T00:00:00.000Z and 9999-12-31T23:59:59.999Z',
+        { field: 'createdAt' },
+      );
     }
     createdAt = new Date(parsed).toISOString();
   }

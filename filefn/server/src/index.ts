@@ -77,8 +77,8 @@ export interface FileFnConfig {
   authorizer?: Authorizer;
   /**
    * With a custom `authorizer`, the most files one list request (`GET /`)
-   * hands to `authorizer.canRead` (default 500), besides checking the file a
-   * legacy file-ID cursor names. When the limit is reached before the page is
+   * hands to `authorizer.canRead` (default 500); looking up the file a legacy
+   * file-ID cursor names counts as one. When the limit is reached before the page is
    * full, the response holds the files found so far and a `nextCursor` to
    * continue from. Without a custom authorizer the store selects the readable
    * files itself; at this many rows that the store matched but FileFn's read

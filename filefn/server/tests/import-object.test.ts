@@ -887,6 +887,42 @@ describe('services.files.importObject', () => {
     expect(calls).toEqual([]);
   });
 
+  // FILE-99: lists order rows by the `updatedAt` string, which is
+  // chronological only for four-digit years.
+  it.each([
+    ['year 10000', '+010000-01-01T00:00:00.000Z'],
+    ['a negative year', '-000001-12-31T23:59:59.999Z'],
+    ['a Date past 9999', new Date(Date.parse('9999-12-31T23:59:59.999Z') + 1)],
+  ])('refuses a createdAt in %s before touching storage', async (_label, createdAt) => {
+    const { storage, calls } = createStorage({ [baseInput.storageKey]: 12 });
+    const files = build({ storage }).services.files;
+
+    await expect(files.importObject({ ...baseInput, createdAt })).rejects.toMatchObject({
+      code: 'FILEFN_INVALID_REQUEST',
+      details: { field: 'createdAt' },
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('imports createdAt at both ends of the four-digit range and lists them chronologically', async () => {
+    const keys = { oldest: 'legacy/oldest.txt', middle: 'legacy/middle.txt', newest: 'legacy/newest.txt' };
+    const { storage } = createStorage({ [keys.oldest]: 12, [keys.middle]: 12, [keys.newest]: 12 });
+    const files = build({ storage }).services.files;
+    const imports = [
+      { fileId: 'file_oldest000001', storageKey: keys.oldest, createdAt: '0000-01-01T00:00:00.000Z' },
+      { fileId: 'file_newest000001', storageKey: keys.newest, createdAt: '9999-12-31T23:59:59.999Z' },
+      { fileId: 'file_middle000001', storageKey: keys.middle, createdAt: '2019-03-04T05:06:07.000Z' },
+    ];
+    for (const input of imports) {
+      const result = await files.importObject({ ...baseInput, ...input });
+      expect(result.file.updatedAt).toBe(input.createdAt);
+    }
+
+    const page = await files.listFiles(owner, { limit: 10 });
+
+    expect(page.files.map((file) => file.fileId)).toEqual(['file_newest000001', 'file_middle000001', 'file_oldest000001']);
+  });
+
   it('is not reachable over the router', async () => {
     const fileFn = build({ storage: createStorage({ [baseInput.storageKey]: 12 }).storage });
     for (const path of ['/import', '/files/import', '/objects/import']) {

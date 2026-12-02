@@ -145,7 +145,7 @@ const { file, version, created } = await fileFn.services.files.importObject({
   fileName: "report.pdf",
   mimeType: "application/pdf",
   size: 48213,                               // must equal the object's stored size
-  createdAt: "2019-03-04T05:06:07Z",         // optional; kept as createdAt and updatedAt
+  createdAt: "2019-03-04T05:06:07Z",         // optional; kept as createdAt and updatedAt (years 0000-9999)
   metadata: { source: "s3" },                // optional
   fileId: "file_01hxyz...",                  // optional; client file ID grammar
   policy: "nucleus-durable-default",         // optional; see below

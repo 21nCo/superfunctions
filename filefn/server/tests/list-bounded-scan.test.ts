@@ -727,43 +727,40 @@ describe('listFiles with a custom authorizer (FILE-99)', () => {
     expect(rest.flat()).toEqual(allowed.slice(2));
   });
 
-  it('checks a legacy cursor\'s file besides listScanLimit and moves forward from it', async () => {
+  // Looking up a legacy cursor's file counts toward listScanLimit like any
+  // scanned row, for a readable, a denied and a missing file alike.
+  it.each([
+    { anchor: 'readable', listScanLimit: 1 },
+    { anchor: 'readable', listScanLimit: 2 },
+    { anchor: 'denied', listScanLimit: 1 },
+    { anchor: 'denied', listScanLimit: 2 },
+    { anchor: 'missing', listScanLimit: 1 },
+    { anchor: 'missing', listScanLimit: 2 },
+  ] as const)('counts a $anchor legacy cursor\'s lookup toward listScanLimit $listScanLimit and reaches every allowed file once', async ({ anchor, listScanLimit }) => {
     const { db, authorizer, allowed, denied, takeCalls } = await alternatingStore(12);
-    const list = service(db, { authorizer, listScanLimit: 1 });
-
-    const fromLegacy = await list.listFiles(alice, { limit: 5, cursor: allowed[0] });
-    // The anchor check plus one scanned row.
-    expect(takeCalls()).toBe(2);
-    expect(fromLegacy.files).toEqual([]);
-    // After the denied file it scanned, sealed.
-    expect(fromLegacy.nextCursor!.startsWith('lc1.')).toBe(true);
-    expectUndisclosing(fromLegacy.nextCursor, [], denied);
-
-    const rest = await listAllPages(async (ctx, options) => {
+    const list = service(db, { authorizer, listScanLimit });
+    const cursor = { readable: allowed[0], denied: denied[0], missing: 'file_missing' }[anchor];
+    const lister: Lister = async (ctx, options) => {
       const page = await list.listFiles(ctx, options);
-      expect(takeCalls()).toBeLessThanOrEqual(1);
+      expect(takeCalls()).toBeLessThanOrEqual(listScanLimit);
       return page;
-    }, alice, 5, 200, fromLegacy.nextCursor);
-    expect(rest.flat()).toEqual(allowed.slice(1));
-  });
+    };
 
-  it('starts over from a legacy cursor naming a denied file, even when listScanLimit is 1', async () => {
-    const { db, authorizer, allowed, takeCalls } = await alternatingStore(6);
-    const list = service(db, { authorizer, listScanLimit: 1 });
-    const deniedFileId = 'file_001';
-    expect(allowed).not.toContain(deniedFileId);
-
-    const first = await list.listFiles(alice, { limit: 5, cursor: deniedFileId });
-    expect(takeCalls()).toBe(2);
-    expect(first.files.map((file) => file.fileId)).toEqual([allowed[0]]);
+    const first = await lister(alice, { limit: 5, cursor });
+    if (listScanLimit === 1) {
+      // The lookup used the whole limit: an empty page that still moves on.
+      expect(first.files).toEqual([]);
+      const position = decodeCursor(first.nextCursor!);
+      expect(position).toEqual(anchor === 'readable'
+        ? { updatedAt: at(12), fileId: allowed[0] }
+        // From the start, naming no file: a denied file reads like a missing one.
+        : { updatedAt: '9999-12-31T23:59:59.999Z', fileId: '' });
+    }
     expect(first.nextCursor).toBeDefined();
+    const rest = await listAllPages(lister, alice, 5, 200, first.nextCursor);
 
-    const rest = await listAllPages(async (ctx, options) => {
-      const page = await list.listFiles(ctx, options);
-      expect(takeCalls()).toBeLessThanOrEqual(1);
-      return page;
-    }, alice, 5, 200, first.nextCursor);
-    expect([allowed[0], ...rest.flat()]).toEqual(allowed);
+    const listed = [...first.files.map((file) => file.fileId), ...rest.flat()];
+    expect(listed).toEqual(anchor === 'readable' ? allowed.slice(1) : allowed);
   });
 
   it('defaults listScanLimit to 500 and resumes after the rows it scanned', async () => {

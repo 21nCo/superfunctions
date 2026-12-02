@@ -37,6 +37,19 @@ export const files = pgTable(
   (t) => ({
     ownerIdx: index("filefn_files_owner_idx").on(t.ownerId),
     tenantIdx: index("filefn_files_tenant_idx").on(t.tenantId),
+    listIdx: index("filefn_files_list_idx").on(t.updatedAt, t.fileId),
+    tenantListIdx: index("filefn_files_tenant_list_idx").on(
+      t.tenantId,
+      t.visibility,
+      t.updatedAt,
+      t.fileId,
+    ),
+    ownerListIdx: index("filefn_files_owner_list_idx").on(
+      t.ownerId,
+      t.tenantId,
+      t.updatedAt,
+      t.fileId,
+    ),
   }),
 );
 
