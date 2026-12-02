@@ -1181,7 +1181,7 @@ function readDodoRefundSettlement(
     return undefined;
   }
   const providerRefundId = readString(data, ['refund_id']);
-  const metadata = asPlainRecord(data.metadata) ?? {};
+  const metadata = asPlainRecord(data.metadata);
   const billfnRefundId = readString(metadata, [DODO_REFUND_METADATA_KEY]);
   const billfnBillingAccountId = readString(metadata, [DODO_BILLING_ACCOUNT_METADATA_KEY]);
   const { amount, is_partial: partial } = data;
@@ -1654,9 +1654,9 @@ function shouldFallbackToReplacementCheckout(status: number) {
   return status === 405;
 }
 
-function readString(record: Record<string, unknown>, keys: string[]): string | undefined {
+function readString(record: Record<string, unknown> | null, keys: string[]): string | undefined {
   for (const key of keys) {
-    const value = record[key];
+    const value = record?.[key];
     if (typeof value === 'string' && value.length > 0) {
       return value;
     }
