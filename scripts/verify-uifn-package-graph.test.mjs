@@ -87,15 +87,35 @@ test('a public release row cannot target a declared private workspace path', () 
   }
 });
 
-test('a symlink to a private workspace cannot be used as an experimental target', (t) => {
+test('an experimental target cannot resolve to a private workspace or any descendant', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'uifn-package-graph-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const fixture = clone(graph);
-  const experimental = fixture.experimental[0];
-  const privateWorkspace = path.join(root, fixture.private[0].path);
-  mkdirSync(privateWorkspace, { recursive: true });
-  symlinkSync(privateWorkspace, path.join(root, experimental.path), 'junction');
-  assert.deepEqual(validateReleaseRows(fixture, [...fixture.stable, experimental], root), [
+  const [privateAlias, childAlias] = fixture.experimental;
+  const privatePath = fixture.private[0].path;
+  const childPath = `${privatePath}/nested`;
+  mkdirSync(path.join(root, childPath), { recursive: true });
+  symlinkSync(path.join(root, privatePath), path.join(root, privateAlias.path), 'junction');
+  symlinkSync(path.join(root, childPath), path.join(root, childAlias.path), 'junction');
+  assert.deepEqual(validateReleaseRows(fixture, [...fixture.stable, privateAlias, childAlias], root),
+    [privateAlias, childAlias].map(({ name, path }) => (
+      { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: name, path }
+    )));
+
+  childAlias.path = childPath;
+  assert.deepEqual(validateReleaseRows(fixture, [...fixture.stable, childAlias], root), [
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: childAlias.name, path: childPath },
+  ]);
+});
+
+test('a broken release target path produces a graph failure', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'uifn-package-graph-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const experimental = graph.experimental[0];
+  const target = path.join(root, experimental.path);
+  mkdirSync(path.dirname(target), { recursive: true });
+  symlinkSync(target, target, 'junction');
+  assert.deepEqual(validateReleaseRows(graph, [...graph.stable, experimental], root), [
     { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: experimental.name, path: experimental.path },
   ]);
 });
