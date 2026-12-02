@@ -1,0 +1,19 @@
+apifn/core/src/redact-keys.ts
+  s_129e12f121af98::t_4d66ca3aa1ef2f 292-315
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c6161e0362fb606a5cf97879276f7ce4552d4e35",
+  "prompts": {},
+  "sessions": {
+    "s_129e12f121af98": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22bf3-cfe1-7e81-a9de-b84d9812e6eb",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "thyaravind <samalaaravind02@gmail.com>"
+    }
+  }
+}

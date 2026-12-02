@@ -1,0 +1,127 @@
+filefn/docs/content/docs/reference/changelog.md
+  s_c19ee389baaeb2::t_f2a98cd254cec8 12
+filefn/docs/content/docs/sdk/python.md
+  s_c19ee389baaeb2::t_443753d914b952 111
+filefn/python/filefn/processing/processors/pdf_preview.py
+  s_f775015d59bd2f::t_64fb8dd23841c6 11,52-56,61
+filefn/python/filefn/processing/limits.py
+  s_37e28d36dd1b54::t_c2514ffadc6b44 144,985,997
+  s_e1c788497af43a::t_15400bf3aac1d3 982-984,991-992,994-996,998-999,1009-1011
+  s_f775015d59bd2f::t_e912b7b4d2b5bd 142-143,146-147
+  s_73e78a884ada75::t_17a703c15898b6 399,401-410
+  s_efbdf9804b08f6::t_57ba8558496045 988-990,1002-1004,1006-1008,1012,1015,1021
+  s_2484c2cf40155a::t_37346c2def6380 373,736-737,962,1022,1084-1085
+  s_14ffaa2aeb43a7::t_a61e11fe4ddaf4 1014,1016-1020
+  s_8b577b5e6fd019::t_a51d56837c5dd3 148-150
+  s_168a2434a3b703::t_92c19d4c9bdc45 986-987,993,1000-1001,1005,1013
+  s_73e78a884ada75::t_60904faef49b0d 400
+  s_1883f4674c876b::t_f6c7079c10a638 1229-1242,1245,1248-1249,1251
+filefn/docs/static/llms-full.txt
+  s_c19ee389baaeb2::t_6d095b7c51a220 8290,9468
+filefn/python/README.md
+  s_f775015d59bd2f::t_1730fca2b4c7b6 245
+filefn/python/tests/test_processing_limits.py
+  s_c19ee389baaeb2::t_393926f96f047d 2918
+  s_1883f4674c876b::t_b6ec0e96b54ff9 3870-3873
+  s_f775015d59bd2f::t_d83c335e6c52ca 3868-3869
+  s_c19ee389baaeb2::t_b914a492093e9a 2904-2917
+  s_1883f4674c876b::t_337241582e90b4 14-16,2885-2889,2891-2892,3797-3807,3811,3817-3852
+  s_f775015d59bd2f::t_256cf51e6cc8a5 35-41,3808-3810,3812-3816,3853-3867
+  s_1883f4674c876b::t_fbed094e4d085d 3874-3953
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "625ef81eea41608b5e3a970816c2cfcdbfc6658f",
+  "prompts": {},
+  "sessions": {
+    "s_14ffaa2aeb43a7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "39d89444-0952-43a9-bfff-966b885697aa",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_168a2434a3b703": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7a2e6b29-8989-421e-875c-bbf56fde8afd",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_1883f4674c876b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8e6d3dce-1f5d-4404-8422-cd193f434228",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_2484c2cf40155a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ea212eca-3429-47dc-8780-6fbb72645939",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_37e28d36dd1b54": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b9f24d6d-f4db-4b30-922f-c6e6727d8b08",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_73e78a884ada75": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_73e78a884ada75",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_8b577b5e6fd019": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "45954bf3-7e56-4cc7-affa-f99b85e30acb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_c19ee389baaeb2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ce1f604d-2cf3-4729-a64d-f4f8f576895e",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_e1c788497af43a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a19957b5-6f17-4481-8522-27c0126c066e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_efbdf9804b08f6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5a8d2cd2-df3a-4e4d-a7b9-eb30ed41a9f4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_f775015d59bd2f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_f775015d59bd2f",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

@@ -1,0 +1,25 @@
+authfn/oauth-provider/README.md
+  s_39a868e1585a27::t_a2802db3d6dac0 77
+authfn/oauth-provider/src/__tests__/redirect-policy.test.ts
+  s_39a868e1585a27::t_159ff2575287f3 140-142,170-173,293-300,334-335
+authfn/oauth-provider/src/registration/metadata.ts
+  s_39a868e1585a27::t_5ce59641d1d1e0 54-60,63-64,67,81,84-89,97-98,104
+authfn/oauth-provider/src/token/code.ts
+  s_39a868e1585a27::t_d3701cf54c9754 58-60
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "391276680c7daaa0fd07c623e56bb6371e394346",
+  "prompts": {},
+  "sessions": {
+    "s_39a868e1585a27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e01fb3e9-ff65-4e23-90f8-246f613a7879",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
