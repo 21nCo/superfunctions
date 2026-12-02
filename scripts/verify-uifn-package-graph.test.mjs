@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { runPackageGraphVerification, sourceImportSpecifiers, validateReleaseRows } from './verify-uifn-package-graph.mjs';
 
@@ -83,6 +85,19 @@ test('a public release row cannot target a declared private workspace path', () 
       { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: experimental.name, path: alias },
     ]);
   }
+});
+
+test('a symlink to a private workspace cannot be used as an experimental target', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'uifn-package-graph-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fixture = clone(graph);
+  const experimental = fixture.experimental[0];
+  const privateWorkspace = path.join(root, fixture.private[0].path);
+  mkdirSync(privateWorkspace, { recursive: true });
+  symlinkSync(privateWorkspace, path.join(root, experimental.path), 'junction');
+  assert.deepEqual(validateReleaseRows(fixture, [...fixture.stable, experimental], root), [
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: experimental.name, path: experimental.path },
+  ]);
 });
 
 test('Svelte import filtering accepts whitespace before a script end tag', () => {
