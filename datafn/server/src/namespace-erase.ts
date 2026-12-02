@@ -81,6 +81,7 @@ const SYNC_META_TABLE = "__datafn_meta";
 const PAGE_SIZE = 500;
 /** The erased namespace's idempotency rows hold its erase plan (see persistPlan). */
 const IDEMPOTENCY_TABLE = "__datafn_idempotency";
+const REVISIONS_TABLE = "__datafn_revisions";
 /**
  * Changes per read when an erase reads change rows: each may hold a record's
  * state, so a page stays under a D1 result limit whatever was written.
@@ -677,8 +678,10 @@ export async function eraseDatafnNamespace(
   };
   const plan = planResourceErase(schema);
   const joins = joinTables(schema).map(({ table, relation }) => joinTableOf(input, table, relation));
-  const tables = [...joins, ...plan.order.map((resource) => resourceTableOf(input, resource))];
+  const deindexed = new Set<string>();
+  const tables = [...joins, ...plan.order.map((resource) => resourceTableOf(input, resource, deindexed))];
   await ensureInternalTable(db, IDEMPOTENCY_TABLE);
+  await ensureInternalTable(db, REVISIONS_TABLE);
   const mark = await latestChangeSeq(db, namespace);
   const cursors = new Map<string, EraseCursor | undefined>();
   if (writeTombstones) {
@@ -687,8 +690,9 @@ export async function eraseDatafnNamespace(
   // The fence: a row with a change above it was written after the
   // tombstones and stays, and so do the changes above it.
   const fence = await latestChangeSeq(db, namespace);
+  const fencedAt = new Date().toISOString();
   if (writeTombstones) {
-    for (const table of tables) tombstones += await catchUp(input, mark, fence, table, cursors.get(table.key), assertEraseOwner);
+    for (const table of tables) tombstones += await catchUp(input, erase, mark, fence, table, cursors.get(table.key), assertEraseOwner);
   }
   for (const join of joins) add(join.name, await deleteJoinRows(input, join, fence, assertEraseOwner));
   for (const { resource, field } of plan.detach) {
@@ -704,7 +708,7 @@ export async function eraseDatafnNamespace(
   }
   for (const resource of plan.order) {
     const selfReferences = plan.leavesFirst.filter((entry) => entry.resource === resource).map((entry) => entry.field);
-    add(resource, await deleteResourceRows(input, resource, selfReferences, fence, assertEraseOwner));
+    add(resource, await deleteResourceRows(input, resource, selfReferences, fence, deindexed, add, assertEraseOwner));
   }
 
   // 6. Change log (payload rows go; delete changes stay, payload-free, as the
@@ -722,7 +726,11 @@ export async function eraseDatafnNamespace(
         { field: "namespace", op: "eq", value: namespace },
         { field: "mutation_id", op: "eq", value: ERASE_CURSOR_MARKER },
       ]);
+      await assertEraseOwner();
     }
+    // What was written after the fence stays: its changes, the replay rows of
+    // its mutations, and the revisions of records it kept (the others went
+    // with their rows, so only deleted records' revisions are left here).
     add(table, await db.internal.delete(table, [
       { field: "namespace", op: "eq", value: namespace },
       ...(table === CHANGES_TABLE
@@ -730,7 +738,9 @@ export async function eraseDatafnNamespace(
           { field: "server_seq", op: "lte" as const, value: fence },
           ...(writeTombstones ? [{ field: "op", op: "ne" as const, value: "delete" }] : []),
         ]
-        : []),
+        : table === REVISIONS_TABLE
+          ? [{ field: "deleted", op: "eq" as const, value: 1 }]
+          : [{ field: "created_at", op: "lte" as const, value: fencedAt }]),
     ]));
     if (table === CHANGES_TABLE && writeTombstones) await scrubDeleteChanges(input, fence);
   }
@@ -995,15 +1005,17 @@ async function eraseHeldRows(
   const heldChanges: HeldChangePart[] = [];
   for (const { table, row, namespace: rowNamespace } of held.values()) {
     if (rowNamespace === input.namespace || (row.revokedAt !== undefined && row.revokedAt !== null)) continue;
-    heldChanges.push({
-      namespace: rowNamespace,
-      changes: [{
-        resource: table,
-        id: String(row.id),
-        record: Object.fromEntries((HELD_CHANGE_FIELDS[table] ?? ["id"])
-          .filter((key) => row[key] !== undefined)
-          .map((key) => [key, row[key]])),
-      }],
+    let part = heldChanges[heldChanges.length - 1];
+    if (part?.namespace !== rowNamespace || part.changes.length >= PLAN_GRANTS_PER_PART) {
+      part = { namespace: rowNamespace, changes: [] };
+      heldChanges.push(part);
+    }
+    part.changes.push({
+      resource: table,
+      id: String(row.id),
+      record: Object.fromEntries((HELD_CHANGE_FIELDS[table] ?? ["id"])
+        .filter((key) => row[key] !== undefined)
+        .map((key) => [key, row[key]])),
     });
   }
   await persistPlan(input, await planRevocations(input, principals, actors, surviving), heldChanges);
@@ -1051,6 +1063,8 @@ interface ErasedTable {
   resources: readonly string[];
   /** Rows after `after` (null: no table), and the key the page ends at. */
   page(after: unknown): Promise<{ rows: Record<string, unknown>[]; done: boolean; next: unknown } | null>;
+  /** De-indexes a page's rows before their tombstones (a cascade may delete them unseen). */
+  deindex?(rows: Record<string, unknown>[]): Promise<void>;
   /** The delete change of a row, or of the record a change names (null: none). */
   tombstone(row: Record<string, unknown>): NamespaceEraseChange | null;
   retombstone(change: Record<string, unknown>): NamespaceEraseChange | null;
@@ -1062,7 +1076,7 @@ interface ErasedJoinTable extends ErasedTable {
   to: string;
 }
 
-function resourceTableOf(input: NamespaceEraseInput, model: string): ErasedTable {
+function resourceTableOf(input: NamespaceEraseInput, model: string, deindexed: Set<string>): ErasedTable {
   const { db, namespace } = input;
   return {
     name: model,
@@ -1079,6 +1093,7 @@ function resourceTableOf(input: NamespaceEraseInput, model: string): ErasedTable
       }), null);
       return rows && { rows, done: rows.length < PAGE_SIZE, next: rows[rows.length - 1]?.id ?? after };
     },
+    deindex: (rows) => deindexRows(input, model, rows.map((row) => row.id).filter((id): id is string => typeof id === "string"), deindexed),
     tombstone: (row) => (typeof row.id === "string" ? { resource: model, id: row.id, record: null } : null),
     retombstone: (change) => ({ resource: model, id: String(change.record_id), record: null }),
   };
@@ -1215,6 +1230,7 @@ async function tombstoneTable(
   for (;;) {
     const page = await table.page(cursor.after);
     if (page === null) return tombstones;
+    await table.deindex?.(page.rows);
     const changes = page.rows.map(table.tombstone).filter((change) => change !== null);
     if (changes.length > 0) {
       await assertEraseOwner();
@@ -1235,32 +1251,37 @@ async function tombstoneTable(
  */
 async function catchUp(
   input: NamespaceEraseInput,
+  erase: RunningNamespaceErase,
   mark: number,
   fence: number,
   table: ErasedTable,
   saved: EraseCursor | undefined,
   assertEraseOwner: () => Promise<void>,
 ): Promise<number> {
-  const from = saved?.mark ?? mark;
-  const latest = new Map<string, Record<string, unknown>>();
-  for (const chunk of inChunks(table.resources)) {
+  const cursor: EraseCursor = saved ?? { start: erase.startSeq, mark, done: true };
+  const from = cursor.mark;
+  let tombstones = 0;
+  const chunks = inChunks(table.resources);
+  for (const chunk of chunks) {
     await forEachChangePage(input.db, [
       { field: "namespace", op: "eq", value: input.namespace },
       { field: "resource", op: "in", value: chunk },
       { field: "op", op: "ne", value: "delete" },
       { field: "server_seq", op: "lte", value: fence },
     ], from, async (page) => {
-      for (const change of page) latest.set(JSON.stringify([change.resource, change.record_id]), change);
-    }, async () => {});
-  }
-  const changes = [...latest.values()].map(table.retombstone).filter((change) => change !== null);
-  for (let start = 0; start < changes.length; start += PAGE_SIZE) {
-    await assertEraseOwner();
-    await input.recordDeletes(input.namespace, changes.slice(start, start + PAGE_SIZE));
+      const changes = page.map(table.retombstone).filter((change) => change !== null);
+      if (changes.length === 0) return;
+      await assertEraseOwner();
+      await input.recordDeletes(input.namespace, changes);
+      tombstones += changes.length;
+    }, async (serverSeq) => {
+      // A retry continues after the pages done (one key set only: each has its own order).
+      if (chunks.length === 1) await saveCursor(input, table.key, { ...cursor, mark: serverSeq });
+    });
   }
   // A retry reads only what is written after these.
-  if (saved && changes.length > 0) await saveCursor(input, table.key, { ...saved, mark: fence });
-  return changes.length;
+  if (tombstones > 0) await saveCursor(input, table.key, { ...cursor, mark: fence });
+  return tombstones;
 }
 
 /** The keys (`keyOf`) of the records with a change other than a delete above `fence`. */
@@ -1484,7 +1505,26 @@ function joinEdge(record: unknown): string | null {
 }
 
 /**
- * Deletes and de-indexes a resource's rows of the namespace, by id, leaving
+ * Removes a resource's records from the search index, those this call has
+ * not (`seen`) yet. Failures propagate.
+ */
+async function deindexRows(input: NamespaceEraseInput, model: string, ids: readonly string[], seen: Set<string>): Promise<void> {
+  const unseen = ids.filter((id) => !seen.has(JSON.stringify([model, id])));
+  if (!input.searchProvider || unseen.length === 0) return;
+  await input.searchProvider.updateIndices({
+    resource: model,
+    records: unseen.map((id) => ({
+      id,
+      __ns: input.namespace,
+      ...(input.searchRegionId ? { __region: input.searchRegionId } : {}),
+    })),
+    operation: "delete",
+  });
+  for (const id of unseen) seen.add(JSON.stringify([model, id]));
+}
+
+/**
+ * Deletes and de-indexes a resource's rows of the namespace (and their revisions), by id, leaving
  * each row written after `fence`. With non-null blocking self-references,
  * rows no other row references go first, round by round, as a database that
  * checks each row (SQLite RESTRICT, MySQL) requires. Search failures
@@ -1495,27 +1535,21 @@ async function deleteResourceRows(
   model: string,
   selfReferences: readonly string[],
   fence: number,
+  deindexed: Set<string>,
+  add: (table: string, count: number) => void,
   assertEraseOwner: () => Promise<void>,
 ): Promise<number> {
-  const { db, namespace, searchProvider } = input;
+  const { db, namespace } = input;
   let deleted = 0;
-  const deindex = async (ids: string[]) => {
-    if (searchProvider) {
-      await searchProvider.updateIndices({
-        resource: model,
-        records: ids.map((id) => ({
-          id,
-          __ns: namespace,
-          ...(input.searchRegionId ? { __region: input.searchRegionId } : {}),
-        })),
-        operation: "delete",
-      });
-    }
-  };
   const remove = async (ids: string[]) => {
-    await deindex(ids);
+    await deindexRows(input, model, ids, deindexed);
     await assertEraseOwner();
     deleted += await db.deleteMany({ model, where: [{ field: "id", operator: "in", value: ids }], namespace });
+    add(REVISIONS_TABLE, await db.internal.delete(REVISIONS_TABLE, [
+      { field: "namespace", op: "eq", value: namespace },
+      { field: "resource", op: "eq", value: model },
+      { field: "record_id", op: "in", value: ids },
+    ]));
   };
   if (selfReferences.length > 0) {
     const parents = new Map<string, string[]>();
@@ -1548,7 +1582,7 @@ async function deleteResourceRows(
     // the row satisfies, then delete them together. A unique column cannot
     // point there (its predecessor in the cycle holds that value), so those
     // rows go in one statement, which a key checked at the end of the
-    // statement (the default) accepts: by id when they fit its binds.
+    // statement (the default) accepts.
     const fields = input.schema.resources.find((resource) => resource.name === model)?.fields ?? [];
     const pointable = selfReferences.filter((field) => !fields.find((entry) => entry.name === field)?.unique);
     for (const id of pointable.length > 0 ? parents.keys() : []) {
@@ -1559,11 +1593,7 @@ async function deleteResourceRows(
         namespace,
       });
     }
-    if (pointable.length < selfReferences.length && parents.size > READ_CHUNK) {
-      for (const chunk of inChunks([...parents.keys()])) await deindex(chunk);
-      await assertEraseOwner();
-      return deleted + await db.deleteMany({ model, where: [], namespace });
-    }
+    // More of them than a statement binds fails (D1) instead of reaching unfenced rows.
     if (pointable.length < selfReferences.length && parents.size > 0) await remove([...parents.keys()]);
   }
   await forEachFencedChunk(input, model, fence, [], (rows) => remove(rows.map((row) => row.id)));

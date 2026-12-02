@@ -512,7 +512,7 @@ describe("DATA-98 eraseNamespace", () => {
 
       // Every row is de-indexed as it is deleted; the tombstones are not repeated.
       const deindexed = updateIndices.mock.calls.filter(([call]) => call.resource === "note")
-        .flatMap(([call]) => call.records.map((record) => record.id));
+        .flatMap(([call]) => call.records.map((record) => record.id)).sort();
       expect(deindexed).toEqual([...ids, late].sort());
       expect(retry.tombstones).toBe(121);
       expect(retry.deleted.note).toBe(621);
