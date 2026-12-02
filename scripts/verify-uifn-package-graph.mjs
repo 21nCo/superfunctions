@@ -60,6 +60,12 @@ function normalizeGraphForHash(graph) {
   return JSON.stringify(graph);
 }
 
+function canonicalWorkspacePath(workspacePath) {
+  return typeof workspacePath === 'string'
+    ? path.posix.normalize(workspacePath.replaceAll('\\', '/')).replace(/\/$/, '')
+    : null;
+}
+
 export function validateReleaseRows(graph, rows) {
   const stableNodes = graph.stable ?? [];
   const publicPaths = new Map(
@@ -67,7 +73,7 @@ export function validateReleaseRows(graph, rows) {
   );
   const privateNodes = graph.private ?? [];
   const privateNames = new Set(privateNodes.map(({ name }) => name));
-  const privatePaths = new Set(privateNodes.map(({ path }) => path));
+  const privatePaths = new Set(privateNodes.map(({ path }) => canonicalWorkspacePath(path)));
   const releaseRows = rows.filter(({ name }) => name?.startsWith('@uifn/'));
   const releaseNames = new Set(releaseRows.map(({ name }) => name));
   const failures = [];
@@ -77,7 +83,8 @@ export function validateReleaseRows(graph, rows) {
   // Experimental targets are optional here. Full graph validation separately
   // checks their manifest's dist-tag and release lane.
   for (const { name, path } of releaseRows) {
-    if (privateNames.has(name) || privatePaths.has(path) || !publicPaths.has(name) || publicPaths.get(name) !== path) {
+    if (typeof path !== 'string' || canonicalWorkspacePath(path) !== path
+        || privateNames.has(name) || privatePaths.has(path) || publicPaths.get(name) !== path) {
       failures.push(issue('UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', { package: name, path }));
     }
   }
