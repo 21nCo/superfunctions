@@ -1,0 +1,22 @@
+{
+  "ignore": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/.svelte-kit/**",
+    "**/coverage/**",
+    "**/__generated__/**",
+    "**/*.generated.*",
+    "**/*.gen.*",
+    "**/*.min.js",
+    "plugfn/providers/src/google/discovery/**",
+    "uifn/storybook/workbenches/*/stories/**",
+    "uifn/examples/size-fixtures/**",
+    "*/bare/bin/cli.mjs",
+    "*/bare/test/front-door.test.mjs",
+    "*/bare/index.js",
+    "*/bare/index.d.ts",
+    "uifn/**/generated/**",
+    "**/db/generated/**"
+  ]
+}
