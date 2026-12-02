@@ -4383,6 +4383,16 @@ describe("PR #553 review round 5, delta review: a real union of both readings, a
     }
   });
 
+  it("both readings: a registered hostname written in another letter case inside a form value's prose is masked, as the text reading masks it (delta review 4)", () => {
+    const host = `${word("test", "host", "value")}.example.test`;
+    const registry = createCredentialRegistry();
+    registry.add(host);
+    const body = "a=1&note=see https://Test-Host-Value.Example.Test/x for more&ok=2";
+    const out = redactBody(body, { contentType: `${form}; p="a, text/plain"`, registry })!;
+    expect(out.toLowerCase()).not.toContain(host);
+    expect(out).toMatch(/^a=1&note=see https:\/\/.*&ok=2$/);
+  });
+
   it.each([
     [`${form}; profile="https://example.test/schema"`, true],
     [`${form}; profile="a/b; x="`, "both"],
