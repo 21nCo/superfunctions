@@ -1,0 +1,41 @@
+authfn/core/src/core/api-keys.ts
+  s_cee79e6a6d978c::t_44ceb94898ebbb 10,128-129,131-132,181-184,198
+authfn/docs/content/docs/plugins/api-keys.md
+  s_aa0eb09f721810::t_aae0aef0ad532f 186
+authfn/docs/static/llms-full.txt
+  s_aa0eb09f721810::t_f27834bd765543 5378
+authfn/oauth-provider/README.md
+  s_aa0eb09f721810::t_576d904f105680 137
+authfn/oauth-provider/src/store.ts
+  s_cee79e6a6d978c::t_8f6073c2275e61 9-10,12,328-331,369-374,376-381,383,385-389,391-392,397-399,402-407,410-411,543-546,773-776,780
+authfn/core/src/__tests__/credential-placement-lifecycle.test.ts
+  s_cee79e6a6d978c::t_2ff9eeebad1bb6 18,22,470-531
+authfn/core/src/core/credential-placement-lifecycle.ts
+  s_cee79e6a6d978c::t_3ac705aaee0452 176-244,542-545,563,567-568
+authfn/oauth-provider/src/__tests__/credential-placement.test.ts
+  s_cee79e6a6d978c::t_65f1a4e8cd9062 10-13,62-63,79-80,228-237,662-705
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c5410c3af7ee762ce341c280fc88ff7fcd1a718e",
+  "prompts": {},
+  "sessions": {
+    "s_aa0eb09f721810": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2f7a3b7e-fc24-4213-8903-04487165225e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    },
+    "s_cee79e6a6d978c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "66c7c7d5-18fe-477c-852a-959c56db8459",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
