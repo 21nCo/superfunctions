@@ -1432,6 +1432,101 @@ describe("DATA-98 eraseNamespace: cursors, search, plan and wake-ups", () => {
     }
   });
 
+  describe("plan replay", () => {
+    const PLAN = "datafn.namespace-erase.plan";
+    const writePart = (database: Adapter, index: number, result: unknown) => database.internal.create("__datafn_idempotency", {
+      id: `${PLAN}:org:acme:earlier:${index}`, namespace: "org:acme", client_id: null, mutation_id: PLAN,
+      created_at: new Date().toISOString(), result: JSON.stringify(result),
+    });
+    const revocation = (principalId: string, level = "viewer") => ({ namespace: "user:bob", actorId: "erin", lostGrants: [
+      { resourceType: "notes", resourceNs: "user:bob", resourceId: "note_team", principalId, level },
+    ] });
+    const revocationsIn = async (database: Adapter) => (await database.internal.findMany("__datafn_changes", [
+      { field: "namespace", op: "eq", value: "user:bob" },
+      { field: "resource", op: "eq", value: "__datafn_actor_revocations" },
+    ])).length;
+
+    it("records no part twice when a retry follows a part that failed to record", async () => {
+      const { inner, database } = failingOnce("__datafn_changes", "create", (data) => (data as Record<string, unknown>).record_id === "membership-2");
+      const { server } = await setup({}, database);
+      try {
+        await ensureInternalTable(inner, "__datafn_idempotency");
+        for (let index = 0; index < 4; index++) {
+          await writePart(inner, index, { namespace: "user:bob", changes: [
+            { resource: "__datafn_principal_memberships", id: `membership-${index}`, record: { id: `membership-${index}` } },
+          ] });
+        }
+        await expect(server.eraseNamespace("org:acme")).rejects.toThrow("connection lost");
+
+        expect((await server.eraseNamespace("org:acme")).pendingPlanParts).toBe(0);
+
+        expect((await inner.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: "user:bob" }]))
+          .map((change) => change.record_id).sort()).toEqual(["membership-0", "membership-1", "membership-2", "membership-3"]);
+      } finally {
+        await server.close();
+      }
+    });
+
+    it("reads each principal's grants once per call, and leaves the parts past its read limit to the next call", async () => {
+      const inner = memoryAdapter();
+      const reads: string[] = [];
+      const database = new Proxy(inner, {
+        get: (target, property, receiver) => property !== "findMany" ? Reflect.get(target, property, receiver)
+          : (params: Parameters<Adapter["findMany"]>[0]) => {
+            if (params.model === "__datafn_permissions_global") reads.push(JSON.stringify(params.where));
+            return target.findMany(params);
+          },
+      }) as Adapter;
+      const { server } = await setup({}, database);
+      try {
+        await ensureInternalTable(inner, "__datafn_idempotency");
+        for (let index = 0; index < 3; index++) await writePart(inner, index, revocation("team:x"));
+        for (let index = 0; index < 101; index++) await writePart(inner, 3 + index, revocation(`team:${index}`));
+
+        expect((await server.eraseNamespace("org:acme")).pendingPlanParts).toBe(2);
+        expect(reads.filter((where) => where.includes('"team:x"'))).toHaveLength(1);
+        expect(await revocationsIn(inner)).toBe(102);
+
+        expect((await server.eraseNamespace("org:acme")).pendingPlanParts).toBe(0);
+        expect(await revocationsIn(inner)).toBe(104);
+      } finally {
+        await server.close();
+      }
+    });
+
+    it.each([
+      ["a membership table it cannot read", "viewer", true],
+      ["a grant still there whose level changed", "editor", false],
+    ])("leaves a revocation pending behind %s", async (_case, level, missing) => {
+      const inner = memoryAdapter();
+      let membershipsMissing = false;
+      const database = new Proxy(inner, {
+        get: (target, property, receiver) => property !== "findMany" ? Reflect.get(target, property, receiver)
+          : async (params: Parameters<Adapter["findMany"]>[0]) => {
+            if (membershipsMissing && params.model === "__datafn_principal_memberships" && params.namespace === "user:bob") {
+              throw new Error("no such table: __datafn_principal_memberships");
+            }
+            return target.findMany(params);
+          },
+      }) as Adapter;
+      const { server } = await setup({}, database);
+      try {
+        await mutate(server, "bob", "user:bob", { operation: "insert", id: "note_team", record: { title: "Team" } });
+        await mutate(server, "bob", "user:bob", { operation: "share", id: "note_team", shareWith: { principalId: "team:x", level } });
+        await inner.create({ model: "__datafn_principal_memberships", data: { id: "membership-erin", __ns: "user:bob", actorId: "erin", principalId: "team:x" } });
+        await ensureInternalTable(inner, "__datafn_idempotency");
+        await writePart(inner, 0, revocation("team:x"));
+        membershipsMissing = missing;
+
+        expect((await server.eraseNamespace("org:acme")).pendingPlanParts).toBe(1);
+
+        expect(await revocationsIn(inner)).toBe(0);
+      } finally {
+        await server.close();
+      }
+    });
+  });
+
   it("wakes a namespace's connected clients when an erase fails while writing that namespace's changes", async () => {
     const isMembershipDelete = (data: unknown) =>
       (data as Record<string, unknown>).resource === "__datafn_principal_memberships" && (data as Record<string, unknown>).op === "delete";

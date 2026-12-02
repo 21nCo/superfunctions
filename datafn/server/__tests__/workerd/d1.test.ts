@@ -103,7 +103,7 @@ describe("DATA-98 eraseNamespace on Cloudflare D1 (workerd)", () => {
     }
   });
 
-  it("erases a unique non-null self-reference cycle whose key is ON DELETE RESTRICT", async () => {
+  it("refuses a unique non-null self-reference cycle whose key is ON DELETE RESTRICT, leaving its rows as they were", async () => {
     const harness = await createD1Harness(env.DB);
     const ALICE = "user:alice";
     const BOB = "user:bob";
@@ -126,13 +126,15 @@ describe("DATA-98 eraseNamespace on Cloudflare D1 (workerd)", () => {
       allowUnknownResources: true,
       namespaceProvider: { getNamespace: () => ALICE },
     });
+    const rows = () => harness.all(`SELECT * FROM step ORDER BY "__ns", id`);
     try {
-      const result = await server.eraseNamespace(ALICE);
+      const before = await rows();
+      expect(before).toHaveLength(4);
 
-      expect(result.deleted.step).toBe(2);
-      const left = await harness.all(`SELECT "__ns" AS ns, id, "prevId" AS prev FROM step ORDER BY "__ns", id`);
-      expect(left).toEqual([{ ns: BOB, id: "step:a", prev: "step:b" }, { ns: BOB, id: "step:b", prev: "step:a" }]);
-      expect((await server.eraseNamespace(ALICE)).total).toBe(0);
+      for (let call = 0; call < 2; call++) {
+        await expect(server.eraseNamespace(ALICE)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED", message: expect.stringContaining("step") });
+        expect(await rows()).toEqual(before);
+      }
     } finally {
       await server.close();
     }
@@ -172,7 +174,7 @@ describe("DATA-98 eraseNamespace on Cloudflare D1 (workerd)", () => {
     }
   });
 
-  it("erases a 90-row RESTRICT unique cycle of a table with nine self-references within D1's bound parameters", async () => {
+  it("refuses a 90-row RESTRICT unique cycle of a table with nine self-references, deleting none of it", async () => {
     const harness = await createD1Harness(env.DB);
     const ALICE = "user:alice";
     const extra = Array.from({ length: 8 }, (_, index) => `ref${index}`);
@@ -197,8 +199,8 @@ describe("DATA-98 eraseNamespace on Cloudflare D1 (workerd)", () => {
       namespaceProvider: { getNamespace: () => ALICE },
     });
     try {
-      expect((await server.eraseNamespace(ALICE)).deleted.ring).toBe(90);
-      expect(await harness.all(`SELECT count(*) AS n FROM ring`)).toEqual([{ n: 0 }]);
+      await expect(server.eraseNamespace(ALICE)).rejects.toMatchObject({ code: "DATAFN_NAMESPACE_ERASE_UNSUPPORTED" });
+      expect(await harness.all(`SELECT count(*) AS n FROM ring`)).toEqual([{ n: 90 }]);
     } finally {
       await server.close();
     }

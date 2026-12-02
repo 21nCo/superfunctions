@@ -1090,27 +1090,36 @@ async function eraseHeldRows(
   await replayPlan(input);
 }
 
+/** The fields that make two grants the same grant (a level change keeps it). */
+const GRANT_MATCH_FIELDS = ["resourceType", "resourceNs", "resourceId", "principalId"] as const;
+/** The principals whose grants one replay reads; parts needing more stay pending for a later call. */
+const REPLAY_GRANT_READS = 100;
+
+/** One replay's reads of a principal's active grants, per surviving namespace and principal. */
+type ReplayGrants = Map<string, Promise<Record<string, unknown>[]>>;
+
 /**
  * Whether what `part` records is so: each held row it names is gone, and the
  * actor holds none of its lost grants (each one's principal is no longer the
- * actor's, or no active grant like it is left).
+ * actor's, or no active grant like it is left). A missing table counts as
+ * empty only when it is the part's own (the held rows', or the grants'); any
+ * other table that cannot be read, or a principal past the replay's reads,
+ * leaves the part pending.
  */
-async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocation | HeldChangePart): Promise<boolean> {
+async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocation | HeldChangePart, grants: ReplayGrants): Promise<boolean> {
   const { db } = input;
-  // A table that does not exist holds nothing; a model the adapter does not
-  // map cannot be inspected, so the part stays pending.
-  const uninspectable = new Error("unmapped");
-  const read = async <T>(work: () => Promise<T>, empty: T): Promise<T> => {
+  const pending = new Error("pending");
+  const read = async <T>(work: () => Promise<T>, empty: T, own: boolean): Promise<T> => {
     try {
       return await work();
     } catch (error) {
       if (!isMissingTableError(error)) throw error;
-      if (errorChainMatches(error, new Set(), /no table mapping for model|no model mapping for/i)) throw uninspectable;
+      if (!own || errorChainMatches(error, new Set(), /no table mapping for model|no model mapping for/i)) throw pending;
       return empty;
     }
   };
   const left = (model: string, where: Parameters<Adapter["findMany"]>[0]["where"]) =>
-    read(() => db.findMany<Record<string, unknown>>({ model, where, namespace: part.namespace }), []);
+    read(() => db.findMany<Record<string, unknown>>({ model, where, namespace: part.namespace }), [], true);
   try {
     if ("changes" in part) {
       for (const resource of new Set(part.changes.map((change) => change.resource))) {
@@ -1123,20 +1132,25 @@ async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocati
     // Grants still there come first: the actor's principals matter only for them.
     const kept = new Set<string>();
     for (const principal of new Set(part.lostGrants.map((grant) => String(grant.principalId)))) {
-      const active = (await left(GLOBAL_PERMISSIONS_TABLE, [{ field: "principalId", operator: "eq", value: principal }]))
-        .filter((row) => row.revokedAt === undefined || row.revokedAt === null);
+      const key = JSON.stringify([part.namespace, principal]);
+      if (!grants.has(key)) {
+        if (grants.size >= REPLAY_GRANT_READS) return false;
+        grants.set(key, left(GLOBAL_PERMISSIONS_TABLE, [{ field: "principalId", operator: "eq", value: principal }])
+          .then((rows) => rows.filter((row) => row.revokedAt === undefined || row.revokedAt === null)));
+      }
+      const active = await grants.get(key)!;
       const same = (grant: Record<string, unknown>) => (row: Record<string, unknown>) =>
-        GRANT_PULL_FIELDS.every((key) => (row[key] ?? null) === (grant[key] ?? null));
+        GRANT_MATCH_FIELDS.every((field) => (row[field] ?? null) === (grant[field] ?? null));
       if (part.lostGrants.some((grant) => grant.principalId === principal && active.some(same(grant)))) kept.add(principal);
     }
     if (kept.size === 0) return true;
     const held = (await resolveEffectivePrincipals({
       namespace: part.namespace, actorId: part.actorId,
-      store: adapterPrincipalStore(db, { read: (_model, _namespace, work, empty) => read(work, empty) }),
+      store: adapterPrincipalStore(db, { read: (_model, _namespace, work, empty) => read(work, empty, false) }),
     })).effectivePrincipals;
     return !held.some((principal) => kept.has(principal));
   } catch (error) {
-    if (error === uninspectable) return false;
+    if (error === pending) return false;
     // As in planRevocations: such an actor reads nothing there.
     if (error instanceof DatafnExecutionError && error.code === "DFQL_INVALID") return true;
     throw error;
@@ -1146,18 +1160,20 @@ async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocati
 /**
  * Records every settled part of the namespace's erase plan, this call's and
  * earlier ones' (a repeated part only deletes or revokes again what is
- * already gone), then deletes the parts recorded. A part another call wrote
- * since is still to be recorded; one whose rows are still there (an earlier
- * call, for other principals, stopped before removing them) stays pending.
+ * already gone), deleting each part once recorded, so a retry records none
+ * twice. A part another call wrote since is still to be recorded; one whose
+ * rows are still there (an earlier call, for other principals, stopped
+ * before removing them) stays pending.
  */
 async function replayPlan(input: NamespaceEraseInput): Promise<void> {
-  const replayed: string[] = [];
+  const grants: ReplayGrants = new Map();
   for (const row of await input.db.internal.findMany(IDEMPOTENCY_TABLE, planWhere(input.namespace))) {
     const part = JSON.parse(String(row.result)) as PlannedRevocation | HeldChangePart;
-    if (!(await planPartSettled(input, part))) continue;
-    replayed.push(String(row.id));
+    if (!(await planPartSettled(input, part, grants))) continue;
+    const drop = () => input.db.internal.delete(IDEMPOTENCY_TABLE, [...planWhere(input.namespace), { field: "id", op: "eq", value: row.id }]);
     if ("changes" in part) {
       await input.recordDeletes(part.namespace, part.changes);
+      await drop();
       continue;
     }
     const { namespace: heldNamespace, actorId, lostGrants } = part;
@@ -1166,9 +1182,7 @@ async function replayPlan(input: NamespaceEraseInput): Promise<void> {
       id: `${input.namespace}:${actorId}`,
       record: { actorId, lostGrants },
     }]);
-  }
-  for (const chunk of inChunks(replayed)) {
-    await input.db.internal.delete(IDEMPOTENCY_TABLE, [...planWhere(input.namespace), { field: "id", op: "in", value: chunk }]);
+    await drop();
   }
 }
 
@@ -1781,86 +1795,18 @@ async function deleteResourceRows(
     }
     // SQLite (D1) checks a RESTRICT key as each row goes, so no order or
     // statement deletes such a cycle, and a unique key leaves no value to
-    // point a row at. When the delete fails on a RESTRICT key of the table
-    // itself, one statement renames the rows, every self-reference the
-    // database lists pointing at the row's own new id (keys are checked at
-    // its end), and they go. Raw SQL names the table after the model, so that
-    // table must be shown to be the adapter's (it may map the model to
-    // another table), and no other table may reference the rows; otherwise
-    // the erase refuses. Rows renamed by a call that stopped
-    // before their delete reference only themselves: a retry deletes them
-    // first, as leaves. `ids` undefined: every row of the namespace.
+    // point a row at: the erase refuses, before any delete (the clears before
+    // it a retry repeats). The failed statement deleted nothing. DATA-130
+    // tracks a rename the adapter confirms. `ids` undefined: every row of the namespace.
     const deleteCycle = async (ids?: string[]): Promise<number> => {
       const byId = (values: string[]) => [{ field: "id", operator: "in" as const, value: values }];
       await assertEraseOwner();
       try {
         return await db.deleteMany({ model, where: ids ? byId(ids) : [], namespace });
       } catch (error) {
-        const raw = input.crossNamespaceDb.rawSql;
-        if (raw?.dialect !== "sqlite" || !errorChainMatches(error, new Set(["SQLITE_CONSTRAINT_FOREIGNKEY"]), /FOREIGN KEY constraint failed/i)) throw error;
-        const refuse = (why: string) => new DatafnNamespaceEraseError("DATAFN_NAMESPACE_ERASE_UNSUPPORTED",
-          model + ": SQLite deletes no row of this cycle (a RESTRICT key of the table on itself), and " + why);
-        const q = (identifier: string) => quoteIdentifier(raw, identifier);
-        // SQLite matches table names case-insensitively.
-        const same = (name: unknown, table: string) => String(name).toLowerCase() === table.toLowerCase();
-        const keys = (await raw.query("PRAGMA foreign_key_list(" + q(model) + ")")).filter((key) => same(key.table, model));
-        const references = [...new Set(keys.filter((key) => key.to === "id").map((key) => String(key.from)))];
-        const namespaceColumn = physicalColumnOf(await tableColumns(raw, model), input.namespaceColumn);
-        if (!keys.some((key) => String(key.on_delete).toUpperCase() === "RESTRICT") || references.length === 0 || !namespaceColumn) {
-          throw refuse("no table \"" + model + "\" has a namespace column and such a key to rename them by");
-        }
-        const scope = (alias: string) => "WHERE " + alias + q(namespaceColumn) + " = ?" +
-          (ids ? " AND " + alias + q("id") + " IN (" + ids.map(() => "?").join(", ") + ")" : "");
-        const params = [namespace, ...(ids ?? [])];
-        // Read only: the table named after the model is the adapter's when it
-        // holds, under the same namespace and ids, exactly the rows the
-        // adapter does, and no other table (DataFn's own aside) has one of
-        // their ids in its primary key or a unique key, whatever the column.
-        const [held] = await raw.query("SELECT count(*) AS n FROM " + q(model) + " " + scope(""), params);
-        if (Number(held?.n) !== (ids ? ids.length : await db.count({ model, where: [], namespace }))) {
-          throw refuse("the table \"" + model + "\" does not hold the rows the adapter reads");
-        }
-        const sample = ids?.[0] ?? parents.keys().next().value;
-        const primaryKeyOf = async (table: string) => (await raw.query("PRAGMA table_info(" + q(table) + ")"))
-          .filter((column) => Number(column.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk)).map((column) => String(column.name));
-        const primaryKey = await primaryKeyOf(model);
-        for (const listed of await raw.query(LIST_TABLES_SQL.sqlite)) {
-          const other = String(listed.table_name);
-          if (same(other, model) || /^(sqlite|_cf)_/i.test(other)) continue;
-          const otherKey = other.startsWith("__datafn_") ? [] : await primaryKeyOf(other);
-          for (const index of other.startsWith("__datafn_") ? [] : await raw.query("PRAGMA index_list(" + q(other) + ")")) {
-            if (Number(index.unique) !== 1) continue;
-            for (const column of await raw.query("PRAGMA index_info(" + q(String(index.name)) + ")")) {
-              if (column.name !== null && column.name !== undefined) otherKey.push(String(column.name));
-            }
-          }
-          if (otherKey.length > 0 && (await raw.query("SELECT 1 AS n FROM " + q(other) + " WHERE ? IN (" +
-            otherKey.map(q).join(", ") + ") LIMIT 1", [String(sample)])).length > 0) {
-            throw refuse("the table \"" + other + "\" holds a row with the same id, so the adapter's table is not certain");
-          }
-          const incoming = new Map<unknown, string[]>();
-          for (const key of await raw.query("PRAGMA foreign_key_list(" + q(other) + ")")) {
-            if (!same(key.table, model)) continue;
-            // A key that names no parent columns references the primary key.
-            // The parent column goes first: SQLite then compares with its
-            // collation, as the key does.
-            const to = key.to ?? primaryKey[Number(key.seq)];
-            if (to === undefined) throw refuse("a key of \"" + other + "\" references them by columns that cannot be resolved");
-            incoming.set(key.id, [...(incoming.get(key.id) ?? []), "m." + q(String(to)) + " = c." + q(String(key.from))]);
-          }
-          for (const on of incoming.values()) {
-            const referenced = await raw.query("SELECT 1 AS n FROM " + q(other) + " AS c WHERE EXISTS (SELECT 1 FROM " + q(model) +
-              " AS m " + scope("m.") + " AND " + on.join(" AND ") + ") LIMIT 1", params);
-            if (referenced.length > 0) throw refuse("rows of \"" + other + "\" still reference them");
-          }
-        }
-        // A generated literal (hex and dashes), so the statement binds only
-        // the namespace and the ids, as the delete did.
-        const suffix = "#erased-" + globalThis.crypto.randomUUID();
-        await assertEraseOwner();
-        await raw.execute("UPDATE " + q(model) + " SET " +
-          ["id", ...references].map((column) => q(column) + " = " + q("id") + " || '" + suffix + "'").join(", ") + " " + scope(""), params);
-        return await db.deleteMany({ model, where: ids ? byId(ids.map((id) => id + suffix)) : [], namespace });
+        if (!errorChainMatches(error, new Set(["SQLITE_CONSTRAINT_FOREIGNKEY"]), /FOREIGN KEY constraint failed/i)) throw error;
+        throw new DatafnNamespaceEraseError("DATAFN_NAMESPACE_ERASE_UNSUPPORTED", model +
+          ": SQLite deletes no row of this self-reference cycle (a RESTRICT key holds each row); its rows are left as they were");
       }
     };
     // More of them than a statement binds go in one namespace-wide statement,

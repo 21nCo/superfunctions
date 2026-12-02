@@ -791,8 +791,9 @@ app.use("/", toExpress(server.router));
 for one namespace, for example from an account-deletion job:
 
 ```typescript
-const { deleted, total, tombstones, pendingDirectoryTasks } =
+const { deleted, total, tombstones, pendingDirectoryTasks, pendingPlanParts } =
   await server.eraseNamespace("user:alice");
+// pendingPlanParts > 0: the erase is incomplete; call again.
 ```
 
 It removes the namespace's resource rows (including KV and other built-ins),
@@ -834,7 +835,10 @@ What clients see:
   confirmed gone and the actor no longer holds what it lists; one an earlier
   call for other `principalIds` left with its rows still there stays, and the
   result's `pendingPlanParts` counts it: the erase is incomplete until a call
-  with those principals finishes it. Idempotency retention dates the plan and
+  with those principals finishes it. Check `pendingPlanParts` and call again
+  until it is 0: each part is dropped as soon as it is recorded, so a retry
+  records none twice, and a call reads at most 100 principals' grants,
+  leaving the parts past that to the next call. Idempotency retention dates the plan and
   tombstone cursors of an unfinished erase anew instead of pruning them.
 - Connected WebSocket clients of the erased namespace, and of each namespace
   that got one of these changes, receive a cursor message to pull, as after
@@ -879,16 +883,11 @@ Behavior:
   its column is not nullable; rows left in a cycle then point at
   themselves before they are deleted. On SQLite and D1, where a RESTRICT key
   is checked as each row goes and a unique column leaves no value to point
-  at, a delete that fails on such a key of the table itself is followed by
-  one statement that renames the cycle's rows (every self-reference pointing
-  at the row's own new id), then the delete. That statement goes through raw
-  SQL to the table named after the resource, as drizzle-codegen names it,
-  only once read-only checks show it is the adapter's table (it holds the
-  same number of rows under the namespace and ids, and no other table holds
-  a row with one of their ids) and no row of another table references the
-  cycle's rows; otherwise the erase fails with
-  `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`. Rows renamed by a
-  call that stopped before their delete are deleted by the retry.
+  at, such a cycle cannot be deleted: the erase fails with
+  `DATAFN_NAMESPACE_ERASE_UNSUPPORTED`, naming the resource, and the cycle's
+  rows stay as they were (every retry fails the same way until the host
+  breaks the cycle). An adapter-confirmed rename for this case is tracked in
+  DATA-130.
 - A grant's permission-directory entry is removed by a durable outbox task
   written before the grant row is deleted and applied after, so a drainer
   writing the entry back concurrently cannot revive it, and a task an
