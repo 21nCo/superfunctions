@@ -866,10 +866,12 @@ describe('refund settlement by provider refund events', () => {
         };
       }
     };
-    answer({ operationStatus: 'applied', providerRefundId: 'ref_late' });
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_late', raw: { unpersisted: 1n } });
 
     const expected = { ok: true, data: { refund: { status: 'succeeded' }, operationStatus: 'applied' } };
-    await expect(pending).resolves.toMatchObject(expected);
+    const result = await pending;
+    expect(result).toMatchObject(expected);
+    expect(() => JSON.stringify(result)).not.toThrow();
     env.hooks.beforeUpdateMany = undefined;
     await expect(env.billfn.refundCharge(input)).resolves.toMatchObject(expected);
     expect(env.refundCharge).toHaveBeenCalledTimes(1);

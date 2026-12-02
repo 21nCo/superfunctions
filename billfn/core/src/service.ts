@@ -5556,7 +5556,8 @@ async function syncRefundRow(
       return row;
     }
     const data = projectRefundEntry(row, entry, raw);
-    onProjection?.({ ...row, ...data });
+    // Provider metadata is returned only if the store accepted it.
+    onProjection?.({ ...row, ...(raw ? projectRefundEntry(row, entry) : data) });
     if (
       !raw &&
       (Object.keys(data) as Array<keyof BillFnRefund>).every(
