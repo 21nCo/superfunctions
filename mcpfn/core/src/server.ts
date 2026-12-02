@@ -1777,8 +1777,10 @@ export class McpFnServer<TContext = undefined> {
     this.resourceSubscriptions.clear();
     try {
       await this.protocol.close();
-    } finally {
       this.connected = false;
+    } catch (error) {
+      if (!this.protocol.transport) this.connected = false;
+      throw error;
     }
     const failure = settled.find((result) => result.status === "rejected");
     if (failure) throw failure.reason;

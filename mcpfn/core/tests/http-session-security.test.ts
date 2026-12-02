@@ -316,7 +316,7 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
         if (hasReporter) child.protocol.onerror = onError;
       },
     });
-    const [parentTransport] = InMemoryTransport.createLinkedPair();
+    const parentTransport = new InMemoryTransport();
     const parentClosed = vi.fn();
     server.protocol.onclose = parentClosed;
     await server.connect(parentTransport);
@@ -327,6 +327,28 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
     expect(server.protocol.transport).toBeUndefined();
     expect(await stream.text()).toBe("");
     if (hasReporter) await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(cleanupError));
+  });
+
+  it.each([true, false])("tracks the parent transport after close rejects (detached: %s)", async (detached) => {
+    const { server } = await setup();
+    const failure = new Error("test parent cleanup failure");
+    const transport = new InMemoryTransport();
+    const close = transport.close.bind(transport);
+    vi.spyOn(transport, "close").mockImplementationOnce(async () => {
+      if (detached) await close();
+      throw failure;
+    });
+    await server.connect(transport);
+    await expect(server.close()).rejects.toBe(failure);
+
+    const replacement = new InMemoryTransport();
+    if (detached) {
+      expect(server.protocol.transport).toBeUndefined();
+      await expect(server.connect(replacement)).resolves.toBeUndefined();
+    } else {
+      expect(server.protocol.transport).toBe(transport);
+      await expect(server.connect(replacement)).rejects.toThrow("already connected");
+    }
   });
 
   it("keeps principals from different issuers apart", async () => {
