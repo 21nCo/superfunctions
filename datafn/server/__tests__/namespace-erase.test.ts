@@ -512,8 +512,8 @@ describe("DATA-98 eraseNamespace", () => {
 
       // Every row is de-indexed as it is deleted; the tombstones are not repeated.
       const deindexed = updateIndices.mock.calls.filter(([call]) => call.resource === "note")
-        .flatMap(([call]) => call.records.map((record) => record.id)).sort();
-      expect(deindexed).toEqual([...ids, late].sort());
+        .flatMap(([call]) => call.records.map((record) => record.id));
+      expect([...new Set(deindexed)].sort()).toEqual([...ids, late].sort());
       expect(retry.tombstones).toBe(121);
       expect(retry.deleted.note).toBe(621);
       const changes = await database.internal.findMany("__datafn_changes", [
@@ -689,8 +689,9 @@ describe("DATA-98 eraseNamespace", () => {
         .filter((call) => call.operation === "delete")
         .flatMap((call) => call.records.map((record) => `${call.resource}/${String(record.id)}@${String(record.__ns)}`))
         .sort();
-      // task and kv declare no search indices; the mutation path indexed them anyway.
-      expect(removed).toEqual([`kv/kv:alice-theme@${ALICE}`, `note/note:alice@${ALICE}`, `task/task:alice@${ALICE}`]);
+      // task and kv declare no search indices; the mutation path indexed them
+      // anyway. Each row goes at its tombstone pass and again at its delete.
+      expect([...new Set(removed)]).toEqual([`kv/kv:alice-theme@${ALICE}`, `note/note:alice@${ALICE}`, `task/task:alice@${ALICE}`]);
     } finally {
       await server.close();
     }
@@ -1280,6 +1281,53 @@ describe("DATA-98 eraseNamespace on SQLite with the foreign keys drizzle-codegen
       expect(await rowsOf(ALICE)).toEqual([]);
       expect(await rowsOf(BOB)).toEqual(bobBefore);
       expect((await pgServer.eraseNamespace(ALICE)).total).toBe(0);
+    } finally {
+      await pgServer.close();
+      await pgKysely.destroy();
+    }
+  });
+
+  it("deletes a unique non-null self-reference cycle whose key is ON DELETE RESTRICT, on SQLite and PostgreSQL", async () => {
+    const uniqueSchema = {
+      resources: [{ name: "step", version: 1, idPrefix: "step", fields: [{ name: "prevId", type: "string", required: true, unique: true }] }],
+      relations: [{ from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId", onDelete: "restrict" }],
+      relationIntegrity: "database",
+    } as unknown as DatafnSchema;
+    // step:a <-> step:b, written by one insert; RESTRICT rejects deleting either first, in any statement.
+    const seed = (ns: string) => `INSERT INTO step (id, "__ns", "prevId") VALUES ('step:a', '${ns}', 'step:b'), ('step:b', '${ns}', 'step:a')`;
+    const table = `CREATE TABLE step (id text, "__ns" text, "prevId" text NOT NULL, PRIMARY KEY ("__ns", id), ` +
+      `UNIQUE ("__ns", "prevId"), FOREIGN KEY ("__ns", "prevId") REFERENCES step ("__ns", id) ON DELETE RESTRICT)`;
+
+    const { sqlite, kysely, database } = sqliteDatabase(["step"]);
+    sqlite.exec(table);
+    const sqliteServer = await serverFor(uniqueSchema, database);
+    try {
+      for (const ns of [ALICE, BOB]) sqlite.exec(seed(ns));
+      const rowsOf = (ns: string) => sqlite.prepare(`SELECT * FROM step WHERE "__ns" = ? ORDER BY id`).all(ns);
+      const bobBefore = rowsOf(BOB);
+      const result = await sqliteServer.eraseNamespace(ALICE);
+      expect(result.deleted.step).toBe(2);
+      expect(result.tombstones).toBe(2);
+      expect(rowsOf(ALICE)).toEqual([]);
+      expect(rowsOf(BOB)).toEqual(bobBefore);
+      expect((await sqliteServer.eraseNamespace(ALICE)).total).toBe(0);
+    } finally {
+      await sqliteServer.close();
+      await kysely.destroy();
+    }
+
+    const pg = new PGlite();
+    const pgKysely = new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
+    const pgDatabase = kyselyAdapter({ db: pgKysely, dialect: "postgres", schema: { step: "step" } }) as Adapter;
+    await pgDatabase.rawSql!.execute(table);
+    const pgServer = await serverFor(uniqueSchema, pgDatabase);
+    try {
+      for (const ns of [ALICE, BOB]) await pgDatabase.rawSql!.execute(seed(ns));
+      const rowsOf = (ns: string) => pgDatabase.rawSql!.query(`SELECT id, "prevId" FROM step WHERE "__ns" = ? ORDER BY id`, [ns]);
+      const bobBefore = await rowsOf(BOB);
+      expect((await pgServer.eraseNamespace(ALICE)).deleted.step).toBe(2);
+      expect(await rowsOf(ALICE)).toEqual([]);
+      expect(await rowsOf(BOB)).toEqual(bobBefore);
     } finally {
       await pgServer.close();
       await pgKysely.destroy();

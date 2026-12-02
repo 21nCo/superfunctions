@@ -809,7 +809,8 @@ with neither fails the call), whatever characters the resource name holds
 schema resource or join table whose name has the prefix is
 never treated as a grant table. The namespace itself is taken as its principal (`user:alice`);
 pass `{ principalIds: ["user:alice"] }` when the namespace is not one.
-Every resource's records are removed from the search provider first.
+Every resource's records are removed from the search provider first, and
+again as they are deleted (a write in between may have indexed one again).
 
 What clients see:
 
@@ -829,7 +830,11 @@ What clients see:
   lost, never one it could not read. The plan is computed before those rows
   are removed and kept in the erased namespace's idempotency rows until the
   changes are recorded, so a retry still revokes what an interrupted call
-  removed (with `retention.idempotencyDays` set, retry within that window).
+  removed. Idempotency retention dates the plan and tombstone cursors of an
+  unfinished erase anew instead of pruning them.
+- Connected WebSocket clients of the erased namespace, and of each namespace
+  that got one of these changes, receive a cursor message to pull, as after
+  a push (an interrupted call's changes included).
 - The namespace's sequence counter (`__datafn_meta`, or the atomic store's
   key) is kept: a reused namespace id continues above every cursor a client
   holds, instead of restarting at 1.
@@ -868,7 +873,10 @@ Behavior:
   by clearing the namespace's nullable references that close it; a blocking
   self-reference is cleared first, or its rows are deleted leaves first when
   its column is not nullable; rows left in a cycle then point at
-  themselves before they are deleted.
+  themselves before they are deleted. On SQLite and D1, where a RESTRICT key
+  is checked as each row goes and a unique column leaves no value to point
+  at, one statement renames such a cycle's rows (each pointing at its own new
+  id) before they are deleted.
 - A grant's permission-directory entry is removed by a durable outbox task
   written before the grant row is deleted and applied after, so a drainer
   writing the entry back concurrently cannot revive it, and a task an
@@ -879,8 +887,9 @@ Behavior:
 - Emits `datafn.namespace.erased` with the rows removed per table, the
   tombstones written and the pending directory tasks.
 - Stop accepting the namespace's requests first (for example by revoking its
-  sessions): a write that commits during the erase can leave rows that a
-  second call removes.
+  sessions), and run one erase of a namespace at a time: a write that commits
+  during the erase can leave rows that a second call removes, and the
+  adapters have no conditional write that would fence an overlapping call.
 - Only a table that does not exist (PostgreSQL, MySQL, SQLite, or a model
   the adapter does not map) counts as empty, and only when a plain read of
   that step's own table fails the same way: a trigger or view that

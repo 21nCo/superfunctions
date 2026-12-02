@@ -9,9 +9,10 @@
 import type { Adapter, AtomicKVStoreAdapter } from "@superfunctions/db";
 import { createMemoryIndexedDirectoryStore, memoryAdapter } from "@superfunctions/db/adapters";
 import type { DatafnSchema } from "@datafn/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDatafnServer, type DatafnServer } from "../src/index.js";
 import { ensureInternalTable } from "../src/execution/internal-tables.js";
+import { DbIdempotencyStore } from "../src/execution/idempotency-db.js";
 import { datafnMultiRegionPlugin } from "../src/plugins/multi-region.js";
 
 type Ctx = { actorId: string; namespace: string };
@@ -1178,6 +1179,205 @@ describe("DATA-98 eraseNamespace and the permission-directory outbox", () => {
       expect(await directory.get(held)).toBeNull();
       expect(result.pendingDirectoryTasks).toBe(0);
       expect(await database.internal.findMany(OUTBOX, [])).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("DATA-98 eraseNamespace: cursors, search, plan and wake-ups", () => {
+  /** A database whose internal `op` on `table` throws once when `when` matches; `after` sees each one that ran. */
+  function failingOnce(table: string, op: "delete" | "create", when: (arg: unknown) => boolean = () => true) {
+    const inner = memoryAdapter();
+    let armed = true;
+    const hooks: { after?: (name: string, arg: unknown) => Promise<void> } = {};
+    const internal = new Proxy(inner.internal, {
+      get(target, property, receiver) {
+        // A change write may go through createMany: each of its rows counts.
+        if (property === op || (op === "create" && property === "createMany")) {
+          return async (name: string, arg: unknown, ...rest: unknown[]) => {
+            const each = property === "createMany" ? arg as unknown[] : [arg];
+            if (armed && name === table && each.some(when)) {
+              armed = false;
+              throw new Error("connection lost");
+            }
+            const result = await (Reflect.get(target, property, receiver) as (...args: unknown[]) => Promise<unknown>).call(target, name, arg, ...rest);
+            for (const entry of each) await hooks.after?.(name, entry);
+            return result;
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const database = new Proxy(inner, {
+      get: (target, property, receiver) => (property === "internal" ? internal : Reflect.get(target, property, receiver)),
+    }) as Adapter;
+    return { inner, database, hooks };
+  }
+
+  /** A search index: documents by namespace, resource and id. */
+  function searchIndex() {
+    const documents = new Set<string>();
+    let onDelete: (key: string) => void = () => {};
+    const provider = {
+      name: "test-search",
+      search: async () => [],
+      updateIndices: async ({ resource, records, operation }: { resource: string; records: Array<{ id: string; __ns: string }>; operation: string }) => {
+        for (const record of records) {
+          const key = `${record.__ns}|${resource}|${record.id}`;
+          if (operation === "delete") {
+            documents.delete(key);
+            onDelete(key);
+          } else documents.add(key);
+        }
+      },
+    };
+    return { provider, documents, onDeleted: (hook: (key: string) => void) => { onDelete = hook; } };
+  }
+
+  it("writes every tombstone on a default retry after an interrupted erase without tombstones", async () => {
+    // The first call de-indexes every row, then loses its connection at the first revisions delete.
+    const { database } = failingOnce("__datafn_revisions", "delete");
+    const search = searchIndex();
+    const { server } = await setup({ searchProvider: search.provider }, database);
+    try {
+      for (const id of ["note_1", "note_2"]) await mutate(server, "alice", "org:acme", { operation: "insert", id, record: { title: id } });
+      const before = await pull(server, "alice", "org:acme", "0");
+
+      await expect(server.eraseNamespace("org:acme", { tombstones: false })).rejects.toThrow("connection lost");
+      await server.eraseNamespace("org:acme");
+
+      const after = await pull(server, "alice", "org:acme", before.nextCursor);
+      expect(after.changes.filter((change) => change.op === "delete").map((change) => change.id).sort()).toEqual(["note_1", "note_2"]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("tombstones both stores of an edge two polymorphic stores hold across a page boundary", async () => {
+    const polymorphic = {
+      resources: [
+        (schema.resources as unknown[])[0],
+        { name: "tags", version: 1, fields: [{ name: "label", type: "string", required: false }] },
+        { name: "labels", version: 1, fields: [{ name: "label", type: "string", required: false }] },
+      ],
+      relations: [{ from: "notes", to: ["tags", "labels"], type: "many-many", relation: "marks" }],
+    } as unknown as DatafnSchema;
+    const { server, database } = await setup({ schema: polymorphic });
+    try {
+      const table = "__datafn_join_notes_marks";
+      // 499 edges fill the first page with one of the two rows of note_9 -> x_1.
+      for (let index = 0; index < 499; index += 1) {
+        await database.create({ model: table, data: { id: `edge-${String(index).padStart(3, "0")}`, __ns: "org:acme", from: "note_0", to: `tag_${String(index).padStart(3, "0")}`, toResource: "tags" } });
+      }
+      await database.create({ model: table, data: { id: "edge-tag", __ns: "org:acme", from: "note_9", to: "x_1", toResource: "tags" } });
+      await database.create({ model: table, data: { id: "edge-label", __ns: "org:acme", from: "note_9", to: "x_1", toResource: "labels" } });
+
+      const result = await server.eraseNamespace("org:acme");
+
+      expect(result.deleted[table]).toBe(501);
+      const deletes = (await database.internal.findMany("__datafn_changes", [
+        { field: "namespace", op: "eq", value: "org:acme" },
+        { field: "record_id", op: "eq", value: "note_9:x_1" },
+      ])).map((change) => [change.op, change.resource]).sort();
+      expect(deletes).toEqual([["delete", "join_notes_marks_labels"], ["delete", "join_notes_marks_tags"]]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("removes the search document of a row re-indexed after the tombstone pass, and keeps another namespace's", async () => {
+    const search = searchIndex();
+    const { server } = await setup({ searchProvider: search.provider });
+    try {
+      await mutate(server, "alice", "org:acme", { operation: "insert", id: "note_1", record: { title: "One" } });
+      await mutate(server, "bob", "user:bob", { operation: "insert", id: "note_b", record: { title: "Bob" } });
+      for (const key of ["org:acme|notes|note_1", "user:bob|notes|note_b"]) search.documents.add(key);
+      // A write between the tombstone pass and the fence indexes note_1 again.
+      let reindexed = false;
+      search.onDeleted((key) => {
+        if (!reindexed && key === "org:acme|notes|note_1") {
+          reindexed = true;
+          search.documents.add(key);
+        }
+      });
+
+      await server.eraseNamespace("org:acme");
+
+      expect(reindexed).toBe(true);
+      expect([...search.documents]).toEqual(["user:bob|notes|note_b"]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("records a held row's delete on retry after retention pruned the idempotency rows, and a plan part another call wrote", async () => {
+    const isMembershipDelete = (data: unknown) =>
+      (data as Record<string, unknown>).resource === "__datafn_principal_memberships" && (data as Record<string, unknown>).op === "delete";
+    const { inner, database, hooks } = failingOnce("__datafn_changes", "create", isMembershipDelete);
+    const { server } = await setup({}, database);
+    const PLAN = "datafn.namespace-erase.plan";
+    try {
+      await mutate(server, "bob", "user:bob", { operation: "insert", id: "note_team", record: { title: "Team" } });
+      await inner.create({
+        model: "__datafn_principal_memberships",
+        data: { id: "membership-charlie", __ns: "user:bob", actorId: "charlie", principalId: "org:acme" },
+      });
+      await expect(server.eraseNamespace("org:acme")).rejects.toThrow("connection lost");
+
+      // Retention runs before the retry: the erase's rows are older than its cutoff.
+      await inner.internal.update("__datafn_idempotency", [{ field: "namespace", op: "eq", value: "org:acme" }], { created_at: "2000-01-01T00:00:00.000Z" });
+      await new DbIdempotencyStore(inner).pruneIdempotencyAllNamespaces(1);
+      // Another call's plan part lands while this one replays its own.
+      let written = false;
+      hooks.after = async (table, data) => {
+        if (written || table !== "__datafn_changes" || !isMembershipDelete(data)) return;
+        written = true;
+        await inner.internal.create("__datafn_idempotency", {
+          id: `${PLAN}:org:acme:other-call:0`, namespace: "org:acme", client_id: null, mutation_id: PLAN, created_at: new Date().toISOString(),
+          result: JSON.stringify({ namespace: "user:carol", changes: [{ resource: "__datafn_principal_memberships", id: "membership-dave", record: { id: "membership-dave" } }] }),
+        });
+      };
+      await server.eraseNamespace("org:acme");
+
+      expect(written).toBe(true);
+      const deletesIn = async (namespace: string) => (await inner.internal.findMany("__datafn_changes", [
+        { field: "namespace", op: "eq", value: namespace },
+        { field: "resource", op: "eq", value: "__datafn_principal_memberships" },
+      ])).map((change) => [change.op, change.record_id]);
+      expect(await deletesIn("user:bob")).toEqual([["delete", "membership-charlie"]]);
+      expect(await deletesIn("user:carol")).toEqual([["delete", "membership-dave"]]);
+      expect(await inner.internal.findMany("__datafn_idempotency", [{ field: "namespace", op: "eq", value: "org:acme" }])).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("wakes connected clients of the erased namespace and of a namespace that got a held row's delete", async () => {
+    const { server, database } = await setup();
+    try {
+      await mutate(server, "alice", "org:acme", { operation: "insert", id: "note_1", record: { title: "One" } });
+      await database.create({
+        model: "__datafn_principal_memberships",
+        data: { id: "membership-charlie", __ns: "user:bob", actorId: "charlie", principalId: "org:acme" },
+      });
+      const acme = { send: vi.fn() };
+      const bob = { send: vi.fn() };
+      const carol = { send: vi.fn() };
+      server.websocketHandler.addClient(acme, { namespace: "org:acme" });
+      server.websocketHandler.addClient(bob, { namespace: "user:bob" });
+      server.websocketHandler.addClient(carol, { namespace: "user:carol" });
+
+      await server.eraseNamespace("org:acme");
+
+      const cursors = (client: { send: ReturnType<typeof vi.fn> }) =>
+        client.send.mock.calls.map(([message]) => JSON.parse(String(message))).filter((message) => message.type === "cursor");
+      const latest = async (namespace: string) => String(Math.max(...(await database.internal.findMany("__datafn_changes", [
+        { field: "namespace", op: "eq", value: namespace },
+      ])).map((change) => Number(change.server_seq))));
+      expect(cursors(acme).at(-1)?.cursor).toBe(await latest("org:acme"));
+      expect(cursors(bob).at(-1)?.cursor).toBe(await latest("user:bob"));
+      expect(cursors(carol)).toEqual([]);
     } finally {
       await server.close();
     }

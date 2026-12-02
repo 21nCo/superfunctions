@@ -103,6 +103,41 @@ describe("DATA-98 eraseNamespace on Cloudflare D1 (workerd)", () => {
     }
   });
 
+  it("erases a unique non-null self-reference cycle whose key is ON DELETE RESTRICT", async () => {
+    const harness = await createD1Harness(env.DB);
+    const ALICE = "user:alice";
+    const BOB = "user:bob";
+    // D1 enforces foreign keys and checks RESTRICT as each row goes: step:a <-> step:b cannot be deleted in any order.
+    await harness.exec([
+      `CREATE TABLE step (id text, "__ns" text, "prevId" text NOT NULL, PRIMARY KEY ("__ns", id), ` +
+        `UNIQUE ("__ns", "prevId"), FOREIGN KEY ("__ns", "prevId") REFERENCES step ("__ns", id) ON DELETE RESTRICT)`,
+      ...[ALICE, BOB].map((ns) => `INSERT INTO step (id, "__ns", "prevId") VALUES ('step:a', '${ns}', 'step:b'), ('step:b', '${ns}', 'step:a')`),
+    ]);
+    const tables = { step: sqliteTable("step", { __ns: text("__ns"), id: text("id"), prevId: text("prevId") }), ...sharingTables, __datafn_permissions_step: legacyGrants("step") };
+    await harness.exec(createTableStatements(Object.values(tables).filter((table) => table !== tables.step)));
+    const server = await createDatafnServer({
+      schema: {
+        resources: [{ name: "step", version: 1, idPrefix: "step", fields: [{ name: "prevId", type: "string", required: true, unique: true }] }],
+        relations: [{ from: "step", to: "step", type: "many-one", relation: "prev", fkField: "prevId", onDelete: "restrict" }],
+        relationIntegrity: "database",
+      } as never,
+      db: drizzleAdapter({ db: drizzle(env.DB, { schema: tables }), dialect: "sqlite" }),
+      authorize: async () => true,
+      allowUnknownResources: true,
+      namespaceProvider: { getNamespace: () => ALICE },
+    });
+    try {
+      const result = await server.eraseNamespace(ALICE);
+
+      expect(result.deleted.step).toBe(2);
+      const left = await harness.all(`SELECT "__ns" AS ns, id, "prevId" AS prev FROM step ORDER BY "__ns", id`);
+      expect(left).toEqual([{ ns: BOB, id: "step:a", prev: "step:b" }, { ns: BOB, id: "step:b", prev: "step:a" }]);
+      expect((await server.eraseNamespace(ALICE)).total).toBe(0);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("completes a retry after tombstoning when the erased records' retained changes are larger than a D1 result", async () => {
     const harness = await createD1Harness(env.DB);
     await harness.exec(createTableStatements([...allTables, ...Object.values(sharingTables)]));

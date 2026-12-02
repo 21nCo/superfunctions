@@ -2633,6 +2633,9 @@ export async function createDatafnServer<TContext = any>(
         "eraseNamespace requires a database with row-level namespace isolation",
       );
     }
+    // The highest change each namespace got: its connected clients are woken
+    // to pull once the erase stops (interrupted too), as after a push.
+    const recorded = new Map<string, number>();
     const result = await eraseDatafnNamespace({
       namespace,
       options,
@@ -2655,8 +2658,12 @@ export async function createDatafnServer<TContext = any>(
           op: "delete" as const,
           record: change.record,
         })));
+        const last = seqs[seqs.length - 1];
+        if (last !== undefined) recorded.set(changeNamespace, Math.max(recorded.get(changeNamespace) ?? 0, last));
       },
       logger,
+    }).finally(() => {
+      for (const [changeNamespace, seq] of recorded) wsManager.broadcastCursor(String(seq), changeNamespace);
     });
     logger.info("Erased namespace", {
       operation: "namespace-erase",
