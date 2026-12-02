@@ -139,9 +139,15 @@ class ProcessingLimitError(Exception):
         self.limit = limit
         self.maximum = maximum
         self.actual = actual
-        detail = f"{actual} > {maximum}" if actual is not None else f"over {maximum}"
-        super().__init__(f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the {limit} limit ({detail})")
+        # Recorded with its code in its text before its numbers are rendered,
+        # so the refusal stands, and reads as one, whatever they render as.
+        super().__init__(f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the {limit} limit (over the limit)")
         record_refusal(self)
+        try:
+            detail = f"{actual} > {maximum}" if actual is not None else f"over {maximum}"
+        except Exception:  # such as an int longer than sys.get_int_max_str_digits()
+            return
+        self.args = (f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the {limit} limit ({detail})",)
 
 
 def ensure_pixels_within(size: Tuple[int, int], maximum: int = MAX_INPUT_PIXELS) -> None:
@@ -364,7 +370,7 @@ _PDF_MAX_XREF_SECTIONS = 1024
 # The only dictionary entries a page count reads; every other value is dropped.
 _KEPT_KEYS = frozenset(
     b"Type Count Kids Pages Root Length First Filter DecodeParms Prev XRefStm Size W Index"
-    b" Predictor Columns Colors BitsPerComponent".split()
+    b" Predictor Columns Colors BitsPerComponent Encrypt".split()
 )
 # Entries whose array values are kept, and those read as arrays of integers.
 _ARRAY_KEYS = frozenset((b"Kids", b"Filter", b"DecodeParms", b"W", b"Index"))
@@ -388,6 +394,18 @@ class _Ref(int):
 
 class _Indeterminate(Exception):
     """The page count cannot be known from this document."""
+
+
+class _Undecodable(_Indeterminate):
+    """Stream bytes its filter rejects, as it rejects ciphertext."""
+
+
+# Every byte an object stream's header may hold: digits, signs and whitespace.
+_HEADER_BYTES = b"0123456789+ \t\r\n\f\x00"
+
+
+class _EncryptedStream(_Indeterminate):
+    """An object stream of an encrypted document, unreadable without decrypting it."""
 
 
 class _WorkLimit(Exception):
@@ -715,6 +733,8 @@ class _PdfDocument:
         self.objects: Dict[int, Optional[_PdfObject]] = {}
         self.object_streams: Dict[int, Tuple[bytes, "array[int]", "array[int]"]] = {}
         self.integers: Dict[int, int] = {}
+        # The newest trailer's /Encrypt entry, if any.
+        self.encrypt: Any = None
         self.tokens = _PDF_TOKEN_BUDGET
         # Decoded stream bytes (object and cross-reference streams), inflated
         # or stored unfiltered.
@@ -939,7 +959,7 @@ class _PdfDocument:
         try:
             content = zlib.decompressobj().decompress(memoryview(self.buf)[start:stop], self.stream_budget + 1)
         except (zlib.error, ValueError):
-            raise _Indeterminate() from None
+            raise _Undecodable() from None
         if len(content) > self.stream_budget:
             raise over_budget
         self.stream_budget -= len(content)
@@ -959,6 +979,47 @@ class _PdfDocument:
         first = dictionary.get(b"First")
         if type(first) is not int or first < 0:
             raise _Indeterminate()
+        try:
+            parsed = self._read_object_stream(dictionary, span, first)
+        except _Indeterminate as exc:
+            # Object streams are encrypted with the document's strings and
+            # streams (cross-reference streams never are). Under a security
+            # handler, bytes no decoder or header could hold are ciphertext;
+            # anything else is a malformed structure.
+            if self._ciphertext(exc, dictionary, span, first) and self._encrypted():
+                raise _EncryptedStream() from None
+            raise
+        self.object_streams[number] = parsed
+        return parsed
+
+    def _ciphertext(self, exc: Exception, dictionary: Dict[bytes, Any], span: Tuple[int, int], first: int) -> bool:
+        # Flate data that zlib rejects, or a stored stream whose header holds
+        # a byte no header contains.
+        if isinstance(exc, _Undecodable):
+            return True
+        if dictionary.get(b"Filter") is not None or dictionary.get(b"DecodeParms") is not None:
+            return False
+        start, stop = span
+        return bool(self.buf[start : min(stop, start + first)].translate(None, _HEADER_BYTES))
+
+    def _encrypted(self) -> bool:
+        # The newest trailer names a security handler: an /Encrypt dictionary
+        # object (never inside an object stream, ISO 32000-1 7.5.7) whose
+        # /Filter is a name. A scalar or an unresolvable entry names none.
+        if not isinstance(self.encrypt, _Ref):
+            return False
+        try:
+            kind, offset, _ = self._entry(int(self.encrypt))
+            if kind != 1:
+                return False
+            handler, span = self._indirect(int(self.encrypt), offset)
+        except _Indeterminate:
+            return False
+        return span is None and isinstance(handler, dict) and isinstance(handler.get(b"Filter"), _Name)
+
+    def _read_object_stream(
+        self, dictionary: Dict[bytes, Any], span: Tuple[int, int], first: int
+    ) -> Tuple[bytes, "array[int]", "array[int]"]:
         content = self._decode(dictionary, span)
         if first > len(content):
             raise _Indeterminate()
@@ -986,7 +1047,6 @@ class _PdfDocument:
         space = _HEADER_SPACE.match(content, at, first)
         if space is None or space.end() != first:
             raise _Indeterminate()
-        self.object_streams[number] = (content, numbers, offsets)
         return content, numbers, offsets
 
     def _held_object(self, stream: int, index: int, number: int) -> Optional[_PdfObject]:
@@ -1021,6 +1081,8 @@ class _PdfDocument:
                 raise _WorkLimit("pdf-xref-sections", _PDF_MAX_XREF_SECTIONS)
             section, trailer = self._section(offset)
             self.sections.append(section)
+            if len(self.sections) == 1:
+                self.encrypt = trailer.get(b"Encrypt")
             root = trailer.get(b"Root")
             if self.root is None and isinstance(root, _Ref):
                 self.root = int(root)
@@ -1164,11 +1226,27 @@ def count_pdf_pages(data: bytes, stop_after: Optional[int] = None) -> Optional[i
     unsupported filter or predictor, unreadable syntax), and the caller must
     not rely on a count.
     """
+    return preflight_pdf_pages(data, stop_after)[0]
+
+
+def preflight_pdf_pages(data: bytes, stop_after: Optional[int] = None) -> Tuple[Optional[int], bool]:
+    """`count_pdf_pages`, and whether a None count is only for want of a key.
+
+    The flag is true when counting stopped at an object stream holding bytes
+    no decoder or header could (Flate data zlib rejects, or a stored header
+    with a byte no header contains) in a document whose newest trailer names
+    an `/Encrypt` dictionary object with a `/Filter` (a security handler):
+    its page tree is encrypted (for example a permission-protected PDF with an empty user
+    password), not unresolvable, and only a decoder that decrypts it can count
+    its pages. It is false for every other result.
+    """
     document = _PdfDocument(data)
     try:
-        return document.page_count(stop_after)
+        return document.page_count(stop_after), False
     except _WorkLimit as exc:
         work_limit = exc
+    except _EncryptedStream:
+        return None, True
     except Exception:  # _Indeterminate, or anything a malformed document provokes
-        return None
+        return None, False
     raise ProcessingLimitError(work_limit.limit, work_limit.maximum)

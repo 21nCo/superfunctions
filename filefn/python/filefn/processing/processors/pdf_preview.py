@@ -7,8 +7,8 @@ from ..limits import (
     INPUT_TOO_LARGE_ERROR,
     PDF_FORMATS,
     ProcessingLimitError,
-    count_pdf_pages,
     open_image_within_limits,
+    preflight_pdf_pages,
 )
 from ..types import (
     PdfPreviewConfig,
@@ -49,13 +49,16 @@ class PdfPreviewProcessor:
             pdf_data = await get_data()
             # Counted before anything is rendered: a PDF over the page ceiling,
             # or one that needs more counting work than its budgets allow, is
-            # refused, and one whose pages cannot be counted is never rasterized.
-            pages = count_pdf_pages(pdf_data, stop_after=self.max_pages)
+            # refused, and one whose pages cannot be counted is never rasterized,
+            # unless only encryption hides its page tree: that one is left to
+            # the registered opener, whose page count is checked before any
+            # page loads.
+            pages, encrypted = preflight_pdf_pages(pdf_data, stop_after=self.max_pages)
             if pages is not None and pages > self.max_pages:
                 raise ProcessingLimitError('pages', self.max_pages, pages)
             artifacts = []
             for size in self.sizes:
-                if pages is None:
+                if pages is None and not encrypted:
                     preview_data = self._generate_placeholder_preview(pdf_data, size)
                     render_mode = 'placeholder'
                 else:

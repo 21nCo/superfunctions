@@ -11,6 +11,9 @@ import time
 import tracemalloc
 import warnings
 import zlib
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
@@ -29,7 +32,13 @@ from filefn.processing import (
     create_pdf_preview_processor,
     create_thumbnail_processor,
 )
-from filefn.processing.limits import count_pdf_pages, ensure_pixels_within, open_image_within_limits
+from filefn.processing.limits import (
+    count_pdf_pages,
+    ensure_pixels_within,
+    open_image_within_limits,
+    preflight_pdf_pages,
+    recording_refusals,
+)
 from filefn.processing.processors.pdf_preview import PdfPreviewProcessor
 from filefn.processing.types import (
     ImageTransformConfig,
@@ -2873,8 +2882,14 @@ async def test_a_refusal_raised_while_nested_metadata_is_read_is_terminal(nested
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bad", [object(), float("nan"), {1: "int key"}], ids=["object", "nan", "int-key"])
+@pytest.mark.parametrize(
+    "bad",
+    [object(), float("nan"), {1: "int key"}, datetime(2026, 1, 1), Decimal("1.5"), {"a"}, b"bytes"],
+    ids=["object", "nan", "int-key", "datetime", "decimal", "set", "bytes"],
+)
 async def test_metadata_that_is_not_plain_json_fails_only_its_processor(bad: Any) -> None:
+    # The Python 0.3.0 contract: such metadata, stored as given before, is the
+    # processor's failure (retryable like any other), never a refusal.
     storage = ChunkedStorage([b"a" * 4])
     returned = SimpleNamespace(success=True, artifacts=[_metadata_artifact("bad", {"outer": [bad]})], error=None)
     service = _service(storage, [CatchingProcessor("bad", returned), DecodingProcessor()])
@@ -2884,6 +2899,21 @@ async def test_metadata_that_is_not_plain_json_fails_only_its_processor(bad: Any
     assert [e.split(":")[0] for e in result["errors"]] == ["bad"]
     assert result["rejections"] == [] and result["retryable"] is True
     assert storage.put_calls == [f"{SOURCE_KEY}.decoder"] and result["artifactsCreated"] == 1
+
+
+@pytest.mark.asyncio
+async def test_metadata_that_is_not_plain_json_beside_a_refusal_leaves_the_job_terminal() -> None:
+    # Declared within the limit, so every processor runs; the read finds more.
+    storage = ChunkedStorage([b"a" * 6, b"a" * 6])
+    returned = SimpleNamespace(success=True, artifacts=[_metadata_artifact("bad", {"at": datetime(2026, 1, 1)})], error=None)
+    service = _service(storage, [CatchingProcessor("bad", returned), DecodingProcessor()], max_file_bytes=10)
+
+    result = await service.run_processing(_input(10), _ctx())
+
+    assert [e.split(":")[0] for e in result["errors"]] == ["bad"]
+    # A refused source refuses every processor; the metadata failure stays listed.
+    assert [r.split(":")[0] for r in result["rejections"]] == ["bad", "decoder"]
+    assert result["retryable"] is False and storage.put_calls == []
 
 
 def _shared_reference_dag(levels: int) -> List[Any]:
@@ -3764,3 +3794,160 @@ async def test_a_signed_pdf_at_the_page_ceiling_is_rasterized_and_one_over_is_te
     storage, service, result = await _service_pdf_job(document(101))
     _assert_terminal_pdf_refusal(storage, service, result)
     assert render_spy == []
+
+
+# --- PR round 1: encrypted object streams reach the registered PDF opener -------
+
+# Made with pikepdf 10.18.3 (qpdf 12.4.2): blank 72x72 pages saved with
+# object_stream_mode=generate, and for the encrypted ones AES-128 (R=4) with an
+# empty user password and a test owner password that forbids extraction and
+# editing. Their page trees sit in encrypted object streams the preflight cannot
+# inflate; the unencrypted control holds the same tree in a plain one. The
+# encrypted fixtures' /O and /U password checks were then overwritten with
+# zeros of the same length, so they hold no password-derived values; nothing
+# here decrypts them.
+_PDF_FIXTURES = Path(__file__).parent / "fixtures" / "pdf"
+
+
+def _pdf_fixture(name: str) -> bytes:
+    return (_PDF_FIXTURES / name).read_bytes()
+
+
+def test_encrypted_object_streams_leave_the_page_count_to_the_decoder() -> None:
+    assert preflight_pdf_pages(_pdf_fixture("object-streams-2-pages.pdf")) == (2, False)
+    assert preflight_pdf_pages(_pdf_fixture("encrypted-object-streams-2-pages.pdf")) == (None, True)
+    assert preflight_pdf_pages(_pdf_fixture("encrypted-object-streams-101-pages.pdf")) == (None, True)
+    assert count_pdf_pages(_pdf_fixture("encrypted-object-streams-2-pages.pdf")) is None
+    # Without /Encrypt, a stream that cannot be decoded is plain indeterminate,
+    # as is every other unresolved structure.
+    assert preflight_pdf_pages(_object_stream_pdf(2, 2, b"/LZWDecode")) == (None, False)
+    assert preflight_pdf_pages(_hybrid_conflict("decoy", "real")) == (None, False)
+    assert preflight_pdf_pages(_unresolvable(_classic_pdf(_tree(1)))) == (None, False)
+
+
+@pytest.mark.asyncio
+async def test_a_permission_protected_pdf_with_encrypted_object_streams_is_rasterized(pdf_opener: Dict[str, Any]) -> None:
+    control = await _pdf_preview(_pdf_fixture("object-streams-2-pages.pdf"))
+    assert control.success is True and len(pdf_opener["loaded"]) == 3
+    assert {artifact.metadata["renderMode"] for artifact in control.artifacts} == {"page-rasterized"}
+
+    pdf_opener["n_frames"] = 2
+    pdf_opener["loaded"].clear()
+    storage, service, result = await _service_pdf_job(_pdf_fixture("encrypted-object-streams-2-pages.pdf"))
+    assert result["rejections"] == [] and result["errors"] == [] and len(pdf_opener["loaded"]) == 3
+    assert {key.rsplit("-", 1)[-1] for key in storage.put_calls} == {"small.png", "medium.png", "large.png"}
+    assert [e.type for e in service.seen_events] == ["processing.completed"]
+
+
+@pytest.mark.asyncio
+async def test_an_encrypted_pdf_its_decoder_counts_over_the_ceiling_is_terminal_before_any_page_loads(
+    pdf_opener: Dict[str, Any],
+) -> None:
+    pdf_opener["n_frames"] = 101
+    _assert_terminal_pdf_refusal(*await _service_pdf_job(_pdf_fixture("encrypted-object-streams-101-pages.pdf")))
+    assert len(pdf_opener["opened"]) == 1 and pdf_opener["loaded"] == []
+
+    # The configured ceiling applies the same way.
+    pdf_opener["n_frames"] = 2
+    pdf_opener["opened"].clear()
+    lower = await _pdf_preview(_pdf_fixture("encrypted-object-streams-2-pages.pdf"), PdfPreviewConfig(maxPages=1))
+    assert (lower.success, lower.error, lower.artifacts, pdf_opener["loaded"]) == (False, INPUT_TOO_LARGE_ERROR, [], [])
+
+
+@pytest.mark.asyncio
+async def test_an_encrypted_pdf_without_a_pdf_decoder_gets_a_placeholder() -> None:
+    result = await _pdf_preview(_pdf_fixture("encrypted-object-streams-2-pages.pdf"))
+    assert result.success is True
+    assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
+
+
+@pytest.mark.asyncio
+async def test_a_page_count_too_long_to_render_is_still_a_terminal_refusal(pdf_opener: Dict[str, Any]) -> None:
+    # 4,301 digits: over Python's default int-to-str limit.
+    pdf_opener["n_frames"] = 10**4300
+    _assert_terminal_pdf_refusal(*await _service_pdf_job(_pdf_fixture("encrypted-object-streams-2-pages.pdf")))
+    assert pdf_opener["loaded"] == []
+
+
+def test_a_refusal_is_recorded_before_its_text_is_made() -> None:
+    seen: List[str] = []
+    with recording_refusals(on_record=lambda: seen.append(str(holder[0].refusal))) as recorder:
+        holder = [recorder]
+        refusal = ProcessingLimitError("pages", 100, 10**5000)
+        detailed = ProcessingLimitError("pages", 100, 101)
+    assert recorder.refusal is refusal and refusal.actual == 10**5000
+    # Whoever sees it as it is recorded reads the code in its text.
+    assert seen == [f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the pages limit (over the limit)"]
+    assert str(detailed) == f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the pages limit (101 > 100)"
+    assert str(refusal) == f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the pages limit (over the limit)"
+
+
+_HANDLER = b"<< /Filter /Standard /V 4 /R 4 /Length 128 >>"
+
+
+def _under_handler(
+    encrypt_entry: bytes, filter_name: bytes, extra: bytes = b"", handler: bytes = _HANDLER, scramble: Any = None
+) -> bytes:
+    """A one-page tree in an object stream whose bytes look like ciphertext
+    (or are changed by `scramble`), with `encrypt_entry` added to the
+    cross-reference stream's dictionary."""
+    objects = [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, b"<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>"),
+        (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>"),
+    ]
+    content, first, held = _held(objects)
+    scrambled = scramble(content) if scramble else bytes(byte ^ 0x5A for byte in content)
+    document = _xref_stream_pdf(objects=[(900, handler)], streams={10_000: (scrambled, first, held, filter_name, extra)})
+    return document.replace(b"/Type /XRef ", b"/Type /XRef " + encrypt_entry, 1)
+
+
+@pytest.mark.parametrize(
+    ("encrypt_entry", "filter_name", "extra", "handler", "expected"),
+    [
+        # Flate or stored ciphertext under a security handler.
+        (b"/Encrypt 900 0 R ", b"", b"/Filter /FlateDecode ", _HANDLER, (None, True)),
+        (b"/Encrypt 900 0 R ", b"", b"", _HANDLER, (None, True)),
+        # An unsupported filter is unresolved whatever the trailer says.
+        (b"/Encrypt 900 0 R ", b"/LZWDecode", b"", _HANDLER, (None, False)),
+        # Readable bytes whose parameters or header are malformed are no ciphertext.
+        (b"/Encrypt 900 0 R ", b"/FlateDecode", b"/DecodeParms << /Predictor 15 /Columns 5 >> ", _HANDLER, (None, False)),
+        (b"/Encrypt 900 0 R ", b"", b"/DecodeParms << /Predictor 12 /Columns 5 >> ", _HANDLER, (None, False)),
+        # No security handler: a scalar, a missing object, one without /Filter, or none at all.
+        (b"/Encrypt true ", b"", b"/Filter /FlateDecode ", _HANDLER, (None, False)),
+        (b"/Encrypt 950 0 R ", b"", b"/Filter /FlateDecode ", _HANDLER, (None, False)),
+        (b"/Encrypt 900 0 R ", b"", b"/Filter /FlateDecode ", b"<< /V 4 /R 4 >>", (None, False)),
+        (b"", b"", b"/Filter /FlateDecode ", _HANDLER, (None, False)),
+    ],
+    ids=["flate", "stored", "lzw", "flate-bad-parms", "stored-parms", "scalar", "missing", "no-filter", "no-encrypt"],
+)
+def test_only_an_unreadable_object_stream_under_a_security_handler_is_encrypted(
+    encrypt_entry: bytes, filter_name: bytes, extra: bytes, handler: bytes, expected: Any
+) -> None:
+    plain = (lambda content: content) if b"Predictor" in extra else None
+    assert preflight_pdf_pages(_under_handler(encrypt_entry, filter_name, extra, handler, plain)) == expected
+
+
+def test_a_malformed_plain_header_under_a_security_handler_is_not_encrypted() -> None:
+    # Only header bytes, but a sign where a space belongs: a malformed header.
+    def widen(content: bytes) -> bytes:
+        return content.replace(b" ", b"+", 1)
+
+    assert preflight_pdf_pages(_under_handler(b"/Encrypt 900 0 R ", b"", scramble=widen)) == (None, False)
+    assert preflight_pdf_pages(_under_handler(b"/Encrypt 900 0 R ", b"", scramble=lambda content: content)) == (1, False)
+
+
+@pytest.mark.asyncio
+async def test_a_forged_encrypt_entry_never_reaches_the_decoder(pdf_opener: Dict[str, Any]) -> None:
+    for document in (
+        _under_handler(b"/Encrypt true ", b"", b"/Filter /FlateDecode "),
+        _under_handler(b"/Encrypt 900 0 R ", b"/LZWDecode"),
+    ):
+        result = await _pdf_preview(document)
+        assert result.success is True and pdf_opener["opened"] == []
+        assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
+
+    # Stored ciphertext under a real handler is left to the opener.
+    pdf_opener["n_frames"] = 101
+    over = await _pdf_preview(_under_handler(b"/Encrypt 900 0 R ", b""))
+    assert (over.success, over.error, pdf_opener["loaded"]) == (False, INPUT_TOO_LARGE_ERROR, [])
