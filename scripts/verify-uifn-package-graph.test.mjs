@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { runPackageGraphVerification, sourceImportSpecifiers } from './verify-uifn-package-graph.mjs';
+import { runPackageGraphVerification, sourceImportSpecifiers, validateReleaseRows } from './verify-uifn-package-graph.mjs';
 
 const graph = JSON.parse(readFileSync('uifn/package-graph.json', 'utf8'));
 
@@ -43,6 +43,28 @@ test('stable-only graph does not require experimental workspaces', () => {
   const result = runPackageGraphVerification({ graph, inspectWorktree: false, stableOnly: true });
   assert.equal(result.ok, true, JSON.stringify(result.failures, null, 2));
   assert.equal(result.mode, 'stable-only');
+});
+
+test('only stable release rows are required', () => {
+  const stableRows = graph.stable.map(({ name, path }) => ({ name, path }));
+  assert.deepEqual(validateReleaseRows(graph, stableRows), []);
+  assert.deepEqual(validateReleaseRows(graph, stableRows.slice(1)), [
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_MISSING', package: stableRows[0].name },
+  ]);
+});
+
+test('rejects release rows for private workspaces or with mismatched graph paths', () => {
+  const { name: privateName, path: privatePath } = graph.private[0];
+  const { name: experimentalName } = graph.experimental[0];
+  const rows = [
+    ...graph.stable,
+    { name: privateName, path: privatePath },
+    { name: experimentalName, path: privatePath },
+  ];
+  assert.deepEqual(validateReleaseRows(graph, rows), [
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: privateName, path: privatePath },
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: experimentalName, path: privatePath },
+  ]);
 });
 
 test('Svelte import filtering accepts whitespace before a script end tag', () => {
