@@ -306,7 +306,11 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
     expect(response.status).toBe(status);
   });
 
-  it.each([true, false])("rejects failed stateless SSE shutdown with a reporter configured: %s", async (hasReporter) => {
+  it.each([
+    { hasReporter: true, parentFails: false },
+    { hasReporter: false, parentFails: false },
+    { hasReporter: false, parentFails: true },
+  ])("reports stateless SSE shutdown failures (reporter: $hasReporter, parent also fails: $parentFails)", async ({ hasReporter, parentFails }) => {
     const cleanupError = new Error("test stream cleanup failure");
     const onError = vi.fn();
     const { handler, server } = await setup({
@@ -317,12 +321,25 @@ describe("createWebStandardHandler session binding (MCP-SEC-03)", () => {
       },
     });
     const parentTransport = new InMemoryTransport();
+    const parentError = new Error("test parent cleanup failure");
+    if (parentFails) {
+      const closeParent = parentTransport.close.bind(parentTransport);
+      vi.spyOn(parentTransport, "close").mockImplementationOnce(async () => {
+        await closeParent();
+        throw parentError;
+      });
+    }
     const parentClosed = vi.fn();
     server.protocol.onclose = parentClosed;
     await server.connect(parentTransport);
     const stream = await handler(statelessStreamRequest());
     expect(stream.status).toBe(200);
-    await expect(server.close()).rejects.toBe(cleanupError);
+    const shutdown = server.close();
+    if (parentFails) {
+      await expect(shutdown).rejects.toMatchObject({ name: "AggregateError", errors: [cleanupError, parentError] });
+    } else {
+      await expect(shutdown).rejects.toBe(cleanupError);
+    }
     expect(parentClosed).toHaveBeenCalledTimes(1);
     expect(server.protocol.transport).toBeUndefined();
     expect(await stream.text()).toBe("");

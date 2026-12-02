@@ -1773,6 +1773,7 @@ export class McpFnServer<TContext = undefined> {
       const closeTransport = this.httpTransportClosers.get(server);
       return closeTransport ? closeTransport() : server.close();
     }));
+    const failures = settled.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
     this.pendingResourceSubscriptions.clear();
     this.resourceSubscriptions.clear();
     try {
@@ -1780,10 +1781,10 @@ export class McpFnServer<TContext = undefined> {
       this.connected = false;
     } catch (error) {
       if (!this.protocol.transport) this.connected = false;
-      throw error;
+      failures.push(error);
     }
-    const failure = settled.find((result) => result.status === "rejected");
-    if (failure) throw failure.reason;
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, "Failed to close MCP server transports");
   }
 }
 
