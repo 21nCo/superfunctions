@@ -76,13 +76,14 @@ export interface FileFnConfig {
   authorizer?: Authorizer;
   /**
    * With a custom `authorizer`, the most files one list request (`GET /`)
-   * hands to `authorizer.canRead` (default 500). When the limit is reached
-   * before the page is full, the response holds the files found so far and a
-   * `nextCursor` to continue from. Without a custom authorizer the store
-   * selects the readable files itself; the limit then bounds the rows a
-   * request skips because the store matched them but FileFn's read rules
-   * don't (a store whose comparison is looser, such as a case-insensitive
-   * collation).
+   * hands to `authorizer.canRead` (default 500), besides checking the file a
+   * legacy file-ID cursor names. When the limit is reached before the page is
+   * full, the response holds the files found so far and a `nextCursor` to
+   * continue from, which never names a file the caller can't read. Without a
+   * custom authorizer the store selects the readable files itself; past this
+   * many rows that the store matched but FileFn's read rules don't (a store
+   * whose comparison is looser, such as a case-insensitive collation), the
+   * page ends with the `updatedAt` group of the last such row.
    */
   listScanLimit?: number;
   /**

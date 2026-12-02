@@ -18,26 +18,57 @@ interface CountingDbOptions {
   maxBoundValues?: number;
   /** Compare `eq` on these `files` fields case-insensitively, like a `_ci` collation. */
   caseInsensitive?: string[];
+  /** Order and compare `files.fileId` with this collation, as a store at a locale collation does. */
+  fileIdCollation?: (a: string, b: string) => number;
 }
 
 function boundValues(where: WhereClause[] = []): number {
   return where.reduce((sum, clause) => sum + (Array.isArray(clause.value) ? clause.value.length : 1), 0);
 }
 
+/** Every `files` read a counting double served, for checking query shapes. */
+type FileRead = Pick<FindManyParams, 'where' | 'orderBy' | 'limit' | 'offset'>;
+
 /** A memory adapter that counts the `files` rows and grant rows each read returns. */
 function countingDb(options: CountingDbOptions = {}) {
   const inner = memoryAdapter();
   const reads = { fileRows: 0, fileQueries: 0, grantQueries: 0, maxBatch: 0 };
+  const fileReads: FileRead[] = [];
   const loose = new Set(options.caseInsensitive ?? []);
+  const collate = options.fileIdCollation;
+  /** Whether the double compares this clause itself instead of the memory adapter. */
+  const ownClause = (clause: WhereClause) =>
+    (clause.operator === 'eq' && loose.has(clause.field))
+    || (collate !== undefined && clause.field === 'fileId' && (clause.operator === 'gt' || clause.operator === 'lt'));
+  function matches(row: Record<string, unknown>, clause: WhereClause): boolean {
+    if (clause.operator === 'eq') {
+      return String(row[clause.field] ?? '').toLowerCase() === String(clause.value ?? '').toLowerCase();
+    }
+    const order = collate!(String(row.fileId), String(clause.value));
+    return clause.operator === 'gt' ? order > 0 : order < 0;
+  }
+  function compareRows(a: Record<string, unknown>, b: Record<string, unknown>, orderBy: FindManyParams['orderBy'] = []) {
+    for (const { field, direction } of orderBy) {
+      const x = String(a[field]);
+      const y = String(b[field]);
+      const order = field === 'fileId' && collate ? collate(x, y) : x < y ? -1 : x > y ? 1 : 0;
+      if (order !== 0) return direction === 'asc' ? order : -order;
+    }
+    return 0;
+  }
   async function findFiles(params: FindManyParams) {
-    if (loose.size === 0) return inner.findMany(params);
-    // Run the case-insensitive clauses here, then order and limit like a store.
+    if (loose.size === 0 && !collate) return inner.findMany(params);
+    // Run the clauses this store compares differently here, then order and page like a store.
     const where = params.where ?? [];
-    const strict = where.filter((clause) => !(clause.operator === 'eq' && loose.has(clause.field)));
-    const rows = (await inner.findMany<Record<string, unknown>>({ ...params, where: strict, limit: undefined }))
-      .filter((row) => where.every((clause) => strict.includes(clause)
-        || String(row[clause.field] ?? '').toLowerCase() === String(clause.value ?? '').toLowerCase()));
-    return params.limit === undefined ? rows : rows.slice(0, params.limit);
+    const rows = (await inner.findMany<Record<string, unknown>>({
+      model: params.model,
+      namespace: params.namespace,
+      where: where.filter((clause) => !ownClause(clause)),
+    }))
+      .filter((row) => where.every((clause) => !ownClause(clause) || matches(row, clause)))
+      .sort((a, b) => compareRows(a, b, params.orderBy));
+    const start = params.offset ?? 0;
+    return rows.slice(start, params.limit === undefined ? undefined : start + params.limit);
   }
   const db = new Proxy(inner, {
     get(target, prop) {
@@ -50,6 +81,9 @@ function countingDb(options: CountingDbOptions = {}) {
             ? await findFiles(params)
             : await (target as any)[prop](params);
           if (params.model === 'files') {
+            if (prop === 'findMany') {
+              fileReads.push({ where: params.where, orderBy: params.orderBy, limit: params.limit, offset: params.offset });
+            }
             const rows = Array.isArray(result) ? result.length : result ? 1 : 0;
             reads.fileQueries += 1;
             reads.fileRows += rows;
@@ -67,7 +101,11 @@ function countingDb(options: CountingDbOptions = {}) {
   return {
     db,
     reads,
-    reset: () => Object.assign(reads, { fileRows: 0, fileQueries: 0, grantQueries: 0, maxBatch: 0 }),
+    fileReads,
+    reset: () => {
+      Object.assign(reads, { fileRows: 0, fileQueries: 0, grantQueries: 0, maxBatch: 0 });
+      fileReads.length = 0;
+    },
   };
 }
 
@@ -110,10 +148,9 @@ type Lister = (ctx: FileProviderContext, options: { cursor?: string; limit?: num
   nextCursor?: string;
 }>;
 
-/** Follows `nextCursor` until it is absent; returns every page's file IDs. */
-async function listAllPages(list: Lister, ctx: FileProviderContext, limit: number, maxPages = 200) {
+/** Follows `nextCursor` (from `cursor`) until it is absent; returns every page's file IDs. */
+async function listAllPages(list: Lister, ctx: FileProviderContext, limit: number, maxPages = 200, cursor?: string) {
   const pages: string[][] = [];
-  let cursor: string | undefined;
   do {
     const page = await list(ctx, { limit, cursor });
     pages.push(page.files.map((file) => file.fileId));
@@ -285,11 +322,11 @@ describe('listFiles with the built-in read rules on large or unusual stores (FIL
         fileRow({ fileId: `file_bob_${String(i).padStart(4, '0')}`, ownerId: 'user_bob', updatedAt: IMPORTED_AT })),
     ]);
     const files = service(db);
+    const rowsPerPage: number[] = [];
     const list: Lister = async (ctx, options) => {
       reset();
       const page = await files.listFiles(ctx, options);
-      // One page (limit + 1 rows) of the caller's own rule, nothing else.
-      expect(reads.fileRows).toBeLessThanOrEqual(21);
+      rowsPerPage.push(reads.fileRows);
       return page;
     };
 
@@ -297,6 +334,11 @@ describe('listFiles with the built-in read rules on large or unusual stores (FIL
 
     expect(pages.flat()).toEqual(own);
     expect(pages).toHaveLength(50);
+    // One page (limit + 1 rows) of the caller's own rule per request, nothing
+    // else. The first request also reads one page of the group backward
+    // before reading it forward from its start.
+    expect(rowsPerPage[0]).toBeLessThanOrEqual(42);
+    expect(Math.max(...rowsPerPage.slice(1))).toBeLessThanOrEqual(21);
   });
 
   it('lists 250 granted files across pages without binding more than 100 values per read', async () => {
@@ -323,29 +365,68 @@ describe('listFiles with the built-in read rules on large or unusual stores (FIL
     expect(reads.maxBatch).toBeLessThanOrEqual(21);
   });
 
+  // A store at a locale collation (Postgres `en_US`) or a case-insensitive
+  // one orders file IDs unlike code units. Rows of different rules tied on
+  // `updatedAt` are merged in the store's order, the order each rule's read
+  // resumes in, so no file is skipped or listed twice.
+  const collations = [
+    { store: 'a locale collation', collation: new Intl.Collator('en-US').compare },
+    { store: 'a case-insensitive collation', collation: new Intl.Collator('en-US', { sensitivity: 'base' }).compare },
+  ];
+  it.each(collations.flatMap((row) => [1, 2, 3].map((limit) => ({ ...row, limit }))))(
+    'merges tied files of different rules in the store\'s file-ID order under $store (limit $limit)',
+    async ({ collation, limit }) => {
+      const { db } = countingDb({ fileIdCollation: collation });
+      const own = ['file_a0000000', 'file-c', 'file_C1', 'fileZ'];
+      const shared = ['file_B0000000', 'file_b-1', 'file.d', 'filea'];
+      await seed(db, [
+        ...own.map((fileId) => fileRow({ fileId, ownerId: 'user_alice', updatedAt: at(50) })),
+        ...shared.map((fileId) => fileRow({ fileId, ownerId: 'user_bob', visibility: 'public', updatedAt: at(50) })),
+        fileRow({ fileId: 'file_older', ownerId: 'user_alice', updatedAt: at(40) }),
+      ]);
+      const files = service(db);
+
+      const pages = await listAllPages((ctx, options) => files.listFiles(ctx, options), alice, limit);
+
+      expect(pages.flat()).toEqual([...[...own, ...shared].sort(collation), 'file_older']);
+    },
+  );
+
   it.each([
-    { listScanLimit: undefined, firstPage: ['file_org_a_old'] },
-    { listScanLimit: 5, firstPage: [] },
-  ])('keeps paging past rows a case-insensitive store matched but the rules drop (listScanLimit $listScanLimit)', async ({
+    { listScanLimit: undefined, tied: false, firstPage: ['file_org_a_old'] },
+    { listScanLimit: 5, tied: false, firstPage: [] },
+    { listScanLimit: 5, tied: true, firstPage: [] },
+  ])('keeps paging past rows a case-insensitive store matched but the rules drop (listScanLimit $listScanLimit, tied $tied)', async ({
     listScanLimit,
+    tied,
     firstPage,
   }) => {
     const { db } = countingDb({ caseInsensitive: ['tenantId', 'ownerId'] });
+    const upper = Array.from({ length: 30 }, (_, i) => `file_upper_${i}`);
     await seed(db, [
       // Newer public files of tenant `ORG_A`, which `org_a` matches only case-insensitively.
-      ...Array.from({ length: 30 }, (_, i) =>
-        fileRow({ fileId: `file_upper_${i}`, ownerId: 'user_bob', tenantId: 'ORG_A', visibility: 'public', updatedAt: at(100 + i) })),
+      ...upper.map((fileId, i) =>
+        fileRow({ fileId, ownerId: 'user_bob', tenantId: 'ORG_A', visibility: 'public', updatedAt: at(tied ? 100 : 100 + i) })),
       fileRow({ fileId: 'file_org_a_old', ownerId: 'user_bob', tenantId: 'org_a', visibility: 'public', updatedAt: at(1) }),
     ]);
     const files = service(db, { listScanLimit });
+    const list: Lister = async (ctx, options) => {
+      const page = await files.listFiles(ctx, options);
+      // A cursor names a listed file or a timestamp, never a dropped row.
+      if (page.nextCursor) expect(upper).not.toContain(decodeCursor(page.nextCursor).fileId);
+      return page;
+    };
 
-    const first = await files.listFiles(alice, { limit: 1 });
+    const first = await list(alice, { limit: 1 });
     expect(first.files.map((file) => file.fileId)).toEqual(firstPage);
     if (firstPage.length === 0) {
-      // The page stopped at the skip limit and says where to continue.
-      expect(first.nextCursor).toBeDefined();
+      // The page stopped at the end of the skipped row's updatedAt group.
+      expect(decodeCursor(first.nextCursor!)).toEqual({
+        updatedAt: new Date(Date.parse(at(tied ? 100 : 125)) - 1).toISOString(),
+        fileId: '',
+      });
     }
-    const pages = await listAllPages((ctx, options) => files.listFiles(ctx, options), alice, 1);
+    const pages = await listAllPages(list, alice, 1);
     expect(pages.flat()).toEqual(['file_org_a_old']);
   });
 });
@@ -409,35 +490,68 @@ describe('listFiles with a custom authorizer (FILE-99)', () => {
     expect(pages.length).toBeGreaterThan(1);
   });
 
-  it('splits only an updatedAt group larger than listScanLimit and still reaches every allowed file once', async () => {
+  it.each([
+    { pattern: 'every other file readable', readable: (i: number) => i % 2 === 0 },
+    { pattern: 'the first 40 files denied', readable: (i: number) => i >= 40 && i % 2 === 0 },
+  ])('splits an updatedAt group larger than listScanLimit and reaches every allowed file once ($pattern)', async ({ readable }) => {
     const { db, authorizer, allowed, takeCalls } = await alternatingStore(0);
     const files: FileRecord[] = Array.from({ length: 1_000 }, (_, i) =>
       fileRow({ fileId: `file_import_${String(i).padStart(4, '0')}`, ownerId: 'user_bob', updatedAt: at(500) }));
-    await seed(db, files);
-    allowed.push(...files.filter((_, i) => i % 2 === 0).map((file) => file.fileId));
+    await seed(db, [...files, fileRow({ fileId: 'file_older', ownerId: 'user_bob', updatedAt: at(400) })]);
+    allowed.push(...files.filter((_, i) => readable(i)).map((file) => file.fileId), 'file_older');
     const list = service(db, { authorizer, listScanLimit: 7 });
 
     const pages = await listAllPages(async (ctx, options) => {
       const page = await list.listFiles(ctx, options);
       expect(takeCalls()).toBeLessThanOrEqual(7);
+      // Inside the group the cursor names a listed file (or the group start)
+      // and how many rows after it were scanned, never a denied file.
+      if (page.nextCursor) {
+        const { fileId } = decodeCursor(page.nextCursor);
+        expect(fileId === '' || allowed.includes(fileId)).toBe(true);
+      }
       return page;
     }, alice, 20, 400);
 
     expect(pages.flat()).toEqual(allowed);
   });
 
-  it('counts a legacy cursor\'s anchor in listScanLimit and still moves forward', async () => {
+  it('checks a legacy cursor\'s file besides listScanLimit and moves forward from it', async () => {
     const { db, authorizer, allowed, takeCalls } = await alternatingStore(12);
     const list = service(db, { authorizer, listScanLimit: 1 });
 
     const fromLegacy = await list.listFiles(alice, { limit: 5, cursor: allowed[0] });
-    expect(takeCalls()).toBe(1);
+    // The anchor check plus one scanned row.
+    expect(takeCalls()).toBe(2);
     expect(fromLegacy.files).toEqual([]);
-    expect(decodeCursor(fromLegacy.nextCursor!).fileId).toBe(allowed[0]);
+    // Past the group of the denied file it scanned, naming neither file.
+    expect(decodeCursor(fromLegacy.nextCursor!)).toEqual({ updatedAt: new Date(BASE_MS + 12_000 - 1).toISOString(), fileId: '' });
 
-    const next = await list.listFiles(alice, { limit: 5, cursor: fromLegacy.nextCursor });
-    expect(takeCalls()).toBe(1);
-    expect(next.nextCursor).toBeDefined();
+    const rest = await listAllPages(async (ctx, options) => {
+      const page = await list.listFiles(ctx, options);
+      expect(takeCalls()).toBeLessThanOrEqual(1);
+      return page;
+    }, alice, 5, 200, fromLegacy.nextCursor);
+    expect(rest.flat()).toEqual(allowed.slice(1));
+  });
+
+  it('starts over from a legacy cursor naming a denied file, even when listScanLimit is 1', async () => {
+    const { db, authorizer, allowed, takeCalls } = await alternatingStore(6);
+    const list = service(db, { authorizer, listScanLimit: 1 });
+    const deniedFileId = 'file_001';
+    expect(allowed).not.toContain(deniedFileId);
+
+    const first = await list.listFiles(alice, { limit: 5, cursor: deniedFileId });
+    expect(takeCalls()).toBe(2);
+    expect(first.files.map((file) => file.fileId)).toEqual([allowed[0]]);
+    expect(first.nextCursor).toBeDefined();
+
+    const rest = await listAllPages(async (ctx, options) => {
+      const page = await list.listFiles(ctx, options);
+      expect(takeCalls()).toBeLessThanOrEqual(1);
+      return page;
+    }, alice, 5, 200, first.nextCursor);
+    expect([allowed[0], ...rest.flat()]).toEqual(allowed);
   });
 
   it('defaults listScanLimit to 500 and resumes after the rows it scanned', async () => {
@@ -466,6 +580,59 @@ describe('listFiles with a custom authorizer (FILE-99)', () => {
 
 
 describe('files schema list indexes (FILE-99)', () => {
+  /** A read's filter and order, e.g. `ownerId eq, tenantId eq, updatedAt lt | updatedAt desc, fileId desc`. */
+  function readShape(read: FileRead): string {
+    const where = (read.where ?? []).map((clause) => `${clause.field} ${clause.operator}`).join(', ');
+    const order = (read.orderBy ?? []).map((by) => `${by.field} ${by.direction}`).join(', ');
+    return `${where} | ${order}`;
+  }
+
+  it('reads files only in shapes the list indexes serve without a sort, each with a limit', async () => {
+    const { db, fileReads, reset } = countingDb();
+    await seed(db, [
+      ...Array.from({ length: 30 }, (_, i) =>
+        fileRow({ fileId: `file_own_${i}`, ownerId: 'user_alice', updatedAt: at(i < 20 ? 90 : 100 + i) })),
+      ...Array.from({ length: 30 }, (_, i) =>
+        fileRow({ fileId: `file_public_${i}`, ownerId: 'user_bob', visibility: 'public', updatedAt: at(i < 20 ? 90 : 50 + i) })),
+      fileRow({ fileId: 'file_shared', ownerId: 'user_bob', visibility: 'shared', updatedAt: at(90) }),
+      fileRow({ fileId: 'file_granted', ownerId: 'user_carol', tenantId: 'org_b', updatedAt: at(90) }),
+    ], [{ permissionId: 'perm_1', fileId: 'file_granted', userId: 'user_alice', canRead: true }]);
+    const allowAll: Authorizer = {
+      async canRead() { return true; },
+      async canWrite() { return false; },
+      async canDelete() { return false; },
+    };
+    reset();
+
+    for (const files of [service(db), service(db, { authorizer: allowAll, listScanLimit: 7 })]) {
+      const pages = await listAllPages((ctx, options) => files.listFiles(ctx, options), alice, 3);
+      expect(pages.flat()).toHaveLength(62);
+    }
+
+    const keyset = [
+      // From the start and past an `updatedAt` group: a backward index scan.
+      ['', 'updatedAt desc, fileId desc'],
+      ['updatedAt lt', 'updatedAt desc, fileId desc'],
+      // Inside an `updatedAt` group: a forward index scan from the cursor.
+      ['updatedAt eq, fileId gt', 'fileId asc'],
+    ];
+    const rules = ['', 'tenantId eq, visibility eq', 'ownerId eq, tenantId eq', 'fileId in'];
+    const served = new Set(rules.flatMap((rule) => keyset.map(([where, order]) =>
+      `${[rule, where].filter(Boolean).join(', ')} | ${order}`)));
+    // Two tied rows of different rules, ordered by the store (one row, by the unique file ID).
+    served.add('fileId in | fileId asc');
+    const shapes = new Set(fileReads.map(readShape));
+    expect([...shapes].filter((shape) => !served.has(shape))).toEqual([]);
+    expect(shapes).toContain('fileId in | fileId asc');
+    expect(fileReads.every((read) => typeof read.limit === 'number' && read.limit <= 8)).toBe(true);
+
+    // Each rule's equality prefix leads an index ending in (updatedAt, fileId).
+    const indexes = getSchema().schemas.find((table) => table.modelName === 'files')!.indexes!;
+    for (const prefix of [[], ['tenantId', 'visibility'], ['ownerId', 'tenantId']]) {
+      expect(indexes.map((index) => index.fields)).toContainEqual([...prefix, 'updatedAt', 'fileId']);
+    }
+  });
+
   it('declares indexes that serve the list order for each read', () => {
     const files = getSchema({ namespace: 'ns' }).schemas.find((table) => table.modelName === 'files')!;
     expect(files.indexes).toEqual(expect.arrayContaining([
