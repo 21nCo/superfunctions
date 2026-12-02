@@ -1,0 +1,21 @@
+packages/oauth-core/src/__tests__/redaction-gaps.test.ts
+  s_b9cb3313e7f11c::t_b2c931014cdf4b 1008-1011,1059-1063
+packages/oauth-core/src/redaction.ts
+  s_b9cb3313e7f11c::t_b75b48c1c7b1b2 947-951,974-978,1182,1192-1193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dff4d4b435e55179a9a34f3440f33fd81d32298a",
+  "prompts": {},
+  "sessions": {
+    "s_b9cb3313e7f11c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "180d4070-bd0c-446f-bf82-7ce88d68205a",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}

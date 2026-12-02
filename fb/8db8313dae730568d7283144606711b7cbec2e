@@ -1,0 +1,21 @@
+package-lock.json
+  s_b40f6300ff2002::t_ef072d1a3c05fe 64491,64493-64495
+superconsole/package.json
+  s_b40f6300ff2002::t_6049e5828701a1 46,48-50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fb8db8313dae730568d7283144606711b7cbec2e",
+  "prompts": {},
+  "sessions": {
+    "s_b40f6300ff2002": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a6980cecdaeeaf617",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
