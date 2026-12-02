@@ -1,0 +1,39 @@
+authfn/oauth-provider/README.md
+  s_c5732bebe719b9::t_f6eb62f93e19d3 48,67-69,76-77
+authfn/oauth-provider/package.json
+  s_c5732bebe719b9::t_c49d64628086be 3
+authfn/oauth-provider/src/__tests__/harness.ts
+  s_c5732bebe719b9::t_afccfea98117c6 241,247,402-407
+authfn/oauth-provider/src/__tests__/redirect-policy.test.ts
+  s_c5732bebe719b9::t_454a141e343b24 1-298
+authfn/oauth-provider/src/registration/index.ts
+  s_c5732bebe719b9::t_23e3c8398aab01 15-22,78,86-110,156-160,272-279,333-336
+authfn/oauth-provider/src/registration/metadata.ts
+  s_c5732bebe719b9::t_254ea26574b28a 2-3,22-23,25-26,29-118,138-148,154-155,158,169-170,173
+authfn/oauth-provider/src/runtime.ts
+  s_c5732bebe719b9::t_db44e6f00d6b4c 154,167-178
+authfn/oauth-provider/src/token/code.ts
+  s_c5732bebe719b9::t_3be4063a0b9dca 3,46-50
+authfn/oauth-provider/src/types.ts
+  s_c5732bebe719b9::t_213b75b9dd19fd 112-138,142-143,154-155
+mcpfn/auth/package.json
+  s_c5732bebe719b9::t_fdb7c91a46c9ad 37
+package-lock.json
+  s_c5732bebe719b9::t_4654c929aa2bb0 3962,16859
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "41119eaf0c57f63dcc0a3e131bb483645e125c0b",
+  "prompts": {},
+  "sessions": {
+    "s_c5732bebe719b9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "92bc0753-891d-422f-b4a8-04ad8b7bac26",
+        "model": "unknown"
+      },
+      "human_author": "Aravind Samala <samalaaravind02@gmail.com>"
+    }
+  }
+}
