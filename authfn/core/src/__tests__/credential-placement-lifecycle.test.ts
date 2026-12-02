@@ -55,24 +55,43 @@ function createClock() {
 /** Keys a cell issued before it opted in: never indexed. */
 const BEFORE_OPT_IN = { credentialPlacement: null };
 
+/**
+ * A host `identityKeyForUserId` that loads the user, as the canonical gateway
+ * recipe's email-based identity key needs: it cannot key a deleted user.
+ */
+function loadingIdentityKeys(database: AuthFnRuntimeConfig['database']) {
+  return async (userId: string) => {
+    const user = await database.findOne({ model: 'users', where: [{ field: 'id', operator: 'eq', value: userId }], namespace: 'authfn' });
+    if (!user) throw new Error('unknown user');
+    return idOf(userId);
+  };
+}
+
 function cellConfig(
   index: AuthFnCredentialPlacementIndex | null,
   now: () => Date,
-  events: Array<{ type: string; outcome?: string }> = []
+  events: Array<{ type: string; outcome?: string }> = [],
+  options: { loadUsers?: boolean } = {}
 ): AuthFnRuntimeConfig {
+  const database = memoryAdapter({ debug: false });
+  const identityKeyForUserId = options.loadUsers ? loadingIdentityKeys(database) : idOf;
   return {
     observability: { events: { emit: async (event: { type: string; outcome?: string }) => { events.push(event); } } } as never,
-    database: memoryAdapter({ debug: false }),
+    database,
     namespace: 'authfn',
     scopes: { skills: ['read'] },
     plugins: index ? [authFnApiKeyPlugin(), multiRegionPlugin] : [authFnApiKeyPlugin()],
     pluginRuntime: { apiKey: { now } },
-    ...(index ? { environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf } }) } : {})
+    ...(index ? { environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId } }) } : {})
   };
 }
 
 /** Two regional cells behind the slice 1 gateway, sharing one credential placement index. */
-function createHarness(options: { wrapIndex?: (index: AuthFnCredentialPlacementIndex) => AuthFnCredentialPlacementIndex } = {}) {
+function createHarness(options: {
+  wrapIndex?: (index: AuthFnCredentialPlacementIndex) => AuthFnCredentialPlacementIndex;
+  /** The cells key users with a resolver that loads the user. */
+  loadUsers?: boolean;
+} = {}) {
   const clock = createClock();
   const working = createInMemoryAuthFnCredentialPlacementIndex({ now: clock.now });
   const index = options.wrapIndex?.(working) ?? working;
@@ -81,7 +100,7 @@ function createHarness(options: { wrapIndex?: (index: AuthFnCredentialPlacementI
   const executed: string[] = [];
   const cells = new Map<string, Cell>();
   for (const regionId of ['us-east-1', 'eu-west-1']) {
-    const config = cellConfig(index, clock.now, events);
+    const config = cellConfig(index, clock.now, events, { loadUsers: options.loadUsers });
     cells.set(regionId, { regionId, config, router: createResourceCell(regionId, config, directory, clock.now, executed) });
   }
   const gateway = createAuthFnCanonicalGateway<Router>({
@@ -624,6 +643,7 @@ describe('AuthFn API key credential placements', () => {
     const adaKey = await createApiKey(us.config, { userId: ada.id, name: 'live' }, { now, ...BEFORE_OPT_IN });
     const carolKey = await createApiKey(us.config, { userId: carol.id, name: 'disabled-owner' }, { now, ...BEFORE_OPT_IN });
     const bobKey = await createApiKey(us.config, { userId: bob.id, name: 'orphaned' }, { now });
+    const bobLegacy = await createApiKey(us.config, { userId: bob.id, name: 'orphaned-never-indexed' }, { now, ...BEFORE_OPT_IN });
     const bobExpired = await createApiKey(us.config, {
       userId: bob.id,
       name: 'orphaned-expired',
@@ -639,36 +659,22 @@ describe('AuthFn API key credential placements', () => {
       namespace: 'authfn'
     });
 
-    // A host resolver that loads the user cannot key a deleted owner: those keys are skipped, not fatal.
-    const loadingResolver = {
-      index: harness.index,
-      identityKeyForUserId: async (userId: string) => {
-        const user = await us.config.database.findOne({ model: 'users', where: [{ field: 'id', operator: 'eq', value: userId }], namespace: 'authfn' });
-        if (!user) throw new Error('unknown user');
-        return idOf(userId);
-      }
-    };
+    // A host resolver that loads the user cannot key a deleted owner. The scan
+    // goes on: the indexed key is retired under the identity its entry names,
+    // nothing routes the never-indexed one, and all three rows are deleted.
+    const loadingResolver = { index: harness.index, identityKeyForUserId: loadingIdentityKeys(us.config.database) };
     expect(await backfillAuthFnCredentialPlacements(us.config, { placement: loadingResolver, now })).toEqual({
       indexed: 2,
       unchanged: 0,
-      retired: 0,
-      conflicts: 0,
-      removed: 1,
-      skipped: { 'expired:api_key': 1, 'unresolved:api_key': 1 }
-    });
-    // With a resolver that keys any user ID, the orphaned key is retired and its row deleted.
-    expect(await backfillAuthFnCredentialPlacements(us.config, { now })).toEqual({
-      indexed: 0,
-      unchanged: 2,
       retired: 1,
       conflicts: 0,
-      removed: 1,
-      skipped: {}
+      removed: 3,
+      skipped: { 'expired:api_key': 1, 'unresolved:api_key': 1 }
     });
     expect(await backfillAuthFnCredentialPlacements(us.config, { now }))
       .toEqual({ indexed: 0, unchanged: 2, retired: 0, conflicts: 0, removed: 0, skipped: {} });
     expect(await listApiKeysForUser(us.config, bob.id)).toEqual([]);
-    for (const key of [bobKey, bobExpired]) expect(await harness.index.resolve(key.record.secretHash)).toBeNull();
+    for (const key of [bobKey, bobLegacy, bobExpired]) expect(await harness.index.resolve(key.record.secretHash)).toBeNull();
     await expect(harness.index.put({
       credentialHash: bobKey.record.secretHash,
       identityKey: idOf(bob.id),
@@ -678,6 +684,58 @@ describe('AuthFn API key credential placements', () => {
       expect(await harness.index.resolve(key.record.secretHash)).toMatchObject({ identityKey: idOf(owner.id) });
     }
   });
+
+  it.each(['healthy', 'failing'] as const)(
+    'retires a deleted account\'s keys under a resolver that loads the user (%s index during deletion)',
+    async (state) => {
+      const broken = { value: false };
+      const harness = createHarness({
+        loadUsers: true,
+        wrapIndex: (working) => ({
+          ...working,
+          retire: async (input) => {
+            if (broken.value) throw new Error('index connection reset');
+            return working.retire(input);
+          }
+        })
+      });
+      const us = harness.cell('us-east-1');
+      const grace = await harness.placeUser('us-east-1', 'grace@example.com');
+      const routed = await createApiKey(us.config, { userId: grace.id, name: 'routed' }, { now: harness.clock.now });
+      const legacy = await createApiKey(us.config, { userId: grace.id, name: 'legacy' }, { now: harness.clock.now, ...BEFORE_OPT_IN });
+      expect((await harness.call(routed.secret)).status).toBe(200);
+      broken.value = state === 'failing';
+
+      const deletion = await onTestClock(harness.clock.now(), () => deleteAccountForUser(us.config, {}, { user: grace }));
+      if (state === 'healthy') {
+        // The identity key was resolved before the user was deleted: both entries retired, both rows deleted.
+        expect(deletion.counts).toMatchObject({ apiKeys: 2, users: 1 });
+        expect(deletion.counts.apiKeysAwaitingPlacementRetirement).toBeUndefined();
+      } else {
+        expect(deletion.counts).toMatchObject({ apiKeys: 0, apiKeysAwaitingPlacementRetirement: 2, users: 1 });
+        expect(await harness.call(routed.secret)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+        broken.value = false;
+        // The same resolver cannot key the deleted owner: each entry (the legacy key's
+        // short-lived fencing entry too) is retired under the identity it names, and
+        // both kept rows are deleted.
+        expect(await backfillAuthFnCredentialPlacements(us.config, { now: harness.clock.now }))
+          .toEqual({ indexed: 0, unchanged: 0, retired: 2, conflicts: 0, removed: 2, skipped: {} });
+      }
+      expect(await backfillAuthFnCredentialPlacements(us.config, { now: harness.clock.now }))
+        .toEqual({ indexed: 0, unchanged: 0, retired: 0, conflicts: 0, removed: 0, skipped: {} });
+      expect(await listApiKeysForUser(us.config, grace.id)).toEqual([]);
+      expect(await harness.index.resolve(routed.record.secretHash)).toBeNull();
+      await expect(harness.index.put({
+        credentialHash: routed.record.secretHash,
+        identityKey: idOf(grace.id),
+        expiresAt: AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY
+      })).rejects.toBeInstanceOf(AuthFnConflictError);
+      for (const key of [routed, legacy]) {
+        expect(await harness.call(key.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
+      }
+      expect(harness.executed).toEqual(['us-east-1']);
+    }
+  );
 
   it('fences a revoked key from the time of the write, and reports an unconfirmed fence as retryable', async () => {
     const harness = createHarness();

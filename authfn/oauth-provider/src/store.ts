@@ -14,7 +14,6 @@ import {
   type AuthFnStoredCredential,
   type AuthFnStoredCredentialStatus
 } from 'authfn/core/credential-placement-lifecycle';
-import { AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
 import { hashSecret } from 'authfn/core/sessions';
 import { createDeviceSchema, DEVICE_CODE_ID_PREFIX, DEVICE_CODE_MODEL } from './device/store.js';
 import { createRegistrationSchema } from './registration/store.js';
@@ -340,17 +339,24 @@ function markGrantRevoked(store: OAuthStore, grantId: string, reason: string, no
 }
 
 /**
- * Revokes a grant for a replayed code, device code or refresh token, whose
- * caller then answers `invalid_grant`. The grant revocation is durable; if
- * only retiring its tokens' entries fails, those tokens are already refused
- * by the cell, and a later revocation or backfill retires the entries.
+ * Revokes a grant where the caller's outcome follows from the local
+ * revocation alone: a replayed code, device code or refresh token (answered
+ * `invalid_grant`), and an authorization or device approval withdrawn,
+ * expired or decided meanwhile (consent removed, denial recorded). Once the
+ * grant is revoked, retiring its tokens' entries, reading them included, is
+ * best effort and waits at most `POST_COMMIT_RETIREMENT_WAIT_MS`: a failure or
+ * hang leaves the entries, whose tokens the cell already refuses, for a later
+ * revocation or backfill. Storage errors of the revocation itself still throw.
  */
-export async function revokeGrantOnReplay(store: OAuthStore, grantId: string, reason: string, now: Date): Promise<void> {
-  try {
-    await revokeGrant(store, grantId, reason, now);
-  } catch (error) {
-    if (!(error instanceof AuthFnPlacementDirectoryUnavailableError)) throw error;
-  }
+export async function revokeGrantWithBoundedRetirement(
+  store: OAuthStore,
+  grantId: string,
+  reason: string,
+  now: Date
+): Promise<boolean> {
+  const revoked = await markGrantRevoked(store, grantId, reason, now);
+  await waitBrieflyForRetirement(store, () => retireGrantTokenPlacements(store, grantId, now));
+  return revoked;
 }
 
 /**
@@ -393,18 +399,27 @@ export async function retireTokenPlacements(store: OAuthStore, records: OAuthTok
  * spent refresh token would revoke its grant as reuse). The cell refuses the
  * retired tokens by itself; a later revocation or backfill retires entries left.
  */
-export async function retireTokenPlacementsAfterCommit(
+export function retireTokenPlacementsAfterCommit(
   store: OAuthStore,
   records: OAuthTokenRecord[],
   now: Date
 ): Promise<void> {
+  return waitBrieflyForRetirement(store, () => retireTokenPlacements(store, records, now));
+}
+
+/**
+ * Runs a best-effort retirement on an opted-in cell, waiting for it at most
+ * `POST_COMMIT_RETIREMENT_WAIT_MS` and never failing; past the wait it carries
+ * on in the background.
+ */
+async function waitBrieflyForRetirement(store: OAuthStore, retire: () => Promise<void>): Promise<void> {
   if (!placementOf(store)) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const waited = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, POST_COMMIT_RETIREMENT_WAIT_MS);
   });
   try {
-    await Promise.race([retireTokenPlacements(store, records, now).catch(() => undefined), waited]);
+    await Promise.race([Promise.resolve().then(retire).catch(() => undefined), waited]);
   } finally {
     clearTimeout(timer);
   }

@@ -11,7 +11,7 @@ import { backfillAuthFnCredentialPlacements } from 'authfn/core/credential-place
 import { removePreVerificationAccess } from 'authfn/core/account-claim';
 import { deleteAccountForUser } from 'authfn/core/account';
 import { authenticateApiKey, createApiKey } from 'authfn/core/api-keys';
-import { authenticateSessionToken } from 'authfn/core/sessions';
+import { authenticateSessionToken, hashSecret } from 'authfn/core/sessions';
 import { AuthFnConflictError, AuthFnPlacementDirectoryUnavailableError } from 'authfn/core/errors';
 import { authFnMultiRegionEnvironment } from 'authfn/core/regions';
 import {
@@ -22,7 +22,14 @@ import {
   createInMemoryAuthFnRoutingReplayStore
 } from 'authfn/core/gateway-routing';
 import type { AuthFnIdentityPlacementDirectoryAdapter, AuthFnRoutingKeyring } from 'authfn/plugin-types';
-import { authFnOAuthProviderPlugin, revokeOAuthGrant, verifyOAuthAccessToken } from '../index.js';
+import {
+  authFnOAuthProviderPlugin,
+  disconnectOAuthClient,
+  OAUTH_DEVICE_CODE_GRANT_TYPE,
+  revokeOAuthGrant,
+  verifyOAuthAccessToken,
+  type OAuthProviderClient
+} from '../index.js';
 import {
   claimCode,
   createGrantWithCode,
@@ -174,6 +181,43 @@ async function issueCode(provider: Provider, store: OAuthStore) {
 
 const challenged = { status: 401, body: { error: 'host-challenge' } };
 
+/** A public device-flow client, configured ahead of time. */
+const CLI: OAuthProviderClient = { clientId: 'memotron-cli', name: 'Memotron CLI', redirectUris: ['http://127.0.0.1/callback'] };
+
+/** One opted-in cell with the device grant on, sharing the index's clock. */
+async function createDeviceCell(options: IndexFaults = {}) {
+  const { index, clock } = createIndex(options);
+  const provider = await setupProvider({ clients: [CLI], device: {}, credentialPlacement: { index, identityKeyForUserId: idOf } });
+  clock.now = provider.now;
+  const start = async () => {
+    const response = await provider.handle('/auth/oauth/device_authorization', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: CLI.clientId, resource: MEMOTRON })
+    });
+    return await response.json() as { device_code: string; user_code: string; interval: number };
+  };
+  const decide = (userCode: string) => provider.handle('/auth/oauth/device', {
+    method: 'POST',
+    headers: { cookie: provider.cookie, 'content-type': 'application/json', 'x-authfn-csrf': provider.session.csrfToken },
+    body: JSON.stringify({ user_code: userCode, decision: 'approve' })
+  });
+  const poll = (deviceCode: string) =>
+    provider.token({ grant_type: OAUTH_DEVICE_CODE_GRANT_TYPE, device_code: deviceCode, client_id: CLI.clientId });
+  return { index, provider, start, decide, poll };
+}
+
+/** Makes reads of the tokens issued under a grant fail while `failing.value` is set. */
+function failTokenInventoryReads(provider: Provider, failing: { value: boolean }) {
+  const findMany = provider.database.findMany.bind(provider.database);
+  provider.database.findMany = (async (args: Parameters<typeof findMany>[0]) => {
+    if (failing.value && args.model === 'oauth_provider_tokens' && args.where?.some((clause) => clause.field === 'grantId')) {
+      throw new Error('token inventory read failed');
+    }
+    return findMany(args);
+  }) as typeof provider.database.findMany;
+}
+
 /**
  * Runs `run` with the host's clock (`new Date()`, read by account deletion)
  * set to the cells' test clock, so issuance, deletion and the index share one clock.
@@ -299,6 +343,99 @@ describe('OAuth provider credential placements', () => {
     for (const token of [tokens.access_token, issued.access_token, issued.refresh_token]) {
       expect(await call(token)).toEqual(challenged);
     }
+  });
+
+  it.each(['code', 'refresh', 'device'] as const)(
+    'answers a %s replay with invalid_grant promptly when the index hangs, with the grant revoked',
+    async (kind) => {
+      const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+      const { provider, start, decide, poll } = await createDeviceCell({ retires });
+      let live: { access_token: string };
+      let replay: () => Promise<Response>;
+      if (kind === 'code') {
+        const code = (await provider.authorize()).searchParams.get('code')!;
+        live = await (await provider.exchange(code)).json() as { access_token: string };
+        replay = () => provider.exchange(code);
+      } else if (kind === 'refresh') {
+        const first = await provider.obtainTokens();
+        live = await (await provider.refresh(first.refresh_token)).json() as { access_token: string };
+        replay = () => provider.refresh(first.refresh_token);
+      } else {
+        const device = await start();
+        expect((await decide(device.user_code)).status).toBe(200);
+        live = await (await poll(device.device_code)).json() as { access_token: string };
+        provider.advance(device.interval + 1);
+        replay = () => poll(device.device_code);
+      }
+      const plain = { database: provider.database };
+      expect(await verifyOAuthAccessToken(plain, live.access_token, { resource: MEMOTRON, now: provider.now })).not.toBeNull();
+      retires.value = 'hang';
+
+      const started = Date.now();
+      const response = await replay();
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'invalid_grant' });
+      expect(Date.now() - started).toBeLessThan(4_000);
+      const grantId = (await findToken(plain, live.access_token))!.grantId;
+      expect((await findGrant(plain, grantId))!.revokedAt).toBeTruthy();
+      expect(await verifyOAuthAccessToken(plain, live.access_token, { resource: MEMOTRON, now: provider.now })).toBeNull();
+    },
+    15_000
+  );
+
+  it('withdraws an authorization disconnected mid-approval even when reading its grant\'s tokens fails', async () => {
+    const { us } = await createCells();
+    const store: OAuthStore = { database: us.database, namespace: 'authfn' };
+    const failing = { value: false };
+    failTokenInventoryReads(us, failing);
+    const response = await us.getAuthorize(us.authorizeQuery());
+    expect(response.status).toBe(200);
+    const consent = us.consents[us.consents.length - 1];
+    const creatingGrant = us.control.arm('oauth_provider_grants');
+    const decided = us.decide({ ...consent.params }, 'approve');
+    await creatingGrant;
+    // The app is disconnected while the approval creates its grant.
+    await disconnectOAuthClient(store, { userId: us.user.id, clientId: RFC6749_CLIENT.clientId, resource: MEMOTRON, now: us.now });
+    failing.value = true;
+    us.control.release();
+
+    const answered = await decided;
+    expect(answered.status).toBe(200);
+    expect((await answered.json() as { data: { redirectTo: string } }).data.redirectTo).toContain('error=access_denied');
+    failing.value = false;
+    const grants = await us.database.findMany<{ revokedAt?: Date | null }>({ model: 'oauth_provider_grants', namespace: 'authfn' });
+    expect(grants).toHaveLength(1);
+    expect(grants[0].revokedAt).toBeTruthy();
+    expect(await us.database.findMany({ model: 'oauth_provider_consents', namespace: 'authfn' })).toEqual([]);
+  });
+
+  it('records a device approval withdrawn mid-approval as denied even when reading its grant\'s tokens fails', async () => {
+    const { provider, start, decide, poll } = await createDeviceCell();
+    const store: OAuthStore = { database: provider.database, namespace: 'authfn' };
+    const failing = { value: false };
+    failTokenInventoryReads(provider, failing);
+    const device = await start();
+    const creatingGrant = provider.control.arm('oauth_provider_grants');
+    const decided = decide(device.user_code);
+    await creatingGrant;
+    await disconnectOAuthClient(store, { userId: provider.user.id, clientId: CLI.clientId, resource: MEMOTRON, now: provider.now });
+    failing.value = true;
+    provider.control.release();
+
+    // The approval answers that it was withdrawn, not a server error.
+    const answered = await decided;
+    expect(answered.status).toBe(400);
+    expect(await answered.json()).toMatchObject({ error: 'access_denied' });
+    failing.value = false;
+    const row = await provider.database.findOne<{ decision?: string | null }>({
+      model: 'oauth_provider_device_codes',
+      where: [{ field: 'deviceCodeHash', operator: 'eq', value: hashSecret(device.device_code) }],
+      namespace: 'authfn'
+    });
+    expect(row?.decision).toBe('denied');
+    const polled = await poll(device.device_code);
+    expect(polled.status).toBe(400);
+    expect(await polled.json()).toMatchObject({ error: 'access_denied' });
   });
 
   it('never authenticates a staged token whose claim lost or never committed', async () => {
@@ -505,53 +642,60 @@ describe('OAuth provider credential placements', () => {
     for (const token of [first.access_token, second.access_token]) expect(await call(token)).toEqual(challenged);
   });
 
-  it('retires a deleted account\'s tokens on a later backfill without aborting the scan for them', async () => {
-    const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
-    const { index, us, call } = await createCells({ retires });
-    const tokens = await us.obtainTokens();
-    const config = {
-      database: us.database,
-      namespace: 'authfn',
-      plugins: [authFnOAuthProviderPlugin(), { name: 'multiRegion' }],
-      environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: idOf } })
-    } as unknown as AuthFnRuntimeConfig;
-    retires.value = 'fail';
-
-    // The deletion completes; the tokens' entries are left for a backfill.
-    const deletion = await onTestClock(us.now(), () => deleteAccountForUser(config, {}, { user: us.user }));
-    expect(deletion.counts).toMatchObject({ users: 1 });
-    expect(deletion.counts.oauthTokensAwaitingPlacementRetirement).toBeGreaterThan(0);
-    expect(await call(tokens.access_token)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
-    retires.value = 'ok';
-
-    // A host resolver that loads the user cannot key the deleted owner: the tokens are skipped, not fatal.
-    const loadingResolver = {
-      index,
-      identityKeyForUserId: async (userId: string) => {
+  it.each(['healthy', 'failing'] as const)(
+    'retires a deleted account\'s tokens under a resolver that loads the user (%s index during deletion)',
+    async (state) => {
+      const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+      const { index, us, call } = await createCells({ retires });
+      const tokens = await us.obtainTokens();
+      // A host resolver that loads the user, as the canonical gateway recipe's email-based identity key needs.
+      const loadingResolver = async (userId: string) => {
         const user = await us.database.findOne({ model: 'users', where: [{ field: 'id', operator: 'eq', value: userId }], namespace: 'authfn' });
         if (!user) throw new Error('unknown user');
         return idOf(userId);
+      };
+      const config = {
+        database: us.database,
+        namespace: 'authfn',
+        plugins: [authFnOAuthProviderPlugin(), { name: 'multiRegion' }],
+        environment: authFnMultiRegionEnvironment({ credentialPlacement: { index, identityKeyForUserId: loadingResolver } })
+      } as unknown as AuthFnRuntimeConfig;
+      retires.value = state === 'failing' ? 'fail' : 'ok';
+
+      const deletion = await onTestClock(us.now(), () => deleteAccountForUser(config, {}, { user: us.user }));
+      expect(deletion.counts).toMatchObject({ users: 1 });
+      if (state === 'healthy') {
+        // The identity key was resolved before the user was deleted.
+        expect(deletion.counts.oauthTokensAwaitingPlacementRetirement).toBeUndefined();
+      } else {
+        expect(deletion.counts.oauthTokensAwaitingPlacementRetirement).toBe(2);
+        expect(await call(tokens.access_token)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+        retires.value = 'ok';
+        // The deleted owner cannot be keyed any more: each token is retired under the identity its entry names.
+        expect(await backfillAuthFnCredentialPlacements(config, { now: us.now }))
+          .toEqual({ indexed: 0, unchanged: 0, retired: 2, conflicts: 0, removed: 0, skipped: {} });
       }
-    };
-    expect(await backfillAuthFnCredentialPlacements(config, { placement: loadingResolver, now: us.now })).toMatchObject({
-      retired: 0,
-      skipped: { 'unresolved:oauth_access_token': 1, 'unresolved:oauth_refresh_token': 1 }
-    });
-    // Their owner is gone, so the tokens are retired rather than confirmed as live.
-    const placement = { index, identityKeyForUserId: idOf };
-    expect(await backfillAuthFnCredentialPlacements(config, { placement, now: us.now }))
-      .toEqual({ indexed: 0, unchanged: 0, retired: 2, conflicts: 0, removed: 0, skipped: {} });
-    expect(await backfillAuthFnCredentialPlacements(config, { placement, now: us.now })).toEqual({
-      indexed: 0,
-      unchanged: 0,
-      retired: 0,
-      conflicts: 0,
-      removed: 0,
-      skipped: { 'orphaned:oauth_access_token': 1, 'orphaned:oauth_refresh_token': 1 }
-    });
-    expect(await call(tokens.access_token)).toEqual(challenged);
-    expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
-  });
+      expect(await backfillAuthFnCredentialPlacements(config, { now: us.now })).toEqual({
+        indexed: 0,
+        unchanged: 0,
+        retired: 0,
+        conflicts: 0,
+        removed: 0,
+        skipped: { 'unresolved:oauth_access_token': 1, 'unresolved:oauth_refresh_token': 1 }
+      });
+      expect(await call(tokens.access_token)).toEqual(challenged);
+      for (const token of [tokens.access_token, tokens.refresh_token]) {
+        expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
+        // Fenced: a stale write that read the token as live cannot index it again.
+        await expect(index.put({
+          credentialHash: hashAuthFnCredential(token),
+          identityKey: idOf(us.user.id),
+          expiresAt: new Date(us.now().getTime() + 60_000)
+        })).rejects.toBeInstanceOf(AuthFnConflictError);
+      }
+    },
+    15_000
+  );
 
   it.each(['claim', 'deletion'] as const)(
     'refuses OAuth tokens and sessions before an account %s waits on a hanging index',

@@ -13,6 +13,7 @@ import {
   readAuthFnUserOAuthTokenCredentials,
   retireAuthFnUserCredentials,
   revokeAuthFnUserApiKeys,
+  startAuthFnUserIdentityKeyResolution,
   type AuthFnUserApiKeyRemoval
 } from './credential-placement-lifecycle.js';
 import { listOAuthAccountsForUser, type AuthFnOAuthAccountRecord } from './oauth-accounts.js';
@@ -123,6 +124,8 @@ export async function deleteAccountForUser(
     // Read before anything is deleted, so retiring their entries afterwards
     // reads nothing and cannot fail the deletion.
     const oauthTokens = await readAuthFnUserOAuthTokenCredentials(config, user.id);
+    // Started while the user still exists, for a host resolver that loads the user.
+    const identityKeyResolution = startAuthFnUserIdentityKeyResolution(config, user.id);
 
     if (hasPlugin(config, 'twoFactor')) {
       const enrollments = await config.database.findMany<AuthFnTwoFactorEnrollmentRecord>({
@@ -167,11 +170,13 @@ export async function deleteAccountForUser(
     }
 
     counts.sessions = await deleteMany(config, 'sessions', 'userId', user.id);
+    // Carried past the user's deletion for retiring the entries below; bounded and never failing.
+    const identityKey = await identityKeyResolution.settle();
     counts.users = await deleteMany(config, 'users', 'id', user.id);
     // Only after every local deletion, bounded, and never failing it: the
     // revoked key rows it cannot retire stay until a backfill retires their
     // entries and deletes them (their owner is gone), as for the tokens.
-    const retirement = await retireAuthFnUserCredentials(config, user.id, { apiKeys, oauthTokens }, new Date())
+    const retirement = await retireAuthFnUserCredentials(config, user.id, { apiKeys, oauthTokens, identityKey }, new Date())
       .catch(() => ({
         apiKeysDeleted: apiKeys?.deleted ?? 0,
         apiKeysKept: apiKeys?.pending.length ?? 0,

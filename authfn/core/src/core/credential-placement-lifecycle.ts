@@ -315,6 +315,37 @@ export async function readAuthFnUserOAuthTokenCredentials(
   return credentials;
 }
 
+/**
+ * Starts resolving a user's identity key for an account deletion, before it
+ * deletes the user: a host's `identityKeyForUserId` may load the user, so the
+ * deletion carries the key to `retireAuthFnUserCredentials`. The deletion
+ * awaits the result before it deletes the user row, at most
+ * `AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS` from then, and never fails on it:
+ * the result is undefined when the cell has not opted in, or the resolver
+ * fails or is still running.
+ */
+export function startAuthFnUserIdentityKeyResolution(
+  config: AuthFnRuntimeConfig,
+  userId: string
+): { settle(): Promise<string | undefined> } {
+  const resolving = Promise.resolve()
+    .then(() => resolveAuthFnCredentialPlacement(config)?.identityKeyForUserId(userId))
+    .then((identityKey) => (typeof identityKey === 'string' ? identityKey : undefined), () => undefined);
+  return {
+    async settle() {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const waited = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
+      });
+      try {
+        return await Promise.race([resolving, waited]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  };
+}
+
 export interface AuthFnUserCredentialRetirement {
   /** API key rows deleted: outright without opt-in, otherwise once their entries were retired. */
   apiKeysDeleted: number;
@@ -337,13 +368,25 @@ export interface AuthFnUserCredentialRetirement {
 export async function retireAuthFnUserCredentials(
   config: AuthFnRuntimeConfig,
   userId: string,
-  removed: { apiKeys?: AuthFnUserApiKeyRemoval; oauthTokens: AuthFnStoredCredential[] },
+  removed: {
+    apiKeys?: AuthFnUserApiKeyRemoval;
+    oauthTokens: AuthFnStoredCredential[];
+    /** The user's identity key, resolved before an account deletion removed the user. */
+    identityKey?: string;
+  },
   now: Date
 ): Promise<AuthFnUserCredentialRetirement> {
-  const placement = resolveAuthFnCredentialPlacement(config);
+  const configured = resolveAuthFnCredentialPlacement(config);
   const pending = removed.apiKeys?.pending ?? [];
   let apiKeysDeleted = removed.apiKeys?.deleted ?? 0;
-  if (!placement) return { apiKeysDeleted, apiKeysKept: 0, oauthTokensUnretired: 0 };
+  if (!configured) return { apiKeysDeleted, apiKeysKept: 0, oauthTokensUnretired: 0 };
+  const { identityKey } = removed;
+  const placement: AuthFnResolvedCredentialPlacement = identityKey === undefined
+    ? configured
+    : {
+      index: configured.index,
+      identityKeyForUserId: (id) => (id === userId ? identityKey : configured.identityKeyForUserId(id))
+    };
   const settled = await retireWithinWait(
     placement,
     [...pending.map((key) => key.credential), ...removed.oauthTokens],
@@ -449,8 +492,10 @@ export function selectAuthFnCredentialPlacement(
  * installed plugin is indexed to its owner's stable identity key, and the
  * hash of an unexpired revoked or rotated credential is left retired (a
  * retired record is written when nothing was indexed). A credential whose
- * owner was deleted is retired the same way, and its row is then deleted when
- * its source keeps such rows (API keys an account deletion could not retire).
+ * owner was deleted is retired the same way (under the identity its routable
+ * entry names when the owner's identity key can no longer be resolved), and
+ * its row is then deleted when its source keeps such rows (API keys an
+ * account deletion could not retire).
  * Expired, unowned and uncommitted credentials are skipped. Repeating it is safe and
  * reads back the same entries. Run it on every cell before routing an
  * existing host's bearer traffic through the gateway's credential index.
@@ -509,7 +554,7 @@ export async function backfillAuthFnCredentialPlacements(
       if (
         credential.status === 'orphaned'
         && source.removeOrphaned
-        && (outcome === 'retired' || outcome === 'expired' || outcome === 'skipped')
+        && ['retired', 'expired', 'skipped', 'unresolved'].includes(outcome)
         && await source.removeOrphaned(credential) // NOSONAR S9382: one row at a time
       ) {
         result.removed += 1;
@@ -519,7 +564,10 @@ export async function backfillAuthFnCredentialPlacements(
   return result;
 }
 
-/** `unresolved`: an orphaned credential whose deleted owner has no identity key any more. */
+/**
+ * `unresolved`: an orphaned credential whose deleted owner has no identity
+ * key any more and whose hash no routable entry names.
+ */
 type BackfillOutcome = 'indexed' | 'unchanged' | 'retired' | 'conflicts' | 'skipped' | 'expired' | 'unresolved';
 
 async function backfillOne(
@@ -534,14 +582,19 @@ async function backfillOne(
   // Classified when its page was read; it may have expired since. Checked
   // before the identity, which a deleted owner may no longer have.
   if (hasExpired(credential, clock)) return 'expired';
+  const { credentialHash } = credential;
   let identityKey: string;
   try {
     identityKey = await identityKeyFor(credential.userId);
   } catch (error) {
-    if (credential.status === 'orphaned') return 'unresolved';
-    throw error;
+    if (credential.status !== 'orphaned') throw error;
+    // A deleted owner may have no identity key any more (a host resolver that
+    // loads the user): retire under the identity its routable entry names.
+    // Nothing routes the hash when there is none, so its row can go too.
+    const entry = await placement.index.resolve(credentialHash);
+    if (!entry) return 'unresolved';
+    identityKey = entry.identityKey;
   }
-  const { credentialHash } = credential;
   if (credential.status !== 'live') {
     // Revoked, rotated or orphaned: leave a retired record even when nothing
     // is indexed, so a stale backfill or delayed write that read the

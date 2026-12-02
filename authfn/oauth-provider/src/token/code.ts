@@ -8,7 +8,7 @@ import {
   findCode,
   findLiveGrant,
   retireTokenPlacementsAfterCommit,
-  revokeGrantOnReplay,
+  revokeGrantWithBoundedRetirement,
   stageTokens,
   type IssuedTokens
 } from '../store.js';
@@ -50,7 +50,7 @@ export async function exchangeAuthorizationCode(
     throw invalidGrant('code_verifier does not match the code_challenge');
   }
   if (record.consumedAt) {
-    await revokeGrantOnReplay(runtime.store, record.grantId, 'code_replay', now);
+    await revokeGrantWithBoundedRetirement(runtime.store, record.grantId, 'code_replay', now);
     throw invalidGrant('Authorization code has already been used');
   }
   // A dynamically registered client keeps an opt-in redirect form only while
@@ -80,7 +80,7 @@ export async function exchangeAuthorizationCode(
   // the race is a replay, and its staged tokens never become valid.
   const { tokens, claimId, records } = await stageTokens(runtime.store, grant, grant.scopes, now, record.id);
   if (!(await claimCode(runtime.store, record.id, now, claimId))) {
-    await revokeGrantOnReplay(runtime.store, record.grantId, 'code_replay', now);
+    await revokeGrantWithBoundedRetirement(runtime.store, record.grantId, 'code_replay', now);
     throw invalidGrant('Authorization code has already been used');
   }
   // A disconnect, revocation or user removal that completed before the claim
