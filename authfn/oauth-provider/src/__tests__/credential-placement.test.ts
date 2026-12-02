@@ -707,26 +707,35 @@ describe('OAuth provider credential placements', () => {
     expect(await call(second.access_token)).toEqual(challenged);
   }, 30_000);
 
-  it('revokes a grant without walking its rotation history on a slow index', async () => {
+  it('revokes a grant without waiting on its rotation history, and still retires an unconfirmed rotation', async () => {
+    const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
     const retireLatencyMs = { value: 0 };
-    let retired = 0;
-    const { index, us, call } = await createCells({ retireLatencyMs, onRetire: { value: () => { retired += 1; } } });
-    let tokens = await us.obtainTokens();
+    const { index, us, call } = await createCells({ retires, retireLatencyMs });
+    const spent = await us.obtainTokens();
+    // The first rotation's retirement of the spent token fails: its entry still routes (to a refusing cell).
+    retires.value = 'fail';
+    let tokens = await (await us.refresh(spent.refresh_token)).json() as typeof spent;
+    retires.value = 'ok';
+    expect(await index.resolve(hashAuthFnCredential(spent.refresh_token))).toMatchObject({ identityKey: idOf(us.user.id) });
     for (let rotation = 0; rotation < 20; rotation += 1) {
       us.advance(3601);
       tokens = await (await us.refresh(tokens.refresh_token)).json() as typeof tokens;
     }
     retireLatencyMs.value = 100;
-    retired = 0;
 
     const started = performance.now();
     expect((await us.revoke(tokens.refresh_token)).status).toBe(200);
+    // Only the live access and refresh tokens are awaited (21 rotated ones would take over 2 s).
     expect(performance.now() - started).toBeLessThan(1_000);
-    // Only the live access and refresh tokens; the rotated ones were retired at rotation.
-    expect(retired).toBe(2);
     expect(await call(tokens.access_token)).toEqual(challenged);
     expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
-  }, 20_000);
+    // The rotated tokens are retired after the response, the unconfirmed one included.
+    const deadline = performance.now() + 10_000;
+    while (performance.now() < deadline && await index.resolve(hashAuthFnCredential(spent.refresh_token))) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(await index.resolve(hashAuthFnCredential(spent.refresh_token))).toBeNull();
+  }, 30_000);
 
   it.each(['healthy', 'failing'] as const)(
     'retires a deleted account\'s tokens under a resolver that loads the user (%s index during deletion)',

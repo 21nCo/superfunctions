@@ -6,10 +6,10 @@ import {
 } from 'authfn';
 import { findActiveApiKeyOwner } from 'authfn/core/api-keys';
 import {
-  authFnPlacementRetirementDeadline,
-  awaitAuthFnPlacementWork,
+  awaitAuthFnPlacementDeadline,
   indexAuthFnCredentialPlacement,
   retireAuthFnCredentialPlacements,
+  retireAuthFnCredentialPlacementsInTurn,
   selectAuthFnCredentialPlacement,
   type AuthFnCredentialPlacementSource,
   type AuthFnResolvedCredentialPlacement,
@@ -334,7 +334,7 @@ export async function findLiveGrant(store: OAuthStore, grantId: string): Promise
 export async function revokeGrant(store: OAuthStore, grantId: string, reason: string, now: Date): Promise<boolean> {
   const revoked = await markGrantRevoked(store, grantId, reason, now);
   // Also after an earlier revocation, so a retry retires what a failed one left.
-  await retireGrantTokenPlacements(store, grantId, now);
+  await retireGrantTokenPlacements(store, [grantId], now);
   return revoked;
 }
 
@@ -361,59 +361,61 @@ export async function revokeGrantWithBoundedRetirement(
   now: Date
 ): Promise<boolean> {
   const revoked = await markGrantRevoked(store, grantId, reason, now);
-  await waitBrieflyForRetirement(store, () => retireGrantTokenPlacements(store, grantId, now));
+  await waitBrieflyForRetirement(store, () => retireGrantTokenPlacements(store, [grantId], now));
   return revoked;
 }
 
 /**
- * Retires the routing entries of every unexpired token issued under a revoked
- * grant, staged ones included (`retireTokenPlacements`). A rotated refresh
- * token is skipped, so the work does not grow with the grant's rotation
- * history: its rotation retired its entry, and a backfill retires one that
- * rotation left (the cell refuses it meanwhile). Index failures and timeouts
- * throw the retryable `AuthFnPlacementDirectoryUnavailableError`; the grant stays revoked.
+ * Retires the routing entries of every unexpired token issued under revoked
+ * grants, staged ones included, read in one inventory. The response waits,
+ * at most `AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS`, only for the tokens that
+ * are not rotated, so it does not grow with the grants' rotation history:
+ * rotated refresh tokens, whose rotation already retired their entries, are
+ * retired again after them in the background (in case a rotation's retirement
+ * was not confirmed), and a backfill retires any left. Index failures and
+ * timeouts throw the retryable `AuthFnPlacementDirectoryUnavailableError`;
+ * the grants stay revoked.
  */
-async function retireGrantTokenPlacements(store: OAuthStore, grantId: string, now: Date): Promise<void> {
-  if (!placementOf(store)) return;
-  const deadline = authFnPlacementRetirementDeadline();
-  await retireTokenPlacements(store, await readGrantTokenInventory(store, grantId, now, deadline), now, deadline);
-}
-
-/** The unexpired, unrotated tokens of a grant, read before `deadline` (`awaitAuthFnPlacementWork`). */
-function readGrantTokenInventory(
-  store: OAuthStore,
-  grantId: string,
-  now: Date,
-  deadline: number
-): Promise<OAuthTokenRecord[]> {
-  return awaitAuthFnPlacementWork(() => store.database.findMany<OAuthTokenRecord>({
+async function retireGrantTokenPlacements(store: OAuthStore, grantIds: string[], now: Date): Promise<void> {
+  const placement = placementOf(store);
+  if (!placement || grantIds.length === 0) return;
+  const inventory = store.database.findMany<OAuthTokenRecord>({
     model: MODELS.tokens,
     where: [
-      { field: 'grantId', operator: 'eq', value: grantId },
-      { field: 'expiresAt', operator: 'gt', value: now },
-      { field: 'rotatedAt', operator: 'eq', value: null }
+      { field: 'grantId', operator: 'in', value: grantIds },
+      { field: 'expiresAt', operator: 'gt', value: now }
     ],
     namespace: namespace(store)
-  }), deadline);
+  });
+  const retire = (tokens: OAuthTokenRecord[], rotated: boolean) => retireAuthFnCredentialPlacementsInTurn(
+    placement,
+    tokens.filter((token) => Boolean(token.rotatedAt) === rotated).map(tokenCredential),
+    now
+  );
+  const current = inventory.then((tokens) => retire(tokens, false));
+  // Background, one at a time after the current tokens; never awaited.
+  current.then(async () => retire(await inventory, true)).catch(() => undefined);
+  if (!(await awaitAuthFnPlacementDeadline(current))) {
+    throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
+  }
 }
 
 /**
  * Retires the routing entries of tokens that can no longer be used (revoked,
- * rotated, or issued under a grant that ended), before `deadline`
- * (`retireAuthFnCredentialPlacements`). An expired token is skipped: its
+ * rotated, or issued under a grant that ended), within
+ * `AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS` (`retireAuthFnCredentialPlacements`). An expired token is skipped: its
  * entry no longer routes. Index failures and timeouts throw the retryable
  * `AuthFnPlacementDirectoryUnavailableError`.
  */
 export async function retireTokenPlacements(
   store: OAuthStore,
   records: OAuthTokenRecord[],
-  now: Date,
-  deadline = authFnPlacementRetirementDeadline()
+  now: Date
 ): Promise<void> {
   const placement = placementOf(store);
   if (!placement) return;
   const unexpired = records.filter((record) => record.expiresAt.getTime() > now.getTime());
-  await retireAuthFnCredentialPlacements(placement, unexpired.map(tokenCredential), now, deadline);
+  await retireAuthFnCredentialPlacements(placement, unexpired.map(tokenCredential), now);
 }
 
 /**
@@ -774,24 +776,10 @@ export async function disconnectOAuthClient(
     }
   }
   // Only once every grant is revoked locally, so the placement index never
-  // holds back a revocation: read every grant's tokens, earlier revoked
-  // grants' too (a retry retires what a failed disconnect left), then retire
-  // them all in one pass within one deadline, so a slow first grant cannot
-  // keep the others from being attempted. An index failure or timeout is
-  // reported as retryable once all were attempted.
-  if (!placementOf(store)) return revoked;
-  const deadline = authFnPlacementRetirementDeadline();
-  const tokens: OAuthTokenRecord[] = [];
-  let unread = false;
-  for (const grant of grants) {
-    try {
-      tokens.push(...(await readGrantTokenInventory(store, grant.id, now, deadline))); // NOSONAR S9382: one grant at a time
-    } catch {
-      unread = true;
-    }
-  }
-  await retireTokenPlacements(store, tokens, now, deadline);
-  if (unread) throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
+  // holds back a revocation: retire their tokens' entries, earlier revoked
+  // grants' too (a retry retires what a failed disconnect left), in one pass,
+  // and report an index failure as retryable.
+  await retireGrantTokenPlacements(store, grants.map((grant) => grant.id), now);
   return revoked;
 }
 

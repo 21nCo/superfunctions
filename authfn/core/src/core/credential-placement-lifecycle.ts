@@ -189,8 +189,8 @@ export const AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS = 3_000;
  */
 export const AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS = 1_000;
 
-/** A deadline `ms` from now for the placement work below, on the monotonic clock. */
-export function authFnPlacementRetirementDeadline(ms = AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS): number {
+/** A deadline `ms` from now, on the monotonic clock. */
+function retirementDeadline(ms = AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS): number {
   return performance.now() + ms;
 }
 
@@ -209,49 +209,58 @@ async function settleWithin<T>(work: Promise<T>, ms: number): Promise<{ value: T
 }
 
 /**
- * Starts placement work (an inventory read or a retirement) only while
- * `deadline` (`authFnPlacementRetirementDeadline`) has not passed, and awaits
- * it at most `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS` and never past the
- * deadline. A failure, timeout or passed deadline throws the retryable
- * `AuthFnPlacementDirectoryUnavailableError`; work still running is left to finish.
+ * Awaits placement work (an inventory read, then retirements) until
+ * `deadline` (default `AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS` from now).
+ * A failure or timeout throws the retryable `AuthFnPlacementDirectoryUnavailableError`;
+ * work still running carries on in the background.
  */
-export async function awaitAuthFnPlacementWork<T>(start: () => Promise<T>, deadline: number): Promise<T> {
-  const wait = Math.min(AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS, deadline - performance.now());
-  const outcome = wait > 0 ? await settleWithin(Promise.resolve().then(start), wait) : null;
+export async function awaitAuthFnPlacementDeadline<T>(work: Promise<T>, deadline = retirementDeadline()): Promise<T> {
+  const outcome = await settleWithin(work, deadline - performance.now());
   if (!outcome) throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
   return outcome.value;
 }
 
 /**
+ * Starts the credentials' retirements (`retireAuthFnCredentialPlacement`) one
+ * at a time, moving on to the next once the previous has settled or
+ * `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS` has passed, so a stalled one cannot
+ * starve the rest and a stalled index gets at most one new call per attempt
+ * time. `onRetired` is called for each confirmed retirement, whenever it
+ * confirms. Resolves whether every one was confirmed, once all have settled;
+ * never rejects (a retirement that never settles keeps it pending).
+ */
+export async function retireAuthFnCredentialPlacementsInTurn(
+  placement: AuthFnResolvedCredentialPlacement,
+  credentials: AuthFnStoredCredential[],
+  now: Date | (() => Date),
+  onRetired?: (credential: AuthFnStoredCredential) => void
+): Promise<boolean> {
+  const clock = typeof now === 'function' ? now : clockFrom(now);
+  const attempts: Array<Promise<boolean>> = [];
+  for (const credential of credentials) {
+    const attempt = retireAuthFnCredentialPlacement(placement, credential, clock)
+      .then(() => { onRetired?.(credential); return true; }, () => false);
+    attempts.push(attempt);
+    await settleWithin(attempt, AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS); // NOSONAR S9382: one entry at a time bounds index load
+  }
+  return (await Promise.all(attempts)).every(Boolean);
+}
+
+/**
  * Retires the entries of credentials an explicit revocation has already
- * revoked locally (`retireAuthFnCredentialPlacement`), one at a time, each
- * awaited at most `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS`: a stalled or
- * failed one is set aside and the next is still attempted. Throws the
- * retryable `AuthFnPlacementDirectoryUnavailableError` unless every one was
- * confirmed before `deadline`; past it, the rest carry on in the background,
- * still one at a time, so every credential is attempted.
+ * revoked locally (`retireAuthFnCredentialPlacementsInTurn`). Throws the
+ * retryable `AuthFnPlacementDirectoryUnavailableError` unless every one is
+ * confirmed before `deadline`; past it, the rest carry on in the background.
  */
 export async function retireAuthFnCredentialPlacements(
   placement: AuthFnResolvedCredentialPlacement,
   credentials: AuthFnStoredCredential[],
   now: Date | (() => Date),
-  deadline = authFnPlacementRetirementDeadline()
+  deadline = retirementDeadline()
 ): Promise<void> {
-  const clock = typeof now === 'function' ? now : clockFrom(now);
-  const retireAll = async () => {
-    let confirmed = true;
-    for (const credential of credentials) {
-      try {
-        const retire = () => retireAuthFnCredentialPlacement(placement, credential, clock);
-        await awaitAuthFnPlacementWork(retire, Number.POSITIVE_INFINITY); // NOSONAR S9382: one entry at a time bounds index load
-      } catch {
-        confirmed = false;
-      }
-    }
-    return confirmed;
-  };
-  const outcome = await settleWithin(retireAll(), deadline - performance.now());
-  if (!outcome?.value) throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
+  if (!(await awaitAuthFnPlacementDeadline(retireAuthFnCredentialPlacementsInTurn(placement, credentials, now), deadline))) {
+    throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
+  }
 }
 
 /**
@@ -571,28 +580,10 @@ async function retireWithinWait(
     }
   }
   if (live.length === 0) return settled;
-  const clock = clockFrom(now);
-  // Without a deadline: each attempt is still bounded, so a stalled one cannot starve the rest.
-  const retireAll = async () => {
-    for (const credential of live) {
-      try {
-        const retire = () => retireAuthFnCredentialPlacement(placement, credential, clock);
-        await awaitAuthFnPlacementWork(retire, Number.POSITIVE_INFINITY); // NOSONAR S9382: one entry at a time bounds index load
-        settled.add(credential.credentialHash);
-      } catch {
-        // Unconfirmed: a backfill retires it.
-      }
-    }
-  };
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const waited = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
+  const retireAll = retireAuthFnCredentialPlacementsInTurn(placement, live, now, (credential) => {
+    settled.add(credential.credentialHash);
   });
-  try {
-    await Promise.race([retireAll(), waited]);
-  } finally {
-    clearTimeout(timer);
-  }
+  await settleWithin(retireAll, AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
   // A snapshot: retirements still running in the background do not count.
   return new Set(settled);
 }

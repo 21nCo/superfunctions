@@ -469,12 +469,15 @@ describe('AuthFn API key credential placements', () => {
 
   it('bounds key revocation, issuance cleanup and each retirement when the index hangs', async () => {
     const hanging = new Set<string>();
+    let latencyMs = 0;
     const harness = createHarness({
       wrapIndex: (working) => ({
         ...working,
-        retire: async (input) => (hanging.has('*') || hanging.has(input.credentialHash)
-          ? new Promise<never>(() => undefined)
-          : working.retire(input))
+        retire: async (input) => {
+          if (hanging.has('*') || hanging.has(input.credentialHash)) return new Promise<never>(() => undefined);
+          await new Promise((resolve) => setTimeout(resolve, latencyMs));
+          return working.retire(input);
+        }
       })
     });
     const ada = await harness.placeUser('us-east-1', 'ada@example.com');
@@ -483,6 +486,7 @@ describe('AuthFn API key credential placements', () => {
     const headers = await cookieSession(us.config, ada.id);
     const first = await createApiKey(us.config, { userId: ada.id, name: 'first' }, { now: harness.clock.now });
     const second = await createApiKey(us.config, { userId: ada.id, name: 'second' }, { now: harness.clock.now });
+    const third = await createApiKey(us.config, { userId: ada.id, name: 'third' }, { now: harness.clock.now });
     const refused = { status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } };
     const bounded = async <T>(run: () => Promise<T>): Promise<T> => {
       const started = performance.now();
@@ -526,6 +530,12 @@ describe('AuthFn API key credential placements', () => {
     hanging.clear();
     expect((await revokeApiKeyById(us.config, first.keyId, { now: harness.clock.now })).revokedAt).toBeInstanceOf(Date);
     expect(await harness.call(first.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
+
+    // A retirement slower than one attempt but within the deadline still confirms the revocation.
+    latencyMs = 1_200;
+    expect((await bounded(() => revokeApiKeyById(us.config, third.keyId, { now: harness.clock.now }))).revokedAt)
+      .toBeInstanceOf(Date);
+    expect(await harness.call(third.secret)).toEqual({ status: 401, body: { error: 'host-challenge' } });
     expect(harness.executed).toEqual([]);
   }, 20_000);
 
