@@ -1,10 +1,11 @@
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import type { Adapter, FindManyParams, WhereClause } from '@superfunctions/db';
 import type { FileProviderContext } from '@superfunctions/files';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFileFn, getSchema, type Authorizer, type FileRecord } from '../src/index.js';
 import { createFileService, type FileServiceConfig } from '../src/files/service.js';
 import { createEventEmitter } from '../src/events.js';
+import { createListCursorSealer } from '../src/files/list-cursor.js';
 
 // FILE-99 (audit F-10): `GET /` does bounded work per request. The built-in
 // read rules run in the store query; a custom authorizer sees at most
@@ -24,6 +25,8 @@ interface CountingDbOptions {
   refuseNul?: boolean;
   /** Serve `files` reads with a `fileId in` filter by primary key, as a SQL store does, from rows seeded before the first read. */
   fileIdIndex?: boolean;
+  /** Runs before each `files` read or count is served, to change the store between a request's reads. */
+  beforeFileRead?: (params: FindManyParams) => Promise<void> | void;
 }
 
 function boundValues(where: WhereClause[] = []): number {
@@ -93,6 +96,15 @@ function countingDb(options: CountingDbOptions = {}) {
   }
   const db = new Proxy(inner, {
     get(target, prop) {
+      if (prop === 'count') {
+        // A files count runs like a read (so it follows the double's comparisons) and counts as a query.
+        return async (params: FindManyParams) => {
+          if (params.model !== 'files') return (target as any).count(params);
+          await options.beforeFileRead?.(params);
+          reads.fileQueries += 1;
+          return (await findFiles({ ...params, limit: undefined })).length;
+        };
+      }
       if (prop === 'findMany' || prop === 'findOne') {
         return async (params: FindManyParams) => {
           if (options.maxBoundValues !== undefined && boundValues(params.where) > options.maxBoundValues) {
@@ -101,6 +113,7 @@ function countingDb(options: CountingDbOptions = {}) {
           if (options.refuseNul && (params.where ?? []).some((clause) => [clause.value].flat().some((v) => String(v).includes('\0')))) {
             throw new Error('invalid byte sequence for encoding "UTF8": 0x00');
           }
+          if (params.model === 'files') await options.beforeFileRead?.(params);
           const result = params.model !== 'files'
             ? await (target as any)[prop](params)
             : prop === 'findMany'
@@ -481,11 +494,11 @@ describe('listFiles with the built-in read rules on large or unusual stores (FIL
     const files = service(db);
     // 100 grant chunks plus the public, shared and own rules.
     const streams = 103;
-    const perPage: Array<{ fileRows: number; fileQueries: number }> = [];
+    const perPage: Array<{ fileRows: number; fileQueries: number; grantQueries: number }> = [];
     const list: Lister = async (ctx, options) => {
       reset();
       const page = await files.listFiles(ctx, options);
-      perPage.push({ fileRows: reads.fileRows, fileQueries: reads.fileQueries });
+      perPage.push({ fileRows: reads.fileRows, fileQueries: reads.fileQueries, grantQueries: reads.grantQueries });
       return page;
     };
 
@@ -494,11 +507,51 @@ describe('listFiles with the built-in read rules on large or unusual stores (FIL
     if (limit === 100) expect(pages.flat()).toEqual(expected);
     else expect(pages.flat()).toEqual(expected.slice(0, 5));
     // Two rows (one or two reads) per stream to find its head, then about two
-    // rows and one tie query per listed row, never a full page per grant chunk.
-    for (const { fileRows, fileQueries } of perPage) {
+    // rows and one tie query and count per listed row, never a full page per
+    // grant chunk. Granted rows are confirmed by grant reads of up to 90 IDs:
+    // the two lookups, then two per confirmed chunk.
+    for (const { fileRows, fileQueries, grantQueries } of perPage) {
       expect(fileRows).toBeLessThanOrEqual(2 * streams + 4 * (limit + 1));
-      expect(fileQueries).toBeLessThanOrEqual(2 * streams + 3 * (limit + 1));
+      expect(fileQueries).toBeLessThanOrEqual(2 * streams + 4 * (limit + 1));
+      expect(grantQueries).toBeLessThanOrEqual(2 + 2 * (Math.ceil((limit + 1) / 90) + 1));
     }
+  }, 30_000);
+
+  // A tied head deleted while the store orders the heads (here, right before
+  // the tie query) must not decide the order: rows after it in its stream may
+  // sort before the other heads.
+  it.each([
+    { rule: 'own', limit: 1 },
+    { rule: 'own', limit: 2 },
+    { rule: 'grant', limit: 1 },
+    { rule: 'grant', limit: 2 },
+  ])('lists every unchanged file once when a tied $rule head is deleted during the tie query (limit $limit)', async ({ rule, limit }) => {
+    let deleted = false;
+    const counting = countingDb({
+      async beforeFileRead(params) {
+        const ids = params.where?.find((clause) => clause.field === 'fileId' && clause.operator === 'in')?.value;
+        if (!deleted && params.select && Array.isArray(ids) && ids.includes('file_a')) {
+          deleted = true;
+          await counting.db.delete({ model: 'files', where: [{ field: 'fileId', operator: 'eq', value: 'file_a' }], namespace: NAMESPACE });
+        }
+      },
+    });
+    const head = rule === 'own'
+      ? { ownerId: 'user_alice' }
+      : { ownerId: 'user_carol', tenantId: 'org_b' };
+    await seed(counting.db, [
+      fileRow({ fileId: 'file_a', ...head, updatedAt: at(50) }),
+      fileRow({ fileId: 'file_b', ...head, updatedAt: at(50) }),
+      fileRow({ fileId: 'file_z', ownerId: 'user_bob', visibility: 'public', updatedAt: at(50) }),
+    ], rule === 'grant'
+      ? ['file_a', 'file_b'].map((fileId) => ({ permissionId: `perm_${fileId}`, fileId, userId: 'user_alice', canRead: true }))
+      : []);
+    const files = service(counting.db);
+
+    const pages = await listAllPages((ctx, options) => files.listFiles(ctx, options), alice, limit);
+
+    expect(deleted).toBe(true);
+    expect(pages.flat()).toEqual(['file_b', 'file_z']);
   });
 
   // A store at a locale collation (Postgres `en_US`) or a case-insensitive
@@ -813,6 +866,25 @@ describe('sealed list cursors (FILE-99)', () => {
     expect(next.files.map((file) => file.fileId)).toEqual(['file_ok_1', 'file_ok_2']);
   });
 
+  describe('without a global Web Crypto (Node 18)', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('seals and resumes with node:crypto', async () => {
+      vi.stubGlobal('crypto', undefined);
+      expect(globalThis.crypto).toBeUndefined();
+      const sealer = createListCursorSealer(LIST_CURSOR_KEY);
+      const sealed = await sealer.seal({ updatedAt: at(9), fileId: 'file_no_2' }, 'binding');
+      expect(await sealer.open(sealed, 'binding')).toEqual({ updatedAt: at(9), fileId: 'file_no_2' });
+
+      const { files, cursor } = await sealedStart();
+      expect(cursor.startsWith('lc1.')).toBe(true);
+      const next = await files.listFiles(alice, { limit: 5, cursor });
+      expect(next.files.map((file) => file.fileId)).toEqual(['file_ok_1', 'file_ok_2']);
+    });
+  });
+
   it('opens with the same key given as bytes', async () => {
     const { db, cursor } = await sealedStart();
     const bytesKeyed = service(db, { authorizer: denyAll, listScanLimit: 2, listCursorKey: new TextEncoder().encode(LIST_CURSOR_KEY) });
@@ -854,6 +926,63 @@ describe('sealed list cursors (FILE-99)', () => {
       .toThrow('listCursorKey must be at least 32 bytes');
     // The built-in rules need no key.
     expect(() => service(memoryAdapter(), { listCursorKey: undefined })).not.toThrow();
+  });
+});
+
+describe('listFiles with grants read before the file rows (FILE-99)', () => {
+  // The grant lookup runs first. Between it and the file reads, granted
+  // file_x is deleted (with its grant) and another owner in another tenant
+  // creates a private file under the same ID. Its row must not be listed or
+  // anchor a cursor through the old grant.
+  const denyAll: Authorizer = {
+    async canRead() { return false; },
+    async canWrite() { return false; },
+    async canDelete() { return false; },
+  };
+  const keyed = { listCursorKey: LIST_CURSOR_KEY };
+  it.each([
+    { path: 'the built-in rules', options: {}, cursor: undefined },
+    // The revoked row is the listScanLimit-th skipped one: the page ends on it, sealed.
+    { path: 'the built-in rules, listScanLimit 1', options: { listScanLimit: 1 }, cursor: undefined },
+    // Without a key a revoked row isn't counted, so no cursor names it.
+    { path: 'the built-in rules, listScanLimit 1, no key', options: { listScanLimit: 1, listCursorKey: undefined }, cursor: undefined },
+    { path: 'a custom authorizer', options: { authorizer: denyAll }, cursor: undefined },
+    { path: 'a custom authorizer, listScanLimit 2', options: { authorizer: denyAll, listScanLimit: 2, ...keyed }, cursor: undefined },
+    { path: 'the built-in rules from a legacy cursor', options: {}, cursor: 'file_x' },
+    { path: 'a custom authorizer from a legacy cursor', options: { authorizer: denyAll }, cursor: 'file_x' },
+  ])('never lists or resumes from a re-created file through a revoked grant ($path)', async ({ options, cursor }) => {
+    let swapped = false;
+    const counting = countingDb({
+      async beforeFileRead() {
+        if (swapped) return;
+        swapped = true;
+        const { db } = counting;
+        await db.delete({ model: 'files', where: [{ field: 'fileId', operator: 'eq', value: 'file_x' }], namespace: NAMESPACE });
+        await db.delete({ model: 'filePermissions', where: [{ field: 'fileId', operator: 'eq', value: 'file_x' }], namespace: NAMESPACE });
+        await seed(db, [fileRow({ fileId: 'file_x', ownerId: 'user_dave', tenantId: 'org_b', updatedAt: at(1) })]);
+      },
+    });
+    await seed(counting.db, [
+      fileRow({ fileId: 'file_x', ownerId: 'user_carol', updatedAt: at(30) }),
+      fileRow({ fileId: 'file_y', ownerId: 'user_carol', updatedAt: at(20) }),
+    ], ['file_x', 'file_y'].map((fileId) => ({ permissionId: `perm_${fileId}`, fileId, userId: 'user_alice', canRead: true })));
+    const files = service(counting.db, options);
+    const perPage: number[] = [];
+
+    const pages = await listAllPages(async (ctx, options) => {
+      counting.reset();
+      const page = await files.listFiles(ctx, options);
+      perPage.push(counting.reads.grantQueries);
+      if (page.nextCursor && !page.nextCursor.startsWith('lc1.')) expect(decodeCursor(page.nextCursor).fileId).not.toBe('file_x');
+      expectUndisclosing(page.nextCursor, page.files.map((file) => file.fileId), ['file_x', at(1)]);
+      return page;
+    }, alice, 2, 10, cursor);
+
+    expect(swapped).toBe(true);
+    expect(pages.flat()).toEqual(['file_y']);
+    // The two grant lookups, then two grant reads (to the caller, to its
+    // tenant) per confirmation: the page's granted rows, and a legacy anchor.
+    expect(Math.max(...perPage)).toBeLessThanOrEqual(cursor ? 6 : 4);
   });
 });
 

@@ -273,6 +273,24 @@ interface ListStream {
   done: boolean;
 }
 
+/**
+ * A list request's read grants. `named` holds the file IDs the grant lookup at
+ * the start of the request found readable. File rows are read after it, so a
+ * file deleted since (which removes its grants) and created again under the
+ * same ID, by another owner, would still match one. A row listed only because
+ * of a grant is listed when a grant read after the row was read still
+ * allows it (`confirmed`); `checked` holds the IDs read so far.
+ */
+interface ListGrants {
+  named: Set<string>;
+  checked: Set<string>;
+  confirmed: Set<string>;
+}
+
+function listGrants(named: Set<string>): ListGrants {
+  return { named, checked: new Set(), confirmed: new Set() };
+}
+
 /** One built-in rule's store filter; a grant rule's stream starts with a small batch. */
 interface ListRule {
   where: WhereClause[];
@@ -369,16 +387,65 @@ export function createFileService(config: FileServiceConfig) {
 
     const readable = new Set<string>();
     for (const grant of grants) {
-      if (!grant?.canRead || isGrantExpired(grant.expiresAt)) continue;
-      if (
-        grant.userId === ctx.principalId ||
-        (grant.tenantId && grant.tenantId === ctx.tenantId)
-      ) {
-        readable.add(grant.fileId);
-      }
+      if (isReadableGrantFor(grant, ctx)) readable.add(grant.fileId);
     }
 
     return readable;
+  }
+
+  function isReadableGrantFor(grant: FilePermissionGrantRecord | undefined, ctx: FileProviderContext): boolean {
+    if (!grant?.canRead || isGrantExpired(grant.expiresAt)) return false;
+    return grant.userId === ctx.principalId || Boolean(grant.tenantId && grant.tenantId === ctx.tenantId);
+  }
+
+  /**
+   * Reads the grants of `fileIds` (at most `LIST_GRANT_CHUNK`, all named by
+   * the request's grant lookup) as they are now: one read of grants to the
+   * caller and, with a tenant, one of grants to its tenant.
+   */
+  async function readListGrants(ctx: FileProviderContext, grants: ListGrants, fileIds: string[]): Promise<void> {
+    if (fileIds.length === 0 || !ctx.principalId) return;
+    const ids = new Set(fileIds);
+    const holders: WhereClause[] = [{ field: 'userId', operator: 'eq', value: ctx.principalId }];
+    if (ctx.tenantId) holders.push({ field: 'tenantId', operator: 'eq', value: ctx.tenantId });
+    for (const holder of holders) {
+      const rows = await db.findMany<FilePermissionGrantRecord>({
+        model: 'filePermissions',
+        where: [{ field: 'fileId', operator: 'in', value: fileIds }, holder],
+        namespace,
+      });
+      for (const grant of rows) {
+        if (ids.has(grant.fileId) && isReadableGrantFor(grant, ctx)) grants.confirmed.add(grant.fileId);
+      }
+    }
+    for (const id of fileIds) grants.checked.add(id);
+  }
+
+  /** Whether a grant read now still lets the caller read `fileId`, a row read after the grant lookup. */
+  async function confirmListGrant(ctx: FileProviderContext, grants: ListGrants, fileId: string): Promise<boolean> {
+    if (!grants.named.has(fileId)) return false;
+    if (!grants.checked.has(fileId)) await readListGrants(ctx, grants, [fileId]);
+    return grants.confirmed.has(fileId);
+  }
+
+  /**
+   * The rows among `rows` (read after the grant lookup) listed only because of
+   * a grant (`byGrant`) whose grant is gone: the unconfirmed ones are read in
+   * chunks of `LIST_GRANT_CHUNK`, so a page of granted rows costs about two
+   * grant reads per `LIST_GRANT_CHUNK` rows.
+   */
+  async function revokedListGrants(
+    ctx: FileProviderContext,
+    grants: ListGrants,
+    rows: FileRecord[],
+    byGrant: (file: FileRecord) => boolean,
+  ): Promise<Set<string>> {
+    const granted = rows.filter((file) => grants.named.has(file.fileId) && byGrant(file));
+    const pending = [...new Set(granted.map((file) => file.fileId).filter((id) => !grants.checked.has(id)))];
+    for (let i = 0; i < pending.length; i += LIST_GRANT_CHUNK) {
+      await readListGrants(ctx, grants, pending.slice(i, i + LIST_GRANT_CHUNK));
+    }
+    return new Set(granted.map((file) => file.fileId).filter((id) => !grants.confirmed.has(id)));
   }
 
   async function canReadFile(
@@ -426,14 +493,12 @@ export function createFileService(config: FileServiceConfig) {
     return filters;
   }
 
-  /** The same rules as `builtInListFilters`, checked on a row the store returned. */
-  function isListedByBuiltInRules(
-    file: FileRecord,
-    ctx: FileProviderContext,
-    readableGrantFileIds: Set<string>,
-  ): boolean {
+  /**
+   * The rules of `builtInListFilters` other than grants, checked on a row the
+   * store returned; `confirmListGrant` checks a granted row.
+   */
+  function isListedByBuiltInRules(file: FileRecord, ctx: FileProviderContext): boolean {
     const guest = isAnonymousContext(ctx);
-    if (!guest && readableGrantFileIds.has(file.fileId)) return true;
     const fileTenantId = file.tenantId || null;
     if (fileTenantId !== (ctx.tenantId || null)) return false;
     if (file.visibility === 'public') return true;
@@ -563,14 +628,19 @@ export function createFileService(config: FileServiceConfig) {
   }
 
   /**
-   * The file ID the store sorts first among `fileIds`, distinct IDs of rows
-   * sharing one `updatedAt`: one `fileId in (…)` query ordered by file ID,
-   * returning one row, per `LIST_GRANT_CHUNK` IDs (then one more among the
-   * chunks' first IDs). Every stream reads and resumes its rows in the store's
-   * file-ID order, so merging in that order keeps each stream's keyset right
-   * under any collation.
+   * The file ID the store sorts first among `fileIds`, distinct IDs of stream
+   * heads sharing one `updatedAt`, or the IDs among them the store no longer
+   * has. Per `LIST_GRANT_CHUNK` IDs (then once more among the chunks' first
+   * IDs): one `fileId in (…)` query ordered by file ID returning one row, then
+   * a count of the chunk's rows. When the count finds every head, each was
+   * there when the store ordered them, so the first is right. Otherwise one
+   * read of the chunk's file IDs names the heads that are gone: the caller
+   * drops them and reads their streams on, because a deleted head must not
+   * decide the order (rows after it in its stream may sort before the others).
+   * Every stream reads and resumes its rows in the store's file-ID order, so
+   * merging in that order keeps each stream's keyset right under any collation.
    */
-  async function storeFirstFileId(fileIds: string[]): Promise<string> {
+  async function storeFirstFileId(fileIds: string[]): Promise<{ first: string } | { gone: string[] }> {
     let pool = fileIds;
     while (pool.length > 1) {
       const firsts: string[] = [];
@@ -580,30 +650,47 @@ export function createFileService(config: FileServiceConfig) {
           firsts.push(chunk[0]);
           continue;
         }
+        const inChunk: WhereClause = { field: 'fileId', operator: 'in', value: chunk };
         const [first] = await db.findMany<Pick<FileRecord, 'fileId'>>({
           model: 'files',
-          where: [{ field: 'fileId', operator: 'in', value: chunk }],
+          where: [inChunk],
           select: ['fileId'],
           orderBy: [{ field: 'fileId', direction: 'asc' }],
           limit: 1,
           namespace,
         });
-        // Rows deleted since they were read leave code-unit order to decide.
-        firsts.push(first && chunk.includes(first.fileId)
-          ? first.fileId
-          : chunk.reduce((min, fileId) => (fileId < min ? fileId : min)));
+        // Counted after the order read: rows deleted before it can't come back.
+        if (first && chunk.includes(first.fileId) && await db.count({ model: 'files', where: [inChunk], namespace }) === chunk.length) {
+          firsts.push(first.fileId);
+          continue;
+        }
+        const present = await db.findMany<Pick<FileRecord, 'fileId'>>({
+          model: 'files',
+          where: [inChunk],
+          select: ['fileId'],
+          orderBy: [{ field: 'fileId', direction: 'asc' }],
+          limit: chunk.length,
+          namespace,
+        });
+        const kept = new Set(present.map((row) => row.fileId));
+        const gone = chunk.filter((fileId) => !kept.has(fileId));
+        if (gone.length > 0) return { gone };
+        // Every head is there now, and this read ordered them.
+        firsts.push(present[0].fileId);
       }
       pool = firsts;
     }
-    return pool[0];
+    return { first: pool[0] };
   }
 
   /**
    * The stream whose head lists first: the newest `updatedAt`, then the
-   * store's file-ID order among the heads tied on it, settled in one query
-   * (per `LIST_GRANT_CHUNK` tied heads) per merge step.
+   * store's file-ID order among the heads tied on it, settled in two queries
+   * (per `LIST_GRANT_CHUNK` tied heads) per merge step. Null when tied heads
+   * were deleted since they were read: they are dropped from their streams
+   * and the caller reads those streams on before picking again.
    */
-  async function firstInListOrder(streams: ListStream[]): Promise<ListStream> {
+  async function firstInListOrder(streams: ListStream[]): Promise<ListStream | null> {
     let newest = streams[0].buffer[0].updatedAt;
     for (const stream of streams) {
       if (compareUpdatedAt(stream.buffer[0].updatedAt, newest) < 0) newest = stream.buffer[0].updatedAt;
@@ -611,8 +698,15 @@ export function createFileService(config: FileServiceConfig) {
     const tied = streams.filter((stream) => stream.buffer[0].updatedAt === newest);
     const fileIds = [...new Set(tied.map((stream) => stream.buffer[0].fileId))];
     if (fileIds.length === 1) return tied[0];
-    const first = await storeFirstFileId(fileIds);
-    return tied.find((stream) => stream.buffer[0].fileId === first) ?? tied[0];
+    const order = await storeFirstFileId(fileIds);
+    if ('gone' in order) {
+      const gone = new Set(order.gone);
+      for (const stream of tied) {
+        if (gone.has(stream.buffer[0].fileId)) stream.buffer.shift();
+      }
+      return null;
+    }
+    return tied.find((stream) => stream.buffer[0].fileId === order.first) ?? tied[0];
   }
 
   /**
@@ -621,57 +715,85 @@ export function createFileService(config: FileServiceConfig) {
    * a time; a caller may hold many grants, so each grant chunk's stream reads
    * two rows first and twice as many each time its rows run out (never more
    * than the page still needs). A request so reads about a page per rule plus
-   * two rows per grant chunk, and settles ties between rules in at most one
-   * store query per listed row. Rows the store matched but the rules don't (a
-   * store whose comparison is looser than FileFn's, such as a case-insensitive
-   * collation) are skipped and the merge reads on. At the `listScanLimit`-th
-   * skipped row in a request the page ends, with a cursor after that row
-   * (sealed when the host gave a `listCursorKey`).
+   * two rows per grant chunk, and settles ties between rules in at most two
+   * store queries per listed row. Rows the store matched but the rules don't
+   * (a store whose comparison is looser than FileFn's, such as a
+   * case-insensitive collation) are skipped and the merge reads on. At the
+   * `listScanLimit`-th skipped row in a request the page ends, with a cursor
+   * after that row (sealed when the host gave a `listCursorKey`).
+   *
+   * A row listed only because of a grant is kept once a grant read after the
+   * page's rows confirms it (`revokedListGrants`). A row whose grant is gone
+   * is dropped and the merge reads on to fill the page. With a key it counts
+   * as a skipped row, and a page ending on it gets a sealed cursor. Without a
+   * key it isn't counted, so no cursor names it; there are at most as many
+   * such rows as the request's grants.
    */
   async function listBuiltIn(
     ctx: FileProviderContext,
-    readableGrantFileIds: Set<string>,
+    grants: ListGrants,
     cursor: ListCursor | null,
     limit: number,
   ): Promise<{ files: FileRecord[]; nextCursor?: string }> {
     const pageRows = limit + 1;
-    const streams = builtInListFilters(ctx, readableGrantFileIds).map((rule) => ({
+    const streams = builtInListFilters(ctx, grants.named).map((rule) => ({
       stream: listStream(rule.where, cursor),
       batch: rule.grant ? Math.min(2, pageRows) : pageRows,
     }));
-    const files: FileRecord[] = [];
+    const byGrant = (file: FileRecord) => !isListedByBuiltInRules(file, ctx);
+    let files: FileRecord[] = [];
     const seen = new Set<string>();
     let skipped = 0;
-    while (files.length <= limit) {
-      const live: ListStream[] = [];
-      for (const entry of streams) {
-        const { stream } = entry;
-        if (stream.buffer.length === 0 && !stream.done) {
-          do {
-            await readListBatch(stream, entry.batch);
-          } while (stream.buffer.length === 0 && !stream.done);
-          entry.batch = Math.max(2, Math.min(entry.batch * 2, pageRows - files.length));
+    let stop: FileRecord | undefined;
+    for (;;) {
+      while (files.length <= limit && !stop) {
+        const live: ListStream[] = [];
+        for (const entry of streams) {
+          const { stream } = entry;
+          if (stream.buffer.length === 0 && !stream.done) {
+            do {
+              await readListBatch(stream, entry.batch);
+            } while (stream.buffer.length === 0 && !stream.done);
+            entry.batch = Math.max(2, Math.min(entry.batch * 2, pageRows - files.length));
+          }
+          if (stream.buffer.length > 0) live.push(stream);
         }
-        if (stream.buffer.length > 0) live.push(stream);
+        if (live.length === 0) break;
+        const next = await firstInListOrder(live);
+        if (!next) continue;
+        const file = next.buffer.shift()!;
+        if (seen.has(file.fileId)) continue;
+        seen.add(file.fileId);
+        if (!byGrant(file) || grants.named.has(file.fileId)) {
+          files.push(file);
+        } else if (++skipped >= listScanLimit) {
+          // Every stream holds only rows after `file` now, so all resume there.
+          stop = file;
+        }
       }
-      if (live.length === 0) break;
-      const next = await firstInListOrder(live);
-      const file = next.buffer.shift()!;
-      if (seen.has(file.fileId)) continue;
-      seen.add(file.fileId);
-      if (isListedByBuiltInRules(file, ctx, readableGrantFileIds)) {
-        files.push(file);
-      } else if (++skipped >= listScanLimit) {
-        // Every stream holds only rows after `file` now, so all resume there.
-        return { files, nextCursor: await cursorAfterUnlisted(file, ctx) };
+      const revoked = await revokedListGrants(ctx, grants, files, byGrant);
+      if (revoked.size === 0) break;
+      const kept: FileRecord[] = [];
+      for (const file of files) {
+        if (!revoked.has(file.fileId)) {
+          kept.push(file);
+        } else if (listCursorSealer && ++skipped >= listScanLimit) {
+          return { files: kept, nextCursor: await cursorAfterUnlisted(file, ctx) };
+        }
       }
+      files = kept;
     }
+    if (stop) return { files, nextCursor: await cursorAfterUnlisted(stop, ctx) };
     return listPage(files, limit);
   }
 
   /**
    * One page for a custom authorizer: every file in list order, at most
-   * `listScanLimit` `canRead` calls per request. Looking up a legacy cursor's
+   * `listScanLimit` `canRead` calls per request. A file the authorizer denies
+   * is readable when one of the caller's grants allows it, confirmed by a
+   * grant read after its row (`revokedListGrants`, before the page is
+   * returned); a file whose grant is gone counts as a denied row. Looking up
+   * a legacy cursor's
    * file counts as one, whether or not the file exists or the caller can read
    * it, so the answer is the same for a missing and an unreadable file. When
    * the limit is reached before the page is full, the cursor resumes after the
@@ -684,14 +806,14 @@ export function createFileService(config: FileServiceConfig) {
    */
   async function listWithAuthorizer(
     ctx: FileProviderContext,
-    readableGrantFileIds: Set<string>,
+    grants: ListGrants,
     raw: string | undefined,
     limit: number,
   ): Promise<{ files: FileRecord[]; nextCursor?: string }> {
     const { cursor, legacyLookup } = await resolveListCursor(
       raw,
       ctx,
-      (file) => canReadFile(file, ctx, readableGrantFileIds),
+      async (file) => await authorizer.canRead(file, ctx) || await confirmListGrant(ctx, grants, file.fileId),
     );
     const lookups = legacyLookup ? 1 : 0;
     if (lookups >= listScanLimit) {
@@ -699,23 +821,40 @@ export function createFileService(config: FileServiceConfig) {
     }
     const batchSize = Math.min(listScanLimit - lookups, limit) + 1;
     const stream = listStream([], cursor);
-    const readable: FileRecord[] = [];
+    let readable: FileRecord[] = [];
+    const byGrant = new Set<string>();
     let last: { file: FileRecord; readable: boolean } | undefined;
+    /** Drops the rows read only because of a grant that is gone; true when it dropped any. */
+    async function dropRevoked(): Promise<boolean> {
+      const rows = last ? [...readable, last.file] : readable;
+      const revoked = await revokedListGrants(ctx, grants, rows, (file) => byGrant.has(file.fileId));
+      if (revoked.size === 0) return false;
+      readable = readable.filter((file) => !revoked.has(file.fileId));
+      if (last && revoked.has(last.file.fileId)) last.readable = false;
+      return true;
+    }
     for (let calls = lookups; ; calls += 1) {
       await fillListStream(stream, 1, batchSize);
       const head = stream.buffer.shift();
-      if (!head) return { files: readable };
+      if (!head) {
+        await dropRevoked();
+        return { files: readable };
+      }
       if (calls >= listScanLimit && last) {
+        await dropRevoked();
         const nextCursor = last.readable
           ? encodeCursor(positionOf(last.file))
           : await cursorAfterUnlisted(last.file, ctx);
         return { files: readable, nextCursor };
       }
-      const allowed = await canReadFile(head, ctx, readableGrantFileIds);
+      const allowedByAuthorizer = await authorizer.canRead(head, ctx);
+      const allowed = allowedByAuthorizer || grants.named.has(head.fileId);
+      if (!allowedByAuthorizer && allowed) byGrant.add(head.fileId);
       last = { file: head, readable: allowed };
       if (allowed) {
         readable.push(head);
-        if (readable.length > limit) return listPage(readable, limit);
+        // A full page is returned once its granted rows are confirmed; a dropped one makes room to read on.
+        if (readable.length > limit && (!await dropRevoked() || readable.length > limit)) return listPage(readable, limit);
       }
     }
   }
@@ -859,17 +998,17 @@ export function createFileService(config: FileServiceConfig) {
         : 20;
       const limit = Math.min(100, Math.max(1, requested));
       if (!usesBuiltInReadRules) {
-        return listWithAuthorizer(ctx, await getReadableGrantFileIds(ctx), options.cursor, limit);
+        return listWithAuthorizer(ctx, listGrants(await getReadableGrantFileIds(ctx)), options.cursor, limit);
       }
       // The built-in rules list no granted file to a guest.
-      const readableGrantFileIds = isAnonymousContext(ctx) ? new Set<string>() : await getReadableGrantFileIds(ctx);
+      const grants = listGrants(isAnonymousContext(ctx) ? new Set<string>() : await getReadableGrantFileIds(ctx));
       // The store selects what the built-in rules allow, a page per rule.
       const { cursor } = await resolveListCursor(
         options.cursor,
         ctx,
-        async (file) => isListedByBuiltInRules(file, ctx, readableGrantFileIds),
+        async (file) => isListedByBuiltInRules(file, ctx) || await confirmListGrant(ctx, grants, file.fileId),
       );
-      return listBuiltIn(ctx, readableGrantFileIds, cursor, limit);
+      return listBuiltIn(ctx, grants, cursor, limit);
     },
 
     async getDownloadUrl(fileId: string, versionId: string | undefined, ctx: FileProviderContext): Promise<{

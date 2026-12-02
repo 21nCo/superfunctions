@@ -8,6 +8,18 @@
  * tenant and principal. Web Crypto only, so it runs on Node and Workers.
  */
 
+import { webcrypto as nodeWebCrypto } from 'node:crypto';
+
+/**
+ * The runtime's Web Crypto: the global one (Node 19+, Workers, Bun, Deno), or
+ * `node:crypto`'s on Node 18, where `globalThis.crypto` is absent by default.
+ * FileFn imports `node:crypto` elsewhere already (`ids.ts`), so Workers need
+ * `nodejs_compat` either way.
+ */
+function webCrypto(): typeof globalThis.crypto {
+  return globalThis.crypto ?? (nodeWebCrypto as unknown as typeof globalThis.crypto);
+}
+
 /** A host secret of at least `MIN_LIST_CURSOR_KEY_BYTES` bytes (a string counts its UTF-8 bytes). */
 export type ListCursorKey = string | Uint8Array;
 
@@ -53,7 +65,7 @@ export function createListCursorSealer(key: ListCursorKey): ListCursorSealer {
   let derived: ReturnType<typeof globalThis.crypto.subtle.deriveKey> | undefined;
 
   function aesKey() {
-    const { subtle } = globalThis.crypto;
+    const { subtle } = webCrypto();
     derived ??= subtle.importKey('raw', material, 'HKDF', false, ['deriveKey']).then((base) => subtle.deriveKey(
       { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: encoder.encode(HKDF_INFO) },
       base,
@@ -66,9 +78,9 @@ export function createListCursorSealer(key: ListCursorKey): ListCursorSealer {
 
   return {
     async seal(position, binding) {
-      const iv = globalThis.crypto.getRandomValues(new Uint8Array(IV_BYTES));
+      const iv = webCrypto().getRandomValues(new Uint8Array(IV_BYTES));
       const plaintext = encoder.encode(JSON.stringify([position.updatedAt, position.fileId]));
-      const sealed = await globalThis.crypto.subtle.encrypt(
+      const sealed = await webCrypto().subtle.encrypt(
         { name: 'AES-GCM', iv, additionalData: encoder.encode(binding) },
         await aesKey(),
         plaintext,
@@ -84,7 +96,7 @@ export function createListCursorSealer(key: ListCursorKey): ListCursorSealer {
       const bytes = Buffer.from(cursor.slice(SEALED_PREFIX.length), 'base64url');
       if (bytes.byteLength <= IV_BYTES + TAG_BYTES) return null;
       try {
-        const plaintext = await globalThis.crypto.subtle.decrypt(
+        const plaintext = await webCrypto().subtle.decrypt(
           { name: 'AES-GCM', iv: bytes.subarray(0, IV_BYTES), additionalData: encoder.encode(binding) },
           await aesKey(),
           bytes.subarray(IV_BYTES),
