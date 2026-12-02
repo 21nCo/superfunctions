@@ -7,6 +7,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Set
 from pydantic import BaseModel, Field, ValidationError
 
 from ...processing.limits import (
+    DEFAULT_MAX_ARTIFACT_BYTES,
     DEFAULT_MAX_SOURCE_BYTES,
     INPUT_TOO_LARGE_ERROR,
     ProcessingLimitError,
@@ -92,6 +93,12 @@ class ProcessingServiceConfig(BaseModel):
     # decodes it, and the job is settled as a terminal rejection. A positive
     # integer; 50 MiB by default, as in the TypeScript service.
     max_file_bytes: int = Field(default=DEFAULT_MAX_SOURCE_BYTES, strict=True, ge=1)
+    # The most bytes of artifact data one job may hold. Artifacts are held in
+    # memory until every processor has run; a job whose processors return
+    # more in total is refused as each artifact is held, publishes nothing and
+    # is settled as a terminal rejection (the same input gives the same
+    # output). A positive integer; 200 MiB by default.
+    max_artifact_bytes: int = Field(default=DEFAULT_MAX_ARTIFACT_BYTES, strict=True, ge=1)
 
     class Config:
         arbitrary_types_allowed = True
@@ -454,6 +461,7 @@ class ProcessingService:
         self.enabled = config.enabled
         self.can_read_file = config.can_read_file
         self.max_file_bytes = config.max_file_bytes
+        self.max_artifact_bytes = config.max_artifact_bytes
         self.queue_name = "filefn.processing"
         self._background_tasks: Set[asyncio.Task[Any]] = set()
 
@@ -649,6 +657,7 @@ class ProcessingService:
         # Every processor runs before anything is published: once the job has
         # found its input over a limit, no processor's output is stored.
         outputs: List[Tuple[Processor, List[Any]]] = []
+        held_bytes = 0
         # Processors (by position) refused in their own call, and those whose
         # source read was refused, including a read that settled after the
         # processor returned.
@@ -724,8 +733,18 @@ class ProcessingService:
                 succeeded, error, artifacts = status
                 if error:
                     processing_errors.append(f"{processor.name}: {error}")
-                if succeeded:
-                    outputs.append((processor, artifacts))
+                if succeeded and not rejections and source_rejection is None:
+                    # A refused job publishes nothing, so its artifacts are not held.
+                    held_bytes += sum(len(artifact.data) for artifact in artifacts)
+                    if held_bytes <= self.max_artifact_bytes:
+                        outputs.append((processor, artifacts))
+                    else:
+                        # Over the job's artifact ceiling: what was held is released
+                        # and the job is refused, as for any other limit.
+                        outputs.clear()
+                        rejected_positions.add(position)
+                        over = ProcessingLimitError("artifact bytes", self.max_artifact_bytes, held_bytes)
+                        rejections.append(f"{processor.name}: {over}")
         finally:
             reads_open = False
         # Every read the processors started settles before anything is decided,

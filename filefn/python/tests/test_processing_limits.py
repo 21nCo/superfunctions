@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.util
 import io
 import struct
 import sys
@@ -23,6 +24,7 @@ from PIL import Image, ImageFile
 from pydantic import ValidationError
 
 from filefn.processing import (
+    DEFAULT_MAX_ARTIFACT_BYTES,
     DEFAULT_MAX_PDF_PAGES,
     DEFAULT_MAX_SOURCE_BYTES,
     INPUT_TOO_LARGE_ERROR,
@@ -4075,13 +4077,32 @@ def test_aes_ciphertext_is_an_iv_and_whole_blocks() -> None:
     assert preflight_pdf_pages(_aes_document(_HANDLER, 64, b"/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 5 >> ")) == (None, True)
 
 
-def test_a_revision_5_handler_is_checked_with_sha_256() -> None:
+def _r5_entries(typed: bytes = b"", permissions: int = -4) -> bytes:
+    """/U, /UE and /Perms of a revision 5 handler (SHA-256 alone) whose file
+    key is a readable test value."""
+    file_key = b"test-file-key-for-revision-five!"
+    user = hashlib.sha256(typed + b"test-val").digest() + b"test-val" + b"test-key"
+    user_key = _test_aes(hashlib.sha256(typed + b"test-key").digest(), file_key)
+    perms = _test_aes(file_key, struct.pack("<i", permissions) + b"\xff" * 4 + b"Tadbtest")
+    return b"/U <%s> /UE <%s> /Perms <%s>" % (user.hex().encode(), user_key.hex().encode(), perms.hex().encode())
+
+
+def test_a_revision_5_handler_is_checked_with_sha_256(monkeypatch: pytest.MonkeyPatch) -> None:
     def entries(user: bytes) -> bytes:
         return b"/U <%s> /UE (test-user-entry!test-user-entry!) /Perms (test-permissions)" % user.hex().encode()
 
     salt = b"test-val"
-    assert preflight_pdf_pages(_aes_document(_v5_handler(5, entries(hashlib.sha256(salt).digest() + salt + b"test-key")))) == (None, True)
+    unchecked = _aes_document(_v5_handler(5, entries(hashlib.sha256(salt).digest() + salt + b"test-key")))
     assert preflight_pdf_pages(_aes_document(_v5_handler(5, entries(bytes(32) + salt + b"test-key")))) == (None, False)
+    if importlib.util.find_spec("cryptography") is not None:
+        # With the extra, /UE must decrypt /Perms to this /P, as in revision 6.
+        assert preflight_pdf_pages(_aes_document(_v5_handler(5, _r5_entries()))) == (None, True)
+        assert preflight_pdf_pages(_aes_document(_v5_handler(5, _r5_entries(permissions=-8)))) == (None, False)
+        assert preflight_pdf_pages(_aes_document(_v5_handler(5, _r5_entries(b"test-typed-text")))) == (None, False)
+        assert preflight_pdf_pages(unchecked) == (None, False)
+    # Without it, the standard library checks /U alone.
+    monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.ciphers", None)
+    assert preflight_pdf_pages(unchecked) == (None, True)
 
 
 def test_a_revision_6_handler_needs_the_cryptography_extra(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4163,3 +4184,163 @@ async def test_an_encrypted_pdf_with_a_readable_page_tree_is_held_to_the_same_ch
     pdf_opener["opened"] = []
     _assert_terminal_pdf_refusal(*await _service_pdf_job(readable(_handler(user=bytes(32)), 101)))
     assert pdf_opener["opened"] == []
+
+
+# --- PR round 3: the string filter is checked too ---------------------------
+
+
+def _v4(streams: bytes, strings: bytes, filters: bytes = b"/StdCF << /CFM /AESV2 /Length 16 >>") -> bytes:
+    return b"/V 4 /R 4 /CF << %s >> /StmF /%s /StrF /%s" % (filters, streams, strings)
+
+
+_RC4_AND_AES = b"/StdCF << /CFM /V2 /Length 16 >> /StrCF << /CFM /AESV2 /Length 16 >>"
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        (_v4(b"StdCF", b"StdCF"), (None, True)),
+        (_v4(b"StdCF", b"StrCF", _RC4_AND_AES), (None, True)),
+        (_v4(b"StdCF", b"Identity"), (None, True)),
+        (_AES, (None, True)),  # /StrF absent: /Identity
+        # A string filter that is undefined, of the wrong type, or not a supported method.
+        (_v4(b"StdCF", b"OtherCF"), (None, False)),
+        (_AES + b" /StrF (StdCF)", (None, False)),
+        (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF << /CFM /None >>"), (None, False)),
+        (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF << /CFM /AESV3 >>"), (None, False)),
+        (_v4(b"StdCF", b"StrCF", b"/StdCF << /CFM /AESV2 >> /StrCF (AESV2)"), (None, False)),
+        # Only strings encrypted: the object stream holds no ciphertext.
+        (_v4(b"Identity", b"StdCF"), (None, False)),
+    ],
+    ids=[
+        "aes-both", "rc4-streams-aes-strings", "identity-strings", "no-strf", "undefined", "string-name",
+        "none-method", "wrong-version", "malformed-entry", "strings-only",
+    ],
+)
+def test_the_string_filter_must_be_supported_too(fields: bytes, expected: Any) -> None:
+    assert preflight_pdf_pages(_aes_document(_handler(fields))) == expected
+
+
+def _readable(handler: bytes, pages: int = 1) -> bytes:
+    trailer = b"<< /Root 1 0 R " + _ENCRYPT.replace(b"900", b"9") + b">>"
+    return _classic_pdf(_tree(pages) + [(9, handler)], trailer)
+
+
+@pytest.mark.asyncio
+async def test_a_readable_pdf_that_encrypts_only_strings_reaches_the_decoder(pdf_opener: Dict[str, Any]) -> None:
+    for strings in (b"StdCF", b"StrCF"):
+        pdf_opener["opened"], pdf_opener["loaded"] = [], []
+        document = _readable(_handler(_v4(b"Identity", strings, _RC4_AND_AES)))
+        assert preflight_pdf_pages(document, stop_after=100) == (1, False)
+        rendered = await _pdf_preview(document)
+        assert {artifact.metadata["renderMode"] for artifact in rendered.artifacts} == {"page-rasterized"}
+        assert len(pdf_opener["opened"]) == 3
+
+    # An undefined or unsupported string filter is never opened.
+    for fields in (_v4(b"Identity", b"OtherCF"), _v4(b"Identity", b"StrCF", b"/StrCF << /CFM /None >>")):
+        pdf_opener["opened"] = []
+        assert preflight_pdf_pages(_readable(_handler(fields)), stop_after=100) == (None, False)
+        placeholder = await _pdf_preview(_readable(_handler(fields)))
+        assert {artifact.metadata["renderMode"] for artifact in placeholder.artifacts} == {"placeholder"}
+        assert pdf_opener["opened"] == []
+
+    # Over the ceiling it is refused before any open.
+    pdf_opener["opened"] = []
+    _assert_terminal_pdf_refusal(*await _service_pdf_job(_readable(_handler(_v4(b"Identity", b"StdCF")), 101)))
+    assert pdf_opener["opened"] == []
+
+
+# --- PR round 3: the artifacts a job holds are bounded -----------------------
+
+
+class SizedProcessor:
+    """Returns `count` artifacts of `size` bytes each, without reading the source."""
+
+    supportedMimeTypes = ["*/*"]
+
+    def __init__(self, name: str, size: int, count: int = 1) -> None:
+        self.name, self.size, self.count, self.calls = name, size, count, 0
+
+    async def process(self, input: ProcessorInput, get_data: Any) -> ProcessorResult:
+        self.calls += 1
+        artifacts = [
+            ProcessorOutputArtifact(
+                kind=f"{self.name}-{index}",
+                data=b"a" * self.size,
+                mimeType="application/octet-stream",
+                storageKey=f"{input.storageKey}.{self.name}-{index}",
+            )
+            for index in range(self.count)
+        ]
+        return ProcessorResult(success=True, artifacts=artifacts)
+
+
+@pytest.mark.asyncio
+async def test_a_job_whose_artifacts_reach_exactly_the_ceiling_publishes_them_all() -> None:
+    storage = ChunkedStorage([b"source"])
+    processors = [SizedProcessor("a", 4), SizedProcessor("b", 3, 2), SizedProcessor("c", 4)]
+    service = _service(storage, processors, max_artifact_bytes=14)
+
+    result = await service.run_processing(_input(6), _ctx())
+
+    assert result == {"artifactsCreated": 4, "errors": [], "rejections": [], "retryable": False}
+    assert len(storage.put_calls) == 4
+    assert [event.type for event in service.seen_events] == ["processing.completed"]
+
+
+@pytest.mark.asyncio
+async def test_a_job_whose_artifacts_exceed_the_ceiling_publishes_nothing_and_is_terminal() -> None:
+    storage = ChunkedStorage([b"source"])
+    processors = [SizedProcessor("a", 4), SizedProcessor("b", 3, 2), SizedProcessor("c", 5), SizedProcessor("d", 1)]
+    service = _service(storage, processors, max_artifact_bytes=14)
+
+    result = await service.run_processing(_input(6), _ctx())
+
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert result["rejections"] == [f"c: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the artifact bytes limit (15 > 14)"]
+    assert result["errors"] == []
+    # Every processor still runs, as after any other refusal.
+    assert [processor.calls for processor in processors] == [1, 1, 1, 1]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_job_holds_no_artifacts() -> None:
+    # Over the ceiling, what was held is released, and nothing is held after
+    # any refusal: the peak stays near one processor's output.
+    mib = 1024 * 1024
+    storage = ChunkedStorage([b"source"])
+    processors = [SizedProcessor(f"p{index}", mib) for index in range(8)]
+    service = _service(storage, processors, max_artifact_bytes=2 * mib)
+    tracemalloc.start()
+    try:
+        result = await service.run_processing(_input(6), _ctx())
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert len(result["rejections"]) == 1 and peak < 5 * mib
+
+    # A source refusal is not followed by an artifact refusal: nothing is held.
+    storage = ChunkedStorage([b"a" * 4, b"b" * 8])
+    service = _service(storage, [DecodingProcessor(), SizedProcessor("big", 64)], max_file_bytes=10, max_artifact_bytes=8)
+    result = await service.run_processing(_input(10), _ctx())
+    _assert_refused_job_published_nothing(storage, service, result)
+    assert result["rejections"] == [f"decoder: {INPUT_TOO_LARGE_ERROR}: processing input exceeds the bytes limit (over 10)"]
+
+
+def test_the_artifact_ceiling_defaults_to_200_mib_and_rejects_invalid_values() -> None:
+    from filefn.server import FileFnConfig, create_file_fn
+
+    assert DEFAULT_MAX_ARTIFACT_BYTES == 200 * 1024 * 1024
+    events = create_event_emitter()
+    assert ProcessingServiceConfig(db=None, storage=None, events=events).max_artifact_bytes == DEFAULT_MAX_ARTIFACT_BYTES
+    assert ProcessingConfig().max_artifact_bytes == DEFAULT_MAX_ARTIFACT_BYTES
+    for invalid in (0, -1, True, "1024", 1.5, None):
+        with pytest.raises(ValidationError):
+            ProcessingServiceConfig(db=None, storage=None, events=events, max_artifact_bytes=invalid)
+        with pytest.raises(ValidationError):
+            ProcessingConfig(max_artifact_bytes=invalid)
+    filefn = create_file_fn(
+        FileFnConfig(db=FakeDB(), storage=ChunkedStorage([]), processing=ProcessingConfig(maxArtifactBytes=4096))
+    )
+    assert filefn.processing_service.max_artifact_bytes == 4096

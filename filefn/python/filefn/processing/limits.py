@@ -18,6 +18,9 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Se
 # The processing source is read into memory whole; larger sources are refused
 # while they are read. Matches the TypeScript service's `maxFileBytes` default.
 DEFAULT_MAX_SOURCE_BYTES = 50 * 1024 * 1024
+# A job holds its processors' artifacts until every processor has run; together
+# they may hold at most this many bytes (four sources' worth by default).
+DEFAULT_MAX_ARTIFACT_BYTES = 4 * DEFAULT_MAX_SOURCE_BYTES
 # Same ceiling as `MAX_INPUT_PIXELS` in @filefn/processing (sharp's
 # `limitInputPixels`), checked from the image header before any decode.
 MAX_INPUT_PIXELS = 100_000_000
@@ -469,25 +472,29 @@ def _rc4(key: bytes, data: bytes) -> bytes:
     return bytes(out)
 
 
-def _r6_opens(user: bytes, user_key: bytes, perms: bytes, permissions: int, metadata: bool) -> bool:
-    # ISO 32000-2 Algorithms 2.B, 11 and 13 for the empty user password: it
-    # matches /U, and the file key it decrypts from /UE decrypts /Perms to
-    # this /P and /EncryptMetadata. The AES comes from the optional `cryptography` extra
-    # (filefn[pdf]); without it the check cannot be made, and the document is
-    # not left to the opener.
+def _aes_opens(revision: int, user: bytes, user_key: bytes, perms: bytes, permissions: int, metadata: bool) -> Optional[bool]:
+    # ISO 32000-2 Algorithms 2.A, 2.B, 11 and 13 for the empty user password
+    # of a revision 5 or 6 handler: it matches /U, and the file key it
+    # decrypts from /UE decrypts /Perms to this /P and /EncryptMetadata. The
+    # AES comes from the optional `cryptography` extra (filefn[pdf]); without
+    # it the check cannot be made, and None is returned.
     try:
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
     except ImportError:
-        return False
+        return None
 
     def aes_cbc(key: bytes, iv: bytes, data: bytes, decrypt: bool) -> bytes:
-        # No padding: every input here is whole blocks.
-        cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+        # CBC without padding is what ISO 32000-2 Algorithms 2.B, 2.A and 13
+        # specify: every input is whole blocks, and the result only verifies
+        # the empty password (it is never used to protect data).
+        cipher = Cipher(algorithms.AES(key), modes.CBC(iv))  # NOSONAR python:S5542 (ISO 32000-2 Algorithms 2.B and 13)
         context = cipher.decryptor() if decrypt else cipher.encryptor()
         return context.update(data) + context.finalize()
 
     def hash_2b(salt: bytes) -> bytes:
         key = hashlib.sha256(salt).digest()
+        if revision == 5:  # Algorithm 2.A: SHA-256 alone
+            return key
         rounds = 0
         while True:  # ends by round 288: the last byte is at most 255
             block = aes_cbc(key[:16], key[16:32], key * 64, False)
@@ -505,10 +512,37 @@ def _r6_opens(user: bytes, user_key: bytes, perms: bytes, permissions: int, meta
     return block[8:12] == flag + b"adb" and block[:4] == (permissions & 0xFFFFFFFF).to_bytes(4, "little")
 
 
+def _crypt_methods(handler: Dict[bytes, Any], version: int) -> Optional[Tuple[bytes, bytes]]:
+    # The crypt methods of a version 4 or 5 handler's streams (/StmF) and
+    # strings (/StrF): b"Identity" for the reserved /Identity (also when the
+    # entry is absent), else the /CFM of the /CF entry the name selects. None
+    # when either is malformed, undefined or unsupported for `version`, or
+    # when /CF redefines /Identity.
+    filters = handler.get(b"CF", {})
+    if not isinstance(filters, dict) or b"Identity" in filters:
+        return None
+    supported = (b"V2", b"AESV2") if version == 4 else (b"AESV3",)
+    methods = []
+    for key in (b"StmF", b"StrF"):
+        name = handler.get(key, _Name(b"Identity"))
+        if not isinstance(name, _Name):
+            return None
+        if name == b"Identity":
+            methods.append(b"Identity")
+            continue
+        crypt = filters.get(bytes(name))
+        method = crypt.get(b"CFM") if isinstance(crypt, dict) else None
+        if not isinstance(method, _Name) or method not in supported:
+            return None
+        methods.append(bytes(method))
+    return methods[0], methods[1]
+
+
 def _stream_cipher(handler: Any, first_id: Any) -> Optional[bytes]:
-    """The stream cipher (b"RC4" or b"AES") of a /Standard security handler
-    whose user password is empty, or None for any other handler, an
-    unsupported or inconsistent one, or one that password does not open
+    """The stream cipher (b"RC4", b"AES", or b"Identity" for streams it does
+    not encrypt) of a /Standard security handler whose user password is
+    empty, or None for any other handler, an unsupported or inconsistent one
+    (its string filter included), or one that password does not open
     (ISO 32000-2 7.6.4)."""
     if not isinstance(handler, dict) or not _is_name(handler.get(b"Filter"), b"Standard"):
         return None
@@ -521,23 +555,22 @@ def _stream_cipher(handler: Any, first_id: Any) -> Optional[bytes]:
         return None
     cipher = b"RC4"
     if version in (4, 5):
-        filters, name = handler.get(b"CF"), handler.get(b"StmF")
-        # /Identity is reserved: a /CF entry cannot redefine it.
-        crypt = filters.get(bytes(name)) if isinstance(filters, dict) and isinstance(name, _Name) and name != b"Identity" else None
-        method = crypt.get(b"CFM") if isinstance(crypt, dict) else None
-        # /Identity, /None and unknown crypt filters are not read.
-        if not isinstance(method, _Name) or method not in ((b"V2", b"AESV2") if version == 4 else (b"AESV3",)):
+        methods = _crypt_methods(handler, version)
+        if methods is None:
             return None
-        cipher = b"RC4" if method == b"V2" else b"AES"
+        cipher = {b"Identity": b"Identity", b"V2": b"RC4"}.get(methods[0], b"AES")
     if version == 5:
         others: Tuple[Any, ...] = (handler.get(b"OE"), handler.get(b"UE"), handler.get(b"Perms"))
         if revision not in (5, 6) or min(len(owner), len(user)) < 48:
             return None
         if [len(value) if isinstance(value, _String) else -1 for value in others] != [32, 32, 16]:
             return None
-        if revision == 6:
-            return cipher if _r6_opens(user, others[1], others[2], permissions, metadata) else None
-        return cipher if hashlib.sha256(user[32:40]).digest() == user[:32] else None
+        if revision == 5 and hashlib.sha256(user[32:40]).digest() != user[:32]:
+            return None
+        opens = _aes_opens(revision, user, others[1], others[2], permissions, metadata)
+        # Without the extra, revision 5 rests on its /U check (the standard
+        # library has no AES to read /UE and /Perms); revision 6 is unchecked.
+        return cipher if (opens if opens is not None else revision == 5) else None
     length = handler.get(b"Length", 40) if version == 2 else 40 if version == 1 else 128
     if (version, revision) not in ((1, 2), (1, 3), (2, 3), (4, 4)) or not isinstance(first_id, _String):
         return None
@@ -1166,7 +1199,8 @@ class _PdfDocument:
     def _encrypted(self, size: int) -> bool:
         # The document's handler opens with the empty user password, and an
         # object stream of `size` bytes is shaped as its ciphertext (AES: a
-        # 16-byte IV and whole blocks). Anything else is no encrypted document.
+        # 16-byte IV and whole blocks). Anything else, including a handler
+        # whose streams are /Identity, is no encrypted document.
         cipher = self.stream_cipher()
         return cipher == b"RC4" or (cipher == b"AES" and size >= 32 and size % 16 == 0)
 

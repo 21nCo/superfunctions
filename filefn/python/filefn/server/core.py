@@ -2,7 +2,7 @@ from typing import Any, Dict, List, Literal, Optional, cast
 
 from pydantic import BaseModel, Field
 
-from ..processing.limits import DEFAULT_MAX_SOURCE_BYTES
+from ..processing.limits import DEFAULT_MAX_ARTIFACT_BYTES, DEFAULT_MAX_SOURCE_BYTES
 from .downloads import ProxyDownloadResponse
 from .events import create_event_emitter
 from .policies import Policy, create_policy_registry
@@ -64,6 +64,10 @@ class ProcessingConfig(BaseModel):
     flow_fn: Optional[Any] = Field(default=None, alias="flowFn")
     # The most bytes a processing source may have (see ProcessingServiceConfig).
     max_file_bytes: int = Field(default=DEFAULT_MAX_SOURCE_BYTES, alias="maxFileBytes", strict=True, ge=1)
+    # The most artifact bytes one job may hold (see ProcessingServiceConfig).
+    max_artifact_bytes: int = Field(
+        default=DEFAULT_MAX_ARTIFACT_BYTES, alias="maxArtifactBytes", strict=True, ge=1
+    )
 
     class Config:
         populate_by_name = True
@@ -294,6 +298,7 @@ def create_file_fn(config: FileFnConfig) -> FileFn:
             namespace=namespace,
             enabled=processing_config.enabled,
             max_file_bytes=processing_config.max_file_bytes,
+            max_artifact_bytes=processing_config.max_artifact_bytes,
             # Artifact reads use the same host authorizer and grants as file reads.
             can_read_file=file_service.can_read_file,
         )
