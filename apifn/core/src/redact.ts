@@ -1053,7 +1053,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
     return out ?? mask(ctx, undefined, [body]);
   }
   const form = isFormBody(body, contentType);
-  if (form !== false) return form ? emit(body, readTop(body, ctx, (view, l) => redactParams(view, l))) : (ctx.capture?.unparsed(), mask(ctx, undefined, [body]));
+  if (form !== false) return form ? ((out: string) => (form === "both" ? redactTextIn(out, ctx) : out))(emit(body, readTop(body, ctx, (view, l) => redactParams(view, l)))) : (ctx.capture?.unparsed(), mask(ctx, undefined, [body]));
   return redactTextIn(body, ctx);
 }
 

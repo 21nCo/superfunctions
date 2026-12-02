@@ -4158,6 +4158,26 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
       }
     });
 
+    it.each([
+      [`${form}; note="text/plain, text/html"`, undefined],
+      [`${form}; p="unfinished`, `text/plain"`],
+    ])("a form type whose quoted parameter holds a bare type (%s, %s): the form pass then the text pass, so neither reading emits or misses the credential (delta review)", (first, second) => {
+      const marked = `safe=1&note=<client_secret>${hidden}</client_secret>&client_secret=${replacement}`;
+      const headers = (): Headers => { const value = new Headers(); value.append("content-type", first); if (second) value.append("content-type", second); return value; };
+      const { ctx, state } = recording();
+      const out = redactBodyIn(marked, ctx, headers().get("content-type")!);
+      expect(out).toContain("safe=1");
+      expect(out).not.toContain(hidden);
+      expect(out).not.toContain(replacement);
+      expect(state.found).toEqual(expect.arrayContaining([hidden, replacement]));
+      for (const collect of collects) {
+        const registry = createCredentialRegistry();
+        // The text pass registers what it registers for a text/plain body (an XML element value is masked in output, not registered).
+        registry[collect]({ url: "https://h.example.test/", status: 200, headers: headers(), body: marked } as never);
+        expect(registry.scrub(`echo ${replacement}`)).toBe(`echo ${REDACTED}`);
+      }
+    });
+
     it("a text/plain field whose well-formed quoted parameter mentions the form type stays on the text path, collection complete (delta review)", () => {
       const contentType = `text/plain; note="examples, ${form}"`;
       const { ctx, state } = recording();
