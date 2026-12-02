@@ -71,6 +71,15 @@ test('rejects release rows for private workspaces or with mismatched graph paths
   ]);
 });
 
+test('a public release row cannot target a declared private workspace path', () => {
+  const fixture = clone(graph);
+  const experimental = fixture.experimental[0];
+  experimental.path = fixture.private[0].path;
+  assert.deepEqual(validateReleaseRows(fixture, [...fixture.stable, experimental]), [
+    { code: 'UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', package: experimental.name, path: experimental.path },
+  ]);
+});
+
 test('Svelte import filtering accepts whitespace before a script end tag', () => {
   assert.deepEqual(
     [...sourceImportSpecifiers(

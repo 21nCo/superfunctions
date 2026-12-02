@@ -65,7 +65,9 @@ export function validateReleaseRows(graph, rows) {
   const publicPaths = new Map(
     [...stableNodes, ...(graph.experimental ?? [])].map(({ name, path }) => [name, path])
   );
-  const privateNames = new Set((graph.private ?? []).map(({ name }) => name));
+  const privateNodes = graph.private ?? [];
+  const privateNames = new Set(privateNodes.map(({ name }) => name));
+  const privatePaths = new Set(privateNodes.map(({ path }) => path));
   const releaseRows = rows.filter(({ name }) => name?.startsWith('@uifn/'));
   const releaseNames = new Set(releaseRows.map(({ name }) => name));
   const failures = [];
@@ -75,7 +77,7 @@ export function validateReleaseRows(graph, rows) {
   // Experimental targets are optional here. Full graph validation separately
   // checks their manifest's dist-tag and release lane.
   for (const { name, path } of releaseRows) {
-    if (privateNames.has(name) || !publicPaths.has(name) || publicPaths.get(name) !== path) {
+    if (privateNames.has(name) || privatePaths.has(path) || !publicPaths.has(name) || publicPaths.get(name) !== path) {
       failures.push(issue('UIFN_PACKAGE_GRAPH_RELEASE_ROW_FORBIDDEN', { package: name, path }));
     }
   }
