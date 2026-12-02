@@ -3266,10 +3266,11 @@ describe("PR #553 review round 1: walkJson container width, header map brands, m
       ["2, 2, then 1", [2, 2, 1]],
       ["2, then 1", [2, 1]],
       ["2, then 3", [2, 3]],
-    ] as const)("an array whose length reads %s: the collection is incomplete and the credential is never emitted", (_reads, reads) => {
-      // PR round 4: a width that moves by the snapshot's end withholds the array; one that moves later (2, 2, then 1) is incomplete once the walk ends.
+    ] as const)("an array whose length reads %s: the collection is incomplete, its admitted slots are still captured, and the credential is never emitted", (_reads, reads) => {
+      // PR round 4: a width that moves by the snapshot's end withholds the array from output (its admitted slots read for capture only); one that moves later (2, 2, then 1) is incomplete once the walk ends.
       const registry = createCredentialRegistry();
       expect(() => registry.collectResponse({ body: [{ list: lengths([...reads], [1, { client_secret: hidden }]) }] } as never)).toThrow(/could not be read completely/);
+      expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
       expect(JSON.stringify(redactJsonValue([{ list: lengths([...reads], [1, { client_secret: hidden }]) }]))).not.toContain(hidden);
     });
 
@@ -3986,6 +3987,7 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
     return { ctx, state };
   };
   const collects = ["collectRequest", "collectResponse"] as const;
+  const TOO_LARGE = "[REDACTED: too many values]";
 
   describe("header-map-incomplete-sibling-capture: an accessor, a pair's width drift or a non-text name is incomplete", () => {
     it("H1: a pair whose name getter appends a third slot is incomplete; its readable sibling is read", () => {
@@ -4108,6 +4110,15 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
       expect(state.found).toContain(hidden);
     });
 
+    it("delta review: a drifted root is withheld from output, its admitted slots still captured", () => {
+      let reads = 0;
+      const root = new Proxy([1, { client_secret: hidden }], { get: (target, key, receiver) => (key === "length" ? ((reads += 1) === 1 ? 2 : 1) : Reflect.get(target, key, receiver)) });
+      const { ctx, state } = recording();
+      expect(walkJson(root, ctx)).toBe(TOO_LARGE);
+      expect(state.found).toContain(hidden);
+      expect(state.unparsed).toBeGreaterThan(0);
+    });
+
     it("controls: data-only containers and a sparse-at-admission hole stay complete", () => {
       const { ctx, state } = recording();
       // eslint-disable-next-line no-sparse-arrays
@@ -4130,6 +4141,20 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
         const registry = createCredentialRegistry();
         registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": contentType }, body } as never);
         expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
+      }
+    });
+
+    it.each([
+      [`${form}; p="unfinished`, `text/plain; q="`],
+      [`${form}; p="unfinished`, `text/plain; q=x"`],
+      [`text/plain; p="unfinished`, `${form}; q="`],
+    ])("native Headers fields %s and %s, coalesced into one quoted span, withhold the body and make collection incomplete (delta review)", (first, second) => {
+      const marked = `safe=1&note=<client_secret>${hidden}</client_secret>`;
+      const headers = (): Headers => { const value = new Headers(); value.append("content-type", first); value.append("content-type", second); return value; };
+      expect(redactBody(marked, { contentType: headers().get("content-type")! })).not.toContain(hidden);
+      for (const collect of collects) {
+        const registry = createCredentialRegistry();
+        expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: headers(), body: marked } as never)).toThrow(/could not be read completely/);
       }
     });
 

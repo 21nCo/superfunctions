@@ -959,8 +959,8 @@ export function walkJson(root: unknown, ctx: Context): unknown {
   };
   if (root === null || typeof root !== "object") return leaf(root);
   const [budget, used] = [slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed()), { names: new Set<string>(), n: 1 }];
-  const admit = (value: object): Shape | undefined => budget(value) ?? void ctx.capture?.unparsed();
-  const rootShape = admit(root); if (rootShape === undefined) return TOO_LARGE;
+  const admit = (value: object, shape = budget(value)): Shape | undefined => ((shape === undefined || shape.drift) && ctx.capture?.unparsed(), shape);
+  const rootShape = admit(root); if (rootShape === undefined || (rootShape.drift && !ctx.capture)) return TOO_LARGE;
   const output: unknown = Array.isArray(root) ? [] : {};
   const seen = new Set<object>([root]);
   // The owners each object was walked under (capture only), apart from seen, which de-duplicates the output: a weak owner
@@ -1009,11 +1009,11 @@ export function walkJson(root: unknown, ctx: Context): unknown {
           const deep = !credential && depth >= MAX_JSON_DEPTH;
           const read = (!credential && !deep) || ctx.capture;
           const shape = seen.size >= MAX_JSON_NODES ? void ctx.capture?.unparsed() : read ? admit(value) : [];
-          next = shape === undefined ? TOO_LARGE : credential ? mask(ctx, undefined, []) : deep ? TOO_DEEP : Array.isArray(value) ? [] : {};
-          if (read && shape !== undefined) {
+          next = shape === undefined || shape.drift ? TOO_LARGE : credential ? mask(ctx, undefined, []) : deep ? TOO_DEEP : Array.isArray(value) ? [] : {};
+          if (read && shape !== undefined && (!shape.drift || ctx.capture)) {
             seen.add(value);
             if (ctx.capture && owner !== undefined) own(value, owner);
-            pending.push({ source: value, target: credential || deep ? (Array.isArray(value) ? [] : {}) : next, depth: depth + 1, shape, key: owner });
+            pending.push({ source: value, target: credential || deep || shape.drift ? (Array.isArray(value) ? [] : {}) : next, depth: depth + 1, shape, key: owner });
           }
         }
       } else {
@@ -1025,7 +1025,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       else if (next !== undefined) setMember(target as Record<string, unknown>, memberName(key as string, (text) => ctx.registry.scrub(text), keys, used), next);
     }
   }
-  if (ctx.capture && !budget.stable()) ctx.capture.unparsed(); // every admitted width read again once the walk's getters and traps have run
+  if (ctx.capture && !budget.stable()) ctx.capture.unparsed(); if (rootShape.drift) return TOO_LARGE; // every admitted width read again once the walk's getters and traps have run; a drifted root read only for capture
   return output;
 }
 
