@@ -1051,7 +1051,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
     return out ?? mask(ctx, undefined, [body]);
   }
   const form = isFormBody(body, contentType);
-  const [local, own] = [new Registry(), [] as Array<[number, number, string]>]; let refused = false; const spans = form === "both" ? (redactTextIn(body, { ...ctx, edits: { text: body, out: own }, capture: { found: (key, values, kind) => void (ctx.capture?.found(key, values, kind === "text" ? "param" : kind), values.forEach((value) => typeof value === "string" && value !== "" && (local.add(value), (refused ||= !local.has(value))))), unparsed: () => void ((refused = true), ctx.capture?.unparsed()), leaf: (value) => ctx.capture?.leaf?.(value) } }), [...local.spans(body), ...knownSpans(ctx.registry, body)]) : []; if (form !== false) return ((out?: string) => (out !== undefined && !refused ? out : (ctx.capture?.unparsed(), mask(ctx, undefined, [body]))))(form ? local.scrub(emit(body, readTop(body, ctx, (view, l) => redactParams(view, l)), [...own.map(([start, end, text]): Edit => [start, end, text, true]), ...spans.map(([start, end]): Edit => [start, end, quiet(ctx), true])])) : undefined);
+  const [local, own] = [new Registry(), { text: body, out: [] as Array<[number, number, string]> }]; let refused = false; const spans = form === "both" ? (redactTextIn(body, { ...ctx, edits: own, capture: { found: (key, values, kind) => void (ctx.capture?.found(key, values, kind === "text" ? "param" : kind), values.forEach((value) => typeof value === "string" && value !== "" && (local.add(value), (refused ||= !local.has(value))))), unparsed: () => void ((refused = true), ctx.capture?.unparsed()), leaf: (value) => ctx.capture?.leaf?.(value) } }), [...local.spans(body), ...knownSpans(ctx.registry, body)]) : []; if (form !== false) return ((out?: string) => (out !== undefined && !refused ? out : (ctx.capture?.unparsed(), mask(ctx, undefined, [body]))))(form ? local.scrub(emit(body, readTop(body, ctx, (view, l) => redactParams(view, l)), mergeSpans([...own.out.map(([start, end]): [number, number] => [start, end]), ...spans]).map(([start, end]): Edit => [start, end, quiet(ctx), true]))) : undefined);
   return redactTextIn(body, ctx);
 }
 
@@ -1146,7 +1146,7 @@ export function redactTextIn(text: string, ctx: Context, depth = 0): string {
   const [rest, local] = partitionSpans(mergeSpans(kept), pieces);
   pieces.forEach(([from, to], q) => edits.push([from, to, redactTextIn(masked(text.slice(from, to), local[q]), ctx, depth + 1)]));
   const marked = rest.map(([start, end]): [number, number, string] => [start, end, mask(ctx, undefined, () => [text.slice(start, end)], "text")]);
-  const sorted = [...marked, ...edits].sort((a, b) => a[0] - b[0]); if (depth === 0 && ctx.edits?.text === text) ctx.edits.out.push(...sorted); const output = applyEdits(text, sorted);
+  const sorted = [...marked, ...edits].sort((a, b) => a[0] - b[0]); if (depth === 0 && ctx.edits?.text === text) ctx.edits.out = sorted; const output = applyEdits(text, sorted);
   return ctx.registry.scrub(baseKeywordRule(output, ctx));
 }
 

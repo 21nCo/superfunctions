@@ -4406,6 +4406,13 @@ describe("PR #553 review round 5, delta review: a real union of both readings, a
     expect(redactBody("a=1&host=Test-Host-Value.Example.Test&ok=2", { contentType: `${form}; p="a, text/plain"`, registry: plain })).toBe("a=1&host=Test-Host-Value.Example.Test&ok=2");
   });
 
+  it("a text-pass URL edit that starts where the form mask starts never copies the masked bytes back (delta review 7)", () => {
+    const out = redactBody("a=1&control%2Dflag=https://h.example.test/private-credential-path?access_token=test-credential&ok=2", { contentType: `${form}; p="a, text/plain"`, redactHeaders: ["control-flag"] })!;
+    expect(out).not.toContain("private-credential-path");
+    expect(out).not.toContain("test-credential");
+    expect(out).toMatch(/^a=1&.*&ok=2$/);
+  });
+
   it.each([`text/plain; p=a"b`, `text/plain, "unfinished`, `text/plain; bad; p="unfinished`])("a malformed list holding a quote (%s) is ambiguous (delta review 6)", (contentType) => {
     expect(isFormBody("a=1", contentType)).toBeUndefined();
     expect(redactBody(`safe=1&control%2Dflag=${value}&ok=2`, { contentType, redactHeaders: ["control-flag"] })).toBe(REDACTED);
