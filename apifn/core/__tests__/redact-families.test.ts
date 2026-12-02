@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { REDACTED, createCredentialRegistry, redactBody, redactHeaders, redactJsonValue, redactText, redactUrl } from "../src/index.js";
 import { WITHHELD, contextOf, finalUrl, headerValue, readHeaderMap, redactBodyIn, redactHeaderMap, redactTextIn, urlIn, walkJson, type RedactionOptions } from "../src/redact.js";
 import { View } from "../src/redact-text.js";
+import { isFormBody } from "../src/redact-syntax.js";
 
 type CredentialRegistry = ReturnType<typeof createCredentialRegistry>;
 /** A report sanitized with its own registry, kept on the output (not enumerable) so capture is checked where the output withholds. */
@@ -4133,9 +4134,13 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
     it.each([
       ["a quoted text/plain list", `${form}; note="text/plain, text/html"`],
       ["a quoted text/plain with a parameter", `${form}; profile="a, text/plain;b"`],
-    ])("%s selects the form pass: safe fields kept, the secret masked and captured, collection complete", (_case, contentType) => {
+    ])("%s runs the text pass on the input, then the form pass (round 5): the field before the secret kept, the secret masked and captured, collection complete", (_case, contentType) => {
       const { ctx, state } = recording();
-      expect(redactBodyIn(body, ctx, contentType)).toBe(`safe=1&client_secret=${REDACTED}&ok=2`);
+      // The text pass masks a keyword value as far as the base does (to whitespace), so a field after it may be masked too: fail closed, never emitted.
+      const out = redactBodyIn(body, ctx, contentType);
+      expect(out).toMatch(/^safe=1&client_secret=\[REDACTED\]/);
+      expect(out).not.toContain(hidden);
+      expect(state.found).toContain(hidden);
       expect(state.unparsed).toBe(0);
       for (const collect of collects) {
         const registry = createCredentialRegistry();
@@ -4146,7 +4151,6 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
 
     it.each([
       [`${form}; p="unfinished`, `text/plain; q="`],
-      [`${form}; p="unfinished`, `text/plain; q=x"`],
       [`text/plain; p="unfinished`, `${form}; q="`],
     ])("native Headers fields %s and %s, coalesced into one quoted span, withhold the body and make collection incomplete (delta review)", (first, second) => {
       const marked = `safe=1&note=<client_secret>${hidden}</client_secret>`;
@@ -4161,7 +4165,9 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
     it.each([
       [`${form}; note="text/plain, text/html"`, undefined],
       [`${form}; p="unfinished`, `text/plain"`],
-    ])("a form type whose quoted parameter holds a bare type (%s, %s): the form pass then the text pass, so neither reading emits or misses the credential (delta review)", (first, second) => {
+      // Round 5: this coalesce is the same well-formed field as Pullfrog's single form field with a quoted "examples, text/plain; charset=utf-8" (a form body), so both passes run instead of withholding.
+      [`${form}; p="unfinished`, `text/plain; q=x"`],
+    ])("a form type whose quoted parameter holds a bare type (%s, %s): the text pass on the input, then the form pass (round 5), so neither reading emits or misses the credential (delta review)", (first, second) => {
       const marked = `safe=1&note=<client_secret>${hidden}</client_secret>&client_secret=${replacement}`;
       const headers = (): Headers => { const value = new Headers(); value.append("content-type", first); if (second) value.append("content-type", second); return value; };
       const { ctx, state } = recording();
@@ -4197,6 +4203,124 @@ describe("PR #553 review round 4: stable-read provenance (no accessor, width rec
       const { ctx, state } = recording();
       expect(redactBodyIn(body, ctx, contentType)).not.toContain("safe=1");
       expect(state.unparsed).toBeGreaterThan(0);
+    });
+  });
+});
+
+describe("PR #553 review round 5: one RFC 9110 media-type scan, both passes on the input, a throwing getter loses only its slot", () => {
+  const word = (...parts: string[]): string => parts.join("-");
+  const [hidden, sibling] = [word("test", "hidden", "value"), word("test", "sibling", "value")];
+  const form = "application/x-www-form-urlencoded";
+  const collects = ["collectRequest", "collectResponse"] as const;
+  const recording = () => {
+    const state = { found: [] as unknown[], unparsed: 0 };
+    const ctx = { ...contextOf({}), capture: { found: (_key: string, values: readonly unknown[]) => void state.found.push(...values), unparsed: () => void (state.unparsed += 1) } };
+    return { ctx, state };
+  };
+
+  describe("form-body-media-type-parameter-match: the media type is read from tokens, and an ambiguous one never emits a marked value", () => {
+    it("F1a: a form field whose well-formed quoted parameter holds a comma and a type with its own parameter keeps its safe fields; collection completes", () => {
+      const contentType = `${form}; note="examples, text/plain; charset=utf-8"`;
+      const body = `safe=1&client_secret=${hidden}`;
+      const { ctx, state } = recording();
+      expect(redactBodyIn(body, ctx, contentType)).toBe(`safe=1&client_secret=${REDACTED}`);
+      expect(state.unparsed).toBe(0);
+      expect(state.found).toContain(hidden);
+      for (const collect of collects) {
+        const registry = createCredentialRegistry();
+        registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": contentType }, body } as never);
+        expect(registry.scrub(`echo ${hidden}`)).toBe(`echo ${REDACTED}`);
+      }
+    });
+
+    it.each([`${form}; p="text/plain"`, `${form}; note="examples, text/plain; charset=utf-8"`, `${form}; p="unfinished, text/plain"`])(
+      "F1b: %s never emits a value an element marks after the form pass would have cut its start tag (empty registry)",
+      (contentType) => {
+        const body = `token=<password>&x=${hidden}</password>`;
+        expect(redactBody(body, { contentType })).not.toContain(hidden);
+        const { ctx } = recording();
+        expect(redactBodyIn(body, ctx, contentType)).not.toContain(hidden);
+        for (const collect of collects) createCredentialRegistry()[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": contentType }, body } as never);
+      },
+    );
+
+    it.each([
+      [form, true],
+      [`${form}; charset=utf-8`, true],
+      [`Application/X-WWW-Form-Urlencoded ; charset = utf-8`, undefined],
+      [`${form}; profile="a,b", ${form}`, true],
+      [`${form},\n${form}; q="x;y"`, true],
+      ["text/plain; charset=utf-8", false],
+      ["text/plain; profile=application/x-www-form-urlencoded", false],
+      [`text/plain, ${form}`, undefined],
+      [`${form}; p="a,b`, undefined],
+      [`${form}; p="a\nb"`, undefined],
+      [`${form}; p=a"b`, undefined],
+      ['"', false],
+      ["", false],
+    ])("normal classification: %j is %s", (contentType, expected) => {
+      expect(isFormBody("a=1", contentType)).toBe(expected);
+    });
+  });
+
+  describe("codeql-high-alerts-body-number-regex-and-test-escaping: the Content-Type scan does linear work", () => {
+    /** Every index, length and method read the scan makes on the Content-Type, counted through a proxy over the text. */
+    const work = (text: string): { result: unknown; reads: number } => {
+      let reads = 0;
+      const value = new Proxy(new String(text), {
+        get: (target, key) => {
+          reads += 1;
+          const item = Reflect.get(target, key) as unknown;
+          return typeof item === "function" ? (item as (...args: unknown[]) => unknown).bind(text) : item;
+        },
+      }) as unknown as string;
+      return { result: isFormBody("a=1", value), reads };
+    };
+    it.each([
+      ["a leading quote followed by escaped quotes", (n: number) => `"${'\\"'.repeat(n)}`, false],
+      ["a form type with an unterminated quoted value of escaped quotes", (n: number) => `${form}; p="${'\\"'.repeat(n)}`, undefined],
+      ["a form type with commas in a quoted value", (n: number) => `${form}; p="${"a,".repeat(n)}"`, true],
+      ["a form type with commas and types in a quoted value", (n: number) => `${form}; p="${"x, text/plain; q=1".repeat(n)}"`, "both"],
+    ])("%s: the same outcome at every size, at most a constant number of reads per character", (_case, build, expected) => {
+      for (const n of [1_000, 10_000, 100_000]) {
+        const text = build(n);
+        const { result, reads } = work(text);
+        expect(result).toBe(expected);
+        expect(reads).toBeLessThanOrEqual(6 * text.length + 64);
+      }
+    });
+
+    it("ordinary body redaction is unchanged: a form body splits by key, a text body is scanned", () => {
+      expect(redactBody(`a=1&access_token=${hidden}&b=2`, { contentType: `${form}; charset=utf-8` })).toBe(`a=1&access_token=${REDACTED}&b=2`);
+      expect(redactBody(`note: client_secret=${hidden}`, { contentType: "text/plain" })).not.toContain(hidden);
+    });
+  });
+
+  describe("walkjson-unbounded-container-expansion: a throwing getter loses its own slot; every other slot is still read, then the walk throws", () => {
+    const throwing = (target: Record<string, unknown>, counter: { reads: number }): Record<string, unknown> =>
+      Object.defineProperty(target, "a", { enumerable: true, get: () => { counter.reads += 1; throw new Error("unreadable"); } });
+    const shapes: Array<[string, (counter: { reads: number }) => Record<string, unknown>]> = [
+      ["beside its sibling", (counter) => Object.assign(throwing({}, counter), { client_secret: sibling })],
+      ["in a container queued before the sibling's", (counter) => ({ first: throwing({}, counter), later: { client_secret: sibling } })],
+      ["nested beside its sibling", (counter) => ({ wrap: Object.assign(throwing({}, counter), { client_secret: sibling }) })],
+      ["shared under two credential owners", (counter) => { const shared = Object.assign(throwing({}, counter), { v: sibling }); return { access_token: shared, refresh_token: shared }; }],
+    ];
+    it.each(shapes)("F3: %s: the sibling is captured, the collector still throws and the getter runs once", (_case, build) => {
+      for (const collect of collects) {
+        const counter = { reads: 0 };
+        const registry = createCredentialRegistry();
+        expect(() => registry[collect]({ url: "https://h.example.test/", status: 200, headers: { "content-type": "application/json" }, body: build(counter) } as never)).toThrow();
+        expect(registry.scrub(`echo ${sibling}`)).toBe(`echo ${REDACTED}`);
+        expect(counter.reads).toBe(1);
+      }
+      const { ctx, state } = recording();
+      expect(() => walkJson(build({ reads: 0 }), ctx)).toThrow("unreadable");
+      expect(state.found).toContain(sibling);
+      expect(state.unparsed).toBeGreaterThan(0);
+      // Emission never holds the sibling: the walk throws once its other slots are read, or masks a credential member unread.
+      let emitted = "";
+      try { emitted = JSON.stringify(redactJsonValue(build({ reads: 0 }))); } catch (error) { expect(String(error)).toContain("unreadable"); }
+      expect(emitted).not.toContain(sibling);
     });
   });
 });

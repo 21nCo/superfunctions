@@ -958,7 +958,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     return typeof value === "bigint" ? String(value) : value;
   };
   if (root === null || typeof root !== "object") return leaf(root);
-  const [budget, used] = [slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed()), { names: new Set<string>(), n: 1 }];
+  const [budget, used, thrown] = [slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed()), { names: new Set<string>(), n: 1 }, new Map<unknown, unknown>()];
   const admit = (value: object, shape = budget(value)): Shape | undefined => ((shape === undefined || shape.drift) && ctx.capture?.unparsed(), shape);
   const rootShape = admit(root); if (rootShape === undefined || (rootShape.drift && !ctx.capture)) return TOO_LARGE;
   const output: unknown = Array.isArray(root) ? [] : {};
@@ -980,8 +980,8 @@ export function walkJson(root: unknown, ctx: Context): unknown {
     const [{ source, target, depth, shape, key: inherited }] = [pending.pop()!, (used.names = new Set<string>())];
     const isArray = Array.isArray(source);
     const aliases: string[] = [];
-    // One snapshot per container (its own slots, taken at admission; a getter run once) classifies, names, captures and emits it.
-    const [entries, keys] = [entriesOf(source, shape), new Set(isArray ? [] : shape.map(([key]) => key as string))];
+    // One snapshot per container (its own slots, taken at admission; a getter run once) classifies, names, captures and emits it; a throwing getter loses only its slot, and the walk throws once every other slot is read.
+    const [entries, keys] = [entriesOf(source, shape, thrown), new Set(isArray ? [] : shape.map(([key]) => key as string))];
     const slots: unknown[] = isArray ? entries.map(([, value]) => value) : [];
     const named = isArray ? undefined : credentialNameOf(entries as Array<[string, unknown]>, ctx.names, aliases);
     const container = isArray ? isCredentialPair(slots, ctx.names) : named !== undefined;
@@ -1025,7 +1025,7 @@ export function walkJson(root: unknown, ctx: Context): unknown {
       else if (next !== undefined) setMember(target as Record<string, unknown>, memberName(key as string, (text) => ctx.registry.scrub(text), keys, used), next);
     }
   }
-  if (ctx.capture && !budget.stable()) ctx.capture.unparsed(); if (rootShape.drift) return TOO_LARGE; // every admitted width read again once the walk's getters and traps have run; a drifted root read only for capture
+  if (ctx.capture && !budget.stable()) ctx.capture.unparsed(); if (thrown.size > 0) throw [...thrown.values()][0]; if (rootShape.drift) return TOO_LARGE; // every admitted width read again once the walk's getters and traps have run; a drifted root read only for capture
   return output;
 }
 
@@ -1053,7 +1053,8 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
     return out ?? mask(ctx, undefined, [body]);
   }
   const form = isFormBody(body, contentType);
-  if (form !== false) return form ? ((out: string) => (form === "both" ? redactTextIn(out, ctx) : out))(emit(body, readTop(body, ctx, (view, l) => redactParams(view, l)))) : (ctx.capture?.unparsed(), mask(ctx, undefined, [body]));
+  // "both": the text pass reads the input (an element's start tag intact), then the form pass its output; a capture also reads the input's form values, so each is recorded under its key.
+  if (form !== false) return form ? ((pass: (text: string) => string) => pass(form === "both" ? (ctx.capture && pass(body), redactTextIn(body, ctx)) : body))((text) => emit(text, readTop(text, ctx, (view, l) => redactParams(view, l)))) : (ctx.capture?.unparsed(), mask(ctx, undefined, [body]));
   return redactTextIn(body, ctx);
 }
 
