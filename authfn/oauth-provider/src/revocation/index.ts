@@ -25,7 +25,7 @@ export function createRevocationRoute(runtime: OAuthProviderRuntime): Route {
       if (record?.clientId === client.clientId) {
         const now = runtime.now();
         if (record.kind === 'refresh') {
-          await revokeGrant(runtime.store, record.grantId, 'revoked', now);
+          await revokeGrant(runtime.store, record.grantId, 'revoked', now, record);
         } else {
           await revokeToken(runtime.store, record, now);
         }

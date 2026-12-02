@@ -707,6 +707,25 @@ describe('OAuth provider credential placements', () => {
     expect(await call(second.access_token)).toEqual(challenged);
   }, 30_000);
 
+  it('confirms the retirement of a rotated refresh token revoked by the client', async () => {
+    const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
+    const retireLatencyMs = { value: 0 };
+    const { index, us, call } = await createCells({ retires, retireLatencyMs });
+    const spent = await us.obtainTokens();
+    retires.value = 'fail';
+    const current = await (await us.refresh(spent.refresh_token)).json() as typeof spent;
+    expect(await index.resolve(hashAuthFnCredential(spent.refresh_token))).toMatchObject({ identityKey: idOf(us.user.id) });
+
+    // Still failing: the revocation stands and the client is told to retry.
+    expect((await us.revoke(spent.refresh_token)).status).toBe(503);
+    expect(await call(current.access_token)).toEqual({ status: 401, body: { error: 'cell-refused', regionId: 'us-east-1' } });
+    // Its own retirement is awaited, not left to the background, even on a slow index.
+    retires.value = 'ok';
+    retireLatencyMs.value = 200;
+    expect((await us.revoke(spent.refresh_token)).status).toBe(200);
+    expect(await index.resolve(hashAuthFnCredential(spent.refresh_token))).toBeNull();
+  }, 20_000);
+
   it('revokes a grant without waiting on its rotation history, and still retires an unconfirmed rotation', async () => {
     const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
     const retireLatencyMs = { value: 0 };

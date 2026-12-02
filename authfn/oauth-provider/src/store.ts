@@ -331,10 +331,17 @@ export async function findLiveGrant(store: OAuthStore, grantId: string): Promise
  * past it, or on an index failure, the retryable
  * `AuthFnPlacementDirectoryUnavailableError` is thrown with the grant revoked.
  */
-export async function revokeGrant(store: OAuthStore, grantId: string, reason: string, now: Date): Promise<boolean> {
+export async function revokeGrant(
+  store: OAuthStore,
+  grantId: string,
+  reason: string,
+  now: Date,
+  /** The token presented for the revocation: its retirement is awaited even when it is rotated. */
+  presented?: OAuthTokenRecord
+): Promise<boolean> {
   const revoked = await markGrantRevoked(store, grantId, reason, now);
   // Also after an earlier revocation, so a retry retires what a failed one left.
-  await retireGrantTokenPlacements(store, [grantId], now);
+  await retireGrantTokenPlacements(store, [grantId], now, presented);
   return revoked;
 }
 
@@ -367,37 +374,59 @@ export async function revokeGrantWithBoundedRetirement(
 
 /**
  * Retires the routing entries of every unexpired token issued under revoked
- * grants, staged ones included, read in one inventory. The response waits,
+ * grants, staged ones included, read a chunk of grants at a time. The response waits,
  * at most `AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS`, only for the tokens that
- * are not rotated, so it does not grow with the grants' rotation history:
+ * are not rotated (and `presented`, the token a client revoked), so it does
+ * not grow with the grants' rotation history:
  * rotated refresh tokens, whose rotation already retired their entries, are
  * retired again after them in the background (in case a rotation's retirement
  * was not confirmed), and a backfill retires any left. Index failures and
  * timeouts throw the retryable `AuthFnPlacementDirectoryUnavailableError`;
  * the grants stay revoked.
  */
-async function retireGrantTokenPlacements(store: OAuthStore, grantIds: string[], now: Date): Promise<void> {
+async function retireGrantTokenPlacements(
+  store: OAuthStore,
+  grantIds: string[],
+  now: Date,
+  presented?: OAuthTokenRecord
+): Promise<void> {
   const placement = placementOf(store);
   if (!placement || grantIds.length === 0) return;
-  const inventory = store.database.findMany<OAuthTokenRecord>({
-    model: MODELS.tokens,
-    where: [
-      { field: 'grantId', operator: 'in', value: grantIds },
-      { field: 'expiresAt', operator: 'gt', value: now }
-    ],
-    namespace: namespace(store)
-  });
-  const retire = (tokens: OAuthTokenRecord[], rotated: boolean) => retireAuthFnCredentialPlacementsInTurn(
+  const inventory = readGrantTokens(store, grantIds, now);
+  const awaited = (token: OAuthTokenRecord) => !token.rotatedAt || token.id === presented?.id;
+  const retire = (tokens: OAuthTokenRecord[], wait: boolean) => retireAuthFnCredentialPlacementsInTurn(
     placement,
-    tokens.filter((token) => Boolean(token.rotatedAt) === rotated).map(tokenCredential),
+    tokens.filter((token) => awaited(token) === wait).map(tokenCredential),
     now
   );
-  const current = inventory.then((tokens) => retire(tokens, false));
-  // Background, one at a time after the current tokens; never awaited.
-  current.then(async () => retire(await inventory, true)).catch(() => undefined);
-  if (!(await awaitAuthFnPlacementDeadline(current))) {
-    throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
+  const current = inventory.then((tokens) => retire(tokens, true));
+  try {
+    if (!(await awaitAuthFnPlacementDeadline(current))) {
+      throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
+    }
+  } finally {
+    // In the background, never awaited, and also when a current token's retirement stalls.
+    inventory.then((tokens) => retire(tokens, false)).catch(() => undefined);
   }
+}
+
+/** Grants per inventory query, within the bind-parameter limits of supported adapters. */
+const GRANT_INVENTORY_CHUNK = 50;
+
+/** The unexpired tokens of the grants, read a chunk of grants at a time. */
+async function readGrantTokens(store: OAuthStore, grantIds: string[], now: Date): Promise<OAuthTokenRecord[]> {
+  const tokens: OAuthTokenRecord[] = [];
+  for (let start = 0; start < grantIds.length; start += GRANT_INVENTORY_CHUNK) {
+    tokens.push(...await store.database.findMany<OAuthTokenRecord>({ // NOSONAR S9382: one chunk at a time
+      model: MODELS.tokens,
+      where: [
+        { field: 'grantId', operator: 'in', value: grantIds.slice(start, start + GRANT_INVENTORY_CHUNK) },
+        { field: 'expiresAt', operator: 'gt', value: now }
+      ],
+      namespace: namespace(store)
+    }));
+  }
+  return tokens;
 }
 
 /**
