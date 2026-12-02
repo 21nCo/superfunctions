@@ -1235,6 +1235,28 @@ describe("one parameter segmentation for quoted values and embedded authorities"
       .toBe("see https://app.test/cb?next=https://");
     expect(redactOAuthValue(`see /cb?${query}#test-tail&view=ok`)).toBe("see /cb?next=https://#[REDACTED]");
   });
+
+  it("reads no quote or # in removed userinfo for the fragment state", () => {
+    for (const quote of ["%22", "%27", '"', "'"]) {
+      const query = `next=https://token:${quote}test-prefix${AT}test-host.test/p#/r?next=https://h.test&code=test-left${AT}test-right#test-tail&view=ok`;
+      expect(redactOAuthValue(`/cb?${query}`)).toBe("/cb?next=https://test-host.test/p#/r?next=https://&view=ok");
+      for (const value of [`https://app.test/cb?${query}`, new URL(`https://app.test/cb?${query}`), `see /cb?${query}`]) {
+        expect(String(redactOAuthValue(value))).not.toMatch(/test-(prefix|left|right|tail)/);
+      }
+    }
+  });
+
+  it("decodes a kept text hash route's keys and masks a #/ continuation outside a relative reference", () => {
+    for (const reference of ["/cb", "./cb"]) {
+      const query = `${reference}?next=https://h.test&code=test-left${AT}test-right`;
+      expect(redactOAuthValue(`see ${query}#/r?%74oken=test-tail&view=ok`))
+        .toBe(`see ${reference}?next=https://#/r?%74oken=[REDACTED]&view=ok`);
+      expect(redactOAuthValue(`see ${query}#!/r?view=ok&%63ode=test-tail`))
+        .toBe(`see ${reference}?next=https://#!/r?view=ok&%63ode=[REDACTED]`);
+    }
+    expect(redactOAuthValue(`see next=https://h.test&code=test-left${AT}test-right#/test-tail statusCode=500`))
+      .toBe("see next=https://#[REDACTED] statusCode=500");
+  });
 });
 
 describe("malformed input", () => {
@@ -1433,6 +1455,7 @@ describe("linear-time redaction", () => {
       // Quoted spans with escapes before embedded authorities, and hash routes.
       `/cb?${`token=%22a%5C\\%22#https://h&code=a${AT}b#c&`.repeat(Math.floor(ONE_MB / 41))}`,
       `see ${`/cb?next=https://h&code=a${AT}b#/r?v=1 `.repeat(Math.floor(ONE_MB / 36))}`,
+      `/cb?${`next=https://token:%22a${AT}h/p#&`.repeat(Math.floor(ONE_MB / 32))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);

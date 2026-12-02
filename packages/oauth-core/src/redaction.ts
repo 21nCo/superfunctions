@@ -963,11 +963,11 @@ function stripEmbeddedUserinfo(
   // `<`, `>` or a quote) before the current scheme, read forward once. Outside
   // text the bytes of a quoted credential value hold data, so a `#` or a break
   // inside one counts for nothing. Those spans are the quote pre-pass's own
-  // (`findQuotedCredentials`), so both passes agree on every quote and escape.
+  // (`QuotedCredentials`), so both passes agree on every quote and escape.
   let lastHash = -1;
   let lastBreak = -1;
-  const quotedSpans = mode === "text" ? [] : findQuotedCredentials(value, depth, mode);
-  let spanIndex = 0;
+  const quotes = mode === "text" ? undefined : new QuotedCredentials(value, depth, mode);
+  let span: QuotedCredential | undefined;
   // The next `<`, `>` or quote, where a URL in text ends; read forward once.
   let urlEnd = -1;
   const gluedSearch = { from: 0, next: -1 };
@@ -995,8 +995,10 @@ function stripEmbeddedUserinfo(
     // fragment (`#/r?next=…`), where a further `#` is data.
     const parameter = schemeStart > 0 && "=?&".includes(value[schemeStart - 1]);
     for (; scanned < schemeStart; scanned += 1) {
-      while (spanIndex < quotedSpans.length && quotedSpans[spanIndex].end <= scanned) spanIndex += 1;
-      const span = quotedSpans[spanIndex];
+      while (quotes !== undefined && (span === undefined || span.end <= scanned)) {
+        span = quotes.next(schemeStart);
+        if (span === undefined) break;
+      }
       if (span !== undefined && span.quoteIndex <= scanned) {
         scanned = Math.min(span.end, schemeStart) - 1;
       } else if (value[scanned] === "#") {
@@ -1011,10 +1013,19 @@ function stripEmbeddedUserinfo(
     if (removal === undefined) continue;
     let { end } = removal;
     let tail = "";
-    // A `#` that starts a hash route (`#/r?…`, `#!/r?…`) is a real fragment,
-    // which keeps its text and gets the normal parameter pass.
-    const hashRoute = value[end] === "#" && /^!?\//.test(value.slice(end + 1, end + 3));
-    if (mode === "text" && removal.valueStarts.length > 0 && !hashRoute && /[\s#]/.test(value.charAt(end))) {
+    const credential = mode === "text" && removal.valueStarts.length > 0;
+    if (
+      credential && value[end] === "#" && /^!?\//.test(value.slice(end + 1, end + 3)) &&
+      isRelativeUrlReference(value.slice(lastBreak + 1, schemeStart))
+    ) {
+      // In text, a hash route (`#/r?…`, `#!/r?…`) of an enclosing relative
+      // reference (`/cb?next=…`) is a real fragment: it keeps its public
+      // parameters and is redacted as that reference's fragment would be.
+      let routeEnd = end + 1;
+      while (routeEnd < value.length && !/[\s<>"']/.test(value[routeEnd])) routeEnd += 1;
+      tail = `#${redactPathAndQuery(value.slice(end + 1, routeEnd), redactionMarker, depth)}`;
+      end = routeEnd;
+    } else if (credential && /[\s#]/.test(value.charAt(end))) {
       // Text reads a value on past whitespace or any other `#`, which end the
       // URL or its parameter. At whitespace every reading's free-text extent
       // counts and the furthest wins; after `#` the value runs as glued text,
@@ -1041,6 +1052,10 @@ function stripEmbeddedUserinfo(
     }
     stripped += `${value.slice(cursor, schemeStart)}${scheme}://${tail}`;
     cursor = end;
+    if (quotes !== undefined) {
+      quotes.remove(authorityStart, end);
+      scanned = Math.max(scanned, end);
+    }
   }
   return stripped + value.slice(cursor);
 }
@@ -1175,7 +1190,8 @@ function maskQuotedCredentials(
 ): string {
   let masked = "";
   let cursor = 0;
-  for (const span of findQuotedCredentials(value, depth, mode)) {
+  const quotes = new QuotedCredentials(value, depth, mode);
+  for (let span = quotes.next(); span !== undefined; span = quotes.next()) {
     masked += `${value.slice(cursor, span.quoteIndex)}${span.quote}${redactionMarker}${span.quote}`;
     cursor = span.end;
   }
@@ -1190,36 +1206,69 @@ interface QuotedCredential {
 }
 
 /**
- * The quoted credential values of `value`, in order and not overlapping, as
- * `maskQuotedCredentials` masks them. The embedded authority scan reads its
- * quote, escape and fragment state from the same spans, so both passes close
- * a quote at the same byte (`\` and `%5C` escapes included).
+ * The one quoted-credential locator: yields the quoted credential values of
+ * `value` in order, not overlapping, as `maskQuotedCredentials` masks them.
+ * The embedded authority scan reads its quote, escape and fragment state from
+ * it too, so both passes close a quote at the same byte (`\` and `%5C`
+ * escapes included). That scan asks only for quotes before a limit and drops
+ * removed userinfo (`remove`), so a quote or `#` in it counts for nothing, as
+ * in the text the quote pass later reads. Each character is read once.
  */
-function findQuotedCredentials(
-  value: string,
-  depth: number,
-  mode: "text" | "reference" | "url",
-): QuotedCredential[] {
-  const encoded = depth < MAX_DECODE_LAYERS;
-  if (!(encoded ? /["']|%2[27]/ : /["']/).test(value)) return [];
-  const spans: QuotedCredential[] = [];
+class QuotedCredentials {
+  private readonly keys: ParameterKeys;
+  private readonly active: boolean;
+  /** The next credential key whose value opens with a quote, not yet read. */
+  private pending: { keyStart: number; valueStart: number; quoteIndex: number; quote: string } | undefined;
   // Whether a `#` outside the masked values comes before the current one.
-  let inFragment = false;
-  let hashScanned = 0;
-  const keys = new ParameterKeys(value);
-  for (let key = keys.next(); key !== undefined; key = keys.next()) {
-    const opening = findQuoteOpening(value, key.valueStart, depth);
-    if (opening === undefined || !isCredentialParameterKey(key.key)) continue;
-    for (; hashScanned < opening.quoteIndex; hashScanned += 1) {
-      if (value[hashScanned] === "#") inFragment = true;
-    }
-    const end = quotedCredentialEnd(value, opening, depth, mode, inFragment);
-    if (end === undefined) continue;
-    hashScanned = Math.max(hashScanned, end);
-    spans.push({ ...opening, end });
-    keys.resume(Math.max(end - 1, key.valueStart), end);
+  private inFragment = false;
+  private hashScanned = 0;
+
+  constructor(
+    private readonly value: string,
+    private readonly depth: number,
+    private readonly mode: "text" | "reference" | "url",
+  ) {
+    this.keys = new ParameterKeys(value);
+    this.active = (depth < MAX_DECODE_LAYERS ? /["']|%2[27]/ : /["']/).test(value);
   }
-  return spans;
+
+  /** The next quoted credential whose opening quote is before `limit`. */
+  next(limit = Infinity): QuotedCredential | undefined {
+    while (this.active) {
+      if (this.pending === undefined) {
+        const key = this.keys.next();
+        if (key === undefined) return undefined;
+        const opening = findQuoteOpening(this.value, key.valueStart, this.depth);
+        if (opening !== undefined && isCredentialParameterKey(key.key)) this.pending = { ...key, ...opening };
+        continue;
+      }
+      const { valueStart, quoteIndex, quote } = this.pending;
+      if (quoteIndex >= limit) return undefined;
+      this.pending = undefined;
+      this.scanHashes(quoteIndex);
+      const end = quotedCredentialEnd(this.value, { quoteIndex, quote }, this.depth, this.mode, this.inFragment);
+      if (end === undefined) continue;
+      this.hashScanned = Math.max(this.hashScanned, end);
+      this.keys.resume(Math.max(end - 1, valueStart), end);
+      return { quoteIndex, quote, end };
+    }
+    return undefined;
+  }
+
+  /** Drops `value[from, to)`, which was removed: no key, quote or `#` in it counts. */
+  remove(from: number, to: number): void {
+    this.scanHashes(from);
+    this.hashScanned = Math.max(this.hashScanned, to);
+    const rewind = this.pending !== undefined && this.pending.keyStart < to;
+    if (rewind) this.pending = undefined;
+    this.keys.skip(from, to, rewind);
+  }
+
+  private scanHashes(to: number): void {
+    for (; this.hashScanned < to; this.hashScanned += 1) {
+      if (this.value[this.hashScanned] === "#") this.inFragment = true;
+    }
+  }
 }
 
 /**
@@ -1234,6 +1283,7 @@ class ParameterKeys {
   private readonly pattern = new RegExp(ASSIGNMENT_KEY.source, "gi");
   private walked = 0;
   private segmentStart = 0;
+  private floor = 0;
 
   constructor(private readonly value: string) {}
 
@@ -1244,20 +1294,37 @@ class ParameterKeys {
     this.segmentStart = Math.max(this.segmentStart, floor);
   }
 
+  /**
+   * Drops the removed text `value[from, to)`: no key starts in it, and a key
+   * run that crosses `to` keeps only its bytes after it. With `rewind`, a key
+   * already read past `from` is read again from there.
+   */
+  skip(from: number, to: number, rewind: boolean): void {
+    if (rewind) this.pattern.lastIndex = Math.min(this.pattern.lastIndex, from);
+    this.floor = Math.max(this.floor, to);
+    this.walked = Math.max(this.walked, to);
+    this.segmentStart = Math.max(this.segmentStart, to);
+  }
+
   next(): { key: string; keyStart: number; valueStart: number } | undefined {
-    const match = this.pattern.exec(this.value);
-    if (match === null) return undefined;
-    const runStart = match.index + match[1].length;
-    const valueStart = match.index + match[0].length;
-    // Resume at the `=` or `:`, which can lead the next key.
-    this.pattern.lastIndex = valueStart - 1;
-    for (; this.walked < runStart; this.walked += 1) {
-      if (PARAMETER_KEY_DELIMITERS.includes(this.value[this.walked])) this.segmentStart = this.walked + 1;
+    for (let match = this.pattern.exec(this.value); match !== null; match = this.pattern.exec(this.value)) {
+      const runStart = Math.max(match.index + match[1].length, this.floor);
+      const runEnd = match.index + match[1].length + match[2].length;
+      const valueStart = match.index + match[0].length;
+      // Resume at the `=` or `:`, which can lead the next key.
+      this.pattern.lastIndex = valueStart - 1;
+      if (runStart >= runEnd) continue;
+      for (; this.walked < runStart; this.walked += 1) {
+        if (PARAMETER_KEY_DELIMITERS.includes(this.value[this.walked])) this.segmentStart = this.walked + 1;
+      }
+      const keyStart = "%+".includes(this.value.charAt(runStart - 1)) && runStart > 0
+        ? Math.min(this.segmentStart, runStart)
+        : runStart;
+      return { key: this.value.slice(keyStart, runEnd), keyStart, valueStart };
     }
-    const keyStart = "%+".includes(this.value.charAt(runStart - 1)) && runStart > 0
-      ? Math.min(this.segmentStart, runStart)
-      : runStart;
-    return { key: this.value.slice(keyStart, runStart + match[2].length), keyStart, valueStart };
+    // A failed search resets `lastIndex` to 0; the segmenter stays at the end.
+    this.pattern.lastIndex = this.value.length;
+    return undefined;
   }
 }
 
