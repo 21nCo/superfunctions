@@ -421,6 +421,8 @@ describe('rate limit startup warnings (AF-12)', () => {
       expect((globalThis as Record<symbol, unknown>)[key]).toBeUndefined();
       const config = { database: memoryAdapter({ debug: false }), namespace: 'authfn', plugins: [] };
       createTestServer(config);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/rate limiting is OFF/));
       createTestServer(config);
       // A second copy of the module (as two bundles of AuthFn would load) shares the set.
       vi.resetModules();

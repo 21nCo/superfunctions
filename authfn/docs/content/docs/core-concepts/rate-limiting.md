@@ -16,8 +16,7 @@ Enable it with a `resolveClientIp` that reads the client's IP from your platform
 Pick the source that matches where AuthFn runs:
 
 ```ts
-// Cloudflare Workers reached directly from the internet: Cloudflare sets
-// cf-connecting-ip and replaces any copy the client sends.
+// Direct internet traffic to Cloudflare Workers with the visitor IP header preserved.
 resolveClientIp: (request) => request.headers.get('cf-connecting-ip') ?? undefined,
 
 // Behind one reverse proxy you control that appends the client IP to x-forwarded-for:
@@ -26,7 +25,7 @@ resolveClientIp: (request) => request.headers.get('x-forwarded-for')?.split(',')
 
 Each example holds only under its condition:
 
-- **Cloudflare:** use this example for direct internet ingress. On same-zone Worker subrequests, `CF-Connecting-IP` reflects the calling Worker's `x-real-ip`. On cross-zone Worker subrequests, Cloudflare supplies a shared address. For Worker callers, read a verified client IP only from an authenticated caller. See [Cloudflare's request header documentation](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip).
+- **Cloudflare:** use this example for direct internet ingress where Cloudflare's `CF-Connecting-IP` header reaches the Worker. If a request transform removes the header, those clients share the `unknown` bucket. On same-zone Worker subrequests, `CF-Connecting-IP` reflects the calling Worker's `x-real-ip`. On cross-zone Worker subrequests, Cloudflare supplies a shared address. For Worker callers, read a verified client IP only from an authenticated caller. See [Cloudflare's request header documentation](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip).
 - **Reverse proxy:** AuthFn's origin must accept traffic only from that proxy (a private network, firewall rules or mutual TLS). If the origin is also reachable directly, a client can send its own `x-forwarded-for`.
 
 Never read a header a client can set directly (such as the first `x-forwarded-for` entry, or `x-real-ip` without a proxy that overwrites it): a client could then choose its own key and escape the limits.
@@ -39,7 +38,7 @@ authApp.createServer({
   rateLimit: {
     enabled: true,
     mode: 'local', // 'strict' | 'best-effort' | 'local'
-    // Safe only when Cloudflare removes client-supplied copies of this header.
+    // Direct Cloudflare ingress with the visitor IP header preserved.
     resolveClientIp: (request) => request.headers.get('cf-connecting-ip') ?? undefined,
     policies: {
       password: { ipLimit: 10, windowSeconds: 60 },
@@ -99,8 +98,8 @@ app.use('/auth/sign-in/*', rateLimiter({
   windowMs: 60 * 1000,
   limit: 10,
   // Use the same trusted source as your resolveClientIp (see above). This
-  // example assumes direct Cloudflare ingress; behind your own proxy, read
-  // the last x-forwarded-for entry instead. Never a raw client header.
+  // example assumes direct Cloudflare ingress with the visitor IP header preserved.
+  // Behind your own proxy, read the last x-forwarded-for entry it appended.
   keyGenerator: (c) => `${c.req.header('cf-connecting-ip') ?? 'unknown'}:${c.req.path}`,
 }));
 
