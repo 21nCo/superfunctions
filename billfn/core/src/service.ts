@@ -1075,13 +1075,19 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         deps,
         job,
         assertLease,
-        (provider, providerEventId) =>
+        async (provider, providerEventId) => {
           // A history event whose refund settlement was deferred is retried as its own webhook event job, until its
-          // event's settlement deadline (`webhookRetryExhausted`), whatever the history cursor does.
-          enqueueReconciliationJobInternal(
-            { kind: 'webhook-event', provider, providerEventId, deferredHistoryRetry: deps.queue ? 'queued' : 'unqueued' },
+          // event's settlement deadline (`webhookRetryExhausted`), whatever the history cursor does. It is recorded
+          // unqueued and marked queued only once it is on the queue: a failed enqueue leaves it for the next backfill
+          // to queue (`runDeferredHistoryRetries`).
+          const retry = await enqueueReconciliationJobInternal(
+            { kind: 'webhook-event', provider, providerEventId, deferredHistoryRetry: 'unqueued' },
             { delayMs: REFUND_SETTLEMENT_RETRY_MS }
-          ),
+          );
+          if (deps.queue) {
+            await setDeferredHistoryRetry(retry, 'queued');
+          }
+        },
         (provider) => runDeferredHistoryRetries(provider, assertLease)
       );
       await assertLease();

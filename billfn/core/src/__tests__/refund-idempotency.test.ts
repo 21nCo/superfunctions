@@ -1694,6 +1694,52 @@ describe('refund events deferred for an answer on every processing path', () => 
     const receipts = await env.rows<{ providerEventId: string; processedAt: string | null }>('webhookReceipts');
     expect(receipts.find((receipt) => receipt.providerEventId === 'evt_history_failed')?.processedAt).toEqual(expect.any(String));
   });
+
+  it('leaves a deferred history retry whose enqueue fails unqueued, so a later backfill queues it and it settles the refund', async () => {
+    let now = Date.parse('2026-11-30T09:00:00.000Z');
+    const queue = new MemoryQueueAdapter<BillFnQueuedJob>({ now: () => now });
+    const enqueue = queue.enqueue.bind(queue);
+    let refusedEnqueues = 0;
+    queue.enqueue = (async (...args: Parameters<typeof enqueue>) => {
+      if (args[1].type === 'webhook-event' && refusedEnqueues === 0) {
+        refusedEnqueues += 1;
+        throw new Error('queue unavailable');
+      }
+      return enqueue(...args);
+    }) as typeof queue.enqueue;
+    const env = await setup([SUBJECT], { queue, now: () => new Date(now) });
+    const worker = createBillFnReconciliationWorker(env.billfnConfig);
+    const answer = heldAnswer(env);
+    const refund = env.billfn.refundCharge({ subject: SUBJECT, mode: 'custom', amount: 300 });
+    await vi.waitFor(() => expect(env.refundCharge).toHaveBeenCalledTimes(1));
+    env.history.push(refundEvent('evt_history_enqueue_failed', env.charge, { providerRefundId: 'ref_a', outcome: 'failed', amount: 300 }));
+
+    await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+    await expect(worker.runNext()).rejects.toThrow('queue unavailable');
+    expect(refusedEnqueues).toBe(1);
+    // Recorded, but never put on the queue: it is left for a backfill to queue.
+    expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'unqueued' });
+
+    // The history has moved past the event; only its own job can apply it now.
+    env.history.length = 0;
+    answer({ operationStatus: 'applied', providerRefundId: 'ref_a' });
+    await refund;
+    now += 16 * 60 * 1000;
+    await env.billfn.enqueueReconciliationJob({ kind: 'notification-history-backfill', provider: 'dodo' });
+    for (let run = 0; run < 6; run += 1) {
+      if ((await worker.runNext().catch(() => 'failed')) === null) {
+        break;
+      }
+      now += 16 * 60 * 1000;
+    }
+
+    expect((await env.refunds())[0]).toMatchObject({
+      status: 'failed',
+      metadata: { billfnSettlement: expect.objectContaining({ providerEventId: 'evt_history_enqueue_failed' }) }
+    });
+    expect((await deferredRetries(env))[0]).toMatchObject({ deferredHistoryRetry: 'queued', status: 'succeeded' });
+    expect(env.refundCharge).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('refund dispatch failures', () => {
