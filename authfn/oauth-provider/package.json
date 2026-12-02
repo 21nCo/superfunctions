@@ -1,6 +1,6 @@
 {
   "name": "@authfn/oauth-provider",
-  "version": "0.3.9",
+  "version": "0.4.0",
   "description": "OAuth 2.1 authorization server plugin for AuthFn",
   "repository": {
     "type": "git",
