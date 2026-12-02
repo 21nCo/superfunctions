@@ -39,6 +39,7 @@
   "rootFiles": {
     "public": [
       ".gitignore",
+      ".jscpd.json",
       ".sonarcloud.properties",
       "AGENTS.md",
       "LICENSE",
