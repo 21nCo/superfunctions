@@ -959,25 +959,15 @@ function stripEmbeddedUserinfo(
   redactionMarker = REDACTED,
 ): string {
   if (!value.includes("@")) return value;
-  // The last `#` and the last break between URLs in text (whitespace, `<`,
-  // `>` or a quote) before the current scheme, read forward once. Outside
-  // text a quote that opens a credential's value (`token='…'`) holds data,
-  // so a `#` inside it starts no fragment, as the quote pre-pass masks it
-  // before the split. Keys are read forward, as `ParameterKeys` reads them.
+  // The last `#` and the last break between URLs (whitespace; in text also
+  // `<`, `>` or a quote) before the current scheme, read forward once. Outside
+  // text the bytes of a quoted credential value hold data, so a `#` or a break
+  // inside one counts for nothing. Those spans are the quote pre-pass's own
+  // (`findQuotedCredentials`), so both passes agree on every quote and escape.
   let lastHash = -1;
   let lastBreak = -1;
-  // The open quote's raw character, its spelling (`"` or `%22`) and where its
-  // content starts; it closes at either spelling, as a quoted value does.
-  let quoted = "";
-  let quoteSpelling = "";
-  let quoteBody = 0;
-  let escaped = false;
-  let afterEquals = false;
-  // The end of encoded padding (`%20`, `%09`) after `=`, as `findQuoteOpening` reads it.
-  let paddingEnd = -1;
-  let segmentStart = 0;
-  let equalsKeyStart = 0;
-  let equalsIndex = 0;
+  const quotedSpans = mode === "text" ? [] : findQuotedCredentials(value, depth, mode);
+  let spanIndex = 0;
   // The next `<`, `>` or quote, where a URL in text ends; read forward once.
   let urlEnd = -1;
   const gluedSearch = { from: 0, next: -1 };
@@ -1005,45 +995,15 @@ function stripEmbeddedUserinfo(
     // fragment (`#/r?next=…`), where a further `#` is data.
     const parameter = schemeStart > 0 && "=?&".includes(value[schemeStart - 1]);
     for (; scanned < schemeStart; scanned += 1) {
-      const character = value[scanned];
-      const opening = character === '"' || character === "'"
-        ? character
-        : depth < MAX_DECODE_LAYERS && /^%2[27]$/.test(value.slice(scanned, scanned + 3)) ? value.slice(scanned, scanned + 3) : "";
-      if (quoted !== "") {
-        if (scanned < quoteBody) {
-          // The opening quote's own escape.
-        } else if (escaped) {
-          escaped = false;
-        } else if (character === "\\") {
-          escaped = true;
-        } else if (character === quoted || (quoteSpelling.length === 3 && opening === quoteSpelling)) {
-          quoted = "";
-        }
-      } else if (character === "#") {
+      while (spanIndex < quotedSpans.length && quotedSpans[spanIndex].end <= scanned) spanIndex += 1;
+      const span = quotedSpans[spanIndex];
+      if (span !== undefined && span.quoteIndex <= scanned) {
+        scanned = Math.min(span.end, schemeStart) - 1;
+      } else if (value[scanned] === "#") {
         lastHash = scanned;
-      } else if (
-        mode !== "text" && opening !== "" && afterEquals &&
-        isCredentialParameterKey(value.slice(equalsKeyStart, equalsIndex), depth < MAX_DECODE_LAYERS)
-      ) {
-        quoteSpelling = opening;
-        quoted = opening.length === 3 ? (opening === "%22" ? '"' : "'") : opening;
-        quoteBody = scanned + opening.length;
-      } else if ((mode === "text" ? /[\s<>"']/ : /\s/).test(character)) {
+      } else if ((mode === "text" ? /[\s<>"']/ : /\s/).test(value[scanned])) {
         lastBreak = scanned;
       }
-      if (character === "=") {
-        equalsKeyStart = segmentStart;
-        equalsIndex = scanned;
-      }
-      if (afterEquals && depth < MAX_DECODE_LAYERS && /^%(?:20|09)$/i.test(value.slice(scanned, scanned + 3))) {
-        paddingEnd = scanned + 3;
-      }
-      if (character === "=" || (afterEquals && (" \t+".includes(character) || scanned < paddingEnd))) {
-        afterEquals = quoted === "";
-      } else {
-        afterEquals = false;
-      }
-      if (PARAMETER_KEY_DELIMITERS.includes(character)) segmentStart = scanned + 1;
     }
     const inFragment = lastHash > lastBreak;
     const parameterEnds = `${parameter ? (inFragment ? "&" : "&#") : ""}${textEnds}`;
@@ -1051,12 +1011,15 @@ function stripEmbeddedUserinfo(
     if (removal === undefined) continue;
     let { end } = removal;
     let tail = "";
-    if (mode === "text" && removal.valueStarts.length > 0 && /[\s#]/.test(value.charAt(end))) {
-      // Text reads a value on past whitespace or `#`, which end the URL or
-      // its parameter. At whitespace every reading's free-text extent counts
-      // and the furthest wins; after `#` the value runs as glued text, which
-      // stops before a later credential key, so that key is masked on its own.
-      // The URL, and so its fragment, ends at `<`, `>` or a quote in text.
+    // A `#` that starts a hash route (`#/r?…`, `#!/r?…`) is a real fragment,
+    // which keeps its text and gets the normal parameter pass.
+    const hashRoute = value[end] === "#" && /^!?\//.test(value.slice(end + 1, end + 3));
+    if (mode === "text" && removal.valueStarts.length > 0 && !hashRoute && /[\s#]/.test(value.charAt(end))) {
+      // Text reads a value on past whitespace or any other `#`, which end the
+      // URL or its parameter. At whitespace every reading's free-text extent
+      // counts and the furthest wins; after `#` the value runs as glued text,
+      // which stops before a later credential key, so that key is masked on
+      // its own. The URL, and so its fragment, ends at `<`, `>` or a quote.
       if (value[end] === "#" && urlEnd <= end) {
         urlEnd = Math.max(urlEnd + 1, end + 1);
         while (urlEnd < value.length && !`<>"'`.includes(value[urlEnd])) urlEnd += 1;
@@ -1210,10 +1173,36 @@ function maskQuotedCredentials(
   depth: number,
   mode: "text" | "reference" | "url" = "text",
 ): string {
-  const encoded = depth < MAX_DECODE_LAYERS;
-  if (!(encoded ? /["']|%2[27]/ : /["']/).test(value)) return value;
   let masked = "";
   let cursor = 0;
+  for (const span of findQuotedCredentials(value, depth, mode)) {
+    masked += `${value.slice(cursor, span.quoteIndex)}${span.quote}${redactionMarker}${span.quote}`;
+    cursor = span.end;
+  }
+  return masked + value.slice(cursor);
+}
+
+/** A quoted credential value: its opening quote and where its value ends. */
+interface QuotedCredential {
+  quoteIndex: number;
+  quote: string;
+  end: number;
+}
+
+/**
+ * The quoted credential values of `value`, in order and not overlapping, as
+ * `maskQuotedCredentials` masks them. The embedded authority scan reads its
+ * quote, escape and fragment state from the same spans, so both passes close
+ * a quote at the same byte (`\` and `%5C` escapes included).
+ */
+function findQuotedCredentials(
+  value: string,
+  depth: number,
+  mode: "text" | "reference" | "url",
+): QuotedCredential[] {
+  const encoded = depth < MAX_DECODE_LAYERS;
+  if (!(encoded ? /["']|%2[27]/ : /["']/).test(value)) return [];
+  const spans: QuotedCredential[] = [];
   // Whether a `#` outside the masked values comes before the current one.
   let inFragment = false;
   let hashScanned = 0;
@@ -1227,11 +1216,10 @@ function maskQuotedCredentials(
     const end = quotedCredentialEnd(value, opening, depth, mode, inFragment);
     if (end === undefined) continue;
     hashScanned = Math.max(hashScanned, end);
-    masked += `${value.slice(cursor, opening.quoteIndex)}${opening.quote}${redactionMarker}${opening.quote}`;
-    cursor = end;
+    spans.push({ ...opening, end });
     keys.resume(Math.max(end - 1, key.valueStart), end);
   }
-  return masked + value.slice(cursor);
+  return spans;
 }
 
 /**

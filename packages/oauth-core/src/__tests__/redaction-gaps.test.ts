@@ -1196,6 +1196,45 @@ describe("one parameter segmentation for quoted values and embedded authorities"
       }
     }
   });
+
+  it("closes a quoted credential at the same byte in the fragment state and the quote pass", () => {
+    // A raw backslash after %5C escapes nothing more: the second %22 or %27
+    // closes the value, so the following # starts the fragment.
+    for (const quote of ["%22", "%27"]) {
+      const route = `#/r?next=https://h.test&code=test-left${AT}test-right#test-tail&view=ok`;
+      const query = `token=${quote}test-prefix%5C\\${quote}${route}`;
+      expect(redactOAuthValue(`/cb?${query}`)).toBe("/cb?token=[REDACTED]#/r?next=https://&view=ok");
+      for (const value of [`https://app.test/cb?${query}`, new URL(`https://app.test/cb?${query}`), `/#/cb?${query}`, `see /cb?${query}`]) {
+        expect(String(redactOAuthValue(value))).not.toMatch(/test-(prefix|left|right|tail)/);
+      }
+    }
+  });
+
+  it("reads %5C%5C and raw double backslashes as closing the quote in every form", () => {
+    for (const quote of ["%22", "%27"]) {
+      for (const escapes of ["%5C%5C", "\\\\"]) {
+        const query = `token=${quote}test-prefix${escapes}${quote}#/r?next=https://h.test&code=test-left${AT}test-right#test-tail&view=ok`;
+        expect(redactOAuthValue(`/cb?${query}`)).toBe("/cb?token=[REDACTED]#/r?next=https://&view=ok");
+        for (const value of [`https://app.test/cb?${query}`, new URL(`https://app.test/cb?${query}`), `/#/cb?${query}`, `see /cb?${query}`]) {
+          expect(String(redactOAuthValue(value))).not.toMatch(/test-(prefix|left|right|tail)/);
+        }
+      }
+    }
+  });
+
+  it("keeps a hash route after an embedded authority's credential in text", () => {
+    const query = `next=https://h.test&code=test-left${AT}test-right`;
+    expect(redactOAuthValue(`see /cb?${query}#/r?view=ok&tab=details`))
+      .toBe("see /cb?next=https://#/r?view=ok&tab=details");
+    expect(redactOAuthValue(`see /cb?${query}#!/r?view=ok&tab=details`))
+      .toBe("see /cb?next=https://#!/r?view=ok&tab=details");
+    expect(redactOAuthValue(`see /cb?${query}#/r?view=ok&code=test-tail`))
+      .toBe("see /cb?next=https://#/r?view=ok&code=[REDACTED]");
+    // An absolute URL drops its fragment; any other # still continues the value.
+    expect(redactOAuthValue(`see https://app.test/cb?${query}#/r?view=ok&tab=details`))
+      .toBe("see https://app.test/cb?next=https://");
+    expect(redactOAuthValue(`see /cb?${query}#test-tail&view=ok`)).toBe("see /cb?next=https://#[REDACTED]");
+  });
 });
 
 describe("malformed input", () => {
@@ -1391,6 +1430,9 @@ describe("linear-time redaction", () => {
       `see https://a.test/?${"x+state=%22a&code=%22b;c=d&".repeat(Math.floor(ONE_MB / 27))} x`,
       `see ${`<https://app.test/?next=https://h&%74oken=a${AT}b#c>`.repeat(Math.floor(ONE_MB / 48))}`,
       `see ${`<?demo+://h&token+=a${AT}b#c>`.repeat(Math.floor(ONE_MB / 26))}`,
+      // Quoted spans with escapes before embedded authorities, and hash routes.
+      `/cb?${`token=%22a%5C\\%22#https://h&code=a${AT}b#c&`.repeat(Math.floor(ONE_MB / 41))}`,
+      `see ${`/cb?next=https://h&code=a${AT}b#/r?v=1 `.repeat(Math.floor(ONE_MB / 36))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);
