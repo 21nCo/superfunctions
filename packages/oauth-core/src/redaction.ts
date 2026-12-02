@@ -944,11 +944,13 @@ function stripEmbeddedUserinfo(
   redactionMarker = REDACTED,
 ): string {
   if (!value.includes("@")) return value;
-  const fragmentStart = value.indexOf("#");
   // The last `#` and the last break between URLs in text (whitespace, `<`,
-  // `>` or a quote) before the current scheme, read forward once.
+  // `>` or a quote) before the current scheme, read forward once. Outside
+  // text a quote that opens a value (`='…'`) holds data, so a `#` inside it
+  // starts no fragment, as the quote pre-pass masks it before the split.
   let lastHash = -1;
   let lastBreak = -1;
+  let quoted = "";
   let scanned = 0;
   let stripped = "";
   let cursor = 0;
@@ -973,12 +975,20 @@ function stripEmbeddedUserinfo(
     // fragment (`#/r?next=…`), where a further `#` is data.
     const parameter = schemeStart > 0 && "=?&".includes(value[schemeStart - 1]);
     for (; scanned < schemeStart; scanned += 1) {
-      if (value[scanned] === "#") lastHash = scanned;
-      else if ((mode === "text" ? /[\s<>"']/ : /\s/).test(value[scanned])) lastBreak = scanned;
+      const character = value[scanned];
+      if (quoted !== "") {
+        if (character === quoted) quoted = "";
+      } else if (character === "#") {
+        lastHash = scanned;
+      } else if (mode !== "text" && (character === '"' || character === "'") && value[scanned - 1] === "=") {
+        quoted = character;
+      } else if ((mode === "text" ? /[\s<>"']/ : /\s/).test(character)) {
+        lastBreak = scanned;
+      }
     }
     const inFragment = lastHash > lastBreak;
     const parameterEnds = `${parameter ? (inFragment ? "&" : "&#") : ""}${textEnds}`;
-    const removal = findUserinfoEnd(value, authorityStart, delimiters, parameterEnds, depth, mode, fragmentStart);
+    const removal = findUserinfoEnd(value, authorityStart, delimiters, parameterEnds, depth, mode, inFragment);
     if (removal === undefined) continue;
     let { end } = removal;
     let tail = "";
@@ -990,6 +1000,12 @@ function stripEmbeddedUserinfo(
       let extent = value[end] === "#"
         ? gluedValueEnd(value, end + 1)
         : Math.max(end, ...removal.valueStarts.map((start) => matchCredentialValue(value, start)?.end ?? end));
+      // The URL, and so its fragment, ends at `<`, `>` or a quote in text.
+      if (value[end] === "#") {
+        for (let index = end + 1; index < extent; index += 1) {
+          if (`<>"'`.includes(value[index])) extent = index;
+        }
+      }
       // A later key keeps its delimiter (`&token=`), so no marker is glued to it.
       if (extent > end && /[a-z0-9_-]/i.test(value.charAt(extent)) && /[^a-z0-9_-]/i.test(value[extent - 1])) {
         extent -= 1;
@@ -1028,7 +1044,7 @@ function findUserinfoEnd(
   parameterEnds: string,
   depth: number,
   mode: "text" | "reference" | "url",
-  fragmentStart: number,
+  inFragment: boolean,
 ): { end: number; valueStarts: number[] } | undefined {
   let lastAt = -1;
   for (let index = start; index < value.length; index += 1) {
@@ -1056,7 +1072,7 @@ function findUserinfoEnd(
       if (key === undefined) continue;
       readingStart = isCredentialParameterKey(key, depth < MAX_DECODE_LAYERS) ? index + key.length + 2 : -1;
       const opening = readingStart === -1 ? undefined : findQuoteOpening(value, readingStart, depth);
-      readingQuoteEnd = opening === undefined ? -1 : quotedCredentialEnd(value, opening, depth, mode, fragmentStart) ?? value.length;
+      readingQuoteEnd = opening === undefined ? -1 : quotedCredentialEnd(value, opening, depth, mode, inFragment) ?? value.length;
     }
     if (readingStart === -1) continue;
     valueStarts.push(readingStart);
@@ -1140,13 +1156,19 @@ function maskQuotedCredentials(
   if (!(encoded ? /["']|%2[27]/ : /["']/).test(value)) return value;
   let masked = "";
   let cursor = 0;
-  const fragmentStart = value.indexOf("#");
+  // Whether a `#` outside the masked values comes before the current one.
+  let inFragment = false;
+  let hashScanned = 0;
   const keys = new ParameterKeys(value);
   for (let key = keys.next(); key !== undefined; key = keys.next()) {
     const opening = findQuoteOpening(value, key.valueStart, depth);
     if (opening === undefined || !isCredentialParameterKey(key.key)) continue;
-    const end = quotedCredentialEnd(value, opening, depth, mode, fragmentStart);
+    for (; hashScanned < opening.quoteIndex; hashScanned += 1) {
+      if (value[hashScanned] === "#") inFragment = true;
+    }
+    const end = quotedCredentialEnd(value, opening, depth, mode, inFragment);
     if (end === undefined) continue;
+    hashScanned = Math.max(hashScanned, end);
     masked += `${value.slice(cursor, opening.quoteIndex)}${opening.quote}${redactionMarker}${opening.quote}`;
     cursor = end;
     keys.resume(Math.max(end - 1, key.valueStart), end);
@@ -1200,8 +1222,9 @@ class ParameterKeys {
  * that closing quote can also be read as opening the later key's value, so the
  * mask runs on through that value too: the furthest reading wins. A closed
  * later value is read the same way again; an unclosed one is read unquoted, in
- * text to its free-text extent and in a URL to its parameter's end (a `#`
- * after `fragmentStart`, the URL's first `#`, is fragment data). A raw
+ * text to the furthest of its free-text extent and its extent as a URL
+ * parameter, and in a URL to its parameter's end (`#` is data when the value
+ * is `inFragment`). A raw
  * quote's glued text is part of its value. Each step starts at the previous
  * closing quote, so every character is read once.
  */
@@ -1210,7 +1233,7 @@ function quotedCredentialEnd(
   opening: { quoteIndex: number; quote: string },
   depth: number,
   mode: "text" | "reference" | "url",
-  fragmentStart: number,
+  inFragment: boolean,
 ): number | undefined {
   let { quoteIndex, quote } = opening;
   for (let later = false; ; later = true) {
@@ -1220,8 +1243,8 @@ function quotedCredentialEnd(
     if (close < 0) {
       if (later) {
         return mode === "text"
-          ? Math.max(matchCredentialValue(value, contentStart)?.end ?? contentStart, contentStart)
-          : parameterValueEnd(value, contentStart, fragmentStart !== -1 && fragmentStart < contentStart);
+          ? Math.max(matchCredentialValue(value, contentStart)?.end ?? contentStart, parameterValueEnd(value, contentStart, `&#<>"'`, true))
+          : parameterValueEnd(value, contentStart, inFragment ? "&" : "&#");
       }
       return quote.length === 3 ? ~encodedClose : matchCredentialValue(value, quoteIndex)?.end;
     }
@@ -1249,19 +1272,20 @@ function endsInCredentialKey(value: string, from: number, closeStart: number, de
 }
 
 /**
- * Where a URL parameter value that starts at `start` ends: at `&`, or at `#`
- * unless the value is already in a fragment, where `#` is data. It runs past
- * any `&` segment without a named key (`b` or `=b` in `token="a&b&view=ok`),
- * which an unclosed quote may still hold. Each character is read once.
+ * Where a URL parameter value that starts at `start` ends: at `&` or another
+ * of `ends` (`#` outside a fragment; in text also `<`, `>`, a quote and,
+ * with `whitespace`, whitespace). It runs past any `&` segment without a
+ * named key (`b` or `=b` in `token="a&b&view=ok`), which an unclosed quote may
+ * still hold. Each character is read once.
  */
-function parameterValueEnd(value: string, start: number, inFragment: boolean): number {
-  const ends = inFragment ? "&" : "&#";
+function parameterValueEnd(value: string, start: number, ends: string, whitespace = false): number {
+  const isEnd = (character: string) => ends.includes(character) || (whitespace && /\s/.test(character));
   let end = start;
   for (;;) {
-    while (end < value.length && !ends.includes(value[end])) end += 1;
+    while (end < value.length && !isEnd(value[end])) end += 1;
     if (value[end] !== "&") return end;
     let next = end + 1;
-    while (next < value.length && !`=${ends}`.includes(value[next])) next += 1;
+    while (next < value.length && value[next] !== "=" && !isEnd(value[next])) next += 1;
     // A named parameter ends the value; an empty key (`&=…`) does not.
     if (value[next] === "=" && next > end + 1) return end;
     end = next;

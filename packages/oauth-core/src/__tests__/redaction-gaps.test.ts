@@ -1138,6 +1138,28 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     }
   });
 
+  it("masks an unclosed later value in text through its URL parameter as well", () => {
+    const redacted = redactOAuthValue(
+      "see https://app.test/?status+state=%22test-left&oauthCode=%22test-oauth-code;view=test-private&next=ok statusCode=500",
+    ) as string;
+    expect(redacted).not.toMatch(/test-left|test-oauth-code|test-private/);
+    expect(redacted).toMatch(/ statusCode=500$/);
+  });
+
+  it("starts no fragment at a # inside a quoted credential value", () => {
+    expect(redactOAuthValue("/cb?%74oken=%22test-left#inner&oauthCode=%22test-oauth-code#/r?view=ok&tab=details"))
+      .toBe("/cb?%74oken=[REDACTED]#/r?view=ok&tab=details");
+    for (const quote of ['"', "'"]) {
+      expect(redactOAuthValue(`/cb?token=${quote}test-left#inner${quote}&next=https://h&code=test-left${AT}test-right#/r?view=ok&tab=details`))
+        .toBe("/cb?token=[REDACTED]&next=https://#/r?view=ok&tab=details");
+    }
+  });
+
+  it("ends a # continuation where the embedded URL ends in text", () => {
+    expect(redactOAuthValue(`see <https://app.test/?next=https://h&code=test-left${AT}test-right#test-tail> next=ok`))
+      .toBe("see <https://app.test/?next=https://> next=ok");
+  });
+
   it("masks the furthest free-text extent of every reading of an embedded authority's @", () => {
     for (const [first, second] of [["token", "state"], ["state", "token"]]) {
       const query = `https://h&${first}=test-left;${second}=b${AT}test-right test-tail statusCode=500`;
@@ -1339,6 +1361,8 @@ describe("linear-time redaction", () => {
       `see https://app.test/?https://h${`&token=a;state=b${AT}c`.repeat(Math.floor(ONE_MB / 20))} x`,
       `see ${`https://h&code=a${AT}b#c&d `.repeat(Math.floor(ONE_MB / 22))}`,
       `see https://h&code=a${AT}b#${"c&d=1".repeat(Math.floor(ONE_MB / 5))}`,
+      `/cb?${"t='a#b'&".repeat(Math.floor(ONE_MB / 9))}next=https://h&code=a${AT}b#x&view=ok`,
+      `see https://a.test/?${"x+state=%22a&code=%22b;c=d&".repeat(Math.floor(ONE_MB / 27))} x`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);
