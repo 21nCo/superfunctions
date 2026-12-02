@@ -7,12 +7,18 @@ import {
   AUTHFN_LEGACY_USER_REFERENCE_MAX_LENGTH,
   type AuthFnPlugin,
   type AuthFnPluginRuntimeContext,
+  type AuthFnPasswordHashCost,
   type AuthFnSchemaDefinition
 } from 'authfn';
 import { createAuthFnRouteMeta, readOptionalJson } from 'authfn/http/router';
 import { authenticateAccountRequest, issueSession, revokeSessionById } from 'authfn/core/sessions';
 import { resolveEnvironment } from 'authfn/core/environment';
-import { getPasswordCredentialByUserId, signInWithPassword, signUpWithPassword } from 'authfn/core/passwords';
+import {
+  assertPasswordHashCost,
+  getPasswordCredentialByUserId,
+  signInWithPassword,
+  signUpWithPassword
+} from 'authfn/core/passwords';
 import { AuthFnInvalidCredentialsError, AuthFnNotFoundError } from 'authfn/core/errors';
 import { jsonSuccess } from 'authfn/http/envelopes';
 import { assertOtpEmailBudgetConfig, completeResetPassword, sendOtpChallenge } from 'authfn/core/verifications';
@@ -38,6 +44,8 @@ export function authFnPasswordPlugin(
   // check and the published limits, so later changes to the caller's object
   // cannot make them disagree. Other options are read as before.
   const factoryOtp: PasswordPluginConfig['otp'] = config.otp ? { ...config.otp } : undefined;
+  const passwordHashCost = config.passwordHashCost === undefined ? 'current' : config.passwordHashCost;
+  assertPasswordHashCost(passwordHashCost);
   return {
     name: 'password',
     // Read by core so every OTP route applies these deprecated limits.
@@ -54,7 +62,7 @@ export function authFnPasswordPlugin(
       ...factoryOtp,
       ...readPluginRuntimeConfig<PasswordPluginRuntimeConfig>(runtime, 'password').otp
     }),
-    routes: (ctx) => createPasswordRoutes(ctx, config, factoryOtp)
+    routes: (ctx) => createPasswordRoutes(ctx, config, factoryOtp, passwordHashCost)
   };
 }
 
@@ -96,7 +104,8 @@ function createPasswordSchema(): AuthFnSchemaDefinition['schemas'] {
 function createPasswordRoutes(
   ctx: AuthFnPluginRuntimeContext,
   config: PasswordPluginConfig,
-  factoryOtp: PasswordPluginConfig['otp']
+  factoryOtp: PasswordPluginConfig['otp'],
+  passwordHashCost: AuthFnPasswordHashCost
 ): Route[] {
   const runtimeConfig = readPluginRuntimeConfig<PasswordPluginRuntimeConfig>(ctx, 'password');
   const otpConfig = {
@@ -131,7 +140,8 @@ function createPasswordRoutes(
           environment: runtime,
           authenticatedSession,
           policy: {
-            compromisedPasswordChecker: config.compromisedPasswordChecker
+            compromisedPasswordChecker: config.compromisedPasswordChecker,
+            passwordHashCost
           }
         });
         if (result.linkedExistingUser) {
@@ -204,7 +214,8 @@ function createPasswordRoutes(
         const result = await completeResetPassword(ctx.config, {
           ...otpConfig,
           passwordPolicy: {
-            compromisedPasswordChecker: config.compromisedPasswordChecker
+            compromisedPasswordChecker: config.compromisedPasswordChecker,
+            passwordHashCost
           }
         }, {
           purpose: 'reset-password',
@@ -234,6 +245,7 @@ function createPasswordRoutes(
           password: body.password ?? ''
         }, {
           requireEmailVerifiedForSignIn: config.requireEmailVerifiedForSignIn,
+          passwordHashCost,
           request
         });
         const checkCredentialAfterWrite = async (discard: () => Promise<unknown>) => {

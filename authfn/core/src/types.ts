@@ -205,6 +205,8 @@ export interface AuthFnTwoFactorChallengeRecord {
   updatedAt: Date;
 }
 
+export type AuthFnPasswordHashCost = 'current' | 'legacy';
+
 export interface AuthFnPasswordCredentialRecord {
   id: string;
   userId: string;

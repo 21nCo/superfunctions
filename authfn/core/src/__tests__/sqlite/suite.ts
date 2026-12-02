@@ -13,7 +13,7 @@ import { authFnApiKeyPlugin } from '@authfn/api-keys';
 import { authFnEmailOtpPlugin } from '@authfn/email-otp';
 import { authFnPasswordPlugin } from '@authfn/password';
 import { drizzleAdapter } from '../../../../../packages/db/src/adapters/drizzle/index.js';
-import { authfn, authFnPlugins, type AuthFnServer } from '../../index.js';
+import { authfn, authFnPlugins, type AuthFnPasswordHashCost, type AuthFnServer } from '../../index.js';
 import { migrationStatements } from './fixture.js';
 
 // Counts constant-time comparisons so the OTP case can tell how many codes
@@ -77,16 +77,20 @@ export function describeAuthFnSqliteConformance(
     beforeEach(async () => {
       harness = await createHarness();
       await harness.exec(migrationStatements);
+      auth = createServer();
+    });
+
+    function createServer(passwordHashCost?: AuthFnPasswordHashCost): AuthFnServer {
       // Wired the way docs/recipes/self-hosting-sqlite-d1 shows, plus the scope
       // registry the API-key tests request scopes from.
       const authApp = authfn({
         scopes: { bookmarks: ['read', 'write'] },
-        plugins: authFnPlugins(authFnPasswordPlugin(), authFnApiKeyPlugin())
+        plugins: authFnPlugins(authFnPasswordPlugin({ passwordHashCost }), authFnApiKeyPlugin())
       });
-      auth = authApp.createServer({
+      return authApp.createServer({
         database: drizzleAdapter({ db: harness.db, dialect: 'sqlite' })
       });
-    });
+    }
 
     afterEach(async () => {
       await harness.close();
@@ -116,6 +120,15 @@ export function describeAuthFnSqliteConformance(
       const rows = await harness.all(`SELECT * FROM "${table}" WHERE "id" = ?`, id);
       expect(rows).toHaveLength(1);
       return rows[0]!;
+    }
+
+    async function passwordCredential(userId: string): Promise<Record<string, unknown>> {
+      const credentials = await harness.all(
+        'SELECT * FROM "authfn_password_credentials" WHERE "user_id" = ?',
+        userId
+      );
+      expect(credentials).toHaveLength(1);
+      return credentials[0]!;
     }
 
     async function signUp(email: string): Promise<SignedIn> {
@@ -161,13 +174,26 @@ export function describeAuthFnSqliteConformance(
       expect(user.created_at).toBeGreaterThanOrEqual(before);
       expect(user.created_at).toBeLessThanOrEqual(after);
 
-      const credentials = await harness.all(
-        'SELECT * FROM "authfn_password_credentials" WHERE "user_id" = ?',
-        signedIn.userId
-      );
-      expect(credentials).toHaveLength(1);
-      expect(String(credentials[0]!.password_hash)).toMatch(/^scrypt\$/);
-      expect(JSON.stringify(credentials)).not.toContain(PASSWORD);
+      const credential = await passwordCredential(signedIn.userId);
+      expect(String(credential.password_hash)).toMatch(/^scrypt\$16384\$8\$5\$/);
+      expect(JSON.stringify(credential)).not.toContain(PASSWORD);
+    });
+
+    it('upgrades an existing legacy password when it signs in on the updated server', async () => {
+      const updatedServer = auth;
+      auth = createServer('legacy');
+      const email = 'legacy@example.com';
+      const { userId } = await signUp(email);
+      const previous = await passwordCredential(userId);
+      expect(String(previous.password_hash)).toMatch(/^scrypt\$16384\$8\$1\$/);
+
+      auth = updatedServer;
+      const response = await call('POST', '/sign-in/password', { body: { email, password: PASSWORD } });
+      expect(response.status).toBe(200);
+      expect(readSignedIn(response).userId).toBe(userId);
+      const upgraded = await passwordCredential(userId);
+      expect(upgraded.id).toBe(previous.id);
+      expect(String(upgraded.password_hash)).toMatch(/^scrypt\$16384\$8\$5\$/);
     });
 
     it('rejects a second sign-up for the same email and keeps a single user row', async () => {
