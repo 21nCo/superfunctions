@@ -4257,7 +4257,7 @@ describe("PR #553 review round 5: one RFC 9110 media-type scan, both passes on t
       [`${form}; p="a,b`, undefined],
       [`${form}; p="a\nb"`, undefined],
       [`${form}; p=a"b`, undefined],
-      ['"', false],
+      ['"', undefined],
       ["", false],
     ])("normal classification: %j is %s", (contentType, expected) => {
       expect(isFormBody("a=1", contentType)).toBe(expected);
@@ -4278,7 +4278,7 @@ describe("PR #553 review round 5: one RFC 9110 media-type scan, both passes on t
       return { result: isFormBody("a=1", value), reads };
     };
     it.each([
-      ["a leading quote followed by escaped quotes", (n: number) => `"${'\\"'.repeat(n)}`, false],
+      ["a leading quote followed by escaped quotes", (n: number) => `"${'\\"'.repeat(n)}`, undefined],
       ["a form type with an unterminated quoted value of escaped quotes", (n: number) => `${form}; p="${'\\"'.repeat(n)}`, undefined],
       ["a form type with commas in a quoted value", (n: number) => `${form}; p="${"a,".repeat(n)}"`, true],
       ["a form type with commas and types in a quoted value", (n: number) => `${form}; p="${"x, text/plain; q=1".repeat(n)}"`, "both"],
@@ -4388,11 +4388,27 @@ describe("PR #553 review round 5, delta review: a real union of both readings, a
     const registry = createCredentialRegistry();
     registry.add(host);
     // As written, beside a character that expands when lowercased (delta review 5), and with a full-width letter the host parser folds.
-    for (const body of ["a=1&note=see https://Test-Host-Value.Example.Test/x for more&ok=2", "a=1&note=\u0130 see https://Test-Host-Value.Example.Test/x for more&ok=2", "a=1&note=see https://\uff34est-Host-Value.Example.Test/x for more&ok=2"]) {
+    // ...and percent-escaped or with an ideographic full stop (delta review 6): the text pass's own edits are merged, not reconstructed.
+    for (const body of ["a=1&note=see https://Test-Host-Value.Example.Test/x for more&ok=2", "a=1&note=\u0130 see https://Test-Host-Value.Example.Test/x for more&ok=2", "a=1&note=see https://\uff34est-Host-Value.Example.Test/x for more&ok=2", "a=1&note=see https://%54est-Host-Value.Example.Test/x for more&ok=2", "a=1&note=see https://test-host-value\u3002example.test/x for more&ok=2"]) {
       const out = redactBody(body, { contentType: `${form}; p="a, text/plain"`, registry })!;
       expect(out.normalize("NFKC").toLowerCase()).not.toContain(host);
       expect(out).toMatch(/^a=1&note=.*see https:\/\/.*&ok=2$/);
     }
+  });
+
+  it("an internationalized host registered in its ASCII form is masked where prose writes it in Unicode, and a registered host's other-case spelling as a plain field value is kept (delta review 6)", () => {
+    const registry = createCredentialRegistry();
+    registry.add("xn--bcher-kva.example.test");
+    const out = redactBody("a=1&note=see https://b\u00fccher.example.test/x for more&ok=2", { contentType: `${form}; p="a, text/plain"`, registry })!;
+    expect(out).not.toContain("b\u00fccher");
+    const plain = createCredentialRegistry();
+    plain.add(`${word("test", "host", "value")}.example.test`);
+    expect(redactBody("a=1&host=Test-Host-Value.Example.Test&ok=2", { contentType: `${form}; p="a, text/plain"`, registry: plain })).toBe("a=1&host=Test-Host-Value.Example.Test&ok=2");
+  });
+
+  it.each([`text/plain; p=a"b`, `text/plain, "unfinished`, `text/plain; bad; p="unfinished`])("a malformed list holding a quote (%s) is ambiguous (delta review 6)", (contentType) => {
+    expect(isFormBody("a=1", contentType)).toBeUndefined();
+    expect(redactBody(`safe=1&control%2Dflag=${value}&ok=2`, { contentType, redactHeaders: ["control-flag"] })).toBe(REDACTED);
   });
 
   it("an unterminated quote is ambiguous whatever the type: the body is withheld and collection is incomplete (delta review 5)", () => {
