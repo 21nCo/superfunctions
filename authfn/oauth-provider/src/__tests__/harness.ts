@@ -250,7 +250,7 @@ export async function setupProvider(
   const consents: OAuthConsentInput[] = [];
   const logins: OAuthLoginRequiredInput[] = [];
   const verifications: OAuthDeviceVerificationInput[] = [];
-  const createInstance = () => app().createServer({
+  const createInstance = (registration = options.registration) => app().createServer({
     database: control.database,
     ...(options.credentialPlacement
       ? { environment: authFnMultiRegionEnvironment({ credentialPlacement: options.credentialPlacement }) }
@@ -259,7 +259,7 @@ export async function setupProvider(
       oauthProvider: {
         clients: [RFC6749_CLIENT, MCP_HOST, RHOMBUS, ...(options.clients ?? [])],
         resources: RESOURCES,
-        registration: options.registration,
+        registration,
         deviceAuthorization: options.device && {
           ...options.device,
           verification: (input) => {
@@ -414,9 +414,12 @@ export async function setupProvider(
     revoke,
     register,
     obtainTokens,
-    /** Another server instance on the same storage and clock, with its own in-memory state. */
-    instance: () => {
-      const other = createInstance();
+    /**
+     * Another server instance on the same storage and clock, with its own
+     * in-memory state and optionally another registration config.
+     */
+    instance: (registration?: OAuthClientRegistrationConfig) => {
+      const other = createInstance(registration ?? options.registration);
       return (path: string, init?: RequestInit) => other.router.handle(new Request(`${ORIGIN}${path}`, init));
     },
     advance: (seconds: number) => {

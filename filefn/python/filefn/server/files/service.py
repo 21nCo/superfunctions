@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from .. import errors
 from ..authz.grant_expiry import is_grant_expired
 from ..authz.ownership import is_anonymous_principal, is_file_owner
+from ..downloads import ProxyDownloadResponse, build_download_headers
 from ..events import FileFnEventEmitter, create_file_deleted_event
 from ..models import FileProviderContext, FileRecord, FileVersionRecord, Visibility
 from ..policies import resolve_artifact_storage_target, resolve_storage_target
@@ -405,13 +406,39 @@ class FileService:
         version_id: Optional[str],
         ctx: FileProviderContext,
     ) -> Dict[str, Any]:
+        file, version = await self._get_readable_version(file_id, version_id, ctx)
+        stream = await self.storage.open_download_stream(
+            key=version.storageKey, target=self._file_storage_target(file.policy)
+        )
+        return {"stream": stream, "contentType": version.mimeType, "size": version.size}
+
+    async def get_proxy_download_response(
+        self,
+        file_id: str,
+        version_id: Optional[str],
+        ctx: FileProviderContext,
+    ) -> ProxyDownloadResponse:
+        """The file's bytes with safe download headers, for a host's authenticated
+        ``/proxy/files/...`` route: inline only for INLINE_SAFE_CONTENT_TYPES,
+        otherwise an ``application/octet-stream`` attachment named after the file."""
+        file, version = await self._get_readable_version(file_id, version_id, ctx)
+        # Built before the stream opens, so a failure here leaves nothing open.
+        headers = build_download_headers(version.mimeType, version.size, file.name)
+        stream = await self.storage.open_download_stream(
+            key=version.storageKey, target=self._file_storage_target(file.policy)
+        )
+        return ProxyDownloadResponse(stream=stream, headers=headers)
+
+    async def _get_readable_version(
+        self,
+        file_id: str,
+        version_id: Optional[str],
+        ctx: FileProviderContext,
+    ) -> Tuple[FileRecord, FileVersionRecord]:
         file = await self.get_file(file_id, ctx)
         target_version_id = version_id or file.currentVersionId
         version = await self._get_bound_version(file_id, target_version_id)
-        storage_target = self._file_storage_target(file.policy)
-
-        stream = await self.storage.open_download_stream(key=version.storageKey, target=storage_target)
-        return {"stream": stream, "contentType": version.mimeType, "size": version.size}
+        return file, version
 
     async def delete_file(self, file_id: str, ctx: FileProviderContext) -> None:
         file = await self._get_file_record(file_id)

@@ -164,13 +164,10 @@ const PRIVATE_USE_SCHEME = /^[a-z][a-z0-9+-]*(?:\.[a-z0-9+-]+)+:$/;
  * duplicate.
  */
 export function isAllowedRedirectUri(value: unknown): value is string {
-  if (!isAbsoluteUriWithoutFragment(value) || !isVisibleAscii(value)) {
+  if (!hasRedirectUriShape(value)) {
     return false;
   }
   const url = new URL(value);
-  if (RESPONSE_PARAMETERS.some((name) => url.searchParams.has(name))) {
-    return false;
-  }
   if (url.protocol === 'https:') {
     return isWrittenAsOrigin(value, url);
   }
@@ -178,6 +175,18 @@ export function isAllowedRedirectUri(value: unknown): value is string {
     return LOOPBACK_HOSTS.has(url.hostname) && isWrittenAsOrigin(value, url);
   }
   return PRIVATE_USE_SCHEME.test(url.protocol);
+}
+
+/**
+ * What every redirect URI needs, whatever its scheme: absolute, without a
+ * fragment, in visible ASCII, and with no response parameter in its query.
+ */
+export function hasRedirectUriShape(value: unknown): value is string {
+  if (!isAbsoluteUriWithoutFragment(value) || !isVisibleAscii(value)) {
+    return false;
+  }
+  const url = new URL(value);
+  return !RESPONSE_PARAMETERS.some((name) => url.searchParams.has(name));
 }
 
 /**

@@ -8,7 +8,7 @@ import type { DatafnSchema } from "../core-types.js";
 import { errorResponse } from "../http/errors.js";
 import { jsonResponse, getBodyFromContext } from "../http/json.js";
 import type { Route } from "@superfunctions/http";
-import type { DatafnLogger } from "../logger.js";
+import { describeError, logWithoutFailing, type DatafnLogger } from "../logger.js";
 
 /**
  * SEC-010: Sanitize a URL path segment against path traversal attacks.
@@ -347,7 +347,10 @@ export function createRestRoutes<TContext>(
           if (err.code === "DFQL_UNKNOWN_RESOURCE") {
             return errorResponse(err, 400);
           }
-          logger?.error("REST DELETE failed", { error: String(err), resource, operation: "rest-delete" });
+          logWithoutFailing(logger, "error", "REST DELETE failed", { error: describeError(err), resource, operation: "rest-delete" }, {
+            message: "DataFn logger failed to record a REST DELETE failure",
+            context: { resource, operation: "rest-delete" },
+          });
           return errorResponse(err);
         }
       },

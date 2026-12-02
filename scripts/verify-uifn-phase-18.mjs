@@ -107,6 +107,8 @@ const commands = [
   [npm, ['--workspace', '@uifn/core', 'run', 'test']],
   [npm, ['--workspace', '@uifn/components', 'run', 'typecheck']],
   [npm, ['--workspace', '@uifn/components', 'run', 'test']],
+  // Storybook imports the @uifn/registry package, whose workspace link resolves to its built dist.
+  [npm, ['--workspace', '@uifn/registry', 'run', 'build']],
   [npm, ['--workspace', '@uifn/storybook', 'run', 'typecheck']],
   [npm, ['--workspace', '@uifn/storybook', 'run', 'test']],
   [npm, ['--workspace', '@uifn/storybook', 'run', 'build:workbenches']],

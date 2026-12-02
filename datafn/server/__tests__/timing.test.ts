@@ -119,6 +119,42 @@ describe("createTimingEmitter", () => {
     );
   });
 
+  it("reports an unprintable error, or an asynchronous rejection, from onTiming without throwing", async () => {
+    const event = { endpoint: "/test", phases: { total: 0 }, totalMs: 0, timestamp: "" };
+    const mockLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+    const throwsUnprintable = createTimingEmitter({
+      timing: true,
+      onTiming: () => {
+        throw Object.create(null);
+      },
+    }, mockLogger);
+    expect(() => throwsUnprintable!(event)).not.toThrow();
+    expect(mockLogger.warn).toHaveBeenCalledWith("Timing handler error", expect.objectContaining({ error: "unprintable error" }));
+
+    const rejects = createTimingEmitter({
+      timing: true,
+      onTiming: (async () => {
+        throw new Error("test-timing-rejection");
+      }) as unknown as (event: ExecutionTimingEvent) => void,
+    }, mockLogger);
+    rejects!(event);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mockLogger.warn).toHaveBeenCalledWith("Timing handler error", expect.objectContaining({ error: "Error: test-timing-rejection" }));
+  });
+
+  it("never throws when the logger fails while recording timing or a handler error", () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fail = () => {
+      throw new Error("test-logger-failure");
+    };
+    const failingLogger = { info: fail, warn: fail, error: fail, debug: fail };
+    const event = { endpoint: "/test", phases: { total: 0 }, totalMs: 0, timestamp: "" };
+    expect(() => createTimingEmitter({ timing: true }, failingLogger)!(event)).not.toThrow();
+    expect(() => createTimingEmitter({ timing: true, onTiming: fail }, failingLogger)!(event)).not.toThrow();
+    expect(consoleError).toHaveBeenCalledTimes(2);
+    consoleError.mockRestore();
+  });
+
   it("uses logger.debug as default handler", () => {
     const mockLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
     const emitter = createTimingEmitter({ timing: true }, mockLogger);
