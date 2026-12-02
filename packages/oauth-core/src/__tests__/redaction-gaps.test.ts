@@ -1166,6 +1166,20 @@ describe("one parameter segmentation for quoted values and embedded authorities"
     expect(redactOAuthValue('/cb;token="code="?view=ok')).toBe('/cb;token="[REDACTED]"?view=ok');
   });
 
+  it("reads escaped and padded quotes alike in the fragment state and the quote pass", () => {
+    expect(redactOAuthValue(`/cb?token="test-first\\"&token="#/r?next=https://h&code=test-left${AT}test-right#test-tail&view=ok`))
+      .toBe("/cb?token=[REDACTED]#/r?next=https://&view=ok");
+    expect(redactOAuthValue(`/cb?token=+"test-first#inner"&next=https://h&code=test-left${AT}test-right#/r?view=ok&tab=details`))
+      .toBe("/cb?token=[REDACTED]&next=https://#/r?view=ok&tab=details");
+  });
+
+  it("reads an unclosed later encoded quote in text as part of its value", () => {
+    for (const later of ["%74oken=%22'test-oauth-code'#test-suffix", "oauthCode=%22"]) {
+      expect(redactOAuthValue(`see https://app.test/ %74oken=%22test-left&${later} statusCode=500`))
+        .toBe("see https://app.test/ %74oken=%22[REDACTED]%22 statusCode=500");
+    }
+  });
+
   it("masks the furthest free-text extent of every reading of an embedded authority's @", () => {
     for (const [first, second] of [["token", "state"], ["state", "token"]]) {
       const query = `https://h&${first}=test-left;${second}=b${AT}test-right test-tail statusCode=500`;
@@ -1370,6 +1384,7 @@ describe("linear-time redaction", () => {
       `/cb?${"t='a#b'&".repeat(Math.floor(ONE_MB / 9))}next=https://h&code=a${AT}b#x&view=ok`,
       `see https://a.test/?${"x+state=%22a&code=%22b;c=d&".repeat(Math.floor(ONE_MB / 27))} x`,
       `see ${`<https://app.test/?next=https://h&%74oken=a${AT}b#c>`.repeat(Math.floor(ONE_MB / 48))}`,
+      `see ${`<?demo+://h&token+=a${AT}b#c>`.repeat(Math.floor(ONE_MB / 26))}`,
     ]) {
       const { elapsed } = timed(value);
       expect(elapsed).toBeLessThan(BOUND_MS);

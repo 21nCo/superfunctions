@@ -707,12 +707,26 @@ function matchCredentialValue(
  * text up to a line break or a separator run before the next letter-led key,
  * as an unquoted value does, and stops before any credential key inside it,
  * so that key is masked on its own. One forward scan reads each character
- * once, so the redaction stays linear. It ends at `limit` at the latest.
+ * once, so the redaction stays linear. It ends at `limit` at the latest;
+ * callers that scan forward share `search` across calls.
  */
-function gluedValueEnd(text: string, start: number, limit = text.length): number {
+function gluedValueEnd(
+  text: string,
+  start: number,
+  limit = text.length,
+  search: { from: number; next: number } = { from: 0, next: -1 },
+): number {
   // Start at the closing quote, which can lead the first glued key.
   GLUED_SCAN.lastIndex = start - 1;
-  for (let match = GLUED_SCAN.exec(text); match !== null; match = GLUED_SCAN.exec(text)) {
+  for (;;) {
+    // `search` remembers that no key starts in [from, next), so a search
+    // that a previous call already ran past `limit` is not run again.
+    const from = GLUED_SCAN.lastIndex;
+    if (search.from <= from && from <= search.next && search.next >= limit) return limit;
+    const match = GLUED_SCAN.exec(text);
+    search.from = from;
+    search.next = match === null ? text.length : match.index;
+    if (match === null) break;
     if (match.index >= limit) return limit;
     if (match[1] !== undefined) return match.index;
     const keyStart = match.index + match[2].length;
@@ -953,10 +967,13 @@ function stripEmbeddedUserinfo(
   let lastHash = -1;
   let lastBreak = -1;
   let quoted = "";
+  let escaped = false;
+  let afterEquals = false;
   let segmentStart = 0;
   let equalsKeyStart = 0;
   // The next `<`, `>` or quote, where a URL in text ends; read forward once.
   let urlEnd = -1;
+  const gluedSearch = { from: 0, next: -1 };
   let scanned = 0;
   let stripped = "";
   let cursor = 0;
@@ -983,11 +1000,13 @@ function stripEmbeddedUserinfo(
     for (; scanned < schemeStart; scanned += 1) {
       const character = value[scanned];
       if (quoted !== "") {
-        if (character === quoted) quoted = "";
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === quoted) quoted = "";
       } else if (character === "#") {
         lastHash = scanned;
       } else if (
-        mode !== "text" && (character === '"' || character === "'") && value[scanned - 1] === "=" &&
+        mode !== "text" && (character === '"' || character === "'") && afterEquals &&
         isCredentialParameterKey(value.slice(equalsKeyStart, scanned - 1), depth < MAX_DECODE_LAYERS)
       ) {
         quoted = character;
@@ -995,6 +1014,8 @@ function stripEmbeddedUserinfo(
         lastBreak = scanned;
       }
       if (character === "=") equalsKeyStart = segmentStart;
+      if (character === "=" || (afterEquals && " \t+".includes(character))) afterEquals = quoted === "";
+      else afterEquals = false;
       if (PARAMETER_KEY_DELIMITERS.includes(character)) segmentStart = scanned + 1;
     }
     const inFragment = lastHash > lastBreak;
@@ -1014,7 +1035,7 @@ function stripEmbeddedUserinfo(
         while (urlEnd < value.length && !`<>"'`.includes(value[urlEnd])) urlEnd += 1;
       }
       let extent = value[end] === "#"
-        ? gluedValueEnd(value, end + 1, urlEnd)
+        ? gluedValueEnd(value, end + 1, urlEnd, gluedSearch)
         : Math.max(end, ...removal.valueStarts.map((start) => matchCredentialValue(value, start)?.end ?? end));
       // A later key keeps its delimiter (`&token=`), so no marker is glued to it.
       if (extent > end && /[a-z0-9_-]/i.test(value.charAt(extent)) && /[^a-z0-9_-]/i.test(value[extent - 1])) {
@@ -1253,7 +1274,7 @@ function quotedCredentialEnd(
     if (close < 0) {
       if (later) {
         return mode === "text"
-          ? Math.max(matchCredentialValue(value, contentStart)?.end ?? contentStart, parameterValueEnd(value, contentStart, `&#<>"'`, true))
+          ? Math.max(laterTextValueEnd(value, quoteIndex, contentStart), parameterValueEnd(value, contentStart, `&#<>"'`, true))
           : parameterValueEnd(value, contentStart, inFragment ? "&" : "&#");
       }
       return quote.length === 3 ? ~encodedClose : matchCredentialValue(value, quoteIndex)?.end;
@@ -1265,6 +1286,17 @@ function quotedCredentialEnd(
     quoteIndex = closeStart;
     quote = value.slice(closeStart, close);
   }
+}
+
+/**
+ * Where an unclosed later value opened at `quoteIndex` ends in text, read
+ * unquoted: an encoded quote (`%22…`) is part of the text, and after a raw
+ * quote the value is empty at whitespace, so no later field is taken.
+ */
+function laterTextValueEnd(value: string, quoteIndex: number, contentStart: number): number {
+  if (contentStart - quoteIndex === 1 && /\s/.test(value.charAt(contentStart))) return contentStart;
+  const start = contentStart - quoteIndex === 3 ? quoteIndex : contentStart;
+  return Math.max(matchCredentialValue(value, start)?.end ?? contentStart, contentStart);
 }
 
 /**
