@@ -1097,29 +1097,32 @@ const REPLAY_GRANT_READS = 100;
 
 /** One replay's reads of a principal's active grants, per surviving namespace and principal. */
 type ReplayGrants = Map<string, Promise<Record<string, unknown>[]>>;
+/** Thrown, and shared through ReplayGrants, for a read that leaves a plan part pending. */
+const PLAN_PART_PENDING = new Error("pending");
 
 /**
  * Whether what `part` records is so: each held row it names is gone, and the
  * actor holds none of its lost grants (each one's principal is no longer the
  * actor's, or no active grant like it is left). A missing table counts as
- * empty only when it is the part's own (the held rows', or the grants'); any
- * other table that cannot be read, or a principal past the replay's reads,
- * leaves the part pending.
+ * empty only when the error names the part's own table (the held rows', or
+ * the grants'); any other table that cannot be read leaves the part pending.
+ * Null: a principal past the replay's reads, so the part was not inspected.
  */
-async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocation | HeldChangePart, grants: ReplayGrants): Promise<boolean> {
+async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocation | HeldChangePart, grants: ReplayGrants): Promise<boolean | null> {
   const { db } = input;
-  const pending = new Error("pending");
-  const read = async <T>(work: () => Promise<T>, empty: T, own: boolean): Promise<T> => {
+  const read = async <T>(work: () => Promise<T>, empty: T, own?: string): Promise<T> => {
     try {
       return await work();
     } catch (error) {
       if (!isMissingTableError(error)) throw error;
-      if (!own || errorChainMatches(error, new Set(), /no table mapping for model|no model mapping for/i)) throw pending;
+      const names = own && new RegExp(`(?<![\\w$])${own.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w$])`);
+      if (!names || !errorChainMatches(error, new Set(), names) ||
+        errorChainMatches(error, new Set(), /no table mapping for model|no model mapping for/i)) throw PLAN_PART_PENDING;
       return empty;
     }
   };
   const left = (model: string, where: Parameters<Adapter["findMany"]>[0]["where"]) =>
-    read(() => db.findMany<Record<string, unknown>>({ model, where, namespace: part.namespace }), [], true);
+    read(() => db.findMany<Record<string, unknown>>({ model, where, namespace: part.namespace }), [], model);
   try {
     if ("changes" in part) {
       for (const resource of new Set(part.changes.map((change) => change.resource))) {
@@ -1134,7 +1137,7 @@ async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocati
     for (const principal of new Set(part.lostGrants.map((grant) => String(grant.principalId)))) {
       const key = JSON.stringify([part.namespace, principal]);
       if (!grants.has(key)) {
-        if (grants.size >= REPLAY_GRANT_READS) return false;
+        if (grants.size >= REPLAY_GRANT_READS) return null;
         grants.set(key, left(GLOBAL_PERMISSIONS_TABLE, [{ field: "principalId", operator: "eq", value: principal }])
           .then((rows) => rows.filter((row) => row.revokedAt === undefined || row.revokedAt === null)));
       }
@@ -1146,11 +1149,11 @@ async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocati
     if (kept.size === 0) return true;
     const held = (await resolveEffectivePrincipals({
       namespace: part.namespace, actorId: part.actorId,
-      store: adapterPrincipalStore(db, { read: (_model, _namespace, work, empty) => read(work, empty, false) }),
+      store: adapterPrincipalStore(db, { read: (_model, _namespace, work, empty) => read(work, empty) }),
     })).effectivePrincipals;
     return !held.some((principal) => kept.has(principal));
   } catch (error) {
-    if (error === pending) return false;
+    if (error === PLAN_PART_PENDING) return false;
     // As in planRevocations: such an actor reads nothing there.
     if (error instanceof DatafnExecutionError && error.code === "DFQL_INVALID") return true;
     throw error;
@@ -1163,14 +1166,22 @@ async function planPartSettled(input: NamespaceEraseInput, part: PlannedRevocati
  * already gone), deleting each part once recorded, so a retry records none
  * twice. A part another call wrote since is still to be recorded; one whose
  * rows are still there (an earlier call, for other principals, stopped
- * before removing them) stays pending.
+ * before removing them) stays pending, counted in `deferred` so the next
+ * call reaches the parts behind it first.
  */
 async function replayPlan(input: NamespaceEraseInput): Promise<void> {
   const grants: ReplayGrants = new Map();
-  for (const row of await input.db.internal.findMany(IDEMPOTENCY_TABLE, planWhere(input.namespace))) {
-    const part = JSON.parse(String(row.result)) as PlannedRevocation | HeldChangePart;
-    if (!(await planPartSettled(input, part, grants))) continue;
-    const drop = () => input.db.internal.delete(IDEMPOTENCY_TABLE, [...planWhere(input.namespace), { field: "id", op: "eq", value: row.id }]);
+  const rows = (await input.db.internal.findMany(IDEMPOTENCY_TABLE, planWhere(input.namespace)))
+    .map((row) => ({ row, part: JSON.parse(String(row.result)) as (PlannedRevocation | HeldChangePart) & { deferred?: number } }))
+    .sort((a, b) => (a.part.deferred ?? 0) - (b.part.deferred ?? 0));
+  for (const { row, part } of rows) {
+    const where = [...planWhere(input.namespace), { field: "id", op: "eq" as const, value: row.id }];
+    const settled = await planPartSettled(input, part, grants);
+    if (settled === false) {
+      await input.db.internal.update(IDEMPOTENCY_TABLE, where, { result: JSON.stringify({ ...part, deferred: (part.deferred ?? 0) + 1 }) });
+    }
+    if (!settled) continue;
+    const drop = () => input.db.internal.delete(IDEMPOTENCY_TABLE, where);
     if ("changes" in part) {
       await input.recordDeletes(part.namespace, part.changes);
       await drop();

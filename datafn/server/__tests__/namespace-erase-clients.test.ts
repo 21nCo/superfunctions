@@ -1494,6 +1494,57 @@ describe("DATA-98 eraseNamespace: cursors, search, plan and wake-ups", () => {
       }
     });
 
+    it("reaches, on the next call, a settled part behind parts still unsettled that took the read limit", async () => {
+      const inner = memoryAdapter();
+      const { server } = await setup({}, inner);
+      try {
+        await ensureInternalTable(inner, "__datafn_idempotency");
+        for (let index = 0; index < 100; index++) {
+          await inner.create({ model: "__datafn_permissions_global", data: {
+            id: `grant-${index}`, __ns: "user:bob", resourceType: "notes", resourceNs: "user:bob", resourceId: "note_team", principalId: `team:${index}`, level: "viewer",
+          } });
+          await inner.create({ model: "__datafn_principal_memberships", data: { id: `membership-${index}`, __ns: "user:bob", actorId: "erin", principalId: `team:${index}` } });
+          await writePart(inner, index, revocation(`team:${index}`));
+        }
+        await writePart(inner, 100, revocation("team:gone"));
+
+        expect((await server.eraseNamespace("org:acme")).pendingPlanParts).toBe(101);
+        expect(await revocationsIn(inner)).toBe(0);
+
+        expect((await server.eraseNamespace("org:acme")).pendingPlanParts).toBe(100);
+        expect(await revocationsIn(inner)).toBe(1);
+      } finally {
+        await server.close();
+      }
+    });
+
+    it("leaves pending every part whose grants read fails on another missing table, and records the others", async () => {
+      const inner = memoryAdapter();
+      const database = new Proxy(inner, {
+        get: (target, property, receiver) => property !== "findMany" ? Reflect.get(target, property, receiver)
+          : async (params: Parameters<Adapter["findMany"]>[0]) => {
+            // A grant view whose backing table is gone.
+            if (params.model === "__datafn_permissions_global" && params.namespace === "user:bob") throw new Error("no such table: main.unavailable_dependency");
+            return target.findMany(params);
+          },
+      }) as Adapter;
+      const { server } = await setup({}, database);
+      try {
+        await ensureInternalTable(inner, "__datafn_idempotency");
+        await writePart(inner, 0, revocation("team:x"));
+        await writePart(inner, 1, revocation("team:x"));
+        await writePart(inner, 2, { namespace: "user:bob", changes: [{ resource: "__datafn_principal_memberships", id: "membership-gone", record: { id: "membership-gone" } }] });
+
+        expect((await server.eraseNamespace("org:acme")).pendingPlanParts).toBe(2);
+
+        expect(await revocationsIn(inner)).toBe(0);
+        expect((await inner.internal.findMany("__datafn_changes", [{ field: "namespace", op: "eq", value: "user:bob" }]))
+          .map((change) => change.record_id)).toEqual(["membership-gone"]);
+      } finally {
+        await server.close();
+      }
+    });
+
     it.each([
       ["a membership table it cannot read", "viewer", true],
       ["a grant still there whose level changed", "editor", false],
