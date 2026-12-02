@@ -67,8 +67,8 @@ export interface AuthFnCredentialPlacementSource {
   /**
    * Records that a revoked or rotated credential's hash is retired in the
    * cell's configured index (this run retired it, or found it retired), so a
-   * later revocation need not wait on it again. Not called for a backfill
-   * into another index. Best effort: awaited at most
+   * later revocation need not wait on it again (before the cell opts in, in
+   * the backfill's target). Not called for a backfill into another index. Best effort: awaited at most
    * `AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS`, and a failure is ignored.
    */
   recordRetired?(credential: AuthFnStoredCredentialState, now: Date): Promise<void>;
@@ -644,8 +644,10 @@ export async function backfillAuthFnCredentialPlacements(
   if (!placement) {
     throw new AuthFnConfigError('AuthFn credential placement backfill requires credentialPlacement');
   }
-  // Retirement is recorded on stored rows only for the cell's own index, the one its revocations retire from.
-  const recordsRetirement = !options.placement || options.placement.index === cellIndexOf(config);
+  // Retirement is recorded on stored rows only for the cell's own index, the one its revocations
+  // retire from; before the cell opts in, the backfill's target is the index it will use.
+  const cellIndex = options.placement ? cellIndexOf(config) : placement.index;
+  const recordsRetirement = cellIndex === null || cellIndex === placement.index;
   const pageSize = options.pageSize ?? DEFAULT_BACKFILL_PAGE_SIZE;
   if (!Number.isInteger(pageSize) || pageSize < 1) {
     throw new AuthFnConfigError('AuthFn credential placement backfill pageSize must be a positive integer');

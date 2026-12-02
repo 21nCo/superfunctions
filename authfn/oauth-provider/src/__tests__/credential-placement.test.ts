@@ -764,11 +764,12 @@ describe('OAuth provider credential placements', () => {
     expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
   }, 30_000);
 
-  it('revokes a grant without waiting on rotation history a backfill already retired', async () => {
+  it.each(['opted-in', 'pre-opt-in'] as const)(
+    'revokes a grant without waiting on rotation history a backfill already retired (%s backfill)',
+    async (backfill) => {
     const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };
     const retireLatencyMs = { value: 0 };
-    const failRetiresOf = new Set<string>();
-    const { index, us, cellConfig } = await createCells({ retires, retireLatencyMs, failRetiresOf });
+    const { index, us, cellConfig, runtimeConfig } = await createCells({ retires, retireLatencyMs });
     let tokens = await us.obtainTokens();
     const spent: string[] = [];
     // Rotations whose own retirement was never confirmed, as before the cell opted in.
@@ -782,12 +783,17 @@ describe('OAuth provider credential placements', () => {
     // A backfill into another index records nothing: this cell's index still routes the spent tokens.
     const other = createIndex().index;
     await backfillAuthFnCredentialPlacements(cellConfig(us), { placement: { index: other, identityKeyForUserId: idOf }, now: us.now });
-    failRetiresOf.add(hashAuthFnCredential(spent[0]));
-    expect((await withinRetirementDeadline(() => us.revoke(tokens.refresh_token))).status).toBe(503);
-    expect(await index.resolve(hashAuthFnCredential(spent[0]))).toMatchObject({ identityKey: idOf(us.user.id) });
-    failRetiresOf.clear();
-    // The cell's own backfill retires the rest and records them.
-    await backfillAuthFnCredentialPlacements(cellConfig(us), { now: us.now });
+    for (const token of spent) {
+      expect(await index.resolve(hashAuthFnCredential(token))).toMatchObject({ identityKey: idOf(us.user.id) });
+      expect((await findToken(runtimeConfig(us), token))?.revokedAt ?? null).toBeNull();
+    }
+    // The cell's own backfill retires the rest and records them, also one run before the cell opts in.
+    await (backfill === 'opted-in'
+      ? backfillAuthFnCredentialPlacements(cellConfig(us), { now: us.now })
+      : backfillAuthFnCredentialPlacements(
+        { database: us.database, namespace: 'authfn', plugins: [authFnOAuthProviderPlugin()] } as unknown as AuthFnRuntimeConfig,
+        { placement: { index, identityKeyForUserId: idOf }, now: us.now }
+      ));
     for (const token of spent) expect(await index.resolve(hashAuthFnCredential(token))).toBeNull();
     retireLatencyMs.value = 100;
 
@@ -796,7 +802,9 @@ describe('OAuth provider credential placements', () => {
     // Only the current access and refresh tokens are awaited (20 backfilled rotations would take over 2 s).
     expect(performance.now() - started).toBeLessThan(1_000);
     expect(await index.resolve(hashAuthFnCredential(tokens.refresh_token))).toBeNull();
-  }, 30_000);
+    },
+    30_000
+  );
 
   it.each(['reject', 'throw', 'stall'] as const)(
     'retires every inventory chunk a disconnect could read when another chunk\'s read %ss',
