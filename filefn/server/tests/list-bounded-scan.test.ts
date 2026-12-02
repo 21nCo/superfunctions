@@ -19,7 +19,7 @@ interface CountingDbOptions {
   maxBoundValues?: number;
   /** Compare `eq` on these `files` fields case-insensitively, like a `_ci` collation. */
   caseInsensitive?: string[];
-  /** Order and compare `files.fileId` with this collation, as a store at a locale collation does. */
+  /** Order, compare and match (`in`) `files.fileId` with this collation, as a store at a locale collation does. */
   fileIdCollation?: (a: string, b: string) => number;
   /** Refuse a bound string holding NUL, as Postgres refuses it in a text parameter. */
   refuseNul?: boolean;
@@ -46,10 +46,13 @@ function countingDb(options: CountingDbOptions = {}) {
   /** Whether the double compares this clause itself instead of the memory adapter. */
   const ownClause = (clause: WhereClause) =>
     (clause.operator === 'eq' && loose.has(clause.field))
-    || (collate !== undefined && clause.field === 'fileId' && (clause.operator === 'gt' || clause.operator === 'lt'));
+    || (collate !== undefined && clause.field === 'fileId' && ['gt', 'lt', 'in'].includes(clause.operator));
   function matches(row: Record<string, unknown>, clause: WhereClause): boolean {
     if (clause.operator === 'eq') {
       return String(row[clause.field] ?? '').toLowerCase() === String(clause.value ?? '').toLowerCase();
+    }
+    if (clause.operator === 'in') {
+      return (clause.value as unknown[]).some((value) => collate!(String(row.fileId), String(value)) === 0);
     }
     const order = collate!(String(row.fileId), String(clause.value));
     return clause.operator === 'gt' ? order > 0 : order < 0;
@@ -507,7 +510,7 @@ describe('listFiles with the built-in read rules on large or unusual stores (FIL
     if (limit === 100) expect(pages.flat()).toEqual(expected);
     else expect(pages.flat()).toEqual(expected.slice(0, 5));
     // Two rows (one or two reads) per stream to find its head, then about two
-    // rows and one tie query and count per listed row, never a full page per
+    // rows and one tie query per listed row, never a full page per
     // grant chunk. Granted rows are confirmed by grant reads of up to 90 IDs:
     // the two lookups, then two per confirmed chunk.
     for (const { fileRows, fileQueries, grantQueries } of perPage) {
@@ -519,20 +522,29 @@ describe('listFiles with the built-in read rules on large or unusual stores (FIL
 
   // A tied head deleted while the store orders the heads (here, right before
   // the tie query) must not decide the order: rows after it in its stream may
-  // sort before the other heads.
+  // sort before the other heads. Order and presence come from one read, so a
+  // head created again under its ID (newer) right after that read changes
+  // nothing either.
   it.each([
-    { rule: 'own', limit: 1 },
-    { rule: 'own', limit: 2 },
-    { rule: 'grant', limit: 1 },
-    { rule: 'grant', limit: 2 },
-  ])('lists every unchanged file once when a tied $rule head is deleted during the tie query (limit $limit)', async ({ rule, limit }) => {
+    { rule: 'own', limit: 1, recreated: false },
+    { rule: 'own', limit: 2, recreated: false },
+    { rule: 'grant', limit: 1, recreated: false },
+    { rule: 'grant', limit: 2, recreated: false },
+    { rule: 'own', limit: 1, recreated: true },
+    { rule: 'own', limit: 2, recreated: true },
+    { rule: 'grant', limit: 1, recreated: true },
+  ])('lists every unchanged file once when a tied $rule head is deleted during the tie query (limit $limit, re-created after it: $recreated)', async ({ rule, limit, recreated }) => {
     let deleted = false;
+    let restored = !recreated;
     const counting = countingDb({
       async beforeFileRead(params) {
         const ids = params.where?.find((clause) => clause.field === 'fileId' && clause.operator === 'in')?.value;
         if (!deleted && params.select && Array.isArray(ids) && ids.includes('file_a')) {
           deleted = true;
           await counting.db.delete({ model: 'files', where: [{ field: 'fileId', operator: 'eq', value: 'file_a' }], namespace: NAMESPACE });
+        } else if (deleted && !restored) {
+          restored = true;
+          await seed(counting.db, [fileRow({ fileId: 'file_a', ...head, updatedAt: at(60) })]);
         }
       },
     });
@@ -550,7 +562,7 @@ describe('listFiles with the built-in read rules on large or unusual stores (FIL
 
     const pages = await listAllPages((ctx, options) => files.listFiles(ctx, options), alice, limit);
 
-    expect(deleted).toBe(true);
+    expect(deleted && restored).toBe(true);
     expect(pages.flat()).toEqual(['file_b', 'file_z']);
   });
 
@@ -568,9 +580,13 @@ describe('listFiles with the built-in read rules on large or unusual stores (FIL
       const { db } = countingDb({ fileIdCollation: collation });
       const own = ['file_a0000000', 'file-c', 'file_C1', 'fileZ'];
       const shared = ['file_B0000000', 'file_b-1', 'file.d', 'filea'];
+      // Other private files whose IDs differ from tied heads only in case: a
+      // case-insensitive store returns them to the tie read as well.
+      const variants = ['FILE_A0000000', 'File_a0000000', 'FILE_b0000000', 'FILE-C', 'FILE_c1', 'FILEZ'];
       await seed(db, [
         ...own.map((fileId) => fileRow({ fileId, ownerId: 'user_alice', updatedAt: at(50) })),
         ...shared.map((fileId) => fileRow({ fileId, ownerId: 'user_bob', visibility: 'public', updatedAt: at(50) })),
+        ...variants.map((fileId) => fileRow({ fileId, ownerId: 'user_bob', updatedAt: at(50) })),
         fileRow({ fileId: 'file_older', ownerId: 'user_alice', updatedAt: at(40) }),
       ]);
       const files = service(db);
@@ -933,7 +949,9 @@ describe('listFiles with grants read before the file rows (FILE-99)', () => {
   // The grant lookup runs first. Between it and the file reads, granted
   // file_x is deleted (with its grant) and another owner in another tenant
   // creates a private file under the same ID. Its row must not be listed or
-  // anchor a cursor through the old grant.
+  // anchor a cursor through the old grant. From a legacy cursor the swap can
+  // also come after the anchor's grant was confirmed (`swapAtRead` 2, before
+  // the page's first read): that confirmation is the old row's, not the new.
   const denyAll: Authorizer = {
     async canRead() { return false; },
     async canWrite() { return false; },
@@ -950,11 +968,14 @@ describe('listFiles with grants read before the file rows (FILE-99)', () => {
     { path: 'a custom authorizer, listScanLimit 2', options: { authorizer: denyAll, listScanLimit: 2, ...keyed }, cursor: undefined },
     { path: 'the built-in rules from a legacy cursor', options: {}, cursor: 'file_x' },
     { path: 'a custom authorizer from a legacy cursor', options: { authorizer: denyAll }, cursor: 'file_x' },
-  ])('never lists or resumes from a re-created file through a revoked grant ($path)', async ({ options, cursor }) => {
+    { path: 'swapped after a legacy anchor, built-in rules', options: {}, cursor: 'file_x', swapAtRead: 2 },
+    { path: 'swapped after a legacy anchor, custom authorizer', options: { authorizer: denyAll }, cursor: 'file_x', swapAtRead: 2 },
+  ])('never lists or resumes from a re-created file through a revoked grant ($path)', async ({ options, cursor, swapAtRead = 1 }) => {
     let swapped = false;
+    let fileReads = 0;
     const counting = countingDb({
       async beforeFileRead() {
-        if (swapped) return;
+        if (swapped || ++fileReads < swapAtRead) return;
         swapped = true;
         const { db } = counting;
         await db.delete({ model: 'files', where: [{ field: 'fileId', operator: 'eq', value: 'file_x' }], namespace: NAMESPACE });

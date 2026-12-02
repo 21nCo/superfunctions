@@ -161,7 +161,11 @@ const { file, version, created } = await fileFn.services.files.importObject({
   creates the same version ID, so a second import returns the existing file with
   `created: false`, without a HEAD, even when its other fields differ or a later
   upload has added versions. Use the returned `file.fileId`: it is the first
-  importer's, which may not be the `fileId` you passed.
+  importer's, which may not be the `fileId` you passed. `createdAt` is checked
+  first: one outside years 0000-9999 is refused with `400 FILEFN_INVALID_REQUEST`
+  even when the object is already imported. To fix the list order of a file
+  imported earlier with such a `createdAt`, delete it and import it again with a
+  `createdAt` in range.
 - **Reruns and races.** Rerun an interrupted batch with the same input (the same
   `fileId`, or none): an import stopped after writing its file row is completed.
   Of two imports racing on one object, the first version insert creates the file
