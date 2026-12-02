@@ -50,9 +50,10 @@ class PdfPreviewProcessor:
             # Counted before anything is rendered: a PDF over the page ceiling,
             # or one that needs more counting work than its budgets allow, is
             # refused, and one whose pages cannot be counted is never rasterized,
-            # unless only encryption hides its page tree: that one is left to
-            # the registered opener, whose page count is checked before any
-            # page loads.
+            # unless only encryption that the empty user password opens hides
+            # its page tree (a /Standard handler FileFn has checked): that one
+            # is left to the registered opener, whose page count is checked
+            # before any page loads.
             pages, encrypted = preflight_pdf_pages(pdf_data, stop_after=self.max_pages)
             if pages is not None and pages > self.max_pages:
                 raise ProcessingLimitError('pages', self.max_pages, pages)

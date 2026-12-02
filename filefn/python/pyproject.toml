@@ -30,7 +30,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Lets an AES-256 (revision 6) PDF that opens with an empty user password
+# reach a registered PDF opener; without it such a PDF gets a placeholder.
+pdf = [
+  "cryptography>=41.0.0",
+]
 dev = [
+  "cryptography>=41.0.0",
   "pytest>=7.4.0",
   "pytest-asyncio>=0.21.0",
   "pytest-cov>=4.1.0",

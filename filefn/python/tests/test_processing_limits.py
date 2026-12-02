@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import struct
 import sys
@@ -33,6 +34,7 @@ from filefn.processing import (
     create_thumbnail_processor,
 )
 from filefn.processing.limits import (
+    _STANDARD_PADDING,
     count_pdf_pages,
     ensure_pixels_within,
     open_image_within_limits,
@@ -3804,20 +3806,56 @@ async def test_a_signed_pdf_at_the_page_ceiling_is_rasterized_and_one_over_is_te
 # editing. Their page trees sit in encrypted object streams the preflight cannot
 # inflate; the unencrypted control holds the same tree in a plain one. The
 # encrypted fixtures' /O and /U password checks were then overwritten with
-# zeros of the same length, so they hold no password-derived values; nothing
-# here decrypts them.
+# zeros of the same length, so they hold no password-derived values, and the
+# empty user password no longer opens them. _empty_password_fixture writes,
+# at run time, the /U entry the empty password gives for their zero /O, /P
+# and /ID; nothing here decrypts them.
 _PDF_FIXTURES = Path(__file__).parent / "fixtures" / "pdf"
+_FIXTURE_ID = bytes.fromhex("31415926535897932384626433832795")
 
 
 def _pdf_fixture(name: str) -> bytes:
     return (_PDF_FIXTURES / name).read_bytes()
 
 
+def _test_rc4(key: bytes, data: bytes) -> bytes:
+    box, j, out = list(range(256)), 0, bytearray()
+    for i in range(256):
+        j = (j + box[i] + key[i % len(key)]) % 256
+        box[i], box[j] = box[j], box[i]
+    i = j = 0
+    for byte in data:
+        i = (i + 1) % 256
+        j = (j + box[i]) % 256
+        box[i], box[j] = box[j], box[i]
+        out.append(byte ^ box[(box[i] + box[j]) % 256])
+    return bytes(out)
+
+
+def _user_entry(owner: bytes, permissions: int, first_id: bytes, user_password: bytes = b"") -> bytes:
+    # A 128-bit revision 3 or 4 handler's /U (ISO 32000-1 Algorithms 2 and 5).
+    key = hashlib.md5((user_password + _STANDARD_PADDING)[:32] + owner + struct.pack("<i", permissions) + first_id).digest()
+    for _ in range(50):
+        key = hashlib.md5(key).digest()
+    check = _test_rc4(key, hashlib.md5(_STANDARD_PADDING + first_id).digest())
+    for step in range(1, 20):
+        check = _test_rc4(bytes(byte ^ step for byte in key), check)
+    return check + bytes(16)
+
+
+def _empty_password_fixture(name: str) -> bytes:
+    zero = b"/U <" + b"0" * 64 + b">"
+    entry = b"/U <" + _user_entry(bytes(32), -1052, _FIXTURE_ID).hex().encode() + b">"
+    return _pdf_fixture(name).replace(zero, entry, 1)
+
+
 def test_encrypted_object_streams_leave_the_page_count_to_the_decoder() -> None:
     assert preflight_pdf_pages(_pdf_fixture("object-streams-2-pages.pdf")) == (2, False)
-    assert preflight_pdf_pages(_pdf_fixture("encrypted-object-streams-2-pages.pdf")) == (None, True)
-    assert preflight_pdf_pages(_pdf_fixture("encrypted-object-streams-101-pages.pdf")) == (None, True)
-    assert count_pdf_pages(_pdf_fixture("encrypted-object-streams-2-pages.pdf")) is None
+    assert preflight_pdf_pages(_empty_password_fixture("encrypted-object-streams-2-pages.pdf")) == (None, True)
+    assert preflight_pdf_pages(_empty_password_fixture("encrypted-object-streams-101-pages.pdf")) == (None, True)
+    assert count_pdf_pages(_empty_password_fixture("encrypted-object-streams-2-pages.pdf")) is None
+    # A /U the empty user password does not give: only its owner can open it.
+    assert preflight_pdf_pages(_pdf_fixture("encrypted-object-streams-2-pages.pdf")) == (None, False)
     # Without /Encrypt, a stream that cannot be decoded is plain indeterminate,
     # as is every other unresolved structure.
     assert preflight_pdf_pages(_object_stream_pdf(2, 2, b"/LZWDecode")) == (None, False)
@@ -3833,7 +3871,7 @@ async def test_a_permission_protected_pdf_with_encrypted_object_streams_is_raste
 
     pdf_opener["n_frames"] = 2
     pdf_opener["loaded"].clear()
-    storage, service, result = await _service_pdf_job(_pdf_fixture("encrypted-object-streams-2-pages.pdf"))
+    storage, service, result = await _service_pdf_job(_empty_password_fixture("encrypted-object-streams-2-pages.pdf"))
     assert result["rejections"] == [] and result["errors"] == [] and len(pdf_opener["loaded"]) == 3
     assert {key.rsplit("-", 1)[-1] for key in storage.put_calls} == {"small.png", "medium.png", "large.png"}
     assert [e.type for e in service.seen_events] == ["processing.completed"]
@@ -3844,19 +3882,19 @@ async def test_an_encrypted_pdf_its_decoder_counts_over_the_ceiling_is_terminal_
     pdf_opener: Dict[str, Any],
 ) -> None:
     pdf_opener["n_frames"] = 101
-    _assert_terminal_pdf_refusal(*await _service_pdf_job(_pdf_fixture("encrypted-object-streams-101-pages.pdf")))
+    _assert_terminal_pdf_refusal(*await _service_pdf_job(_empty_password_fixture("encrypted-object-streams-101-pages.pdf")))
     assert len(pdf_opener["opened"]) == 1 and pdf_opener["loaded"] == []
 
     # The configured ceiling applies the same way.
     pdf_opener["n_frames"] = 2
     pdf_opener["opened"].clear()
-    lower = await _pdf_preview(_pdf_fixture("encrypted-object-streams-2-pages.pdf"), PdfPreviewConfig(maxPages=1))
+    lower = await _pdf_preview(_empty_password_fixture("encrypted-object-streams-2-pages.pdf"), PdfPreviewConfig(maxPages=1))
     assert (lower.success, lower.error, lower.artifacts, pdf_opener["loaded"]) == (False, INPUT_TOO_LARGE_ERROR, [], [])
 
 
 @pytest.mark.asyncio
 async def test_an_encrypted_pdf_without_a_pdf_decoder_gets_a_placeholder() -> None:
-    result = await _pdf_preview(_pdf_fixture("encrypted-object-streams-2-pages.pdf"))
+    result = await _pdf_preview(_empty_password_fixture("encrypted-object-streams-2-pages.pdf"))
     assert result.success is True
     assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
 
@@ -3865,7 +3903,7 @@ async def test_an_encrypted_pdf_without_a_pdf_decoder_gets_a_placeholder() -> No
 async def test_a_page_count_too_long_to_render_is_still_a_terminal_refusal(pdf_opener: Dict[str, Any]) -> None:
     # 4,301 digits: over Python's default int-to-str limit.
     pdf_opener["n_frames"] = 10**4300
-    _assert_terminal_pdf_refusal(*await _service_pdf_job(_pdf_fixture("encrypted-object-streams-2-pages.pdf")))
+    _assert_terminal_pdf_refusal(*await _service_pdf_job(_empty_password_fixture("encrypted-object-streams-2-pages.pdf")))
     assert pdf_opener["loaded"] == []
 
 
@@ -3882,7 +3920,19 @@ def test_a_refusal_is_recorded_before_its_text_is_made() -> None:
     assert str(refusal) == f"{INPUT_TOO_LARGE_ERROR}: processing input exceeds the pages limit (over the limit)"
 
 
-_HANDLER = b"<< /Filter /Standard /V 4 /R 4 /Length 128 >>"
+_DOCUMENT_ID = b"test-document-id"
+_OWNER_ENTRY = b"test-owner-entry" * 2
+_ENCRYPT = b"/Encrypt 900 0 R /ID [<%s> <%s>] " % (_DOCUMENT_ID.hex().encode(), _DOCUMENT_ID.hex().encode())
+
+
+def _handler(fields: bytes = b"/V 2 /R 3 /Length 128", user: Optional[bytes] = None) -> bytes:
+    """A /Standard handler the empty user password opens (unless `user` is given)."""
+    user = _user_entry(_OWNER_ENTRY, -4, _DOCUMENT_ID) if user is None else user
+    return b"<< /Filter /Standard %s /P -4 /O (%s) /U <%s> >>" % (fields, _OWNER_ENTRY, user.hex().encode())
+
+
+_HANDLER = _handler()
+_AES = b"/V 4 /R 4 /CF << /StdCF << /CFM /AESV2 /Length 16 >> >> /StmF /StdCF"
 
 
 def _under_handler(
@@ -3906,20 +3956,29 @@ def _under_handler(
     ("encrypt_entry", "filter_name", "extra", "handler", "expected"),
     [
         # Flate or stored ciphertext under a security handler.
-        (b"/Encrypt 900 0 R ", b"", b"/Filter /FlateDecode ", _HANDLER, (None, True)),
-        (b"/Encrypt 900 0 R ", b"", b"", _HANDLER, (None, True)),
+        (_ENCRYPT, b"", b"/Filter /FlateDecode ", _HANDLER, (None, True)),
+        (_ENCRYPT, b"", b"", _HANDLER, (None, True)),
         # An unsupported filter is unresolved whatever the trailer says.
-        (b"/Encrypt 900 0 R ", b"/LZWDecode", b"", _HANDLER, (None, False)),
+        (_ENCRYPT, b"/LZWDecode", b"", _HANDLER, (None, False)),
         # Readable bytes whose parameters or header are malformed are no ciphertext.
-        (b"/Encrypt 900 0 R ", b"/FlateDecode", b"/DecodeParms << /Predictor 15 /Columns 5 >> ", _HANDLER, (None, False)),
-        (b"/Encrypt 900 0 R ", b"", b"/DecodeParms << /Predictor 12 /Columns 5 >> ", _HANDLER, (None, False)),
+        (_ENCRYPT, b"/FlateDecode", b"/DecodeParms << /Predictor 15 /Columns 5 >> ", _HANDLER, (None, False)),
+        (_ENCRYPT, b"", b"/DecodeParms << /Predictor 12 /Columns 5 >> ", _HANDLER, (None, False)),
         # No security handler: a scalar, a missing object, one without /Filter, or none at all.
         (b"/Encrypt true ", b"", b"/Filter /FlateDecode ", _HANDLER, (None, False)),
         (b"/Encrypt 950 0 R ", b"", b"/Filter /FlateDecode ", _HANDLER, (None, False)),
-        (b"/Encrypt 900 0 R ", b"", b"/Filter /FlateDecode ", b"<< /V 4 /R 4 >>", (None, False)),
+        (_ENCRYPT, b"", b"/Filter /FlateDecode ", b"<< /V 4 /R 4 >>", (None, False)),
         (b"", b"", b"/Filter /FlateDecode ", _HANDLER, (None, False)),
+        # A handler the empty user password does not open, one not /Standard,
+        # one whose streams are not encrypted, or a document without /ID.
+        (_ENCRYPT, b"", b"/Filter /FlateDecode ", _handler(user=bytes(32)), (None, False)),
+        (_ENCRYPT, b"", b"/Filter /FlateDecode ", _HANDLER.replace(b"/Standard", b"/NotStandard"), (None, False)),
+        (_ENCRYPT, b"", b"/Filter /FlateDecode ", _handler(_AES.replace(b"/StmF /StdCF", b"/StmF /Identity")), (None, False)),
+        (_ENCRYPT.split(b"/ID")[0], b"", b"/Filter /FlateDecode ", _HANDLER, (None, False)),
     ],
-    ids=["flate", "stored", "lzw", "flate-bad-parms", "stored-parms", "scalar", "missing", "no-filter", "no-encrypt"],
+    ids=[
+        "flate", "stored", "lzw", "flate-bad-parms", "stored-parms", "scalar", "missing", "no-filter", "no-encrypt",
+        "wrong-user-entry", "not-standard", "identity", "no-id",
+    ],
 )
 def test_only_an_unreadable_object_stream_under_a_security_handler_is_encrypted(
     encrypt_entry: bytes, filter_name: bytes, extra: bytes, handler: bytes, expected: Any
@@ -3933,15 +3992,15 @@ def test_a_malformed_plain_header_under_a_security_handler_is_not_encrypted() ->
     def widen(content: bytes) -> bytes:
         return content.replace(b" ", b"+", 1)
 
-    assert preflight_pdf_pages(_under_handler(b"/Encrypt 900 0 R ", b"", scramble=widen)) == (None, False)
-    assert preflight_pdf_pages(_under_handler(b"/Encrypt 900 0 R ", b"", scramble=lambda content: content)) == (1, False)
+    assert preflight_pdf_pages(_under_handler(_ENCRYPT, b"", scramble=widen)) == (None, False)
+    assert preflight_pdf_pages(_under_handler(_ENCRYPT, b"", scramble=lambda content: content)) == (1, False)
 
 
 @pytest.mark.asyncio
 async def test_a_forged_encrypt_entry_never_reaches_the_decoder(pdf_opener: Dict[str, Any]) -> None:
     for document in (
         _under_handler(b"/Encrypt true ", b"", b"/Filter /FlateDecode "),
-        _under_handler(b"/Encrypt 900 0 R ", b"/LZWDecode"),
+        _under_handler(_ENCRYPT, b"/LZWDecode"),
     ):
         result = await _pdf_preview(document)
         assert result.success is True and pdf_opener["opened"] == []
@@ -3949,5 +4008,98 @@ async def test_a_forged_encrypt_entry_never_reaches_the_decoder(pdf_opener: Dict
 
     # Stored ciphertext under a real handler is left to the opener.
     pdf_opener["n_frames"] = 101
-    over = await _pdf_preview(_under_handler(b"/Encrypt 900 0 R ", b""))
+    over = await _pdf_preview(_under_handler(_ENCRYPT, b""))
     assert (over.success, over.error, pdf_opener["loaded"]) == (False, INPUT_TOO_LARGE_ERROR, [])
+
+
+# --- PR round 2: only a /Standard handler the empty user password opens -----
+
+
+def _r6_user_entry(user_password: bytes = b"") -> bytes:
+    # ISO 32000-2 Algorithm 2.B for a revision 6 handler's /U, with its salts.
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    salt = b"test-val"
+    key, rounds = hashlib.sha256(user_password + salt).digest(), 0
+    while True:
+        encryptor = Cipher(algorithms.AES(key[:16]), modes.CBC(key[16:32])).encryptor()
+        block = encryptor.update((user_password + key) * 64) + encryptor.finalize()
+        key = hashlib.new(("sha256", "sha384", "sha512")[int.from_bytes(block[:16], "big") % 3], block).digest()
+        rounds += 1
+        if rounds >= 64 and block[-1] <= rounds - 32:
+            return key[:32] + salt + b"test-key"
+
+
+def _v5_handler(revision: int, user: bytes, extra: bytes = b"/OE (test-owner-entrytest-owner-entry) /UE (test-user-entry!test-user-entry!) /Perms (test-permissions)") -> bytes:
+    fields = b"/V 5 /R %d /CF << /StdCF << /CFM /AESV3 >> >> /StmF /StdCF %s /O (%s)" % (revision, extra, b"test-owner-entry" * 3)
+    return b"<< /Filter /Standard %s /P -4 /U <%s> >>" % (fields, user.hex().encode())
+
+
+def _aes_document(handler: bytes, size: int = 64, extra: bytes = b"/Filter /FlateDecode ") -> bytes:
+    # A page tree in an object stream of `size` bytes zlib rejects.
+    return _under_handler(_ENCRYPT, b"", extra, handler, lambda content: b"\xff" * size)
+
+
+def test_aes_ciphertext_is_an_iv_and_whole_blocks() -> None:
+    assert preflight_pdf_pages(_aes_document(_handler(_AES), 64)) == (None, True)
+    assert preflight_pdf_pages(_aes_document(_handler(_AES), 65)) == (None, False)
+    assert preflight_pdf_pages(_aes_document(_handler(_AES), 16)) == (None, False)
+    # RC4 ciphertext has the length of its plaintext.
+    assert preflight_pdf_pages(_aes_document(_HANDLER, 65)) == (None, True)
+    # Decode parameters are never encrypted: unsupported ones are no ciphertext.
+    assert preflight_pdf_pages(_aes_document(_HANDLER, 64, b"/Filter /FlateDecode /DecodeParms << /Predictor 2 >> ")) == (None, False)
+    assert preflight_pdf_pages(_aes_document(_HANDLER, 64, b"/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 5 >> ")) == (None, True)
+
+
+def test_a_revision_5_handler_is_checked_with_sha_256() -> None:
+    salt = b"test-val"
+    assert preflight_pdf_pages(_aes_document(_v5_handler(5, hashlib.sha256(salt).digest() + salt + b"test-key"))) == (None, True)
+    assert preflight_pdf_pages(_aes_document(_v5_handler(5, bytes(32) + salt + b"test-key"))) == (None, False)
+
+
+def test_a_revision_6_handler_needs_the_cryptography_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("cryptography")
+    opened = _aes_document(_v5_handler(6, _r6_user_entry()))
+    assert preflight_pdf_pages(opened) == (None, True)
+    # A real user password, or a malformed dictionary, keeps the placeholder.
+    assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_user_entry(b"test-user-password")))) == (None, False)
+    assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_user_entry(), b"/OE (short) /UE (short)"))) == (None, False)
+    assert preflight_pdf_pages(_aes_document(_v5_handler(6, _r6_user_entry()[:40]))) == (None, False)
+    monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.ciphers", None)
+    assert preflight_pdf_pages(opened) == (None, False)
+
+
+@pytest.mark.asyncio
+async def test_only_an_encrypted_pdf_the_empty_password_opens_reaches_the_decoder(
+    pdf_opener: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("cryptography")
+    unopened = [
+        _under_handler(_ENCRYPT, b"", b"/Filter /FlateDecode ", _HANDLER.replace(b"/Standard", b"/NotStandard")),
+        _under_handler(_ENCRYPT, b"", b"/Filter /FlateDecode ", _handler(user=bytes(32))),
+        _aes_document(_handler(_AES.replace(b"/StmF /StdCF", b"/StmF /Identity"))),
+        _aes_document(_HANDLER, 64, b"/Filter /FlateDecode /DecodeParms << /Predictor 2 >> "),
+        _aes_document(_v5_handler(6, _r6_user_entry(b"test-user-password"))),
+        _pdf_fixture("encrypted-object-streams-2-pages.pdf"),
+    ]
+    for document in unopened:
+        result = await _pdf_preview(document)
+        assert result.success is True and pdf_opener["opened"] == []
+        assert {artifact.metadata["renderMode"] for artifact in result.artifacts} == {"placeholder"}
+
+    revision_6 = _aes_document(_v5_handler(6, _r6_user_entry()))
+    rendered = await _pdf_preview(revision_6)
+    assert rendered.success is True and len(pdf_opener["opened"]) == 3 and len(pdf_opener["loaded"]) == 3
+    assert {artifact.metadata["renderMode"] for artifact in rendered.artifacts} == {"page-rasterized"}
+
+    # The decoder's page count still decides, before any page loads.
+    pdf_opener["n_frames"], pdf_opener["opened"], pdf_opener["loaded"] = 101, [], []
+    _assert_terminal_pdf_refusal(*await _service_pdf_job(revision_6))
+    assert len(pdf_opener["opened"]) == 1 and pdf_opener["loaded"] == []
+
+    # Without the extra, the same document is never opened.
+    monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.ciphers", None)
+    pdf_opener["opened"] = []
+    placeholder = await _pdf_preview(revision_6)
+    assert placeholder.success is True and pdf_opener["opened"] == []
+    assert {artifact.metadata["renderMode"] for artifact in placeholder.artifacts} == {"placeholder"}
